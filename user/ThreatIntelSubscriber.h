@@ -239,6 +239,7 @@ public:
 private:
     friend bool KmonPipelineSelfTest();
     friend bool TiObserverOwnershipSelfTest(bool native);
+    friend int RunTimelineSelfTest();
     static VOID WINAPI EventRecordCallbackThunk(PEVENT_RECORD eventRecord);
     static ULONG WINAPI BufferCallbackThunk(PEVENT_TRACE_LOGFILEW buffer);
     void OnEventRecord(PEVENT_RECORD eventRecord);

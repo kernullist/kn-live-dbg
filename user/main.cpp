@@ -21582,6 +21582,14 @@ static void PrintTimelineEventLine(const TimelineEvent& event)
     std::wcout << L"\n";
 }
 
+static void PrintTimelineTiRingCoverage(const TimelineTiRingCoverage& ring)
+{
+    std::wcout << L"  ti_recent_sampled=" << (ring.Sampled ? L"yes" : L"no")
+               << L" cursor=" << ring.Cursor << L" generation=" << ring.Generation
+               << L" missing_sequences=" << ring.MissingSequences
+               << L" generation_changes=" << ring.GenerationChanges << L" cursor_resets=" << ring.CursorResets << L"\n";
+}
+
 static void PrintTimelineStatus(const TimelineStats& stats)
 {
     PrintColoredText(L"[timeline.status]", KNDBG_COLOR_TITLE);
@@ -21589,6 +21597,7 @@ static void PrintTimelineStatus(const TimelineStats& stats)
                << L" capacity=" << stats.Capacity
                << L" dropped=" << stats.Dropped
                << L" next_event_id=" << stats.NextEventId << L"\n";
+    PrintTimelineTiRingCoverage(stats.TiRing);
 
     std::wcout << L"  sources:";
     if (stats.BySource.empty())
@@ -22059,6 +22068,7 @@ static void PrintTimelineReconcile(const TimelineReconcileResult& result)
     }
     std::wcout << L"\n";
 
+    PrintTimelineTiRingCoverage(result.TiRing);
     for (const std::wstring& warning : result.Warnings)
     {
         PrintColoredText(L"[timeline.reconcile.warning]", KNDBG_COLOR_WARN);
@@ -22621,19 +22631,7 @@ static void RefreshTimelineDashboardEvidence(
     AddTimelineDashboardWarnings(warnings, observer.Warnings);
     TiSubscriberStats tiStats = ti.SnapshotStats();
     bool tiActive = ti.IsActive();
-    // Pull only records at/after the TI recent cursor so a 1M ring is not
-    // cloned on every dashboard refresh. maxAdd still caps added events and
-    // the cursor only advances through processed records.
-    bool cursorInitialized = false;
-    const uint64_t cursorSeq = state.Timeline.GetTiRecentCursorSequence(&cursorInitialized);
-    const size_t fetchCap = KNDBG_TIMELINE_DASHBOARD_MAX_EVENTS + 256;
-    std::vector<TiEventRecord> tiEvents = ti.RecentAfterSequence(
-        cursorInitialized ? cursorSeq : 0,
-        fetchCap);
-    TimelineIngestResult tiResult = state.Timeline.IngestThreatIntel(
-        tiEvents,
-        L"recent",
-        KNDBG_TIMELINE_DASHBOARD_MAX_EVENTS);
+    const auto tiResult = state.Timeline.IngestTiRing(ti, L"recent", KNDBG_TIMELINE_DASHBOARD_MAX_EVENTS);
     if (tiActive ||
         tiStats.EventsReceived != 0 ||
         tiStats.EventsKept != 0 ||
@@ -22645,7 +22643,7 @@ static void RefreshTimelineDashboardEvidence(
         std::wcout << L" ti_recent active=" << (tiActive ? L"yes" : L"no")
                    << L" received=" << tiStats.EventsReceived
                    << L" kept=" << tiStats.EventsKept
-                   << L" ring_records=" << tiEvents.size()
+                   << L" ring_records=" << tiResult.TiRingRecords
                    << L" source_records=" << tiResult.SourceRecords
                    << L" added=" << tiResult.Added
                    << L" dropped=" << tiResult.Dropped << L"\n";
@@ -25071,23 +25069,7 @@ static void HandleTimelineCommand(
             }
 
             TiSubscriber& sub = GetTiSubscriberInstance();
-            std::vector<TiEventRecord> tiEvents;
-            if (ToLower(update.Mode) == L"all")
-            {
-                // Full rescan of the current ring window (capped by Limit).
-                tiEvents = sub.Recent(update.Limit == 0 ? 0 : update.Limit, false);
-            }
-            else
-            {
-                bool cursorInitialized = false;
-                const uint64_t cursorSeq = state.Timeline.GetTiRecentCursorSequence(&cursorInitialized);
-                const size_t fetchCap = update.Limit == 0 ? 0 : (update.Limit + 256);
-                tiEvents = sub.RecentAfterSequence(cursorInitialized ? cursorSeq : 0, fetchCap);
-            }
-            TimelineIngestResult tiResult = state.Timeline.IngestThreatIntel(
-                tiEvents,
-                update.Mode,
-                update.Limit);
+            const auto tiResult = state.Timeline.IngestTiRing(sub, update.Mode, update.Limit);
             PrintTimelineIngestResult(L"ti", tiResult);
             const auto observer = IngestControllerActions(state.Timeline);
             if (observer.SourceRecords || !observer.Warnings.empty()) { PrintTimelineIngestResult(L"observer", observer); }
@@ -25513,19 +25495,7 @@ static void HandleTimelineCommand(
                 }
 
                 TiSubscriber& sub = GetTiSubscriberInstance();
-                std::vector<TiEventRecord> events;
-                if (ToLower(mode) == L"all")
-                {
-                    events = sub.Recent(limit == 0 ? 0 : limit, false);
-                }
-                else
-                {
-                    bool cursorInitialized = false;
-                    const uint64_t cursorSeq = state.Timeline.GetTiRecentCursorSequence(&cursorInitialized);
-                    const size_t fetchCap = limit == 0 ? 0 : (limit + 256);
-                    events = sub.RecentAfterSequence(cursorInitialized ? cursorSeq : 0, fetchCap);
-                }
-                TimelineIngestResult result = state.Timeline.IngestThreatIntel(events, mode, limit);
+                const auto result = state.Timeline.IngestTiRing(sub, mode, limit);
                 PrintTimelineIngestResult(L"ti", result);
                 if (structuredJsonOut != nullptr)
                 {

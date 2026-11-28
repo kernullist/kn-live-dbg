@@ -2512,6 +2512,12 @@ process generation matches the snapshot. Several events can match one process.
 `candidateRecords` counts snapshot records with matching endpoint labels.
 Both counts precede the finding limit. [Timeline reconciliation](ARCHITECTURE.md#timeline-reconciliation)
 
+`tiRecentRing` in status and reconciliation records the recent TI reader's
+cursor, assigned sequences it missed, subscriber generation changes and
+cursor resets. Its counters cover the timeline session. The finding's
+confidence takes TI gaps into account when its source and domain filters
+allow TI events. [Reading TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
+
 ## Baselines, diffs and dumps
 
 For two saved captures, run `!diff <old.json> <new.json> /summary /memory`.

@@ -1999,6 +1999,17 @@ within the retained rows. A matching basename, an inferred thread image
 or a count of events cannot establish continuous lifetime, simultaneous
 residency or a target process generation.
 
+The recent TI reader samples records, subscriber generation and sequence
+bounds from the same ring snapshot. The first read establishes a baseline.
+After that, assigned sequences that have fallen before the retained range
+are counted once, including when the subscriber clears its ring. Limited
+reads leave the unprocessed suffix available. An explicit rescan can copy
+the newest records without advancing the recent cursor. Status and
+reconciliation expose the cumulative counts since timeline clear. A
+generation change or a cursor ahead of the source breaks continuity.
+The kernel callback ring, ETW session loss and in-memory timeline eviction
+have independent counters. [TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
+
 `!hunt` combines memory, process, driver, policy and event evidence. Name/path
 matches remain distinct from exact hashes and observed effects.
 Exact-only public filenames such as `HwAudKiller.exe` are not suffix-normalized.

@@ -85,7 +85,8 @@ public:
     size_t Capacity() const;
     uint64_t Dropped() const;
 
-    // mode: "recent" uses a timestamp cursor; "all" rescans every event.
+    // Compatibility input uses sequence or timestamp cursors. The subscriber
+    // path below reads coverage and rows together from its local ring.
     // maxAdd: when non-zero, stop after adding this many new timeline events
     // and only advance the recent cursor over events considered so far so a
     // limited newest window cannot permanently skip older ring records.
@@ -93,6 +94,7 @@ public:
         const std::vector<TiEventRecord>& events,
         const std::wstring& mode,
         size_t maxAdd = 0);
+    TimelineIngestResult IngestTiRing(TiSubscriber& subscriber, const std::wstring& mode, size_t maxAdd = 0);
     TimelineIngestResult IngestSnapshot(
         const SnapshotDocument& document,
         const std::wstring& sourceName);
@@ -138,10 +140,14 @@ public:
     uint64_t GetTiRecentCursorSequence(bool* initialized) const;
 
 private:
+    bool AddTiRecordLocked(const TiEventRecord& item, const std::wstring& mode);
     bool AddEventLocked(TimelineEvent event, TimelineOrigin origin, const ObservationIdentity* target = nullptr);
     void DropOldestEventLocked();
     uint64_t NextEventIdLocked();
 
+    // Serializes subscriber page reads with each other and with timeline clear.
+    // Other timeline readers only need Mutex.
+    std::mutex TiReadMutex;
     mutable std::mutex Mutex;
     std::deque<TimelineEvent> Events;
     // Deque end insertion and front eviction preserve pointers to other rows.
@@ -157,6 +163,8 @@ private:
     uint64_t ProcessHandleCursor = 0;
     uint64_t ProcessLoggingCursor = 0;
     uint64_t DroppedEvents = 0;
+    TimelineTiRingCoverage TiRing;
+    uint64_t TiRingTimestamp = 0;
     bool TiRecentCursorInitialized = false;
     uint64_t TiRecentCursorSequence = 0; // last ingested ring Sequence
     uint64_t TiRecentCursorTimestamp = 0; // last ingested timestamp (display/legacy)

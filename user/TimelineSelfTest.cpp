@@ -8,6 +8,7 @@
 
 #include "../shared/KnLiveDbgIoctl.h"
 
+#include <future>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -519,6 +520,110 @@ int RunTimelineSelfTest()
 {
     int exitCode = 1;
     SelfTestContext context = {};
+
+    do
+    {
+        // Use the production ring writer and page reader with a private
+        // subscriber. No trace session is needed for the controlled records.
+        TiSubscriber source;
+        source.Options.RingCapacity = 3;
+        source.TraceLifecycle.Generation = 1;
+        source.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        if (source.LogHandle == INVALID_HANDLE_VALUE) { Check(&context, false, L"ti-ring-fixture-log"); break; }
+        const auto doc = MakeSnapshotFixture();
+        uint64_t written = 0;
+        const auto emit = [&](size_t count)
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto item = MakeTiEvent(100 + ++written, 100, 0, L"FixtureRead", L"clean.exe");
+                item.Sequence = 0; // assigned by RecordKeep
+                item.ProcessCreateTime = 1;
+                item.ProcessBootId = doc.BootId;
+                source.RecordKeep(std::move(item));
+            }
+        };
+        TimelineStore reader, late;
+        reader.IngestTiRing(source, L"recent");
+        emit(6);
+        const auto tail = reader.IngestTiRing(source, L"all", 1);
+        const auto cursorBeforeRecent = reader.GetStats().TiRing.Cursor;
+        const auto first = reader.IngestTiRing(source, L"recent", 1);
+        auto ring = reader.GetStats().TiRing;
+        Check(&context, tail.Added == 1 && cursorBeforeRecent == 0 && first.Added == 1 && ring.Sampled &&
+            ring.Cursor == 4 && ring.MissingSequences == 3 && first.TiRingRecords == 3 && first.SourceRecords == 1,
+            L"ti-early-empty-baseline-detects-eviction-after-limited-rescan");
+        const auto second = reader.IngestTiRing(source, L"recent", 1);
+        const auto duplicate = reader.IngestTiRing(source, L"recent", 1);
+        ring = reader.GetStats().TiRing;
+        Check(&context, second.Added == 1 && duplicate.SourceRecords == 1 && !duplicate.Added &&
+            ring.Cursor == 6 && ring.MissingSequences == 3, L"ti-page-limit-and-dedup-preserve-coverage");
+        late.IngestTiRing(source, L"all", 1);
+        Check(&context, !late.GetStats().TiRing.Sampled && late.IngestTiRing(source, L"recent").SourceRecords == 3 &&
+            late.GetStats().TiRing.MissingSequences == 0, L"ti-first-recent-read-withholds-prior-loss");
+        emit(2);
+        source.Clear();
+        const auto cleared = reader.IngestTiRing(source, L"recent");
+        const auto again = reader.IngestTiRing(source, L"recent");
+        ring = reader.GetStats().TiRing;
+        Check(&context, !cleared.SourceRecords && !cleared.Warnings.empty() && again.Warnings.empty() &&
+            ring.Cursor == 8 && ring.MissingSequences == 5, L"ti-empty-cleared-ring-charges-once");
+
+        emit(6);
+        std::promise<void> start;
+        auto release = start.get_future().share();
+        const auto drain = [&] { release.wait(); return reader.IngestTiRing(source, L"recent", 1); };
+        auto left = std::async(std::launch::async, drain);
+        auto right = std::async(std::launch::async, drain);
+        start.set_value();
+        const auto a = left.get(), b = right.get();
+        ring = reader.GetStats().TiRing;
+        Check(&context, a.Added == 1 && b.Added == 1 && ring.Cursor == 13 && ring.MissingSequences == 8,
+            L"ti-two-readers-consume-distinct-pages-and-count-gap-once");
+        reader.IngestTiRing(source, L"recent");
+        TimelineStore boundary;
+        boundary.IngestTiRing(source, L"recent");
+        ++source.TraceLifecycle.Generation;
+        reader.IngestTiRing(source, L"recent");
+        boundary.IngestTiRing(source, L"recent");
+        const auto changed = boundary.ReconcileSnapshot(doc, {});
+        Check(&context, changed.TiRing.GenerationChanges == 1 && changed.TiRing.Generation == 2 &&
+            !changed.TiRing.MissingSequences && HasReconcileFinding(changed, L"snapshot-record-without-event",
+                300, L"hidden.dll", L"source-discontinuous"), L"ti-session-boundary-without-assigned-loss");
+
+        TimelineLiveEvent live = {};
+        live.Type = KNDBG_TIMELINE_EVENT_IMAGE_LOAD;
+        live.ProcessId = 100;
+        live.Sequence = 1;
+        reader.IngestKernelLive({live});
+        const auto lost = reader.ReconcileSnapshot(doc, {});
+        TimelineReconcileOptions onlyLive;
+        onlyLive.Source = L"kernel-live";
+        const auto unaffected = reader.ReconcileSnapshot(doc, onlyLive);
+        TimelineReconcileOptions onlyImage;
+        onlyImage.Domain = L"image";
+        const auto imageView = reader.ReconcileSnapshot(doc, onlyImage);
+        Check(&context, lost.TiRing.MissingSequences == 8 && !lost.LiveDropped && !lost.TimelineDropped &&
+            HasReconcileFinding(lost, L"snapshot-record-without-event", 300, L"hidden.dll", L"loss-limited") &&
+            unaffected.ComparedEvents == 1 && imageView.ComparedEvents == 1 &&
+            HasReconcileFinding(unaffected, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            HasReconcileFinding(imageView, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            BuildTimelineReconcileJson(lost).find(L"\"missingSequences\":8") != std::wstring::npos,
+            L"ti-negative-coverage-respects-source-filter");
+        source.Clear();
+        source.NextRingSequence = 1;
+        emit(1);
+        const auto recovered = reader.IngestTiRing(source, L"recent");
+        ring = reader.GetStats().TiRing;
+        Check(&context, recovered.SourceRecords == 1 && ring.Cursor == 1 && ring.CursorResets == 1 &&
+            ring.MissingSequences == 8, L"ti-cursor-ahead-rebaselines-and-reads-new-record");
+        reader.Clear();
+        Check(&context, !reader.GetStats().TiRing.Sampled && reader.GetStats().TiRing.MissingSequences == 0 &&
+            BuildTimelineStatusJson(reader.GetStats()).find(L"\"sampled\":false") != std::wstring::npos,
+            L"timeline-clear-resets-ti-coverage");
+        source.CloseLogLocked();
+    } while (false);
 
     do
     {

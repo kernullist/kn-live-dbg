@@ -7,6 +7,28 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## TI ring coverage between timeline reads
+
+The timeline self-test uses a private subscriber with a three-record ring.
+It writes controlled events through the subscriber's normal ring writer
+and reads them through the same entry point as the CLI and dashboard.
+It checks the first read of an empty or populated ring, a limited rescan
+followed by a recent read, eviction, clearing the source, overlapping
+readers, a generation change, a cursor ahead of the source and clearing
+the timeline. A separate live-only query checks how TI loss affects
+confidence under a source filter. The fixture measures the consumer's
+assigned sequence range. Provider delivery, ETW buffer loss by CPU and
+cross-host clocks require separate evidence.
+
+On 2026-11-29 the x64 Release binary passed 51 timeline checks. A separate
+reader comparison started with an empty ring, wrote six events and rescanned
+the newest one. At `4aa06e1` the subsequent recent read kept the cursor
+at 6 and the timeline held only event 6. The new reader consumed event 4,
+retained events 4 and 6, and reported three unavailable sequences. In 194
+write, read, clear and generation-change steps, an independent list of
+pending record IDs predicted the cursor, missing count, negative finding
+confidence and retained events after every step.
+
 ## Timeline reconciliation on one Windows boot
 
 The development regression runs with `KnLiveDbg.exe --self-test timeline`.

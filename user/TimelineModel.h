@@ -47,6 +47,17 @@ struct TimelineIngestResult
     uint64_t Added = 0;
     uint64_t Dropped = 0;
     std::vector<std::wstring> Warnings;
+    size_t TiRingRecords = 0;
+};
+
+struct TimelineTiRingCoverage
+{
+    bool Sampled = false;
+    uint64_t Cursor = 0;
+    uint64_t Generation = 0;
+    uint64_t MissingSequences = 0;
+    uint64_t GenerationChanges = 0;
+    uint64_t CursorResets = 0;
 };
 
 struct TimelineStats
@@ -57,6 +68,7 @@ struct TimelineStats
     uint64_t Dropped = 0;
     std::map<std::wstring, uint64_t> BySource;
     std::map<std::wstring, uint64_t> ByDomain;
+    TimelineTiRingCoverage TiRing;
 };
 
 struct TimelineGraphQueryOptions
@@ -137,6 +149,7 @@ struct TimelineReconcileResult
     TimelineReconcileOptions Options;
     std::vector<std::wstring> Warnings;
     std::vector<TimelineReconcileFinding> Findings;
+    TimelineTiRingCoverage TiRing;
 };
 
 struct TimelineAnalysisFinding

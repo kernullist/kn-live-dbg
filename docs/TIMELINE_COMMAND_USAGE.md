@@ -138,6 +138,24 @@ address, size, protection, access, and start address are also promoted to stable
 keys such as `memory_address`, `allocation_size`, `protection`,
 `desired_access`, and `start_address`.
 
+### Check coverage of recent TI reads
+
+`!timeline status` and `!timeline reconcile snapshot` report
+`tiRecentRing` in structured output. The first recent read establishes the
+baseline, even when the ring is empty. `missingSequences` counts assigned
+sequences that disappeared before a later recent read could consume them.
+`generationChanges` counts observed changes of subscriber generation.
+`cursorResets` counts times the saved cursor exceeded the last assigned
+sequence. The next read then starts from the retained range.
+
+`!timeline ingest ti all /limit 1` copies the newest retained record and
+preserves the recent cursor. A subsequent `recent` continues from its
+previous position. Dashboard refresh and `!timeline update recent` share
+that position. `!timeline clear` resets the cursor and its coverage counters.
+When a reconciliation includes TI, a missing sequence qualifies a negative
+finding as `loss-limited`. A generation change or cursor reset alone gives
+`source-discontinuous`. A live-only query keeps its own coverage.
+
 ### Inspect this controller's TI requests
 
 ```text

@@ -6,6 +6,17 @@
 
 namespace
 {
+    std::wstring TiRecentRingJson(const TimelineTiRingCoverage& ring)
+    {
+        std::wstring out = ring.Sampled ? L"{\"sampled\":true" : L"{\"sampled\":false";
+        out += L",\"cursor\":" + std::to_wstring(ring.Cursor);
+        out += L",\"generation\":" + std::to_wstring(ring.Generation);
+        out += L",\"missingSequences\":" + std::to_wstring(ring.MissingSequences);
+        out += L",\"generationChanges\":" + std::to_wstring(ring.GenerationChanges);
+        out += L",\"cursorResets\":" + std::to_wstring(ring.CursorResets) + L"}";
+        return out;
+    }
+
     void AppendJsonStringMap(std::wstring* out, const std::map<std::wstring, std::wstring>& values)
     {
         bool first = true;
@@ -167,6 +178,7 @@ std::wstring BuildTimelineStatusJson(const TimelineStats& stats)
     out += L",\"capacity\":" + std::to_wstring(stats.Capacity);
     out += L",\"nextEventId\":" + std::to_wstring(stats.NextEventId);
     out += L",\"dropped\":" + std::to_wstring(stats.Dropped);
+    out += L",\"tiRecentRing\":" + TiRecentRingJson(stats.TiRing);
     out += L",\"bySource\":";
     AppendJsonCounterMap(&out, stats.BySource);
     out += L",\"byDomain\":";
@@ -272,6 +284,7 @@ std::wstring BuildTimelineReconcileJson(const TimelineReconcileResult& result)
     out += L",\"candidateRecords\":" + std::to_wstring(result.CandidateRecords);
     out += L",\"unassessedRecords\":" + std::to_wstring(result.UnassessedRecords);
     out += L",\"timelineDropped\":" + std::to_wstring(result.TimelineDropped);
+    out += L",\"tiRecentRing\":" + TiRecentRingJson(result.TiRing);
     out += L",\"timelineEvents\":" + std::to_wstring(result.TimelineEvents);
     out += L",\"snapshotProcesses\":" + std::to_wstring(result.SnapshotProcesses);
     out += L",\"snapshotRecords\":" + std::to_wstring(result.SnapshotRecords);

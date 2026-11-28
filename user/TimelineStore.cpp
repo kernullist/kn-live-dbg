@@ -2759,6 +2759,7 @@ TimelineStore::TimelineStore(size_t capacity)
 
 void TimelineStore::Clear()
 {
+    std::lock_guard<std::mutex> readLock(TiReadMutex);
     std::lock_guard<std::mutex> lock(Mutex);
     Groups.clear();
     Events.clear();
@@ -2770,6 +2771,8 @@ void TimelineStore::Clear()
     ProcessHandleCursor = 0;
     ProcessLoggingCursor = 0;
     DroppedEvents = 0;
+    TiRing = {};
+    TiRingTimestamp = 0;
     TiRecentCursorInitialized = false;
     TiRecentCursorSequence = 0;
     TiRecentCursorTimestamp = 0;
@@ -2807,9 +2810,9 @@ uint64_t TimelineStore::GetTiRecentCursorTimestamp(bool* initialized) const
     std::lock_guard<std::mutex> lock(Mutex);
     if (initialized != nullptr)
     {
-        *initialized = TiRecentCursorInitialized;
+        *initialized = TiRing.Sampled || TiRecentCursorInitialized;
     }
-    return TiRecentCursorTimestamp;
+    return TiRing.Sampled ? TiRingTimestamp : TiRecentCursorTimestamp;
 }
 
 uint64_t TimelineStore::GetTiRecentCursorSequence(bool* initialized) const
@@ -2817,15 +2820,159 @@ uint64_t TimelineStore::GetTiRecentCursorSequence(bool* initialized) const
     std::lock_guard<std::mutex> lock(Mutex);
     if (initialized != nullptr)
     {
-        *initialized = TiRecentCursorInitialized;
+        *initialized = TiRing.Sampled || TiRecentCursorInitialized;
     }
-    return TiRecentCursorSequence;
+    return TiRing.Sampled ? TiRing.Cursor : TiRecentCursorSequence;
 }
 
 uint64_t TimelineStore::Dropped() const
 {
     std::lock_guard<std::mutex> lock(Mutex);
     return DroppedEvents;
+}
+
+TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const std::wstring& mode, size_t maxAdd)
+{
+    std::lock_guard<std::mutex> readLock(TiReadMutex);
+    const bool recent = TimelineToLower(mode) != L"all";
+    TiSequenceSnapshot page;
+    bool cursorReset = false;
+    if (recent)
+    {
+        const size_t fetch = maxAdd == 0 ? 0 : maxAdd + (std::min)(size_t{256}, SIZE_MAX - maxAdd);
+        page = subscriber.RecentAfterSequenceWithStatus(TiRing.Cursor, fetch);
+        if (page.CursorAhead)
+        {
+            cursorReset = true;
+            page = subscriber.RecentAfterSequenceWithStatus(0, fetch);
+        }
+    }
+    else
+    {
+        page.Records = subscriber.Recent(maxAdd, false);
+    }
+
+    std::lock_guard<std::mutex> lock(Mutex);
+    TimelineIngestResult result;
+    result.TiRingRecords = page.Records.size();
+    const uint64_t beforeDropped = DroppedEvents;
+    if (recent)
+    {
+        if (cursorReset)
+        {
+            ++TiRing.CursorResets;
+            TiRing.Cursor = 0;
+            TiRingTimestamp = 0;
+            result.Warnings.push_back(L"TI cursor exceeded the last assigned sequence. Started a new baseline.");
+        }
+        if (TiRing.Sampled && TiRing.Generation != 0 && TiRing.Generation != page.Generation)
+        {
+            ++TiRing.GenerationChanges;
+            result.Warnings.push_back(L"The TI subscriber generation changed between recent reads.");
+        }
+        // The ring contains a contiguous suffix of assigned sequences. On
+        // an empty ring the assigned high-water mark still witnesses a clear.
+        const uint64_t unavailableThrough = page.EarliestAvailableSequence == 0 ?
+            page.LatestAssignedSequence : page.EarliestAvailableSequence - 1;
+        // The subscriber treats zero as a first read. A prior empty poll
+        // explicitly anchored at zero can still witness later evictions.
+        const uint64_t missing = TiRing.Cursor == 0 ? unavailableThrough : page.MissingBeforeFirst;
+        if (TiRing.Sampled && !cursorReset && missing != 0)
+        {
+            TiRing.MissingSequences += (std::min)(missing, UINT64_MAX - TiRing.MissingSequences);
+            result.Warnings.push_back(L"TI recent ring sequences " + std::to_wstring(TiRing.Cursor + 1) +
+                L" through " + std::to_wstring(unavailableThrough) + L" are no longer available.");
+        }
+        TiRing.Sampled = true;
+        TiRing.Generation = page.Generation;
+        TiRing.Cursor = (std::max)(TiRing.Cursor, unavailableThrough);
+    }
+    for (const auto& item : page.Records)
+    {
+        if (maxAdd && result.Added >= maxAdd) { break; }
+        if (AddTiRecordLocked(item, mode)) { ++result.Added; }
+        ++result.SourceRecords;
+        if (recent)
+        {
+            TiRing.Cursor = item.Sequence;
+            TiRingTimestamp = (std::max)(TiRingTimestamp, item.Timestamp);
+        }
+    }
+    if (recent && (page.HasMore || result.SourceRecords < page.Records.size()))
+    {
+        result.Warnings.push_back(L"More retained TI records follow the recent cursor.");
+    }
+    result.Dropped = DroppedEvents - beforeDropped;
+    return result;
+}
+
+bool TimelineStore::AddTiRecordLocked(const TiEventRecord& item, const std::wstring& mode)
+{
+    TimelineEvent event = {};
+    event.TimestampFileTime = item.Timestamp;
+    event.Source = L"ti";
+    event.Domain = L"threat-intelligence";
+    event.Action = TiTaskText(item);
+    event.ProcessId = item.ProcessId;
+    event.ThreadId = item.ThreadId;
+    event.TargetProcessId = item.TargetProcessId;
+    event.Entity = event.Action;
+    event.Summary = event.Action;
+    if (!item.ImagePath.empty())
+    {
+        event.Summary += L" image=" + item.ImagePath;
+    }
+    if (item.TargetProcessId != 0)
+    {
+        event.Summary += L" target_pid=" + std::to_wstring(item.TargetProcessId);
+    }
+
+    TiTimelineClassification classification = ClassifyTiTimelineEvent(item);
+    event.Risk = classification.Risk;
+    event.Confidence = item.DecodedByTdh ? L"tdh-decoded" : L"raw";
+    event.Evidence[L"mode"] = mode;
+    event.Evidence[L"ti_action"] = event.Action;
+    event.Evidence[L"classification"] = classification.Category;
+    event.Evidence[L"classification_reason"] = classification.Reason;
+    event.Evidence[L"task_id"] = std::to_wstring(static_cast<uint32_t>(item.TaskId));
+    event.Evidence[L"level"] = std::to_wstring(static_cast<uint32_t>(item.Level));
+    event.Evidence[L"opcode"] = std::to_wstring(static_cast<uint32_t>(item.Opcode));
+    event.Evidence[L"channel"] = std::to_wstring(static_cast<uint32_t>(item.Channel));
+    if (item.Sequence != 0)
+    {
+        event.Evidence[L"ti_sequence"] = std::to_wstring(item.Sequence);
+    }
+    if (item.Keyword != 0)
+    {
+        event.Evidence[L"keyword"] = HexU64(item.Keyword);
+    }
+    AddEvidenceIfPresent(&event.Evidence, L"task_name", item.TaskName);
+    AddEvidenceIfPresent(&event.Evidence, L"opcode_name", item.OpcodeName);
+    AddEvidenceIfPresent(&event.Evidence, L"image_path", item.ImagePath);
+    AddEvidenceIfPresent(&event.Evidence, L"target_image", item.TargetImageBase);
+    AddEvidenceIfPresent(&event.Evidence, L"raw_payload_hex", item.RawPayloadHex);
+
+    event.Evidence[L"payload_field_count"] = std::to_wstring(item.Payload.size());
+    for (size_t index = 0; index < item.Payload.size(); ++index)
+    {
+        std::wstring key = L"payload." + item.Payload[index].Name;
+        if (!item.Payload[index].Value.empty())
+        {
+            event.Evidence[key] = item.Payload[index].Value;
+        }
+        if (!item.Payload[index].TypeName.empty())
+        {
+            event.Evidence[L"payload_type." + item.Payload[index].Name] = item.Payload[index].TypeName;
+        }
+    }
+
+    // Only the subscriber's typed header generation can grant access.
+    // TargetProcessId comes from payload interpretation and is a distinct role.
+    const ObservationIdentity lifetime{item.ProcessBootId, item.ProcessId, item.ProcessCreateTime};
+    const bool qualified = IsRetainedProcessLifetime(lifetime) && item.Timestamp >= lifetime.CreateTime;
+    const bool localHeader = qualified && lifetime.BootId == ObservationBootId();
+    return AddEventLocked(std::move(event), localHeader ? TimelineOrigin::EtwHeader : TimelineOrigin::EtwUnbound,
+        qualified ? &lifetime : nullptr);
 }
 
 TimelineIngestResult TimelineStore::IngestThreatIntel(
@@ -2889,74 +3036,7 @@ TimelineIngestResult TimelineStore::IngestThreatIntel(
 
         ++result.SourceRecords;
 
-        TimelineEvent event = {};
-        event.TimestampFileTime = item.Timestamp;
-        event.Source = L"ti";
-        event.Domain = L"threat-intelligence";
-        event.Action = TiTaskText(item);
-        event.ProcessId = item.ProcessId;
-        event.ThreadId = item.ThreadId;
-        event.TargetProcessId = item.TargetProcessId;
-        event.Entity = event.Action;
-        event.Summary = event.Action;
-        if (!item.ImagePath.empty())
-        {
-            event.Summary += L" image=" + item.ImagePath;
-        }
-        if (item.TargetProcessId != 0)
-        {
-            event.Summary += L" target_pid=" + std::to_wstring(item.TargetProcessId);
-        }
-
-        TiTimelineClassification classification = ClassifyTiTimelineEvent(item);
-        event.Risk = classification.Risk;
-        event.Confidence = item.DecodedByTdh ? L"tdh-decoded" : L"raw";
-        event.Evidence[L"mode"] = mode;
-        event.Evidence[L"ti_action"] = event.Action;
-        event.Evidence[L"classification"] = classification.Category;
-        event.Evidence[L"classification_reason"] = classification.Reason;
-        event.Evidence[L"task_id"] = std::to_wstring(static_cast<uint32_t>(item.TaskId));
-        event.Evidence[L"level"] = std::to_wstring(static_cast<uint32_t>(item.Level));
-        event.Evidence[L"opcode"] = std::to_wstring(static_cast<uint32_t>(item.Opcode));
-        event.Evidence[L"channel"] = std::to_wstring(static_cast<uint32_t>(item.Channel));
-        if (item.Sequence != 0)
-        {
-            event.Evidence[L"ti_sequence"] = std::to_wstring(item.Sequence);
-        }
-        if (item.Keyword != 0)
-        {
-            event.Evidence[L"keyword"] = HexU64(item.Keyword);
-        }
-        AddEvidenceIfPresent(&event.Evidence, L"task_name", item.TaskName);
-        AddEvidenceIfPresent(&event.Evidence, L"opcode_name", item.OpcodeName);
-        AddEvidenceIfPresent(&event.Evidence, L"image_path", item.ImagePath);
-        AddEvidenceIfPresent(&event.Evidence, L"target_image", item.TargetImageBase);
-        AddEvidenceIfPresent(&event.Evidence, L"raw_payload_hex", item.RawPayloadHex);
-
-        event.Evidence[L"payload_field_count"] = std::to_wstring(item.Payload.size());
-        for (size_t index = 0; index < item.Payload.size(); ++index)
-        {
-            std::wstring key = L"payload." + item.Payload[index].Name;
-            if (!item.Payload[index].Value.empty())
-            {
-                event.Evidence[key] = item.Payload[index].Value;
-            }
-            if (!item.Payload[index].TypeName.empty())
-            {
-                event.Evidence[L"payload_type." + item.Payload[index].Name] = item.Payload[index].TypeName;
-            }
-        }
-
-        // Only the subscriber's typed header generation can grant access.
-        // TargetProcessId comes from payload interpretation and is a distinct role.
-        const ObservationIdentity lifetime{item.ProcessBootId, item.ProcessId, item.ProcessCreateTime};
-        const bool qualified = IsRetainedProcessLifetime(lifetime) && item.Timestamp >= lifetime.CreateTime;
-        const bool localHeader = qualified && lifetime.BootId == ObservationBootId();
-        if (AddEventLocked(std::move(event), localHeader ? TimelineOrigin::EtwHeader : TimelineOrigin::EtwUnbound,
-                qualified ? &lifetime : nullptr))
-        {
-            ++result.Added;
-        }
+        if (AddTiRecordLocked(item, mode)) { ++result.Added; }
 
         if (item.Sequence > maxSequence)
         {
@@ -3757,6 +3837,7 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
         std::lock_guard<std::mutex> lock(Mutex);
         result.TimelineEvents = Events.size();
         result.TimelineDropped = DroppedEvents;
+        result.TiRing = TiRing;
         for (const auto& event : Events)
         {
             if (!TimelineEventMatchesReconcile(event, options)) { continue; }
@@ -3775,6 +3856,10 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
         }
     }
     result.ComparedEvents = events.size();
+    const bool tiInScope = (source.empty() || source == L"ti") &&
+        (options.Domain.empty() || TimelineToLower(options.Domain) == L"threat-intelligence");
+    const bool tiMissing = tiInScope && result.TiRing.MissingSequences != 0;
+    const bool tiDiscontinuous = tiInScope && (result.TiRing.GenerationChanges || result.TiRing.CursorResets);
     for (const auto& event : events)
     {
         const auto reportEvent = [&](const wchar_t* kind, const wchar_t* confidence, const wchar_t* summary,
@@ -3891,10 +3976,17 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
             else
             {
                 finding.Kind = L"snapshot-record-without-event";
-                finding.Confidence = result.LiveDropped || result.TimelineDropped ? L"loss-limited" : L"no-live-event";
+                finding.Confidence = result.LiveDropped || result.TimelineDropped || tiMissing ? L"loss-limited" :
+                    tiDiscontinuous ? L"source-discontinuous" : L"no-live-event";
                 finding.Summary = L"selected events lack a candidate for one or more reported endpoints";
                 if (result.LiveDropped) { finding.Evidence[L"live_dropped"] = std::to_wstring(result.LiveDropped); }
                 if (result.TimelineDropped) { finding.Evidence[L"timeline_dropped"] = std::to_wstring(result.TimelineDropped); }
+                if (tiMissing) { finding.Evidence[L"ti_ring_missing_sequences"] = std::to_wstring(result.TiRing.MissingSequences); }
+                if (tiDiscontinuous)
+                {
+                    finding.Evidence[L"ti_generation_changes"] = std::to_wstring(result.TiRing.GenerationChanges);
+                    finding.Evidence[L"ti_cursor_resets"] = std::to_wstring(result.TiRing.CursorResets);
+                }
             }
         }
         retainFinding(std::move(finding));
@@ -3904,6 +3996,8 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     {
         result.Warnings.push_back(L"Event loss or timeline eviction limits coverage of the selected records.");
     }
+    if (tiMissing) { result.Warnings.push_back(L"Some assigned TI ring sequences were unavailable to the recent reader."); }
+    if (tiDiscontinuous) { result.Warnings.push_back(L"TI recent reads span a subscriber generation change or sequence reset."); }
     for (const auto& item : document.DomainWarnings)
     {
         for (const std::wstring& warning : item.second)
@@ -4256,6 +4350,7 @@ TimelineStats TimelineStore::GetStats(TimelineScanBudget* budget) const
     stats.Capacity = MaxEvents;
     stats.NextEventId = NextEventId;
     stats.Dropped = DroppedEvents;
+    stats.TiRing = TiRing;
     for (const TimelineEvent& event : Events)
     {
         if (budget && !budget->Visit()) { break; }

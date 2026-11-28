@@ -1749,6 +1749,12 @@ function renderSummary(events) {
   if (status.dropped) {
     warnings.push("Timeline store reports dropped events. Treat this dashboard as partial evidence.");
   }
+  if (status.tiRecentRing && status.tiRecentRing.missingSequences) {
+    warnings.push("Assigned TI sequences unavailable to the recent reader: " + status.tiRecentRing.missingSequences);
+  }
+  if (status.tiRecentRing && (status.tiRecentRing.generationChanges || status.tiRecentRing.cursorResets)) {
+    warnings.push("TI recent reads span a subscriber generation change or sequence reset.");
+  }
   if (live.dropped) {
     warnings.push("Kernel live ring reports dropped events. Live evidence is partial.");
   }

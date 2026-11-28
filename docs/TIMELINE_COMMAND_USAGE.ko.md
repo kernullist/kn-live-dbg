@@ -129,6 +129,23 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 같은 공통 field는 `memory_address`, `allocation_size`, `protection`,
 `desired_access`, `start_address` 같은 표준 key로도 승격된다.
 
+### TI 링에서 놓친 순번 확인
+
+`!timeline status`와 `!timeline reconcile snapshot`의 JSON에는
+`tiRecentRing`이 나온다. 첫 `recent` 읽기는 빈 링에서도 기준점을 잡는다.
+`missingSequences`는 이후 읽기 전에 링에서 사라진 순번의 누계다.
+`generationChanges`는 읽기 사이에 확인한 구독 세대 변경 횟수다.
+커서가 마지막 발급 순번보다 앞서면 `cursorResets`를 늘리고 현재 링에
+남은 첫 레코드부터 다시 읽는다.
+
+`!timeline ingest ti all /limit 1`로 최신 한 건을 다시 읽은 뒤에도
+`recent`는 기존 위치에서 이어진다. 대시보드 새로 고침과
+`!timeline update recent`도 이 위치를 공유한다. `!timeline clear`는
+커서와 누계를 초기화한다. 스냅샷 대조에 TI가 포함되면 누락 순번이 있는
+경우 미발견 결과에 `loss-limited`가 붙는다. 누락 순번 없이 세대 변경이나
+커서 초기화만 관측됐다면 `source-discontinuous`가 붙는다. 라이브 콜백만
+선택한 대조에는 해당 소스의 손실 근거를 적용한다.
+
 ### 이 컨트롤러의 TI 요청 확인
 
 ```text
