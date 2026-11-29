@@ -2,6 +2,7 @@
 
 #include "DeviceClient.h"
 #include "SymbolEngine.h"
+#include "TiSessionLoss.h"
 
 #include <cstdint>
 #include <string>
@@ -126,6 +127,7 @@ struct EtwTiCrossInput
     bool TraceExitAfterStopRequest = false;
     uint32_t TraceExitStatus = 0;
     uint64_t EventsLost = 0;
+    TiSessionLoss SessionLoss;
     uint64_t ConsumerMissingSequence = 0;
     // Set only for independently established activity covered by this session.
     bool ExpectedActivityKnown = false;
@@ -143,6 +145,7 @@ struct EtwTiCrossResult
     uint64_t EventsReceived = 0;
     uint64_t EventsDropped = 0;
     uint64_t EventsLost = 0;
+    TiSessionLoss SessionLoss;
     uint64_t ConsumerMissingSequence = 0;
     uint64_t ElapsedSeconds = 0;
     uint64_t SecondsSinceLastEvent = 0;

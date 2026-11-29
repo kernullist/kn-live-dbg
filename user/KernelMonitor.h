@@ -164,6 +164,7 @@ struct KmonStats
     uint64_t CollectorMaxGapMs = 0;
     uint64_t CollectionLost = 0;
     uint64_t TiSessionLost = 0;
+    bool TiSessionLossSampled = false;
     uint64_t CaptureQueued = 0;
     uint64_t EvidenceQueued = 0;
     uint64_t EvidenceWritten = 0;
@@ -806,7 +807,10 @@ private:
     std::atomic<uint64_t> CollectorLastMs{0};
     std::atomic<uint64_t> CollectorMaxGapMs{0};
     std::atomic<uint64_t> CollectionLost{0};
-    std::atomic<uint64_t> TiSessionLost{0};
+    // Native ETW returns a ULONG, leaving this value available for an unknown count.
+    static constexpr uint64_t UnknownTiSessionLoss = UINT64_MAX;
+    std::atomic<uint64_t> TiSessionLost{UnknownTiSessionLoss};
+    void AddTiSessionLossEvidence(KmonEvent& event) const;
     std::atomic<bool> TiAvailable{false};
     std::atomic<uint64_t> CaptureQueued{0};
     std::atomic<uint64_t> CaptureFailed{0};

@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include "TiSessionLoss.h"
 
 #include <atomic>
 #include <array>
@@ -121,12 +122,14 @@ struct TiSubscriberStats
     uint32_t LastLogError = 0;
     uint64_t LogBytesWritten = 0;
     uint32_t LogRotations = 0;
-    uint64_t EventsLost = 0;          // ETW session lost-event counter
+    uint64_t EventsLost = 0;          // Last sampled session count, zero when unavailable.
+    TiSessionLoss SessionLoss;
     uint64_t MatchAnyKeyword = 0;
     uint64_t MatchAllKeyword = 0;
     uint64_t StartTickMs = 0;          // GetTickCount64 at Start
     uint64_t LastEventTickMs = 0;
     TiTraceLifecycle Trace;
+    bool Active = false;
     uint64_t EarliestAvailableSequence = 0;
     uint64_t LatestAssignedSequence = 0;
 };
@@ -145,7 +148,6 @@ struct TiSubscriberStatsAtomic
     std::atomic<uint32_t> LastLogError{0};
     std::atomic<uint64_t> LogBytesWritten{0};
     std::atomic<uint32_t> LogRotations{0};
-    std::atomic<uint64_t> EventsLost{0};
     std::atomic<uint64_t> StartTickMs{0};
     std::atomic<uint64_t> LastEventTickMs{0};
 };
@@ -219,7 +221,7 @@ public:
         std::map<std::wstring, uint64_t>* byImageBase,
         size_t* totalCounted) const;
 
-    TiSubscriberStats SnapshotStats() const;
+    TiSubscriberStats SnapshotStats(bool refreshSessionLoss = false) const;
     TiOptions CurrentOptions() const;
 
     // Drain the bounded print queue used by '!ti watch'. Caller polls this
@@ -246,6 +248,8 @@ private:
     void ProcessTraceThread(TRACEHANDLE processHandle, uint64_t generation);
     bool StopLocked(std::wstring* error);
     bool ReleaseSessionLocked(std::wstring* error);
+    void PollSessionLossLocked() const;
+    void ObserveSessionLossLocked(TiLossRequest request, ULONG status, const EVENT_TRACE_PROPERTIES& properties) const;
     void RecordObserverAction(TiObserverRequest request, uint64_t started, ULONG status, bool mismatch = false);
     bool DecodeEvent(PEVENT_RECORD eventRecord, TiEventRecord* out);
     bool DecodePayloadViaTdh(PEVENT_RECORD eventRecord, TiEventRecord* out);
@@ -275,6 +279,8 @@ private:
     // ETW session handles.
     TRACEHANDLE SessionHandle = 0;          // from StartTraceW
     GUID SessionGuid{};                     // captured on successful acquisition
+    mutable TiSessionLoss SessionLoss;      // protected by StateMutex across generations
+    mutable uint64_t LastSessionLossTick = 0;
     TRACEHANDLE ProcessHandle = INVALID_PROCESSTRACE_HANDLE;  // from OpenTraceW
     std::wstring SessionName;
     // StateMutex serializes control calls and their bounded receipts. The

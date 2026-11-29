@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## TI session loss on a private Windows ETW provider
+
+On 2026-11-29 an in-process provider issued five numbered writes on each of
+two processors to a private file session with 4 KiB buffers. The control
+delivered all ten writes. In a second session, one 16 KiB write on CPU 0 and
+two on CPU 1 returned `ERROR_MORE_DATA`. The live query and successful stop
+both reported three lost events and zero lost file or real-time buffers.
+The saved file header reported three lost events. Windows `tracerpt` and an
+independent `OpenTraceW` reader agreed on the seven surviving IDs and their
+processor values. The consumer buffer callback field used at `9eb0097` stayed
+zero in both sessions. Microsoft designates that field as unused.
+[Consumer buffer structure](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_logfilew)
+
+The CPU breakdown came from binding the writer thread and recording each
+write result. The controller returned session totals. These file and
+in-process cases do not measure delivery from the protected TI provider.
+[Interpreting TI session loss](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
+The Release x64 subscriber also read zero before a private provider wrote
+one oversized event and one small event. Its next query and final stop each
+reported one lost event. Scripted controller responses checked truncated
+returns, a mismatched session GUID and removal of the previous sample
+when a new start failed. KMON used six as its first measured count, added
+two at eight, and started a new baseline in the next generation. The console suite passed
+570 checks, the timeline suite 55 and the MCP tools, observe and HTTP suites
+154, 98 and 29. Each of five stream configurations passed 3,102 command
+checks, including the unmeasured TI status, and 12 offline output checks passed.
+
 ## Kernel ring loss status in snapshot reconciliation
 
 On 2026-11-29 a local comparison supplied one kernel image row and one

@@ -678,6 +678,9 @@
     <ClInclude Include="ThreatIntelSubscriber.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TiSessionLoss.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="ClrMethodEvent.h">
       <Filter>Header Files</Filter>
     </ClInclude>

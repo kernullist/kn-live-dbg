@@ -761,6 +761,15 @@ static int RunCommandAuditSelfTest()
             reply.Output.find(L"[timeline.reconcile.live] driver device is not open") != std::wstring::npos,
             L"reconcile reports an unopened device as an unavailable loss count");
     }
+    {
+        const auto reply = run(L"!ti status");
+        const auto stats = GetTiSubscriberInstance().SnapshotStats();
+        const auto json = BuildMcpTiStatsJson(stats);
+        check(reply.Error.empty() && reply.Output.find(L"etw_lost=unknown") != std::wstring::npos &&
+            !stats.SessionLoss.HasSample() && json.find(L"\"tiSessionLoss\":" + BuildTiSessionLossJson(stats.SessionLoss)) != json.npos &&
+            json.find(L"\"eventsLost\":null") != json.npos && json.find(L"\"lastWin32\":null") != json.npos,
+            L"TI console and MCP retain the unmeasured session state");
+    }
     std::vector<std::wstring> targetOptions{L"--observe", L"--principal-target", fingerprint, L"ti", boot, L"73", L"100", L"--target-ttl", L"2"};
     check(commandinput::ParseListenerOptions(targetOptions, 0, false, 51766, &listen, &error) && listen.Principals.size() == 1 &&
         listen.Principals[0].Target && listen.Principals[0].Target->SameCanonicalKey({boot, 73, 100}) &&

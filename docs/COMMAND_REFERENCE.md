@@ -2486,9 +2486,16 @@ the controller's requests and their original Win32 results. For example,
 Win32 `ERROR_MORE_DATA` on a stop means ETW stopped the session and had more
 properties to return. [Windows ControlTraceW contract](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-controltracew)
 
-`KnLiveDbg.exe --self-test ti-ownership` exercises the controller with scripted
-errors and a provider-free private Windows logger. It checks foreign-session
-survival, rollback, same-name replacement and the serialized timeline receipts.
+`!ti status` queries the owned ETW session for lost events, lost file buffers
+and lost real-time buffers. The MCP resource `kn://ti/stats` and the structured
+`!etw ti-cross` result expose the measurement as `tiSessionLoss`. A query or
+stop can fail after a successful sample. In that case the counts keep their
+sample time and the latest request retains its Win32 result.
+[Reading TI session loss](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
+`KnLiveDbg.exe --self-test ti-ownership` checks collisions, rollback,
+same-name replacement and the serialized timeline receipts. A separate private
+session tests a fixture provider's write, the live counter and the final stop.
 
 Live callback start, stop and ring clear use the same observer commands. A
 matching driver returns ordered callback calls, their raw NTSTATUS values and

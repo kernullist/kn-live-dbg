@@ -163,6 +163,21 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 손실 판단에 쓰인다. 한 번 읽은 카운터로는 대조 구간 전체에서 콜백이
 활성 상태였는지 확인할 수 없다.
 
+### TI 세션의 손실 확인
+
+`!ti status`는 소유한 ETW 세션 핸들로 카운터를 읽고 반환된 GUID를 확인한다.
+`tiSessionLoss`의 `eventsLost`는 손실 이벤트 건수, `logBuffersLost`는 파일에
+기록하지 못한 버퍼 수, `realTimeBuffersLost`는 실시간 전달 중 손실된 버퍼 수다.
+해당 구독 세대에서 처음으로 완전한 응답을 받을 때까지 세 수치는 `null`이다.
+`sample`은 값을 얻은 요청이 조회인지 중지인지 나타낸다. 이후 요청이 실패하면
+기존 값과 측정 시각을 보존하고 `lastRequest`, `lastWin32`, `identityMismatch`에
+최근 시도 결과를 남긴다. 두 시각은 UTC FILETIME의 10진 문자열이다.
+[Windows 세션 카운터](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_properties)
+
+백그라운드 조회는 최대 1초 동안 측정값을 공유한다. KMON은 세대별 첫 측정값을
+기준으로 이후의 증가분을 이벤트 손실 합계에 더한다. 파일·실시간 버퍼 손실,
+TI 링에서 사라진 순번, 개별 CPU에서 실패한 쓰기는 각각 별도로 확인한다.
+
 ### 이 컨트롤러의 TI 요청 확인
 
 ```text

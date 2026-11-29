@@ -223,7 +223,7 @@ void KernelMonitor::ResetPipeline()
     CollectorLastMs.store(0);
     CollectorMaxGapMs.store(0);
     CollectionLost.store(0);
-    TiSessionLost.store(0);
+    TiSessionLost.store(UnknownTiSessionLoss);
     TiAvailable.store(false);
     CaptureQueued.store(0);
     CaptureFailed.store(0);
@@ -2032,7 +2032,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
         event.Evidence[L"interval_end_ms"] = std::to_wstring(now);
         event.Evidence[L"collector_last_ms"] = std::to_wstring(CollectorLastMs.load());
         event.Evidence[L"collector_max_gap_ms"] = std::to_wstring(CollectorMaxGapMs.load());
-        event.Evidence[L"ti_session_lost"] = std::to_wstring(TiSessionLost.load());
+        AddTiSessionLossEvidence(event);
         event.Evidence[L"source_continuity_lost"] = std::to_wstring(CollectionLost.load());
         event.Evidence[L"ti_analysis_dropped"] = std::to_wstring(CollectedTi.Loss());
         event.Evidence[L"live_analysis_dropped"] = std::to_wstring(CollectedLive.Loss());
@@ -3780,6 +3780,32 @@ bool KmonPipelineSelfTest()
                 if (!preserved) { std::fprintf(stderr, "FAIL live source backpressure/shutdown capacity=%zu\n", sourceCapacity); }
                 ok = preserved && ok;
                 for (const auto& path : pressure.SessionLogPaths()) { DeleteFileW(path.c_str()); }
+            }
+            {
+                auto lossMonitor = std::make_unique<KernelMonitor>();
+                TiSubscriber lossSource;
+                lossSource.TraceLifecycle.Generation = lossSource.SessionLoss.Generation = 4;
+                const auto agree = [&](bool sampled, uint64_t total, uint64_t delta) {
+                    lossMonitor->CollectTiPage(&lossSource);
+                    const auto stats = lossMonitor->SnapshotStats();
+                    return stats.TiSessionLossSampled == sampled && stats.TiSessionLost == total && stats.CollectionLost == delta;
+                };
+                bool matched = agree(false, 0, 0);
+                lossSource.SessionLoss.Sample = lossSource.SessionLoss.Attempt = TiLossRequest::Query;
+                lossSource.SessionLoss.Events = 6;
+                matched &= agree(true, 6, 0);
+                lossSource.SessionLoss.Events = 8;
+                matched &= agree(true, 8, 2);
+                lossSource.SessionLoss.Win32Status = ERROR_MORE_DATA;
+                matched &= agree(true, 8, 2);
+                lossSource.SessionLoss = {};
+                lossSource.TraceLifecycle.Generation = lossSource.SessionLoss.Generation = 5;
+                matched &= agree(false, 0, 2);
+                lossSource.SessionLoss.Sample = lossSource.SessionLoss.Attempt = TiLossRequest::Query;
+                lossSource.SessionLoss.Events = 1;
+                matched &= agree(true, 1, 2);
+                if (!matched) { std::fprintf(stderr, "FAIL TI session loss baselines across failed reads and generations\n"); }
+                ok &= matched;
             }
             for (const size_t sourceCapacity : {4096u, 1024u})
             {

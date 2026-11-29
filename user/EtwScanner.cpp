@@ -1973,7 +1973,8 @@ bool EtwScanner::BuildTiCrossView(const EtwTiCrossInput& input, EtwTiCrossResult
         result->TiActive = input.TiActive;
         result->EventsReceived = input.EventsReceived;
         result->EventsDropped = input.EventsDropped;
-        result->EventsLost = input.EventsLost;
+        result->SessionLoss = input.SessionLoss;
+        result->EventsLost = input.SessionLoss.HasSample() ? input.SessionLoss.Events : input.EventsLost;
         result->ConsumerMissingSequence = input.ConsumerMissingSequence;
 
         if (input.TraceStateKnown && input.TraceExitStatusKnown && !input.TraceThreadRunning)
@@ -2025,7 +2026,11 @@ bool EtwScanner::BuildTiCrossView(const EtwTiCrossInput& input, EtwTiCrossResult
                 L"ring evictions are retention pressure; consumer loss is measured by sequence gaps");
         }
 
-        if (input.EventsLost != 0 || input.ConsumerMissingSequence != 0)
+        if (!input.SessionLoss.LatestSucceeded())
+        {
+            result->Warnings.push_back(L"The current ETW session loss counters are unavailable.");
+        }
+        if (result->EventsLost || input.SessionLoss.LogBuffers || input.SessionLoss.RealTimeBuffers || input.ConsumerMissingSequence)
         {
             result->Status = L"loss_observed";
             result->Reason = L"ETW loss or this consumer's sequence gap was observed; counts are cumulative";
@@ -2054,6 +2059,13 @@ bool EtwScanner::BuildTiCrossView(const EtwTiCrossInput& input, EtwTiCrossResult
 
         if (expectedWindow && (!validLastEvent || input.LastEventTickMs < input.ExpectedActivitySinceTickMs))
         {
+            if (!input.SessionLoss.LatestSucceeded())
+            {
+                result->Status = L"unknown";
+                result->Reason = L"expected activity was not received and the session loss counters are unavailable";
+                ok = true;
+                break;
+            }
             result->Status = L"expected_activity_missing";
             result->Reason = L"no event followed independently established TI-generating activity";
             result->Notes.push_back(
@@ -2128,6 +2140,11 @@ bool EtwTiCrossSelfTest()
     input.LastEventTickMs = 2000;
     input.ExpectedActivityKnown = true;
     input.ExpectedActivitySinceTickMs = 3000;
+    if (!expect(L"unknown")) { return false; }
+    input.SessionLoss.Attempt = input.SessionLoss.Sample = TiLossRequest::Query;
+    input.SessionLoss.RealTimeBuffers = 2;
+    if (!expect(L"loss_observed") || result.EventsLost != 0) { return false; }
+    input.SessionLoss.RealTimeBuffers = 0;
     if (!expect(L"expected_activity_missing"))
     {
         return false;
@@ -2208,6 +2225,7 @@ std::wstring BuildEtwTiCrossJson(const EtwTiCrossResult& result)
     out += L",\"eventsReceived\":" + std::to_wstring(result.EventsReceived);
     out += L",\"eventsDropped\":" + std::to_wstring(result.EventsDropped);
     out += L",\"eventsLost\":" + std::to_wstring(result.EventsLost);
+    out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(result.SessionLoss);
     out += L",\"consumerMissingSequence\":" + std::to_wstring(result.ConsumerMissingSequence);
     out += L",\"elapsedSeconds\":" + std::to_wstring(result.ElapsedSeconds);
     out += L",\"secondsSinceLastEvent\":" + std::to_wstring(result.SecondsSinceLastEvent);

@@ -367,6 +367,22 @@ namespace
         return ss.str();
     }
 
+    struct TiControlBuffer
+    {
+        EVENT_TRACE_PROPERTIES Properties{};
+        wchar_t Logger[1025]{};
+        wchar_t File[1025]{};
+
+        void Prepare()
+        {
+            Properties = {};
+            Properties.Wnode.BufferSize = sizeof(*this);
+            Properties.LoggerNameOffset = offsetof(TiControlBuffer, Logger);
+            Properties.LogFileNameOffset = offsetof(TiControlBuffer, File);
+            Logger[0] = File[0] = L'\0';
+        }
+    };
+
     bool BuildRealtimeSessionProperties(
         const std::wstring& sessionName,
         std::vector<uint8_t>* blob)
@@ -605,6 +621,9 @@ bool TiSubscriber::Start(const TiOptions& options, std::wstring* error)
         std::lock_guard<std::mutex> ringLock(RingMutex);
         TraceLifecycle.FirstSequence = NextRingSequence;
     }
+    SessionLoss = {};
+    SessionLoss.Generation = generation;
+    LastSessionLossTick = 0;
     const auto setStartStatus = [&](uint32_t status)
     {
         std::lock_guard<std::mutex> traceLock(TraceMutex);
@@ -669,7 +688,6 @@ bool TiSubscriber::Start(const TiOptions& options, std::wstring* error)
     Stats.LastLogError.store(0);
     Stats.LogBytesWritten.store(0);
     Stats.LogRotations.store(0);
-    Stats.EventsLost.store(0);
     Stats.StartTickMs.store(GetTickCount64());
     Stats.LastEventTickMs.store(0);
 
@@ -823,24 +841,11 @@ bool TiSubscriber::ReleaseSessionLocked(std::wstring* error)
     if (!SessionHandle) { return true; }
     // Query by handle, with independent room for both strings written by ETW.
     // A public logger name, or a handle left by a failed start, conveys no ownership.
-    struct ControlBuffer
-    {
-        EVENT_TRACE_PROPERTIES Properties{};
-        wchar_t Logger[1025]{};
-        wchar_t File[1025]{};
-    } buffer;
-    auto prepare = [&]()
-    {
-        buffer.Properties = {};
-        buffer.Properties.Wnode.BufferSize = sizeof(buffer);
-        buffer.Properties.Wnode.Guid = SessionGuid;
-        buffer.Logger[0] = buffer.File[0] = L'\0';
-        buffer.Properties.LoggerNameOffset = offsetof(ControlBuffer, Logger);
-        buffer.Properties.LogFileNameOffset = offsetof(ControlBuffer, File);
-    };
-    prepare();
+    TiControlBuffer buffer;
+    buffer.Prepare();
     auto started = TiActionTime();
     ULONG status = ControlSession(SessionHandle, nullptr, &buffer.Properties, EVENT_TRACE_CONTROL_QUERY);
+    ObserveSessionLossLocked(TiLossRequest::Query, status, buffer.Properties);
     const bool mismatch = status == ERROR_SUCCESS && !IsEqualGUID(buffer.Properties.Wnode.Guid, SessionGuid);
     RecordObserverAction(TiObserverRequest::QuerySession, started, status, mismatch);
     if (mismatch)
@@ -852,10 +857,11 @@ bool TiSubscriber::ReleaseSessionLocked(std::wstring* error)
     bool released = status == ERROR_WMI_INSTANCE_NOT_FOUND;
     if (status == ERROR_SUCCESS)
     {
-        prepare();
+        buffer.Prepare();
         started = TiActionTime();
         status = ControlSession(SessionHandle, nullptr, &buffer.Properties, EVENT_TRACE_CONTROL_STOP);
-        RecordObserverAction(TiObserverRequest::StopSession, started, status);
+        ObserveSessionLossLocked(TiLossRequest::Stop, status, buffer.Properties);
+        RecordObserverAction(TiObserverRequest::StopSession, started, status, SessionLoss.IdentityMismatch);
         // For STOP, ERROR_MORE_DATA describes the returned properties. ETW has
         // already stopped the session. The same code on QUERY is inconclusive.
         released = status == ERROR_SUCCESS || status == ERROR_MORE_DATA || status == ERROR_WMI_INSTANCE_NOT_FOUND;
@@ -929,7 +935,6 @@ ULONG WINAPI TiSubscriber::BufferCallbackThunk(PEVENT_TRACE_LOGFILEW buffer)
         return TRUE;
     }
     TiSubscriber* self = reinterpret_cast<TiSubscriber*>(buffer->Context);
-    self->Stats.EventsLost.store(buffer->EventsLost, std::memory_order_relaxed);
     return self->ProcessTraceShouldExit.load() ? FALSE : TRUE;
 }
 
@@ -1875,9 +1880,59 @@ void TiSubscriber::Histogram(
     }
 }
 
-TiSubscriberStats TiSubscriber::SnapshotStats() const
+void TiSubscriber::ObserveSessionLossLocked(TiLossRequest request, ULONG status, const EVENT_TRACE_PROPERTIES& properties) const
+{
+    LastSessionLossTick = GetTickCount64();
+    SessionLoss.Attempt = request;
+    SessionLoss.AttemptFileTime = TiActionTime();
+    SessionLoss.Win32Status = status;
+    SessionLoss.IdentityMismatch = status == ERROR_SUCCESS && !IsEqualGUID(properties.Wnode.Guid, SessionGuid);
+    if (!SessionLoss.LatestSucceeded()) { return; }
+    SessionLoss.Sample = request;
+    SessionLoss.SampleFileTime = SessionLoss.AttemptFileTime;
+    SessionLoss.Events = properties.EventsLost;
+    SessionLoss.LogBuffers = properties.LogBuffersLost;
+    SessionLoss.RealTimeBuffers = properties.RealTimeBuffersLost;
+}
+
+void TiSubscriber::PollSessionLossLocked() const
+{
+    TiControlBuffer buffer;
+    buffer.Prepare();
+    const ULONG status = ControlSession(SessionHandle, nullptr, &buffer.Properties, EVENT_TRACE_CONTROL_QUERY);
+    ObserveSessionLossLocked(TiLossRequest::Query, status, buffer.Properties);
+}
+
+std::wstring BuildTiSessionLossJson(const TiSessionLoss& loss)
+{
+    const auto source = [](TiLossRequest value) -> const wchar_t* {
+        if (value == TiLossRequest::Query) { return L"\"query\""; }
+        if (value == TiLossRequest::Stop) { return L"\"stop\""; }
+        return L"null";
+    };
+    const auto fileTime = [](uint64_t value) -> std::wstring {
+        return value ? L"\"" + std::to_wstring(value) + L"\"" : L"null";
+    };
+    const auto count = [&](uint32_t value) -> std::wstring {
+        return loss.HasSample() ? std::to_wstring(value) : L"null";
+    };
+    std::wstring out = L"{\"generation\":\"" + std::to_wstring(loss.Generation) + L"\",\"sample\":" + source(loss.Sample);
+    out += L",\"sampleFiletime\":" + fileTime(loss.SampleFileTime) + L",\"eventsLost\":" + count(loss.Events);
+    out += L",\"logBuffersLost\":" + count(loss.LogBuffers) + L",\"realTimeBuffersLost\":" + count(loss.RealTimeBuffers);
+    out += L",\"lastRequest\":"; out += source(loss.Attempt);
+    out += L",\"lastRequestFiletime\":" + fileTime(loss.AttemptFileTime) + L",\"lastWin32\":";
+    out += loss.Attempt == TiLossRequest::None ? L"null" : std::to_wstring(loss.Win32Status);
+    out += L",\"identityMismatch\":";
+    return out + (loss.IdentityMismatch ? L"true}" : L"false}");
+}
+
+TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
 {
     std::lock_guard<std::mutex> stateLock(StateMutex);
+    // Ingestion may request several pages in a single poll. Operator queries
+    // can read the controller again immediately.
+    if (SessionHandle && (refreshSessionLoss || SessionLoss.Attempt == TiLossRequest::None ||
+        GetTickCount64() - LastSessionLossTick >= 1000)) { PollSessionLossLocked(); }
     TiSubscriberStats s;
     s.EventsReceived = Stats.EventsReceived.load(std::memory_order_relaxed);
     s.EventsKept = Stats.EventsKept.load(std::memory_order_relaxed);
@@ -1889,7 +1944,8 @@ TiSubscriberStats TiSubscriber::SnapshotStats() const
     s.LastLogError = Stats.LastLogError.load(std::memory_order_relaxed);
     s.LogBytesWritten = Stats.LogBytesWritten.load(std::memory_order_relaxed);
     s.LogRotations = Stats.LogRotations.load(std::memory_order_relaxed);
-    s.EventsLost = Stats.EventsLost.load(std::memory_order_relaxed);
+    s.SessionLoss = SessionLoss;
+    s.EventsLost = SessionLoss.Events;
     s.MatchAnyKeyword = kThreatIntelMatchAnyKeyword;
     s.MatchAllKeyword = kThreatIntelMatchAllKeyword;
     s.StartTickMs = Stats.StartTickMs.load(std::memory_order_relaxed);
@@ -1897,6 +1953,7 @@ TiSubscriberStats TiSubscriber::SnapshotStats() const
     {
         std::lock_guard<std::mutex> traceLock(TraceMutex);
         s.Trace = TraceLifecycle;
+        s.Active = Active.load(std::memory_order_relaxed);
     }
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);

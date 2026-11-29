@@ -175,6 +175,23 @@ TI reader loss and timeline eviction determine whether the search was
 loss-limited. A single kernel status query covers the ring at the time of
 that query. It cannot verify callback coverage throughout the snapshot interval.
 
+### Read TI session loss
+
+`!ti status` reads the counters through the session handle and checks the
+returned GUID. In `tiSessionLoss`, `eventsLost` counts events,
+`logBuffersLost` counts buffers lost from the log and `realTimeBuffersLost`
+counts buffers lost during real-time delivery. Each is null until the
+controller obtains a complete response for this subscription generation.
+The `sample` field identifies a query or a stop. `lastRequest`, `lastWin32`
+and `identityMismatch` describe the latest attempt, even if the last usable
+sample is older. Both times are UTC FILETIME values encoded as decimal strings.
+[Windows session counters](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_properties)
+
+Background reads share a sample for up to one second. KMON adds increases
+after its first sampled count in a generation to its event-loss total.
+Buffer counts and missing TI ring sequences have their own units and scope.
+Attributing a missing write to a CPU requires independent producer evidence.
+
 ### Inspect this controller's TI requests
 
 ```text

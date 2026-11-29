@@ -8561,7 +8561,9 @@ KmonStats KernelMonitor::SnapshotStats() const
     stats.CollectorLastMs = CollectorLastMs.load();
     stats.CollectorMaxGapMs = CollectorMaxGapMs.load();
     stats.CollectionLost = CollectionLost.load() + CollectedTi.Loss() + CollectedLive.Loss();
-    stats.TiSessionLost = TiSessionLost.load();
+    const auto tiLost = TiSessionLost.load();
+    stats.TiSessionLossSampled = tiLost != UnknownTiSessionLoss;
+    stats.TiSessionLost = stats.TiSessionLossSampled ? tiLost : 0;
     stats.CaptureQueued = CaptureQueued.load();
     stats.EvidenceQueued = EvidenceQueued.load();
     stats.EvidenceWritten = EvidenceWritten.load();
@@ -9752,10 +9754,11 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         }
     }
     const TiSubscriberStats& stats = page.Stats;
-    const uint64_t previousLost = TiSessionLost.exchange(stats.EventsLost);
-    if (!initial && !changed && stats.EventsLost > previousLost)
+    const auto currentLost = stats.SessionLoss.HasSample() ? stats.EventsLost : UnknownTiSessionLoss;
+    const uint64_t previousLost = TiSessionLost.exchange(currentLost);
+    if (!initial && !changed && previousLost != UnknownTiSessionLoss && currentLost != UnknownTiSessionLoss && currentLost > previousLost)
     {
-        CollectionLost.fetch_add(stats.EventsLost - previousLost);
+        CollectionLost.fetch_add(currentLost - previousLost);
     }
     TiAvailable.store(stats.Trace.ThreadRunning && !stats.Trace.StopRequested);
     EtwTiCrossInput health;
@@ -9764,6 +9767,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
     health.EventsKept = stats.EventsKept;
     health.EventsDropped = stats.EventsDropped;
     health.EventsLost = stats.EventsLost;
+    health.SessionLoss = stats.SessionLoss;
     health.StartTickMs = stats.StartTickMs;
     health.LastEventTickMs = stats.LastEventTickMs;
     health.NowTickMs = GetTickCount64();
@@ -9784,6 +9788,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         event.Evidence[L"reason"] = healthResult.Reason;
         event.Evidence[L"missing_sequences"] = std::to_wstring(TiMissingSequences);
         event.Evidence[L"etw_events_lost"] = std::to_wstring(stats.EventsLost);
+        event.Evidence[L"ti_session_loss_json"] = BuildTiSessionLossJson(stats.SessionLoss);
         event.Evidence[L"trace_exit_status"] = std::to_wstring(stats.Trace.ExitStatus);
         event.Evidence[L"max_ingest_gap_ms"] = std::to_wstring(MaxTiIngestGapMs.load());
         PipelineEvents.Push(std::move(event));
@@ -9793,6 +9798,13 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         TiCursorSequence = snapshot.Records.back().Sequence;
     }
     return std::move(snapshot.Records);
+}
+
+void KernelMonitor::AddTiSessionLossEvidence(KmonEvent& event) const
+{
+    const auto lost = TiSessionLost.load();
+    event.Evidence[L"ti_session_loss_sampled"] = lost != UnknownTiSessionLoss ? L"true" : L"false";
+    event.Evidence[L"ti_session_lost"] = std::to_wstring(lost != UnknownTiSessionLoss ? lost : 0);
 }
 
 void KernelMonitor::IngestThreatIntel(size_t maxCount, uint64_t budgetMs)
@@ -11749,7 +11761,7 @@ bool KernelMonitor::EmitUnique(
         event.Evidence[L"write_mechanism"] = L"unknown";
         event.Evidence[L"causality"] = L"not_established";
         event.Evidence[L"ti_available"] = TiAvailable.load() ? L"true" : L"false";
-        event.Evidence[L"ti_session_lost"] = std::to_wstring(TiSessionLost.load());
+        AddTiSessionLossEvidence(event);
         event.Evidence[L"collection_lost"] = std::to_wstring(CollectionLost.load() + CollectedTi.Loss());
         event.Evidence[L"ti_absence"] = L"no_matching_event_observed; coverage_or_identity_gaps_possible";
         event.Evidence[L"logging_failed"] = std::to_wstring(LoggingFailedCount.load());

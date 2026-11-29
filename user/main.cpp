@@ -13711,14 +13711,15 @@ static void HandleEtwCommand(
         {
             EtwTiCrossInput input = {};
             TiSubscriber& ti = GetTiSubscriberInstance();
-            input.TiActive = ti.IsActive();
-            TiSubscriberStats stats = ti.SnapshotStats();
+            TiSubscriberStats stats = ti.SnapshotStats(true);
+            input.TiActive = stats.Active;
             input.EventsReceived = stats.EventsReceived;
             input.EventsKept = stats.EventsKept;
             input.EventsDropped = stats.EventsDropped;
             input.StartTickMs = stats.StartTickMs;
             input.LastEventTickMs = stats.LastEventTickMs;
             input.EventsLost = stats.EventsLost;
+            input.SessionLoss = stats.SessionLoss;
             input.TraceStateKnown = stats.Trace.Generation != 0;
             input.TraceThreadRunning = stats.Trace.ThreadRunning;
             input.TraceExitStatusKnown = stats.Trace.ExitStatusKnown;
@@ -13761,9 +13762,14 @@ static void HandleEtwCommand(
             {
                 std::wcout << L"  reason=" << cross.Reason << L"\n";
             }
+            std::wcout << L"  [ti.session.loss] " << BuildTiSessionLossJson(cross.SessionLoss) << L"\n";
             for (const std::wstring& note : cross.Notes)
             {
                 std::wcout << L"  note: " << note << L"\n";
+            }
+            for (const auto& warning : cross.Warnings)
+            {
+                std::wcout << L"  warning: " << warning << L"\n";
             }
             break;
         }
@@ -21087,10 +21093,10 @@ static void HandleTiCommand(
         if (action == L"status")
         {
             reportLifecycle(L"");
-            TiSubscriberStats s = sub.SnapshotStats();
+            TiSubscriberStats s = sub.SnapshotStats(true);
             TiOptions opt = sub.CurrentOptions();
             PrintColoredText(L"[ti.status]", KNDBG_COLOR_TITLE);
-            std::wcout << L" active=" << (sub.IsActive() ? L"yes" : L"no")
+            std::wcout << L" active=" << (s.Active ? L"yes" : L"no")
                        << L" live=" << (sub.IsLiveOutputEnabled() ? L"yes" : L"no")
                        << L" trace_resources=" << (sub.HasTraceResources() ? L"held" : L"none")
                        << L" start_status=" << s.Trace.StartStatus
@@ -21105,7 +21111,8 @@ static void HandleTiCommand(
                        << L" last_log_error=" << s.LastLogError
                        << L" log_bytes=" << s.LogBytesWritten
                        << L" rotations=" << s.LogRotations
-                       << L" etw_lost=" << s.EventsLost << L"\n";
+                       << L" etw_lost=" << (s.SessionLoss.HasSample() ? std::to_wstring(s.EventsLost) : L"unknown") << L"\n";
+            std::wcout << L"  [ti.session.loss] " << BuildTiSessionLossJson(s.SessionLoss) << L"\n";
             std::wcout << L"  provider keywords=all match_any=0x"
                        << std::hex << s.MatchAnyKeyword
                        << L" match_all=0x" << s.MatchAllKeyword
@@ -24300,7 +24307,7 @@ static void HandleKmonCommand(
                        << L" user_scans=" << stats.UserHostilityScans << L"\n";
             std::wcout << L"  collector_last_ms=" << stats.CollectorLastMs
                        << L" max_gap_ms=" << stats.CollectorMaxGapMs
-                       << L" lost=" << stats.CollectionLost << L" ti_lost=" << stats.TiSessionLost
+                       << L" lost=" << stats.CollectionLost << L" ti_lost=" << (stats.TiSessionLossSampled ? std::to_wstring(stats.TiSessionLost) : L"unknown")
                        << L" analysis_pending=" << stats.AnalysisPending << L"\n";
             std::wcout << L"  capture_queued=" << stats.CaptureQueued
                        << L" pending=" << stats.CapturePending << L" failed=" << stats.CaptureFailed
@@ -46276,13 +46283,14 @@ static std::wstring BuildMcpTiEventsJson(const std::vector<TiEventRecord>& event
     return out;
 }
 
-static std::wstring BuildMcpTiStatsJson(const TiSubscriberStats& stats, bool active)
+static std::wstring BuildMcpTiStatsJson(const TiSubscriberStats& stats)
 {
     std::wstring out = L"{\"schema\":\"kn-live-dbg.ti-stats.v1\",\"active\":";
-    out += active ? L"true" : L"false";
+    out += stats.Active ? L"true" : L"false";
     out += L",\"eventsReceived\":" + std::to_wstring(stats.EventsReceived);
     out += L",\"eventsKept\":" + std::to_wstring(stats.EventsKept);
     out += L",\"eventsDropped\":" + std::to_wstring(stats.EventsDropped);
+    out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(stats.SessionLoss);
     out += L",\"eventsSelfExcluded\":" + std::to_wstring(stats.EventsSelfExcluded);
     out += L",\"eventsWatchMatched\":" + std::to_wstring(stats.EventsWatchMatched);
     out += L",\"eventsLogged\":" + std::to_wstring(stats.EventsLogged);
@@ -46451,7 +46459,7 @@ static bool ExecuteAiCapabilityTiQuery(
 
             if (action == L"stats")
             {
-                *structuredJsonOut = BuildMcpTiStatsJson(ti.SnapshotStats(), ti.IsActive());
+                *structuredJsonOut = BuildMcpTiStatsJson(ti.SnapshotStats());
             }
             else
             {
@@ -46841,7 +46849,7 @@ static bool ExecuteAiCapabilityTiSubscribe(
         if (structuredJsonOut != nullptr)
         {
             TiSubscriber& ti = GetTiSubscriberInstance();
-            *structuredJsonOut = BuildMcpTiStatsJson(ti.SnapshotStats(), ti.IsActive());
+            *structuredJsonOut = BuildMcpTiStatsJson(ti.SnapshotStats());
         }
         ok = lifecycleError.empty();
         if (!ok && error) { *error = std::move(lifecycleError); }
@@ -51963,7 +51971,7 @@ static McpEngineResult DispatchMcpRequest(
         else if (request.Name == L"kn://ti/stats")
         {
             TiSubscriber& ti = GetTiSubscriberInstance();
-            result.StructuredJson = BuildMcpTiStatsJson(ti.SnapshotStats(), ti.IsActive());
+            result.StructuredJson = BuildMcpTiStatsJson(ti.SnapshotStats());
         }
         else if (request.Name == L"kn://snapshot/current")
         {
@@ -51993,7 +52001,7 @@ static McpEngineResult DispatchMcpRequest(
         if (request.Name == L"ti.subscribe")
         {
             TiSubscriber& ti = GetTiSubscriberInstance();
-            result.StructuredJson = BuildMcpTiStatsJson(ti.SnapshotStats(), ti.IsActive());
+            result.StructuredJson = BuildMcpTiStatsJson(ti.SnapshotStats());
             return result;
         }
         return ReadMcpObservedTimeline(request, state.Timeline, *observeScan);

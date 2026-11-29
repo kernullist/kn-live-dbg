@@ -876,6 +876,8 @@ class PublicContentTests(unittest.TestCase):
 
     def test_timeline_reconciliation_evidence(self):
         for fragment in (dict(schema="kn-live-dbg.timeline-reconcile.v1"), dict(snapshotBootSource="local_receipt"),
+                         dict(tiSessionLoss={"sample": None}), dict(ti_session_loss_json="{}"), dict(ti_session_loss_sampled="false"),
+                         dict(sampleFiletime="10", lastRequestFiletime="11", identityMismatch=True),
                          dict(kernelRingLoss={"status": "unavailable", "dropped": None}),
                          dict(kernel_ring_loss_status="not_sampled"),
                          dict(tiRecentRing={"sampled": True}), dict(missingSequences=2, generationChanges=1, cursorResets=0),
@@ -887,6 +889,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"acquisition":"purchase"}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"missingSequences":2}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"status":"sampled","dropped":0}'))
+        self.assertFalse(AUDIT.inspect("example.json", b'{"identityMismatch":false,"eventsLost":0}'))
 
     def test_local_snapshot_boot_receipt(self):
         for fragment in (dict(local_boot_receipt=None), dict(local_boot_receipt="ab" * 64),

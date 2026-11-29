@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <combaseapi.h>
+#include <evntprov.h>
 #include <rpc.h>
 #include <condition_variable>
 #include <chrono>
@@ -28,6 +29,7 @@ namespace
         ULONG StopStatus = ERROR_SUCCESS;
         ULONG CloseStatus = ERROR_SUCCESS;
         ULONG Starts = 0, Enables = 0, Queries = 0, Stops = 0;
+        ULONG EventsLost = 0, LogLost = 0, RealTimeLost = 0;
         bool WrongGuid = false, WrongCall = false;
         bool Native = false, UseExistingGuid = false;
         StopOverlap* Overlap = nullptr;
@@ -102,16 +104,18 @@ namespace
                 if (!barrier.Changed.wait_for(lock, std::chrono::seconds(5), [&] { return barrier.SecondAttempted; }))
                 { return ERROR_TIMEOUT; }
             }
-            if (!f.Native || f.StopStatus != ERROR_SUCCESS) { return f.StopStatus; }
         }
-        if (f.Native)
+        if (f.Native && (code == EVENT_TRACE_CONTROL_QUERY || f.StopStatus == ERROR_SUCCESS))
         {
             props->LogFileMode = PrivateMode;
             return ControlTraceW(handle, nullptr, props, code);
         }
         props->Wnode.Guid = f.Guid;
         if (f.WrongGuid) { props->Wnode.Guid.Data1 ^= 1; }
-        return f.QueryStatus;
+        props->EventsLost = f.EventsLost;
+        props->LogBuffersLost = f.LogLost;
+        props->RealTimeBuffersLost = f.RealTimeLost;
+        return code == EVENT_TRACE_CONTROL_QUERY ? f.QueryStatus : f.StopStatus;
     }
 
     // The sentinel owns an in-process buffered test logger. It enables no
@@ -121,9 +125,10 @@ namespace
         struct Buffer { EVENT_TRACE_PROPERTIES Properties; wchar_t Logger[1025]; wchar_t File[1025]; };
         TRACEHANDLE Handle = 0;
         GUID Guid{};
-        ULONG Start(const std::wstring& name)
+        ULONG Start(const std::wstring& name, ULONG bufferKb = 0)
         {
             auto b = Properties();
+            b.Properties.BufferSize = bufferKb;
             TRACEHANDLE created = 0;
             const ULONG status = StartTraceW(&created, name.c_str(), &b.Properties);
             if (status == ERROR_SUCCESS) { Handle = created; }
@@ -194,6 +199,45 @@ bool TiObserverOwnershipSelfTest(bool native)
         }
         if (f.Starts != 1 || f.Enables || f.Queries || f.Stops || sentinel.Control(EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS) { return false; }
         if (sentinel.Control(EVENT_TRACE_CONTROL_STOP) != ERROR_SUCCESS) { return false; }
+        // The operator's status path reads the native private session by its
+        // acquired handle. A fixture provider issues one event larger than a
+        // 4 KB buffer and one small event. Both writes finish before querying.
+        {
+            GUID providerId{};
+            if (FAILED(CoCreateGuid(&providerId))) { return false; }
+            struct Provider { REGHANDLE Handle = 0; ~Provider() { if (Handle) { EventUnregister(Handle); } } } provider;
+            if (EventRegister(&providerId, nullptr, nullptr, &provider.Handle) != ERROR_SUCCESS ||
+                sentinel.Start(f.Name, 4) != ERROR_SUCCESS) { return false; }
+            TiSubscriber observed;
+            observed.ControlSession = [](TRACEHANDLE handle, LPCWSTR name, PEVENT_TRACE_PROPERTIES props, ULONG op) -> ULONG {
+                props->LogFileMode = PrivateMode;
+                return ControlTraceW(handle, name, props, op);
+            };
+            observed.SessionGuid = sentinel.Guid;
+            observed.SessionHandle = sentinel.Handle;
+            sentinel.Handle = 0;
+            observed.TraceLifecycle.Generation = observed.SessionLoss.Generation = 1;
+            if (EnableTraceEx2(observed.SessionHandle, &providerId, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                TRACE_LEVEL_INFORMATION, 1, 0, 5000, nullptr) != ERROR_SUCCESS ||
+                !EventProviderEnabled(provider.Handle, TRACE_LEVEL_INFORMATION, 1)) { return false; }
+            const auto before = observed.SnapshotStats(true).SessionLoss;
+            EVENT_DESCRIPTOR event{};
+            event.Id = 1; event.Level = TRACE_LEVEL_INFORMATION; event.Keyword = 1;
+            std::array<BYTE, 16384> payload{};
+            EVENT_DATA_DESCRIPTOR data{};
+            EventDataDescCreate(&data, payload.data(), static_cast<ULONG>(payload.size()));
+            if (EventWrite(provider.Handle, &event, 1, &data) != ERROR_MORE_DATA) { return false; }
+            EventDataDescCreate(&data, payload.data(), 1);
+            if (EventWrite(provider.Handle, &event, 1, &data) != ERROR_SUCCESS) { return false; }
+            const auto live = observed.SnapshotStats(true);
+            if (!observed.Stop(&error)) { return false; }
+            const auto final = observed.SnapshotStats().SessionLoss;
+            if (!before.LatestSucceeded() || before.Events || !live.SessionLoss.LatestSucceeded() ||
+                live.SessionLoss.Sample != TiLossRequest::Query || live.EventsLost != 1 ||
+                !final.LatestSucceeded() || final.Sample != TiLossRequest::Stop || final.Events != 1 ||
+                final.RealTimeBuffers || final.LogBuffers || observed.HasTraceResources()) { return false; }
+            std::wcout << L"[ti.ownership] private provider write, live query and final loss agreed\n";
+        }
         f.UseExistingGuid = false;
         {
             TiSubscriber owner;
@@ -329,6 +373,8 @@ bool TiObserverOwnershipSelfTest(bool native)
     auto finished = finish.get_future();
     bool timedOut = false;
     sub.TraceLifecycle.ThreadRunning = true;
+    sub.TraceLifecycle.StopRequested = false;
+    sub.Active.store(true);
     sub.ProcessThread = std::thread([&] {
         entered.set_value();
         timedOut = finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready;
@@ -336,17 +382,56 @@ bool TiObserverOwnershipSelfTest(bool native)
         sub.TraceLifecycle.ThreadRunning = false;
     });
     ready.wait();
+    const auto running = sub.SnapshotStats();
     f.CloseStatus = ERROR_ACCESS_DENIED;
     const bool pending = !sub.Stop(&error) && sub.HasTraceResources() &&
         error.find(L"CloseTrace returned 5") != std::wstring::npos;
+    const auto stopping = sub.SnapshotStats();
     f.CloseStatus = ERROR_CTX_CLOSE_PENDING;
     finish.set_value();
     const bool settled = sub.Stop(&error);
-    if (!pending || !settled || sub.HasTraceResources() || timedOut || f.WrongCall) { return false; }
+    if (!pending || !settled || sub.HasTraceResources() || timedOut || f.WrongCall ||
+        !running.Active || running.Trace.StopRequested || stopping.Active || !stopping.Trace.StopRequested ||
+        !stopping.Trace.ThreadRunning || running.Trace.Generation != stopping.Trace.Generation) { return false; }
     timeline.IngestTiObserverActions(sub.ObserverActions());
     const auto closed = timeline.AllEvents().back();
     if (closed.Action != L"etw.consumer.close" || closed.Evidence.at(L"outcome") != L"close_pending" ||
         closed.Evidence.at(L"status") != std::to_wstring(ERROR_CTX_CLOSE_PENDING)) { return false; }
+    {
+        TiSubscriber counts;
+        setup(counts);
+        if (counts.SnapshotStats().SessionLoss.HasSample()) { return false; }
+        counts.SessionHandle = f.Handle;
+        counts.SessionGuid = f.Guid;
+        counts.TraceLifecycle.Generation = counts.SessionLoss.Generation = 10;
+        f.EventsLost = 8; f.LogLost = 3; f.RealTimeLost = 2;
+        const auto sample = counts.SnapshotStats(true).SessionLoss;
+        if (!sample.LatestSucceeded() || sample.Generation != 10 || sample.Events != 8 || sample.LogBuffers != 3 ||
+            sample.RealTimeBuffers != 2 || !sample.SampleFileTime) { return false; }
+        EVENT_TRACE_LOGFILEW unused{};
+        unused.Context = &counts; unused.EventsLost = 444;
+        TiSubscriber::BufferCallbackThunk(&unused);
+        f.QueryStatus = ERROR_MORE_DATA;
+        f.EventsLost = 99;
+        const auto partial = counts.SnapshotStats(true).SessionLoss;
+        if (partial.LatestSucceeded() || partial.Win32Status != ERROR_MORE_DATA || partial.Events != 8 ||
+            partial.SampleFileTime != sample.SampleFileTime || partial.Sample != TiLossRequest::Query) { return false; }
+        f.QueryStatus = ERROR_SUCCESS;
+        f.WrongGuid = true;
+        const auto replaced = counts.SnapshotStats(true).SessionLoss;
+        if (!replaced.IdentityMismatch || replaced.Events != 8 || replaced.LatestSucceeded()) { return false; }
+        f.WrongGuid = false;
+        f.EventsLost = 11;
+        f.StopStatus = ERROR_MORE_DATA;
+        if (!counts.Stop(&error)) { return false; }
+        const auto stopped = counts.SnapshotStats().SessionLoss;
+        if (stopped.Attempt != TiLossRequest::Stop || stopped.Win32Status != ERROR_MORE_DATA ||
+            stopped.Sample != TiLossRequest::Query || stopped.Events != 11 || counts.HasTraceResources()) { return false; }
+        f.StartStatus = ERROR_ALREADY_EXISTS;
+        if (counts.Start(options, &error)) { return false; }
+        const auto resetLoss = counts.SnapshotStats().SessionLoss;
+        if (resetLoss.Generation != 11 || resetLoss.HasSample() || resetLoss.Attempt != TiLossRequest::None) { return false; }
+    }
     std::wcout << L"[ti.ownership] collision, settlement, overlapping stops, stale handle and observer history passed\n";
     return true;
 }
