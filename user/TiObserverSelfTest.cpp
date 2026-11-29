@@ -220,7 +220,9 @@ bool TiObserverOwnershipSelfTest(bool native)
             if (EnableTraceEx2(observed.SessionHandle, &providerId, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                 TRACE_LEVEL_INFORMATION, 1, 0, 5000, nullptr) != ERROR_SUCCESS ||
                 !EventProviderEnabled(provider.Handle, TRACE_LEVEL_INFORMATION, 1)) { return false; }
-            const auto before = observed.SnapshotStats(true).SessionLoss;
+            TimelineStore reader;
+            reader.IngestTiRing(observed, L"recent");
+            const auto before = reader.GetStats().TiRing.SessionLoss;
             EVENT_DESCRIPTOR event{};
             event.Id = 1; event.Level = TRACE_LEVEL_INFORMATION; event.Keyword = 1;
             std::array<BYTE, 16384> payload{};
@@ -232,10 +234,14 @@ bool TiObserverOwnershipSelfTest(bool native)
             const auto live = observed.SnapshotStats(true);
             if (!observed.Stop(&error)) { return false; }
             const auto final = observed.SnapshotStats().SessionLoss;
+            reader.IngestTiRing(observed, L"recent");
+            const auto recent = reader.GetStats().TiRing;
             if (!before.LatestSucceeded() || before.Events || !live.SessionLoss.LatestSucceeded() ||
                 live.SessionLoss.Sample != TiLossRequest::Query || live.EventsLost != 1 ||
                 !final.LatestSucceeded() || final.Sample != TiLossRequest::Stop || final.Events != 1 ||
-                final.RealTimeBuffers || final.LogBuffers || observed.HasTraceResources()) { return false; }
+                final.RealTimeBuffers || final.LogBuffers || observed.HasTraceResources() ||
+                recent.Generation != final.Generation || recent.SessionLoss.Sample != TiLossRequest::Stop ||
+                recent.LastPositiveSessionLoss.Events != 1 || recent.SessionLoss.SampleFileTime != final.SampleFileTime) { return false; }
             std::wcout << L"[ti.ownership] private provider write, live query and final loss agreed\n";
         }
         f.UseExistingGuid = false;

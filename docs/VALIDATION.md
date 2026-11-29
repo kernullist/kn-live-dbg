@@ -7,6 +7,30 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## TI session loss in snapshot reconciliation
+
+On 2026-11-29 a local comparison searched for a snapshot PID absent from
+one kernel image row and one TI header row. Seven inputs covered no sample,
+a measured zero, three lost events, two lost log buffers, one lost real-time
+buffer, a truncated query after zero, and a session identity mismatch after
+three lost events. Each input ran against five source and domain filters.
+The kernel counter was zero throughout.
+
+At `0d4d1f7` all seven inputs produced identical reports within each filter.
+The updated TI searches reported `loss-limited` for either kind of buffer
+loss and for lost events. A failed latest query preserved the last measurement.
+A query failure after zero and a missing sample yielded `coverage-unknown`.
+Kernel-only and image-only searches kept their original findings. All 35
+comparisons preserved the original event identities, counts and positive
+findings. The inputs describe whole sessions. [Reading the results](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
+The private Windows provider test took its initial zero through the
+production recent reader and read the one-event loss again after stop.
+Headless Microsoft Edge rendered ten local dashboard states. Those included
+an earlier generation's loss, an unavailable sample, and data from the
+previous status format. The rendered warning text distinguished event
+loss from both kinds of buffer loss.
+
 ## TI session loss on a private Windows ETW provider
 
 On 2026-11-29 an in-process provider issued five numbered writes on each of

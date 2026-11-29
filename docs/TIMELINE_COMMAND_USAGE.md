@@ -170,9 +170,9 @@ Kernel loss affects missing-event findings when the search includes
 `kernel-live` rows in the process, thread or image domains. A missing
 counter yields `coverage-unknown` for an unmatched record unless the
 selected evidence already shows loss or a TI discontinuity. For example,
-with `/source ti` the kernel count is still visible in the report, while
-TI reader loss and timeline eviction determine whether the search was
-loss-limited. A single kernel status query covers the ring at the time of
+with `/source ti` the kernel count is still visible in the report. TI
+session loss, missing TI sequences and timeline eviction limit that
+search. A single kernel status query covers the ring at the time of
 that query. It cannot verify callback coverage throughout the snapshot interval.
 
 ### Read TI session loss
@@ -191,6 +191,22 @@ Background reads share a sample for up to one second. KMON adds increases
 after its first sampled count in a generation to its event-loss total.
 Buffer counts and missing TI ring sequences have their own units and scope.
 Attributing a missing write to a CPU requires independent producer evidence.
+
+In `!timeline status` and `!timeline reconcile snapshot`, the recent reader
+records `tiRecentRing.tiSessionLoss` with the generation of its page.
+`lastPositiveTiSessionLoss` keeps the last sample with a nonzero event or
+buffer count. A later zero leaves that earlier sample and its generation
+available until `!timeline clear`. The `all` rescan leaves both samples
+untouched. `generationFirstSequence` is the start of the latest page's
+generation. `readEarlierGeneration` stays true after any recent read
+consumes a row below the generation start recorded on that page.
+
+A missing matching event in a TI search gets `loss-limited` when the
+session or the reader has reported loss. A generation boundary can yield
+`source-discontinuous`. With no other gap, an unmeasured or failed latest
+query yields `coverage-unknown`. Kernel-only searches and positive event
+matches retain their own evidence. These totals cannot identify a missing
+event's PID, CPU or time.
 
 ### Inspect this controller's TI requests
 

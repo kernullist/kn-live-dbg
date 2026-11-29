@@ -1716,7 +1716,8 @@ function markerPosition(scale, index, total) {
   return 1 + ((index * 98) / (total - 1));
 }
 
-function renderSummary(events) {
+)KNL";
+    html << LR"KNL(function renderSummary(events) {
   const status = KN_DATA.status;
   const header = KN_DATA.header;
   const live = KN_DATA.live || {};
@@ -1752,8 +1753,18 @@ function renderSummary(events) {
   if (status.tiRecentRing && status.tiRecentRing.missingSequences) {
     warnings.push("Assigned TI sequences unavailable to the recent reader: " + status.tiRecentRing.missingSequences);
   }
-  if (status.tiRecentRing && (status.tiRecentRing.generationChanges || status.tiRecentRing.cursorResets)) {
-    warnings.push("TI recent reads span a subscriber generation change or sequence reset.");
+  if (status.tiRecentRing && (status.tiRecentRing.generationChanges || status.tiRecentRing.cursorResets || status.tiRecentRing.readEarlierGeneration)) {
+    warnings.push("TI recent reads cross a subscriber generation boundary or a sequence reset.");
+  }
+  const tiRing = status.tiRecentRing;
+  if (tiRing && tiRing.lastPositiveTiSessionLoss) {
+    const loss = tiRing.lastPositiveTiSessionLoss;
+    warnings.push("TI session generation " + loss.generation + " reported " + loss.eventsLost +
+      " lost events, " + loss.logBuffersLost + " lost log buffers and " + loss.realTimeBuffersLost + " lost real-time buffers.");
+  }
+  if (tiRing && tiRing.sampled && tiRing.tiSessionLoss &&
+      (tiRing.tiSessionLoss.lastWin32 !== 0 || tiRing.tiSessionLoss.identityMismatch)) {
+    warnings.push("The latest TI ring read has no current session loss measurement.");
   }
   if (live.dropped) {
     warnings.push("Kernel live ring reports dropped events. Live evidence is partial.");

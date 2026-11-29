@@ -760,6 +760,8 @@ static int RunCommandAuditSelfTest()
             reply.Output.find(L"kernel_ring_loss_status=unavailable live_dropped=unknown") != std::wstring::npos &&
             reply.Output.find(L"[timeline.reconcile.live] driver device is not open") != std::wstring::npos,
             L"reconcile reports an unopened device as an unavailable loss count");
+        check(reply.Output.find(L"ti_session_loss={\"generation\":\"0\",\"sample\":null") != std::wstring::npos,
+            L"reconcile distinguishes an unmeasured TI session in the console");
     }
     {
         const auto reply = run(L"!ti status");

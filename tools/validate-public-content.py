@@ -412,6 +412,8 @@ RETAINED_SCHEMAS = ("kn.benchmark_retention.v1", "kn.benchmark_retained_report.v
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
+                    '"lastPositiveTiSessionLoss"', '"readEarlierGeneration"', '"ti_session_loss_generation"',
+                    '"ti_session_loss_status"', '"ti_read_earlier_generation"',
                     '"publisher_history"', '"checkpoint_sha256"', '"previous_checkpoint_sha256"', '"current_verification_time"',
                     '"rotated_online_roles"', '"previous_snapshot_entries"', '"current_snapshot_entries"', '"previous_version"',
                     '"previous_verification_time"', '"checkpoint_witness"', '"previous_failed_role"', '"failed_observation"',
@@ -476,6 +478,8 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("local_boot_receipt",), ("baseline_boot_source",), ("current_boot_source",),
     ("tiSessionLoss",), ("ti_session_loss_json",), ("ti_session_loss_sampled",),
     ("sampleFiletime", "lastRequestFiletime", "identityMismatch"),
+    ("lastPositiveTiSessionLoss",), ("readEarlierGeneration",), ("ti_read_earlier_generation",),
+    ("ti_session_loss_status",), ("ti_session_loss_generation",),
     ("kernelRingLoss",), ("kernel_ring_loss_status",),
     ("tiRecentRing",), ("missingSequences", "generationChanges", "cursorResets"),
     ("ti_ring_missing_sequences",), ("ti_generation_changes", "ti_cursor_resets"),

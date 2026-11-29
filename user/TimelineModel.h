@@ -1,5 +1,6 @@
 #pragma once
 #include "SnapshotModel.h"
+#include "TiSessionLoss.h"
 
 #include <cstdint>
 #include <map>
@@ -56,9 +57,13 @@ struct TimelineTiRingCoverage
     bool Sampled = false;
     uint64_t Cursor = 0;
     uint64_t Generation = 0;
+    uint64_t GenerationFirstSequence = 0;
     uint64_t MissingSequences = 0;
     uint64_t GenerationChanges = 0;
     uint64_t CursorResets = 0;
+    bool ReadEarlierGeneration = false;
+    TiSessionLoss SessionLoss;
+    TiSessionLoss LastPositiveSessionLoss;
 };
 
 struct TimelineStats

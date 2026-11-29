@@ -2840,11 +2840,11 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
     if (recent)
     {
         const size_t fetch = maxAdd == 0 ? 0 : maxAdd + (std::min)(size_t{256}, SIZE_MAX - maxAdd);
-        page = subscriber.RecentAfterSequenceWithStatus(TiRing.Cursor, fetch);
+        page = subscriber.RecentAfterSequenceWithStatus(TiRing.Cursor, fetch, true);
         if (page.CursorAhead)
         {
             cursorReset = true;
-            page = subscriber.RecentAfterSequenceWithStatus(0, fetch);
+            page = subscriber.RecentAfterSequenceWithStatus(0, fetch, true);
         }
     }
     else
@@ -2885,6 +2885,9 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
         }
         TiRing.Sampled = true;
         TiRing.Generation = page.Generation;
+        TiRing.GenerationFirstSequence = page.GenerationFirstSequence;
+        TiRing.SessionLoss = page.SessionLoss;
+        if (page.SessionLoss.HasReportedLoss()) { TiRing.LastPositiveSessionLoss = page.SessionLoss; }
         TiRing.Cursor = (std::max)(TiRing.Cursor, unavailableThrough);
     }
     for (const auto& item : page.Records)
@@ -2894,6 +2897,7 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
         ++result.SourceRecords;
         if (recent)
         {
+            if (item.Sequence < page.GenerationFirstSequence) { TiRing.ReadEarlierGeneration = true; }
             TiRing.Cursor = item.Sequence;
             TiRingTimestamp = (std::max)(TiRingTimestamp, item.Timestamp);
         }
@@ -3863,11 +3867,14 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     const bool kernelLossUnknown = kernelInScope && !options.LiveDropped.has_value();
     const bool tiInScope = (source.empty() || source == L"ti") && (domain.empty() || domain == L"threat-intelligence");
     const bool tiMissing = tiInScope && result.TiRing.MissingSequences != 0;
-    const bool tiDiscontinuous = tiInScope && (result.TiRing.GenerationChanges || result.TiRing.CursorResets);
+    const bool tiDiscontinuous = tiInScope &&
+        (result.TiRing.GenerationChanges || result.TiRing.CursorResets || result.TiRing.ReadEarlierGeneration);
+    const bool tiSessionLost = tiInScope && result.TiRing.LastPositiveSessionLoss.HasReportedLoss();
+    const bool tiSessionUnknown = tiInScope && !result.TiRing.SessionLoss.LatestSucceeded();
     const wchar_t* absenceConfidence = L"no-live-event";
-    if (kernelReportedLoss || result.TimelineDropped || tiMissing) { absenceConfidence = L"loss-limited"; }
+    if (kernelReportedLoss || result.TimelineDropped || tiMissing || tiSessionLost) { absenceConfidence = L"loss-limited"; }
     else if (tiDiscontinuous) { absenceConfidence = L"source-discontinuous"; }
-    else if (kernelLossUnknown) { absenceConfidence = L"coverage-unknown"; }
+    else if (kernelLossUnknown || tiSessionUnknown) { absenceConfidence = L"coverage-unknown"; }
     for (const auto& event : events)
     {
         const auto reportEvent = [&](const wchar_t* kind, const wchar_t* confidence, const wchar_t* summary,
@@ -3990,10 +3997,20 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
                 if (kernelLossUnknown) { finding.Evidence[L"kernel_ring_loss_status"] = options.KernelRingLossStatus(); }
                 if (result.TimelineDropped) { finding.Evidence[L"timeline_dropped"] = std::to_wstring(result.TimelineDropped); }
                 if (tiMissing) { finding.Evidence[L"ti_ring_missing_sequences"] = std::to_wstring(result.TiRing.MissingSequences); }
+                if (tiSessionLost)
+                {
+                    finding.Evidence[L"ti_session_loss_generation"] = std::to_wstring(result.TiRing.LastPositiveSessionLoss.Generation);
+                }
+                if (tiSessionUnknown)
+                {
+                    finding.Evidence[L"ti_session_loss_status"] = result.TiRing.SessionLoss.Attempt == TiLossRequest::None ?
+                        L"not_sampled" : L"unavailable";
+                }
                 if (tiDiscontinuous)
                 {
                     finding.Evidence[L"ti_generation_changes"] = std::to_wstring(result.TiRing.GenerationChanges);
                     finding.Evidence[L"ti_cursor_resets"] = std::to_wstring(result.TiRing.CursorResets);
+                    if (result.TiRing.ReadEarlierGeneration) { finding.Evidence[L"ti_read_earlier_generation"] = L"true"; }
                 }
             }
         }
@@ -4006,7 +4023,9 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     }
     if (kernelLossUnknown) { result.Warnings.push_back(L"The kernel ring loss count is unknown for this comparison."); }
     if (tiMissing) { result.Warnings.push_back(L"Some assigned TI ring sequences were unavailable to the recent reader."); }
-    if (tiDiscontinuous) { result.Warnings.push_back(L"TI recent reads span a subscriber generation change or sequence reset."); }
+    if (tiSessionLost) { result.Warnings.push_back(L"A TI session reported event or buffer loss. The counters cover the whole session."); }
+    if (tiSessionUnknown) { result.Warnings.push_back(L"This comparison has no current TI session loss measurement."); }
+    if (tiDiscontinuous) { result.Warnings.push_back(L"TI recent reads cross a subscriber generation boundary or a sequence reset."); }
     for (const auto& item : document.DomainWarnings)
     {
         for (const std::wstring& warning : item.second)

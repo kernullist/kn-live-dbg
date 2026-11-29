@@ -2010,6 +2010,13 @@ generation change or a cursor ahead of the source breaks continuity.
 The kernel callback ring, ETW session loss and in-memory timeline eviction
 have independent counters. [TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 
+A recent TI page can carry the owned controller's loss counters for the
+subscriber generation read with that page. A later generation can still
+have older rows in its ring. The first sequence for the generation marks
+that boundary. The timeline keeps the latest counters and the last sample
+that reported any loss until clear. Reconciliation applies them to
+missing-event findings when the query includes TI. [TI session loss](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
 `!hunt` combines memory, process, driver, policy and event evidence. Name/path
 matches remain distinct from exact hashes and observed effects.
 Exact-only public filenames such as `HwAudKiller.exe` are not suffix-normalized.

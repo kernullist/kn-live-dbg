@@ -351,8 +351,8 @@ namespace
         const auto noLabels = store.ReconcileSnapshot(changed, {});
         changed.Records.front().Evidence[L"pid"] = std::to_wstring(pid) + std::wstring(1, L'\0') + L"extra";
         const auto invalidLabel = store.ReconcileSnapshot(changed, {});
-        Check(context, split.CandidateRecords == 0 && HasReconcileFinding(split, L"snapshot-record-without-event", pid, L"", L"no-live-event") &&
-            HasReconcileFinding(pidOnly, L"snapshot-record-without-event", pid + 2, L"", L"no-live-event") &&
+        Check(context, split.CandidateRecords == 0 && HasReconcileFinding(split, L"snapshot-record-without-event", pid, L"", L"coverage-unknown") &&
+            HasReconcileFinding(pidOnly, L"snapshot-record-without-event", pid + 2, L"", L"coverage-unknown") &&
             noLabels.UnassessedRecords == 1 && invalidLabel.UnassessedRecords == 1,
             L"pid-name-must-share-endpoint-and-missing-labels-stay-unknown");
         changed = doc;
@@ -626,6 +626,62 @@ int RunTimelineSelfTest()
         Check(&context, !reader.GetStats().TiRing.Sampled && reader.GetStats().TiRing.MissingSequences == 0 &&
             BuildTimelineStatusJson(reader.GetStats()).find(L"\"sampled\":false") != std::wstring::npos,
             L"timeline-clear-resets-ti-coverage");
+        source.TraceLifecycle.Generation = 7;
+        source.TraceLifecycle.FirstSequence = source.NextRingSequence;
+        source.SessionLoss.Generation = 6;
+        source.SessionLoss.Sample = source.SessionLoss.Attempt = TiLossRequest::Query;
+        source.SessionLoss.Events = 10;
+        reader.IngestTiRing(source, L"recent");
+        ring = reader.GetStats().TiRing;
+        Check(&context, ring.Generation == 7 && ring.SessionLoss.Generation == 7 && !ring.SessionLoss.HasSample() &&
+            !ring.LastPositiveSessionLoss.HasSample() && ring.ReadEarlierGeneration,
+            L"recent-page-rejects-another-generations-loss-receipt");
+        source.SessionLoss.Generation = 7;
+        source.SessionLoss.Events = 0;
+        source.SessionLoss.SampleFileTime = source.SessionLoss.AttemptFileTime = 100;
+        reader.IngestTiRing(source, L"recent");
+        TimelineReconcileOptions sessionOnly;
+        sessionOnly.Source = L"ti";
+        const auto older = reader.ReconcileSnapshot(doc, sessionOnly);
+        Check(&context, older.TiRing.SessionLoss.LatestSucceeded() && older.TiRing.GenerationChanges == 0 &&
+            older.TiRing.GenerationFirstSequence == 2 && HasReconcileFinding(older, L"snapshot-record-without-event",
+                300, L"hidden.dll", L"source-discontinuous"), L"current-session-zero-cannot-cover-older-retained-rows");
+        source.SessionLoss.RealTimeBuffers = 2;
+        reader.IngestTiRing(source, L"all");
+        const auto afterAll = reader.GetStats().TiRing;
+        reader.IngestTiRing(source, L"recent");
+        ring = reader.GetStats().TiRing;
+        Check(&context, !afterAll.LastPositiveSessionLoss.HasSample() && ring.LastPositiveSessionLoss.RealTimeBuffers == 2 &&
+            ring.LastPositiveSessionLoss.Events == 0, L"only-recent-ingest-collects-session-loss");
+        source.TraceLifecycle.Generation = source.SessionLoss.Generation = 8;
+        source.SessionLoss.RealTimeBuffers = 0;
+        source.SessionLoss.SampleFileTime = source.SessionLoss.AttemptFileTime = 200;
+        reader.IngestTiRing(source, L"recent");
+        const auto withPriorLoss = reader.ReconcileSnapshot(doc, sessionOnly);
+        Check(&context, withPriorLoss.TiRing.SessionLoss.Generation == 8 && !withPriorLoss.TiRing.SessionLoss.HasReportedLoss() &&
+            withPriorLoss.TiRing.LastPositiveSessionLoss.Generation == 7 && withPriorLoss.TiRing.LastPositiveSessionLoss.SampleFileTime == 100 &&
+            HasReconcileFinding(withPriorLoss, L"snapshot-record-without-event", 300, L"hidden.dll", L"loss-limited"),
+            L"later-zero-retains-the-original-session-with-buffer-loss");
+        reader.Clear();
+        const auto clearedCoverage = reader.GetStats().TiRing;
+        Check(&context, !clearedCoverage.SessionLoss.HasSample() && !clearedCoverage.LastPositiveSessionLoss.HasSample() &&
+            !clearedCoverage.ReadEarlierGeneration, L"clear-releases-session-loss-observations");
+        source.Clear();
+        source.TraceLifecycle.Generation = source.SessionLoss.Generation = 9;
+        source.TraceLifecycle.FirstSequence = source.NextRingSequence;
+        source.SessionLoss.SampleFileTime = source.SessionLoss.AttemptFileTime = 300;
+        emit(1);
+        reader.IngestTiRing(source, L"recent");
+        const auto cleanSession = reader.ReconcileSnapshot(doc, sessionOnly);
+        source.SessionLoss.Win32Status = ERROR_MORE_DATA;
+        source.SessionLoss.AttemptFileTime = 400;
+        reader.IngestTiRing(source, L"recent");
+        const auto failedQuery = reader.ReconcileSnapshot(doc, sessionOnly);
+        Check(&context, HasReconcileFinding(cleanSession, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            HasReconcileFinding(failedQuery, L"snapshot-record-without-event", 300, L"hidden.dll", L"coverage-unknown") &&
+            failedQuery.TiRing.SessionLoss.HasSample() && !failedQuery.TiRing.SessionLoss.LatestSucceeded() &&
+            failedQuery.TiRing.SessionLoss.Events == 0 && failedQuery.TiRing.SessionLoss.SampleFileTime == 300 &&
+            failedQuery.TiRing.SessionLoss.AttemptFileTime == 400, L"failed-query-retains-measured-zero-and-qualifies-a-ti-miss");
         source.CloseLogLocked();
     } while (false);
 
@@ -1216,6 +1272,7 @@ int RunTimelineSelfTest()
         const auto unavailable = reconcileStore.ReconcileSnapshot(snapshot, failed);
         TimelineReconcileOptions zero;
         zero.LiveDropped = 0;
+        zero.Source = L"kernel-live";
         const auto measured = reconcileStore.ReconcileSnapshot(snapshot, zero);
         Check(&context, HasReconcileFinding(noSample, L"snapshot-record-without-event", 300, L"hidden.dll", L"coverage-unknown") &&
             BuildTimelineReconcileJson(noSample).find(L"\"kernelRingLoss\":{\"status\":\"not_sampled\",\"dropped\":null}") != std::wstring::npos,
@@ -1236,7 +1293,8 @@ int RunTimelineSelfTest()
         reconcileOptions.Source = L"TI";
         const auto tiOnly = reconcileStore.ReconcileSnapshot(snapshot, reconcileOptions);
         Check(&context, tiOnly.LiveDropped == 7 && tiOnly.ComparedEvents == 1 &&
-            HasReconcileFinding(tiOnly, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            HasReconcileFinding(tiOnly, L"snapshot-record-without-event", 300, L"hidden.dll", L"coverage-unknown") &&
+            BuildTimelineReconcileJson(tiOnly).find(L"\"ti_session_loss_status\":\"not_sampled\"") != std::wstring::npos &&
             BuildTimelineReconcileJson(tiOnly).find(L"\"live_dropped\"") == std::wstring::npos,
             L"kernel-ring-loss-does-not-qualify-a-ti-only-search");
 

@@ -1617,14 +1617,21 @@ std::vector<TiEventRecord> TiSubscriber::RecentAfterSequence(uint64_t minSequenc
     return RecentAfterSequenceWithStatus(minSequenceExclusive, maxCount).Records;
 }
 
-TiSequenceSnapshot TiSubscriber::RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount) const
+TiSequenceSnapshot TiSubscriber::RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount,
+    bool includeSessionLoss) const
 {
     std::lock_guard<std::mutex> stateLock(StateMutex);
+    if (includeSessionLoss) { RefreshSessionLossLocked(false); }
     std::lock_guard<std::mutex> traceLock(TraceMutex);
     std::lock_guard<std::mutex> lock(RingMutex);
     TiSequenceSnapshot snapshot = SnapshotTiSequenceRange(Ring, NextRingSequence - 1, minSequenceExclusive, maxCount);
     snapshot.Generation = TraceLifecycle.Generation;
     snapshot.GenerationFirstSequence = TraceLifecycle.FirstSequence;
+    if (includeSessionLoss)
+    {
+        if (SessionLoss.Generation == snapshot.Generation) { snapshot.SessionLoss = SessionLoss; }
+        else { snapshot.SessionLoss.Generation = snapshot.Generation; }
+    }
     return snapshot;
 }
 
@@ -1895,8 +1902,12 @@ void TiSubscriber::ObserveSessionLossLocked(TiLossRequest request, ULONG status,
     SessionLoss.RealTimeBuffers = properties.RealTimeBuffersLost;
 }
 
-void TiSubscriber::PollSessionLossLocked() const
+void TiSubscriber::RefreshSessionLossLocked(bool force) const
 {
+    // Readers may request several pages in one poll. Explicit operator
+    // queries can bypass the cached attempt.
+    if (!SessionHandle || (!force && SessionLoss.Attempt != TiLossRequest::None &&
+        GetTickCount64() - LastSessionLossTick < 1000)) { return; }
     TiControlBuffer buffer;
     buffer.Prepare();
     const ULONG status = ControlSession(SessionHandle, nullptr, &buffer.Properties, EVENT_TRACE_CONTROL_QUERY);
@@ -1929,10 +1940,7 @@ std::wstring BuildTiSessionLossJson(const TiSessionLoss& loss)
 TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
 {
     std::lock_guard<std::mutex> stateLock(StateMutex);
-    // Ingestion may request several pages in a single poll. Operator queries
-    // can read the controller again immediately.
-    if (SessionHandle && (refreshSessionLoss || SessionLoss.Attempt == TiLossRequest::None ||
-        GetTickCount64() - LastSessionLossTick >= 1000)) { PollSessionLossLocked(); }
+    RefreshSessionLossLocked(refreshSessionLoss);
     TiSubscriberStats s;
     s.EventsReceived = Stats.EventsReceived.load(std::memory_order_relaxed);
     s.EventsKept = Stats.EventsKept.load(std::memory_order_relaxed);

@@ -102,6 +102,7 @@ struct TiSequenceSnapshot
     std::vector<TiEventRecord> Records;
     uint64_t Generation = 0;
     uint64_t GenerationFirstSequence = 1;
+    TiSessionLoss SessionLoss;
     uint64_t EarliestAvailableSequence = 0;
     uint64_t LatestAssignedSequence = 0;
     // A zero cursor establishes a baseline and does not claim prior loss.
@@ -206,7 +207,8 @@ public:
     // for timeline recent ingest; avoids timestamp-reorder skips).
     std::vector<TiEventRecord> RecentAfterSequence(uint64_t minSequenceExclusive, size_t maxCount) const;
     // The records and sequence bounds are captured under the same ring lock.
-    TiSequenceSnapshot RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount) const;
+    TiSequenceSnapshot RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount,
+        bool includeSessionLoss = false) const;
     uint64_t PeekNextSequence() const;
     std::vector<TiEventRecord> FilterByPid(uint32_t pid, size_t maxCount) const;
     std::vector<TiEventRecord> FilterByTask(const std::wstring& taskName, size_t maxCount) const;
@@ -248,7 +250,7 @@ private:
     void ProcessTraceThread(TRACEHANDLE processHandle, uint64_t generation);
     bool StopLocked(std::wstring* error);
     bool ReleaseSessionLocked(std::wstring* error);
-    void PollSessionLossLocked() const;
+    void RefreshSessionLossLocked(bool force) const;
     void ObserveSessionLossLocked(TiLossRequest request, ULONG status, const EVENT_TRACE_PROPERTIES& properties) const;
     void RecordObserverAction(TiObserverRequest request, uint64_t started, ULONG status, bool mismatch = false);
     bool DecodeEvent(PEVENT_RECORD eventRecord, TiEventRecord* out);

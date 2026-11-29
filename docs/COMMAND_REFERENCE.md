@@ -2536,6 +2536,11 @@ cursor resets. Its counters cover the timeline session. The finding's
 confidence takes TI gaps into account when its source and domain filters
 allow TI events. [Reading TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 
+The same object carries `tiSessionLoss` for the generation at the latest
+recent read. `lastPositiveTiSessionLoss` retains the last observed event
+or buffer loss, including after a restart. The console and dashboard surface
+the loss with its generation. [Session loss fields](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
 For the kernel callback ring, `kernelRingLoss` reports the loss count or
 the reason it could not be read. The console displays an unknown count
 when the query fails. [Kernel ring loss in reconciliation](TIMELINE_COMMAND_USAGE.md#read-the-kernel-ring-loss-count)

@@ -18,6 +18,7 @@ struct TiSessionLoss
 
     bool HasSample() const { return Sample != TiLossRequest::None; }
     bool LatestSucceeded() const { return Attempt != TiLossRequest::None && !Win32Status && !IdentityMismatch; }
+    bool HasReportedLoss() const { return HasSample() && (Events || LogBuffers || RealTimeBuffers); }
 };
 
 std::wstring BuildTiSessionLossJson(const TiSessionLoss& loss);

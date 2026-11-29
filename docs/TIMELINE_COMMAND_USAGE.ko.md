@@ -159,8 +159,8 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 커널 손실을 미발견 결과에 반영한다. 카운터 값이 없으면 미발견 결과에
 `coverage-unknown`이 붙는다. 이미 손실이나 TI 수집의 단절이 확인됐다면
 해당 근거가 우선한다. 예를 들어 `/source ti`로 한정하면
-커널 수치는 보고서에 남고, TI 링 누락과 타임라인에서 밀려난 이벤트가
-손실 판단에 쓰인다. 한 번 읽은 카운터로는 대조 구간 전체에서 콜백이
+커널 수치는 보고서에 남고, TI 세션 손실과 링 누락, 타임라인에서 밀려난
+이벤트가 손실 판단에 쓰인다. 한 번 읽은 카운터로는 대조 구간 전체에서 콜백이
 활성 상태였는지 확인할 수 없다.
 
 ### TI 세션의 손실 확인
@@ -177,6 +177,22 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 백그라운드 조회는 최대 1초 동안 측정값을 공유한다. KMON은 세대별 첫 측정값을
 기준으로 이후의 증가분을 이벤트 손실 합계에 더한다. 파일·실시간 버퍼 손실,
 TI 링에서 사라진 순번, 개별 CPU에서 실패한 쓰기는 각각 별도로 확인한다.
+
+`!timeline status`와 `!timeline reconcile snapshot`에서
+`tiRecentRing.tiSessionLoss`는 마지막 `recent` 읽기와 같은 구독 세대의
+측정 결과다. `lastPositiveTiSessionLoss`에는 이벤트나 버퍼 손실이 한 건
+이상 관측된 마지막 표본을 보존한다. 다음 세대에서 0이 돌아와도 이전 표본의
+세대와 시각은 `!timeline clear`까지 남는다. `all`로 다시 읽으면 두 표본은
+그대로 유지된다. `generationFirstSequence`는 마지막에 읽은 페이지의 세대
+시작 순번이다. 어느 페이지에서든 그 페이지의 세대 시작 순번보다 앞선 행을
+읽으면 `readEarlierGeneration`이 참이 되고 타임라인을 비울 때까지 유지된다.
+
+TI가 포함된 대조에서 일치하는 이벤트를 찾지 못하면 관측된 손실에 따라
+`loss-limited`가 붙는다. 구독 세대나 순번이 끊긴 경우에는
+`source-discontinuous`, 다른 누락 근거가 없고 손실 수치를 확인할 수
+없다면 `coverage-unknown`이 붙는다. 커널 전용 검색과 실제로 일치한
+이벤트는 각각의 근거로 판정한다. 세션 합계로 누락된 개별 이벤트의 PID,
+CPU, 시각을 특정할 수는 없다.
 
 ### 이 컨트롤러의 TI 요청 확인
 

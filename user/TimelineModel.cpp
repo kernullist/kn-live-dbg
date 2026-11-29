@@ -11,9 +11,15 @@ namespace
         std::wstring out = ring.Sampled ? L"{\"sampled\":true" : L"{\"sampled\":false";
         out += L",\"cursor\":" + std::to_wstring(ring.Cursor);
         out += L",\"generation\":" + std::to_wstring(ring.Generation);
+        out += L",\"generationFirstSequence\":" + std::to_wstring(ring.GenerationFirstSequence);
         out += L",\"missingSequences\":" + std::to_wstring(ring.MissingSequences);
         out += L",\"generationChanges\":" + std::to_wstring(ring.GenerationChanges);
-        out += L",\"cursorResets\":" + std::to_wstring(ring.CursorResets) + L"}";
+        out += L",\"cursorResets\":" + std::to_wstring(ring.CursorResets);
+        out += ring.ReadEarlierGeneration ? L",\"readEarlierGeneration\":true" : L",\"readEarlierGeneration\":false";
+        out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(ring.SessionLoss);
+        out += L",\"lastPositiveTiSessionLoss\":";
+        out += ring.LastPositiveSessionLoss.HasReportedLoss() ? BuildTiSessionLossJson(ring.LastPositiveSessionLoss) : L"null";
+        out += L"}";
         return out;
     }
 

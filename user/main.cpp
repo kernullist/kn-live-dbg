@@ -21593,8 +21593,15 @@ static void PrintTimelineTiRingCoverage(const TimelineTiRingCoverage& ring)
 {
     std::wcout << L"  ti_recent_sampled=" << (ring.Sampled ? L"yes" : L"no")
                << L" cursor=" << ring.Cursor << L" generation=" << ring.Generation
+               << L" generation_first_sequence=" << ring.GenerationFirstSequence
+               << L" read_earlier_generation=" << (ring.ReadEarlierGeneration ? L"yes" : L"no")
                << L" missing_sequences=" << ring.MissingSequences
                << L" generation_changes=" << ring.GenerationChanges << L" cursor_resets=" << ring.CursorResets << L"\n";
+    std::wcout << L"  ti_session_loss=" << BuildTiSessionLossJson(ring.SessionLoss) << L"\n";
+    if (ring.LastPositiveSessionLoss.HasReportedLoss() && !ring.SessionLoss.HasReportedLoss())
+    {
+        std::wcout << L"  last_positive_ti_session_loss=" << BuildTiSessionLossJson(ring.LastPositiveSessionLoss) << L"\n";
+    }
 }
 
 static void PrintTimelineStatus(const TimelineStats& stats)
