@@ -2,6 +2,7 @@
 
 #include "EvidenceBundle.h"
 #include "EvidencePublication.h"
+#include "EvidenceArrival.h"
 #include "CaptureClockWitness.h"
 #include <atomic>
 
@@ -30,14 +31,16 @@ private:
     {
         EvidenceBundle Bundle;
         EvidencePublicationTime Publication;
+        EvidenceArrivalTime Arrival;
         std::wstring Path, Digest, Id, OriginJson, ReferenceJson;
     };
     std::wstring State = L"unavailable", Issue, Digest;
     size_t Requested = 0;
     bool PublicationTimes = false;
+    bool ArrivalTimes = false;
     std::vector<Observation> Rows;
     friend TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>&,
-        const std::atomic<bool>*, uint64_t, const std::wstring&);
+        const std::atomic<bool>*, uint64_t, const std::wstring&, const std::wstring&);
     friend TemporalFactPage QueryTemporalFacts(const TemporalFactStore&, const TemporalFactQuery&);
     friend std::wstring TemporalFactsJson(const TemporalFactStore&, const TemporalFactQuery&, const TemporalFactPage&);
 };
@@ -48,5 +51,8 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation = nullptr, uint64_t timeBudgetMs = 5000);
 TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const std::wstring& receiptDirectory);
+TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
+    const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const std::wstring& receiptDirectory,
+    const std::wstring& arrivalDirectory);
 TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const TemporalFactQuery& query);
 std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFactQuery& query, const TemporalFactPage& page);

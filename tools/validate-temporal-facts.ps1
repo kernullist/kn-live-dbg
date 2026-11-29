@@ -13,7 +13,7 @@ if ($Sanitize) {
     $flags += ' /fsanitize=address /Zi'
     Copy-Item -LiteralPath $validationEnvironment.AsanRuntimePath -Destination $output -Force
 }
-$sources = @('tools\temporal-facts-selftest.cpp', 'user\TemporalFactStore.cpp', 'user\EvidencePublication.cpp',
+$sources = @('tools\temporal-facts-selftest.cpp', 'user\TemporalFactStore.cpp', 'user\EvidencePublication.cpp', 'user\EvidenceArrival.cpp',
     'user\SnapshotBootReceipt.cpp', 'user\EvidenceBundle.cpp', 'user\AnalystSnapshot.cpp') |
     ForEach-Object { '"' + (Join-Path $repo $_) + '"' }
 $command = 'call "{0}" >nul && cl /nologo /std:c++17 /EHsc /W4 /WX /DWIN32_LEAN_AND_MEAN /DNOMINMAX {1} {2} /Fe:"{3}" /Fo:"{4}" /Fd:"{4}temporal.pdb" /link /INCREMENTAL:NO' -f $validationEnvironment.VcVarsPath, $flags, ($sources -join ' '), $program, ($output.Replace('\', '/') + '/')
@@ -26,6 +26,8 @@ if ($Cli) { $oracleArgs += @('--cli', (Resolve-Path -LiteralPath $Cli).Path) }
 & python @oracleArgs
 if ($LASTEXITCODE -ne 0) { throw "Temporal facts validation failed: $LASTEXITCODE" }
 if ($Cli) {
+    & python (Join-Path $PSScriptRoot 'test-evidence-arrival.py') --cli $Cli --fixture $program
+    if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence publication validation failed: $LASTEXITCODE" }
 }

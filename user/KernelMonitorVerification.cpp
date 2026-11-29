@@ -1706,10 +1706,12 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 auto& reference = pending.second;
                 reference.Context.AddressSpace = device->AddressSpace();
                 KmonHuntReceipt receipt;
-                reference.Id = HuntIndex.Observe(reference, GetTickCount64(), &receipt);
+                IssuedEvidenceArrival arrival;
+                reference.Id = ObserveEvidenceArrival(HuntIndex, reference, receipt, arrival);
                 if (!receipt.Disposition.empty())
                 {
-                    event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_hunt_receipt"] = KmonHuntReceiptJson(receipt);
+                    event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_hunt_receipt"] =
+                        arrival.ReceiptJson.empty() ? KmonHuntReceiptJson(receipt) : arrival.ReceiptJson;
                     EvidenceBundle bundle;
                     bundle.Receipt = receipt;
                     bundle.Acquisition = kernelReaderUsed ? (userReaderUsed ? L"local_mixed_reader" : L"local_kernel_reader") : L"local_user_reader";
@@ -1721,7 +1723,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     bundle.Spans.push_back(evidencePages.at(pending.first));
                     BindEvidenceOrigin(bundle, captureId, captureNativeEpoch, device->ObservationEpoch());
                     event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_bundle_queued_id"] =
-                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true}));
+                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true}, std::move(arrival)));
                 }
                 if (reference.Id != 0)
                 {

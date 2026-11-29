@@ -4653,6 +4653,42 @@ These comparisons describe the original file publications. Capture ordering
 and causal relations use their own evidence.
 [Windows QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
+### KMON index arrival time
+
+KMON samples QPC immediately before and after reading the `GetTickCount64`
+value passed to the hunt index under its lock. The resulting receipt carries
+the assigned arrival sequence, including when the index retains a historical
+or future event. Each index instance has a separate epoch. Clearing KMON can
+therefore start sequence 1 again within the same evidence collection.
+[Windows clock resolution and QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
+
+After saving the original, the collection writer can publish a private
+`<original>.knarrival` file under `case-arrival-times`. Its locally protected
+statement binds the original byte SHA-256 to the recorded tick, sequence,
+index epoch, recorder namespace, boot, QPC frequency and sample interval. The
+DPAPI-NG descriptor requires the collecting Windows installation and user.
+A byte-identical copy can carry the historical admission evidence. The
+original file's publication has its own file-identity check. Each arrival
+receipt is limited to 12 KiB with a separate 8 MiB collection budget.
+The writer reports a missing sample or a failed receipt alongside the original
+save outcome. Loading an old case and queuing it again supplies no sample.
+
+`/arrival-times <directory>` reads at most one receipt per original. A
+verified receipt yields `local_admission_sample`. Without a bound sample,
+the original receipt's `arrival_inferred` flag distinguishes `index_fallback`
+from `supplied_tick`. The former used the greater of the previous arrival
+watermark and the event tick. The latter identifies a value passed to the
+index. Both retain their numeric values and yield a null measured interval.
+Pagination binds the selected evidence, receipt outcome and receipt digest.
+
+For two bound samples, `arrival_order.index_order` compares the assigned
+sequences within one recorder, index epoch, boot and frequency.
+`sample_time_order` compares inclusive QPC intervals after widening each end
+by one tick. Overlap preserves the index order with an indeterminate physical
+order. A repeated sequence or a clock running against the sequence has a
+separate diagnostic. These fields describe delivery to the collector's hunt
+index. Capture, file publication and target event ordering use their own evidence.
+
 ## Retained fact graph
 
 `EvidenceGraph` adapts one validated `.kncase` to evidence, recorded process or

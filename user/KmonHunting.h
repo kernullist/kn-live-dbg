@@ -221,6 +221,11 @@ public:
             ++Rejected;
             return 0;
         }
+        if (ArrivalSequence == UINT64_MAX)
+        {
+            QueryEpoch.Renew();
+            ArrivalSequence = 0;
+        }
         reference.Context.ArrivalSequence = ++ArrivalSequence;
         reference.Context.ArrivalMonotonicMs = arrivalMs == 0 ?
             (std::max)(LastArrivalMs, context.MonotonicMs) : arrivalMs;
@@ -236,6 +241,7 @@ public:
     }
 
     const std::deque<KmonHuntReceipt>& History() const { return Receipts; }
+    uint64_t Epoch() const { return QueryEpoch.Value; }
     uint64_t ReceiptsEvicted = 0;
     uint64_t IdentityConflicts = 0;
     uint64_t IdentityStatesEvicted = 0;
@@ -356,7 +362,7 @@ public:
     {
         KmonHuntQueryPage page;
         page.AsOfMs = now;
-        page.Epoch = QueryEpoch;
+        page.Epoch = Epoch();
         page.Revision = Revision;
         page.Limit = options.Limit;
         page.RetainedReferences = References.size();
@@ -388,7 +394,7 @@ public:
                 page.Status = L"invalid_cursor";
                 return page;
             }
-            if (epoch != QueryEpoch || revision != Revision || Revision == UINT64_MAX ||
+            if (epoch != Epoch() || revision != Revision || Revision == UINT64_MAX ||
                 asOf > now || now - asOf > 30000)
             {
                 page.Status = L"stale_cursor";
@@ -471,7 +477,7 @@ public:
         }
         else if (page.Omitted() != 0)
         {
-            page.NextCursor = L"q1:" + std::to_wstring(QueryEpoch) + L":" + std::to_wstring(Revision) +
+            page.NextCursor = L"q1:" + std::to_wstring(Epoch()) + L":" + std::to_wstring(Revision) +
                 L":" + std::to_wstring(page.AsOfMs) + L":" + std::to_wstring(page.Offset + page.Cases.size()) + L":" + scope;
         }
         return page;
@@ -511,7 +517,16 @@ public:
 private:
     void AdvanceRevision() { if (Revision != UINT64_MAX) { ++Revision; } }
     inline static std::atomic<uint64_t> NextQueryEpoch{KmonHuntQueryEpochSeed()};
-    uint64_t QueryEpoch = NextQueryEpoch.fetch_add(1);
+    // A reset, copy or move starts a distinct sequence namespace. The source
+    // can still be used after a move, so two instances must never share it.
+    struct IndexEpoch
+    {
+        uint64_t Value = NextQueryEpoch.fetch_add(1);
+        IndexEpoch() = default;
+        IndexEpoch(const IndexEpoch&) : IndexEpoch() {}
+        void Renew() { Value = NextQueryEpoch.fetch_add(1); }
+        IndexEpoch& operator=(const IndexEpoch&) { Renew(); return *this; }
+    } QueryEpoch;
     uint64_t Revision = 0;
     size_t Capacity;
     KmonHuntOrdering Ordering;

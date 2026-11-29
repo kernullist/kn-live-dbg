@@ -551,6 +551,24 @@ or a copy with a different file ID leaves the time null. Compare
 `recorded_order` for capture order and `publication_order` for the writer's
 file publications. [Publication time and verification](ARCHITECTURE.md#original-bundle-publication-time)
 
+### Check when observations reached the KMON index
+
+Select 2–32 case paths in `$cases` and set `$logRoot` to their collection
+directory. Run the query on the collecting Windows installation and account.
+
+```powershell
+$arrivals = Join-Path $logRoot 'case-arrival-times'
+$report = & $exe --offline '!kmon' relate @cases /arrival-times $arrivals /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, arrival_basis, arrival_receipt_status, arrival_sequence
+$report.decisions | Select-Object -Property left, right -ExpandProperty arrival_order
+```
+
+`local_admission_sample` gives the QPC interval around the collector's tick
+read. Older originals distinguish `supplied_tick` from `index_fallback` even
+when no timing receipt exists. After an index reset, `different_index_clock`
+explains why two observations in the same collection can both have sequence 1.
+[Arrival fields and comparison rules](ARCHITECTURE.md#kmon-index-arrival-time)
+
 ## Advanced Compatibility
 
 Advanced commands remain available for scripting, text output, and explicit

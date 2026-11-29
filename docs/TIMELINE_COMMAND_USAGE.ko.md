@@ -500,6 +500,24 @@ $report.decisions | Select-Object left, right, recorded_order, publication_order
 `recorded_order`, 같은 게시 프로세스가 파일을 저장한 순서는 `publication_order`에서 확인한다.
 [게시 시각의 측정 범위](ARCHITECTURE.md#original-bundle-publication-time)
 
+### 관측이 KMON 인덱스에 도착한 순서 확인
+
+`$cases`에 원본 경로 2~32개를 담고 `$logRoot`에 수집 디렉터리를 지정한다.
+수집 당시의 Windows 설치와 사용자 계정에서 실행한다.
+
+```powershell
+$arrivals = Join-Path $logRoot 'case-arrival-times'
+$report = & $exe --offline '!kmon' relate @cases /arrival-times $arrivals /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, arrival_basis, arrival_receipt_status, arrival_sequence
+$report.decisions | Select-Object -Property left, right -ExpandProperty arrival_order
+```
+
+`local_admission_sample`이면 수집기가 도착 tick을 읽은 QPC 구간을 확인할 수 있다.
+영수증이 없는 원본에서도 `supplied_tick`은 호출자가 전달한 값, `index_fallback`은
+인덱스가 채운 값을 뜻한다. `!kmon clear` 전후에 같은 순번이 다시 나올 수 있다.
+이때 `different_index_clock`은 서로 다른 인덱스 세대에서 발행된 순번임을 알려준다.
+[도착 순서와 시계 구간의 판정 기준](ARCHITECTURE.md#kmon-index-arrival-time)
+
 ## Advanced Compatibility
 
 스크립트, 텍스트 출력, 명시적 source 제어가 필요할 때만 advanced 명령을 확인한다.

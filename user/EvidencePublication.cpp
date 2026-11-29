@@ -3,12 +3,11 @@
 #include "EvidenceOrigin.h"
 #include "ObservationWindows.h"
 #include "SnapshotBootReceipt.h"
-#include "SymbolArtifactCache.h"
+#include "EvidenceTimeReceipt.h"
 
 namespace
 {
     using bounded_observation_json::N;
-    constexpr size_t MaxReceiptBytes = 12 * 1024;
 
     std::wstring FileIdHex(const FILE_ID_INFO& id)
     {
@@ -73,15 +72,8 @@ const wchar_t* SaveEvidencePublication(const std::wstring& directory, const std:
     const auto protection = ProtectLocalStatement(ProtectedMessage(statement));
     if (protection.empty()) { return L"local_protection_unavailable"; }
     const auto json = Envelope(statement, protection);
-    // All fields use bounded ASCII, so this is also the encoded file length.
-    if (json.size() > (std::min)(availableBytes, MaxReceiptBytes)) { return L"receipt_budget_exhausted"; }
-    std::filesystem::path path;
-    symbol_artifacts::Directories parents;
-    if (directory.empty() || !symbol_artifacts::LocalRoot(EvidencePublicationPath(directory, bundlePath), &path) ||
-        !parents.Pin(path.parent_path(), true, FILE_SHARE_READ | FILE_SHARE_WRITE) ||
-        !SaveObservationJson(path.wstring(), json, nullptr)) { return L"receipt_write_failed"; }
-    writtenBytes = json.size();
-    return L"recorded";
+    const auto path = directory.empty() ? L"" : EvidencePublicationPath(directory, bundlePath);
+    return evidence_time_receipt::Write(path, json, availableBytes, writtenBytes);
 }
 
 EvidencePublicationTime ReadEvidencePublication(const std::wstring& directory, const std::wstring& bundlePath,
@@ -92,11 +84,7 @@ EvidencePublicationTime ReadEvidencePublication(const std::wstring& directory, c
     std::wstring json, raw, protection, hash, id;
     uint64_t volume = 0;
     size_t receiptBytes = 0;
-    std::filesystem::path path;
-    symbol_artifacts::Directories parents;
-    if (directory.empty() || !symbol_artifacts::LocalRoot(EvidencePublicationPath(directory, bundlePath), &path) ||
-        !parents.Pin(path.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE) ||
-        !ReadAnalystSnapshot(path.wstring(), &json, nullptr, MaxReceiptBytes, &receiptBytes, true, &time.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidencePublicationPath(directory, bundlePath), json, receiptBytes, time.ReceiptSha256))
         { return time; }
     time.Status = L"invalid_receipt";
     if (receiptBytes != json.size() || !Hex(time.ReceiptSha256, 64) || !mcpjson::FindRawValue(json, L"statement", &raw) ||

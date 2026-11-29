@@ -689,7 +689,7 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
             *error = L"snapshot write/rename failed (existing files are preserved): " + std::to_wstring(failure);
         }
         held.reset();
-        if (ok && publication && publication->Frequency)
+        if (ok && publication)
         {
             // Ancillary evidence failure cannot undo a successful create-new rename.
             try

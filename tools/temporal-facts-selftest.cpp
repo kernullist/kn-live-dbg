@@ -37,6 +37,56 @@ namespace
         return b;
     }
 
+    int WriteArrivalFixtures(const std::filesystem::path& cases, const std::wstring& receipts)
+    {
+        KmonHuntIndex index;
+        for (unsigned i = 1; i <= 36; ++i)
+        {
+            if (i == 33) { index = KmonHuntIndex{}; }
+            const unsigned label = i <= 32 ? 33 - i : i;
+            const auto path = (cases / (std::to_wstring(label) + L".kncase")).wstring();
+            auto bundle = Fixture(1);
+            bundle.Acquisition = L"synthetic_fixture";
+            bundle.Origin = {};
+            auto input = bundle.Receipt.Reference;
+            input.Id = 0;
+            input.ReferenceTimestamp = label;
+            input.Context.Ownership = CodeOwnership::UnownedExecutable;
+            input.Context.MonotonicMs = GetTickCount64() + (i == 36 ? 60000 : 0);
+            input.Context.Source = L"synthetic_reference_native_admission";
+            IssuedEvidenceArrival sample;
+            LARGE_INTEGER lo{}, hi{};
+            if (!QueryPerformanceCounter(&lo)) { return 1; }
+            if (i == 34 || i == 35)
+                { index.Observe(input, i == 35 ? 0 : GetTickCount64(), &bundle.Receipt); }
+            else { ObserveEvidenceArrival(index, input, bundle.Receipt, sample); }
+            if (!QueryPerformanceCounter(&hi) || bundle.Receipt.Disposition.empty()) { return 1; }
+            ObservationFilePublication publication;
+            if (!SaveEvidenceBundle(path, bundle, nullptr, &publication)) { return 1; }
+            size_t written = 0;
+            const std::wstring status = SaveEvidenceArrival(receipts, path, publication.BytesSha256, bundle.Receipt, sample, 12288, written);
+            std::wcout << label << L' ' << lo.QuadPart << L' ' << hi.QuadPart << L' ' << status << L' ' << written << L'\n';
+            if (i == 1)
+            {
+                size_t extra = 1;
+                const auto save = [&](const KmonHuntReceipt& receipt, size_t budget)
+                    { return std::wstring(SaveEvidenceArrival(receipts, path, publication.BytesSha256, receipt, sample, budget, extra)); };
+                auto mismatched = bundle.Receipt;
+                ++mismatched.Reference.Context.ArrivalSequence;
+                if (save(mismatched, 12288) != L"no_matching_admission_sample" || extra ||
+                    save(bundle.Receipt, 0) != L"receipt_budget_exhausted" || extra ||
+                    save(bundle.Receipt, 1) != L"receipt_budget_exhausted" || extra ||
+                    save(bundle.Receipt, 12288) != L"receipt_write_failed" || extra) { return 1; }
+                mismatched = bundle.Receipt;
+                ++mismatched.Reference.ReferenceTimestamp;
+                if (save(mismatched, 12288) != L"no_matching_admission_sample" || extra) { return 1; }
+                input.Role.clear();
+                if (ObserveEvidenceArrival(index, input, mismatched, sample) || !mismatched.Disposition.empty() || sample.Sequence) { return 1; }
+            }
+        }
+        return 0;
+    }
+
     int CaptureOwnedMarker(const std::wstring& path, uint64_t preceding)
     {
         const auto now = GetTickCount64();
@@ -81,6 +131,24 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 4 && std::wstring(argv[1]) == L"--write-arrivals") { return WriteArrivalFixtures(argv[2], argv[3]); }
+    if (argc >= 5 && std::wstring(argv[1]) == L"--read-arrivals")
+    {
+        const auto store = LoadTemporalFactStore(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, {}, argv[2]);
+        const auto page = QueryTemporalFacts(store, {});
+        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
+        return page.Status == L"ok" ? 0 : 1;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--arrival-epochs")
+    {
+        KmonHuntIndex original;
+        auto copy = original;
+        auto moved = std::move(copy);
+        const auto previous = original.Epoch();
+        original = KmonHuntIndex{};
+        return original.Epoch() != previous && moved.Epoch() != previous && copy.Epoch() != previous &&
+            copy.Epoch() != moved.Epoch() && moved.Epoch() != original.Epoch() && original.Epoch() != copy.Epoch() ? 0 : 1;
+    }
     if (argc >= 5 && std::wstring(argv[1]) == L"--read-publications")
     {
         const auto store = LoadTemporalFactStore(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, argv[2]);

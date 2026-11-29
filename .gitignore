@@ -13,6 +13,8 @@
 *.kncase.pending-*
 *.knpubtime
 *.knpubtime.pending-*
+*.knarrival
+*.knarrival.pending-*
 *.knledger
 *.knmcpjournal
 *.knmcpjournal.tmp.*

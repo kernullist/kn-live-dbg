@@ -18,6 +18,7 @@
 #include "KmonHunting.h"
 #include "AnalystSnapshot.h"
 #include "EvidenceBundle.h"
+#include "EvidenceArrival.h"
 #include "KmonWorkQueue.h"
 #include "KmonCaptureScheduling.h"
 #include "KmonReferenceScheduling.h"
@@ -697,9 +698,10 @@ private:
     {
         uint64_t Id = 0;
         EvidenceBundle Bundle;
+        IssuedEvidenceArrival Arrival;
         KmonPublicationStamp Publication;
     };
-    uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {});
+    uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {}, IssuedEvidenceArrival arrival = {});
     struct CapturedIrp
     {
         std::wstring CollectionId;
@@ -788,6 +790,7 @@ private:
     std::atomic<uint64_t> EvidenceDropped{0};
     std::atomic<uint64_t> EvidenceBytes{0};
     std::atomic<size_t> EvidencePublicationReceiptBytes{0};
+    std::atomic<size_t> EvidenceArrivalReceiptBytes{0};
     std::atomic<uint64_t> EvidenceLedgerFailed{0};
     KmonWorkQueue<TiEventRecord> CollectedTi{2048};
     KmonWorkQueue<TimelineEvent> CollectedLive{2048};

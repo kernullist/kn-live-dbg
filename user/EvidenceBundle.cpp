@@ -410,8 +410,16 @@ bool SaveEvidenceBundle(const std::wstring& path, const EvidenceBundle& bundle, 
         return false;
     }
     symbol_artifacts::Directories parents;
-    if (publication && !PinPublicationSource(path, parents)) { publication = nullptr; }
-    return SaveObservationJson(path, json, error, {}, publication);
+    const bool pinned = publication && PinPublicationSource(path, parents);
+    const bool saved = SaveObservationJson(path, json, error, {}, publication);
+    if (publication && !pinned)
+    {
+        // Original byte identity also binds admission evidence. Only physical
+        // publication evidence requires a stable local path and file identity.
+        publication->FileId = {};
+        publication->BeginQpc = publication->EndQpc = publication->Frequency = 0;
+    }
+    return saved;
 }
 
 bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,

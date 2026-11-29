@@ -7,6 +7,47 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON hunt index arrival time
+
+On 2026-11-29 the Release x64 executable with SHA-256 prefix `3a936f13e2db`
+was exercised on one Windows host. The arrival fixture used synthetic
+references and called the production hunt index and clock sampler. Separate
+QPC reads enclosed its recorded intervals. A Windows CNG reader checked the
+protection rule and statement, and Python checked each original's byte
+digest, native frequency and boot ID. All 496 pairs from 32 admissions
+agreed with the independently recorded sequence, including after paging in
+reverse input order. Starting a fresh index in the same collection produced
+another sequence 1 and a distinct epoch.
+
+Two fixture processes each issued 34 native arrival samples. Receipts from
+the two recorders kept distinct namespaces on the same boot. An independent
+signed capture witness still ordered two of three capture pairs when their
+arrival samples were absent. With the arrival option omitted, the CLI and
+the previous development binary at `7181e53` returned identical bytes for
+the tested originals. The English and Korean PowerShell examples ran under
+both Windows PowerShell and PowerShell 7.
+
+The KMON writer integration used two observations of memory owned by its test
+process. It recovered both admission and publication receipts. Requeuing an
+original without an issued sample left the arrival time unavailable. With its
+arrival receipt budget exhausted, the writer reported the failure and counted
+the saved originals and their exact sizes in the collection ledger. The
+console suite passed 571 checks. The separate evidence suite passed 539
+checks and recovered valid originals after interrupted publications.
+
+The opt-in report distinguishes caller-supplied ticks, index fallback values
+and native samples. Controls exercised overlapping QPC intervals, duplicate
+sequences, contradictory clocks, weaker local protection, altered or copied
+bytes, stale cursors and output handles aliased to receipt files. The default
+toolchain's AddressSanitizer stopped before the test entry point on this
+host. With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`, the instrumented
+writer and reader passed a 34-admission run, a 15-pair query and a corrupt
+receipt check. The scope is local index delivery. Cross-VM event time and
+target causality need separate evidence.
+
+`tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` runs the
+arrival, publication and signed capture-clock controls. [Inspect arrival times](TIMELINE_COMMAND_USAGE.md#check-when-observations-reached-the-kmon-index)
+
 ## Original bundle publication time
 
 On 2026-11-29, the Release x64 binary with SHA-256 prefix `31ee59ba95ee`

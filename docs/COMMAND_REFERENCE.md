@@ -399,7 +399,7 @@ intent. Receipt reuse never deletes a later replacement. This command is
 offline-only and does not remove committed roots or failure ledgers. See
 [GC policy, audit and interruption semantics](ARCHITECTURE.md#explicit-uncommitted-artifact-gc).
 
-`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
+`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
 [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]` evaluates temporal
 candidates across explicit retained observations. Defaults are a 30,000 ms
 recorded gap, 64 pair decisions and a 1,000 ms query budget. The separate input
@@ -435,6 +435,13 @@ QPC interval and clock domain. Check `publication_receipt_status` when
 Each pair reports `publication_order` independently of its capture order.
 The optional receipt input adds at most 12 KiB per original to the file budget.
 [Receipt verification and clock bounds](ARCHITECTURE.md#original-bundle-publication-time)
+
+Use `/arrival-times <log-root>\case-arrival-times` to inspect delivery to the
+KMON hunt index. Read `arrival_basis` and `arrival_receipt_status` alongside
+the original tick and sequence. For two verified samples, `index_order` and
+`sample_time_order` describe the admissions and their QPC intervals. The
+option adds up to 12 KiB per input and can accompany either clock option.
+[KMON index arrival time](ARCHITECTURE.md#kmon-index-arrival-time)
 
 `KnLiveDbg.exe --offline !kmon graph <file.kncase|sweep.knsweep> [/node id] [/depth 0..8] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]`
 returns a private `kn.evidence_graph.v1` fact graph for a retained `.kncase` bundle.
