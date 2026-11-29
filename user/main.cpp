@@ -22980,7 +22980,7 @@ static void PrintKmonHelp()
     std::wcout << L"  --offline !kmon redact-image <recipe-directory|kncapture|knslice|knsweep> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon redact-irp <capture.knirp> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon disclosure <private-root> [/json]  inspect a minimized package; no transfer\n";
-    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
+    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/clock-witness file.jws trusted-p256-point] [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
     std::wcout << L"  --offline !kmon init-store <new-root> [/acl-only] [/json]  require EFS by default\n";
     std::wcout << L"  --offline !kmon privacy <root> [/audit] [/json]  inspect OS protections\n";
     std::wcout << L"  /layout-ms N    memory layout rescan target, 1000..60000 ms (default 5000)\n";
@@ -23663,6 +23663,22 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         query.Cancellation = &g_StopRequested;
         std::vector<std::wstring> paths;
         std::set<std::wstring> seen;
+        std::wstring witnessPath;
+        etl_profile::StatementAuthority controller;
+        std::vector<DistinctArtifactInput> leases;
+        const auto guard = [&](DWORD stream) {
+            const auto sink = GetStdHandle(stream);
+            if (GetFileType(sink) != FILE_TYPE_DISK) { return true; }
+            bool positional = true;
+            for (size_t i = 2; i < args.size(); ++i)
+            {
+                if (!args[i].empty() && args[i][0] == L'/') { positional = false; }
+                if ((positional || ToLower(args[i - 1]) == L"/clock-witness" ||
+                    ToLower(std::filesystem::path(args[i]).extension().wstring()) == L".kncase") &&
+                    !leases.emplace_back().Hold(sink, args[i], true)) { return false; }
+            }
+            return true;
+        };
         bool valid = true, options = false;
         for (size_t i = 2; valid && i < args.size(); ++i)
         {
@@ -23676,6 +23692,11 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             options = true;
             if (!seen.insert(option).second) { valid = false; }
             else if (option == L"/json") { continue; }
+            else if (option == L"/clock-witness" && i + 2 < args.size())
+            {
+                witnessPath = args[++i];
+                valid = !witnessPath.empty() && etl_profile::ParseStatementAuthority(L"capture_controller", args[++i], controller);
+            }
             else if (i + 1 < args.size() && (option == L"/cursor" || option == L"/limit" || option == L"/gap-ms" || option == L"/budget-ms"))
             {
                 const auto& value = args[++i];
@@ -23690,12 +23711,24 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         }
         if (!valid || paths.size() < 2)
         {
-            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
+            if (!guard(STD_ERROR_HANDLE)) { return 2; }
+            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
             return 2;
         }
+        if (!guard(STD_OUTPUT_HANDLE)) { return 2; }
         TemporalFactStore store;
         TemporalFactPage page;
-        try { store = LoadTemporalFactStore(paths, &g_StopRequested); page = QueryTemporalFacts(store, query); }
+        etl_profile::CaptureClockWitness witness;
+        try
+        {
+            store = LoadTemporalFactStore(paths, &g_StopRequested);
+            if (!witnessPath.empty())
+            {
+                witness = etl_profile::ReadCaptureClockWitness(witnessPath, controller);
+                query.ClockWitness = &witness;
+            }
+            page = QueryTemporalFacts(store, query);
+        }
         catch (const std::exception&) { store = {}; page = {}; page.Status = L"operation_failed"; }
         if (!WriteCapabilityJson(TemporalFactsJson(store, query, page))) { return 3; }
         return page.Status == L"ok" ? 0 : 1;
@@ -53968,7 +54001,7 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
                     _wcsicmp(argv[i], L"--verify-process-image") == 0) { return code; }
                 if (i + 1 < argc && (_wcsicmp(argv[i], capability_probes::SavedEtl.Selector) == 0 ||
                     _wcsicmp(argv[i], capability_probes::SavedDump.Selector) == 0 ||
-                    ((_wcsicmp(argv[i], L"dump-read") == 0 || _wcsicmp(argv[i], L"dump-image-iat") == 0) &&
+                    ((_wcsicmp(argv[i], L"dump-read") == 0 || _wcsicmp(argv[i], L"dump-image-iat") == 0 || _wcsicmp(argv[i], L"relate") == 0) &&
                         _wcsicmp(argv[i - 1], L"!kmon") == 0))) { return code; }
             }
         }
@@ -54077,6 +54110,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !kmon trace|dump-read|dump-image-iat|verify-image|journal-image|journal-image-source|journal-image-approval|assess-image|replay-image-approval|replay-image-source|replay-image|replay-irp|inventory|journal|store|retire-collection|gc|init-store|privacy|redact-image|redact-irp|disclosure|evidence|relate|graph|replay|why <path> [options]\n";
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
+        std::wcout << L"  KnLiveDbg.exe --capture-clock-sample <request-id>   read this boot's clock for a capture witness\n";
         std::wcout << L"  KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss]   measure writes and replay a new private ETL\n";
         std::wcout << L"  KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit N] [--thread-evidence] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved CPU samples\n";
         std::wcout << L"  KnLiveDbg.exe --etl-rotation-set <inventory.jws> --sha256 <digest> --authority <capture_controller|archive_witness> <trusted-p256-point> [--member <ordinal> <local.etl>]...   verify ordered ETL files\n";
@@ -54154,6 +54188,22 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-image-lifetime")
     {
         return RunEtlImageLifetime(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--capture-clock-sample")
+    {
+        if (argc != 3 || !etl_profile::ValidClockId(argv[2]))
+        {
+            std::wcerr << L"Usage: --capture-clock-sample <nonzero 32-character lowercase hexadecimal request ID>\n";
+            return 2;
+        }
+        const auto boot = SnapshotCurrentBootId();
+        const auto tick = GetTickCount64();
+        const bool identified = SnapshotHasBootGuid(boot);
+        const auto json = L"{\"schema\":\"kn.capture_clock_sample.v1\",\"status\":" +
+            mcpjson::Quote(identified ? L"sampled" : L"boot_unavailable") + L",\"request_id\":" + mcpjson::Quote(argv[2]) +
+            L",\"local_boot_id\":" + (identified ? mcpjson::Quote(boot) : L"null") +
+            L",\"clock_domain\":\"win32_GetTickCount64_ms\",\"source_ms\":" + mcpjson::Quote(std::to_wstring(tick)) + L"}";
+        return WriteCapabilityJson(json) ? (identified ? 0 : 1) : 3;
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-canary")
     {

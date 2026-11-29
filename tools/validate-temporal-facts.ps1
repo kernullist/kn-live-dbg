@@ -1,5 +1,6 @@
-param([switch]$Sanitize, [string]$Cli)
+param([switch]$Sanitize, [string]$Cli, [string]$OpenSsl)
 $ErrorActionPreference = 'Stop'
+if ($OpenSsl -and -not $Cli) { throw 'Clock witness validation requires -Cli.' }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'msvc-validation-environment.ps1')
 $validationEnvironment = Get-MsvcValidationEnvironment -Sanitize:$Sanitize
@@ -23,3 +24,7 @@ $oracleArgs = @((Join-Path $PSScriptRoot 'test-temporal-facts.py'), '--exe', $pr
 if ($Cli) { $oracleArgs += @('--cli', (Resolve-Path -LiteralPath $Cli).Path) }
 & python @oracleArgs
 if ($LASTEXITCODE -ne 0) { throw "Temporal facts validation failed: $LASTEXITCODE" }
+if ($OpenSsl) {
+    & python (Join-Path $PSScriptRoot 'test-capture-clock-witness.py') --exe $Cli --fixture $program --openssl $OpenSsl
+    if ($LASTEXITCODE -ne 0) { throw "Capture clock witness validation failed: $LASTEXITCODE" }
+}

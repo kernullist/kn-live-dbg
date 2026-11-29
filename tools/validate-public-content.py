@@ -161,7 +161,7 @@ V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-
                            r"tick,0x[0-9a-fA-F]+,\d+,[01],0x|code-creation,[A-Za-z]+,-?\d+,\d+,0x|"
                            r"code-(?:move|delete|source-info|disassemble),0x[0-9a-fA-F]+(?:,|$))")
 # Detect a complete protected header or payload even after a JWS is renamed or cut.
-ETL_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,16384})(?![A-Za-z0-9_-])")
+ETL_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,32768})(?![A-Za-z0-9_-])")
 
 
 def capture_jws_offset(text: str) -> int | None:
@@ -171,8 +171,8 @@ def capture_jws_offset(text: str) -> int | None:
             fields = json.loads(base64.b64decode(part + "=" * (-len(part) % 4), altchars=b"-_", validate=True).decode("utf-8"))
         except (binascii.Error, ValueError, UnicodeError, RecursionError):
             continue
-        if isinstance(fields, dict) and (fields.get("typ") in ("kn.etl_capture_statement.v1+jws", "kn.etl_rotation_inventory.v1+jws") or
-                                         fields.get("schema") in ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1")):
+        if isinstance(fields, dict) and (fields.get("typ") in ("kn.etl_capture_statement.v1+jws", "kn.etl_rotation_inventory.v1+jws", "kn.capture_clock_witness.v1+jws") or
+                                         fields.get("schema") in ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1", "kn.capture_clock_witness.v1")):
             return match.start()
     return None
 
@@ -400,7 +400,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("ordinal", "expected_bytes", "observed_bytes"), ("win32_status", "final_ordinal", "log_buffers_lost"),
     ("contiguous_inventory_verified", "closed_controller_inventory_verified"),
 ))
-RETAINED_SCHEMAS = ("kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
+RETAINED_SCHEMAS = ("kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
                     "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
@@ -418,6 +418,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"tiSessionLoss"', '"ti_session_loss_json
                     '"ti_etw_header_json"', '"etwHeader"', '"processorIndex"',
                     '"lastReaderGap"', '"ti_ring_reader_gap_json"', '"outsideHistory"', '"byProcessor"',
                     '"requested_cpu"', '"write_win32"', '"rejected_on_cpu"', '"invalid_canary_records"', '"processor_index"', '"replay_complete"',
+                    '"all_captures_bound"', '"witnessed_capture_order"', '"capture_witness_interval"', '"send_qpc"', '"minimum_gap_qpc"', '"source_ms"',
                     '"publisher_history"', '"checkpoint_sha256"', '"previous_checkpoint_sha256"', '"current_verification_time"',
                     '"rotated_online_roles"', '"previous_snapshot_entries"', '"current_snapshot_entries"', '"previous_version"',
                     '"previous_verification_time"', '"checkpoint_witness"', '"previous_failed_role"', '"failed_observation"',
@@ -495,6 +496,9 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("requested_cpu", "pin_win32"), ("rejected_on_cpu", "unplaced_rejections"), ("other_provider_records", "invalid_canary_records"),
     ("write_win32", "cpu_before", "cpu_after"), ("logger_id", "processor_index", "processor_number"),
     ("etl_sha256", "etl_bytes", "replay_complete"),
+    ("all_captures_bound", "statement_sha256"), ("source_ms", "send_qpc", "receive_qpc"),
+    ("request_id", "source_ms", "local_boot_id"),
+    ("capture_witness_interval",), ("witnessed_capture_order",), ("minimum_gap_qpc", "maximum_gap_qpc"),
     ("kernelRingLoss",), ("kernel_ring_loss_status",),
     ("tiRecentRing",), ("missingSequences", "generationChanges", "cursorResets"),
     ("ti_ring_missing_sequences",), ("ti_generation_changes", "ti_cursor_resets"),

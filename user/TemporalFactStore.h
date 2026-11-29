@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EvidenceBundle.h"
+#include "CaptureClockWitness.h"
 #include <atomic>
 
 struct TemporalFactQuery
@@ -9,12 +10,14 @@ struct TemporalFactQuery
     size_t Limit = 64;
     uint64_t MaximumGapMs = 30000, TimeBudgetMs = 1000;
     const std::atomic<bool>* Cancellation = nullptr;
+    const etl_profile::CaptureClockWitness* ClockWitness = nullptr;
 };
 
 struct TemporalFactPage
 {
     std::wstring Status = L"unavailable", QueryDigest, NextCursor, Decisions = L"[]";
     size_t Offset = 0, TotalPairs = 0, Returned = 0, Supported = 0;
+    bool ClockWitnessBound = false;
 };
 
 class TemporalFactStore

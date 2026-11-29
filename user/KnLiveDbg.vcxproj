@@ -364,6 +364,7 @@
     <ClInclude Include="ExecutionEvidence.h" />
     <ClInclude Include="ExecutionTrace.h" />
     <ClInclude Include="EtlCaptureStatement.h" />
+    <ClInclude Include="CaptureClockWitness.h" />
     <ClInclude Include="EtlTracePage.h" />
     <ClInclude Include="V8Profile.h" />
     <ClInclude Include="P256Signature.h" />

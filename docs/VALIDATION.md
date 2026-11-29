@@ -7,6 +7,40 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Witnessed order across capture clocks
+
+On 2026-11-29 the Release x64 binary (SHA-256 prefix `9d4ec592c693`)
+replayed three original v2 `.kncase` bundles. Three separate processes on one
+Windows host each read 32 marker bytes from their own address space. For each
+capture, the controller sampled QPC around two `--capture-clock-sample`
+requests and signed the bundle payload digest and exchanges with an ephemeral
+ES256 key. The test separately sampled QPC around the memory reads. Those
+independent measurements fell within every reported capture interval.
+
+Two of the three pairs had disjoint bounds. The reported direction and gap
+bounds agreed with the measured reads. The other two reads also ran in
+sequence, but their exchange windows overlapped and the reader reported
+`unresolved`. The local target policy kept all three collector namespaces
+separate. Without the witness, the original report was byte-identical to
+the result from `30016e2`.
+
+A separate model gave 32 sources different boot IDs and reversed the raw
+source ticks relative to the controller clock. An independent integer oracle
+checked all 496 pairs across four query pages. Touching bounds, one- and
+two-tick separations before widening, and the upper end of the signed QPC
+range were exercised. Reused request IDs, wrong keys, mismatched membership,
+a different boot or source epoch, and anchors equal to a capture endpoint
+withheld decisions.
+The English and Korean examples ran under Windows PowerShell and PowerShell 7.
+Physical multi-host transport and VM clock behavior remain unverified.
+[Witness procedure](ARCHITECTURE.md#witnessed-capture-order)
+
+`tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` runs the
+local relation checks and the signed clock tests. The ETW signature regression
+also passed with a new in-process recording. Starting a new rotating ETW
+session returned Win32 error 5 on this host. The rotation inventory reader
+passed its signature and membership checks on three retained files.
+
 ## Owned ETW producer loss by processor
 
 On 2026-11-29 the Release x64 canary (executable SHA-256 prefix

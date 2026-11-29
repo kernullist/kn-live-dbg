@@ -917,6 +917,19 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
         self.assertFalse(AUDIT.inspect("example.json", b'{"cpu_before":1,"processor_index":0}'))
 
+    def test_capture_clock_witness(self):
+        schema = "kn.capture_clock_witness.v1"
+        for value in ({"schema": schema, "padding": "x" * 19000}, {"typ": schema + "+jws", "alg": "ES256"}):
+            part = base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=")
+            self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", part)})
+        for row in (dict(schema=schema), dict(schema="kn.capture_clock_sample.v1"), dict(request_id="x", source_ms="8", local_boot_id="y"),
+                    dict(all_captures_bound=True, statement_sha256="x"),
+                    dict(source_ms="100", send_qpc="7", receive_qpc="9"), dict(witnessed_capture_order={}),
+                    dict(capture_witness_interval={}), dict(minimum_gap_qpc=None, maximum_gap_qpc=None)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                data = ("events\n" + json.dumps({"nested": [row]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("excerpt.txt", data)})
+
     def test_local_snapshot_boot_receipt(self):
         for fragment in (dict(local_boot_receipt=None), dict(local_boot_receipt="ab" * 64),
                          dict(schema="kn.saved_snapshot_diff.v1"), dict(baseline_boot_source="local_receipt"),

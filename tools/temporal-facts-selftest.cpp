@@ -1,5 +1,7 @@
 #include "../user/TemporalFactStore.h"
 #include "../user/McpJson.h"
+#include "../user/ObservationWindows.h"
+#include <array>
 #include <filesystem>
 #include <iostream>
 
@@ -34,10 +36,49 @@ namespace
         b.Spans.push_back({r.Address, 32, L"target_head", L"valid", std::vector<uint8_t>(32, 0x90)});
         return b;
     }
+
+    int CaptureOwnedMarker(const std::wstring& path, uint64_t preceding)
+    {
+        const auto now = GetTickCount64();
+        if (preceding > now) { return 2; }
+        while (GetTickCount64() == preceding) { Sleep(1); }
+        EvidenceBundle b = Fixture(1);
+        b.Origin = {NewEvidenceScope(), NewEvidenceScope(), ObservationBootId(), 0};
+        b.CollectionId = b.Origin.CollectorScope;
+        auto& r = b.Receipt.Reference;
+        FILETIME birth{}, exit{}, kernel{}, user{};
+        if (!GetProcessTimes(GetCurrentProcess(), &birth, &exit, &kernel, &user)) { return 1; }
+        r.Context.Identity.BootId = b.Origin.LocalBootId;
+        r.Context.Identity.ProcessId = GetCurrentProcessId();
+        r.Context.Identity.CreateTime = (uint64_t(birth.dwHighDateTime) << 32) | birth.dwLowDateTime;
+        r.Context.Source = L"owned_clock_fixture";
+        r.Context.PfnKnown = false;
+        r.Context.Pfn = r.Context.MappingGeneration = 0;
+        r.Role = L"owned_clock_marker";
+        r.SlotStable = false;
+        std::array<uint8_t, 32> marker{};
+        for (size_t i = 0; i < marker.size(); ++i) { marker[i] = static_cast<uint8_t>(i); }
+        r.Address = r.Root = reinterpret_cast<uintptr_t>(marker.data());
+        auto& span = b.Spans.front();
+        span.Address = r.Address;
+        LARGE_INTEGER lo{}, hi{};
+        SIZE_T read = 0;
+        b.CaptureStartedMs = GetTickCount64();
+        if (!QueryPerformanceCounter(&lo) || !ReadProcessMemory(GetCurrentProcess(), marker.data(), span.Bytes.data(),
+            marker.size(), &read) || read != marker.size() || !QueryPerformanceCounter(&hi)) { return 1; }
+        b.CaptureEndedMs = GetTickCount64();
+        r.Context.MonotonicMs = b.CaptureStartedMs;
+        r.Context.ArrivalMonotonicMs = b.CaptureEndedMs;
+        if (!SaveEvidenceBundle(path, b, nullptr)) { return 1; }
+        std::cout << lo.QuadPart << ' ' << hi.QuadPart << '\n';
+        return 0;
+    }
 }
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 4 && std::wstring(argv[1]) == L"--clock-capture")
+        { return CaptureOwnedMarker(argv[2], std::stoull(argv[3])); }
     if (argc == 3 && std::wstring(argv[1]) == L"--fixtures")
     {
         for (uint64_t i = 1; i <= 3; ++i)

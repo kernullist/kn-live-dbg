@@ -501,6 +501,9 @@
     <ClInclude Include="EtlCaptureStatement.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CaptureClockWitness.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="P256Signature.h">
       <Filter>Header Files</Filter>
     </ClInclude>

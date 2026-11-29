@@ -1,10 +1,12 @@
 #include "EtlCaptureStatement.h"
+#include "CaptureClockWitness.h"
 #include "ContentHash.h"
 #include "EtlProfileRecord.h"
 #include "P256Signature.h"
 #include "TraceJsonFields.h"
 
 #include <string_view>
+#include <set>
 
 namespace etl_profile
 {
@@ -254,6 +256,71 @@ namespace etl_profile
         if (out.Role != key.Role) { out.Status = L"signer_role_mismatch"; return out; }
         out.Status = L"authenticated";
         out.Accepted = true;
+        return out;
+    }
+
+    CaptureClockWitness VerifyCaptureClockWitness(const std::vector<uint8_t>& bytes, const StatementAuthority& key)
+    {
+        CaptureClockWitness out;
+        out.KeySha256 = key.Sha256;
+        std::vector<uint8_t> payload;
+        const auto error = SignedPayload(bytes, key, L"kn.capture_clock_witness.v1+jws", MaxClockWitnessBytes,
+            24576, out.SignatureValid, payload);
+        if (error) { out.Status = error; return out; }
+        out.Status = L"invalid_clock_claims";
+        Object root;
+        std::wstring epoch;
+        uint64_t frequency = 0;
+        std::vector<std::wstring> rows;
+        const auto scope = [](const std::wstring& raw, std::wstring& value) {
+            return trace_json::Text(raw, &value) && ValidClockId(value);
+        };
+        if (!JsonObject(payload, root) || !trace_json::HasFields(root, {L"schema", L"role", L"reference_epoch",
+            L"qpc_frequency", L"members"}) || !Label(root.at(L"schema"), L"kn.capture_clock_witness.v1") ||
+            !Label(root.at(L"role"), L"capture_controller") || key.Role != L"capture_controller" ||
+            !scope(root.at(L"reference_epoch"), epoch) || !trace_json::Number(root.at(L"qpc_frequency"), &frequency) ||
+            !frequency || frequency > INT64_MAX || !trace_json::Array(root.at(L"members"), 32, &rows) || rows.size() < 2) { return out; }
+        std::set<std::wstring> requests;
+        const auto exchange = [&](const std::wstring& raw, ClockExchange& e) {
+            Object f;
+            std::wstring request;
+            return trace_json::Members(raw, {L"request_id", L"source_ms", L"send_qpc", L"receive_qpc"}, &f) &&
+                scope(f.at(L"request_id"), request) && requests.insert(request).second &&
+                trace_json::Number(f.at(L"source_ms"), &e.SourceMs) && trace_json::Number(f.at(L"send_qpc"), &e.SendQpc) &&
+                trace_json::Number(f.at(L"receive_qpc"), &e.ReceiveQpc) && e.SendQpc <= e.ReceiveQpc && e.ReceiveQpc <= INT64_MAX;
+        };
+        decltype(out.Brackets) brackets;
+        for (const auto& raw : rows)
+        {
+            Object f;
+            CaptureClockBracket b;
+            std::wstring digest;
+            if (!trace_json::Members(raw, {L"payload_sha256", L"collector_scope", L"local_boot_id", L"native_epoch",
+                L"before", L"after"}, &f) || !trace_json::Text(f.at(L"payload_sha256"), &digest, 64) || digest.size() != 64 ||
+                digest.find_first_not_of(L"0123456789abcdef") != digest.npos ||
+                !scope(f.at(L"collector_scope"), b.CollectorScope) || !scope(f.at(L"local_boot_id"), b.BootId) ||
+                !trace_json::Number(f.at(L"native_epoch"), &b.NativeEpoch) || !exchange(f.at(L"before"), b.Before) ||
+                !exchange(f.at(L"after"), b.After) || b.Before.SourceMs >= b.After.SourceMs ||
+                b.Before.ReceiveQpc > b.After.SendQpc || !brackets.emplace(digest, b).second) { return out; }
+        }
+        // Strictly increasing readings of one boot's source clock must admit
+        // a monotonic assignment inside all its signed reference intervals.
+        for (const auto& left : brackets)
+        {
+            for (const auto& right : brackets)
+            {
+                const auto& a = left.second;
+                const auto& b = right.second;
+                if (a.CollectorScope != b.CollectorScope || a.BootId != b.BootId) { continue; }
+                for (const auto* x : {&a.Before, &a.After})
+                    for (const auto* y : {&b.Before, &b.After})
+                        if (x->SourceMs < y->SourceMs && x->Earliest() > y->Latest())
+                            { out.Status = L"source_clock_conflict"; return out; }
+            }
+        }
+        out.Brackets = std::move(brackets);
+        out.ClaimsJson = mcpjson::Utf8ToWide(std::string(payload.begin(), payload.end()));
+        out.Status = L"authenticated";
         return out;
     }
 

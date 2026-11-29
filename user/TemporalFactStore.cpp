@@ -89,8 +89,20 @@ namespace
         d.Status = !d.Conflicts.empty() ? L"contradicted" : !d.Missing.empty() ? L"unfulfilled" : L"supported";
         return d;
     }
+    std::wstring WitnessedOrder(const etl_profile::CaptureClockBracket& a, const etl_profile::CaptureClockBracket& b)
+    {
+        const auto loA = a.Before.Earliest(), hiA = a.After.Latest();
+        const auto loB = b.Before.Earliest(), hiB = b.After.Latest();
+        if (hiA >= loB && hiB >= loA)
+            { return L"{\"order\":\"unresolved\",\"minimum_gap_qpc\":null,\"maximum_gap_qpc\":null}"; }
+        const bool leftFirst = hiA < loB;
+        return L"{\"order\":" + mcpjson::Quote(leftFirst ? L"left_before_right" : L"right_before_left") +
+            L",\"minimum_gap_qpc\":" + N(leftFirst ? loB - hiA : loA - hiB) +
+            L",\"maximum_gap_qpc\":" + N(leftFirst ? hiB - loA : hiA - loB) + L"}";
+    }
+
     std::wstring DecisionJson(const std::wstring& queryDigest, const std::wstring& left, const std::wstring& right,
-        const EvidenceBundle& a, const EvidenceBundle& b, const Decision& d)
+        const EvidenceBundle& a, const EvidenceBundle& b, const Decision& d, const std::wstring& clockOrder)
     {
         const auto& x = a.Receipt.Reference;
         const auto& y = b.Receipt.Reference;
@@ -99,7 +111,7 @@ namespace
         return L"{\"id\":" + mcpjson::Quote(id) + L",\"left\":" + mcpjson::Quote(left) + L",\"right\":" + mcpjson::Quote(right) +
             L",\"kind\":\"temporal_candidate\",\"status\":" + mcpjson::Quote(d.Status) + L",\"policy\":" + mcpjson::Quote(Policy) +
             L",\"unfulfilled_requirements\":" + Strings(d.Missing) + L",\"contradictions\":" + Strings(d.Conflicts) +
-            L",\"recorded_order\":" + mcpjson::Quote(d.Order) + L",\"recorded_gap_ms\":" + (d.ClockQualified ? N(d.Gap) : L"null") +
+            L",\"recorded_order\":" + mcpjson::Quote(d.Order) + L",\"recorded_gap_ms\":" + (d.ClockQualified ? N(d.Gap) : L"null") + clockOrder +
             L",\"similarity_only\":{\"same_address\":" + B(x.Address == y.Address) +
             L",\"same_mapping_generation_label\":" + B(x.Context.MappingGeneration != 0 && x.Context.MappingGeneration == y.Context.MappingGeneration) +
             L",\"same_pfn\":" + B(x.Context.PfnKnown && y.Context.PfnKnown && x.Context.Pfn == y.Context.Pfn) +
@@ -172,7 +184,29 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
     };
     if (stop()) { return out; }
     out.TotalPairs = store.Rows.size() * (store.Rows.size() - 1) / 2;
-    out.QueryDigest = Hash(store.Digest + L":" + std::to_wstring(query.MaximumGapMs) + L":" + std::to_wstring(query.Limit));
+    std::wstring binding;
+    if (query.ClockWitness)
+    {
+        const auto& w = *query.ClockWitness;
+        if (!w.SignatureValid.value_or(false) || w.ClaimsJson.empty())
+            { out.Status = L"clock_witness_rejected"; return out; }
+        if (w.Brackets.size() != store.Rows.size()) { out.Status = L"clock_witness_membership_mismatch"; return out; }
+        for (const auto& row : store.Rows)
+        {
+            const auto member = w.Brackets.find(row.Digest);
+            if (member == w.Brackets.end()) { out.Status = L"clock_witness_membership_mismatch"; return out; }
+            const auto& bracket = member->second;
+            const auto& origin = row.Bundle.Origin;
+            if (origin.Empty() || bracket.CollectorScope != origin.CollectorScope ||
+                bracket.BootId != origin.LocalBootId || bracket.NativeEpoch != origin.NativeEpoch)
+                { out.Status = L"clock_witness_source_mismatch"; return out; }
+            if (bracket.Before.SourceMs >= row.Bundle.CaptureStartedMs || row.Bundle.CaptureEndedMs >= bracket.After.SourceMs)
+                { out.Status = L"capture_outside_clock_bracket"; return out; }
+        }
+        out.ClockWitnessBound = true;
+        binding = L":kn.capture_clock_witness.v1:" + w.KeySha256 + L":" + w.FileSha256;
+    }
+    out.QueryDigest = Hash(store.Digest + L":" + std::to_wstring(query.MaximumGapMs) + L":" + std::to_wstring(query.Limit) + binding);
     if (!Digest(out.QueryDigest)) { out.Status = L"identity_hash_unavailable"; return out; }
     const auto prefix = L"ktf1:" + store.Digest + L":" + out.QueryDigest + L":";
     if (!query.Cursor.empty())
@@ -196,7 +230,9 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
             const auto& b = store.Rows[j];
             const auto decision = Join(a.Bundle, b.Bundle, query.MaximumGapMs);
             if (out.Returned != 0) { decisions += L","; }
-            const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision);
+            const auto clockOrder = query.ClockWitness ? L",\"witnessed_capture_order\":" +
+                WitnessedOrder(query.ClockWitness->Brackets.at(a.Digest), query.ClockWitness->Brackets.at(b.Digest)) : L"";
+            const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;
             ++out.Returned;
@@ -212,12 +248,30 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
 
 std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFactQuery& query, const TemporalFactPage& page)
 {
+    std::wstring witness;
+    if (query.ClockWitness)
+    {
+        const auto& w = *query.ClockWitness;
+        witness = L",\"clock_witness\":{\"scope\":\"capture_intervals_only\",\"status\":" + mcpjson::Quote(w.Status) +
+            L",\"statement_sha256\":" + (w.FileSha256.empty() ? L"null" : mcpjson::Quote(w.FileSha256)) +
+            L",\"trusted_key_sha256\":" + mcpjson::Quote(w.KeySha256) +
+            L",\"signature_verified\":" + (w.SignatureValid ? B(*w.SignatureValid) : L"null") +
+            L",\"all_captures_bound\":" + B(page.ClockWitnessBound) +
+            L",\"claims\":" + (w.ClaimsJson.empty() ? L"null" : w.ClaimsJson) + L"}";
+    }
     std::wstring observations = L"[";
     for (const auto& row : store.Rows)
     {
         if (observations.size() > 1) { observations += L","; }
         const auto& context = row.Bundle.Receipt.Reference.Context;
-        observations += L"{\"id\":" + mcpjson::Quote(row.Id) + L",\"evidence_id\":" + mcpjson::Quote(L"bundle_payload:" + row.Digest) +
+        std::wstring interval;
+        if (page.ClockWitnessBound)
+        {
+            const auto& bracket = query.ClockWitness->Brackets.at(row.Digest);
+            interval = L",\"capture_witness_interval\":{\"earliest_qpc\":" + N(bracket.Before.Earliest()) +
+                L",\"latest_qpc\":" + N(bracket.After.Latest()) + L"}";
+        }
+        observations += L"{\"id\":" + mcpjson::Quote(row.Id) + L",\"evidence_id\":" + mcpjson::Quote(L"bundle_payload:" + row.Digest) + interval +
             L",\"source_path\":" + mcpjson::Quote(row.Path) + L",\"origin\":" + row.OriginJson +
             L",\"collection_id\":" + mcpjson::Quote(row.Bundle.CollectionId) + L",\"reference\":" + row.ReferenceJson +
             L",\"reference_representation\":\"normalized_legacy_compatible\"" +
@@ -235,7 +289,7 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
         L",\"accepted_inputs\":" + N(store.Rows.size()) + L",\"maximum_recorded_gap_ms\":" + N(query.MaximumGapMs) +
         L",\"offset\":" + N(page.Offset) + L",\"total_pairs\":" + N(page.TotalPairs) + L",\"returned_pairs\":" + N(page.Returned) +
         L",\"supported_candidates_in_page\":" + N(page.Supported) + L",\"next_cursor\":" + mcpjson::Quote(page.NextCursor) +
-        L",\"observations\":" + observations + L",\"decisions\":" + page.Decisions +
+        L",\"observations\":" + observations + L",\"decisions\":" + page.Decisions + witness +
         L",\"collector_authenticated\":false,\"target_coverage_established\":false,\"cross_collector_bridge_established\":false,"
         L"\"mapping_lifetime_bound\":false,\"causality_established\":false,\"current_state_established\":false,\"continuous_observation_established\":false,"
         L"\"query_scope\":\"explicit_bundle_membership\",\"time_scope\":\"historical_recorded_api_ticks\"}";

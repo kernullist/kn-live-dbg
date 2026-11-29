@@ -466,6 +466,22 @@ live/TI evidence 옆에 같이 볼 수 있다.
 부족한 경우다. 후보가 없다는 결과는 필터를 통과해 남은 이벤트에만 적용된다.
 수집 손실과 타임라인 퇴거 건수, 스냅샷의 도메인별 경고를 함께 확인한다.
 
+### 서로 다른 수집기의 캡처 순서 확인
+
+원본 v2 `.kncase` 파일들과 수집 컨트롤러가 서명한 시계 관측 기록을 준비한다.
+`$cases`는 원본 경로 배열이고 `$witness`는 서명 파일의 경로다.
+
+```powershell
+$point = (Get-Content -Raw -LiteralPath $controllerPointFile).Trim()
+$report = & $exe --offline '!kmon' relate @cases /clock-witness $witness $point /json | ConvertFrom-Json
+$report.decisions | Select-Object left, right, witnessed_capture_order
+```
+
+`witnessed_capture_order`는 컨트롤러 시계에서 두 캡처의 가능 구간이 떨어져 있을 때
+순서와 간격의 하한·상한을 반환한다. 구간이 겹치거나 끝점이 맞닿으면 `unresolved`로
+남긴다. 개별 사건의 발생 시각과 대상 동일성은 각각의 원본 근거로 확인한다.
+[서명 형식과 측정 절차](ARCHITECTURE.md#witnessed-capture-order)
+
 ## Advanced Compatibility
 
 스크립트, 텍스트 출력, 명시적 source 제어가 필요할 때만 advanced 명령을 확인한다.

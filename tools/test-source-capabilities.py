@@ -27,7 +27,8 @@ def main():
     assert len(set(keys)) == len(keys)
     temporal = next(c for c in data["capabilities"] if (c["domain"], c["operation"], c["backend"]) == ("evidence", "temporal_graph", "bundle"))
     assert temporal["consistency"] == "recorded_local_collector_scope" and "origin_bound_kncase_v2" in temporal["requirements"]
-    assert "no_cross_collector_bridge" in temporal["limits"] and temporal["availability"] == "not_probed"
+    assert "no_cross_collector_target_binding" in temporal["limits"] and temporal["availability"] == "not_probed"
+    assert "optional_signed_capture_clock_witness" in temporal["requirements"] and "cross_collector_time_only_with_bound_exchanges" in temporal["limits"]
     for capability in data["capabilities"]:
         assert capability["availability"] == "not_probed"
         assert capability["availability_scope"] == "none"

@@ -4515,10 +4515,9 @@ process generation, native epoch, address contracts and recorded identity
 assertions. Known/unknown EPROCESS or session assertions do not match, so an
 unknown observation cannot bridge contradictory known observations. Different
 collectors, VMs or boots cannot join merely by reusing PID, VA, PFN or a boot-ID
-string. Cross-collector calibration and external provider namespaces require a
-separate correspondence policy; this policy does not accept an operator-supplied
-bridge. Collector-origin fields are unauthenticated retained assertions, not
-proof against a malicious collector or owner who forges a bundle.
+string. A separate [clock witness](#witnessed-capture-order) can establish a
+capture order across collectors. Target correspondence requires separate evidence.
+Collector-origin fields are the publisher's retained assertions.
 
 Capture begin/end, event FILETIME, event tick, arrival tick/sequence and unknown
 publication time remain distinct. The policy compares capture intervals in the
@@ -4555,7 +4554,7 @@ the query interpretation. These are consistency checks, not authorization.
 
 The report is private `kn.temporal_facts.v1`, including renamed JSON. Broader
 temporal graph storage, source correspondence for other bundle families, image-sweep/object adapters,
-mapping-lifetime change claims, clock calibration and execution/I/O relations
+mapping-lifetime change claims, other clock domains and execution/I/O relations
 remain separate P07 requirements.
 
 For native process image reads, the offline reader can relate two original
@@ -4568,6 +4567,49 @@ the supporting reads. The edge can identify differing byte runs even when
 the DLL at that address has been replaced. Mapping continuity, code execution
 and writer identity during the gap each require independent evidence.
 [Cross-collector image comparison](TRACE_IMPORT.md#compare-two-retained-native-image-observations)
+
+### Witnessed capture order
+
+`!kmon relate /clock-witness` compares original v2 bundle capture intervals
+from collectors that can report their boot-relative `GetTickCount64` readings.
+A capture controller records two request/response exchanges per bundle. It
+reads its own QPC immediately before sending each request and after receiving
+the corresponding reply. On the source host, `--capture-clock-sample` echoes
+the fresh request ID with its native boot ID and tick. The command needs no
+driver. The controller checks the echoed ID, responding source and connection
+epoch at both ends and signs the original bundle payload digest with the exchanges.
+All exchanges in one statement use the same uninterrupted controller QPC epoch.
+This procedure can accommodate different host uptimes and transport delays.
+[Windows boot-relative ticks](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
+
+The input is a compact ES256 JWS up to 32 KiB. The protected header has exactly
+`alg` = `ES256` and `typ` = `kn.capture_clock_witness.v1+jws`. Pass the trusted
+uncompressed SEC 1 public point independently of the file. The UTF-8 JSON
+payload has the following fields. All tick counts, frequencies and native
+epochs are canonical unsigned decimal strings. [JWS compact serialization](https://www.rfc-editor.org/rfc/rfc7515#section-3.1)
+
+| Field | Contents |
+| --- | --- |
+| `schema`, `role` | `kn.capture_clock_witness.v1` and `capture_controller` |
+| `reference_epoch`, `qpc_frequency` | Fresh nonzero 32-character lowercase hexadecimal identifier for the witness epoch and its positive QPC frequency in ticks per second |
+| `members` | One member for each of the 2–32 supplied originals. Each carries `payload_sha256`, `collector_scope`, `local_boot_id`, `native_epoch`, `before` and `after` |
+| `before`, `after` | Each exchange has `request_id`, `source_ms`, `send_qpc` and `receive_qpc`. Use a distinct nonzero 32-character lowercase hexadecimal ID for every request. The controller completes `before` before sending `after`. Source readings must strictly enclose the bundle's capture ticks |
+
+The earliest possible capture tick is `before.send_qpc` minus one, floored at
+zero. The latest is `after.receive_qpc` plus one. Expanding the bounds allows
+for QPC readings from different controller threads. Comparison uses integer
+ticks and makes no assumption about transit symmetry or source clock rate.
+Touching or overlapping bounds leave order unresolved. Disjoint bounds yield a
+direction and minimum and maximum possible separation in reference ticks.
+[Windows QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
+
+The `clock_witness` result identifies the statement bytes and trusted key. Each
+bound observation carries its `capture_witness_interval`. The witness applies
+only to acquisition time. The original event, arrival and publication fields
+and the local target relation retain their own evidence. An invalid signature,
+inconsistent source clock, different membership or capture outside the anchors
+withholds all witnessed decisions. A page cursor binds the exact statement and
+key as well as the query and original inputs.
 
 ## Retained fact graph
 

@@ -517,6 +517,22 @@ An unassessed record reports a coverage gap. A missing candidate applies
 to the selected, retained rows. Check both loss counters and the snapshot's
 domain warnings before interpreting it.
 
+### Order captures from different collectors
+
+Use two or more original v2 `.kncase` bundles and a clock witness signed by
+their capture controller. Each decision gives the order of the two captures
+when the controller's time bounds are disjoint. Overlap yields `unresolved`.
+
+```powershell
+$point = (Get-Content -Raw -LiteralPath $controllerPointFile).Trim()
+$report = & $exe --offline '!kmon' relate @cases /clock-witness $witness $point /json | ConvertFrom-Json
+$report.decisions | Select-Object left, right, witnessed_capture_order
+```
+
+`$cases` contains the bundle paths. `$witness` names the signed statement.
+The order refers to the capture windows. The target relation and event times
+remain separately available. [Witness fields and acquisition procedure](ARCHITECTURE.md#witnessed-capture-order)
+
 ## Advanced Compatibility
 
 Advanced commands remain available for scripting, text output, and explicit

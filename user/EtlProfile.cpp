@@ -1,5 +1,6 @@
 #include "EtlProfile.h"
 #include "SavedEtlInput.h"
+#include "CaptureClockWitness.h"
 #include "ContentHash.h"
 #include "EtlCaptureSettings.h"
 #include "EtlDiskIo.h"
@@ -1858,9 +1859,22 @@ etl_profile::CaptureStatement etl_profile::ReadCaptureStatement(const std::wstri
     return result;
 }
 
-bool etl_profile::SavedEtlInput::ReadStatement(std::vector<uint8_t>& bytes)
+etl_profile::CaptureClockWitness etl_profile::ReadCaptureClockWitness(const std::wstring& path, const StatementAuthority& key)
 {
-    if (File.Bytes() > MaxInventoryBytes) { return false; }
+    SavedEtlInput input;
+    CaptureClockWitness result;
+    result.KeySha256 = key.Sha256;
+    if (!input.OpenForHandleReads(path, MaxClockWitnessBytes)) { return result; }
+    std::vector<uint8_t> bytes;
+    if (!input.ReadStatement(bytes, MaxClockWitnessBytes)) { result.Status = L"statement_changed"; }
+    else { result = VerifyCaptureClockWitness(bytes, key); }
+    result.FileSha256 = input.File.Sha256;
+    return result;
+}
+
+bool etl_profile::SavedEtlInput::ReadStatement(std::vector<uint8_t>& bytes, size_t maximum)
+{
+    if (File.Bytes() > (std::min)(maximum, MaxClockWitnessBytes)) { return false; }
     bytes.resize(static_cast<size_t>(File.Bytes()));
     DWORD read = 0;
     return approved_file::ReadAt(File.Handle(), 0, bytes.data(), static_cast<DWORD>(bytes.size()), &read) &&
