@@ -148,6 +148,22 @@ sequences that disappeared before a later recent read could consume them.
 `cursorResets` counts times the saved cursor exceeded the last assigned
 sequence. The next read then starts from the retained range.
 
+`lastReaderGap` gives the first and last sequence of the most recent gap.
+For the last 256 removals the subscriber keeps the cause and the processor
+context from the delivered ETW header. Each `byProcessor` row gives the
+subscription generation, logger ID, processor index or legacy processor
+number, and the counts removed by ring `overflow` and by an explicit clear
+(`cleared`). `withoutHeader` counts removals that have a known cause but no
+header. `outsideHistory` counts missing sequences whose removal details
+have expired. These counts describe events that already reached the local
+subscriber. ETW reports upstream loss separately at session level.
+
+A successful read with no new gap preserves the previous report. A reader
+that kept up with the writer has a null report even if the ring overflowed.
+KMON tracks its own cursor and queues a `sensor.ti` event with
+`ti_ring_reader_gap_json` for each gap it encounters. At shutdown the last sequence
+in its report is bounded by the tail KMON sampled when it stopped collecting.
+
 `!timeline ingest ti all /limit 1` copies the newest retained record and
 preserves the recent cursor. A subsequent `recent` continues from its
 previous position. Dashboard refresh and `!timeline update recent` share

@@ -2545,7 +2545,10 @@ Both counts precede the finding limit. [Timeline reconciliation](ARCHITECTURE.md
 
 `tiRecentRing` in status and reconciliation records the recent TI reader's
 cursor, assigned sequences it missed, subscriber generation changes and
-cursor resets. Its counters cover the timeline session. The finding's
+cursor resets. `lastReaderGap` reports the most recent missing interval,
+including retained CPU contexts, overflow and clear counts, and the number
+outside the 256-removal history. Its cumulative `missingSequences` counter
+covers the timeline session. The finding's
 confidence takes TI gaps into account when its source and domain filters
 allow TI events. [Reading TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 

@@ -21606,6 +21606,10 @@ static void PrintTimelineTiRingCoverage(const TimelineTiRingCoverage& ring)
                << L" read_earlier_generation=" << (ring.ReadEarlierGeneration ? L"yes" : L"no")
                << L" missing_sequences=" << ring.MissingSequences
                << L" generation_changes=" << ring.GenerationChanges << L" cursor_resets=" << ring.CursorResets << L"\n";
+    if (ring.LastReaderGap)
+    {
+        std::wcout << L"  ti_ring_reader_gap_json=" << BuildTiReaderGapJson(*ring.LastReaderGap) << L"\n";
+    }
     std::wcout << L"  ti_session_loss=" << BuildTiSessionLossJson(ring.SessionLoss) << L"\n";
     std::wcout << L"  ti_excluded_callbacks=" << BuildTiExcludedCallbacksJson(ring.ExcludedCallbacks) << L"\n";
     if (ring.LastCallbackLoss.HasLossNotice() && ring.LastCallbackLoss.Generation != ring.ExcludedCallbacks.Generation)

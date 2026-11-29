@@ -7,6 +7,38 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## TI reader gaps by processor
+
+On 2026-11-29 a Windows file reader passed the delivered headers from two
+private-provider ETLs to the subscriber's ring writer. With capacity three,
+four readers consumed the same records at different points. Windows
+`tracerpt` provided the processor of each delivered row. The 14 status
+snapshots retained the counts from `2789bfa`. The new gap fields matched
+the processors of the specific sequences each reader missed.
+
+| Reader observation | File with 10 deliveries | File with 7 deliveries |
+| --- | --- | --- |
+| Read after each write | 0 missed | 0 missed |
+| Read after three writes and again at the end | 2 on CPU 0 and 2 on CPU 1 | 1 on CPU 0 |
+| First poll empty, next poll after all writes | 5 on CPU 0 and 2 on CPU 1 | 4 on CPU 0 |
+| Same reader after consuming one retained row and clearing the ring | 2 cleared on CPU 1 | 2 cleared on CPU 1 |
+| Established the baseline after all writes | 0 prior misses counted | 0 prior misses counted |
+
+Repeating the read after clear preserved the last gap and the total.
+The replay exercised processors on delivered fixture events and local
+removal causes. The three upstream losses reported by the second ETW
+session have no measured CPU assignment. Protected TI live delivery is
+still unverified on this host.
+
+In a concurrent fixture, two readers sampled a five-row ring during
+4,096 writes and repeated clears. An independent FIFO model matched the
+cause and CPU context of every covered sequence and the count outside
+the 256-removal window in every sampled gap. A separate KMON check put
+two missing sequences on either side of a shutdown fence. The collector
+reported each pair once, including when its starting cursor was zero.
+Edge rendered six dashboard states covering readers with and without gaps,
+older status data and a gap spanning more than eight processor contexts.
+
 ## Retained TI event headers
 
 On 2026-11-29 Windows `tracerpt` and the header reader agreed on the

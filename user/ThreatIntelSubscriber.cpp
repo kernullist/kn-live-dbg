@@ -442,22 +442,19 @@ namespace
         const std::deque<TiEventRecord>& ring,
         uint64_t latestAssigned,
         uint64_t cursor,
-        size_t maxCount)
+        size_t maxCount,
+        std::optional<uint64_t> gapThrough = std::nullopt)
     {
         TiSequenceSnapshot out;
         out.LatestAssignedSequence = latestAssigned;
         out.EarliestAvailableSequence = ring.empty() ? 0 : ring.front().Sequence;
         out.CursorAhead = cursor > latestAssigned;
-        if (cursor != 0 && !out.CursorAhead)
+        const uint64_t unavailableThrough = out.EarliestAvailableSequence ?
+            out.EarliestAvailableSequence - 1 : latestAssigned;
+        const uint64_t lastMissing = (std::min)(unavailableThrough, gapThrough.value_or(UINT64_MAX));
+        if ((cursor != 0 || gapThrough.has_value()) && !out.CursorAhead && cursor < lastMissing)
         {
-            if (ring.empty())
-            {
-                out.MissingBeforeFirst = latestAssigned - cursor;
-            }
-            else if (out.EarliestAvailableSequence > cursor)
-            {
-                out.MissingBeforeFirst = out.EarliestAvailableSequence - cursor - 1;
-            }
+            out.MissingBeforeFirst = lastMissing - cursor;
         }
         for (const TiEventRecord& record : ring)
         {
@@ -476,7 +473,7 @@ namespace
     }
 }
 
-TiSubscriber::TiSubscriber() = default;
+TiSubscriber::TiSubscriber() : RemovalHistory(RemovalHistoryCapacity) {}
 
 TiEtwHeader TiEtwHeader::Capture(const EVENT_RECORD& row, uint64_t generation)
 {
@@ -1467,10 +1464,12 @@ void TiSubscriber::RecordKeep(TiEventRecord&& record)
     // ETW timestamps (which may arrive out of order).
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);
-        while (Ring.size() >= Options.RingCapacity)
+        if (Ring.size() >= Options.RingCapacity)
         {
-            Ring.pop_front();
-            Stats.EventsDropped.fetch_add(1, std::memory_order_relaxed);
+            const size_t count = Ring.size() - Options.RingCapacity + 1;
+            RememberRemovalsLocked(count, false);
+            for (size_t i = 0; i < count; ++i) { Ring.pop_front(); }
+            Stats.EventsDropped.fetch_add(count, std::memory_order_relaxed);
         }
         if (record.Sequence == 0)
         {
@@ -1661,13 +1660,27 @@ std::vector<TiEventRecord> TiSubscriber::RecentAfterSequence(uint64_t minSequenc
 }
 
 TiSequenceSnapshot TiSubscriber::RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount,
-    bool includeSessionLoss) const
+    bool includeSessionLoss, std::optional<uint64_t> gapThrough) const
 {
     std::lock_guard<std::mutex> stateLock(StateMutex);
     if (includeSessionLoss) { RefreshSessionLossLocked(false); }
     std::lock_guard<std::mutex> traceLock(TraceMutex);
     std::lock_guard<std::mutex> lock(RingMutex);
-    TiSequenceSnapshot snapshot = SnapshotTiSequenceRange(Ring, NextRingSequence - 1, minSequenceExclusive, maxCount);
+    TiSequenceSnapshot snapshot = SnapshotTiSequenceRange(Ring, NextRingSequence - 1, minSequenceExclusive, maxCount, gapThrough);
+    if (gapThrough && snapshot.MissingBeforeFirst)
+    {
+        auto& gap = snapshot.ReaderGap.emplace();
+        gap.FirstSequence = minSequenceExclusive + 1;
+        gap.LastSequence = minSequenceExclusive + snapshot.MissingBeforeFirst;
+        gap.OutsideHistory = snapshot.MissingBeforeFirst;
+        for (const auto& receipt : RemovalHistory)
+        {
+            if (receipt.Sequence < gap.FirstSequence || receipt.Sequence > gap.LastSequence) { continue; }
+            auto& counts = receipt.HasHeader ? gap.ByProcessor[receipt.Processor] : gap.WithoutHeader;
+            if (receipt.Cleared) { ++counts.Cleared; } else { ++counts.Overflow; }
+            --gap.OutsideHistory;
+        }
+    }
     snapshot.Generation = TraceLifecycle.Generation;
     snapshot.GenerationFirstSequence = TraceLifecycle.FirstSequence;
     if (includeSessionLoss)
@@ -1884,9 +1897,29 @@ bool TiSubscriber::SaveTo(const std::wstring& path, std::wstring* error) const
     return ok;
 }
 
+void TiSubscriber::RememberRemovalsLocked(size_t count, bool cleared)
+{
+    // Only the last window of a bulk clear or capacity reduction can survive.
+    const size_t first = count - (std::min)(count, RemovalHistoryCapacity);
+    for (size_t i = first; i < count; ++i)
+    {
+        const auto& row = Ring[i];
+        auto& receipt = RemovalHistory[row.Sequence % RemovalHistoryCapacity];
+        receipt.Sequence = row.Sequence;
+        receipt.Cleared = cleared;
+        receipt.HasHeader = row.EtwHeader.has_value();
+        if (row.EtwHeader)
+        {
+            const auto& h = *row.EtwHeader;
+            receipt.Processor = {h.SubscriptionGeneration, h.LoggerId, h.Processor, h.UsesProcessorIndex()};
+        }
+    }
+}
+
 void TiSubscriber::Clear()
 {
     std::lock_guard<std::mutex> lock(RingMutex);
+    RememberRemovalsLocked(Ring.size(), true);
     Ring.clear();
 }
 
@@ -1987,6 +2020,27 @@ std::wstring BuildTiExcludedCallbacksJson(const TiExcludedCallbacks& counts)
     return L"{\"generation\":\"" + std::to_wstring(counts.Generation) + L"\",\"records\":" + std::to_wstring(counts.Records) +
         L",\"rtLostEvent\":" + std::to_wstring(counts.LostEvent) + L",\"rtLostBuffer\":" + std::to_wstring(counts.LostBuffer) +
         L",\"rtLostFile\":" + std::to_wstring(counts.LostFile) + L"}";
+}
+
+std::wstring BuildTiReaderGapJson(const TiReaderGap& gap)
+{
+    const auto counts = [](const TiRemovalCounts& c) {
+        return L"\"overflow\":" + std::to_wstring(c.Overflow) + L",\"cleared\":" + std::to_wstring(c.Cleared);
+    };
+    std::wstring out = L"{\"firstSequence\":\"" + std::to_wstring(gap.FirstSequence) +
+        L"\",\"lastSequence\":\"" + std::to_wstring(gap.LastSequence) +
+        L"\",\"outsideHistory\":\"" + std::to_wstring(gap.OutsideHistory) +
+        L"\",\"withoutHeader\":{" + counts(gap.WithoutHeader) + L"},\"byProcessor\":[";
+    for (const auto& [cpu, removals] : gap.ByProcessor)
+    {
+        if (out.back() != L'[') { out += L","; }
+        const auto value = std::to_wstring(cpu.Processor);
+        const auto generation = cpu.Generation ? L"\"" + std::to_wstring(cpu.Generation) + L"\"" : L"null";
+        out += L"{\"subscriptionGeneration\":" + generation + L",\"loggerId\":" + std::to_wstring(cpu.LoggerId) +
+            L",\"processorNumber\":" + (cpu.Indexed ? L"null" : value) +
+            L",\"processorIndex\":" + (cpu.Indexed ? value : L"null") + L"," + counts(removals) + L"}";
+    }
+    return out + L"]}";
 }
 
 TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const

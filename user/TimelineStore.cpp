@@ -2841,7 +2841,8 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
     if (recent)
     {
         const size_t fetch = maxAdd == 0 ? 0 : maxAdd + (std::min)(size_t{256}, SIZE_MAX - maxAdd);
-        page = subscriber.RecentAfterSequenceWithStatus(TiRing.Cursor, fetch, true);
+        page = subscriber.RecentAfterSequenceWithStatus(TiRing.Cursor, fetch, true,
+            TiRing.Sampled ? std::optional<uint64_t>(UINT64_MAX) : std::nullopt);
         if (page.CursorAhead)
         {
             cursorReset = true;
@@ -2875,14 +2876,12 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
         // an empty ring the assigned high-water mark still witnesses a clear.
         const uint64_t unavailableThrough = page.EarliestAvailableSequence == 0 ?
             page.LatestAssignedSequence : page.EarliestAvailableSequence - 1;
-        // The subscriber treats zero as a first read. A prior empty poll
-        // explicitly anchored at zero can still witness later evictions.
-        const uint64_t missing = TiRing.Cursor == 0 ? unavailableThrough : page.MissingBeforeFirst;
-        if (TiRing.Sampled && !cursorReset && missing != 0)
+        if (page.ReaderGap)
         {
-            TiRing.MissingSequences += (std::min)(missing, UINT64_MAX - TiRing.MissingSequences);
-            result.Warnings.push_back(L"TI recent ring sequences " + std::to_wstring(TiRing.Cursor + 1) +
-                L" through " + std::to_wstring(unavailableThrough) + L" are no longer available.");
+            TiRing.MissingSequences += (std::min)(page.MissingBeforeFirst, UINT64_MAX - TiRing.MissingSequences);
+            result.Warnings.push_back(L"TI recent ring sequences " + std::to_wstring(page.ReaderGap->FirstSequence) +
+                L" through " + std::to_wstring(page.ReaderGap->LastSequence) + L" are no longer available.");
+            TiRing.LastReaderGap = std::move(page.ReaderGap);
         }
         TiRing.Sampled = true;
         TiRing.Generation = page.Generation;

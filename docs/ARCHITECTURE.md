@@ -2007,6 +2007,15 @@ reads leave the unprocessed suffix available. An explicit rescan can copy
 the newest records without advancing the recent cursor. Status and
 reconciliation expose the cumulative counts since timeline clear. A
 generation change or a cursor ahead of the source breaks continuity.
+The subscriber keeps a fixed window of 256 removal receipts by sequence.
+Each receipt retains the removal cause and, when available, the original
+header's generation, logger and processor encoding and value. The ring
+lock covers removal, receipt replacement and page sampling. A reader
+accounts for the intersection with its own missing interval and counts
+the rest as outside the receipt history. KMON takes the generation and
+starting cursor from one subscriber snapshot and applies its shutdown fence
+before grouping receipts. Timeline retains the latest gap alongside its
+cumulative missing-sequence count.
 The kernel callback ring, ETW session loss and in-memory timeline eviction
 have independent counters. [TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 

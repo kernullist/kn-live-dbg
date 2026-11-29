@@ -3821,6 +3821,50 @@ bool KmonPipelineSelfTest()
                 if (!matched) { std::fprintf(stderr, "FAIL TI session loss baselines across failed reads and generations\n"); }
                 ok &= matched;
             }
+            do
+            {
+                TiSubscriber gapSource;
+                gapSource.Options.RingCapacity = 2;
+                gapSource.TraceLifecycle.Generation = 7;
+                gapSource.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, 0, nullptr);
+                if (gapSource.LogHandle == INVALID_HANDLE_VALUE) { ok = false; break; }
+                const auto collector = std::make_unique<KernelMonitor>();
+                collector->TiTraceGeneration = 7;
+                for (unsigned i = 0; i < 6; ++i)
+                {
+                    TiEventRecord row;
+                    auto& h = row.EtwHeader.emplace();
+                    h.SubscriptionGeneration = 7;
+                    h.LoggerId = 3;
+                    h.Flags = EVENT_HEADER_FLAG_PROCESSOR_INDEX;
+                    h.Processor = static_cast<uint16_t>(i % 2);
+                    gapSource.RecordKeep(std::move(row));
+                }
+                TiSequenceSnapshot fence;
+                fence.Generation = 7;
+                fence.LatestAssignedSequence = 2;
+                bool matched = collector->CollectTiPage(&gapSource, &fence).empty() && collector->TiCursorSequence == 2 &&
+                    collector->CollectionLost.load() == 2 && collector->CollectTiPage(&gapSource, &fence).empty();
+                matched &= collector->CollectTiPage(&gapSource).size() == 2 && collector->TiCursorSequence == 6 &&
+                    collector->CollectionLost.load() == 4 && collector->CollectTiPage(&gapSource).empty();
+                TiReaderGap expectedGap;
+                expectedGap.ByProcessor[{7, 3, 0, true}].Overflow = 1;
+                expectedGap.ByProcessor[{7, 3, 1, true}].Overflow = 1;
+                unsigned reports = 0;
+                KmonEvent event;
+                while (collector->PipelineEvents.Pop(&event))
+                {
+                    const auto field = event.Evidence.find(L"ti_ring_reader_gap_json");
+                    if (field == event.Evidence.end()) { continue; }
+                    expectedGap.FirstSequence = 1 + 2 * reports++;
+                    expectedGap.LastSequence = expectedGap.FirstSequence + 1;
+                    matched &= event.Kind == L"sensor.ti" && field->second == BuildTiReaderGapJson(expectedGap);
+                }
+                matched &= reports == 2;
+                if (!matched) { std::fprintf(stderr, "FAIL TI reader gaps across shutdown fence\n"); }
+                ok &= matched;
+            } while (false);
             for (const size_t sourceCapacity : {4096u, 1024u})
             {
                 // Seed a stopped subscriber's actual ring without starting ETW

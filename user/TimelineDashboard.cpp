@@ -1757,7 +1757,23 @@ function markerPosition(scale, index, total) {
     warnings.push("TI recent reads cross a subscriber generation boundary or a sequence reset.");
   }
   const tiRing = status.tiRecentRing;
-  if (tiRing && tiRing.lastTiCallbackLoss) {
+  if (tiRing && tiRing.lastReaderGap) {
+    const gap = tiRing.lastReaderGap;
+    warnings.push("Latest TI reader gap covers sequences " + gap.firstSequence + " through " + gap.lastSequence +
+      ". Records outside removal history total " + gap.outsideHistory + ". Among rows without an ETW header, " +
+      gap.withoutHeader.overflow + " were removed by overflow and " + gap.withoutHeader.cleared + " by clear.");
+    for (const row of gap.byProcessor.slice(0, 8)) {
+      const cpu = row.processorIndex == null ? "number " + row.processorNumber : "index " + row.processorIndex;
+      const generation = row.subscriptionGeneration == null ? "unknown" : row.subscriptionGeneration;
+      warnings.push("Generation " + generation + ", logger " + row.loggerId + ", CPU " + cpu +
+        " had " + row.overflow + " removed by overflow and " + row.cleared + " by clear.");
+    }
+    if (gap.byProcessor.length > 8) {
+      warnings.push((gap.byProcessor.length - 8) + " additional processor contexts in timeline status JSON.");
+    }
+  }
+)KNL";
+    html << LR"KNL(  if (tiRing && tiRing.lastTiCallbackLoss) {
     const counts = tiRing.lastTiCallbackLoss;
     warnings.push("TI consumer generation " + counts.generation + " received ETW loss notifications for events (" +
       counts.rtLostEvent + "), buffers (" + counts.rtLostBuffer + ") and backing files (" + counts.rtLostFile + ").");

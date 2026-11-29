@@ -138,6 +138,19 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 커서가 마지막 발급 순번보다 앞서면 `cursorResets`를 늘리고 현재 링에
 남은 첫 레코드부터 다시 읽는다.
 
+`lastReaderGap`에는 가장 최근에 놓친 구간의 첫 순번과 마지막 순번이 나온다.
+구독기는 링에서 사라진 최근 256건의 제거 사유와 ETW 헤더의 CPU 정보를
+보관한다. `byProcessor`에서 구독 세대, 로거 ID, 프로세서 인덱스 또는
+기존 형식의 프로세서 번호별로 링 초과(`overflow`)와 명시적 비우기(`cleared`)
+건수를 확인할 수 있다. 제거 사유만 아는 건은 `withoutHeader`, 보관 범위를
+벗어나 사유도 알 수 없는 건은 `outsideHistory`에 집계된다. 이 수치는
+구독기가 이미 받은 이벤트를 대상으로 한다. ETW 자체의 손실은 세션 카운터에서 확인한다.
+
+다음 읽기에서 새로 놓친 순번이 없으면 직전 구간이 유지된다. 계속 제때 읽은
+소비자는 링이 넘쳐도 값이 `null`이다. KMON은 자체 커서로 놓친 구간마다
+`ti_ring_reader_gap_json`에 같은 내역을 담은 `sensor.ti` 이벤트를 큐에 넣는다.
+종료 중에는 수집 종료 시점에 확인한 마지막 순번까지 집계한다.
+
 `!timeline ingest ti all /limit 1`로 최신 한 건을 다시 읽은 뒤에도
 `recent`는 기존 위치에서 이어진다. 대시보드 새로 고침과
 `!timeline update recent`도 이 위치를 공유한다. `!timeline clear`는

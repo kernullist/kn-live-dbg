@@ -8837,8 +8837,9 @@ bool KernelMonitor::Start(
             // Skip TI/live events that already arrived before this arm.
             // Cursor 0 re-dumps the ring on stop+start and on first start
             // after a standalone !ti session.
-            TiCursorSequence = 0;
-            TiTraceGeneration = ti->SnapshotStats().Trace.Generation;
+            const auto tiAtArm = ti->SnapshotStats();
+            TiTraceGeneration = tiAtArm.Trace.Generation;
+            TiCursorSequence = tiAtArm.LatestAssignedSequence;
             TiMissingSequences = 0;
             TiHealthState.clear();
             LastTiIngestTickMs = 0;
@@ -8852,8 +8853,6 @@ bool KernelMonitor::Start(
                 CapturedFiles.clear();
             }
             {
-                const uint64_t nextTi = ti->PeekNextSequence();
-                TiCursorSequence = nextTi == 0 ? 0 : nextTi - 1;
                 const uint64_t nextLive = timeline->PeekNextEventId();
                 if (nextLive > 1)
                 {
@@ -9698,7 +9697,10 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
     if (!KmonReadStableTiIngestPage(TiTraceGeneration, TiCursorSequence,
         [&](uint64_t cursor)
         {
-            return ti->RecentAfterSequenceWithStatus(cursor, room);
+            // Arming sampled the producer cursor, even when it was zero.
+            // Collect receipts only up to the frozen shutdown tail.
+            return ti->RecentAfterSequenceWithStatus(cursor, room, false,
+                fence ? fence->LatestAssignedSequence : UINT64_MAX);
         }, [&]()
         {
             return ti->SnapshotStats();
@@ -9722,7 +9724,6 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         if (snapshot.Generation != fence->Generation || page.Cursor > fence->LatestAssignedSequence)
         { return {}; }
         snapshot.LatestAssignedSequence = (std::min)(snapshot.LatestAssignedSequence, fence->LatestAssignedSequence);
-        snapshot.MissingBeforeFirst = (std::min)(snapshot.MissingBeforeFirst, fence->LatestAssignedSequence - page.Cursor);
         const auto after = std::upper_bound(snapshot.Records.begin(), snapshot.Records.end(), fence->LatestAssignedSequence,
             [](uint64_t sequence, const TiEventRecord& record) { return sequence < record.Sequence; });
         snapshot.Records.erase(after, snapshot.Records.end());
@@ -9745,10 +9746,16 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         emitHealth(L"sensor.ti", L"ti_cursor_reset:" + std::to_wstring(TiTraceGeneration), L"", L"ti_health",
             L"TI cursor was ahead of the producer; continuity is unknown", L"cursor resynchronized");
     }
-    if (snapshot.MissingBeforeFirst != 0)
+    if (snapshot.ReaderGap)
     {
         TiMissingSequences += snapshot.MissingBeforeFirst;
         CollectionLost.fetch_add(snapshot.MissingBeforeFirst);
+        KmonEvent event;
+        event.Kind = L"sensor.ti";
+        event.Task = L"ti_health";
+        event.Summary = L"Assigned TI records became unavailable before this collector read them";
+        event.Evidence[L"ti_ring_reader_gap_json"] = BuildTiReaderGapJson(*snapshot.ReaderGap);
+        PipelineEvents.Push(std::move(event));
         if (snapshot.Records.empty())
         {
             TiCursorSequence = snapshot.LatestAssignedSequence;

@@ -886,6 +886,10 @@ class PublicContentTests(unittest.TestCase):
                          dict(ti_etw_header_json="{}"), dict(etwHeader=None, task_id=7), dict(etwHeader={}, taskId=7),
                          dict(timestamp=1, etwHeader={}), dict(providerGuid="fixture", eventId=7, processorNumber=0, processorIndex=None),
                          dict(providerGuid="fixture", processorNumber=None, processorIndex=257, subscriptionGeneration="7"),
+                         dict(lastReaderGap=None), dict(ti_ring_reader_gap_json="{}"),
+                         dict(firstSequence="1", lastSequence="8", outsideHistory="2"),
+                         dict(outsideHistory="2", withoutHeader={}, byProcessor=[]),
+                         dict(subscriptionGeneration="7", loggerId=0, processorIndex=None, overflow=2, cleared=0),
                          dict(kernelRingLoss={"status": "unavailable", "dropped": None}),
                          dict(kernel_ring_loss_status="not_sampled"),
                          dict(tiRecentRing={"sampled": True}), dict(missingSequences=2, generationChanges=1, cursorResets=0),
@@ -901,6 +905,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"generationFirstSequence":1}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"records":7,"rtLostBuffer":0}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"etwHeader":{},"processorIndex":0}'))
+        self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
     def test_local_snapshot_boot_receipt(self):
         for fragment in (dict(local_boot_receipt=None), dict(local_boot_receipt="ab" * 64),

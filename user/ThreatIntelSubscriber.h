@@ -121,8 +121,10 @@ struct TiSequenceSnapshot
     TiExcludedCallbacks ExcludedCallbacks;
     uint64_t EarliestAvailableSequence = 0;
     uint64_t LatestAssignedSequence = 0;
-    // A zero cursor establishes a baseline and does not claim prior loss.
+    // A first read from zero establishes a baseline. An anchored reader
+    // can measure a gap from zero, including removals after an empty poll.
     uint64_t MissingBeforeFirst = 0;
+    std::optional<TiReaderGap> ReaderGap;
     bool CursorAhead = false;
     bool HasMore = false;
 };
@@ -223,9 +225,10 @@ public:
     // Chronological events with Sequence > minSequenceExclusive (preferred
     // for timeline recent ingest; avoids timestamp-reorder skips).
     std::vector<TiEventRecord> RecentAfterSequence(uint64_t minSequenceExclusive, size_t maxCount) const;
-    // The records and sequence bounds are captured under the same ring lock.
+    // An established cursor can request removal receipts through an inclusive
+    // fence (UINT64_MAX for an open-ended read). Records retain their normal page limit.
     TiSequenceSnapshot RecentAfterSequenceWithStatus(uint64_t minSequenceExclusive, size_t maxCount,
-        bool includeSessionLoss = false) const;
+        bool includeSessionLoss = false, std::optional<uint64_t> gapThrough = std::nullopt) const;
     uint64_t PeekNextSequence() const;
     std::vector<TiEventRecord> FilterByPid(uint32_t pid, size_t maxCount) const;
     std::vector<TiEventRecord> FilterByTask(const std::wstring& taskName, size_t maxCount) const;
@@ -274,6 +277,7 @@ private:
     bool DecodePayloadViaTdh(PEVENT_RECORD eventRecord, TiEventRecord* out);
     void DecodePayloadAsRawHex(PEVENT_RECORD eventRecord, TiEventRecord* out);
     void RecordKeep(TiEventRecord&& record);
+    void RememberRemovalsLocked(size_t count, bool cleared);
     // Name watches use generation-validated event names without PID promotion.
     bool MatchesWatch(const TiEventRecord& record);
     bool WriteLogLine(const TiEventRecord& record);
@@ -324,6 +328,14 @@ private:
     // Ring buffer (mutex-protected; deque keeps insertion order).
     mutable std::mutex RingMutex;
     std::deque<TiEventRecord> Ring;
+    struct RemovalReceipt
+    {
+        uint64_t Sequence = 0;
+        TiRingProcessor Processor;
+        bool HasHeader = false, Cleared = false;
+    };
+    static constexpr size_t RemovalHistoryCapacity = 256;
+    std::vector<RemovalReceipt> RemovalHistory; // fixed at construction, indexed by sequence
     TiExcludedCallbacks ExcludedCallbacks;  // protected by RingMutex
     // Never reset on Clear(): timeline cursors remain valid across ring wipes.
     uint64_t NextRingSequence = 1;

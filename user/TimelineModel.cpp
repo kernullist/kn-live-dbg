@@ -13,6 +13,8 @@ namespace
         out += L",\"generation\":" + std::to_wstring(ring.Generation);
         out += L",\"generationFirstSequence\":" + std::to_wstring(ring.GenerationFirstSequence);
         out += L",\"missingSequences\":" + std::to_wstring(ring.MissingSequences);
+        out += L",\"lastReaderGap\":";
+        out += ring.LastReaderGap ? BuildTiReaderGapJson(*ring.LastReaderGap) : L"null";
         out += L",\"generationChanges\":" + std::to_wstring(ring.GenerationChanges);
         out += L",\"cursorResets\":" + std::to_wstring(ring.CursorResets);
         out += ring.ReadEarlierGeneration ? L",\"readEarlierGeneration\":true" : L",\"readEarlierGeneration\":false";

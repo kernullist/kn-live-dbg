@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
+#include <tuple>
 
 enum class TiLossRequest { None, Query, Stop };
 
@@ -35,3 +37,31 @@ struct TiExcludedCallbacks
 };
 
 std::wstring BuildTiExcludedCallbacksJson(const TiExcludedCallbacks& counts);
+
+struct TiRingProcessor
+{
+    uint64_t Generation = 0;
+    uint16_t LoggerId = 0, Processor = 0;
+    bool Indexed = false;
+
+    bool operator<(const TiRingProcessor& other) const
+    {
+        return std::tie(Generation, LoggerId, Indexed, Processor) <
+            std::tie(other.Generation, other.LoggerId, other.Indexed, other.Processor);
+    }
+};
+
+struct TiRemovalCounts
+{
+    uint32_t Overflow = 0, Cleared = 0;
+};
+
+// Assigned sequences unavailable to one reader between two observations.
+struct TiReaderGap
+{
+    uint64_t FirstSequence = 0, LastSequence = 0, OutsideHistory = 0;
+    TiRemovalCounts WithoutHeader;
+    std::map<TiRingProcessor, TiRemovalCounts> ByProcessor;
+};
+
+std::wstring BuildTiReaderGapJson(const TiReaderGap& gap);

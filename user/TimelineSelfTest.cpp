@@ -746,6 +746,97 @@ int RunTimelineSelfTest()
 
     do
     {
+        TiSubscriber source;
+        source.Options.RingCapacity = 3;
+        source.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        if (source.LogHandle == INVALID_HANDLE_VALUE) { Check(&context, false, L"ti-removal-fixture-log"); break; }
+        TimelineStore reader;
+        reader.IngestTiRing(source, L"recent");
+        const auto emit = [&](std::optional<TiEtwHeader> header) {
+            TiEventRecord row;
+            row.EtwHeader = header;
+            source.RecordKeep(std::move(row));
+        };
+        const auto header = [](uint64_t generation, uint16_t logger, uint16_t cpu, bool indexed) {
+            TiEtwHeader h;
+            h.SubscriptionGeneration = generation;
+            h.LoggerId = logger;
+            h.Processor = cpu;
+            h.Flags = indexed ? EVENT_HEADER_FLAG_PROCESSOR_INDEX : 0;
+            return h;
+        };
+        emit(header(7, 19, 0, false));
+        emit(header(7, 19, 0, true));
+        emit(header(8, 19, 0, true));
+        emit(header(8, 20, 0, true));
+        emit(header(8, 20, 257, true));
+        emit(std::nullopt);
+        emit(header(0, 0, 0, true));
+        emit(std::nullopt);
+        emit(header(7, 19, 0, false));
+        emit(header(7, 19, 0, true));
+        source.Clear();
+        reader.IngestTiRing(source, L"recent");
+        const auto stats = reader.GetStats();
+        const auto& gap = stats.TiRing.LastReaderGap;
+        const auto counts = [&](TiRingProcessor cpu, unsigned overflow, unsigned cleared) {
+            if (!gap) { return false; }
+            const auto found = gap->ByProcessor.find(cpu);
+            return found != gap->ByProcessor.end() && found->second.Overflow == overflow && found->second.Cleared == cleared;
+        };
+        Check(&context, gap && gap->FirstSequence == 1 && gap->LastSequence == 10 && !gap->OutsideHistory &&
+            gap->ByProcessor.size() == 6 && counts({7, 19, 0, false}, 1, 1) && counts({7, 19, 0, true}, 1, 1) &&
+            counts({8, 19, 0, true}, 1, 0) && counts({8, 20, 0, true}, 1, 0) && counts({8, 20, 257, true}, 1, 0) &&
+            counts({0, 0, 0, true}, 1, 0) && gap->WithoutHeader.Overflow == 1 && gap->WithoutHeader.Cleared == 1 &&
+            source.SnapshotStats().EventsDropped == 7, L"ti-gap-preserves-origin-cpu-encoding-and-removal-cause");
+        const auto fenced = source.RecentAfterSequenceWithStatus(2, 1, false, 5);
+        Check(&context, fenced.ReaderGap && fenced.ReaderGap->FirstSequence == 3 && fenced.ReaderGap->LastSequence == 5 &&
+            fenced.ReaderGap->ByProcessor.size() == 3 && fenced.MissingBeforeFirst == 3 &&
+            !source.RecentAfterSequenceWithStatus(2, 1, false, 2).ReaderGap &&
+            !source.RecentAfterSequenceWithStatus(12, 1, false, UINT64_MAX).ReaderGap, L"ti-gap-clips-to-reader-fence");
+        const auto reconciled = reader.ReconcileSnapshot(MakeSnapshotFixture(), {});
+        Check(&context, gap && BuildTimelineReconcileJson(reconciled).find(BuildTiReaderGapJson(*gap)) != std::wstring::npos &&
+            BuildTimelineStatusJson(stats).find(BuildTiReaderGapJson(*gap)) != std::wstring::npos &&
+            !stats.TiRing.SessionLoss.HasSample(), L"ti-gap-is-local-to-the-reader-without-session-loss-sample");
+
+        const size_t capacity = TiSubscriber::RemovalHistoryCapacity;
+        source.Options.RingCapacity = static_cast<uint32_t>(capacity + 3);
+        for (size_t i = 0; i < capacity + 6; ++i) { emit(std::nullopt); }
+        source.Clear();
+        reader.IngestTiRing(source, L"recent");
+        const auto bulk = reader.GetStats().TiRing;
+        const auto prefix = source.RecentAfterSequenceWithStatus(10, 1, false, 18);
+        Check(&context, bulk.LastReaderGap && bulk.LastReaderGap->FirstSequence == 11 &&
+            bulk.LastReaderGap->LastSequence == capacity + 16 && bulk.LastReaderGap->OutsideHistory == 6 &&
+            bulk.LastReaderGap->ByProcessor.empty() && bulk.LastReaderGap->WithoutHeader.Cleared == capacity &&
+            !bulk.LastReaderGap->WithoutHeader.Overflow && prefix.ReaderGap && prefix.ReaderGap->OutsideHistory == 6 &&
+            prefix.ReaderGap->WithoutHeader.Cleared == 2, L"ti-gap-counts-expired-receipts-including-clipped-history");
+        for (size_t i = 0; i < capacity + 3; ++i) { emit(std::nullopt); }
+        source.Options.RingCapacity = 2;
+        emit(std::nullopt);
+        reader.IngestTiRing(source, L"recent");
+        const auto shrink = reader.GetStats().TiRing.LastReaderGap;
+        reader.Clear();
+        Check(&context, shrink && shrink->OutsideHistory == 2 && shrink->WithoutHeader.Overflow == capacity &&
+            !reader.GetStats().TiRing.LastReaderGap, L"ti-gap-bounded-on-capacity-reduction-and-reset-by-clear");
+        source.Clear();
+        source.NextRingSequence = UINT64_MAX - 3;
+        source.TraceLifecycle.Generation = (1ULL << 53) + 1;
+        reader.IngestTiRing(source, L"recent");
+        emit(header(source.TraceLifecycle.Generation, 0, 0, true));
+        source.Clear();
+        reader.IngestTiRing(source, L"recent");
+        const auto high = reader.GetStats().TiRing.LastReaderGap;
+        const auto json = high ? BuildTiReaderGapJson(*high) : L"";
+        Check(&context, high && high->FirstSequence == UINT64_MAX - 3 && high->LastSequence == high->FirstSequence &&
+            !high->OutsideHistory && json.find(L"\"lastSequence\":\"18446744073709551612\"") != json.npos &&
+            json.find(L"\"subscriptionGeneration\":\"9007199254740993\"") != json.npos,
+            L"ti-gap-serializes-full-width-sequences-and-generations");
+    } while (false);
+
+    do
+    {
         TimelineStore store(1024);
 
         std::vector<TimelineEvent> events;
