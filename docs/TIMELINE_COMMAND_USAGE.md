@@ -193,6 +193,11 @@ that query. It cannot verify callback coverage throughout the snapshot interval.
 
 ### Read TI session loss
 
+`KnLiveDbg.exe --etl-canary <local-directory> --probe-loss` measures
+write failures by CPU for an owned test provider and compares them with a
+closed ETL. This is a separate session from the TI subscriber.
+[Run the ETW canary](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
+
 For a retained delivery, `!ti recent` prints the ETW descriptor ID and
 either `cpu_index` or `cpu_number`. The rotating log, `!ti save` and
 structured TI event queries include an `etwHeader` object with the provider

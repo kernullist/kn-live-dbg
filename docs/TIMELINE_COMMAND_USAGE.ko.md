@@ -178,6 +178,13 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 
 ### TI 세션의 손실 확인
 
+`KnLiveDbg.exe --etl-canary <로컬-디렉터리>`는 자체 ETW 공급자로 작은
+이벤트를 보내고 저장한 ETL에서 수신 여부를 확인한다. `--probe-loss`를
+붙이면 버퍼보다 큰 쓰기도 시도한다. `rejected_on_cpu`는 쓰기 전후 CPU가
+지정값과 일치한 실패 건수다. `accepted_unseen`은 호출이 성공했지만 완전히
+읽은 ETL에 대응하는 이벤트가 없었던 건수다. TI 구독기에는 자체 세션 카운터가
+있다. [카나리 실행 예와 결과 필드](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
+
 `!ti recent`는 수신한 이벤트의 ETW 식별자와 `cpu_index` 또는
 `cpu_number`를 표시한다. 자동 로그, `!ti save`, 구조화된 TI 이벤트
 조회에는 `etwHeader`가 들어간다. 여기에는 공급자 GUID, 이벤트 식별자와

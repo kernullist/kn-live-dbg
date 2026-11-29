@@ -907,6 +907,16 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"etwHeader":{},"processorIndex":0}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
+    def test_etw_canary_receipts(self):
+        for fragment in (dict(schema="kn.etl_canary.v1"), dict(requested_cpu={}, pin_win32=0),
+                         dict(rejected_on_cpu=1, unplaced_rejections=0), dict(other_provider_records=2, invalid_canary_records=0),
+                         dict(write_win32=234, cpu_before={}, cpu_after={}), dict(logger_id=0, processor_index=1, processor_number=None),
+                         dict(etl_sha256="ab" * 32, etl_bytes=34, replay_complete=False)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                data = ("row\n" + json.dumps({"nested": [fragment]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
+        self.assertFalse(AUDIT.inspect("example.json", b'{"cpu_before":1,"processor_index":0}'))
+
     def test_local_snapshot_boot_receipt(self):
         for fragment in (dict(local_boot_receipt=None), dict(local_boot_receipt="ab" * 64),
                          dict(schema="kn.saved_snapshot_diff.v1"), dict(baseline_boot_source="local_receipt"),

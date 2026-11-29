@@ -30805,6 +30805,7 @@ static int RunConsoleSurfaceSelfTest()
             ThreatIntelSubscriberSelfTest(),
             L"ti-consumer-lifecycle");
         CheckConsoleSurfaceSelfTest(&context, TiObserverOwnershipSelfTest(false), L"ti-session-ownership-and-observer-timeline");
+        CheckConsoleSurfaceSelfTest(&context, EtlCanaryReceiptSelfTest(), L"etl-canary-producer-and-replay-accounting");
         CheckConsoleSurfaceSelfTest(&context, TimelineCallbackOwnershipSelfTest(false), L"live-callback-ownership-and-observer-timeline");
         CheckConsoleSurfaceSelfTest(&context, ProcessHandleObserverSelfTest(false), L"process-handle-observer-ownership-and-retention");
         {
@@ -53960,7 +53961,8 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
         {
             for (int i = 1; i < argc; ++i)
             {
-                if (_wcsicmp(argv[i], L"--etl-profile") == 0 || _wcsicmp(argv[i], L"--etl-switches") == 0 ||
+                if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
+                    _wcsicmp(argv[i], L"--etl-switches") == 0 ||
                     _wcsicmp(argv[i], L"--etl-disk-io") == 0 || _wcsicmp(argv[i], L"--etl-hard-faults") == 0 ||
                     _wcsicmp(argv[i], L"--etl-rotation-set") == 0 || _wcsicmp(argv[i], L"--etl-image-lifetime") == 0 ||
                     _wcsicmp(argv[i], L"--verify-process-image") == 0) { return code; }
@@ -54075,6 +54077,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !kmon trace|dump-read|dump-image-iat|verify-image|journal-image|journal-image-source|journal-image-approval|assess-image|replay-image-approval|replay-image-source|replay-image|replay-irp|inventory|journal|store|retire-collection|gc|init-store|privacy|redact-image|redact-irp|disclosure|evidence|relate|graph|replay|why <path> [options]\n";
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
+        std::wcout << L"  KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss]   measure writes and replay a new private ETL\n";
         std::wcout << L"  KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit N] [--thread-evidence] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved CPU samples\n";
         std::wcout << L"  KnLiveDbg.exe --etl-rotation-set <inventory.jws> --sha256 <digest> --authority <capture_controller|archive_witness> <trusted-p256-point> [--member <ordinal> <local.etl>]...   verify ordered ETL files\n";
         std::wcout << L"  KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit N] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved disk I/O timings\n";
@@ -54151,6 +54154,10 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-image-lifetime")
     {
         return RunEtlImageLifetime(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--etl-canary")
+    {
+        return RunEtlCanary(std::vector<std::wstring>(argv + 2, argv + argc));
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-profile")
     {

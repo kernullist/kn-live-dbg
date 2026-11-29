@@ -271,6 +271,7 @@
     <ClCompile Include="RebootEvent.cpp" />
     <ClCompile Include="WerReports.cpp" />
     <ClCompile Include="EtlProfile.cpp" />
+    <ClCompile Include="EtlCanary.cpp" />
     <ClCompile Include="EtlImageLifetime.cpp" />
     <ClCompile Include="WheaRecord.cpp" />
     <ClCompile Include="WheaEvent.cpp" />

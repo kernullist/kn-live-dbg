@@ -1715,6 +1715,16 @@ JSON from the ETL reader. Reported execution levels retain their source
 scope. Changed input or page limits invalidate the cursor. Exit 1 covers an
 unavailable result or a partial native page. Invalid arguments return exit 2.
 
+### Check a private ETW collection path
+
+`KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss]`
+creates a new ETL and writes a JSON report to stdout before driver initialization.
+Run it once with the default small events to check delivery. Add `--probe-loss`
+to compare rejected writes with the private controller's loss counters and
+the closed file. Exit 0 indicates a match, 1 an unavailable measurement or
+discrepancy, 2 an invalid request or withheld output and 3 an output failure.
+[Canary fields and replay example](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
+
 ### Query a saved ETL profile page
 
 In a working directory containing `capture.etl`, choose a fresh output name.

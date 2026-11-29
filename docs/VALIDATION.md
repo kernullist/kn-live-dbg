@@ -7,6 +7,31 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Owned ETW producer loss by processor
+
+On 2026-11-29 the Release x64 canary (executable SHA-256 prefix
+`3cdaaf4f4a64`) ran on group 0 processors 0 and 1, the two processors
+available to the test process. Five writes per processor succeeded and all ten
+markers appeared in the closed ETL. With the loss probe enabled, Windows
+returned `ERROR_MORE_DATA` once on processor 0 and twice on processor 1.
+The remaining four and three writes respectively appeared in the ETL.
+The private controller's event loss rose from zero to three. Its log-buffer
+and real-time-buffer loss counts stayed at zero. An explicit selection of both
+processors reproduced the seven deliveries and three rejections.
+
+Windows `tracerpt` independently decoded the writer TID, processor field,
+descriptor ID and raw marker bytes. The SHA-256-pinned `--etl-profile`
+reader recovered the same file-level loss counts and zero CPU samples.
+Two concurrent invocations used distinct files and providers. A run
+requesting both an unavailable processor group and a valid processor
+preserved the affinity error alongside five delivered writes. The final
+query found each stopped session absent. In a separate replay check, Windows
+rejected a 34-byte plain-text file with error 1392. The reader retained its
+verified SHA-256 and size, reported incomplete replay and left delivery counts
+null. The host exposed one processor group. Placement across groups and
+upstream loss in the protected TI provider remain unverified.
+[Canary procedure](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
+
 ## TI reader gaps by processor
 
 On 2026-11-29 a Windows file reader passed the delivered headers from two

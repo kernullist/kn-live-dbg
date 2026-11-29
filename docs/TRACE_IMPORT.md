@@ -1,5 +1,48 @@
 # Execution trace inputs
 
+## Measure delivery from an owned ETW provider
+
+`--etl-canary` starts a private, in-process Windows file session with a fresh
+provider. A dedicated writer pins itself to one logical processor at a time,
+samples its group and number around each `EventWrite`, and issues five markers
+per processor. By default it selects up to two processors from its primary
+group affinity mask. Repeat `--cpu <group:number>` to select up to 64 distinct
+processors. The report retains a failed placement alongside any completed
+ones. [Windows thread group affinity](https://learn.microsoft.com/en-us/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity)
+
+```powershell
+$canaryDir = (New-Item -ItemType Directory -Force .\canary).FullName
+$run = .\KnLiveDbg.exe --etl-canary $canaryDir --probe-loss | ConvertFrom-Json
+$run.processors | Select-Object requested_cpu, write_success, rejected_on_cpu, accepted_unseen
+$file = Join-Path $canaryDir $run.etl_name
+.\KnLiveDbg.exe --etl-profile $file --sha256 $run.etl_sha256
+```
+
+Each normal marker carries a 24-byte payload with the run GUID, ordinal and
+requested processor. The optional `--probe-loss` adds 16 KiB to one or two
+writes per processor in the session with a requested 4 KiB buffer. The report
+retains the actual buffer size and each return code. `rejected_on_cpu` counts
+failed writes whose two processor samples agree with the pin.
+`unplaced_rejections` counts failures without that placement evidence.
+`accepted_unseen` counts successful calls with no matching record on complete
+replay. [Windows EventWrite return values](https://learn.microsoft.com/en-us/windows/win32/api/evntprov/nf-evntprov-eventwrite)
+
+The command reserves a new file in the existing local directory. After stop,
+it checks the recording's identity, hashes it and reads it through Windows
+ETW. Each delivered marker matches the run, provider, descriptor, writer PID
+and TID, payload length, ordinal and requested CPU. A unique match preserves
+the logger ID and the ETW processor index or legacy processor number. The
+writer's group-relative number and the ETW field remain separately available.
+The initial and final controller counters cover the whole private session.
+
+`matched` requires the planned writes, deliveries and counter deltas to
+agree. `discrepancy` retains contrary observations. `unavailable` identifies
+a failed stage and preserves completed measurements. Delivery counts are null
+when `replay_complete` is false. A stable file can still have a verified
+SHA-256 and byte count when Windows cannot decode it. The recording can
+remain on disk after a partial run. These observations cover the canary provider and the
+selected CPUs on this host. Other providers require their own evidence.
+
 ## Native loader intervals for image captures
 
 Start a sequential, QPC-clocked file session before launching the target and

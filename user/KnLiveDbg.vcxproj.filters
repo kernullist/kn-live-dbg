@@ -148,6 +148,9 @@
     <ClCompile Include="EtlProfile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlCanary.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlImageLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -2019,6 +2019,13 @@ cumulative missing-sequence count.
 The kernel callback ring, ETW session loss and in-memory timeline eviction
 have independent counters. [TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 
+The opt-in ETW canary measures producer rejections on a pinned writer,
+compares start and stop loss counters for its private file session, and
+reopens the reserved recording to verify individual marker deliveries.
+The run and provider GUIDs, writer identity, marker ordinal and retained
+file digest bind the observations to the canary. Its results have no
+cross-provider coverage. [ETW canary](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
+
 A recent TI page can carry the owned controller's loss counters for the
 subscriber generation read with that page. A later generation can still
 have older rows in its ring. The first sequence for the generation marks
