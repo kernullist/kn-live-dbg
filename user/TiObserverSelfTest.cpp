@@ -37,6 +37,8 @@ namespace
     };
     thread_local Fixture* current;
     constexpr ULONG PrivateMode = EVENT_TRACE_PRIVATE_LOGGER_MODE | EVENT_TRACE_PRIVATE_IN_PROC | EVENT_TRACE_BUFFERING_MODE;
+    constexpr ULONG PrivateFileMode = EVENT_TRACE_PRIVATE_LOGGER_MODE | EVENT_TRACE_PRIVATE_IN_PROC | EVENT_TRACE_FILE_MODE_SEQUENTIAL;
+    constexpr GUID TiProvider = {0xf4e1897c,0xbb5d,0x5668,{0xf1,0xd8,0x04,0x0f,0x4d,0x8d,0xd3,0x44}};
 
     ULONG WINAPI StartFixture(PTRACEHANDLE out, LPCWSTR name, PEVENT_TRACE_PROPERTIES properties)
     {
@@ -118,17 +120,23 @@ namespace
         return code == EVENT_TRACE_CONTROL_QUERY ? f.QueryStatus : f.StopStatus;
     }
 
-    // The sentinel owns an in-process buffered test logger. It enables no
-    // provider and always releases by the handle returned by its own start.
+    // The sentinel releases only the in-process logger handle it acquired.
     struct Sentinel
     {
         struct Buffer { EVENT_TRACE_PROPERTIES Properties; wchar_t Logger[1025]; wchar_t File[1025]; };
         TRACEHANDLE Handle = 0;
         GUID Guid{};
-        ULONG Start(const std::wstring& name, ULONG bufferKb = 0)
+        ULONG Mode = PrivateMode;
+        ULONG Start(const std::wstring& name, ULONG bufferKb = 0, const wchar_t* file = nullptr)
         {
+            Mode = file ? PrivateFileMode : PrivateMode;
             auto b = Properties();
             b.Properties.BufferSize = bufferKb;
+            if (file)
+            {
+                if (wcscpy_s(b.File, file)) { return ERROR_BUFFER_OVERFLOW; }
+                b.Properties.LogFileNameOffset = offsetof(Buffer, File);
+            }
             TRACEHANDLE created = 0;
             const ULONG status = StartTraceW(&created, name.c_str(), &b.Properties);
             if (status == ERROR_SUCCESS) { Handle = created; }
@@ -140,7 +148,7 @@ namespace
             b.Properties.Wnode.BufferSize = sizeof(b);
             b.Properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             b.Properties.Wnode.Guid = Guid;
-            b.Properties.LogFileMode = PrivateMode;
+            b.Properties.LogFileMode = Mode;
             b.Properties.LoggerNameOffset = offsetof(Buffer, Logger);
             return b;
         }
@@ -202,15 +210,28 @@ bool TiObserverOwnershipSelfTest(bool native)
         // The operator's status path reads the native private session by its
         // acquired handle. A fixture provider issues one event larger than a
         // 4 KB buffer and one small event. Both writes finish before querying.
+        for (bool fileSession : {false, true})
         {
+            struct TempFile {
+                wchar_t Path[MAX_PATH]{};
+                bool Owned = false;
+                ~TempFile() { if (Owned) { DeleteFileW(Path); } }
+            } file;
+            if (fileSession)
+            {
+                wchar_t dir[MAX_PATH]{};
+                const DWORD length = GetTempPathW(MAX_PATH, dir);
+                if (!length || length >= MAX_PATH || !GetTempFileNameW(dir, L"kti", 0, file.Path)) { return false; }
+                file.Owned = true;
+            }
             GUID providerId{};
             if (FAILED(CoCreateGuid(&providerId))) { return false; }
             struct Provider { REGHANDLE Handle = 0; ~Provider() { if (Handle) { EventUnregister(Handle); } } } provider;
             if (EventRegister(&providerId, nullptr, nullptr, &provider.Handle) != ERROR_SUCCESS ||
-                sentinel.Start(f.Name, 4) != ERROR_SUCCESS) { return false; }
+                sentinel.Start(f.Name, 4, fileSession ? file.Path : nullptr) != ERROR_SUCCESS) { return false; }
             TiSubscriber observed;
             observed.ControlSession = [](TRACEHANDLE handle, LPCWSTR name, PEVENT_TRACE_PROPERTIES props, ULONG op) -> ULONG {
-                props->LogFileMode = PrivateMode;
+                props->LogFileMode = EVENT_TRACE_PRIVATE_LOGGER_MODE | EVENT_TRACE_PRIVATE_IN_PROC;
                 return ControlTraceW(handle, name, props, op);
             };
             observed.SessionGuid = sentinel.Guid;
@@ -243,6 +264,40 @@ bool TiObserverOwnershipSelfTest(bool native)
                 recent.Generation != final.Generation || recent.SessionLoss.Sample != TiLossRequest::Stop ||
                 recent.LastPositiveSessionLoss.Events != 1 || recent.SessionLoss.SampleFileTime != final.SampleFileTime) { return false; }
             std::wcout << L"[ti.ownership] private provider write, live query and final loss agreed\n";
+            if (fileSession)
+            {
+                const auto replay = [&](PEVENT_RECORD_CALLBACK callback, void* context) {
+                    EVENT_TRACE_LOGFILEW log{};
+                    log.LogFileName = file.Path;
+                    log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD;
+                    log.Context = context;
+                    log.EventRecordCallback = callback;
+                    auto handle = OpenTraceW(&log);
+                    if (handle == INVALID_PROCESSTRACE_HANDLE) { return false; }
+                    const auto status = ProcessTrace(&handle, 1, nullptr, nullptr);
+                    return CloseTrace(handle) == ERROR_SUCCESS && status == ERROR_SUCCESS;
+                };
+                struct Headers { GUID Provider; size_t Total = 0, Fixture = 0, Metadata = 0, Ti = 0; } headers{providerId};
+                if (!replay([](PEVENT_RECORD e) {
+                    auto& h = *static_cast<Headers*>(e->UserContext);
+                    constexpr GUID trace = {0x68fdd900,0x4a3e,0x11d1,{0x84,0xf4,0,0,0xf8,0x04,0x64,0xe3}};
+                    ++h.Total;
+                    if (IsEqualGUID(e->EventHeader.ProviderId, h.Provider)) { ++h.Fixture; }
+                    if (IsEqualGUID(e->EventHeader.ProviderId, trace)) { ++h.Metadata; }
+                    if (IsEqualGUID(e->EventHeader.ProviderId, TiProvider)) { ++h.Ti; }
+                }, &headers) || headers.Ti || headers.Fixture != 1 || !headers.Metadata) { return false; }
+                observed.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, 0, nullptr);
+                if (observed.LogHandle == INVALID_HANDLE_VALUE || !replay(TiSubscriber::EventRecordCallbackThunk, &observed)) { return false; }
+                const auto replayed = observed.SnapshotStats();
+                if (replayed.ExcludedCallbacks.Records != headers.Total || replayed.EventsReceived || replayed.EventsKept ||
+                    replayed.EventsLogged || replayed.LastEventTickMs || replayed.LatestAssignedSequence ||
+                    reader.IngestTiRing(observed, L"recent").SourceRecords) { return false; }
+                if (!DeleteFileW(file.Path)) { return false; }
+                file.Owned = false;
+                std::wcout << L"[ti.ownership] replay excluded " << headers.Total << L" callbacks including "
+                           << headers.Metadata << L" trace metadata records\n";
+            }
         }
         f.UseExistingGuid = false;
         {
@@ -298,6 +353,57 @@ bool TiObserverOwnershipSelfTest(bool native)
     }
     auto collisions = sub.ObserverActions();
     if (f.Starts != 80 || f.Enables || f.Queries || f.Stops || collisions.Total != 80 || collisions.Actions.size() != 64) { return false; }
+    {
+        // Feed callback envelopes in memory. No provider is registered here.
+        const auto& ti = TiProvider;
+        constexpr GUID lost = {0x6a399ae0,0x4bc6,0x4de9,{0x87,0x0b,0x36,0x57,0xf8,0x94,0x7e,0x7e}};
+        TiSubscriber feed;
+        feed.StartSession = [](PTRACEHANDLE, LPCWSTR, PEVENT_TRACE_PROPERTIES) -> ULONG { return ERROR_ALREADY_EXISTS; };
+        feed.SelfPidSnapshot.store(GetCurrentProcessId());
+        feed.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        if (feed.LogHandle == INVALID_HANDLE_VALUE) { return false; }
+        EVENT_RECORD row{};
+        row.UserContext = &feed;
+        row.EventHeader.ProcessId = GetCurrentProcessId();
+        const auto deliver = [&](GUID id, USHORT flags, UCHAR opcode) {
+            row.EventHeader.ProviderId = id;
+            row.EventHeader.Flags = flags;
+            row.EventHeader.EventDescriptor.Opcode = opcode;
+            TiSubscriber::EventRecordCallbackThunk(&row);
+        };
+        GUID other = ti;
+        other.Data4[7] ^= 1;
+        deliver(other, 0, 32);
+        deliver(ti, EVENT_HEADER_FLAG_CLASSIC_HEADER, 0);
+        deliver(ti, EVENT_HEADER_FLAG_TRACE_MESSAGE, 0);
+        deliver(lost, 0, 32);
+        deliver(lost, EVENT_HEADER_FLAG_CLASSIC_HEADER | EVENT_HEADER_FLAG_TRACE_MESSAGE, 32);
+        deliver(lost, EVENT_HEADER_FLAG_CLASSIC_HEADER, 35);
+        for (UCHAR opcode : std::array<UCHAR, 4>{32, 32, 33, 34}) { deliver(lost, EVENT_HEADER_FLAG_CLASSIC_HEADER, opcode); }
+        const auto rejected = feed.SnapshotStats();
+        const auto counts = rejected.ExcludedCallbacks;
+        if (counts.Records != 10 || counts.LostEvent != 2 || counts.LostBuffer != 1 || counts.LostFile != 1 ||
+            rejected.EventsSelfExcluded || rejected.EventsReceived || rejected.LastEventTickMs || rejected.EventsKept ||
+            rejected.EventsLogged || rejected.EventsWatchMatched || rejected.LatestAssignedSequence || rejected.EventsLost) { return false; }
+        deliver(ti, 0, 32);
+        const auto self = feed.SnapshotStats();
+        if (self.EventsReceived != 1 || self.EventsSelfExcluded != 1 || !self.LastEventTickMs || self.EventsKept) { return false; }
+        feed.ExcludeSelfSnapshot.store(false);
+        feed.AddWatchPid(GetCurrentProcessId());
+        feed.SetLiveOutput(true);
+        deliver(ti, 0, 32);
+        const auto kept = feed.SnapshotStats();
+        if (kept.EventsReceived != 2 || kept.EventsSelfExcluded != 1 || kept.EventsKept != 1 || kept.EventsLogged != 1 ||
+            kept.EventsWatchMatched != 1 || kept.ExcludedCallbacks.Records != counts.Records ||
+            feed.DrainPrintQueue(2).size() != 1 || feed.Recent(0, false).size() != 1 || kept.LatestAssignedSequence != 1) { return false; }
+        feed.Clear();
+        if (feed.SnapshotStats().ExcludedCallbacks.Records != counts.Records || feed.Start(options, &error)) { return false; }
+        const auto resetStats = feed.SnapshotStats();
+        if (resetStats.Trace.Generation != 1 || resetStats.ExcludedCallbacks.Generation != 1 ||
+            resetStats.ExcludedCallbacks.Records || resetStats.ExcludedCallbacks.HasLossNotice() || resetStats.EventsReceived ||
+            resetStats.LastEventTickMs || resetStats.LatestAssignedSequence != 1) { return false; }
+    }
     TimelineStore timeline;
     const auto ingest = timeline.IngestTiObserverActions(collisions);
     if (ingest.Added != 64 || ingest.Warnings.size() != 1 || ingest.Warnings.front().find(L"16 ") != 0 ||

@@ -682,6 +682,33 @@ int RunTimelineSelfTest()
             failedQuery.TiRing.SessionLoss.HasSample() && !failedQuery.TiRing.SessionLoss.LatestSucceeded() &&
             failedQuery.TiRing.SessionLoss.Events == 0 && failedQuery.TiRing.SessionLoss.SampleFileTime == 300 &&
             failedQuery.TiRing.SessionLoss.AttemptFileTime == 400, L"failed-query-retains-measured-zero-and-qualifies-a-ti-miss");
+        source.SessionLoss.Win32Status = ERROR_SUCCESS;
+        source.ExcludedCallbacks = {9, 5, 0, 0, 0};
+        reader.IngestTiRing(source, L"recent");
+        const auto metadataOnly = reader.ReconcileSnapshot(doc, sessionOnly);
+        source.ExcludedCallbacks = {9, 6, 0, 0, 1};
+        reader.IngestTiRing(source, L"all");
+        const auto all = reader.GetStats().TiRing;
+        reader.IngestTiRing(source, L"recent");
+        reader.IngestKernelLive({live});
+        const auto notice = reader.ReconcileSnapshot(doc, sessionOnly);
+        const auto kernelView = reader.ReconcileSnapshot(doc, onlyLive);
+        Check(&context, metadataOnly.TiRing.ExcludedCallbacks.Records == 5 &&
+            HasReconcileFinding(metadataOnly, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            !all.LastCallbackLoss.HasLossNotice() && notice.TiRing.LastCallbackLoss.LostFile == 1 &&
+            !notice.TiRing.SessionLoss.HasReportedLoss() && !notice.TiRing.MissingSequences &&
+            HasReconcileFinding(notice, L"snapshot-record-without-event", 300, L"hidden.dll", L"loss-limited") &&
+            BuildTimelineReconcileJson(notice).find(L"\"ti_callback_loss_generation\":\"9\"") != std::wstring::npos &&
+            HasReconcileFinding(kernelView, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event"),
+            L"only-TI-scoped-misses-use-session-notifications-from-recent-reads");
+        source.TraceLifecycle.Generation = source.SessionLoss.Generation = 10;
+        source.ExcludedCallbacks = {10, 0, 0, 0, 0};
+        reader.IngestTiRing(source, L"recent");
+        const auto restarted = reader.GetStats().TiRing;
+        reader.Clear();
+        Check(&context, restarted.ExcludedCallbacks.Generation == 10 && !restarted.ExcludedCallbacks.HasLossNotice() &&
+            restarted.LastCallbackLoss.Generation == 9 && restarted.LastCallbackLoss.LostFile == 1 &&
+            !reader.GetStats().TiRing.LastCallbackLoss.HasLossNotice(), L"callback-loss-keeps-its-generation-until-reader-clear");
         source.CloseLogLocked();
     } while (false);
 

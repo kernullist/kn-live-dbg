@@ -13720,6 +13720,7 @@ static void HandleEtwCommand(
             input.LastEventTickMs = stats.LastEventTickMs;
             input.EventsLost = stats.EventsLost;
             input.SessionLoss = stats.SessionLoss;
+            input.ExcludedCallbacks = stats.ExcludedCallbacks;
             input.TraceStateKnown = stats.Trace.Generation != 0;
             input.TraceThreadRunning = stats.Trace.ThreadRunning;
             input.TraceExitStatusKnown = stats.Trace.ExitStatusKnown;
@@ -13763,6 +13764,7 @@ static void HandleEtwCommand(
                 std::wcout << L"  reason=" << cross.Reason << L"\n";
             }
             std::wcout << L"  [ti.session.loss] " << BuildTiSessionLossJson(cross.SessionLoss) << L"\n";
+            std::wcout << L"  [ti.excluded.callbacks] " << BuildTiExcludedCallbacksJson(cross.ExcludedCallbacks) << L"\n";
             for (const std::wstring& note : cross.Notes)
             {
                 std::wcout << L"  note: " << note << L"\n";
@@ -21113,6 +21115,7 @@ static void HandleTiCommand(
                        << L" rotations=" << s.LogRotations
                        << L" etw_lost=" << (s.SessionLoss.HasSample() ? std::to_wstring(s.EventsLost) : L"unknown") << L"\n";
             std::wcout << L"  [ti.session.loss] " << BuildTiSessionLossJson(s.SessionLoss) << L"\n";
+            std::wcout << L"  [ti.excluded.callbacks] " << BuildTiExcludedCallbacksJson(s.ExcludedCallbacks) << L"\n";
             std::wcout << L"  provider keywords=all match_any=0x"
                        << std::hex << s.MatchAnyKeyword
                        << L" match_all=0x" << s.MatchAllKeyword
@@ -21598,6 +21601,11 @@ static void PrintTimelineTiRingCoverage(const TimelineTiRingCoverage& ring)
                << L" missing_sequences=" << ring.MissingSequences
                << L" generation_changes=" << ring.GenerationChanges << L" cursor_resets=" << ring.CursorResets << L"\n";
     std::wcout << L"  ti_session_loss=" << BuildTiSessionLossJson(ring.SessionLoss) << L"\n";
+    std::wcout << L"  ti_excluded_callbacks=" << BuildTiExcludedCallbacksJson(ring.ExcludedCallbacks) << L"\n";
+    if (ring.LastCallbackLoss.HasLossNotice() && ring.LastCallbackLoss.Generation != ring.ExcludedCallbacks.Generation)
+    {
+        std::wcout << L"  last_ti_callback_loss=" << BuildTiExcludedCallbacksJson(ring.LastCallbackLoss) << L"\n";
+    }
     if (ring.LastPositiveSessionLoss.HasReportedLoss() && !ring.SessionLoss.HasReportedLoss())
     {
         std::wcout << L"  last_positive_ti_session_loss=" << BuildTiSessionLossJson(ring.LastPositiveSessionLoss) << L"\n";
@@ -46298,6 +46306,7 @@ static std::wstring BuildMcpTiStatsJson(const TiSubscriberStats& stats)
     out += L",\"eventsKept\":" + std::to_wstring(stats.EventsKept);
     out += L",\"eventsDropped\":" + std::to_wstring(stats.EventsDropped);
     out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(stats.SessionLoss);
+    out += L",\"tiExcludedCallbacks\":" + BuildTiExcludedCallbacksJson(stats.ExcludedCallbacks);
     out += L",\"eventsSelfExcluded\":" + std::to_wstring(stats.EventsSelfExcluded);
     out += L",\"eventsWatchMatched\":" + std::to_wstring(stats.EventsWatchMatched);
     out += L",\"eventsLogged\":" + std::to_wstring(stats.EventsLogged);

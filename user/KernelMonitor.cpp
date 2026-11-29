@@ -9768,6 +9768,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
     health.EventsDropped = stats.EventsDropped;
     health.EventsLost = stats.EventsLost;
     health.SessionLoss = stats.SessionLoss;
+    health.ExcludedCallbacks = stats.ExcludedCallbacks;
     health.StartTickMs = stats.StartTickMs;
     health.LastEventTickMs = stats.LastEventTickMs;
     health.NowTickMs = GetTickCount64();
@@ -9789,6 +9790,7 @@ std::vector<TiEventRecord> KernelMonitor::CollectTiPage(TiSubscriber* ti, const 
         event.Evidence[L"missing_sequences"] = std::to_wstring(TiMissingSequences);
         event.Evidence[L"etw_events_lost"] = std::to_wstring(stats.EventsLost);
         event.Evidence[L"ti_session_loss_json"] = BuildTiSessionLossJson(stats.SessionLoss);
+        event.Evidence[L"ti_excluded_callbacks_json"] = BuildTiExcludedCallbacksJson(stats.ExcludedCallbacks);
         event.Evidence[L"trace_exit_status"] = std::to_wstring(stats.Trace.ExitStatus);
         event.Evidence[L"max_ingest_gap_ms"] = std::to_wstring(MaxTiIngestGapMs.load());
         PipelineEvents.Push(std::move(event));

@@ -64,6 +64,8 @@ struct TimelineTiRingCoverage
     bool ReadEarlierGeneration = false;
     TiSessionLoss SessionLoss;
     TiSessionLoss LastPositiveSessionLoss;
+    TiExcludedCallbacks ExcludedCallbacks;
+    TiExcludedCallbacks LastCallbackLoss;
 };
 
 struct TimelineStats

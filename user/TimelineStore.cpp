@@ -2888,6 +2888,8 @@ TimelineIngestResult TimelineStore::IngestTiRing(TiSubscriber& subscriber, const
         TiRing.GenerationFirstSequence = page.GenerationFirstSequence;
         TiRing.SessionLoss = page.SessionLoss;
         if (page.SessionLoss.HasReportedLoss()) { TiRing.LastPositiveSessionLoss = page.SessionLoss; }
+        TiRing.ExcludedCallbacks = page.ExcludedCallbacks;
+        if (page.ExcludedCallbacks.HasLossNotice()) { TiRing.LastCallbackLoss = page.ExcludedCallbacks; }
         TiRing.Cursor = (std::max)(TiRing.Cursor, unavailableThrough);
     }
     for (const auto& item : page.Records)
@@ -3870,9 +3872,10 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     const bool tiDiscontinuous = tiInScope &&
         (result.TiRing.GenerationChanges || result.TiRing.CursorResets || result.TiRing.ReadEarlierGeneration);
     const bool tiSessionLost = tiInScope && result.TiRing.LastPositiveSessionLoss.HasReportedLoss();
+    const bool tiCallbackLoss = tiInScope && result.TiRing.LastCallbackLoss.HasLossNotice();
     const bool tiSessionUnknown = tiInScope && !result.TiRing.SessionLoss.LatestSucceeded();
     const wchar_t* absenceConfidence = L"no-live-event";
-    if (kernelReportedLoss || result.TimelineDropped || tiMissing || tiSessionLost) { absenceConfidence = L"loss-limited"; }
+    if (kernelReportedLoss || result.TimelineDropped || tiMissing || tiSessionLost || tiCallbackLoss) { absenceConfidence = L"loss-limited"; }
     else if (tiDiscontinuous) { absenceConfidence = L"source-discontinuous"; }
     else if (kernelLossUnknown || tiSessionUnknown) { absenceConfidence = L"coverage-unknown"; }
     for (const auto& event : events)
@@ -4012,6 +4015,10 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
                     finding.Evidence[L"ti_cursor_resets"] = std::to_wstring(result.TiRing.CursorResets);
                     if (result.TiRing.ReadEarlierGeneration) { finding.Evidence[L"ti_read_earlier_generation"] = L"true"; }
                 }
+                if (tiCallbackLoss)
+                {
+                    finding.Evidence[L"ti_callback_loss_generation"] = std::to_wstring(result.TiRing.LastCallbackLoss.Generation);
+                }
             }
         }
         retainFinding(std::move(finding));
@@ -4024,6 +4031,7 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     if (kernelLossUnknown) { result.Warnings.push_back(L"The kernel ring loss count is unknown for this comparison."); }
     if (tiMissing) { result.Warnings.push_back(L"Some assigned TI ring sequences were unavailable to the recent reader."); }
     if (tiSessionLost) { result.Warnings.push_back(L"A TI session reported event or buffer loss. The counters cover the whole session."); }
+    if (tiCallbackLoss) { result.Warnings.push_back(L"The TI consumer received a session loss notification without an event count."); }
     if (tiSessionUnknown) { result.Warnings.push_back(L"This comparison has no current TI session loss measurement."); }
     if (tiDiscontinuous) { result.Warnings.push_back(L"TI recent reads cross a subscriber generation boundary or a sequence reset."); }
     for (const auto& item : document.DomainWarnings)

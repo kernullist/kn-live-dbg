@@ -7,6 +7,40 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## TI provider admission
+
+On 2026-11-29 two Windows private-provider ETLs were replayed through the
+subscriber callback. Each file contained two trace metadata records.
+The first file also held ten writes from the test provider, the second
+held seven. Windows `tracerpt` and an independent `OpenTraceW` reader
+identified zero TI-provider records in both files. At `f148bdf` the
+subscriber counted, logged and assigned TI ring sequences to all 12 and
+9 callbacks. With the provider check both replays left the TI counters,
+ring sequence and last-event tick at zero. The excluded totals were 12
+and 9. Neither file delivered a real-time loss notification, including the
+file whose controller had reported three lost events.
+
+The Release x64 `--self-test ti-ownership` created a fresh private file
+session. One provider write fit in the buffer and one exceeded it.
+After stop, the subscriber replayed the file and excluded all three
+callbacks. A separate reader identified one provider write and two trace
+metadata records. The timeline received zero TI rows.
+
+The Windows WMI class definition identified the classic loss class and
+opcodes 32, 33 and 34. In-memory callback tests exercised those three
+types, a different GUID, classic and WPP headers, and the TI self-PID
+filter. Starting a separate real-time logger returned Win32 5 on this host.
+Windows returned 87 for the in-process real-time configuration. Live
+loss-notification delivery and traffic from the protected TI provider remain
+unverified. [Windows callback contract](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nc-evntrace-pevent_record_callback)
+[Real-time loss classes](https://learn.microsoft.com/en-us/windows/win32/etw/rt-lostevent)
+
+The timeline suite passed 63 checks, the console suite 570 and the MCP
+tools, observe and HTTP suites 154, 98 and 29. The command suite passed
+3,104 checks in each of five stream configurations and 12 offline output
+checks. Headless Edge rendered 15 dashboard states, including separate
+event, buffer and file notifications and a retained earlier generation.
+
 ## TI session loss in snapshot reconciliation
 
 On 2026-11-29 a local comparison searched for a snapshot PID absent from

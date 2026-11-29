@@ -2493,6 +2493,13 @@ stop can fail after a successful sample. In that case the counts keep their
 sample time and the latest request retains its Win32 result.
 [Reading TI session loss](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
 
+The same outputs include `tiExcludedCallbacks`. Its `records` total counts
+callbacks excluded at the provider check. The three `rtLost*` fields count
+ETW loss notifications within that total. Only TI-provider deliveries
+advance `eventsReceived`, the last-event time and, after filtering, the
+ring sequence. Older logs can include trace metadata recorded as TI.
+[Provider admission validation](VALIDATION.md#ti-provider-admission)
+
 `KnLiveDbg.exe --self-test ti-ownership` checks collisions, rollback,
 same-name replacement and the serialized timeline receipts. A separate private
 session tests a fixture provider's write, the live counter and the final stop.

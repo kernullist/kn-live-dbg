@@ -103,6 +103,7 @@ struct TiSequenceSnapshot
     uint64_t Generation = 0;
     uint64_t GenerationFirstSequence = 1;
     TiSessionLoss SessionLoss;
+    TiExcludedCallbacks ExcludedCallbacks;
     uint64_t EarliestAvailableSequence = 0;
     uint64_t LatestAssignedSequence = 0;
     // A zero cursor establishes a baseline and does not claim prior loss.
@@ -113,7 +114,8 @@ struct TiSequenceSnapshot
 
 struct TiSubscriberStats
 {
-    uint64_t EventsReceived = 0;
+    uint64_t EventsReceived = 0;      // TI-provider deliveries, including self-excluded events
+    TiExcludedCallbacks ExcludedCallbacks;
     uint64_t EventsKept = 0;
     uint64_t EventsDropped = 0;       // ring overflow (oldest evicted)
     uint64_t EventsSelfExcluded = 0;
@@ -307,6 +309,7 @@ private:
     // Ring buffer (mutex-protected; deque keeps insertion order).
     mutable std::mutex RingMutex;
     std::deque<TiEventRecord> Ring;
+    TiExcludedCallbacks ExcludedCallbacks;  // protected by RingMutex
     // Never reset on Clear(): timeline cursors remain valid across ring wipes.
     uint64_t NextRingSequence = 1;
 

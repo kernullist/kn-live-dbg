@@ -1757,6 +1757,11 @@ function markerPosition(scale, index, total) {
     warnings.push("TI recent reads cross a subscriber generation boundary or a sequence reset.");
   }
   const tiRing = status.tiRecentRing;
+  if (tiRing && tiRing.lastTiCallbackLoss) {
+    const counts = tiRing.lastTiCallbackLoss;
+    warnings.push("TI consumer generation " + counts.generation + " received ETW loss notifications for events (" +
+      counts.rtLostEvent + "), buffers (" + counts.rtLostBuffer + ") and backing files (" + counts.rtLostFile + ").");
+  }
   if (tiRing && tiRing.lastPositiveTiSessionLoss) {
     const loss = tiRing.lastPositiveTiSessionLoss;
     warnings.push("TI session generation " + loss.generation + " reported " + loss.eventsLost +

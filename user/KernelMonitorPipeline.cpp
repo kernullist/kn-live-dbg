@@ -3804,6 +3804,20 @@ bool KmonPipelineSelfTest()
                 lossSource.SessionLoss.Sample = lossSource.SessionLoss.Attempt = TiLossRequest::Query;
                 lossSource.SessionLoss.Events = 1;
                 matched &= agree(true, 1, 2);
+                lossSource.TraceLifecycle.Generation = lossSource.SessionLoss.Generation = 6;
+                lossSource.SessionLoss.Events = 0;
+                lossSource.TraceLifecycle.ThreadRunning = true;
+                lossSource.ExcludedCallbacks = {6, 7, 0, 2, 0};
+                matched &= agree(true, 0, 2) && lossMonitor->TiHealthState == L"loss_observed";
+                KmonEvent stateEvent;
+                bool noticeReported = false;
+                while (lossMonitor->PipelineEvents.Pop(&stateEvent))
+                {
+                    const auto evidence = stateEvent.Evidence.find(L"ti_excluded_callbacks_json");
+                    if (stateEvent.Summary == L"TI delivery state=loss_observed" && evidence != stateEvent.Evidence.end())
+                    { noticeReported |= evidence->second == BuildTiExcludedCallbacksJson(lossSource.ExcludedCallbacks); }
+                }
+                matched &= noticeReported;
                 if (!matched) { std::fprintf(stderr, "FAIL TI session loss baselines across failed reads and generations\n"); }
                 ok &= matched;
             }

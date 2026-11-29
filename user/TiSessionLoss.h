@@ -22,3 +22,16 @@ struct TiSessionLoss
 };
 
 std::wstring BuildTiSessionLossJson(const TiSessionLoss& loss);
+
+// Counts of callback records in one subscription. Loss notifications can
+// describe multiple lost items and are included in Records.
+struct TiExcludedCallbacks
+{
+    uint64_t Generation = 0;
+    uint64_t Records = 0;
+    uint64_t LostEvent = 0, LostBuffer = 0, LostFile = 0;
+
+    bool HasLossNotice() const { return LostEvent || LostBuffer || LostFile; }
+};
+
+std::wstring BuildTiExcludedCallbacksJson(const TiExcludedCallbacks& counts);

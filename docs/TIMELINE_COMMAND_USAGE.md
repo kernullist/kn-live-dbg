@@ -177,6 +177,17 @@ that query. It cannot verify callback coverage throughout the snapshot interval.
 
 ### Read TI session loss
 
+`received` in `!ti status` counts callbacks with the TI provider GUID in a
+modern ETW event header, including TI events later excluded by PID.
+Only these deliveries update the last-event time used by `!etw ti-cross`.
+The `records` field in `tiExcludedCallbacks` counts other callbacks, including
+trace metadata. Three fields count classic ETW loss notifications within
+that total. `rtLostEvent` reports notifications about lost events,
+`rtLostBuffer` about lost buffers and `rtLostFile` about a lost backing file.
+Each field counts delivered notifications. One notification can cover
+multiple items. [Windows callback records](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nc-evntrace-pevent_record_callback)
+[Real-time loss notifications](https://learn.microsoft.com/en-us/windows/win32/etw/rt-lostevent)
+
 `!ti status` reads the counters through the session handle and checks the
 returned GUID. In `tiSessionLoss`, `eventsLost` counts events,
 `logBuffersLost` counts buffers lost from the log and `realTimeBuffersLost`
@@ -200,6 +211,12 @@ available until `!timeline clear`. The `all` rescan leaves both samples
 untouched. `generationFirstSequence` is the start of the latest page's
 generation. `readEarlierGeneration` stays true after any recent read
 consumes a row below the generation start recorded on that page.
+
+`tiRecentRing.lastTiCallbackLoss` keeps the latest recent-read counts
+that included a loss notification and the generation where it arrived.
+An active consumer reports `loss_observed` on such a notification even
+when its controller reported zero. KMON keeps the notification counts
+outside its numeric event-loss total.
 
 A missing matching event in a TI search gets `loss-limited` when the
 session or the reader has reported loss. A generation boundary can yield

@@ -771,6 +771,9 @@ static int RunCommandAuditSelfTest()
             !stats.SessionLoss.HasSample() && json.find(L"\"tiSessionLoss\":" + BuildTiSessionLossJson(stats.SessionLoss)) != json.npos &&
             json.find(L"\"eventsLost\":null") != json.npos && json.find(L"\"lastWin32\":null") != json.npos,
             L"TI console and MCP retain the unmeasured session state");
+        const auto callbacks = BuildTiExcludedCallbacksJson(stats.ExcludedCallbacks);
+        check(reply.Output.find(L"[ti.excluded.callbacks] " + callbacks) != reply.Output.npos &&
+            json.find(L"\"tiExcludedCallbacks\":" + callbacks) != json.npos, L"TI console and MCP expose excluded callback counts");
     }
     std::vector<std::wstring> targetOptions{L"--observe", L"--principal-target", fingerprint, L"ti", boot, L"73", L"100", L"--target-ttl", L"2"};
     check(commandinput::ParseListenerOptions(targetOptions, 0, false, 51766, &listen, &error) && listen.Principals.size() == 1 &&

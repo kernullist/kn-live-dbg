@@ -1974,6 +1974,7 @@ bool EtwScanner::BuildTiCrossView(const EtwTiCrossInput& input, EtwTiCrossResult
         result->EventsReceived = input.EventsReceived;
         result->EventsDropped = input.EventsDropped;
         result->SessionLoss = input.SessionLoss;
+        result->ExcludedCallbacks = input.ExcludedCallbacks;
         result->EventsLost = input.SessionLoss.HasSample() ? input.SessionLoss.Events : input.EventsLost;
         result->ConsumerMissingSequence = input.ConsumerMissingSequence;
 
@@ -2029,6 +2030,13 @@ bool EtwScanner::BuildTiCrossView(const EtwTiCrossInput& input, EtwTiCrossResult
         if (!input.SessionLoss.LatestSucceeded())
         {
             result->Warnings.push_back(L"The current ETW session loss counters are unavailable.");
+        }
+        if (input.ExcludedCallbacks.HasLossNotice())
+        {
+            result->Status = L"loss_observed";
+            result->Reason = L"The consumer received an ETW loss notification for this session.";
+            ok = true;
+            break;
         }
         if (result->EventsLost || input.SessionLoss.LogBuffers || input.SessionLoss.RealTimeBuffers || input.ConsumerMissingSequence)
         {
@@ -2109,6 +2117,7 @@ bool EtwTiCrossSelfTest()
         return EtwScanner::BuildTiCrossView(input, &result, nullptr) &&
             result.Status == status && !result.Suspicious;
     };
+    input.ExcludedCallbacks = {7, 20, 0, 0, 0};
     if (!expect(L"unknown"))
     {
         return false;
@@ -2137,6 +2146,14 @@ bool EtwTiCrossSelfTest()
         return false;
     }
     input.EventsLost = 0;
+    for (auto field : { &TiExcludedCallbacks::LostEvent, &TiExcludedCallbacks::LostBuffer, &TiExcludedCallbacks::LostFile })
+    {
+        input.ExcludedCallbacks.*field = 2;
+        if (!expect(L"loss_observed") || result.EventsLost || result.ConsumerMissingSequence ||
+            BuildEtwTiCrossJson(result).find(L"\"tiExcludedCallbacks\":" + BuildTiExcludedCallbacksJson(input.ExcludedCallbacks)) == std::wstring::npos)
+        { return false; }
+        input.ExcludedCallbacks.*field = 0;
+    }
     input.LastEventTickMs = 2000;
     input.ExpectedActivityKnown = true;
     input.ExpectedActivitySinceTickMs = 3000;
@@ -2152,6 +2169,7 @@ bool EtwTiCrossSelfTest()
     input.TraceThreadRunning = false;
     input.TraceExitStatusKnown = true;
     input.TraceExitStatus = ERROR_WMI_INSTANCE_NOT_FOUND;
+    input.ExcludedCallbacks.LostFile = 1;
     input.TiActive = false;
     if (!expect(L"stopped"))
     {
@@ -2226,6 +2244,7 @@ std::wstring BuildEtwTiCrossJson(const EtwTiCrossResult& result)
     out += L",\"eventsDropped\":" + std::to_wstring(result.EventsDropped);
     out += L",\"eventsLost\":" + std::to_wstring(result.EventsLost);
     out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(result.SessionLoss);
+    out += L",\"tiExcludedCallbacks\":" + BuildTiExcludedCallbacksJson(result.ExcludedCallbacks);
     out += L",\"consumerMissingSequence\":" + std::to_wstring(result.ConsumerMissingSequence);
     out += L",\"elapsedSeconds\":" + std::to_wstring(result.ElapsedSeconds);
     out += L",\"secondsSinceLastEvent\":" + std::to_wstring(result.SecondsSinceLastEvent);

@@ -165,6 +165,16 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 
 ### TI 세션의 손실 확인
 
+`!ti status`의 `received`는 일반 ETW 이벤트 헤더에 TI 공급자 GUID가 있는
+콜백을 센다. 수신 후 자체 PID 필터로 제외한 TI 이벤트도 이 수에 포함된다.
+`!etw ti-cross`는 이 콜백이 도착한 시각을 기준으로 최근 수신 여부를 판단한다.
+`tiExcludedCallbacks.records`는 추적 메타데이터 등 제외한 콜백 수다.
+그중 클래식 ETW 손실 알림이 몇 번이었는지는 종류별로 표시한다. `rtLostEvent`는
+이벤트, `rtLostBuffer`는 버퍼, `rtLostFile`은 AutoLogger 기록 파일에 대한
+손실 알림 횟수다. 알림 한 번이 여러 건의 손실을 가리킬 수 있다.
+[Windows 콜백 레코드](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nc-evntrace-pevent_record_callback)
+[실시간 ETW 손실 알림](https://learn.microsoft.com/en-us/windows/win32/etw/rt-lostevent)
+
 `!ti status`는 소유한 ETW 세션 핸들로 카운터를 읽고 반환된 GUID를 확인한다.
 `tiSessionLoss`의 `eventsLost`는 손실 이벤트 건수, `logBuffersLost`는 파일에
 기록하지 못한 버퍼 수, `realTimeBuffersLost`는 실시간 전달 중 손실된 버퍼 수다.
@@ -186,6 +196,11 @@ TI 링에서 사라진 순번, 개별 CPU에서 실패한 쓰기는 각각 별�
 그대로 유지된다. `generationFirstSequence`는 마지막에 읽은 페이지의 세대
 시작 순번이다. 어느 페이지에서든 그 페이지의 세대 시작 순번보다 앞선 행을
 읽으면 `readEarlierGeneration`이 참이 되고 타임라인을 비울 때까지 유지된다.
+
+`tiRecentRing.lastTiCallbackLoss`에는 손실 알림이 있었던 마지막 `recent`
+읽기의 집계와 구독 세대가 남는다. 구독 중에 손실 알림을 받으면 컨트롤러
+측정값이 0이어도 상태는 `loss_observed`다. KMON은 알림 횟수를 이벤트
+손실 합계와 별도로 표시한다.
 
 TI가 포함된 대조에서 일치하는 이벤트를 찾지 못하면 관측된 손실에 따라
 `loss-limited`가 붙는다. 구독 세대나 순번이 끊긴 경우에는

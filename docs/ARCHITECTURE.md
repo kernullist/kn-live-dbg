@@ -2017,6 +2017,12 @@ that boundary. The timeline keeps the latest counters and the last sample
 that reported any loss until clear. Reconciliation applies them to
 missing-event findings when the query includes TI. [TI session loss](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
 
+The subscriber checks the ETW header's provider and encoding before counting
+TI delivery, resolving a process or recording an event. Trace metadata and
+other providers contribute only to the excluded-callback counters. A classic
+ETW loss notification carries its own unit and subscription generation into
+sensor health and TI-scoped reconciliation. [Windows event headers](https://learn.microsoft.com/en-us/windows/win32/api/evntcons/ns-evntcons-event_header)
+
 `!hunt` combines memory, process, driver, policy and event evidence. Name/path
 matches remain distinct from exact hashes and observed effects.
 Exact-only public filenames such as `HwAudKiller.exe` are not suffix-normalized.

@@ -1,4 +1,5 @@
 #include "ThreatIntelSubscriber.h"
+#include "EtlCaptureSettings.h"
 #include "ObservationWindows.h"
 
 #include <tdh.h>
@@ -620,6 +621,8 @@ bool TiSubscriber::Start(const TiOptions& options, std::wstring* error)
         TraceLifecycle.Generation = generation;
         std::lock_guard<std::mutex> ringLock(RingMutex);
         TraceLifecycle.FirstSequence = NextRingSequence;
+        ExcludedCallbacks = {};
+        ExcludedCallbacks.Generation = generation;
     }
     SessionLoss = {};
     SessionLoss.Generation = generation;
@@ -952,12 +955,30 @@ void TiSubscriber::ProcessTraceThread(TRACEHANDLE processHandle, uint64_t genera
 
 void TiSubscriber::OnEventRecord(PEVENT_RECORD eventRecord)
 {
+    const auto& header = eventRecord->EventHeader;
+    // A classic MOF event carries a class GUID and WPP uses a message GUID.
+    if (!IsEqualGUID(header.ProviderId, kThreatIntelligenceProviderGuid) ||
+        (header.Flags & (EVENT_HEADER_FLAG_CLASSIC_HEADER | EVENT_HEADER_FLAG_TRACE_MESSAGE)))
+    {
+        std::lock_guard<std::mutex> lock(RingMutex);
+        ++ExcludedCallbacks.Records;
+        if (!(header.Flags & EVENT_HEADER_FLAG_TRACE_MESSAGE) && etl_profile::LossMarker(header))
+        {
+            switch (header.EventDescriptor.Opcode)
+            {
+            case 32: ++ExcludedCallbacks.LostEvent; break;
+            case 33: ++ExcludedCallbacks.LostBuffer; break;
+            case 34: ++ExcludedCallbacks.LostFile; break;
+            }
+        }
+        return;
+    }
     Stats.EventsReceived.fetch_add(1, std::memory_order_relaxed);
     Stats.LastEventTickMs.store(GetTickCount64(), std::memory_order_relaxed);
 
     uint32_t pid = eventRecord->EventHeader.ProcessId;
 
-    // Self-exclude before anything else to prevent feedback loops.
+    // Count the delivery before applying the configured self exclusion.
     const uint32_t selfPid = SelfPidSnapshot.load(std::memory_order_relaxed);
     if (ExcludeSelfSnapshot.load(std::memory_order_relaxed) && pid == selfPid && selfPid != 0)
     {
@@ -1629,6 +1650,7 @@ TiSequenceSnapshot TiSubscriber::RecentAfterSequenceWithStatus(uint64_t minSeque
     snapshot.GenerationFirstSequence = TraceLifecycle.FirstSequence;
     if (includeSessionLoss)
     {
+        snapshot.ExcludedCallbacks = ExcludedCallbacks;
         if (SessionLoss.Generation == snapshot.Generation) { snapshot.SessionLoss = SessionLoss; }
         else { snapshot.SessionLoss.Generation = snapshot.Generation; }
     }
@@ -1937,6 +1959,13 @@ std::wstring BuildTiSessionLossJson(const TiSessionLoss& loss)
     return out + (loss.IdentityMismatch ? L"true}" : L"false}");
 }
 
+std::wstring BuildTiExcludedCallbacksJson(const TiExcludedCallbacks& counts)
+{
+    return L"{\"generation\":\"" + std::to_wstring(counts.Generation) + L"\",\"records\":" + std::to_wstring(counts.Records) +
+        L",\"rtLostEvent\":" + std::to_wstring(counts.LostEvent) + L",\"rtLostBuffer\":" + std::to_wstring(counts.LostBuffer) +
+        L",\"rtLostFile\":" + std::to_wstring(counts.LostFile) + L"}";
+}
+
 TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
 {
     std::lock_guard<std::mutex> stateLock(StateMutex);
@@ -1965,6 +1994,7 @@ TiSubscriberStats TiSubscriber::SnapshotStats(bool refreshSessionLoss) const
     }
     {
         std::lock_guard<std::mutex> ringLock(RingMutex);
+        s.ExcludedCallbacks = ExcludedCallbacks;
         s.EarliestAvailableSequence = Ring.empty() ? 0 : Ring.front().Sequence;
         s.LatestAssignedSequence = NextRingSequence - 1;
     }

@@ -19,6 +19,9 @@ namespace
         out += L",\"tiSessionLoss\":" + BuildTiSessionLossJson(ring.SessionLoss);
         out += L",\"lastPositiveTiSessionLoss\":";
         out += ring.LastPositiveSessionLoss.HasReportedLoss() ? BuildTiSessionLossJson(ring.LastPositiveSessionLoss) : L"null";
+        out += L",\"tiExcludedCallbacks\":" + BuildTiExcludedCallbacksJson(ring.ExcludedCallbacks);
+        out += L",\"lastTiCallbackLoss\":";
+        out += ring.LastCallbackLoss.HasLossNotice() ? BuildTiExcludedCallbacksJson(ring.LastCallbackLoss) : L"null";
         out += L"}";
         return out;
     }
