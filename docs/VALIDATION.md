@@ -7,6 +7,28 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Command transcripts with file-backed output
+
+`python tools/test-command-output-guards.py --exe <KnLiveDbg.exe>` exercises the
+command suite with two pipes, one file on either stream, distinct files
+and one shared file. For each of the three artifact commands it checks
+both streams against a hard link to an input and verifies the original
+bytes. A pipe and a separate diagnostic file exercise permitted writes.
+[Guarded command diagnostics](COMMAND_REFERENCE.md#redirected-diagnostics-for-saved-artifacts)
+
+On 2026-11-29 the reader at `3a8d49d` passed 3,097 command checks with
+stderr on a pipe, including when stdout was a file. With stderr directly
+attached to a regular file, five checks lost their usage diagnostic.
+All twelve one-shot artifact output controls passed on that revision.
+
+The updated x64 Release binary passed all 3,100 command checks in each of
+the five configurations and all twelve one-shot controls. Seven saved image
+source reports and four import queries against two owned minidumps produced
+the same output bytes, diagnostics and exit codes as `3a8d49d` with either a
+pipe or a separate output file. In both configurations a new private store
+archived and indexed an image source report, kept the same journal head on
+a repeated request and replayed the original report bytes successfully.
+
 ## TI ring coverage between timeline reads
 
 The timeline self-test uses a private subscriber with a three-record ring.
@@ -61,6 +83,8 @@ The x64 Release binary passed all 42 timeline checks. The command suite
 passed all 3,097 checks with output captured through pipes. With output sent
 directly to regular files, five assertions about usage text in command
 transcripts failed on both `367212f` and the development binary.
+The [file-backed output comparison](#command-transcripts-with-file-backed-output)
+records the later diagnosis.
 
 One concurrent run of `--self-test mcp-observe` failed four checks after
 the loopback listener restarted. Three isolated runs and a second concurrent

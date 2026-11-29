@@ -23352,7 +23352,8 @@ static int ReadOfflineDumpRange(const std::wstring& path, uint64_t address, uint
         result.State == ObservationReadState::Complete && !result.CancellationObserved ? 0 : 1);
 }
 
-static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool directJsonOutput = false)
+static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool directJsonOutput = false,
+    std::wstring* transcriptError = nullptr)
 {
     if (args.size() < 2 || ToLower(args[0]) != L"!kmon")
     {
@@ -23554,8 +23555,8 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         else { std::wcout << json << L"\n"; } // Preserve interactive/MCP transcript capture.
         return replay.SummaryMatched ? 0 : 1;
     }
-    if (action == L"dump-image-iat") { return RunMinidumpIatCommand(args, directJsonOutput); }
-    if (action == L"replay-image-source" || action == L"journal-image-source") { return RunImageSourceCommand(args, directJsonOutput); }
+    if (action == L"dump-image-iat") { return RunMinidumpIatCommand(args, directJsonOutput, transcriptError); }
+    if (action == L"replay-image-source" || action == L"journal-image-source") { return RunImageSourceCommand(args, directJsonOutput, transcriptError); }
     if (action == L"replay-image")
     {
         bool current = false, json = false, valid = args.size() >= 3 && args.size() <= 5 && !args[2].empty();
@@ -23988,7 +23989,8 @@ static void HandleKmonCommand(
     const std::vector<std::wstring>& args,
     DebuggerState& state,
     DeviceClient& device,
-    SymbolEngine& symbols)
+    SymbolEngine& symbols,
+    std::wstring& transcriptError)
 {
     KernelMonitor& kmon = GetKmonInstance();
 
@@ -24816,7 +24818,7 @@ static void HandleKmonCommand(
         if (action == L"dump-read" || action == L"dump-image-iat" || action == L"verify-image" || action == L"journal-image" || action == L"journal-image-source" || action == L"assess-image" || action == L"journal-image-approval" || action == L"replay-image-approval" || action == L"replay-image-source" || action == L"replay-image" || action == L"replay-irp" ||
             action == L"inventory" || action == L"journal" || action == L"store" || action == L"evidence" || action == L"graph" || action == L"replay" || action == L"why")
         {
-            RunKmonOfflineCommand(args);
+            RunKmonOfflineCommand(args, false, &transcriptError);
             break;
         }
 
@@ -35741,7 +35743,8 @@ static bool HandleCommand(
     DriverService& service,
     SymbolEngine& symbols,
     AiProviderRuntime& ai,
-    AiPlanState& aiState);
+    AiPlanState& aiState,
+    std::wstring& transcriptError);
 
 
 
@@ -49993,7 +49996,8 @@ static bool HandleCommand(
     DriverService& service,
     SymbolEngine& symbols,
     AiProviderRuntime& ai,
-    AiPlanState& aiState)
+    AiPlanState& aiState,
+    std::wstring& transcriptError)
 {
     bool keepRunning = true;
 
@@ -50646,7 +50650,7 @@ static bool HandleCommand(
         }
         else if (command == L"!kmon")
         {
-            HandleKmonCommand(args, state, device, symbols);
+            HandleKmonCommand(args, state, device, symbols, transcriptError);
         }
         else if (command == L"!timeline")
         {
@@ -50987,11 +50991,12 @@ static bool RunHandleCommandSeh(
     DriverService& service,
     SymbolEngine& symbols,
     AiProviderRuntime& ai,
-    AiPlanState& aiState)
+    AiPlanState& aiState,
+    std::wstring& transcriptError)
 {
     __try
     {
-        return HandleCommand(args, originalLine, state, dbgeng, device, service, symbols, ai, aiState);
+        return HandleCommand(args, originalLine, state, dbgeng, device, service, symbols, ai, aiState, transcriptError);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -51026,7 +51031,7 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
         try
         {
             ScopedWideStreamCapture capture(&result.Output, &result.Error);
-            result.KeepRunning = RunHandleCommandSeh(args, originalLine, state, dbgeng, device, service, symbols, ai, aiState);
+            result.KeepRunning = RunHandleCommandSeh(args, originalLine, state, dbgeng, device, service, symbols, ai, aiState, result.Error);
         }
         catch (const std::exception& ex)
         {

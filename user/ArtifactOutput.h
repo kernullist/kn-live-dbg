@@ -3,6 +3,18 @@
 #include "SymbolArtifactCache.h"
 #include <memory>
 
+// A guarded disk handle may already refer to an input. Keep the diagnostic
+// in the calling command's transcript without touching either standard stream.
+inline int WithholdArtifactOutput(std::wstring* transcriptError, const wchar_t* usage)
+{
+    if (transcriptError)
+    {
+        transcriptError->append(usage ? usage :
+            L"Output withheld because its destination could not be verified as separate from the command inputs.\n");
+    }
+    return 2;
+}
+
 // Keep each input pinned until the diagnostic has been written. A redirected
 // stream may already own a writable hard link and prevent the normal read lease.
 class DistinctArtifactInput

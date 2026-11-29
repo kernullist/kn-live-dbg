@@ -142,7 +142,7 @@ std::wstring ImageSourceCollectionJson(const ImageSourceCollection& r)
         L",\"collector_authenticated\":false,\"execution_observed\":false,\"power_loss_durability_established\":false}";
 }
 
-int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJsonOutput)
+int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJsonOutput, std::wstring* transcriptError)
 {
     const bool archive = args.size() >= 2 && _wcsicmp(args[1].c_str(), L"journal-image-source") == 0;
     const size_t caseIndex = archive ? 6 : 4;
@@ -159,11 +159,16 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
         (!hasCase || (!args[caseIndex].empty() && args[caseIndex][0] != L'/'));
     const auto sink = GetStdHandle(valid ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
     std::vector<DistinctArtifactInput> leases;
-    if (!ProtectOutput(sink, args, valid, archive, hasCase, leases)) { return 2; }
+    const wchar_t* usage = archive ?
+        L"usage: !kmon journal-image-source <capture-report> <report-sha256> <private-store> <collection-id> [directory|capture.kncapture] [/json]\n" :
+        L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/json]\n";
+    if (!ProtectOutput(sink, args, valid, archive, hasCase, leases))
+    {
+        return WithholdArtifactOutput(transcriptError, valid ? nullptr : usage);
+    }
     if (!valid)
     {
-        if (archive) { std::wcerr << L"usage: !kmon journal-image-source <capture-report> <report-sha256> <private-store> <collection-id> [directory|capture.kncapture] [/json]\n"; }
-        else { std::wcerr << L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/json]\n"; }
+        std::wcerr << usage;
         return 2;
     }
     auto pin = args[3];

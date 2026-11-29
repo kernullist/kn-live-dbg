@@ -594,7 +594,7 @@ namespace
     }
 }
 
-int RunMinidumpIatCommand(const std::vector<std::wstring>& args, bool directJsonOutput)
+int RunMinidumpIatCommand(const std::vector<std::wstring>& args, bool directJsonOutput, std::wstring* transcriptError)
 {
     std::wstring dumpPin, refPin;
     const bool json = args.size() > 7 && !_wcsicmp(args.back().c_str(), L"/json");
@@ -615,10 +615,11 @@ int RunMinidumpIatCommand(const std::vector<std::wstring>& args, bool directJson
         }
         return true;
     };
-    if (!distinct()) { return 2; }
+    constexpr wchar_t usage[] = L"usage: !kmon dump-image-iat <user-minidump> <dump-sha256> <reference-pe> <pe-sha256> <export-name> [/declaration] [/json]\n";
+    if (!distinct()) { return WithholdArtifactOutput(transcriptError, valid ? nullptr : usage); }
     if (!valid)
     {
-        std::wcerr << L"usage: !kmon dump-image-iat <user-minidump> <dump-sha256> <reference-pe> <pe-sha256> <export-name> [/declaration] [/json]\n";
+        std::wcerr << usage;
         return 2;
     }
     etl_profile::SavedEtlInput dump, reference;

@@ -24,7 +24,7 @@ static int RunCommandAuditSelfTest()
     DbgEngBackend dbgeng;
     AiProviderRuntime ai;
     AiPlanState aiState = {};
-    auto run = [&](const std::wstring& line)
+    auto run = [&](const std::wstring& line, std::wstring* delivered = nullptr)
     {
         std::wostringstream sink;
         std::wstreambuf* oldOut = std::wcout.rdbuf(sink.rdbuf());
@@ -33,6 +33,7 @@ static int RunCommandAuditSelfTest()
             Split(line), line, L"selftest", state, dbgeng, device, service, symbols, ai, aiState, false);
         std::wcout.rdbuf(oldOut);
         std::wcerr.rdbuf(oldErr);
+        if (delivered) { *delivered = sink.str(); }
         return result;
     };
 
@@ -504,19 +505,45 @@ static int RunCommandAuditSelfTest()
         L" missing-reference " + std::wstring(64, L'b') + L" FixtureTick";
     check(!IsWriteLikeCommandLine(dumpIat) && run(dumpIat + L" /json").Output.find(L"dump_pin_unavailable") != std::wstring::npos &&
         !device.IsOpen(), L"user minidump IAT replay opens only offline inputs and preserves its transcript");
-    check(run(dumpIat + L" /bad").Error.find(L"usage") != std::wstring::npos, L"user minidump IAT rejects malformed options");
+    const auto diskError = GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_DISK;
+    const auto recordedUsage = [&](const std::wstring& line, const wchar_t* command)
+    {
+        std::wstring delivered;
+        const auto reply = run(line, &delivered);
+        return reply.Output.empty() && reply.Error.rfind(std::wstring(L"usage: !kmon ") + command + L" ", 0) == 0 &&
+            std::count(reply.Error.begin(), reply.Error.end(), L'\n') == 1 && (diskError ? delivered.empty() : delivered == reply.Error);
+    };
+    check(recordedUsage(dumpIat + L" /bad", L"dump-image-iat"),
+        L"user minidump IAT records one usage diagnostic for malformed options");
     check(run(dumpIat + L" /declaration /json").Output.find(L"kn.minidump_import_declaration.v1") != std::wstring::npos &&
         !device.IsOpen(), L"missing dump has an unfulfilled offline import declaration");
-    check(run(dumpIat + L" /declaration /declaration").Error.find(L"usage") != std::wstring::npos,
+    check(recordedUsage(dumpIat + L" /declaration /declaration", L"dump-image-iat"),
         L"duplicate import declaration selection is rejected");
     const auto sourceArchive = L"!kmon journal-image-source missing-source-report " + std::wstring(64, L'a') + L" store 7";
     check(IsWriteLikeCommandLine(sourceArchive) && run(sourceArchive + L" /json").Output.find(L"kn.image_source_collection.v1") != std::wstring::npos &&
         !device.IsOpen(), L"source archival requires write authorization and uses offline inputs");
-    check(run(sourceArchive + L" /bad").Error.find(L"usage") != std::wstring::npos, L"source archive rejects unknown case option");
+    check(recordedUsage(sourceArchive + L" /bad", L"journal-image-source"), L"source archive rejects unknown case option");
     check(!IsWriteLikeCommandLine(sourceReplay) && run(sourceReplay + L" /json").Output.find(L"kn.image_source_replay.v1") != std::wstring::npos &&
         !device.IsOpen(), L"source receipt replay stays read only in the interactive transcript");
     for (const auto& suffix : {L" /bad", L" /json /json"})
-    { check(run(sourceReplay + suffix).Error.find(L"usage") != std::wstring::npos, L"source receipt replay rejects malformed case options"); }
+    { check(recordedUsage(sourceReplay + suffix, L"replay-image-source"), L"source receipt replay rejects malformed case options"); }
+    // A wildcard operand cannot be pinned as a local evidence path. With a
+    // file-backed stdout the guard returns before reading or writing evidence.
+    const auto diskOutput = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_DISK;
+    const auto unpinnable = L" command?fixture " + std::wstring(64, L'a');
+    for (const auto& line : {
+        L"!kmon dump-image-iat" + unpinnable + L" missing-reference " + std::wstring(64, L'b') + L" FixtureTick",
+        L"!kmon journal-image-source" + unpinnable + L" store 7",
+        L"!kmon replay-image-source" + unpinnable})
+    {
+        std::wstring delivered;
+        const auto response = run(line + L" /json", &delivered);
+        const bool guarded = response.Output.empty() && delivered.empty() &&
+            response.Error == L"Output withheld because its destination could not be verified as separate from the command inputs.\n";
+        check(diskOutput ? guarded : response.Error.empty() && delivered == response.Output &&
+            response.Output.find(L"\"schema\"") != std::wstring::npos,
+            L"offline artifact command preserves the guarded output outcome");
+    }
     check(IsWriteLikeCommandLine(approvalArchive) && run(approvalArchive).Output.find(L"kn.image_approval_collection.v1") != std::wstring::npos && !device.IsOpen(),
         L"approval collection archives offline and remains write classified");
     check(!IsWriteLikeCommandLine(approvalReplay) && run(approvalReplay).Output.find(L"kn.image_approval_replay.v1") != std::wstring::npos && !device.IsOpen(),

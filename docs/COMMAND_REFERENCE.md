@@ -1023,6 +1023,17 @@ hash and unchecked runtime-invariant status. MCP `symbol.search` adds size
 availability, index hashes and a coverage note; incomplete results set `truncated`.
 See [index scope and limits](ARCHITECTURE.md#live-symbol-and-type-index-broker).
 
+### Redirected diagnostics for saved artifacts
+
+`!kmon dump-image-iat`, `!kmon replay-image-source` and
+`!kmon journal-image-source` check a redirected file handle before writing
+to it. If the command cannot establish that the file is separate from its
+inputs, the one-shot CLI returns exit 2 and leaves the stream untouched.
+In an interactive command transcript, invalid syntax still produces the
+command's usage line. A valid command whose output was withheld records the
+reason in the transcript's error field. This also applies when the output
+handle was opened through a hard link to an input.
+
 ### Replay a process image source receipt
 
 Save the capture command's UTF-8 stdout as a separate file, including on

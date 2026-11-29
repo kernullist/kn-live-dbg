@@ -12,4 +12,5 @@ struct ImageSourceCollection
 ImageSourceCollection JournalProcessImageSource(const std::wstring& report, const std::wstring& pin,
     const std::wstring& imageCase, const std::wstring& store, const std::wstring& collectionId);
 std::wstring ImageSourceCollectionJson(const ImageSourceCollection& collection);
-int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJsonOutput);
+int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJsonOutput,
+    std::wstring* transcriptError = nullptr);
