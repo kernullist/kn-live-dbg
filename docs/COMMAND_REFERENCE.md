@@ -2529,6 +2529,10 @@ cursor resets. Its counters cover the timeline session. The finding's
 confidence takes TI gaps into account when its source and domain filters
 allow TI events. [Reading TI ring coverage](TIMELINE_COMMAND_USAGE.md#check-coverage-of-recent-ti-reads)
 
+For the kernel callback ring, `kernelRingLoss` reports the loss count or
+the reason it could not be read. The console displays an unknown count
+when the query fails. [Kernel ring loss in reconciliation](TIMELINE_COMMAND_USAGE.md#read-the-kernel-ring-loss-count)
+
 ## Baselines, diffs and dumps
 
 For two saved captures, run `!diff <old.json> <new.json> /summary /memory`.

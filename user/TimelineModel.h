@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,7 +118,14 @@ struct TimelineReconcileOptions
     bool HasProcessId = false;
     uint32_t ProcessId = 0;
     size_t Limit = 50;
-    uint64_t LiveDropped = 0;
+    std::optional<uint64_t> LiveDropped;
+    std::wstring LiveStatusError;
+
+    const wchar_t* KernelRingLossStatus() const
+    {
+        if (LiveDropped.has_value()) { return L"sampled"; }
+        return LiveStatusError.empty() ? L"not_sampled" : L"unavailable";
+    }
 };
 
 struct TimelineReconcileFinding

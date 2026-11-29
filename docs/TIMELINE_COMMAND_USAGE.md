@@ -156,6 +156,25 @@ When a reconciliation includes TI, a missing sequence qualifies a negative
 finding as `loss-limited`. A generation change or cursor reset alone gives
 `source-discontinuous`. A live-only query keeps its own coverage.
 
+### Read the kernel ring loss count
+
+In a snapshot reconciliation, `kernelRingLoss.status` is `sampled` when the
+driver supplied a counter. A sampled `dropped` value of zero means the
+ring reported zero at query time. With `unavailable`, the value is JSON
+`null` and `error` retains the reason. A caller that supplied no status
+gets `not_sampled` and `null`. The console prints `live_dropped=unknown`
+for both cases. The older numeric JSON field `liveDropped` uses zero
+as its fallback.
+
+Kernel loss affects missing-event findings when the search includes
+`kernel-live` rows in the process, thread or image domains. A missing
+counter yields `coverage-unknown` for an unmatched record unless the
+selected evidence already shows loss or a TI discontinuity. For example,
+with `/source ti` the kernel count is still visible in the report, while
+TI reader loss and timeline eviction determine whether the search was
+loss-limited. A single kernel status query covers the ring at the time of
+that query. It cannot verify callback coverage throughout the snapshot interval.
+
 ### Inspect this controller's TI requests
 
 ```text

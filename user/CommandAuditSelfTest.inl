@@ -751,6 +751,16 @@ static int RunCommandAuditSelfTest()
         check(run(L"!timeline targets ti 739").Output.find(L"\"targets\":[],\"more\":false") != first.npos,
             L"clearing retained evidence removes operator discovery entries");
     }
+    {
+        const bool previousBaseline = state.HasSnapshotBaseline;
+        state.HasSnapshotBaseline = true;
+        const auto reply = run(L"!timeline reconcile snapshot baseline");
+        state.HasSnapshotBaseline = previousBaseline;
+        check(!device.IsOpen() && reply.Error.empty() &&
+            reply.Output.find(L"kernel_ring_loss_status=unavailable live_dropped=unknown") != std::wstring::npos &&
+            reply.Output.find(L"[timeline.reconcile.live] driver device is not open") != std::wstring::npos,
+            L"reconcile reports an unopened device as an unavailable loss count");
+    }
     std::vector<std::wstring> targetOptions{L"--observe", L"--principal-target", fingerprint, L"ti", boot, L"73", L"100", L"--target-ttl", L"2"};
     check(commandinput::ParseListenerOptions(targetOptions, 0, false, 51766, &listen, &error) && listen.Principals.size() == 1 &&
         listen.Principals[0].Target && listen.Principals[0].Target->SameCanonicalKey({boot, 73, 100}) &&

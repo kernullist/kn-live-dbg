@@ -7,6 +7,29 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Kernel ring loss status in snapshot reconciliation
+
+On 2026-11-29 a local comparison supplied one kernel image row and one
+TI header row to the production timeline store. It searched for a PID
+absent from both rows. Five source and domain filters each received five
+counter inputs. These covered an omitted sample, a closed device, a short
+response, a measured zero and seven reported drops.
+
+At `efb2b50` the first four inputs produced identical reports under each
+filter. Seven kernel drops qualified the TI-only search as `loss-limited`.
+In the updated reader the two supplied errors survived with a null count,
+and measured zero remained numeric. With seven reported drops the kernel
+search was loss-limited and the TI-only searches retained their own
+confidence. Across all 25 pairs, event identities, comparison counts and
+finding fields outside the loss assessment matched the previous reader.
+[Interpreting the kernel ring counter](TIMELINE_COMMAND_USAGE.md#read-the-kernel-ring-loss-count)
+
+The reviewed x64 Release binary passed 55 timeline checks, 154 MCP tool
+checks and 3,101 command checks with each of five standard-stream setups.
+The command dispatcher reported an unopened device and an unknown count.
+The short response and nonzero counts came from controlled inputs.
+Coverage over a live callback interval needs a separate observation.
+
 ## Command transcripts with file-backed output
 
 `python tools/test-command-output-guards.py --exe <KnLiveDbg.exe>` exercises the

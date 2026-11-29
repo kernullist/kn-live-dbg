@@ -289,6 +289,14 @@ std::wstring BuildTimelineReconcileJson(const TimelineReconcileResult& result)
     out += L",\"snapshotProcesses\":" + std::to_wstring(result.SnapshotProcesses);
     out += L",\"snapshotRecords\":" + std::to_wstring(result.SnapshotRecords);
     out += L",\"liveDropped\":" + std::to_wstring(result.LiveDropped);
+    out += L",\"kernelRingLoss\":{\"status\":" + mcpjson::Quote(result.Options.KernelRingLossStatus());
+    out += L",\"dropped\":";
+    out += result.Options.LiveDropped ? std::to_wstring(result.LiveDropped) : L"null";
+    if (!result.Options.LiveDropped && !result.Options.LiveStatusError.empty())
+    {
+        out += L",\"error\":" + mcpjson::Quote(result.Options.LiveStatusError);
+    }
+    out += L"}";
     out += L",\"truncated\":";
     out += result.Truncated ? L"true" : L"false";
     out += L",\"limit\":" + std::to_wstring(result.Options.Limit);

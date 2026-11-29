@@ -22060,7 +22060,8 @@ static void PrintTimelineReconcile(const TimelineReconcileResult& result)
                << L" snapshot_processes=" << result.SnapshotProcesses
                << L" snapshot_records=" << result.SnapshotRecords
                << L" findings=" << result.Findings.size()
-               << L" live_dropped=" << result.LiveDropped
+               << L" kernel_ring_loss_status=" << result.Options.KernelRingLossStatus()
+               << L" live_dropped=" << (result.Options.LiveDropped ? std::to_wstring(result.LiveDropped) : L"unknown")
                << L" timeline_dropped=" << result.TimelineDropped;
     if (result.Truncated)
     {
@@ -22068,6 +22069,10 @@ static void PrintTimelineReconcile(const TimelineReconcileResult& result)
     }
     std::wcout << L"\n";
 
+    if (!result.Options.LiveDropped && !result.Options.LiveStatusError.empty())
+    {
+        std::wcout << L"[timeline.reconcile.live] " << result.Options.LiveStatusError << L"\n";
+    }
     PrintTimelineTiRingCoverage(result.TiRing);
     for (const std::wstring& warning : result.Warnings)
     {
@@ -25632,14 +25637,10 @@ static void HandleTimelineCommand(
                 break;
             }
 
-            if (device != nullptr && device->IsOpen())
+            TimelineLiveStatus live = {};
+            if (QueryTimelineLiveStatus(device, &live, &options.LiveStatusError))
             {
-                TimelineLiveStatus live = {};
-                std::wstring liveError;
-                if (QueryTimelineLiveStatus(device, &live, &liveError))
-                {
-                    options.LiveDropped = live.Dropped;
-                }
+                options.LiveDropped = live.Dropped;
             }
 
             TimelineReconcileResult result = state.Timeline.ReconcileSnapshot(document, options);

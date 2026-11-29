@@ -146,6 +146,23 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 커서 초기화만 관측됐다면 `source-discontinuous`가 붙는다. 라이브 콜백만
 선택한 대조에는 해당 소스의 손실 근거를 적용한다.
 
+### 커널 링 손실 수치 읽기
+
+스냅샷 대조에서 드라이버가 손실 카운터를 반환하면 `kernelRingLoss.status`는
+`sampled`가 된다. 이때 `dropped`가 0이면 조회 시점에 링이 보고한 손실이
+0건이었다는 뜻이다. 조회가 실패하면 `unavailable`, 수치는 `null`이 되고
+`error`에 원래 오류가 남는다. 호출자가 상태를 조회하지 않으면 `not_sampled`와
+`null`이 나온다. 두 경우 모두 콘솔에는 `live_dropped=unknown`이 표시된다.
+기존 JSON의 숫자 필드 `liveDropped`는 측정값이 없을 때 0을 반환한다.
+
+프로세스·스레드·이미지 도메인의 `kernel-live` 행을 검색 대상으로 삼을 때
+커널 손실을 미발견 결과에 반영한다. 카운터 값이 없으면 미발견 결과에
+`coverage-unknown`이 붙는다. 이미 손실이나 TI 수집의 단절이 확인됐다면
+해당 근거가 우선한다. 예를 들어 `/source ti`로 한정하면
+커널 수치는 보고서에 남고, TI 링 누락과 타임라인에서 밀려난 이벤트가
+손실 판단에 쓰인다. 한 번 읽은 카운터로는 대조 구간 전체에서 콜백이
+활성 상태였는지 확인할 수 없다.
+
 ### 이 컨트롤러의 TI 요청 확인
 
 ```text

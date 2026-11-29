@@ -3780,7 +3780,7 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     result.SnapshotLabel = document.Label.empty() ? L"<snapshot>" : document.Label;
     result.SnapshotProcesses = document.Processes.size();
     result.SnapshotRecords = document.Records.size();
-    result.LiveDropped = options.LiveDropped;
+    result.LiveDropped = options.LiveDropped.value_or(0);
     const auto retainFinding = [&](TimelineReconcileFinding finding)
     {
         auto& rows = result.Findings;
@@ -3831,8 +3831,9 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     };
     std::vector<ReconcileEvent> events;
     const auto source = TimelineToLower(options.Source);
+    const auto domain = TimelineToLower(options.Domain);
     const bool nonTargetFilter = source == L"observer" || source == L"snapshot" || source == L"snapshot-diff" ||
-        TimelineToLower(options.Domain) == L"observer_action";
+        domain == L"observer_action";
     {
         std::lock_guard<std::mutex> lock(Mutex);
         result.TimelineEvents = Events.size();
@@ -3856,10 +3857,17 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
         }
     }
     result.ComparedEvents = events.size();
-    const bool tiInScope = (source.empty() || source == L"ti") &&
-        (options.Domain.empty() || TimelineToLower(options.Domain) == L"threat-intelligence");
+    const bool kernelInScope = (source.empty() || source == L"kernel-live") &&
+        (domain.empty() || domain == L"process" || domain == L"image" || domain == L"thread");
+    const bool kernelReportedLoss = kernelInScope && result.LiveDropped != 0;
+    const bool kernelLossUnknown = kernelInScope && !options.LiveDropped.has_value();
+    const bool tiInScope = (source.empty() || source == L"ti") && (domain.empty() || domain == L"threat-intelligence");
     const bool tiMissing = tiInScope && result.TiRing.MissingSequences != 0;
     const bool tiDiscontinuous = tiInScope && (result.TiRing.GenerationChanges || result.TiRing.CursorResets);
+    const wchar_t* absenceConfidence = L"no-live-event";
+    if (kernelReportedLoss || result.TimelineDropped || tiMissing) { absenceConfidence = L"loss-limited"; }
+    else if (tiDiscontinuous) { absenceConfidence = L"source-discontinuous"; }
+    else if (kernelLossUnknown) { absenceConfidence = L"coverage-unknown"; }
     for (const auto& event : events)
     {
         const auto reportEvent = [&](const wchar_t* kind, const wchar_t* confidence, const wchar_t* summary,
@@ -3930,7 +3938,7 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
     for (const auto& record : document.Records)
     {
         if (nonTargetFilter) { break; }
-        if ((!options.Domain.empty() && TimelineToLower(record.Domain) != TimelineToLower(options.Domain)) ||
+        if ((!domain.empty() && TimelineToLower(record.Domain) != domain) ||
             ReconcileRiskRank(record.Risk) < 2) { continue; }
         const auto endpoints = SnapshotEndpoints(record);
         if (options.HasProcessId && (options.ProcessId == 0 ? (endpoints.Owner.Pid != 0 || endpoints.Target.Pid != 0) :
@@ -3976,10 +3984,10 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
             else
             {
                 finding.Kind = L"snapshot-record-without-event";
-                finding.Confidence = result.LiveDropped || result.TimelineDropped || tiMissing ? L"loss-limited" :
-                    tiDiscontinuous ? L"source-discontinuous" : L"no-live-event";
+                finding.Confidence = absenceConfidence;
                 finding.Summary = L"selected events lack a candidate for one or more reported endpoints";
-                if (result.LiveDropped) { finding.Evidence[L"live_dropped"] = std::to_wstring(result.LiveDropped); }
+                if (kernelReportedLoss) { finding.Evidence[L"live_dropped"] = std::to_wstring(result.LiveDropped); }
+                if (kernelLossUnknown) { finding.Evidence[L"kernel_ring_loss_status"] = options.KernelRingLossStatus(); }
                 if (result.TimelineDropped) { finding.Evidence[L"timeline_dropped"] = std::to_wstring(result.TimelineDropped); }
                 if (tiMissing) { finding.Evidence[L"ti_ring_missing_sequences"] = std::to_wstring(result.TiRing.MissingSequences); }
                 if (tiDiscontinuous)
@@ -3992,10 +4000,11 @@ TimelineReconcileResult TimelineStore::ReconcileSnapshot(
         retainFinding(std::move(finding));
     }
 
-    if (result.LiveDropped || result.TimelineDropped)
+    if (kernelReportedLoss || result.TimelineDropped)
     {
         result.Warnings.push_back(L"Event loss or timeline eviction limits coverage of the selected records.");
     }
+    if (kernelLossUnknown) { result.Warnings.push_back(L"The kernel ring loss count is unknown for this comparison."); }
     if (tiMissing) { result.Warnings.push_back(L"Some assigned TI ring sequences were unavailable to the recent reader."); }
     if (tiDiscontinuous) { result.Warnings.push_back(L"TI recent reads span a subscriber generation change or sequence reset."); }
     for (const auto& item : document.DomainWarnings)

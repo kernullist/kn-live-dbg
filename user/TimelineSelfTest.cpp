@@ -342,9 +342,11 @@ namespace
 
         changed = doc;
         changed.Records.front().Evidence[L"image"] = L"other.exe";
-        const auto split = store.ReconcileSnapshot(changed, {});
+        TimelineReconcileOptions observedZero;
+        observedZero.LiveDropped = 0;
+        const auto split = store.ReconcileSnapshot(changed, observedZero);
         changed.Records.front().Evidence = {{L"pid", std::to_wstring(pid + 2)}};
-        const auto pidOnly = store.ReconcileSnapshot(changed, {});
+        const auto pidOnly = store.ReconcileSnapshot(changed, observedZero);
         changed.Records.front().Evidence.clear();
         const auto noLabels = store.ReconcileSnapshot(changed, {});
         changed.Records.front().Evidence[L"pid"] = std::to_wstring(pid) + std::wstring(1, L'\0') + L"extra";
@@ -600,9 +602,11 @@ int RunTimelineSelfTest()
         const auto lost = reader.ReconcileSnapshot(doc, {});
         TimelineReconcileOptions onlyLive;
         onlyLive.Source = L"kernel-live";
+        onlyLive.LiveDropped = 0;
         const auto unaffected = reader.ReconcileSnapshot(doc, onlyLive);
         TimelineReconcileOptions onlyImage;
         onlyImage.Domain = L"image";
+        onlyImage.LiveDropped = 0;
         const auto imageView = reader.ReconcileSnapshot(doc, onlyImage);
         Check(&context, lost.TiRing.MissingSequences == 8 && !lost.LiveDropped && !lost.TimelineDropped &&
             HasReconcileFinding(lost, L"snapshot-record-without-event", 300, L"hidden.dll", L"loss-limited") &&
@@ -1205,6 +1209,36 @@ int RunTimelineSelfTest()
                 L"loss-limited"),
             L"reconcile-snapshot-miss-loss-limited");
         Check(&context, !reconcile.Warnings.empty(), L"reconcile-warning-propagation");
+
+        const auto noSample = reconcileStore.ReconcileSnapshot(snapshot, {});
+        TimelineReconcileOptions failed;
+        failed.LiveStatusError = L"Short timeline status response";
+        const auto unavailable = reconcileStore.ReconcileSnapshot(snapshot, failed);
+        TimelineReconcileOptions zero;
+        zero.LiveDropped = 0;
+        const auto measured = reconcileStore.ReconcileSnapshot(snapshot, zero);
+        Check(&context, HasReconcileFinding(noSample, L"snapshot-record-without-event", 300, L"hidden.dll", L"coverage-unknown") &&
+            BuildTimelineReconcileJson(noSample).find(L"\"kernelRingLoss\":{\"status\":\"not_sampled\",\"dropped\":null}") != std::wstring::npos,
+            L"kernel-ring-counter-without-a-sample");
+        Check(&context, HasReconcileFinding(unavailable, L"snapshot-record-without-event", 300, L"hidden.dll", L"coverage-unknown") &&
+            BuildTimelineReconcileJson(unavailable).find(L"\"status\":\"unavailable\",\"dropped\":null,\"error\":\"Short timeline status response\"") != std::wstring::npos,
+            L"kernel-ring-status-failure-retains-the-original-error");
+        Check(&context, HasReconcileFinding(measured, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            BuildTimelineReconcileJson(measured).find(L"\"kernelRingLoss\":{\"status\":\"sampled\",\"dropped\":0}") != std::wstring::npos,
+            L"kernel-ring-reported-zero-differs-from-unavailable");
+        TiEventRecord tiRow{};
+        tiRow.ProcessId = 100;
+        tiRow.Sequence = 1;
+        tiRow.Timestamp = 100;
+        tiRow.ProcessBootId = snapshot.BootId;
+        tiRow.ProcessCreateTime = 1;
+        reconcileStore.IngestThreatIntel({tiRow}, L"all");
+        reconcileOptions.Source = L"TI";
+        const auto tiOnly = reconcileStore.ReconcileSnapshot(snapshot, reconcileOptions);
+        Check(&context, tiOnly.LiveDropped == 7 && tiOnly.ComparedEvents == 1 &&
+            HasReconcileFinding(tiOnly, L"snapshot-record-without-event", 300, L"hidden.dll", L"no-live-event") &&
+            BuildTimelineReconcileJson(tiOnly).find(L"\"live_dropped\"") == std::wstring::npos,
+            L"kernel-ring-loss-does-not-qualify-a-ti-only-search");
 
         std::wstring json = BuildTimelineReconcileJson(reconcile);
         Check(
