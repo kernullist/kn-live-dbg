@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EvidenceBundle.h"
+#include "EvidencePublication.h"
 #include "CaptureClockWitness.h"
 #include <atomic>
 
@@ -28,13 +29,15 @@ private:
     struct Observation
     {
         EvidenceBundle Bundle;
+        EvidencePublicationTime Publication;
         std::wstring Path, Digest, Id, OriginJson, ReferenceJson;
     };
     std::wstring State = L"unavailable", Issue, Digest;
     size_t Requested = 0;
+    bool PublicationTimes = false;
     std::vector<Observation> Rows;
     friend TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>&,
-        const std::atomic<bool>*, uint64_t);
+        const std::atomic<bool>*, uint64_t, const std::wstring&);
     friend TemporalFactPage QueryTemporalFacts(const TemporalFactStore&, const TemporalFactQuery&);
     friend std::wstring TemporalFactsJson(const TemporalFactStore&, const TemporalFactQuery&, const TemporalFactPage&);
 };
@@ -43,5 +46,7 @@ private:
 // acquisition, persisted index, source bridging or current-state refresh occurs.
 TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation = nullptr, uint64_t timeBudgetMs = 5000);
+TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
+    const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const std::wstring& receiptDirectory);
 TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const TemporalFactQuery& query);
 std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFactQuery& query, const TemporalFactPage& page);

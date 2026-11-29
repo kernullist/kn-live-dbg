@@ -787,6 +787,7 @@ private:
     std::atomic<uint64_t> EvidenceFailed{0};
     std::atomic<uint64_t> EvidenceDropped{0};
     std::atomic<uint64_t> EvidenceBytes{0};
+    std::atomic<size_t> EvidencePublicationReceiptBytes{0};
     std::atomic<uint64_t> EvidenceLedgerFailed{0};
     KmonWorkQueue<TiEventRecord> CollectedTi{2048};
     KmonWorkQueue<TimelineEvent> CollectedLive{2048};

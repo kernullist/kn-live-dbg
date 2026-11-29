@@ -4519,8 +4519,9 @@ string. A separate [clock witness](#witnessed-capture-order) can establish a
 capture order across collectors. Target correspondence requires separate evidence.
 Collector-origin fields are the publisher's retained assertions.
 
-Capture begin/end, event FILETIME, event tick, arrival tick/sequence and unknown
-publication time remain distinct. The policy compares capture intervals in the
+Capture begin/end, event FILETIME, event tick and arrival tick/sequence each
+retain their source. An optional [publication receipt](#original-bundle-publication-time)
+supplies the file writer's clock interval. The policy compares capture intervals in the
 recorded `GetTickCount64` domain only. Overlapping intervals stay unordered; late
 arrival never changes original event or capture times. Gap thresholds refer to
 recorded API ticks, not precise wall-clock intervals. The API's resolution is
@@ -4610,6 +4611,47 @@ and the local target relation retain their own evidence. An invalid signature,
 inconsistent source clock, different membership or capture outside the anchors
 withholds all witnessed decisions. A page cursor binds the exact statement and
 key as well as the query and original inputs.
+
+### Original bundle publication time
+
+After flushing a new `.kncase`, the KMON writer samples QPC immediately before
+and after the successful create-new rename on the open original file. These two
+ticks bound when the final name was assigned. The statement records the clock
+frequency, publishing process namespace, publisher boot, SHA-256 of the exact
+UTF-8 bytes, volume serial and 128-bit file ID from that handle. The bounds
+describe the namespace change. Reader visibility after handle close and
+persistence after power loss have separate semantics.
+[Windows file rename](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)
+and [file identification](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
+
+The writer protects the statement with the Windows `LOCAL=user AND LOCAL=machine`
+policy and publishes `<original filename>.knpubtime` in the log root's
+`case-publication-times` directory. The protection identifies the local
+security context shared by processes under that user and installation. The receipt is
+private and its statement fields are readable. The `coverage.evidence_bundle`
+event carries both the outcome of the original save and the receipt status.
+Receipts have a separate 8 MiB per-collection budget. A full receipt budget, an
+existing receipt name or interruption between saves leaves the successful original
+and its byte count in the collection ledger.
+
+With `/publication-times <directory>`, the reader opens at most one receipt
+of up to 12 KiB per selected original within the input time budget. It verifies
+the protected statement, original byte hash and volume/file ID obtained from
+the same handle used to read the bundle. A byte-identical copy with a different
+file ID has unknown publication time. File-identity binding requires local
+fixed-volume paths with direct parent directories for both inputs. A hard link
+can identify the original file object. Its own link-creation time is outside the receipt's scope. A
+missing or rejected receipt leaves the observation available with a reason
+and a null time. The cursor binds the receipt outcome and available file digest.
+
+`publication_order` compares two bound intervals only when their publisher
+namespace, boot and frequency agree. Each endpoint widens outward by one QPC
+tick for cross-thread comparison. Touching or overlapping expanded intervals
+yield `indeterminate_within_bounds`. Different publisher clocks yield
+`different_publisher_clock`, and a missing bound yields `unestablished`.
+These comparisons describe the original file publications. Capture ordering
+and causal relations use their own evidence.
+[Windows QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
 ## Retained fact graph
 

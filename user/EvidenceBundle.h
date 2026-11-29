@@ -33,6 +33,11 @@ bool EvidenceReadSetComplete(const EvidenceBundle& bundle);
 bool EvidenceRead(const EvidenceBundle& bundle, uint64_t address, size_t size, std::vector<uint8_t>* bytes);
 std::wstring EvidenceBundleJson(const EvidenceBundle& bundle);
 bool ParseEvidenceBundle(const std::wstring& json, EvidenceBundle* bundle, std::wstring* error);
+struct ObservationFilePublication;
 bool SaveEvidenceBundle(const std::wstring& path, const EvidenceBundle& bundle, std::wstring* error);
+bool SaveEvidenceBundle(const std::wstring& path, const EvidenceBundle& bundle, std::wstring* error,
+    ObservationFilePublication* publication);
 bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest = nullptr,
     size_t maximumBytes = EvidenceBundleMaxJsonBytes, size_t* bytesRead = nullptr);
+bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,
+    size_t maximumBytes, size_t* bytesRead, std::wstring* byteDigest, FILE_ID_INFO* fileId);

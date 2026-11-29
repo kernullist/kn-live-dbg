@@ -31,6 +31,9 @@
     <ClCompile Include="EvidenceBundle.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EvidencePublication.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EvidenceInvestigation.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -376,6 +379,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EvidenceBundle.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EvidencePublication.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EvidenceInvestigation.h">

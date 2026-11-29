@@ -8,14 +8,24 @@ using AnalystCaseFilter = KmonHuntFilter;
 
 std::vector<KmonHuntCase> FilterAnalystCases(const std::vector<KmonHuntCase>& cases, const AnalystCaseFilter& filter);
 bool SaveAnalystSnapshot(const std::wstring& path, const std::wstring& json, std::wstring* error);
+struct ObservationFilePublication
+{
+    FILE_ID_INFO FileId{};
+    uint64_t BeginQpc = 0, EndQpc = 0, Frequency = 0;
+    std::wstring BytesSha256;
+};
 // Atomic create-new export for internally generated observation schemas.
 bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
     const std::function<bool(HANDLE)>& admitOutput = {});
+bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
+    const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication);
 bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
     size_t maximumBytes = 32 * 1024 * 1024, size_t* bytesRead = nullptr, bool directFile = false);
 // Hash the complete on-disk bytes before UTF-8 decoding, including a possible BOM.
 bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
     size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest);
+bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
+    size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest, FILE_ID_INFO* fileId);
 
 struct AnalystSnapshotChange
 {

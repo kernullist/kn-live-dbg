@@ -42,6 +42,7 @@ class PublicContentTests(unittest.TestCase):
         private = ["ops.knmcpjournal.tmp.42", "rows.ETL.ZIP", "logs", "notes/LOGS/t.txt",
                    r"attachments\.KNBENCH-ETL-one\event.xml", ".env.example.prod", "archive.kncampaign-wal",
                    "record.knjlock.pending-1", "record.knbench.pending-1", ".pem", "capture.kncase.pending-7.part",
+                   "original.kncase.KNPUBTIME", "record.knpubtime.pending-7.part",
                    ".env.example\n", ".knbench-first\nsecond.tmp"]
         private += ["record" + ext.upper() for ext in AUDIT.PRIVATE_EXTENSIONS]
         private += ["record" + ext + ".pending-9" for ext in AUDIT.PRIVATE_EXTENSIONS if ext.startswith(".kn")]
@@ -334,7 +335,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("notes.md", b"sha256=" + b"a1" * 32), [])
 
     def test_renamed_evidence_stays_private(self):
-        for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kmon.evidence_session.v1",
+        for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kmon.evidence_session.v1",
                        "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
                        "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                        "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",
@@ -937,6 +938,15 @@ class PublicContentTests(unittest.TestCase):
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 data = ("row\n" + json.dumps({"nested": [fragment]})[:-2]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
+
+    def test_original_publication_receipt(self):
+        for row in (dict(schema="kn.evidence_publication.v1"), dict(local_protection="abcd"),
+                    dict(publication_receipt_status="bound"), dict(publication_receipt_sha256=None),
+                    dict(publication_order="unestablished"), dict(publisher_scope="x", publisher_boot_id="y"),
+                    dict(volume_serial="1", file_id_128="a" * 32)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                data = ("row\n" + json.dumps({"nested": [row]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("excerpt.txt", data)})
 
     def test_independent_windows_read_observations(self):
         for data in (b"KNREADW1", b"KNREADW1" + bytes(128)):

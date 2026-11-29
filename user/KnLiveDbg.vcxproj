@@ -153,6 +153,7 @@
     <ClCompile Include="ExecutionSurfaceScanner.cpp" />
     <ClCompile Include="AnalystSnapshot.cpp" />
     <ClCompile Include="EvidenceBundle.cpp" />
+    <ClCompile Include="EvidencePublication.cpp" />
     <ClCompile Include="EvidenceInvestigation.cpp" />
     <ClCompile Include="EvidenceInventory.cpp" />
     <ClCompile Include="EvidenceJournal.cpp" />
@@ -295,6 +296,7 @@
     <ClInclude Include="AddressInspector.h" />
     <ClInclude Include="AnalystSnapshot.h" />
     <ClInclude Include="EvidenceBundle.h" />
+    <ClInclude Include="EvidencePublication.h" />
     <ClInclude Include="EvidenceInvestigation.h" />
     <ClInclude Include="EvidenceInventory.h" />
     <ClInclude Include="EvidenceInventoryClosure.h" />

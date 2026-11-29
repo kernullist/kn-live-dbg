@@ -2,12 +2,25 @@
 #include "AnalystSnapshot.h"
 #include "ContentHash.h"
 #include "KmonHuntingJson.h"
+#include "SymbolArtifactCache.h"
 
 #include <filesystem>
 #include <set>
 
 namespace
 {
+    // FileIdInfo identifies files within one computer. Keep the original's
+    // fixed-volume parents pinned while the optional file identity is sampled.
+    bool PinPublicationSource(const std::wstring& path, symbol_artifacts::Directories& parents) noexcept
+    {
+        try
+        {
+            std::filesystem::path local;
+            return symbol_artifacts::LocalRoot(path, &local) && parents.Pin(local.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        catch (const std::exception&) { return false; }
+    }
+
     std::wstring Decimal(uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); }
     bool Number(const std::wstring& json, const wchar_t* name, uint64_t* value)
     {
@@ -383,18 +396,35 @@ bool ParseEvidenceBundle(const std::wstring& json, EvidenceBundle* bundle, std::
 
 bool SaveEvidenceBundle(const std::wstring& path, const EvidenceBundle& bundle, std::wstring* error)
 {
+    return SaveEvidenceBundle(path, bundle, error, nullptr);
+}
+
+bool SaveEvidenceBundle(const std::wstring& path, const EvidenceBundle& bundle, std::wstring* error,
+    ObservationFilePublication* publication)
+{
+    if (publication) { *publication = {}; }
     const auto json = EvidenceBundleJson(bundle);
     if (!BundlePath(path) || json.empty() || mcpjson::WideToUtf8(json).size() > EvidenceBundleMaxJsonBytes)
     {
         if (error != nullptr) { *error = L"bundle must be bounded and use a new .kncase path"; }
         return false;
     }
-    return SaveObservationJson(path, json, error);
+    symbol_artifacts::Directories parents;
+    if (publication && !PinPublicationSource(path, parents)) { publication = nullptr; }
+    return SaveObservationJson(path, json, error, {}, publication);
 }
 
 bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,
     size_t maximumBytes, size_t* bytesRead)
 {
+    return LoadEvidenceBundle(path, bundle, error, digest, maximumBytes, bytesRead, nullptr, nullptr);
+}
+
+bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,
+    size_t maximumBytes, size_t* bytesRead, std::wstring* byteDigest, FILE_ID_INFO* fileId)
+{
+    if (byteDigest) { byteDigest->clear(); }
+    if (fileId) { *fileId = {}; }
     if (bytesRead != nullptr) { *bytesRead = 0; }
     if (bundle != nullptr) { *bundle = {}; }
     if (digest != nullptr) { digest->clear(); }
@@ -404,7 +434,9 @@ bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::w
         if (error != nullptr) { *error = L"only published .kncase files can be opened"; }
         return false;
     }
-    if (!ReadAnalystSnapshot(path, &json, error, (std::min)(maximumBytes, EvidenceBundleMaxJsonBytes), bytesRead, true) ||
+    symbol_artifacts::Directories parents;
+    if (fileId && !PinPublicationSource(path, parents)) { fileId = nullptr; }
+    if (!ReadAnalystSnapshot(path, &json, error, (std::min)(maximumBytes, EvidenceBundleMaxJsonBytes), bytesRead, true, byteDigest, fileId) ||
         !ParseEvidenceBundle(json, bundle, error)) { return false; }
     if (digest != nullptr) { mcpjson::GetString(json, L"payload_sha256", digest); }
     return true;

@@ -337,6 +337,8 @@ Console / typed MCP / authenticated remote / offline CLI
 
 관측 순서가 확정되지 않으면 부분 순서를 유지한다. “A 다음에 B를 저장했다”는 “A가 B를 발생시켰다”가 아니다. ETW sequence 손실, CPU별 buffer ordering, source 재시작, boot 변경은 관계 유효 구간을 끊는다.
 
+2026-11-29 개발 구현에서 KMON은 원본 `.kncase`의 최종 이름을 정한 호출 전후의 QPC를 기록한다. 오프라인 조회는 원본 바이트, 볼륨·파일 식별자와 로컬 보호 영수증을 확인하고, 같은 게시 프로세스와 부팅에서 구간이 분리된 파일의 게시 순서를 반환한다. 다른 시계 도메인 간 게시 순서와 대상 사건의 인과관계에는 별도 근거가 필요하다. [게시 시각 조회](TIMELINE_COMMAND_USAGE.ko.md#원본-증거-파일이-게시된-순서-확인)
+
 ### 7.4. ABA와 스냅샷의 한계
 
 전후 포인터가 같다는 검사는 유용하지만, 그 사이에 해제·재할당되어 같은 값이 된 상황을 모두 배제하지 않는다. 두 번의 일치 read를 object reference나 원자적 snapshot으로 표시하지 않는다.

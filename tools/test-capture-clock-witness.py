@@ -148,6 +148,10 @@ def exercise(cli, fixture, openssl, root):
     assert all(r["recorded_order"] == "unestablished" and r["status"] == "contradicted" for r in actual["decisions"])
     orders = check_page(actual, index(members), real)
     assert len(orders) == 3 and orders.count("unresolved") == 1
+    both = query(names, "/publication-times", root / "receipts")
+    assert check_page(both, index(members), real) == orders
+    assert all(n["publication_receipt_status"] == "bound" for n in both["observations"])
+    assert all(d["publication_order"] == "different_publisher_clock" for d in both["decisions"])
     for new, old in zip(actual["decisions"], legacy["decisions"]):
         assert {k: v for k, v in new.items() if k not in ("id", "witnessed_capture_order")} == {k: v for k, v in old.items() if k != "id"}
     assert "clock_witness" not in legacy and all("capture_witness_interval" not in n for n in legacy["observations"])

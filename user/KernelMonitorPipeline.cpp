@@ -23,6 +23,8 @@
 
 namespace
 {
+    constexpr size_t EvidenceReceiptBudget = 8 * 1024 * 1024;
+
     std::wstring ImageReadArchiveJson(const std::wstring& originalPayload, const ExecutableSweepReference* reference,
         const std::wstring& persistence, const std::wstring& failure, bool sliceInputs)
     {
@@ -212,6 +214,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceFailed.store(0);
     EvidenceDropped.store(0);
     EvidenceBytes.store(0);
+    EvidencePublicationReceiptBytes.store(0);
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     CapturedRegions.Reset();
@@ -1729,11 +1732,29 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         const auto json = EvidenceBundleJson(evidence.Bundle);
         const auto bytes = mcpjson::WideToUtf8(json).size();
         std::wstring failure = L"invalid_bundle_or_session_byte_budget";
+        const wchar_t* receiptStatus = L"original_not_published";
         if (!error && !json.empty() && bytes <= 128ull * 1024 * 1024 - EvidenceBytes.load())
         {
-            written = SaveEvidenceBundle(path.wstring(), evidence.Bundle, &failure);
-            if (written) { result.FilePublished = result.Complete = true; result.FileMs = GetTickCount64(); }
-            if (written) { EvidenceBytes.fetch_add(bytes); }
+            ObservationFilePublication publication;
+            written = SaveEvidenceBundle(path.wstring(), evidence.Bundle, &failure, &publication);
+            if (written)
+            {
+                result.FilePublished = result.Complete = true;
+                result.FileMs = GetTickCount64();
+                EvidenceBytes.fetch_add(bytes);
+                // Only the collection writer spends this separate budget. The closure
+                // ledger continues to count the bytes of published originals.
+                const size_t used = EvidencePublicationReceiptBytes.load();
+                size_t saved = 0;
+                try
+                {
+                    const auto receipts = std::filesystem::path(directory) / L"case-publication-times";
+                    receiptStatus = SaveEvidencePublication(receipts.wstring(), path.wstring(), publication,
+                        EvidenceReceiptBudget - (std::min)(used, EvidenceReceiptBudget), saved);
+                }
+                catch (...) { receiptStatus = L"receipt_write_failed"; }
+                EvidencePublicationReceiptBytes.fetch_add(saved);
+            }
         }
         KmonEvent event;
         event.Kind = L"coverage.evidence_bundle";
@@ -1744,6 +1765,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         event.Evidence[L"collection_id"] = evidence.Bundle.CollectionId;
         event.Evidence[L"evidence_path"] = written ? path.wstring() : L"";
         event.Evidence[L"persistence"] = written ? L"committed" : L"failed";
+        event.Evidence[L"publication_receipt"] = receiptStatus;
         event.Evidence[L"failure"] = written ? L"" : failure;
         PipelineEvents.Push(std::move(event));
     }
@@ -3530,7 +3552,12 @@ bool KmonPipelineSelfTest()
                 std::to_wstring(monitor.EvidenceCollectionEpoch.load()) + L"-" + std::to_wstring(laterEvidenceId) + L".kncase";
             const auto temporal = LoadTemporalFactStore({evidencePath, laterPath});
             const auto related = QueryTemporalFacts(temporal, {});
+            const auto timed = LoadTemporalFactStore({evidencePath, laterPath}, nullptr, 5000, std::wstring(unique) + L"\\case-publication-times");
+            const auto timedPage = QueryTemporalFacts(timed, {});
             ok = ok && related.Status == L"ok" && related.TotalPairs == 1 && related.Supported == 1 &&
+                timedPage.Status == L"ok" && monitor.EvidencePublicationReceiptBytes.load() > 0 &&
+                (timedPage.Decisions.find(L"\"publication_order\":\"left_before_right\"") != std::wstring::npos ||
+                 timedPage.Decisions.find(L"\"publication_order\":\"right_before_left\"") != std::wstring::npos) &&
                 monitor.EvidenceWritten.load() == 2 && monitor.EvidenceFailed.load() == 0 &&
                 monitor.EvidenceLedgerFailed.load() == 0 && LoadEvidenceBundle(evidencePath, &recovered, &recoveryError) &&
                 recovered.Origin.Valid() && recovered.Origin.CollectorScope == monitor.EvidenceCollectorScope &&
@@ -3551,6 +3578,31 @@ bool KmonPipelineSelfTest()
                 exhausted.CaptureWriterLoop();
                 ok = ok && exhausted.EvidenceWritten.load() == 0 && exhausted.EvidenceFailed.load() == 1 &&
                     exhausted.CapturedEvidenceBundles.Size() == 0;
+                const auto noReceipt = std::make_unique<KernelMonitor>();
+                noReceipt->Options.LogDirectory = std::wstring(unique) + L"\\receipt-budget";
+                noReceipt->EvidencePublicationReceiptBytes.store(EvidenceReceiptBudget);
+                const auto id = noReceipt->QueueEvidenceBundle(recovered);
+                noReceipt->WriterStopping.store(true);
+                noReceipt->CaptureWriterLoop();
+                const auto cases = std::filesystem::path(noReceipt->Options.LogDirectory) / L"cases";
+                const auto collection = std::to_wstring(noReceipt->EvidenceCollectionEpoch.load());
+                const auto original = cases / (L"case-" + collection + L"-" + std::to_wstring(id) + L".kncase");
+                std::wstring ledger;
+                EvidenceSessionSummary summary;
+                KmonEvent event;
+                bool reported = false;
+                while (noReceipt->PipelineEvents.Pop(&event))
+                {
+                    if (event.Kind == L"coverage.evidence_bundle")
+                    {
+                        reported = event.Evidence.at(L"persistence") == L"committed" &&
+                            event.Evidence.at(L"publication_receipt") == L"receipt_budget_exhausted";
+                    }
+                }
+                ok = ok && reported && noReceipt->EvidenceWritten.load() == 1 && noReceipt->EvidenceFailed.load() == 0 &&
+                    ReadAnalystSnapshot((cases / (L"session-" + collection + L".knledger")).wstring(), &ledger, nullptr) &&
+                    ParseEvidenceSession(ledger, &summary) && summary.Written == 1 && summary.Failed == 0 &&
+                    summary.Bytes == std::filesystem::file_size(original) && noReceipt->EvidenceBytes.load() == summary.Bytes;
             }
             monitor.CaptureStopping.store(false);
             monitor.CandidateCaptures.at(42).LastAttemptMs = 0;

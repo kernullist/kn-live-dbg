@@ -482,6 +482,24 @@ $report.decisions | Select-Object left, right, witnessed_capture_order
 남긴다. 개별 사건의 발생 시각과 대상 동일성은 각각의 원본 근거로 확인한다.
 [서명 형식과 측정 절차](ARCHITECTURE.md#witnessed-capture-order)
 
+### 원본 증거 파일이 게시된 순서 확인
+
+KMON 로그의 `cases`에서 원본 2~32개의 경로를 `$cases`에 담는다.
+같은 Windows 설치와 사용자 계정에서 원본을 저장했을 때의 영수증을 조회한다.
+
+```powershell
+$receipts = Join-Path $logRoot 'case-publication-times'
+$report = & $exe --offline '!kmon' relate @cases /publication-times $receipts /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, publication_receipt_status, publication_time
+$report.decisions | Select-Object left, right, recorded_order, publication_order
+```
+
+`bound`는 원본 바이트와 파일 식별자가 일치하고 영수증의 로컬 보호를 검증했다는
+뜻이다. `publication_time`은 원본 파일의 최종 이름이 정해진 QPC 구간이다.
+영수증이 없거나 복사본의 파일 식별자가 다르면 시각은 `null`이다. 캡처 순서는
+`recorded_order`, 같은 게시 프로세스가 파일을 저장한 순서는 `publication_order`에서 확인한다.
+[게시 시각의 측정 범위](ARCHITECTURE.md#original-bundle-publication-time)
+
 ## Advanced Compatibility
 
 스크립트, 텍스트 출력, 명시적 source 제어가 필요할 때만 advanced 명령을 확인한다.

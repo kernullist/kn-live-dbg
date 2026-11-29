@@ -11,6 +11,8 @@
 *.dump
 *.kncase
 *.kncase.pending-*
+*.knpubtime
+*.knpubtime.pending-*
 *.knledger
 *.knmcpjournal
 *.knmcpjournal.tmp.*

@@ -7,6 +7,45 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Original bundle publication time
+
+On 2026-11-29, the Release x64 binary with SHA-256 prefix `31ee59ba95ee`
+read three original files published on one Windows host. The test writer
+assigned the final file names in reverse order of their recorded capture
+intervals. All three pair decisions reported both orders correctly.
+Independent QPC readings around each save enclosed its rename interval.
+A separate handle returned the recorded volume serial and file ID, and Python
+reproduced the SHA-256 of every original. An independent Windows CNG call
+decrypted each receipt and checked its protection descriptor and statement.
+The default query returned byte-identical output to `0c56e4f` on the same files.
+
+The production KMON writer test recovered two ordered publications. When its
+receipt budget was exhausted, the writer reported that outcome and preserved
+the original file, successful save count and exact byte count in the closure
+ledger. Negative controls covered byte-identical copies, junctions, changed
+bytes, altered statements, weaker local protection, missing or colliding
+receipts, stale cursors and output handles aliased to receipts. Moving the
+file's last-write time left its publication result unchanged.
+
+`tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl` runs the
+publication controls and the existing capture-clock tests. Three separate
+publisher processes produced three bound receipts. Their publication clocks
+stayed separate while the signed capture witness still yielded two ordered
+pairs and one unresolved pair. The temporal suite passed 147 checks, the
+evidence-bundle suite passed 539, and fresh-process recovery succeeded after
+eight interrupted-save trials. The tests exercised one Windows installation.
+Cross-host publication order and power-loss recovery require separate evidence.
+[Publication receipt contract](ARCHITECTURE.md#original-bundle-publication-time)
+
+The default MSVC AddressSanitizer runtime stopped during Windows interceptor
+initialization before the fixture ran. A pre-existing harness reproduced the
+same startup error. With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` and
+`ASAN_OPTIONS=halt_on_error=1`, the instrumented publication writer and reader
+passed the dedicated publication controls. The runtime still wrote its
+interceptor warning to stderr, which the broader temporal test rejects.
+The 147-check result above is from Release. The Release linker also emitted
+the existing C4744 warning for `KmonHuntIndex::NextQueryEpoch`.
+
 ## Witnessed order across capture clocks
 
 On 2026-11-29 the Release x64 binary (SHA-256 prefix `9d4ec592c693`)

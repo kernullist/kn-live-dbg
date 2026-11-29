@@ -607,6 +607,13 @@ bool SaveAnalystSnapshot(const std::wstring& path, const std::wstring& json, std
 bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
     const std::function<bool(HANDLE)>& admitOutput)
 {
+    return SaveObservationJson(path, json, error, admitOutput, nullptr);
+}
+
+bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std::wstring* error,
+    const std::function<bool(HANDLE)>& admitOutput, ObservationFilePublication* publication)
+{
+    if (publication) { *publication = {}; }
     bool ok = false;
     std::wstring ignored;
     if (error == nullptr)
@@ -641,6 +648,7 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
             *error = L"cannot create snapshot temporary file: " + std::to_wstring(GetLastError());
             break;
         }
+        std::unique_ptr<void, decltype(&CloseHandle)> held(file, &CloseHandle);
         try
         {
             DWORD written = 0;
@@ -655,17 +663,42 @@ bool SaveObservationJson(const std::wstring& path, const std::wstring& json, std
                 rename->ReplaceIfExists = FALSE;
                 rename->FileNameLength = static_cast<DWORD>(absolute.size() * sizeof(wchar_t));
                 std::memcpy(rename->FileName, absolute.data(), rename->FileNameLength);
+                LARGE_INTEGER begin{}, end{}, frequency{};
+                const bool timed = publication && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 &&
+                    QueryPerformanceCounter(&begin) && begin.QuadPart > 0;
                 ok = SetFileInformationByHandle(file, FileRenameInfo, rename, static_cast<DWORD>(bytes)) != FALSE;
+                if (ok && timed && QueryPerformanceCounter(&end) && end.QuadPart >= begin.QuadPart)
+                {
+                    FILE_ID_INFO identity{};
+                    if (GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity)))
+                    {
+                        publication->FileId = identity;
+                        publication->BeginQpc = begin.QuadPart;
+                        publication->EndQpc = end.QuadPart;
+                        publication->Frequency = frequency.QuadPart;
+                    }
+                }
             }
         }
         catch (...) { ok = false; }
         if (!ok)
         {
-            *error = L"snapshot write/rename failed (existing files are preserved): " + std::to_wstring(GetLastError());
+            const auto failure = GetLastError();
             FILE_DISPOSITION_INFO remove = {TRUE};
             SetFileInformationByHandle(file, FileDispositionInfo, &remove, sizeof(remove));
+            *error = L"snapshot write/rename failed (existing files are preserved): " + std::to_wstring(failure);
         }
-        CloseHandle(file);
+        held.reset();
+        if (ok && publication && publication->Frequency)
+        {
+            // Ancillary evidence failure cannot undo a successful create-new rename.
+            try
+            {
+                ContentHash hash;
+                if (hash.Add(reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size())) { publication->BytesSha256 = hash.Finish(); }
+            }
+            catch (...) { publication->BytesSha256.clear(); }
+        }
     }
     while (false);
     if (ok)
@@ -684,6 +717,13 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
 bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
     size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest)
 {
+    return ReadAnalystSnapshot(path, json, error, maximumBytes, bytesRead, directFile, byteDigest, nullptr);
+}
+
+bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
+    size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest, FILE_ID_INFO* fileId)
+{
+    if (fileId) { *fileId = {}; }
     if (byteDigest != nullptr) { byteDigest->clear(); }
     if (bytesRead != nullptr) { *bytesRead = 0; }
     bool ok = false;
@@ -708,6 +748,7 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
         FILE_ATTRIBUTE_NORMAL | (directFile ? FILE_FLAG_OPEN_REPARSE_POINT : 0), nullptr);
     if (file != INVALID_HANDLE_VALUE)
     {
+        const std::unique_ptr<void, decltype(&CloseHandle)> held(file, &CloseHandle);
         LARGE_INTEGER length = {};
         BY_HANDLE_FILE_INFORMATION information = {};
         if (GetFileType(file) == FILE_TYPE_DISK &&
@@ -722,10 +763,16 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
             if (bytesRead != nullptr) { *bytesRead = read; }
             if (complete)
             {
+                FILE_ID_INFO identity{};
+                if (fileId && GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity))) { *fileId = identity; }
                 if (byteDigest != nullptr)
                 {
-                    ContentHash hash;
-                    if (hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) { *byteDigest = hash.Finish(); }
+                    try
+                    {
+                        ContentHash hash;
+                        if (hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) { *byteDigest = hash.Finish(); }
+                    }
+                    catch (const std::bad_alloc&) { byteDigest->clear(); }
                 }
                 if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0)
                 {
@@ -735,7 +782,6 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
                 ok = !json->empty();
             }
         }
-        CloseHandle(file);
     }
     if (ok)
     {

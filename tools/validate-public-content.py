@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNPUBHS1", b"KNREADW1")
-PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -400,7 +400,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("ordinal", "expected_bytes", "observed_bytes"), ("win32_status", "final_ordinal", "log_buffers_lost"),
     ("contiguous_inventory_verified", "closed_controller_inventory_verified"),
 ))
-RETAINED_SCHEMAS = ("kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
+RETAINED_SCHEMAS = ("kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
                     "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
@@ -419,6 +419,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"tiSessionLoss"', '"ti_session_loss_json
                     '"lastReaderGap"', '"ti_ring_reader_gap_json"', '"outsideHistory"', '"byProcessor"',
                     '"requested_cpu"', '"write_win32"', '"rejected_on_cpu"', '"invalid_canary_records"', '"processor_index"', '"replay_complete"',
                     '"all_captures_bound"', '"witnessed_capture_order"', '"capture_witness_interval"', '"send_qpc"', '"minimum_gap_qpc"', '"source_ms"',
+                    '"publication_receipt_status"', '"publication_receipt_sha256"', '"publication_order"', '"local_protection"', '"publisher_boot_id"', '"file_id_128"',
                     '"publisher_history"', '"checkpoint_sha256"', '"previous_checkpoint_sha256"', '"current_verification_time"',
                     '"rotated_online_roles"', '"previous_snapshot_entries"', '"current_snapshot_entries"', '"previous_version"',
                     '"previous_verification_time"', '"checkpoint_witness"', '"previous_failed_role"', '"failed_observation"',
@@ -499,6 +500,8 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("all_captures_bound", "statement_sha256"), ("source_ms", "send_qpc", "receive_qpc"),
     ("request_id", "source_ms", "local_boot_id"),
     ("capture_witness_interval",), ("witnessed_capture_order",), ("minimum_gap_qpc", "maximum_gap_qpc"),
+    ("publication_receipt_status",), ("publication_receipt_sha256",), ("publication_order",), ("local_protection",),
+    ("publisher_scope", "publisher_boot_id"), ("volume_serial", "file_id_128"),
     ("kernelRingLoss",), ("kernel_ring_loss_status",),
     ("tiRecentRing",), ("missingSequences", "generationChanges", "cursorResets"),
     ("ti_ring_missing_sequences",), ("ti_generation_changes", "ti_cursor_resets"),
@@ -785,7 +788,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                         (document.get("target_probed") is not False or document.get("scope") in ("runtime_probe", "saved_etl_probe", "saved_dump_probe") or "probe" in document)):
                     add("private-runtime-probe")
                 if isinstance(schema, str) and (schema in BENCHMARK_RECORD_SCHEMAS or schema in {
-                    "kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kmon.evidence_session.v1",
+                    "kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kmon.evidence_session.v1",
                     "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", *INVENTORY_WORK_SCHEMAS, "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
                     "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                     "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",

@@ -124,7 +124,15 @@ namespace
 TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation, uint64_t timeBudgetMs)
 {
+    return LoadTemporalFactStore(paths, cancellation, timeBudgetMs, {});
+}
+
+TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
+    const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const std::wstring& receiptDirectory)
+{
     TemporalFactStore out;
+    const bool publicationTimes = !receiptDirectory.empty();
+    out.PublicationTimes = publicationTimes;
     out.Requested = paths.size();
     if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000)
     { out.State = L"invalid_input_scope"; return out; }
@@ -143,7 +151,10 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
         TemporalFactStore::Observation row;
         size_t read = 0;
         row.Path = path;
-        if (!LoadEvidenceBundle(path, &row.Bundle, nullptr, &row.Digest, EvidenceBundleMaxJsonBytes, &read) || !Digest(row.Digest))
+        std::wstring byteDigest;
+        FILE_ID_INFO fileId{};
+        if (!LoadEvidenceBundle(path, &row.Bundle, nullptr, &row.Digest, EvidenceBundleMaxJsonBytes, &read,
+            publicationTimes ? &byteDigest : nullptr, publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
         { out.State = L"input_unavailable_or_corrupt"; out.Issue = L"input:" + std::to_wstring(out.Rows.size()); out.Rows.clear(); return out; }
         bytes += read;
         if (bytes > MaximumBundles * EvidenceBundleMaxJsonBytes)
@@ -157,12 +168,23 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
         if (row.Id.size() != 76) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
         if (!observed.insert(row.Id).second)
         { out.State = L"duplicate_observation"; out.Rows.clear(); return out; }
+        if (publicationTimes)
+        {
+            if (stop()) { out.Rows.clear(); return out; }
+            try { row.Publication = ReadEvidencePublication(receiptDirectory, path, byteDigest, fileId); }
+            catch (const std::exception&) { row.Publication.Status = L"receipt_unavailable"; }
+        }
         out.Rows.push_back(std::move(row));
     }
     if (stop()) { out.Rows.clear(); return out; }
     std::sort(out.Rows.begin(), out.Rows.end(), [](const auto& a, const auto& b) { return a.Id < b.Id; });
     std::wstring identity = std::wstring(Policy) + L":";
-    for (const auto& row : out.Rows) { identity += row.Id + L":" + row.Digest + L";"; }
+    if (publicationTimes) { identity += L"kn.evidence_publication.v1:"; }
+    for (const auto& row : out.Rows)
+    {
+        identity += row.Id + L":" + row.Digest + L";";
+        if (publicationTimes) { identity += row.Publication.Status + L":" + row.Publication.ReceiptSha256 + L";"; }
+    }
     out.Digest = Hash(identity);
     if (!Digest(out.Digest)) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
     out.State = L"materialized";
@@ -230,8 +252,12 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
             const auto& b = store.Rows[j];
             const auto decision = Join(a.Bundle, b.Bundle, query.MaximumGapMs);
             if (out.Returned != 0) { decisions += L","; }
-            const auto clockOrder = query.ClockWitness ? L",\"witnessed_capture_order\":" +
+            auto clockOrder = query.ClockWitness ? L",\"witnessed_capture_order\":" +
                 WitnessedOrder(query.ClockWitness->Brackets.at(a.Digest), query.ClockWitness->Brackets.at(b.Digest)) : L"";
+            if (store.PublicationTimes)
+            {
+                clockOrder += L",\"publication_order\":" + mcpjson::Quote(EvidencePublicationOrder(a.Publication, b.Publication));
+            }
             const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;
@@ -278,7 +304,10 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
             L",\"capture_begin_tick\":" + N(row.Bundle.CaptureStartedMs) + L",\"capture_end_tick\":" + N(row.Bundle.CaptureEndedMs) +
             L",\"event_filetime\":" + N(context.Timestamp) + L",\"event_tick\":" + N(context.MonotonicMs) +
             L",\"arrival_tick\":" + N(context.ArrivalMonotonicMs) + L",\"arrival_sequence\":" + N(context.ArrivalSequence) +
-            L",\"publication_time\":null,\"reference_consistent\":" + B(row.Bundle.ReferenceConsistent) +
+            L",\"publication_time\":" + (row.Publication.Statement.empty() ? L"null" : row.Publication.Statement) +
+            (store.PublicationTimes ? L",\"publication_receipt_status\":" + mcpjson::Quote(row.Publication.Status) +
+                L",\"publication_receipt_sha256\":" + (row.Publication.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Publication.ReceiptSha256)) : L"") +
+            L",\"reference_consistent\":" + B(row.Bundle.ReferenceConsistent) +
             L",\"read_set_complete\":" + B(EvidenceReadSetComplete(row.Bundle)) + L",\"json_pointer\":\"/payload\"}";
     }
     observations += L"]";

@@ -533,6 +533,24 @@ $report.decisions | Select-Object left, right, witnessed_capture_order
 The order refers to the capture windows. The target relation and event times
 remain separately available. [Witness fields and acquisition procedure](ARCHITECTURE.md#witnessed-capture-order)
 
+### Check when original bundles were published
+
+Set `$cases` to 2–32 original paths in the log root's `cases` directory.
+Use the Windows user and installation that published the files.
+
+```powershell
+$receipts = Join-Path $logRoot 'case-publication-times'
+$report = & $exe --offline '!kmon' relate @cases /publication-times $receipts /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, publication_receipt_status, publication_time
+$report.decisions | Select-Object left, right, recorded_order, publication_order
+```
+
+A `bound` receipt matches the original file's identity and bytes. Its QPC
+interval bounds the rename that assigned the final name. A missing receipt
+or a copy with a different file ID leaves the time null. Compare
+`recorded_order` for capture order and `publication_order` for the writer's
+file publications. [Publication time and verification](ARCHITECTURE.md#original-bundle-publication-time)
+
 ## Advanced Compatibility
 
 Advanced commands remain available for scripting, text output, and explicit

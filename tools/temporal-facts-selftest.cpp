@@ -69,7 +69,11 @@ namespace
         b.CaptureEndedMs = GetTickCount64();
         r.Context.MonotonicMs = b.CaptureStartedMs;
         r.Context.ArrivalMonotonicMs = b.CaptureEndedMs;
-        if (!SaveEvidenceBundle(path, b, nullptr)) { return 1; }
+        ObservationFilePublication publication;
+        size_t bytes = 0;
+        const auto receipts = (std::filesystem::path(path).parent_path() / L"receipts").wstring();
+        if (!SaveEvidenceBundle(path, b, nullptr, &publication) ||
+            std::wstring(SaveEvidencePublication(receipts, path, publication, 12288, bytes)) != L"recorded") { return 1; }
         std::cout << lo.QuadPart << ' ' << hi.QuadPart << '\n';
         return 0;
     }
@@ -77,6 +81,52 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc >= 5 && std::wstring(argv[1]) == L"--read-publications")
+    {
+        const auto store = LoadTemporalFactStore(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, argv[2]);
+        const auto page = QueryTemporalFacts(store, {});
+        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
+        return page.Status == L"ok" ? 0 : 1;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--publication-bounds")
+    {
+        EvidencePublicationTime a, b;
+        a.Statement = b.Statement = L"synthetic interval";
+        a.Publisher = b.Publisher = L"fixture";
+        a.BootId = b.BootId = L"boot";
+        a.Frequency = b.Frequency = 1000;
+        for (uint64_t origin : {uint64_t{1}, static_cast<uint64_t>(INT64_MAX) - 15})
+        {
+            for (uint64_t gap = 0; gap <= 3; ++gap)
+            {
+                a.Begin = origin; a.End = origin + 5;
+                b.Begin = a.End + gap; b.End = origin + 15;
+                if (EvidencePublicationOrder(a, b) != (gap <= 2 ? L"indeterminate_within_bounds" : L"left_before_right") ||
+                    EvidencePublicationOrder(b, a) != (gap <= 2 ? L"indeterminate_within_bounds" : L"right_before_left")) { return 1; }
+            }
+        }
+        ++b.Frequency;
+        if (EvidencePublicationOrder(a, b) != L"different_publisher_clock") { return 1; }
+        b.Frequency = a.Frequency;
+        b.BootId = L"other boot";
+        return EvidencePublicationOrder(a, b) == L"different_publisher_clock" ? 0 : 1;
+    }
+    if (argc == 5 && std::wstring(argv[1]) == L"--publish-times")
+    {
+        const auto budget = static_cast<size_t>(std::stoull(argv[4]));
+        for (unsigned i = 3; i > 0; --i)
+        {
+            const auto path = (std::filesystem::path(argv[2]) / (std::to_wstring(i) + L".kncase")).wstring();
+            ObservationFilePublication publication;
+            LARGE_INTEGER before{}, after{};
+            if (!QueryPerformanceCounter(&before) || !SaveEvidenceBundle(path, Fixture(i), nullptr, &publication) ||
+                !QueryPerformanceCounter(&after)) { return 1; }
+            size_t written = 0;
+            const auto status = SaveEvidencePublication(argv[3], path, publication, budget, written);
+            std::wcout << i << L' ' << before.QuadPart << L' ' << after.QuadPart << L' ' << status << L' ' << written << L'\n';
+        }
+        return 0;
+    }
     if (argc == 4 && std::wstring(argv[1]) == L"--clock-capture")
         { return CaptureOwnedMarker(argv[2], std::stoull(argv[3])); }
     if (argc == 3 && std::wstring(argv[1]) == L"--fixtures")

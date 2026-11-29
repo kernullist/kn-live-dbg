@@ -2,7 +2,7 @@
 #include "ContentHash.h"
 #include <ncrypt.h>
 #include <ncryptprotect.h>
-#include <algorithm>
+#include <cstring>
 #include <string_view>
 
 #pragma comment(lib, "ncrypt.lib")
@@ -56,43 +56,34 @@ namespace
     }
 }
 
-bool AttachSnapshotBootReceipt(std::wstring& json)
+std::wstring ProtectLocalStatement(const std::string& message)
 {
-    const std::wstring_view original(json);
-    if (original.substr(0, ObjectStart.size()) != ObjectStart) { return false; }
-    const auto message = Statement(original.substr(ObjectStart.size()));
     Descriptor descriptor;
     Buffer sealed;
-    if (message.empty() || NCryptCreateProtectionDescriptor(Policy, 0, &descriptor.Handle) != ERROR_SUCCESS ||
+    if (message.empty() || message.size() > MaxBlob || NCryptCreateProtectionDescriptor(Policy, 0, &descriptor.Handle) != ERROR_SUCCESS ||
         NCryptProtectSecret(descriptor.Handle, NCRYPT_SILENT_FLAG, reinterpret_cast<const BYTE*>(message.data()),
             static_cast<ULONG>(message.size()), nullptr, nullptr, &sealed.Data, &sealed.Size) != ERROR_SUCCESS ||
-        !sealed.Data || !sealed.Size || sealed.Size > MaxBlob) { return false; }
+        !sealed.Data || !sealed.Size || sealed.Size > MaxBlob) { return {}; }
     constexpr wchar_t hex[] = L"0123456789abcdef";
-    std::wstring member(ReceiptMember);
+    std::wstring value;
     for (DWORD i = 0; i < sealed.Size; ++i)
     {
-        member.push_back(hex[sealed.Data[i] >> 4]);
-        member.push_back(hex[sealed.Data[i] & 15]);
+        value.push_back(hex[sealed.Data[i] >> 4]);
+        value.push_back(hex[sealed.Data[i] & 15]);
     }
-    member.append(MemberEnd);
-    json.insert(ObjectStart.size(), member);
-    return true;
+    return value;
 }
 
-bool VerifySnapshotBootReceipt(const std::wstring& json)
+bool VerifyLocalStatement(const std::string& expected, std::wstring_view protection)
 {
-    const std::wstring_view text(json);
-    const auto start = ObjectStart.size() + ReceiptMember.size();
-    if (text.substr(0, ObjectStart.size()) != ObjectStart ||
-        text.substr(ObjectStart.size(), ReceiptMember.size()) != ReceiptMember) { return false; }
-    const auto end = text.substr(start, MaxBlob * 2 + MemberEnd.size()).find(MemberEnd);
-    if (end == std::wstring_view::npos || !end || end > MaxBlob * 2 || (end % 2)) { return false; }
+    if (expected.empty() || expected.size() > MaxBlob || protection.empty() || protection.size() > MaxBlob * 2 ||
+        protection.size() % 2) { return false; }
     constexpr std::wstring_view hex = L"0123456789abcdef";
-    std::vector<BYTE> bytes(end / 2);
+    std::vector<BYTE> bytes(protection.size() / 2);
     for (size_t i = 0; i < bytes.size(); ++i)
     {
-        const auto hi = hex.find(text[start + i * 2]);
-        const auto lo = hex.find(text[start + i * 2 + 1]);
+        const auto hi = hex.find(protection[i * 2]);
+        const auto lo = hex.find(protection[i * 2 + 1]);
         if (hi == hex.npos || lo == hex.npos) { return false; }
         bytes[i] = static_cast<BYTE>((hi << 4) | lo);
     }
@@ -108,7 +99,28 @@ bool VerifySnapshotBootReceipt(const std::wstring& json)
     Buffer clear;
     if (NCryptUnprotectSecret(&actual.Handle, NCRYPT_SILENT_FLAG, bytes.data(), size, nullptr, nullptr,
         &clear.Data, &clear.Size) != ERROR_SUCCESS || !LocalPolicy(actual.Handle) || !clear.Data) { return false; }
-    const auto expected = Statement(text.substr(start + end + MemberEnd.size()));
-    return !expected.empty() && clear.Size == expected.size() &&
-        std::equal(expected.begin(), expected.end(), clear.Data);
+    return clear.Size == expected.size() && std::memcmp(expected.data(), clear.Data, expected.size()) == 0;
+}
+
+bool AttachSnapshotBootReceipt(std::wstring& json)
+{
+    const std::wstring_view original(json);
+    if (original.substr(0, ObjectStart.size()) != ObjectStart) { return false; }
+    const auto value = ProtectLocalStatement(Statement(original.substr(ObjectStart.size())));
+    if (value.empty()) { return false; }
+    std::wstring member(ReceiptMember);
+    member.append(value).append(MemberEnd);
+    json.insert(ObjectStart.size(), member);
+    return true;
+}
+
+bool VerifySnapshotBootReceipt(const std::wstring& json)
+{
+    const std::wstring_view text(json);
+    const auto start = ObjectStart.size() + ReceiptMember.size();
+    if (text.substr(0, ObjectStart.size()) != ObjectStart ||
+        text.substr(ObjectStart.size(), ReceiptMember.size()) != ReceiptMember) { return false; }
+    const auto end = text.substr(start, MaxBlob * 2 + MemberEnd.size()).find(MemberEnd);
+    if (end == std::wstring_view::npos) { return false; }
+    return VerifyLocalStatement(Statement(text.substr(start + end + MemberEnd.size())), text.substr(start, end));
 }
