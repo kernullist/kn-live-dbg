@@ -475,13 +475,6 @@ namespace
 
 TiSubscriber::TiSubscriber() : RemovalHistory(RemovalHistoryCapacity) {}
 
-TiEtwHeader TiEtwHeader::Capture(const EVENT_RECORD& row, uint64_t generation)
-{
-    const auto& h = row.EventHeader;
-    return {h.ProviderId, generation, h.EventDescriptor.Id, h.Flags,
-        static_cast<uint16_t>(GetEventProcessorIndex(&row)), row.BufferContext.LoggerId, h.EventDescriptor.Version};
-}
-
 std::wstring BuildTiEtwHeaderJson(const std::optional<TiEtwHeader>& header)
 {
     if (!header) { return L"null"; }
@@ -629,6 +622,7 @@ bool TiSubscriber::Start(const TiOptions& options, std::wstring* error)
     uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> traceLock(TraceMutex);
+        const bool wrapped = TraceLifecycle.Generation == UINT64_MAX;
         generation = TraceLifecycle.Generation + 1;
         if (generation == 0)
         {
@@ -637,6 +631,7 @@ bool TiSubscriber::Start(const TiOptions& options, std::wstring* error)
         TraceLifecycle = TiTraceLifecycle{};
         TraceLifecycle.Generation = generation;
         std::lock_guard<std::mutex> ringLock(RingMutex);
+        if (wrapped || !RingDelivery.Available()) { RingDelivery.Renew(); }
         TraceLifecycle.FirstSequence = NextRingSequence;
         ExcludedCallbacks = {};
         ExcludedCallbacks.Generation = generation;
@@ -1124,7 +1119,7 @@ void TiSubscriber::OnEventRecord(PEVENT_RECORD eventRecord)
                 &record.TargetProcessCreateTime)) : std::wstring{};
     }
 
-    RecordKeep(std::move(record));
+    RecordKeep(std::move(record), true);
 }
 
 bool TiSubscriber::DecodeEvent(PEVENT_RECORD eventRecord, TiEventRecord* out)
@@ -1445,7 +1440,7 @@ void TiSubscriber::DecodePayloadAsRawHex(PEVENT_RECORD eventRecord, TiEventRecor
     }
 }
 
-void TiSubscriber::RecordKeep(TiEventRecord&& record)
+void TiSubscriber::RecordKeep(TiEventRecord&& record, bool nativeCallback)
 {
     bool watch = MatchesWatch(record);
     if (watch)
@@ -1471,14 +1466,7 @@ void TiSubscriber::RecordKeep(TiEventRecord&& record)
             for (size_t i = 0; i < count; ++i) { Ring.pop_front(); }
             Stats.EventsDropped.fetch_add(count, std::memory_order_relaxed);
         }
-        if (record.Sequence == 0)
-        {
-            record.Sequence = NextRingSequence++;
-            if (NextRingSequence == 0)
-            {
-                NextRingSequence = 1; // skip 0 (0 means "unsequenced")
-            }
-        }
+        RingDelivery.Assign(record, NextRingSequence, nativeCallback);
         Ring.push_back(record);
         Stats.EventsKept.fetch_add(1, std::memory_order_relaxed);
     }

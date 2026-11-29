@@ -19,7 +19,7 @@ struct KmonReferenceClock
 {
     KmonReferenceClockKind Kind = KmonReferenceClockKind::Supplied;
     KmonClockRead Surface;
-    std::wstring Provider;
+    std::wstring Provider, RingEpoch;
     uint64_t EtwFileTime = 0, Generation = 0, Sequence = 0;
     uint32_t Pid = 0, Tid = 0;
     uint16_t EventId = 0, Logger = 0, Processor = 0, Flags = 0;
@@ -45,15 +45,33 @@ struct IssuedEventClocks
 IssuedEventClocks IssueEventClocks(const KmonHuntReceipt& receipt, const KmonReferenceClock& reference,
     uint64_t referenceAt, const KmonClockRead& queue, const KmonClockRead& verifier);
 std::wstring EvidenceEventTimePath(const std::wstring& directory, const std::wstring& bundlePath);
+std::wstring EvidenceEtwDeliveryPath(const std::wstring& directory, const std::wstring& bundlePath);
+struct EtwDeliveryPublication
+{
+    const wchar_t* Status = L"event_clock_unavailable";
+    size_t Bytes = 0;
+};
 const wchar_t* SaveEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const KmonHuntReceipt& receipt, const IssuedEventClocks& issued, size_t budget, size_t& written);
+    const std::wstring& originalHash, const KmonHuntReceipt& receipt, const IssuedEventClocks& issued, size_t budget, size_t& written,
+    EtwDeliveryPublication* delivery = nullptr);
+
+struct EvidenceEtwDelivery
+{
+    std::wstring Status = L"receipt_unavailable", ReceiptSha256, Statement, Epoch;
+    bool KeyConflict = false;
+};
 
 struct EvidenceEventTime
 {
     std::wstring Status = L"receipt_unavailable", ReceiptSha256, Statement;
     KmonEventClocks Clocks;
+    EvidenceEtwDelivery Delivery;
 };
 
 EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const KmonHuntReceipt& receipt);
 std::wstring EvidenceEventOrderJson(const EvidenceEventTime& left, const EvidenceEventTime& right);
+EvidenceEtwDelivery ReadEvidenceEtwDelivery(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceEventTime& time);
+bool EtwDeliveryHeadersConflict(const EvidenceEventTime& left, const EvidenceEventTime& right);
+std::wstring EvidenceEtwDeliveryRelationJson(const EvidenceEventTime& left, const EvidenceEventTime& right);

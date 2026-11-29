@@ -539,6 +539,24 @@ $report.decisions | Select-Object -Property left, right -ExpandProperty event_cl
 오른쪽 검증 워커가 시계를 읽었다. 값이 비어 있으면 선후를 확정할 근거가 없다.
 [시각 출처와 순서 판정 기준](ARCHITECTURE.md#kmon-reference-and-verifier-clocks)
 
+### 같은 ETW 수신 기록에서 나온 참조 찾기
+
+수집 당시의 Windows 설치와 사용자 계정에서 실행한다. `$cases`에는 비교할
+원본 경로를, `$logRoot`에는 수집 디렉터리를 지정한다.
+
+```powershell
+$eventTimes = Join-Path $logRoot 'case-event-times'
+$report = & $exe --offline '!kmon' relate @cases /event-times $eventTimes /etw-deliveries /json | ConvertFrom-Json
+$report.observations | Select-Object id, source_path, etw_delivery_receipt_status, etw_delivery_key_conflict
+$report.decisions | Select-Object -Property left, right -ExpandProperty etw_delivery_relation
+```
+
+`same_ring_record`는 두 참조가 구독자 링에 한 번 들어온 기록에서 나왔다는 뜻이다.
+같은 구독 세대에서 서로 다른 순번을 받았으면 `ring_order`에서 수신 순서를 확인한다.
+구독자나 세대가 바뀌면 순번 비교를 중단한다. 같은 키에서 서로 다른 헤더가 나오면
+`etw_delivery_key_conflict`가 표시된 원본을 함께 확인한다.
+[수신 기록 식별과 검증 기준](ARCHITECTURE.md#etw-ring-delivery-identity)
+
 ## Advanced Compatibility
 
 스크립트, 텍스트 출력, 명시적 source 제어가 필요할 때만 advanced 명령을 확인한다.

@@ -26,6 +26,7 @@ struct TemporalFactPage
 struct TemporalFactReceiptDirectories
 {
     std::wstring Publication, Arrival, Event;
+    bool EtwDeliveries = false;
 };
 
 class TemporalFactStore
@@ -46,6 +47,7 @@ private:
     bool PublicationTimes = false;
     bool ArrivalTimes = false;
     bool EventTimes = false;
+    bool EtwDeliveries = false;
     std::vector<Observation> Rows;
     friend TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>&,
         const std::atomic<bool>*, uint64_t, const TemporalFactReceiptDirectories&);

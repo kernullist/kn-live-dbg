@@ -1740,6 +1740,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         const wchar_t* receiptStatus = L"original_not_published";
         const wchar_t* arrivalStatus = L"original_not_published";
         const wchar_t* clockStatus = L"original_not_published";
+        EtwDeliveryPublication delivery{L"original_not_published"};
         if (!error && !json.empty() && bytes <= 128ull * 1024 * 1024 - EvidenceBytes.load())
         {
             ObservationFilePublication publication;
@@ -1772,15 +1773,16 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
                 catch (...) { arrivalStatus = L"receipt_write_failed"; }
                 EvidenceArrivalReceiptBytes.fetch_add(arrivalBytes);
                 size_t clockBytes = 0;
+                delivery.Status = L"event_clock_unavailable";
                 try
                 {
                     const auto receipts = std::filesystem::path(directory) / L"case-event-times";
                     const auto spent = (std::min)(EvidenceEventTimeReceiptBytes.load(), EvidenceReceiptBudget);
                     clockStatus = SaveEvidenceEventTime(receipts.wstring(), path.wstring(), publication.BytesSha256,
-                        evidence.Bundle.Receipt, evidence.EventClocks, EvidenceReceiptBudget - spent, clockBytes);
+                        evidence.Bundle.Receipt, evidence.EventClocks, EvidenceReceiptBudget - spent, clockBytes, &delivery);
                 }
                 catch (...) { clockStatus = L"receipt_write_failed"; }
-                EvidenceEventTimeReceiptBytes.fetch_add(clockBytes);
+                EvidenceEventTimeReceiptBytes.fetch_add(clockBytes + delivery.Bytes);
             }
         }
         KmonEvent event;
@@ -1795,6 +1797,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         event.Evidence[L"publication_receipt"] = receiptStatus;
         event.Evidence[L"arrival_receipt"] = arrivalStatus;
         event.Evidence[L"event_clock_receipt"] = clockStatus;
+        event.Evidence[L"etw_delivery_receipt"] = delivery.Status;
         event.Evidence[L"failure"] = written ? L"" : failure;
         PipelineEvents.Push(std::move(event));
     }
@@ -3501,8 +3504,19 @@ bool KmonPipelineSelfTest()
             ownedEvidence.CaptureStartedMs = GetTickCount64();
             KmonHuntReference ownedReference;
             ownedReference.Context.Identity = identity;
+            TiEventRecord timedRecord;
+            timedRecord.EtwHeader.emplace();
+            timedRecord.EtwHeader->Provider.Data1 = 1;
+            timedRecord.EtwHeader->SubscriptionGeneration = 1;
+            timedRecord.Timestamp = ObservationFileTime();
+            timedRecord.ProcessId = identity.ProcessId;
+            timedRecord.ThreadId = GetCurrentThreadId();
+            TiRingDeliveryEpoch testRing;
+            uint64_t nextSequence = 1;
+            testRing.Assign(timedRecord, nextSequence, true);
+            const auto deliverySource = EtwReferenceClock(timedRecord);
             const auto firstQueue = ReadKmonClock();
-            ownedReference.ReferenceTimestamp = firstQueue.FileTime;
+            ownedReference.ReferenceTimestamp = timedRecord.Timestamp;
             ownedReference.Context.Source = L"owned_pointer_fixture";
             ownedReference.Context.DependencyGroup = L"owned_fixture_memory";
             ownedReference.Context.Ownership = CodeOwnership::UnownedExecutable;
@@ -3531,9 +3545,7 @@ bool KmonPipelineSelfTest()
             auto changedConnection = ownedEvidence;
             monitor.BindEvidenceOrigin(changedConnection, NewEvidenceScope(), 7, 8);
             if (!changedConnection.Origin.Empty()) { break; }
-            KmonReferenceClock queueSource;
-            queueSource.Kind = KmonReferenceClockKind::Queue;
-            const auto firstClocks = IssueEventClocks(ownedEvidence.Receipt, queueSource, firstQueue.FileTime, firstQueue, firstVerifier);
+            const auto firstClocks = IssueEventClocks(ownedEvidence.Receipt, deliverySource, timedRecord.Timestamp, firstQueue, firstVerifier);
             const uint64_t evidenceId = monitor.QueueEvidenceBundle(std::move(ownedEvidence), {}, firstArrival, firstClocks);
             if (evidenceId == 0) { break; }
             EvidenceBundle laterEvidence;
@@ -3547,14 +3559,13 @@ bool KmonPipelineSelfTest()
             laterEvidence.CaptureEndedMs = GetTickCount64();
             laterEvidence.ReferenceConsistent = true;
             const auto laterVerifier = ReadKmonClock();
-            ownedReference.ReferenceTimestamp = laterQueue.FileTime;
             ownedReference.Context.MonotonicMs = laterVerifier.TickMs;
             ownedReference.Context.Timestamp = laterVerifier.FileTime;
             IssuedEvidenceArrival laterArrival;
             if (ObserveEvidenceArrival(monitor.HuntIndex, ownedReference, laterEvidence.Receipt, laterArrival) == 0) { break; }
             monitor.BindEvidenceOrigin(laterEvidence, NewEvidenceScope(), 0, 0);
             if (!laterEvidence.Origin.Valid() || laterEvidence.Origin.CaptureId == firstCaptureId) { break; }
-            auto laterClocks = IssueEventClocks(laterEvidence.Receipt, queueSource, laterQueue.FileTime, laterQueue, laterVerifier);
+            auto laterClocks = IssueEventClocks(laterEvidence.Receipt, deliverySource, timedRecord.Timestamp, laterQueue, laterVerifier);
             const auto laterEvidenceId = monitor.QueueEvidenceBundle(std::move(laterEvidence), {}, std::move(laterArrival), std::move(laterClocks));
             if (laterEvidenceId == 0) { break; }
             // Observe two actual owned slots in capture order, then deliver
@@ -3595,12 +3606,13 @@ bool KmonPipelineSelfTest()
             const auto related = QueryTemporalFacts(temporal, {});
             const auto timed = LoadTemporalFactStoreWithReceipts({evidencePath, laterPath}, nullptr, 5000,
                 {std::wstring(unique) + L"\\case-publication-times", std::wstring(unique) + L"\\case-arrival-times",
-                 std::wstring(unique) + L"\\case-event-times"});
+                 std::wstring(unique) + L"\\case-event-times", true});
             const auto timedPage = QueryTemporalFacts(timed, {});
             ok = ok && related.Status == L"ok" && related.TotalPairs == 1 && related.Supported == 1 &&
                 timedPage.Status == L"ok" && monitor.EvidencePublicationReceiptBytes.load() > 0 &&
                 monitor.EvidenceArrivalReceiptBytes.load() > 0 &&
                 monitor.EvidenceEventTimeReceiptBytes.load() > 0 &&
+                timedPage.Decisions.find(L"\"identity\":\"same_ring_record\"") != std::wstring::npos &&
                 (timedPage.Decisions.find(L"\"verifier_sample_order\":\"left_before_right\"") != std::wstring::npos ||
                  timedPage.Decisions.find(L"\"verifier_sample_order\":\"right_before_left\"") != std::wstring::npos) &&
                 (timedPage.Decisions.find(L"\"index_order\":\"left_before_right\"") != std::wstring::npos ||
@@ -3658,10 +3670,12 @@ bool KmonPipelineSelfTest()
                             event.Evidence.at(L"publication_receipt") == L"receipt_budget_exhausted";
                         if (event.Evidence.at(L"evidence_id") == std::to_wstring(id))
                             { reported = committed && event.Evidence.at(L"arrival_receipt") == L"no_matching_admission_sample" &&
-                                event.Evidence.at(L"event_clock_receipt") == L"no_matching_event_clocks"; }
+                                event.Evidence.at(L"event_clock_receipt") == L"no_matching_event_clocks" &&
+                                event.Evidence.at(L"etw_delivery_receipt") == L"event_clock_unavailable"; }
                         if (event.Evidence.at(L"evidence_id") == std::to_wstring(retryId))
                             { retryReported = committed && event.Evidence.at(L"arrival_receipt") == L"receipt_budget_exhausted" &&
-                                event.Evidence.at(L"event_clock_receipt") == L"receipt_budget_exhausted"; }
+                                event.Evidence.at(L"event_clock_receipt") == L"receipt_budget_exhausted" &&
+                                event.Evidence.at(L"etw_delivery_receipt") == L"event_clock_unavailable"; }
                     }
                 }
                 ok = ok && reported && retryReported && noReceipt->EvidenceWritten.load() == 2 && noReceipt->EvidenceFailed.load() == 0 &&

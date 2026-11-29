@@ -23677,10 +23677,12 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             const auto sink = GetStdHandle(stream);
             if (GetFileType(sink) != FILE_TYPE_DISK) { return true; }
             TemporalFactReceiptDirectories candidates;
-            for (size_t i = 2; i + 1 < args.size(); ++i)
+            for (size_t i = 2; i < args.size(); ++i)
             {
-                auto* candidate = directoryOption(ToLower(args[i]), candidates);
-                if (!candidate) { continue; }
+                const auto option = ToLower(args[i]);
+                if (option == L"/etw-deliveries") { candidates.EtwDeliveries = true; }
+                auto* candidate = directoryOption(option, candidates);
+                if (!candidate || i + 1 == args.size()) { continue; }
                 if (!candidate->empty()) { return false; }
                 *candidate = args[i + 1];
             }
@@ -23697,6 +23699,8 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
                     !leases.emplace_back().Hold(sink, EvidenceArrivalPath(candidates.Arrival, args[i]), true)) { return false; }
                 if (!candidates.Event.empty() && bundle &&
                     !leases.emplace_back().Hold(sink, EvidenceEventTimePath(candidates.Event, args[i]), true)) { return false; }
+                if (candidates.EtwDeliveries && !candidates.Event.empty() && bundle &&
+                    !leases.emplace_back().Hold(sink, EvidenceEtwDeliveryPath(candidates.Event, args[i]), true)) { return false; }
             }
             return true;
         };
@@ -23713,6 +23717,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             options = true;
             if (!seen.insert(option).second) { valid = false; }
             else if (option == L"/json") { continue; }
+            else if (option == L"/etw-deliveries") { receipts.EtwDeliveries = true; }
             else if (auto* directory = directoryOption(option, receipts))
             {
                 if (++i == args.size()) { valid = false; continue; }
@@ -23736,10 +23741,10 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             }
             else { valid = false; }
         }
-        if (!valid || paths.size() < 2)
+        if (!valid || paths.size() < 2 || (receipts.EtwDeliveries && receipts.Event.empty()))
         {
             if (!guard(STD_ERROR_HANDLE)) { return 2; }
-            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
+            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory [/etw-deliveries]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
             return 2;
         }
         if (!guard(STD_OUTPUT_HANDLE)) { return 2; }

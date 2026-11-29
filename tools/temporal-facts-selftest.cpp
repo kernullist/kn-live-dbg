@@ -7,6 +7,7 @@
 
 int WriteEventClockFixtures(const wchar_t* directory, const wchar_t* first, const wchar_t* firstProvider,
     const wchar_t* second, const wchar_t* secondProvider);
+int WriteEtwDeliveryFixtures(const wchar_t* directory, const wchar_t* path, const wchar_t* provider);
 
 namespace
 {
@@ -136,9 +137,12 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc == 7 && std::wstring(argv[1]) == L"--write-event-clocks")
         { return WriteEventClockFixtures(argv[2], argv[3], argv[4], argv[5], argv[6]); }
-    if (argc >= 5 && std::wstring(argv[1]) == L"--read-event-clocks")
+    if (argc == 5 && std::wstring(argv[1]) == L"--write-etw-deliveries")
+        { return WriteEtwDeliveryFixtures(argv[2], argv[3], argv[4]); }
+    if (argc >= 5 && (std::wstring(argv[1]) == L"--read-event-clocks" || std::wstring(argv[1]) == L"--read-etw-deliveries"))
     {
-        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, {{}, {}, argv[2]});
+        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000,
+            {{}, {}, argv[2], std::wstring(argv[1]) == L"--read-etw-deliveries"});
         const auto page = QueryTemporalFacts(store, {});
         std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
         return page.Status == L"ok" ? 0 : 1;

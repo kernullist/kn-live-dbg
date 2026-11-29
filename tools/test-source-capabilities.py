@@ -32,6 +32,7 @@ def main():
     assert "optional_local_publication_receipts" in temporal["requirements"] and "publication_order_within_same_publisher_clock" in temporal["limits"]
     assert "optional_local_arrival_receipts" in temporal["requirements"] and "arrival_order_within_same_index_epoch" in temporal["limits"]
     assert "optional_local_event_clock_receipts" in temporal["requirements"] and "source_event_order_requires_independent_clock_evidence" in temporal["limits"]
+    assert "optional_etw_delivery_receipts" in temporal["requirements"] and "etw_delivery_order_within_one_subscriber_epoch_and_generation" in temporal["limits"]
     for capability in data["capabilities"]:
         assert capability["availability"] == "not_probed"
         assert capability["availability_scope"] == "none"

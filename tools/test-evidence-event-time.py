@@ -26,10 +26,10 @@ def compact(value):
     return json.dumps(value, separators=(",", ":")).encode("ascii")
 
 
-def capture(recorder, folder):
+def capture(recorder, folder, *options):
     folder.mkdir()
     before = time.time_ns() // 100
-    info = json.loads(run([recorder, folder]))
+    info = json.loads(run([recorder, folder, *options]))
     after = time.time_ns() // 100
     assert info["system_trace_enable_flags"] == 0
     etl = folder / info["session_id"] / "capture.etl"
@@ -37,8 +37,13 @@ def capture(recorder, folder):
     run([Path(os.environ["SystemRoot"]) / "System32/tracerpt.exe", etl, "-o", xml, "-of", "XML", "-y"], cwd=folder)
     ns = "{http://schemas.microsoft.com/win/2004/08/events/event}"
     providers = runpy.run_path(str(Path(__file__).with_name("test-etl-capture-statement.py")))["provider_guids"]
-    (event,) = [e for e in ET.parse(xml).iter(ns + "Event") if info["provider_id"] in providers(e)]
-    system = event.find(ns + "System")
+    provider = "{" + info["provider_id"].upper() + "}"
+    headers = [decoded_header(ns, e.find(ns + "System"), provider, before, after)
+               for e in ET.parse(xml).iter(ns + "Event") if info["provider_id"] in providers(e)]
+    return [etl, provider], headers
+
+
+def decoded_header(ns, system, provider, before, after):
     rendered = system.find(ns + "TimeCreated").get("SystemTime")
     match = re.fullmatch(r"(.*T\d\d:\d\d:\d\d)\.(\d{1,9})(Z|[+-]\d\d:\d\d)", rendered)
     assert match and not match[2][7:].strip("0"), rendered
@@ -53,16 +58,14 @@ def capture(recorder, folder):
     (unix_time,) = [t for t in times if before - 10_000_000 <= t <= after + 10_000_000]
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc) - datetime(1601, 1, 1, tzinfo=timezone.utc)
     execution = system.find(ns + "Execution")
-    header = dict(filetime=str(unix_time + epoch.days * 86400 * 10_000_000),
-                  provider_guid="{" + info["provider_id"].upper() + "}", pid=execution.get("ProcessID"),
-                  tid=execution.get("ThreadID"), event_id=system.findtext(ns + "EventID"),
-                  version=system.findtext(ns + "Version"), processor=execution.get("ProcessorID"))
-    return [etl, header["provider_guid"]], header
+    return dict(filetime=str(unix_time + epoch.days * 86400 * 10_000_000), provider_guid=provider,
+                pid=execution.get("ProcessID"), tid=execution.get("ThreadID"), event_id=system.findtext(ns + "EventID"),
+                version=system.findtext(ns + "Version"), processor=execution.get("ProcessorID"))
 
 
 def exercise(cli, fixture, recorder, root, previous):
-    first, first_header = capture(recorder, root / "first")
-    second, second_header = capture(recorder, root / "second")
+    first, (first_header,) = capture(recorder, root / "first")
+    second, (second_header,) = capture(recorder, root / "second")
     assert first_header["provider_guid"] != second_header["provider_guid"]
     etls = first + second
     truth = {}

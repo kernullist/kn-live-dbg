@@ -16,7 +16,9 @@
 *.knarrival
 *.knarrival.pending-*
 *.kneventtime
+*.knetwdelivery
 *.kneventtime.pending-*
+*.knetwdelivery.pending-*
 *.knledger
 *.knmcpjournal
 *.knmcpjournal.tmp.*

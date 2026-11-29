@@ -156,13 +156,14 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && std::wstring(argv[2]) == L"--recover-rotation") { return RecoverRotation(argv[1]); }
     const bool rotate = argc == 3 && std::wstring(argv[2]) == L"--rotate";
+    const bool deliveryMarkers = argc == 3 && std::wstring(argv[2]) == L"--delivery-markers";
     const bool timer = argc == 9 && std::wstring(argv[8]) == L"--observe-timer";
     const bool joinArgs = argc == 8 || timer;
     const bool scheduling = joinArgs && std::wstring(argv[2]) == L"--handoff-scheduling";
     const bool probeJoin = scheduling || (joinArgs && std::wstring(argv[2]) == L"--handoff-join");
     const bool measure = probeJoin || (argc == 7 && std::wstring(argv[2]) == L"--handoff");
     handoff::Trial trial;
-    if ((argc != 2 && !rotate && !measure) || (measure && !trial.settings.Parse(argv + 3))) { return 2; }
+    if ((argc != 2 && !rotate && !deliveryMarkers && !measure) || (measure && !trial.settings.Parse(argv + 3))) { return 2; }
     trial.settings.probeJoin = probeJoin;
     trial.settings.observeScheduling = scheduling;
     trial.settings.observeTimer = timer;
@@ -201,7 +202,17 @@ int wmain(int argc, wchar_t** argv)
         if (rotate) { status = OwnerReceipt(receipt, session, true); }
         if (!status) { status = EnableTraceEx2(handle, &provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 5000, nullptr); }
         if (!status && !EventProviderEnabled(registration, TRACE_LEVEL_INFORMATION, 0)) { status = ERROR_NOT_READY; }
-        if (!status)
+        if (!status && deliveryMarkers)
+        {
+            EVENT_DESCRIPTOR descriptor{};
+            descriptor.Level = TRACE_LEVEL_INFORMATION;
+            for (USHORT id = 4101; id <= 4103 && !status; ++id)
+            {
+                descriptor.Id = id;
+                status = EventWrite(registration, &descriptor, 0, nullptr);
+            }
+        }
+        else if (!status)
         {
             status = measure ? trial.Run(registration) : rotate ? WriteRotationMarkers(handle, session, registration, increments) :
                 EventWriteString(registration, TRACE_LEVEL_INFORMATION, 0, L"KnLiveDbg owned capture statement test");

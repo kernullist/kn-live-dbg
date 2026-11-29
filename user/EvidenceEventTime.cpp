@@ -8,6 +8,7 @@
 #include "ThreatIntelSubscriber.h"
 #include <objbase.h>
 #include <evntcons.h>
+#include <tuple>
 
 #pragma comment(lib, "ole32.lib")
 
@@ -158,6 +159,32 @@ namespace
         return "kn.evidence_event_time.v1:" + mcpjson::WideToUtf8(statement);
     }
 
+    std::wstring DeliveryStatement(const std::wstring& epoch, uint64_t generation, uint64_t sequence,
+        const std::wstring& clockHash, const std::wstring& originalHash)
+    {
+        if (!GuidText(epoch) || !generation || !sequence || !KmonHuntHash(clockHash) || !KmonHuntHash(originalHash)) { return {}; }
+        return L"{\"operation\":\"native_etw_ring_admission\",\"subscriber_ring_epoch\":" + mcpjson::Quote(epoch) +
+            L",\"subscriber_generation\":" + N(generation) + L",\"ring_sequence\":" + N(sequence) +
+            L",\"event_clock_receipt_sha256\":" + mcpjson::Quote(clockHash) +
+            L",\"original_bytes_sha256\":" + mcpjson::Quote(originalHash) + L"}";
+    }
+
+    std::wstring DeliveryEnvelope(const std::wstring& statement, const std::wstring& protection)
+    {
+        return L"{\"schema\":\"kn.evidence_etw_delivery.v1\",\"statement\":" + statement +
+            L",\"local_protection\":" + mcpjson::Quote(protection) + L"}";
+    }
+
+    std::string DeliveryMessage(const std::wstring& statement)
+    {
+        return "kn.evidence_etw_delivery.v1:" + mcpjson::WideToUtf8(statement);
+    }
+
+    auto RetainedHeader(const KmonReferenceClock& s)
+    {
+        return std::tie(s.Provider, s.EtwFileTime, s.Pid, s.Tid, s.EventId, s.Version, s.Logger, s.Processor, s.Flags);
+    }
+
     const wchar_t* Order(const KmonClockRead& a, const KmonClockRead& b)
     {
         if (!a.Frequency || !b.Frequency) { return L"unestablished"; }
@@ -188,6 +215,7 @@ KmonReferenceClock EtwReferenceClock(const TiEventRecord& record)
     s.Logger = h.LoggerId;
     s.Processor = h.Processor;
     s.Flags = h.Flags;
+    if (!IsEqualGUID(h.RingEpoch, GUID_NULL) && StringFromGUID2(h.RingEpoch, text, 39)) { s.RingEpoch = text; }
     return s;
 }
 
@@ -209,10 +237,17 @@ std::wstring EvidenceEventTimePath(const std::wstring& directory, const std::wst
     return (std::filesystem::path(directory) / (std::filesystem::path(bundlePath).filename().wstring() + L".kneventtime")).wstring();
 }
 
+std::wstring EvidenceEtwDeliveryPath(const std::wstring& directory, const std::wstring& bundlePath)
+{
+    return (std::filesystem::path(directory) / (std::filesystem::path(bundlePath).filename().wstring() + L".knetwdelivery")).wstring();
+}
+
 const wchar_t* SaveEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& hash, const KmonHuntReceipt& receipt, const IssuedEventClocks& issued, size_t budget, size_t& written)
+    const std::wstring& hash, const KmonHuntReceipt& receipt, const IssuedEventClocks& issued, size_t budget, size_t& written,
+    EtwDeliveryPublication* delivery)
 {
     written = 0;
+    if (delivery) { *delivery = {}; }
     if (issued.ReceiptJson.empty() || !Matches(receipt, issued.Clocks) || issued.ReceiptJson != KmonHuntReceiptJson(receipt))
         { return L"no_matching_event_clocks"; }
     if (!budget) { return L"receipt_budget_exhausted"; }
@@ -221,7 +256,26 @@ const wchar_t* SaveEvidenceEventTime(const std::wstring& directory, const std::w
     const auto protection = ProtectLocalStatement(ProtectedMessage(statement));
     if (protection.empty()) { return L"local_protection_unavailable"; }
     const auto path = directory.empty() ? L"" : EvidenceEventTimePath(directory, bundlePath);
-    return evidence_time_receipt::Write(path, Envelope(statement, protection), budget, written);
+    const auto& source = issued.Clocks.Reference;
+    const bool hasDelivery = source.Kind == KmonReferenceClockKind::EtwHeader && GuidText(source.RingEpoch);
+    ObservationFilePublication publication;
+    const auto status = evidence_time_receipt::Write(path, Envelope(statement, protection), budget, written,
+        delivery && hasDelivery ? &publication : nullptr);
+    if (!written || !delivery) { return status; }
+    delivery->Status = L"no_issued_delivery";
+    if (!hasDelivery) { return status; }
+    try
+    {
+        const auto claim = DeliveryStatement(source.RingEpoch, source.Generation, source.Sequence, publication.BytesSha256, hash);
+        if (claim.empty()) { delivery->Status = L"event_clock_hash_unavailable"; return status; }
+        if (budget == written) { delivery->Status = L"receipt_budget_exhausted"; return status; }
+        const auto seal = ProtectLocalStatement(DeliveryMessage(claim));
+        if (seal.empty()) { delivery->Status = L"local_protection_unavailable"; return status; }
+        delivery->Status = evidence_time_receipt::Write(EvidenceEtwDeliveryPath(directory, bundlePath),
+            DeliveryEnvelope(claim, seal), budget - written, delivery->Bytes);
+    }
+    catch (const std::exception&) { delivery->Status = L"receipt_write_failed"; }
+    return status;
 }
 
 EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std::wstring& bundlePath,
@@ -244,6 +298,69 @@ EvidenceEventTime ReadEvidenceEventTime(const std::wstring& directory, const std
     time.Statement = std::move(raw);
     time.Clocks = std::move(c);
     return time;
+}
+
+EvidenceEtwDelivery ReadEvidenceEtwDelivery(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceEventTime& time)
+{
+    EvidenceEtwDelivery delivery;
+    std::wstring json, raw, seal, epoch, recordedHash, clockHash;
+    size_t bytes = 0;
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceEtwDeliveryPath(directory, bundlePath), json, bytes, delivery.ReceiptSha256))
+        { return delivery; }
+    delivery.Status = L"invalid_receipt";
+    uint64_t generation = 0, sequence = 0;
+    if (bytes != json.size() || !KmonHuntHash(delivery.ReceiptSha256) || !mcpjson::FindRawValue(json, L"statement", &raw) ||
+        !mcpjson::GetString(json, L"local_protection", &seal) || seal.empty() || seal.size() > 8192 ||
+        !mcpjson::GetString(raw, L"subscriber_ring_epoch", &epoch) || !Number(raw, L"subscriber_generation", &generation) ||
+        !Number(raw, L"ring_sequence", &sequence) || !mcpjson::GetString(raw, L"original_bytes_sha256", &recordedHash) ||
+        !mcpjson::GetString(raw, L"event_clock_receipt_sha256", &clockHash) ||
+        raw != DeliveryStatement(epoch, generation, sequence, clockHash, recordedHash) || json != DeliveryEnvelope(raw, seal)) { return delivery; }
+    if (!VerifyLocalStatement(DeliveryMessage(raw), seal)) { delivery.Status = L"local_protection_unverified"; return delivery; }
+    if (recordedHash != originalHash) { delivery.Status = L"original_bytes_mismatch"; return delivery; }
+    if (time.Statement.empty()) { delivery.Status = L"event_clock_unverified"; return delivery; }
+    if (clockHash != time.ReceiptSha256) { delivery.Status = L"event_clock_bytes_mismatch"; return delivery; }
+    const auto& source = time.Clocks.Reference;
+    if (source.Kind != KmonReferenceClockKind::EtwHeader || source.Generation != generation || source.Sequence != sequence)
+        { delivery.Status = L"event_fields_mismatch"; return delivery; }
+    delivery.Status = L"bound";
+    delivery.Epoch = std::move(epoch);
+    delivery.Statement = std::move(raw);
+    return delivery;
+}
+
+bool EtwDeliveryHeadersConflict(const EvidenceEventTime& a, const EvidenceEventTime& b)
+{
+    const auto& x = a.Clocks.Reference;
+    const auto& y = b.Clocks.Reference;
+    return !a.Delivery.Statement.empty() && !b.Delivery.Statement.empty() && a.Clocks.Boot == b.Clocks.Boot &&
+        a.Clocks.Recorder == b.Clocks.Recorder && a.Delivery.Epoch == b.Delivery.Epoch &&
+        x.Generation == y.Generation && x.Sequence == y.Sequence && RetainedHeader(x) != RetainedHeader(y);
+}
+
+std::wstring EvidenceEtwDeliveryRelationJson(const EvidenceEventTime& a, const EvidenceEventTime& b)
+{
+    const wchar_t* identity = L"unestablished";
+    const wchar_t* order = L"unestablished";
+    std::wstring intervening = L"null";
+    if (!a.Delivery.Statement.empty() && !b.Delivery.Statement.empty())
+    {
+        const auto& x = a.Clocks.Reference;
+        const auto& y = b.Clocks.Reference;
+        if (a.Delivery.KeyConflict || b.Delivery.KeyConflict || EtwDeliveryHeadersConflict(a, b)) { identity = L"conflicting_delivery_evidence"; }
+        else if (a.Clocks.Boot != b.Clocks.Boot || a.Clocks.Recorder != b.Clocks.Recorder) { identity = L"different_collector"; }
+        else if (a.Delivery.Epoch != b.Delivery.Epoch) { identity = L"different_ring_epoch"; }
+        else if (x.Generation != y.Generation) { identity = L"different_subscription_generation"; }
+        else if (x.Sequence == y.Sequence) { identity = L"same_ring_record"; order = L"same_position"; }
+        else
+        {
+            identity = L"distinct_ring_records";
+            order = x.Sequence < y.Sequence ? L"left_before_right" : L"right_before_left";
+            intervening = N((std::max)(x.Sequence, y.Sequence) - (std::min)(x.Sequence, y.Sequence) - 1);
+        }
+    }
+    return L"{\"identity\":" + mcpjson::Quote(identity) + L",\"ring_order\":" + mcpjson::Quote(order) +
+        L",\"intervening_sequence_positions\":" + intervening + L"}";
 }
 
 std::wstring EvidenceEventOrderJson(const EvidenceEventTime& left, const EvidenceEventTime& right)

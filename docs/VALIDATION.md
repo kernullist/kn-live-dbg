@@ -7,6 +7,48 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Retained ETW ring deliveries
+
+On 2026-11-29 the Release x64 executable with SHA-256 prefix `e0f17e6a5062`
+read retained references from one Windows host. An owned provider wrote three
+events with distinct descriptor IDs to a private ETL. Windows `tracerpt`
+independently decoded their headers. The fixture processed the same ETL five
+times with the production header decoder and ring sequence assignment. The
+passes exercised repeated delivery of identical input, independent ring
+instances, a second subscription generation and a sequence rollover.
+
+The fixture retained 32 references. Of these, 26 carried delivery receipts.
+All 496 decisions across four pages agreed with the expected subscriber,
+generation, sequence and marker. References from one ring admission shared
+an identity. Reading the very same ETL event a second time yielded a distinct
+admission with the same native header. Missing and re-protected clock files,
+swapped originals, a second recorder and a weaker CNG policy lost their
+delivery binding. A conflicting header for one key flagged all five affected
+observations across the selected input. A subset without the contradictory
+member could verify the original pair again.
+
+The TI callback integration separately exercised two subscriber instances,
+clear, subscription restart, generation rollover, sequence rollover and a
+preassigned input. The KMON
+reference scheduler retained one delivery key on two stack addresses. The
+writer integration recovered that identity from two saved captures of owned
+process memory. A budget allowing only the clock receipt and a collision at
+the delivery destination both preserved the verified clock receipt.
+
+The parent binary at `c23cb1c` and this binary returned identical bytes for
+the tested default, event-clock and combined timing queries without the new
+option. This held for six originals saved by the parent binary. With the new
+option, all 15 pairs reported that their delivery identity was unestablished.
+The English and Korean examples ran under Windows PowerShell and
+PowerShell 7. The reference scheduler passed 22 checks and the console suite
+passed 571. Default MSVC AddressSanitizer initialization stopped on this host.
+With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`, the instrumented native
+fixture wrote 32 references and read 15 pairs, including a corrupt companion
+control. This run used a private ETW provider and in-memory TI callback
+controls. It covers collector delivery identity on this host. Matching a raw
+provider occurrence across different collectors and establishing physical
+target-event order need separate evidence. [Compare ETW ring deliveries](TIMELINE_COMMAND_USAGE.md#find-references-from-one-etw-delivery)
+
 ## KMON execution reference clocks
 
 On 2026-11-29 the Release x64 executable with SHA-256 prefix `5ecd28d2142d`

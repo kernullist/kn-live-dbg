@@ -1892,26 +1892,37 @@ bool KmonReferenceSchedulingIntegrationSelfTest(std::wstring* diagnostics)
         TiEventRecord record;
         record.ProcessId = GetCurrentProcessId();
         record.ThreadId = GetCurrentThreadId();
-        record.Sequence = 1;
         record.Timestamp = ObservationFileTime();
-        record.CallstackAddresses = {base};
+        record.CallstackAddresses = {base, base + 8};
         TiEtwHeader header{};
         header.Provider.Data1 = 1;
         header.SubscriptionGeneration = 1;
         record.EtwHeader = header;
+        TiRingDeliveryEpoch ring;
+        uint64_t nextSequence = 1;
+        ring.Assign(record, nextSequence, true);
         clockMonitor->QueueObservedStack(record, clockMonitor->ObservationAddressSpace());
         check(clockMonitor->ExecutionReferences.empty());
         const auto space = AddressSpaceDescriptor::FromPagingLevels(4);
         clockMonitor->QueueObservedStack(record, space);
         clockMonitor->QueueExecutionReference(base, 0, L"etw_stack_return", identity, record.Timestamp + 1);
-        check(clockMonitor->ExecutionReferences.size() == 1);
+        check(clockMonitor->ExecutionReferences.size() == 2);
+        std::wstring firstEpoch;
         if (!clockMonitor->ExecutionReferences.empty())
         {
             const auto native = clockMonitor->ExecutionReferences.Pop();
+            firstEpoch = native.ReferenceClock.RingEpoch;
             check(native.ReferenceClock.Kind == KmonReferenceClockKind::EtwHeader &&
                 native.ObservedAt == record.Timestamp && native.ObservedMs == native.QueueClock.TickMs &&
-                native.ReferenceClock.Pid == record.ProcessId && native.ReferenceClock.Sequence == record.Sequence);
+                native.ReferenceClock.Pid == record.ProcessId && native.ReferenceClock.Sequence == record.Sequence && !firstEpoch.empty());
         }
+        if (!clockMonitor->ExecutionReferences.empty())
+        {
+            const auto sibling = clockMonitor->ExecutionReferences.Pop();
+            check(sibling.Target == base + 8 && sibling.ReferenceClock.RingEpoch == firstEpoch &&
+                sibling.ReferenceClock.Sequence == record.Sequence && sibling.ObservedAt == record.Timestamp);
+        }
+        else { check(false); }
         record.CallstackAddresses = {base + 16};
         record.EtwHeader.reset();
         clockMonitor->QueueObservedStack(record, space);

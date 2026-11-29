@@ -3,7 +3,10 @@
 #include <Windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <bcrypt.h>
 #include "TiSessionLoss.h"
+
+#pragma comment(lib, "bcrypt.lib")
 
 #include <atomic>
 #include <array>
@@ -32,9 +35,15 @@ struct TiEtwHeader
     uint64_t SubscriptionGeneration = 0;
     uint16_t EventId = 0, Flags = 0, Processor = 0, LoggerId = 0;
     uint8_t Version = 0;
+    GUID RingEpoch{}; // Assigned only when the subscriber admits a native callback.
 
     bool UsesProcessorIndex() const { return (Flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX) != 0; }
-    static TiEtwHeader Capture(const EVENT_RECORD& row, uint64_t generation);
+    static TiEtwHeader Capture(const EVENT_RECORD& row, uint64_t generation)
+    {
+        const auto& h = row.EventHeader;
+        return {h.ProviderId, generation, h.EventDescriptor.Id, h.Flags,
+            static_cast<uint16_t>(GetEventProcessorIndex(&row)), row.BufferContext.LoggerId, h.EventDescriptor.Version};
+    }
 };
 
 struct TiEventRecord
@@ -77,6 +86,38 @@ struct TiEventRecord
 };
 
 std::wstring BuildTiEtwHeaderJson(const std::optional<TiEtwHeader>& header);
+
+// The subscriber serializes assignment with the ring insertion. Copies of a
+// retained record carry the same epoch and sequence across all its references.
+class TiRingDeliveryEpoch
+{
+public:
+    TiRingDeliveryEpoch() { Renew(); }
+    TiRingDeliveryEpoch(const TiRingDeliveryEpoch&) = delete;
+    TiRingDeliveryEpoch& operator=(const TiRingDeliveryEpoch&) = delete;
+    void Renew()
+    {
+        GUID fresh{};
+        Value = BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&fresh), sizeof(fresh),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0 ? fresh : GUID{};
+    }
+    bool Available() const
+    {
+        constexpr GUID empty{};
+        return !IsEqualGUID(Value, empty);
+    }
+    void Assign(TiEventRecord& record, uint64_t& next, bool nativeCallback)
+    {
+        if (record.EtwHeader) { record.EtwHeader->RingEpoch = {}; }
+        if (record.Sequence) { return; }
+        record.Sequence = next++;
+        if (nativeCallback && record.EtwHeader && record.EtwHeader->SubscriptionGeneration)
+            { record.EtwHeader->RingEpoch = Value; }
+        if (!next) { next = 1; Renew(); }
+    }
+private:
+    GUID Value{};
+};
 
 struct TiTraceLifecycle
 {
@@ -276,7 +317,7 @@ private:
     bool DecodeEvent(PEVENT_RECORD eventRecord, TiEventRecord* out);
     bool DecodePayloadViaTdh(PEVENT_RECORD eventRecord, TiEventRecord* out);
     void DecodePayloadAsRawHex(PEVENT_RECORD eventRecord, TiEventRecord* out);
-    void RecordKeep(TiEventRecord&& record);
+    void RecordKeep(TiEventRecord&& record, bool nativeCallback = false);
     void RememberRemovalsLocked(size_t count, bool cleared);
     // Name watches use generation-validated event names without PID promotion.
     bool MatchesWatch(const TiEventRecord& record);
@@ -339,6 +380,7 @@ private:
     TiExcludedCallbacks ExcludedCallbacks;  // protected by RingMutex
     // Never reset on Clear(): timeline cursors remain valid across ring wipes.
     uint64_t NextRingSequence = 1;
+    TiRingDeliveryEpoch RingDelivery;
 
     // Print queue (bounded, drained by '!ti watch' polling).
     mutable std::mutex PrintMutex;

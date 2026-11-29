@@ -4733,6 +4733,43 @@ leave `source_event_order` unestablished. The report preserves the distinction
 through UTC adjustments, recorder restarts and missing QPC reads.
 [Windows QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
+### ETW ring delivery identity
+
+One delivered ETW record can supply several stack references and several KMON
+originals. When the TI subscriber assigns a sequence under its ring lock, it
+copies a random 128-bit ring epoch into the native record. Its identity in
+the retained graph consists of the clock recorder, boot, ring epoch,
+subscription generation and sequence. Reading the ring again preserves all
+five fields. Clearing the ring preserves its epoch and sequence. A new
+subscriber or a sequence rollover gets a fresh epoch. A subscription restart
+advances its generation. Generation rollover also renews the epoch. A caller
+that supplies its own sequence receives no delivery identity.
+
+After publishing the original and its event clock receipt, the KMON writer
+can save a private `<original>.knetwdelivery` companion in `case-event-times`.
+The companion binds its ring epoch, generation and sequence to the SHA-256
+of both complete files using the collecting user's and machine's DPAPI-NG
+policy. A write collision or a depleted budget leaves both earlier publications
+available. Each timing file has a 12 KiB limit and the event clock and
+delivery receipts share the collection's 8 MiB timing allowance.
+
+`/event-times <directory> /etw-deliveries` verifies both receipts. The
+decision's `etw_delivery_relation.identity` gives `same_ring_record` for a
+shared key with matching retained header fields. Two sequences in the same
+epoch and generation give `distinct_ring_records`. Their `ring_order`
+describes the subscriber's assignment order, and `intervening_sequence_positions`
+counts the sequence numbers strictly between them. Diagnosing source loss
+requires the subscriber's coverage observations. Physical source-event order
+still needs independent clock evidence. Windows can deliver records with
+equal or decreasing event timestamps. [Windows ProcessTrace delivery rules](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-processtrace)
+
+When two selected originals bind the same delivery key to different retained
+headers, the store flags every observation with that key before pagination.
+Comparisons involving a flagged key and another verified delivery return
+`conflicting_delivery_evidence`. The individual clock statements are still
+available. A missing or rejected companion leaves the delivery relation
+unestablished. Earlier readers can still verify the original clock receipt.
+
 ## Retained fact graph
 
 `EvidenceGraph` adapts one validated `.kncase` to evidence, recorded process or

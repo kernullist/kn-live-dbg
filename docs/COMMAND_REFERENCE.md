@@ -399,7 +399,7 @@ intent. Receipt reuse never deletes a later replacement. This command is
 offline-only and does not remove committed roots or failure ledgers. See
 [GC policy, audit and interruption semantics](ARCHITECTURE.md#explicit-uncommitted-artifact-gc).
 
-`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
+`KnLiveDbg.exe --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory [/etw-deliveries]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000]
 [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]` evaluates temporal
 candidates across explicit retained observations. Defaults are a 30,000 ms
 recorded gap, 64 pair decisions and a 1,000 ms query budget. The separate input
@@ -451,6 +451,12 @@ the original reference value even when the receipt is missing. Check
 `event_clock_order` gives separate local sample orders and any established
 ETW-source-before-verifier relation. The option reads up to 12 KiB per input.
 [Reference and verifier clocks](ARCHITECTURE.md#kmon-reference-and-verifier-clocks)
+
+Add `/etw-deliveries` to `/event-times <directory>` to compare the native
+ring records that supplied two references. Each decision includes an
+`etw_delivery_relation`, and each observation gives its receipt status and
+any conflicting use of its delivery key in the selected inputs. This reads
+up to 12 KiB more per original. [ETW ring delivery identity](ARCHITECTURE.md#etw-ring-delivery-identity)
 
 `KnLiveDbg.exe --offline !kmon graph <file.kncase|sweep.knsweep> [/node id] [/depth 0..8] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]`
 returns a private `kn.evidence_graph.v1` fact graph for a retained `.kncase` bundle.

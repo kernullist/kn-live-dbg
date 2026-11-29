@@ -148,8 +148,9 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     out.PublicationTimes = publicationTimes;
     out.ArrivalTimes = !directories.Arrival.empty();
     out.EventTimes = !directories.Event.empty();
+    out.EtwDeliveries = directories.EtwDeliveries;
     out.Requested = paths.size();
-    if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000)
+    if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000 || (out.EtwDeliveries && !out.EventTimes))
     { out.State = L"invalid_input_scope"; return out; }
     const auto started = GetTickCount64();
     const auto stop = [&]()
@@ -201,6 +202,19 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
             try { row.Event = ReadEvidenceEventTime(directories.Event, path, byteDigest, row.Bundle.Receipt); }
             catch (const std::exception&) { row.Event.Status = L"receipt_unavailable"; }
         }
+        if (out.EtwDeliveries)
+        {
+            if (stop()) { out.Rows.clear(); return out; }
+            try { row.Event.Delivery = ReadEvidenceEtwDelivery(directories.Event, path, byteDigest, row.Event); }
+            catch (const std::exception&) { row.Event.Delivery.Status = L"receipt_unavailable"; }
+            // A contradictory native header affects every use of this delivery
+            // key in the input, including comparisons displayed on other pages.
+            for (auto& prior : out.Rows)
+            {
+                if (EtwDeliveryHeadersConflict(row.Event, prior.Event))
+                    { row.Event.Delivery.KeyConflict = prior.Event.Delivery.KeyConflict = true; }
+            }
+        }
         out.Rows.push_back(std::move(row));
     }
     if (stop()) { out.Rows.clear(); return out; }
@@ -209,12 +223,14 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     if (publicationTimes) { identity += L"kn.evidence_publication.v1:"; }
     if (out.ArrivalTimes) { identity += L"kn.evidence_arrival.v1:"; }
     if (out.EventTimes) { identity += L"kn.evidence_event_time.v1:"; }
+    if (out.EtwDeliveries) { identity += L"kn.evidence_etw_delivery.v1:"; }
     for (const auto& row : out.Rows)
     {
         identity += row.Id + L":" + row.Digest + L";";
         if (publicationTimes) { identity += row.Publication.Status + L":" + row.Publication.ReceiptSha256 + L";"; }
         if (out.ArrivalTimes) { identity += row.Arrival.Status + L":" + row.Arrival.ReceiptSha256 + L";"; }
         if (out.EventTimes) { identity += row.Event.Status + L":" + row.Event.ReceiptSha256 + L";"; }
+        if (out.EtwDeliveries) { identity += row.Event.Delivery.Status + L":" + row.Event.Delivery.ReceiptSha256 + L";"; }
     }
     out.Digest = Hash(identity);
     if (!Digest(out.Digest)) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
@@ -291,6 +307,7 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
             }
             if (store.ArrivalTimes) { clockOrder += L",\"arrival_order\":" + EvidenceArrivalOrderJson(a.Arrival, b.Arrival); }
             if (store.EventTimes) { clockOrder += L",\"event_clock_order\":" + EvidenceEventOrderJson(a.Event, b.Event); }
+            if (store.EtwDeliveries) { clockOrder += L",\"etw_delivery_relation\":" + EvidenceEtwDeliveryRelationJson(a.Event, b.Event); }
             const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;
@@ -340,6 +357,10 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
                 L",\"event_clock_receipt_status\":" + mcpjson::Quote(row.Event.Status) +
                 L",\"event_clock_receipt_sha256\":" + (row.Event.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Event.ReceiptSha256)) +
                 L",\"event_clocks\":" + (row.Event.Statement.empty() ? L"null" : row.Event.Statement) : L"") +
+            (store.EtwDeliveries ? L",\"etw_delivery_receipt_status\":" + mcpjson::Quote(row.Event.Delivery.Status) +
+                L",\"etw_delivery_receipt_sha256\":" + (row.Event.Delivery.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Event.Delivery.ReceiptSha256)) +
+                L",\"etw_delivery_key_conflict\":" + B(row.Event.Delivery.KeyConflict) +
+                L",\"etw_delivery\":" + (row.Event.Delivery.Statement.empty() ? L"null" : row.Event.Delivery.Statement) : L"") +
             L",\"arrival_tick\":" + N(context.ArrivalMonotonicMs) + L",\"arrival_sequence\":" + N(context.ArrivalSequence) +
             (store.ArrivalTimes ? L",\"arrival_inferred\":" + B(row.Bundle.Receipt.ArrivalInferred) +
                 L",\"arrival_basis\":" + mcpjson::Quote(row.Bundle.Receipt.ArrivalInferred ? L"index_fallback" :

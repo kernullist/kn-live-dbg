@@ -34,6 +34,8 @@ if ($Cli) {
     if ($LASTEXITCODE -ne 0) { throw "Event clock recorder compilation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-event-time.py') --cli $Cli --fixture $program --recorder $recorder
     if ($LASTEXITCODE -ne 0) { throw "Evidence event clock validation failed: $LASTEXITCODE" }
+    & python (Join-Path $PSScriptRoot 'test-etw-deliveries.py') --cli $Cli --fixture $program --recorder $recorder
+    if ($LASTEXITCODE -ne 0) { throw "Evidence ETW delivery validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-arrival.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program

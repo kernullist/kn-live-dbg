@@ -591,6 +591,24 @@ A true `left_source_before_right_verifier` means the left event had already
 reached the collector before the right verifier's clock read. A null leaves
 that order unknown. [Clock origins and comparison rules](ARCHITECTURE.md#kmon-reference-and-verifier-clocks)
 
+### Find references from one ETW delivery
+
+Use the collecting account and installation. Set `$cases` to the originals
+you want to compare and `$logRoot` to their collection directory.
+
+```powershell
+$eventTimes = Join-Path $logRoot 'case-event-times'
+$report = & $exe --offline '!kmon' relate @cases /event-times $eventTimes /etw-deliveries /json | ConvertFrom-Json
+$report.observations | Select-Object id, source_path, etw_delivery_receipt_status, etw_delivery_key_conflict
+$report.decisions | Select-Object -Property left, right -ExpandProperty etw_delivery_relation
+```
+
+`same_ring_record` identifies references from one admission. For distinct
+records, `ring_order` gives the subscriber's order within one generation.
+A receipt from another subscriber or a restart has its own comparison scope.
+If a key has conflicting native headers, check all flagged observations in
+the report. [Delivery identity and verification](ARCHITECTURE.md#etw-ring-delivery-identity)
+
 ## Advanced Compatibility
 
 Advanced commands remain available for scripting, text output, and explicit

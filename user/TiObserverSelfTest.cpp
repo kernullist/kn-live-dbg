@@ -424,6 +424,61 @@ bool TiObserverOwnershipSelfTest(bool native)
         if (resetStats.Trace.Generation != 1 || resetStats.ExcludedCallbacks.Generation != 1 ||
             resetStats.ExcludedCallbacks.Records || resetStats.ExcludedCallbacks.HasLossNotice() || resetStats.EventsReceived ||
             resetStats.LastEventTickMs || resetStats.LatestAssignedSequence != 1) { return false; }
+        if (!IsEqualGUID(ring.front().EtwHeader->RingEpoch, GUID_NULL)) { return false; }
+        feed.ExcludeSelfSnapshot.store(false);
+        FILETIME timestamp{};
+        GetSystemTimeAsFileTime(&timestamp);
+        row.EventHeader.TimeStamp.QuadPart = (uint64_t(timestamp.dwHighDateTime) << 32) | timestamp.dwLowDateTime;
+        deliver(ti, 0, 0);
+        const auto one = feed.Recent(1, true);
+        if (one.size() != 1 || one.front().Sequence != 2 || !one.front().EtwHeader ||
+            one.front().EtwHeader->SubscriptionGeneration != 1 || IsEqualGUID(one.front().EtwHeader->RingEpoch, GUID_NULL)) { return false; }
+        const GUID epoch = one.front().EtwHeader->RingEpoch;
+        {
+            TiSubscriber independent;
+            independent.TraceLifecycle.Generation = 1;
+            independent.ExcludeSelfSnapshot.store(false);
+            independent.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr, OPEN_EXISTING, 0, nullptr);
+            if (independent.LogHandle == INVALID_HANDLE_VALUE) { return false; }
+            row.UserContext = &independent;
+            deliver(ti, 0, 0);
+            deliver(ti, 0, 0);
+            row.UserContext = &feed;
+            const auto peer = independent.Recent(1, true);
+            if (peer.size() != 1 || peer.front().Sequence != one.front().Sequence || peer.front().Timestamp != one.front().Timestamp ||
+                !peer.front().EtwHeader || peer.front().EtwHeader->SubscriptionGeneration != 1 ||
+                IsEqualGUID(peer.front().EtwHeader->RingEpoch, epoch) || IsEqualGUID(peer.front().EtwHeader->RingEpoch, GUID_NULL)) { return false; }
+        }
+        feed.Clear();
+        deliver(ti, 0, 0);
+        const auto cleared = feed.Recent(1, true);
+        if (cleared.size() != 1 || cleared.front().Sequence != 3 || !IsEqualGUID(cleared.front().EtwHeader->RingEpoch, epoch)) { return false; }
+        if (feed.Start(options, &error)) { return false; }
+        feed.ExcludeSelfSnapshot.store(false);
+        deliver(ti, 0, 0);
+        const auto restarted = feed.Recent(1, true);
+        if (restarted.size() != 1 || restarted.front().Sequence != 4 || restarted.front().EtwHeader->SubscriptionGeneration != 2 ||
+            !IsEqualGUID(restarted.front().EtwHeader->RingEpoch, epoch)) { return false; }
+        auto supplied = restarted.front();
+        feed.RecordKeep(std::move(supplied));
+        const auto copied = feed.Recent(1, true);
+        if (copied.size() != 1 || !IsEqualGUID(copied.front().EtwHeader->RingEpoch, GUID_NULL) || feed.PeekNextSequence() != 5) { return false; }
+        feed.NextRingSequence = UINT64_MAX;
+        deliver(ti, 0, 0);
+        deliver(ti, 0, 0);
+        const auto wrapped = feed.Recent(2, true);
+        if (wrapped.size() != 2 || wrapped[0].Sequence != 1 || wrapped[1].Sequence != UINT64_MAX ||
+            !IsEqualGUID(wrapped[1].EtwHeader->RingEpoch, epoch) || IsEqualGUID(wrapped[0].EtwHeader->RingEpoch, epoch) ||
+            IsEqualGUID(wrapped[0].EtwHeader->RingEpoch, GUID_NULL)) { return false; }
+        feed.TraceLifecycle.Generation = UINT64_MAX;
+        if (feed.Start(options, &error)) { return false; }
+        feed.ExcludeSelfSnapshot.store(false);
+        deliver(ti, 0, 0);
+        const auto generationWrap = feed.Recent(1, true);
+        if (generationWrap.size() != 1 || generationWrap[0].Sequence != 2 || generationWrap[0].EtwHeader->SubscriptionGeneration != 1 ||
+            IsEqualGUID(generationWrap[0].EtwHeader->RingEpoch, wrapped[0].EtwHeader->RingEpoch) ||
+            IsEqualGUID(generationWrap[0].EtwHeader->RingEpoch, GUID_NULL)) { return false; }
     }
     TimelineStore timeline;
     const auto ingest = timeline.IngestTiObserverActions(collisions);
