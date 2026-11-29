@@ -5,6 +5,9 @@
 #include <filesystem>
 #include <iostream>
 
+int WriteEventClockFixtures(const wchar_t* directory, const wchar_t* first, const wchar_t* firstProvider,
+    const wchar_t* second, const wchar_t* secondProvider);
+
 namespace
 {
     EvidenceBundle Fixture(uint64_t ordinal)
@@ -131,6 +134,15 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 7 && std::wstring(argv[1]) == L"--write-event-clocks")
+        { return WriteEventClockFixtures(argv[2], argv[3], argv[4], argv[5], argv[6]); }
+    if (argc >= 5 && std::wstring(argv[1]) == L"--read-event-clocks")
+    {
+        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, {{}, {}, argv[2]});
+        const auto page = QueryTemporalFacts(store, {});
+        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
+        return page.Status == L"ok" ? 0 : 1;
+    }
     if (argc == 4 && std::wstring(argv[1]) == L"--write-arrivals") { return WriteArrivalFixtures(argv[2], argv[3]); }
     if (argc >= 5 && std::wstring(argv[1]) == L"--read-arrivals")
     {

@@ -515,7 +515,7 @@ private:
         const ObservationIdentity& identity, const ObservationReader& reader);
     void QueueExecutionReference(uint64_t target, uint64_t slot, const std::wstring& role,
         const ObservationIdentity& identity = {}, uint64_t observedAt = 0,
-        const std::vector<ObservationAnchor>& anchors = {}, uint64_t expectedPeb = 0);
+        const std::vector<ObservationAnchor>& anchors = {}, uint64_t expectedPeb = 0, KmonReferenceClock clock = {});
     void ScanExecutionReferences(size_t maxCount = 32, uint64_t budgetMs = 100, bool finalDrain = false);
     void DrainExecutionReferences(DeviceClient* device, SymbolEngine* symbols, size_t maxCount, uint64_t budgetMs, bool finalDrain);
     static bool ResolveObservationProcess(DeviceClient& device, SymbolEngine& symbols,
@@ -527,7 +527,7 @@ private:
         const std::vector<std::pair<uint64_t, uint32_t>>& modules, bool inventoryComplete);
     void ScanUserCallbackSurfaces(const ObservationIdentity& identity,
         const std::vector<std::pair<uint64_t, uint32_t>>& modules);
-    void QueueObservedStack(const TiEventRecord& record);
+    void QueueObservedStack(const TiEventRecord& record, const AddressSpaceDescriptor& space);
     uint64_t ObserveExecutableRegion(ExecutableRegionObservation observation);
     void ScanUserRegionCatalog(HANDLE process, const ObservationIdentity& identity,
         const struct ProcessVadScanResult& vad,
@@ -699,9 +699,11 @@ private:
         uint64_t Id = 0;
         EvidenceBundle Bundle;
         IssuedEvidenceArrival Arrival;
+        IssuedEventClocks EventClocks;
         KmonPublicationStamp Publication;
     };
-    uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {}, IssuedEvidenceArrival arrival = {});
+    uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {}, IssuedEvidenceArrival arrival = {},
+        IssuedEventClocks eventClocks = {});
     struct CapturedIrp
     {
         std::wstring CollectionId;
@@ -791,6 +793,7 @@ private:
     std::atomic<uint64_t> EvidenceBytes{0};
     std::atomic<size_t> EvidencePublicationReceiptBytes{0};
     std::atomic<size_t> EvidenceArrivalReceiptBytes{0};
+    std::atomic<size_t> EvidenceEventTimeReceiptBytes{0};
     std::atomic<uint64_t> EvidenceLedgerFailed{0};
     KmonWorkQueue<TiEventRecord> CollectedTi{2048};
     KmonWorkQueue<TimelineEvent> CollectedLive{2048};

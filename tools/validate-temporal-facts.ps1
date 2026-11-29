@@ -13,8 +13,8 @@ if ($Sanitize) {
     $flags += ' /fsanitize=address /Zi'
     Copy-Item -LiteralPath $validationEnvironment.AsanRuntimePath -Destination $output -Force
 }
-$sources = @('tools\temporal-facts-selftest.cpp', 'user\TemporalFactStore.cpp', 'user\EvidencePublication.cpp', 'user\EvidenceArrival.cpp',
-    'user\SnapshotBootReceipt.cpp', 'user\EvidenceBundle.cpp', 'user\AnalystSnapshot.cpp') |
+$sources = @('tools\temporal-facts-selftest.cpp', 'tools\temporal-event-clock-fixture.cpp', 'user\TemporalFactStore.cpp', 'user\EvidencePublication.cpp', 'user\EvidenceArrival.cpp',
+    'user\EvidenceEventTime.cpp', 'user\SnapshotBootReceipt.cpp', 'user\EvidenceBundle.cpp', 'user\AnalystSnapshot.cpp') |
     ForEach-Object { '"' + (Join-Path $repo $_) + '"' }
 $command = 'call "{0}" >nul && cl /nologo /std:c++17 /EHsc /W4 /WX /DWIN32_LEAN_AND_MEAN /DNOMINMAX {1} {2} /Fe:"{3}" /Fo:"{4}" /Fd:"{4}temporal.pdb" /link /INCREMENTAL:NO' -f $validationEnvironment.VcVarsPath, $flags, ($sources -join ' '), $program, ($output.Replace('\', '/') + '/')
 $batch = Join-Path $output 'compile.cmd'
@@ -26,6 +26,14 @@ if ($Cli) { $oracleArgs += @('--cli', (Resolve-Path -LiteralPath $Cli).Path) }
 & python @oracleArgs
 if ($LASTEXITCODE -ne 0) { throw "Temporal facts validation failed: $LASTEXITCODE" }
 if ($Cli) {
+    $recorder = Join-Path $output 'event-clock-recorder.exe'
+    $recorderCommand = 'call "{0}" >nul && cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /MD /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX "{1}" /Fe:"{2}" /Fo:"{3}" /link /INCREMENTAL:NO' -f $validationEnvironment.VcVarsPath, (Join-Path $PSScriptRoot 'etl-statement-capture.cpp'), $recorder, ($output.Replace('\', '/') + '/')
+    $recorderBatch = Join-Path $output 'compile-event-recorder.cmd'
+    Set-Content -LiteralPath $recorderBatch -Value (@('@echo off', $recorderCommand, 'exit /b %errorlevel%') -join [Environment]::NewLine) -Encoding ascii
+    & $recorderBatch
+    if ($LASTEXITCODE -ne 0) { throw "Event clock recorder compilation failed: $LASTEXITCODE" }
+    & python (Join-Path $PSScriptRoot 'test-evidence-event-time.py') --cli $Cli --fixture $program --recorder $recorder
+    if ($LASTEXITCODE -ne 0) { throw "Evidence event clock validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-arrival.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program

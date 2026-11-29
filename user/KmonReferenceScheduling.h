@@ -2,6 +2,7 @@
 
 #include "ObservationModel.h"
 #include "KmonCaptureScheduling.h"
+#include "EvidenceEventTime.h"
 #include <deque>
 #include <memory>
 #include <set>
@@ -13,6 +14,8 @@ struct KmonExecutionReferenceWork
     std::wstring Role;
     std::vector<ObservationAnchor> Anchors;
     uint64_t ExpectedPeb = 0;
+    KmonReferenceClock ReferenceClock;
+    KmonClockRead QueueClock;
 };
 
 enum class KmonReferenceAdmission { Queued, Duplicate, Cooldown, GlobalLimit, SubjectLimit, SubjectRoleLimit, RoleLimit, Invalid };

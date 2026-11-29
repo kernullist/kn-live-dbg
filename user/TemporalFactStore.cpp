@@ -137,10 +137,17 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const std::wstring& receiptDirectory,
     const std::wstring& arrivalDirectory)
 {
+    return LoadTemporalFactStoreWithReceipts(paths, cancellation, timeBudgetMs, {receiptDirectory, arrivalDirectory, {}});
+}
+
+TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>& paths,
+    const std::atomic<bool>* cancellation, uint64_t timeBudgetMs, const TemporalFactReceiptDirectories& directories)
+{
     TemporalFactStore out;
-    const bool publicationTimes = !receiptDirectory.empty();
+    const bool publicationTimes = !directories.Publication.empty();
     out.PublicationTimes = publicationTimes;
-    out.ArrivalTimes = !arrivalDirectory.empty();
+    out.ArrivalTimes = !directories.Arrival.empty();
+    out.EventTimes = !directories.Event.empty();
     out.Requested = paths.size();
     if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000)
     { out.State = L"invalid_input_scope"; return out; }
@@ -162,7 +169,7 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
         std::wstring byteDigest;
         FILE_ID_INFO fileId{};
         if (!LoadEvidenceBundle(path, &row.Bundle, nullptr, &row.Digest, EvidenceBundleMaxJsonBytes, &read,
-            publicationTimes || out.ArrivalTimes ? &byteDigest : nullptr, publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
+            publicationTimes || out.ArrivalTimes || out.EventTimes ? &byteDigest : nullptr, publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
         { out.State = L"input_unavailable_or_corrupt"; out.Issue = L"input:" + std::to_wstring(out.Rows.size()); out.Rows.clear(); return out; }
         bytes += read;
         if (bytes > MaximumBundles * EvidenceBundleMaxJsonBytes)
@@ -179,14 +186,20 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
         if (publicationTimes)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Publication = ReadEvidencePublication(receiptDirectory, path, byteDigest, fileId); }
+            try { row.Publication = ReadEvidencePublication(directories.Publication, path, byteDigest, fileId); }
             catch (const std::exception&) { row.Publication.Status = L"receipt_unavailable"; }
         }
         if (out.ArrivalTimes)
         {
             if (stop()) { out.Rows.clear(); return out; }
-            try { row.Arrival = ReadEvidenceArrival(arrivalDirectory, path, byteDigest, row.Bundle.Receipt); }
+            try { row.Arrival = ReadEvidenceArrival(directories.Arrival, path, byteDigest, row.Bundle.Receipt); }
             catch (const std::exception&) { row.Arrival.Status = L"receipt_unavailable"; }
+        }
+        if (out.EventTimes)
+        {
+            if (stop()) { out.Rows.clear(); return out; }
+            try { row.Event = ReadEvidenceEventTime(directories.Event, path, byteDigest, row.Bundle.Receipt); }
+            catch (const std::exception&) { row.Event.Status = L"receipt_unavailable"; }
         }
         out.Rows.push_back(std::move(row));
     }
@@ -195,11 +208,13 @@ TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
     std::wstring identity = std::wstring(Policy) + L":";
     if (publicationTimes) { identity += L"kn.evidence_publication.v1:"; }
     if (out.ArrivalTimes) { identity += L"kn.evidence_arrival.v1:"; }
+    if (out.EventTimes) { identity += L"kn.evidence_event_time.v1:"; }
     for (const auto& row : out.Rows)
     {
         identity += row.Id + L":" + row.Digest + L";";
         if (publicationTimes) { identity += row.Publication.Status + L":" + row.Publication.ReceiptSha256 + L";"; }
         if (out.ArrivalTimes) { identity += row.Arrival.Status + L":" + row.Arrival.ReceiptSha256 + L";"; }
+        if (out.EventTimes) { identity += row.Event.Status + L":" + row.Event.ReceiptSha256 + L";"; }
     }
     out.Digest = Hash(identity);
     if (!Digest(out.Digest)) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
@@ -275,6 +290,7 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
                 clockOrder += L",\"publication_order\":" + mcpjson::Quote(EvidencePublicationOrder(a.Publication, b.Publication));
             }
             if (store.ArrivalTimes) { clockOrder += L",\"arrival_order\":" + EvidenceArrivalOrderJson(a.Arrival, b.Arrival); }
+            if (store.EventTimes) { clockOrder += L",\"event_clock_order\":" + EvidenceEventOrderJson(a.Event, b.Event); }
             const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;
@@ -320,6 +336,10 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
             L",\"reference_representation\":\"normalized_legacy_compatible\"" +
             L",\"capture_begin_tick\":" + N(row.Bundle.CaptureStartedMs) + L",\"capture_end_tick\":" + N(row.Bundle.CaptureEndedMs) +
             L",\"event_filetime\":" + N(context.Timestamp) + L",\"event_tick\":" + N(context.MonotonicMs) +
+            (store.EventTimes ? L",\"reference_filetime\":" + N(row.Bundle.Receipt.Reference.ReferenceTimestamp) +
+                L",\"event_clock_receipt_status\":" + mcpjson::Quote(row.Event.Status) +
+                L",\"event_clock_receipt_sha256\":" + (row.Event.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Event.ReceiptSha256)) +
+                L",\"event_clocks\":" + (row.Event.Statement.empty() ? L"null" : row.Event.Statement) : L"") +
             L",\"arrival_tick\":" + N(context.ArrivalMonotonicMs) + L",\"arrival_sequence\":" + N(context.ArrivalSequence) +
             (store.ArrivalTimes ? L",\"arrival_inferred\":" + B(row.Bundle.Receipt.ArrivalInferred) +
                 L",\"arrival_basis\":" + mcpjson::Quote(row.Bundle.Receipt.ArrivalInferred ? L"index_fallback" :

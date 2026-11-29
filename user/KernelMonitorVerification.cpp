@@ -1190,7 +1190,7 @@ bool KmonLoadedImageAllocation(HANDLE process, uint64_t address, const std::vect
 
 void KernelMonitor::QueueExecutionReference(uint64_t target, uint64_t slot,
     const std::wstring& role, const ObservationIdentity& identity, uint64_t observedAt,
-    const std::vector<ObservationAnchor>& anchors, uint64_t expectedPeb)
+    const std::vector<ObservationAnchor>& anchors, uint64_t expectedPeb, KmonReferenceClock clock)
 {
     if ((target == 0 && !KmonPageRole(role)) || anchors.size() > 8)
     {
@@ -1201,8 +1201,15 @@ void KernelMonitor::QueueExecutionReference(uint64_t target, uint64_t slot,
     {
         actual.BootId = ObservationBootId();
     }
-    const auto admitted = ExecutionReferences.Admit({target, slot, observedAt == 0 ? ObservationFileTime() : observedAt,
-        GetTickCount64(), actual, role, anchors, expectedPeb});
+    const auto queueClock = ReadKmonClock();
+    if (!observedAt)
+    {
+        clock = {};
+        clock.Kind = KmonReferenceClockKind::Queue;
+        observedAt = queueClock.FileTime;
+    }
+    const auto admitted = ExecutionReferences.Admit({target, slot, observedAt, queueClock.TickMs, actual, role, anchors, expectedPeb,
+        std::move(clock), queueClock});
     if (admitted == KmonReferenceAdmission::Duplicate || admitted == KmonReferenceAdmission::Cooldown) { return; }
     if (admitted != KmonReferenceAdmission::Queued)
     {
@@ -1521,7 +1528,13 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
         size_t captures = 0;
         size_t acceptedReferences = 0;
         bool referenceSnapshotValid = !chain.ReferenceChecked || chain.ReferenceStable;
-        std::vector<std::pair<size_t, KmonHuntReference>> pendingReferences;
+        struct PendingReference
+        {
+            size_t Hop;
+            KmonHuntReference Reference;
+            KmonClockRead Verifier;
+        };
+        std::vector<PendingReference> pendingReferences;
         std::map<size_t, EvidenceSpan> evidencePages;
         for (size_t i = 0; i < chain.Hops.size(); ++i)
         {
@@ -1624,8 +1637,9 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     reference.Context.PfnKnown = executableBefore && executableAfter;
                     reference.Context.Pfn = afterMapping.PhysicalAddress >> 12;
                 }
-                reference.Context.Timestamp = ObservationFileTime();
-                reference.Context.MonotonicMs = GetTickCount64();
+                const auto verifier = ReadKmonClock();
+                reference.Context.Timestamp = verifier.FileTime;
+                reference.Context.MonotonicMs = verifier.TickMs;
                 if (comparable)
                 {
                     ExecutableRegionObservation observation;
@@ -1650,7 +1664,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 evidencePages.emplace(i, EvidenceSpan{base, 4096, L"target_page",
                     pageCaptured ? L"valid" : (pageAttempted ? L"read_failed" : L"skipped"),
                     pageCaptured ? std::move(page) : std::vector<uint8_t>{}});
-                pendingReferences.emplace_back(i, std::move(reference));
+                pendingReferences.push_back({i, std::move(reference), verifier});
             }
         }
         std::vector<EvidenceSpan> confirmedReads;
@@ -1703,14 +1717,14 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
             std::lock_guard<std::mutex> lock(HuntMutex);
             for (auto& pending : pendingReferences)
             {
-                auto& reference = pending.second;
+                auto& reference = pending.Reference;
                 reference.Context.AddressSpace = device->AddressSpace();
                 KmonHuntReceipt receipt;
                 IssuedEvidenceArrival arrival;
                 reference.Id = ObserveEvidenceArrival(HuntIndex, reference, receipt, arrival);
                 if (!receipt.Disposition.empty())
                 {
-                    event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_hunt_receipt"] =
+                    event.Evidence[L"hop_" + std::to_wstring(pending.Hop) + L"_hunt_receipt"] =
                         arrival.ReceiptJson.empty() ? KmonHuntReceiptJson(receipt) : arrival.ReceiptJson;
                     EvidenceBundle bundle;
                     bundle.Receipt = receipt;
@@ -1720,15 +1734,16 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     bundle.ReferenceConsistent = true;
                     bundle.CaptureTruncated = evidenceTruncated;
                     bundle.Spans = confirmedReads;
-                    bundle.Spans.push_back(evidencePages.at(pending.first));
+                    bundle.Spans.push_back(evidencePages.at(pending.Hop));
                     BindEvidenceOrigin(bundle, captureId, captureNativeEpoch, device->ObservationEpoch());
-                    event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_bundle_queued_id"] =
-                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true}, std::move(arrival)));
+                    auto clocks = IssueEventClocks(receipt, work.ReferenceClock, work.ObservedAt, work.QueueClock, pending.Verifier);
+                    event.Evidence[L"hop_" + std::to_wstring(pending.Hop) + L"_bundle_queued_id"] =
+                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true}, std::move(arrival), std::move(clocks)));
                 }
                 if (reference.Id != 0)
                 {
                     ++acceptedReferences;
-                    event.Evidence[L"hop_" + std::to_wstring(pending.first) + L"_hunt_reference"] = KmonHuntReferenceJson(receipt.Reference);
+                    event.Evidence[L"hop_" + std::to_wstring(pending.Hop) + L"_hunt_reference"] = KmonHuntReferenceJson(receipt.Reference);
                 }
             }
         }
@@ -1872,6 +1887,49 @@ bool KmonReferenceSchedulingIntegrationSelfTest(std::wstring* diagnostics)
     check(VirtualProtect(memory + 2 * 4096, 4096, PAGE_READWRITE | PAGE_GUARD, &previous) != FALSE);
     const auto identity = ObserveProcessIdentity(GetCurrentProcessId(), GetCurrentProcess());
     check(identity.HasCanonicalKey());
+    {
+        auto clockMonitor = std::make_unique<KernelMonitor>();
+        TiEventRecord record;
+        record.ProcessId = GetCurrentProcessId();
+        record.ThreadId = GetCurrentThreadId();
+        record.Sequence = 1;
+        record.Timestamp = ObservationFileTime();
+        record.CallstackAddresses = {base};
+        TiEtwHeader header{};
+        header.Provider.Data1 = 1;
+        header.SubscriptionGeneration = 1;
+        record.EtwHeader = header;
+        clockMonitor->QueueObservedStack(record, clockMonitor->ObservationAddressSpace());
+        check(clockMonitor->ExecutionReferences.empty());
+        const auto space = AddressSpaceDescriptor::FromPagingLevels(4);
+        clockMonitor->QueueObservedStack(record, space);
+        clockMonitor->QueueExecutionReference(base, 0, L"etw_stack_return", identity, record.Timestamp + 1);
+        check(clockMonitor->ExecutionReferences.size() == 1);
+        if (!clockMonitor->ExecutionReferences.empty())
+        {
+            const auto native = clockMonitor->ExecutionReferences.Pop();
+            check(native.ReferenceClock.Kind == KmonReferenceClockKind::EtwHeader &&
+                native.ObservedAt == record.Timestamp && native.ObservedMs == native.QueueClock.TickMs &&
+                native.ReferenceClock.Pid == record.ProcessId && native.ReferenceClock.Sequence == record.Sequence);
+        }
+        record.CallstackAddresses = {base + 16};
+        record.EtwHeader.reset();
+        clockMonitor->QueueObservedStack(record, space);
+        if (!clockMonitor->ExecutionReferences.empty())
+        {
+            const auto supplied = clockMonitor->ExecutionReferences.Pop();
+            check(supplied.ReferenceClock.Kind == KmonReferenceClockKind::Supplied && supplied.ObservedAt == record.Timestamp);
+        }
+        else { check(false); }
+        clockMonitor->QueueExecutionReference(base + 32, 0, L"etw_stack_return", identity);
+        if (!clockMonitor->ExecutionReferences.empty())
+        {
+            const auto queued = clockMonitor->ExecutionReferences.Pop();
+            check(queued.ReferenceClock.Kind == KmonReferenceClockKind::Queue &&
+                queued.ObservedAt == queued.QueueClock.FileTime && queued.ObservedMs == queued.QueueClock.TickMs);
+        }
+        else { check(false); }
+    }
     DeviceClient absent;
     SymbolEngine symbols;
     KernelMonitor monitor;

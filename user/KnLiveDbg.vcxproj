@@ -155,6 +155,7 @@
     <ClCompile Include="EvidenceBundle.cpp" />
     <ClCompile Include="EvidencePublication.cpp" />
     <ClCompile Include="EvidenceArrival.cpp" />
+    <ClCompile Include="EvidenceEventTime.cpp" />
     <ClCompile Include="EvidenceInvestigation.cpp" />
     <ClCompile Include="EvidenceInventory.cpp" />
     <ClCompile Include="EvidenceJournal.cpp" />
@@ -299,6 +300,7 @@
     <ClInclude Include="EvidenceBundle.h" />
     <ClInclude Include="EvidencePublication.h" />
     <ClInclude Include="EvidenceArrival.h" />
+    <ClInclude Include="EvidenceEventTime.h" />
     <ClInclude Include="EvidenceTimeReceipt.h" />
     <ClInclude Include="EvidenceInvestigation.h" />
     <ClInclude Include="EvidenceInventory.h" />

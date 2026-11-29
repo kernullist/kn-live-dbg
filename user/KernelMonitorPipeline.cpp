@@ -216,6 +216,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceBytes.store(0);
     EvidencePublicationReceiptBytes.store(0);
     EvidenceArrivalReceiptBytes.store(0);
+    EvidenceEventTimeReceiptBytes.store(0);
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     CapturedRegions.Reset();
@@ -994,7 +995,8 @@ void KernelMonitor::BindEvidenceOrigin(EvidenceBundle& bundle, const std::wstrin
     bundle.Origin = {EvidenceCollectorScope, captureId, boot, nativeEpochBefore};
 }
 
-uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition, IssuedEvidenceArrival arrival)
+uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition, IssuedEvidenceArrival arrival,
+    IssuedEventClocks eventClocks)
 {
     KmonPublicationAdmission admission{PublicationTimings, KmonPublicationFamily::Evidence};
     CapturedEvidence evidence;
@@ -1004,6 +1006,7 @@ uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisiti
     if (bundle.Origin.CollectorScope != EvidenceCollectorScope) { bundle.Origin = {}; }
     evidence.Bundle = std::move(bundle);
     evidence.Arrival = std::move(arrival);
+    evidence.EventClocks = std::move(eventClocks);
     const uint64_t id = evidence.Id;
     evidence.Publication = {acquisition, GetTickCount64(), true};
     if (!CapturedEvidenceBundles.Push(std::move(evidence))) { EvidenceDropped.fetch_add(1); return 0; }
@@ -1736,6 +1739,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         std::wstring failure = L"invalid_bundle_or_session_byte_budget";
         const wchar_t* receiptStatus = L"original_not_published";
         const wchar_t* arrivalStatus = L"original_not_published";
+        const wchar_t* clockStatus = L"original_not_published";
         if (!error && !json.empty() && bytes <= 128ull * 1024 * 1024 - EvidenceBytes.load())
         {
             ObservationFilePublication publication;
@@ -1767,6 +1771,16 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
                 }
                 catch (...) { arrivalStatus = L"receipt_write_failed"; }
                 EvidenceArrivalReceiptBytes.fetch_add(arrivalBytes);
+                size_t clockBytes = 0;
+                try
+                {
+                    const auto receipts = std::filesystem::path(directory) / L"case-event-times";
+                    const auto spent = (std::min)(EvidenceEventTimeReceiptBytes.load(), EvidenceReceiptBudget);
+                    clockStatus = SaveEvidenceEventTime(receipts.wstring(), path.wstring(), publication.BytesSha256,
+                        evidence.Bundle.Receipt, evidence.EventClocks, EvidenceReceiptBudget - spent, clockBytes);
+                }
+                catch (...) { clockStatus = L"receipt_write_failed"; }
+                EvidenceEventTimeReceiptBytes.fetch_add(clockBytes);
             }
         }
         KmonEvent event;
@@ -1780,6 +1794,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         event.Evidence[L"persistence"] = written ? L"committed" : L"failed";
         event.Evidence[L"publication_receipt"] = receiptStatus;
         event.Evidence[L"arrival_receipt"] = arrivalStatus;
+        event.Evidence[L"event_clock_receipt"] = clockStatus;
         event.Evidence[L"failure"] = written ? L"" : failure;
         PipelineEvents.Push(std::move(event));
     }
@@ -3486,8 +3501,8 @@ bool KmonPipelineSelfTest()
             ownedEvidence.CaptureStartedMs = GetTickCount64();
             KmonHuntReference ownedReference;
             ownedReference.Context.Identity = identity;
-            ownedReference.Context.MonotonicMs = GetTickCount64();
-            ownedReference.Context.Timestamp = ObservationFileTime();
+            const auto firstQueue = ReadKmonClock();
+            ownedReference.ReferenceTimestamp = firstQueue.FileTime;
             ownedReference.Context.Source = L"owned_pointer_fixture";
             ownedReference.Context.DependencyGroup = L"owned_fixture_memory";
             ownedReference.Context.Ownership = CodeOwnership::UnownedExecutable;
@@ -3504,6 +3519,9 @@ bool KmonPipelineSelfTest()
                 {ownedReference.Slot, 8, L"pointer_slot", L"valid", ownedSlot}};
             ownedEvidence.CaptureEndedMs = GetTickCount64();
             ownedEvidence.ReferenceConsistent = true;
+            const auto firstVerifier = ReadKmonClock();
+            ownedReference.Context.MonotonicMs = firstVerifier.TickMs;
+            ownedReference.Context.Timestamp = firstVerifier.FileTime;
             const auto earlierOwnedReference = ownedReference;
             IssuedEvidenceArrival firstArrival;
             if (ObserveEvidenceArrival(monitor.HuntIndex, ownedReference, ownedEvidence.Receipt, firstArrival) == 0) { break; }
@@ -3513,10 +3531,14 @@ bool KmonPipelineSelfTest()
             auto changedConnection = ownedEvidence;
             monitor.BindEvidenceOrigin(changedConnection, NewEvidenceScope(), 7, 8);
             if (!changedConnection.Origin.Empty()) { break; }
-            const uint64_t evidenceId = monitor.QueueEvidenceBundle(std::move(ownedEvidence), {}, firstArrival);
+            KmonReferenceClock queueSource;
+            queueSource.Kind = KmonReferenceClockKind::Queue;
+            const auto firstClocks = IssueEventClocks(ownedEvidence.Receipt, queueSource, firstQueue.FileTime, firstQueue, firstVerifier);
+            const uint64_t evidenceId = monitor.QueueEvidenceBundle(std::move(ownedEvidence), {}, firstArrival, firstClocks);
             if (evidenceId == 0) { break; }
             EvidenceBundle laterEvidence;
             laterEvidence.Acquisition = L"local_user_reader";
+            const auto laterQueue = ReadKmonClock();
             laterEvidence.CaptureStartedMs = GetTickCount64();
             if (!ReadProcessMemory(GetCurrentProcess(), allocation, ownedHead.data(), ownedHead.size(), &headRead) || headRead != ownedHead.size() ||
                 !ReadProcessMemory(GetCurrentProcess(), &pointer, ownedSlot.data(), ownedSlot.size(), &slotRead) || slotRead != ownedSlot.size()) { break; }
@@ -3524,13 +3546,16 @@ bool KmonPipelineSelfTest()
                 {ownedReference.Slot, 8, L"pointer_slot", L"valid", ownedSlot}};
             laterEvidence.CaptureEndedMs = GetTickCount64();
             laterEvidence.ReferenceConsistent = true;
-            ownedReference.Context.MonotonicMs = laterEvidence.CaptureEndedMs;
-            ownedReference.Context.Timestamp = ObservationFileTime();
+            const auto laterVerifier = ReadKmonClock();
+            ownedReference.ReferenceTimestamp = laterQueue.FileTime;
+            ownedReference.Context.MonotonicMs = laterVerifier.TickMs;
+            ownedReference.Context.Timestamp = laterVerifier.FileTime;
             IssuedEvidenceArrival laterArrival;
             if (ObserveEvidenceArrival(monitor.HuntIndex, ownedReference, laterEvidence.Receipt, laterArrival) == 0) { break; }
             monitor.BindEvidenceOrigin(laterEvidence, NewEvidenceScope(), 0, 0);
             if (!laterEvidence.Origin.Valid() || laterEvidence.Origin.CaptureId == firstCaptureId) { break; }
-            const auto laterEvidenceId = monitor.QueueEvidenceBundle(std::move(laterEvidence), {}, std::move(laterArrival));
+            auto laterClocks = IssueEventClocks(laterEvidence.Receipt, queueSource, laterQueue.FileTime, laterQueue, laterVerifier);
+            const auto laterEvidenceId = monitor.QueueEvidenceBundle(std::move(laterEvidence), {}, std::move(laterArrival), std::move(laterClocks));
             if (laterEvidenceId == 0) { break; }
             // Observe two actual owned slots in capture order, then deliver
             // their observations in reverse. Await the clock condition itself;
@@ -3568,12 +3593,16 @@ bool KmonPipelineSelfTest()
                 std::to_wstring(monitor.EvidenceCollectionEpoch.load()) + L"-" + std::to_wstring(laterEvidenceId) + L".kncase";
             const auto temporal = LoadTemporalFactStore({evidencePath, laterPath});
             const auto related = QueryTemporalFacts(temporal, {});
-            const auto timed = LoadTemporalFactStore({evidencePath, laterPath}, nullptr, 5000, std::wstring(unique) + L"\\case-publication-times",
-                std::wstring(unique) + L"\\case-arrival-times");
+            const auto timed = LoadTemporalFactStoreWithReceipts({evidencePath, laterPath}, nullptr, 5000,
+                {std::wstring(unique) + L"\\case-publication-times", std::wstring(unique) + L"\\case-arrival-times",
+                 std::wstring(unique) + L"\\case-event-times"});
             const auto timedPage = QueryTemporalFacts(timed, {});
             ok = ok && related.Status == L"ok" && related.TotalPairs == 1 && related.Supported == 1 &&
                 timedPage.Status == L"ok" && monitor.EvidencePublicationReceiptBytes.load() > 0 &&
                 monitor.EvidenceArrivalReceiptBytes.load() > 0 &&
+                monitor.EvidenceEventTimeReceiptBytes.load() > 0 &&
+                (timedPage.Decisions.find(L"\"verifier_sample_order\":\"left_before_right\"") != std::wstring::npos ||
+                 timedPage.Decisions.find(L"\"verifier_sample_order\":\"right_before_left\"") != std::wstring::npos) &&
                 (timedPage.Decisions.find(L"\"index_order\":\"left_before_right\"") != std::wstring::npos ||
                  timedPage.Decisions.find(L"\"index_order\":\"right_before_left\"") != std::wstring::npos) &&
                 (timedPage.Decisions.find(L"\"publication_order\":\"left_before_right\"") != std::wstring::npos ||
@@ -3582,6 +3611,12 @@ bool KmonPipelineSelfTest()
                 monitor.EvidenceLedgerFailed.load() == 0 && LoadEvidenceBundle(evidencePath, &recovered, &recoveryError) &&
                 recovered.Origin.Valid() && recovered.Origin.CollectorScope == monitor.EvidenceCollectorScope &&
                 ReplayEvidence(recovered).ReferenceReached && ReplayEvidence(recovered).Gaps.empty();
+            if (!ok)
+            {
+                std::fprintf(stderr, "[kmon.pipeline] retained clock query=%ls candidates=%zu saved=%llu clock_bytes=%llu\n",
+                    timedPage.Status.c_str(), related.Supported, static_cast<unsigned long long>(monitor.EvidenceWritten.load()),
+                    static_cast<unsigned long long>(monitor.EvidenceEventTimeReceiptBytes.load()));
+            }
             if (ok)
             {
                 const auto pressureOwner = std::make_unique<KernelMonitor>();
@@ -3602,8 +3637,9 @@ bool KmonPipelineSelfTest()
                 noReceipt->Options.LogDirectory = std::wstring(unique) + L"\\receipt-budget";
                 noReceipt->EvidencePublicationReceiptBytes.store(EvidenceReceiptBudget);
                 noReceipt->EvidenceArrivalReceiptBytes.store(EvidenceReceiptBudget);
+                noReceipt->EvidenceEventTimeReceiptBytes.store(EvidenceReceiptBudget);
                 const auto id = noReceipt->QueueEvidenceBundle(recovered);
-                const auto retryId = noReceipt->QueueEvidenceBundle(recovered, {}, firstArrival);
+                const auto retryId = noReceipt->QueueEvidenceBundle(recovered, {}, firstArrival, firstClocks);
                 noReceipt->WriterStopping.store(true);
                 noReceipt->CaptureWriterLoop();
                 const auto cases = std::filesystem::path(noReceipt->Options.LogDirectory) / L"cases";
@@ -3621,16 +3657,20 @@ bool KmonPipelineSelfTest()
                         const bool committed = event.Evidence.at(L"persistence") == L"committed" &&
                             event.Evidence.at(L"publication_receipt") == L"receipt_budget_exhausted";
                         if (event.Evidence.at(L"evidence_id") == std::to_wstring(id))
-                            { reported = committed && event.Evidence.at(L"arrival_receipt") == L"no_matching_admission_sample"; }
+                            { reported = committed && event.Evidence.at(L"arrival_receipt") == L"no_matching_admission_sample" &&
+                                event.Evidence.at(L"event_clock_receipt") == L"no_matching_event_clocks"; }
                         if (event.Evidence.at(L"evidence_id") == std::to_wstring(retryId))
-                            { retryReported = committed && event.Evidence.at(L"arrival_receipt") == L"receipt_budget_exhausted"; }
+                            { retryReported = committed && event.Evidence.at(L"arrival_receipt") == L"receipt_budget_exhausted" &&
+                                event.Evidence.at(L"event_clock_receipt") == L"receipt_budget_exhausted"; }
                     }
                 }
                 ok = ok && reported && retryReported && noReceipt->EvidenceWritten.load() == 2 && noReceipt->EvidenceFailed.load() == 0 &&
                     ReadAnalystSnapshot((cases / (L"session-" + collection + L".knledger")).wstring(), &ledger, nullptr) &&
                     ParseEvidenceSession(ledger, &summary) && summary.Written == 2 && summary.Failed == 0 &&
                     summary.Bytes == std::filesystem::file_size(original) + std::filesystem::file_size(retry) &&
-                    noReceipt->EvidenceBytes.load() == summary.Bytes && noReceipt->EvidenceArrivalReceiptBytes.load() == EvidenceReceiptBudget;
+                    noReceipt->EvidenceBytes.load() == summary.Bytes && noReceipt->EvidenceArrivalReceiptBytes.load() == EvidenceReceiptBudget &&
+                    noReceipt->EvidenceEventTimeReceiptBytes.load() == EvidenceReceiptBudget;
+                if (!ok) { std::fprintf(stderr, "[kmon.pipeline] receipt budget replay=%u issued=%u\n", reported, retryReported); }
             }
             monitor.CaptureStopping.store(false);
             monitor.CandidateCaptures.at(42).LastAttemptMs = 0;

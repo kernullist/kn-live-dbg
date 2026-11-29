@@ -31,6 +31,7 @@ def main():
     assert "optional_signed_capture_clock_witness" in temporal["requirements"] and "cross_collector_time_only_with_bound_exchanges" in temporal["limits"]
     assert "optional_local_publication_receipts" in temporal["requirements"] and "publication_order_within_same_publisher_clock" in temporal["limits"]
     assert "optional_local_arrival_receipts" in temporal["requirements"] and "arrival_order_within_same_index_epoch" in temporal["limits"]
+    assert "optional_local_event_clock_receipts" in temporal["requirements"] and "source_event_order_requires_independent_clock_evidence" in temporal["limits"]
     for capability in data["capabilities"]:
         assert capability["availability"] == "not_probed"
         assert capability["availability_scope"] == "none"

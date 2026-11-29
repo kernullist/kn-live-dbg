@@ -37,6 +37,9 @@
     <ClCompile Include="EvidenceArrival.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EvidenceEventTime.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EvidenceInvestigation.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -388,6 +391,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EvidenceArrival.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EvidenceEventTime.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EvidenceTimeReceipt.h">

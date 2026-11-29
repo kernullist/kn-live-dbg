@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON execution reference clocks
+
+On 2026-11-29 the Release x64 executable with SHA-256 prefix `5ecd28d2142d`
+read two private Windows ETW traces. Each trace contained one event emitted
+by an owned test provider. Windows `tracerpt` independently decoded the
+event's timestamp, provider, PID/TID, processor, event ID and version.
+The recovered header fields matched, including the FILETIME in 100 ns units.
+The fixture supplied its own subscriber generation and ring sequence.
+Production routing was checked separately with an owned process, a qualified
+address range and a duplicate stack reference. An independent scan of the
+test process enclosed the recorded scan-start clock in outer QPC reads.
+
+The fixture queued 32 references with the same role name, then verified them
+in reverse order. Their four possible clock origins and all 496 pair
+decisions matched the independently sampled QPC intervals across four pages.
+Only the two native headers supplied source-event bounds. Windows CNG verified
+the local protection policy and statement. Independent reads checked the boot,
+frequency and original byte digests. Controls covered a second recorder on
+the same boot, a UTC backstep, missing QPC, touching and maximum QPC values,
+altered headers, wrong originals, a weaker policy, stale cursors and output
+handles aliased to receipt files.
+
+The KMON writer integration recovered all three local timing receipts for
+two observations of memory in its own process. Requeuing the original alone
+left its clock provenance unavailable. Exhausting the receipt allowance still
+produced the originals and recorded their exact sizes in the collection
+ledger. Default queries, arrival-only, publication-only and combined
+arrival/publication queries returned identical bytes to the parent development
+binary at `be7aaaf` for the tested originals. Both guide examples ran under
+Windows PowerShell and PowerShell 7. The reference scheduler passed 21 checks.
+An initial console run failed the composite KMON classification check without
+a subtest diagnosis. Two runs of the final binary passed all 571 console
+checks. The protected TI provider,
+cross-VM clock conversion and physical order between originating events were
+outside this run.
+
+Run the dedicated temporal suite with
+`tools/validate-temporal-facts.ps1 -Cli $exe -OpenSsl $openssl`.
+The default MSVC AddressSanitizer stopped during startup
+on this host. With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`, the
+instrumented native writer and reader completed 32 records, 15 pair decisions
+and a corrupt receipt control.
+[Check reference and verifier times](TIMELINE_COMMAND_USAGE.md#check-when-a-reference-was-observed-and-verified)
+
 ## KMON hunt index arrival time
 
 On 2026-11-29 the Release x64 executable with SHA-256 prefix `3a936f13e2db`

@@ -531,7 +531,14 @@ namespace
             std::memcpy(candidate, data.data(), data.size());
             options.ImageCandidates.push_back({base, 0x4000});
         }
+        LARGE_INTEGER start{}, finish{}, frequency{};
+        const bool clockAvailable = QueryPerformanceFrequency(&frequency) && QueryPerformanceCounter(&start);
         auto result = ScanExecutionSurfaces(GetCurrentProcessId(), options);
+        Check(clockAvailable && QueryPerformanceCounter(&finish) &&
+            result.ObservedAt == result.StartClock.FileTime && result.ObservedMs == result.StartClock.TickMs &&
+            result.StartClock.Frequency == static_cast<uint64_t>(frequency.QuadPart) &&
+            static_cast<uint64_t>(start.QuadPart) <= result.StartClock.Begin && result.StartClock.Begin <= result.StartClock.End &&
+            result.StartClock.End <= static_cast<uint64_t>(finish.QuadPart), "scan start reads within independent QPC samples");
         size_t workers = 0;
         size_t tls = 0;
         size_t mismatches = 0;

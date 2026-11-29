@@ -22980,7 +22980,7 @@ static void PrintKmonHelp()
     std::wcout << L"  --offline !kmon redact-image <recipe-directory|kncapture|knslice|knsweep> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon redact-irp <capture.knirp> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon disclosure <private-root> [/json]  inspect a minimized package; no transfer\n";
-    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
+    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
     std::wcout << L"  --offline !kmon init-store <new-root> [/acl-only] [/json]  require EFS by default\n";
     std::wcout << L"  --offline !kmon privacy <root> [/audit] [/json]  inspect OS protections\n";
     std::wcout << L"  /layout-ms N    memory layout rescan target, 1000..60000 ms (default 5000)\n";
@@ -23666,19 +23666,23 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         std::wstring witnessPath;
         etl_profile::StatementAuthority controller;
         std::vector<DistinctArtifactInput> leases;
-        std::wstring receiptDirectory;
-        std::wstring arrivalDirectory;
+        TemporalFactReceiptDirectories receipts;
+        const auto directoryOption = [](const std::wstring& option, TemporalFactReceiptDirectories& dirs) -> std::wstring* {
+            if (option == L"/publication-times") { return &dirs.Publication; }
+            if (option == L"/arrival-times") { return &dirs.Arrival; }
+            if (option == L"/event-times") { return &dirs.Event; }
+            return nullptr;
+        };
         const auto guard = [&](DWORD stream) {
             const auto sink = GetStdHandle(stream);
             if (GetFileType(sink) != FILE_TYPE_DISK) { return true; }
-            std::wstring candidateDirectory, candidateArrival;
+            TemporalFactReceiptDirectories candidates;
             for (size_t i = 2; i + 1 < args.size(); ++i)
             {
-                const auto opt = ToLower(args[i]);
-                if (opt != L"/publication-times" && opt != L"/arrival-times") { continue; }
-                auto& candidate = opt == L"/arrival-times" ? candidateArrival : candidateDirectory;
-                if (!candidate.empty()) { return false; }
-                candidate = args[i + 1];
+                auto* candidate = directoryOption(ToLower(args[i]), candidates);
+                if (!candidate) { continue; }
+                if (!candidate->empty()) { return false; }
+                *candidate = args[i + 1];
             }
             bool positional = true;
             for (size_t i = 2; i < args.size(); ++i)
@@ -23687,10 +23691,12 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
                 const bool bundle = ToLower(std::filesystem::path(args[i]).extension().wstring()) == L".kncase";
                 if ((positional || ToLower(args[i - 1]) == L"/clock-witness" || bundle) &&
                     !leases.emplace_back().Hold(sink, args[i], true)) { return false; }
-                if (!candidateDirectory.empty() && bundle &&
-                    !leases.emplace_back().Hold(sink, EvidencePublicationPath(candidateDirectory, args[i]), true)) { return false; }
-                if (!candidateArrival.empty() && bundle &&
-                    !leases.emplace_back().Hold(sink, EvidenceArrivalPath(candidateArrival, args[i]), true)) { return false; }
+                if (!candidates.Publication.empty() && bundle &&
+                    !leases.emplace_back().Hold(sink, EvidencePublicationPath(candidates.Publication, args[i]), true)) { return false; }
+                if (!candidates.Arrival.empty() && bundle &&
+                    !leases.emplace_back().Hold(sink, EvidenceArrivalPath(candidates.Arrival, args[i]), true)) { return false; }
+                if (!candidates.Event.empty() && bundle &&
+                    !leases.emplace_back().Hold(sink, EvidenceEventTimePath(candidates.Event, args[i]), true)) { return false; }
             }
             return true;
         };
@@ -23707,11 +23713,11 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             options = true;
             if (!seen.insert(option).second) { valid = false; }
             else if (option == L"/json") { continue; }
-            else if ((option == L"/publication-times" || option == L"/arrival-times") && i + 1 < args.size())
+            else if (auto* directory = directoryOption(option, receipts))
             {
-                auto& directory = option == L"/arrival-times" ? arrivalDirectory : receiptDirectory;
-                directory = args[++i];
-                valid = !directory.empty() && directory.front() != L'/';
+                if (++i == args.size()) { valid = false; continue; }
+                *directory = args[i];
+                valid = !directory->empty() && directory->front() != L'/';
             }
             else if (option == L"/clock-witness" && i + 2 < args.size())
             {
@@ -23733,7 +23739,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         if (!valid || paths.size() < 2)
         {
             if (!guard(STD_ERROR_HANDLE)) { return 2; }
-            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
+            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
             return 2;
         }
         if (!guard(STD_OUTPUT_HANDLE)) { return 2; }
@@ -23742,7 +23748,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         etl_profile::CaptureClockWitness witness;
         try
         {
-            store = LoadTemporalFactStore(paths, &g_StopRequested, 5000, receiptDirectory, arrivalDirectory);
+            store = LoadTemporalFactStoreWithReceipts(paths, &g_StopRequested, 5000, receipts);
             if (!witnessPath.empty())
             {
                 witness = etl_profile::ReadCaptureClockWitness(witnessPath, controller);

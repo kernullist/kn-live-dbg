@@ -1,4 +1,5 @@
 #pragma once
+#include "EvidenceEventTime.h"
 
 #include "ExecutionSurfaceCore.h"
 
@@ -47,6 +48,7 @@ struct ExecutionSurfaceResult
     ObservationIdentity Identity;
     uint64_t ObservedAt = 0;
     uint64_t ObservedMs = 0;
+    KmonClockRead StartClock;
     size_t NextModule = 0;
     uint64_t NextHandle = 0;
     bool IdentityStable = false;

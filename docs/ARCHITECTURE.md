@@ -2109,7 +2109,7 @@ that key; their compatibility is not transitive. Hunting and executable-region
 reducers keep known constraints separately from the latest raw observation, so
 an unknown refresh cannot bridge conflicting known assertions. These constraints
 remain bounded by the indexes' retention, not by the lifetime of the whole boot.
-Hunting also records up to 2,048 receipts with original event time, arrival time,
+Hunting also records up to 2,048 receipts with the observation time supplied to the index, arrival time,
 arrival sequence and current-view disposition. Delayed/conflicting receipts do
 not rewind the current view. This in-memory history reports eviction and is not
 itself a durable store; emitted receipt JSON remains subject to log collection loss.
@@ -4688,6 +4688,50 @@ by one tick. Overlap preserves the index order with an indeterminate physical
 order. A repeated sequence or a clock running against the sequence has a
 separate diagnostic. These fields describe delivery to the collector's hunt
 index. Capture, file publication and target event ordering use their own evidence.
+
+### KMON reference and verifier clocks
+
+For a retained execution reference, KMON stamps each verified hop with
+FILETIME and a monotonic tick. These are the two reads behind the original
+`event_filetime` and `event_tick` in `!kmon relate`. The separate
+`reference_filetime` identifies when the reference was first observed or
+queued. The producer records how it obtained that value.
+
+| Reference origin | Meaning of the reference FILETIME |
+| --- | --- |
+| `etw_event_header` | Timestamp delivered by Windows for the native ETW event that supplied the stack. The receipt retains provider, event descriptor ID and version, PID/TID, logger, processor, flags, subscriber generation and ring sequence. |
+| `local_surface_scan_start` | Start of the surface scan that later found the reference. |
+| `local_reference_queue` | Local clock read before admission to the reference work queue. |
+| `caller_supplied` | Value passed with the reference. Its original clock is unknown. |
+
+The TI subscriber uses Windows' converted event timestamp. The event FILETIME
+has 100 ns units. The source's UTC error and its earliest possible collector
+QPC are unknown. By the time the collector samples the queue clock, it has
+already received the header, so the padded end of that sample provides a
+one-sided upper bound. Surface, queue and verifier samples bracket their
+FILETIME and tick reads with the collector's QPC. The verifier sample applies
+to its clock reads within the verification work. [Windows ETW timestamp conversion](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_logfilew)
+
+After saving the original, the writer protects the recorded clock statement
+and its exact byte SHA-256 with DPAPI-NG for the local user and machine. Each
+private `case-event-times/<original>.kneventtime` receipt has a 12 KiB limit
+and the collection has a separate 8 MiB allowance. The writer reports the
+result under `event_clock_receipt`. A missing receipt leaves the raw time
+fields readable and the clock origin unknown. Importing an old original or
+recognizing a role name supplies no provenance. Any process that can use the
+same local protection policy can create a statement. Verification therefore
+depends on trust in the collecting account and Windows installation.
+
+With `/event-times`, each decision compares the queue, verifier and, where
+both exist, surface samples within a common recorder, boot and QPC frequency.
+The comparison widens each endpoint by one tick. Touching bounds give
+`indeterminate_within_bounds`. If a delivered ETW event's upper bound falls
+strictly before another reference's verifier sample, the corresponding
+`left_source_before_right_verifier` or `right_source_before_left_verifier`
+is true. A null value leaves the relation open. Two source FILETIMEs alone
+leave `source_event_order` unestablished. The report preserves the distinction
+through UTC adjustments, recorder restarts and missing QPC reads.
+[Windows QPC ordering](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
 ## Retained fact graph
 

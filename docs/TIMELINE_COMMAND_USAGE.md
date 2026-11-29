@@ -569,6 +569,28 @@ when no timing receipt exists. After an index reset, `different_index_clock`
 explains why two observations in the same collection can both have sequence 1.
 [Arrival fields and comparison rules](ARCHITECTURE.md#kmon-index-arrival-time)
 
+### Check when a reference was observed and verified
+
+Set `$exe` to the development executable, `$cases` to 2–32 retained originals
+and `$logRoot` to their collection directory. Run on the collecting Windows
+installation under the collecting account.
+
+```powershell
+$eventTimes = Join-Path $logRoot 'case-event-times'
+$report = & $exe --offline '!kmon' relate @cases /event-times $eventTimes /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, reference_filetime, event_filetime, event_clock_receipt_status,
+    @{Name='reference_origin'; Expression={$_.event_clocks.reference_clock_origin}}
+$report.decisions | Select-Object -Property left, right -ExpandProperty event_clock_order
+```
+
+For an execution reference, `event_filetime` is the verifier's clock read.
+A bound `etw_event_header` supplies the originating event's timestamp, and a
+bound `local_surface_scan_start` supplies the beginning of a scan. Two
+references can be queued in one order and verified in the opposite order.
+A true `left_source_before_right_verifier` means the left event had already
+reached the collector before the right verifier's clock read. A null leaves
+that order unknown. [Clock origins and comparison rules](ARCHITECTURE.md#kmon-reference-and-verifier-clocks)
+
 ## Advanced Compatibility
 
 Advanced commands remain available for scripting, text output, and explicit

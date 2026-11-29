@@ -518,6 +518,27 @@ $report.decisions | Select-Object -Property left, right -ExpandProperty arrival_
 이때 `different_index_clock`은 서로 다른 인덱스 세대에서 발행된 순번임을 알려준다.
 [도착 순서와 시계 구간의 판정 기준](ARCHITECTURE.md#kmon-index-arrival-time)
 
+### 참조 관측 시각과 검증 시각 확인
+
+`$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집
+디렉터리를 지정한다. 수집 당시의 Windows 설치와 사용자 계정에서 실행한다.
+
+```powershell
+$eventTimes = Join-Path $logRoot 'case-event-times'
+$report = & $exe --offline '!kmon' relate @cases /event-times $eventTimes /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, reference_filetime, event_filetime, event_clock_receipt_status,
+    @{Name='reference_origin'; Expression={$_.event_clocks.reference_clock_origin}}
+$report.decisions | Select-Object -Property left, right -ExpandProperty event_clock_order
+```
+
+실행 참조의 `event_filetime`은 검증 워커가 시계를 읽은 값이다.
+`reference_origin`이 `etw_event_header`이면 `reference_filetime`은 원본 ETW
+이벤트의 헤더 시각이고, `local_surface_scan_start`이면 스캔 시작 시각이다.
+참조가 큐에 들어온 순서와 검증된 순서는 달라질 수 있다.
+`left_source_before_right_verifier`가 참이면 왼쪽 이벤트가 수집기에 도착한 뒤
+오른쪽 검증 워커가 시계를 읽었다. 값이 비어 있으면 선후를 확정할 근거가 없다.
+[시각 출처와 순서 판정 기준](ARCHITECTURE.md#kmon-reference-and-verifier-clocks)
+
 ## Advanced Compatibility
 
 스크립트, 텍스트 출력, 명시적 source 제어가 필요할 때만 advanced 명령을 확인한다.

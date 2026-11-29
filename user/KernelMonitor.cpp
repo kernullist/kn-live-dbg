@@ -9923,7 +9923,7 @@ void KernelMonitor::IngestThreatIntel(size_t maxCount, uint64_t budgetMs)
                 classified.Evidence[L"callstack"] = stackText;
                 classified.Evidence[L"callstack_depth"] =
                     std::to_wstring(record.CallstackAddresses.size());
-                QueueObservedStack(record);
+                QueueObservedStack(record, ObservationAddressSpace());
             }
 
             if (classified.Kind == L"inject.remote" ||

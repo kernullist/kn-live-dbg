@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ObservationModel.h"
+#include "EvidenceEventTime.h"
 #include "ProcessHandleObservation.h"
 #include <Windows.h>
 #include <cstring>
@@ -10,6 +11,23 @@ inline uint64_t ObservationFileTime()
     FILETIME now = {};
     GetSystemTimeAsFileTime(&now);
     return (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+}
+
+inline KmonClockRead ReadKmonClock()
+{
+    KmonClockRead sample;
+    LARGE_INTEGER begin{}, end{}, frequency{};
+    const bool began = QueryPerformanceCounter(&begin) != FALSE;
+    sample.FileTime = ObservationFileTime();
+    sample.TickMs = GetTickCount64();
+    if (began && QueryPerformanceCounter(&end) && begin.QuadPart > 0 && end.QuadPart >= begin.QuadPart &&
+        QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
+    {
+        sample.Begin = static_cast<uint64_t>(begin.QuadPart);
+        sample.End = static_cast<uint64_t>(end.QuadPart);
+        sample.Frequency = static_cast<uint64_t>(frequency.QuadPart);
+    }
+    return sample;
 }
 
 inline const std::wstring& ObservationBootId()

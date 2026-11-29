@@ -146,9 +146,8 @@ std::wstring KernelMonitor::HuntCasesJson(const AnalystCaseFilter& filter, std::
     return json;
 }
 
-void KernelMonitor::QueueObservedStack(const TiEventRecord& record)
+void KernelMonitor::QueueObservedStack(const TiEventRecord& record, const AddressSpaceDescriptor& space)
 {
-    const auto space = ObservationAddressSpace();
     const auto identity = ObserveProcessIdentity(record.ProcessId);
     if (!KmonFreshStack(identity, record.Timestamp, ObservationFileTime()))
     {
@@ -156,12 +155,13 @@ void KernelMonitor::QueueObservedStack(const TiEventRecord& record)
             L"", L"stack", L"historical stack identity or freshness unavailable", L"stack addresses retained in source event", record.ProcessId);
         return;
     }
+    const auto clock = EtwReferenceClock(record);
     for (size_t i = 0; i < record.CallstackAddresses.size() && i < 8; ++i)
     {
         const uint64_t address = record.CallstackAddresses[i];
         if (address >= 0x10000 && space.UserRange(address, 1))
         {
-            QueueExecutionReference(address, 0, L"etw_stack_return", identity, record.Timestamp);
+            QueueExecutionReference(address, 0, L"etw_stack_return", identity, record.Timestamp, {}, 0, clock);
         }
     }
 }
@@ -380,7 +380,10 @@ void KernelMonitor::ScanUserCallbackSurfaces(const ObservationIdentity& identity
                 execution_surface::UserRange(row.Target, 1) &&
                 (row.Kind == L"tls_callback" || row.Kind == L"kernel_callback_candidate" || row.Kind == L"worker_factory_start"))
             {
-                QueueExecutionReference(row.Target, row.Slot, row.Kind, identity, result.ObservedAt, row.Anchors, row.ProcessPeb);
+                KmonReferenceClock clock;
+                clock.Kind = KmonReferenceClockKind::SurfaceStart;
+                clock.Surface = result.StartClock;
+                QueueExecutionReference(row.Target, row.Slot, row.Kind, identity, result.ObservedAt, row.Anchors, row.ProcessPeb, std::move(clock));
                 ++queued;
             }
         }

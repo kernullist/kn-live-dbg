@@ -240,8 +240,9 @@ ExecutionSurfaceResult ScanExecutionSurfaces(uint32_t pid, const ExecutionSurfac
     ExecutionSurfaceResult result;
     result.Identity.BootId = ObservationBootId();
     result.Identity.ProcessId = pid;
-    result.ObservedAt = ObservationFileTime();
-    result.ObservedMs = GetTickCount64();
+    result.StartClock = ReadKmonClock();
+    result.ObservedAt = result.StartClock.FileTime;
+    result.ObservedMs = result.StartClock.TickMs;
     result.Coverage[L"process"] = L"unavailable";
     result.Coverage[L"tls"] = L"not_collected";
     result.Coverage[L"kernel_callback_table"] = L"qualified_native_peb_layout_unavailable";
