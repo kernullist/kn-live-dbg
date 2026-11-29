@@ -398,6 +398,38 @@ namespace
         Check(context, firstBoundary && newBinding && !repeated.Added && recent.ReconcileSnapshot(doc, {}).GenerationMatches == 1,
             L"legacy-timestamp-cursor-retains-new-header-binding");
 
+        TimelineStore headers;
+        auto first = missing;
+        EVENT_RECORD native{};
+        native.EventHeader.EventDescriptor.Id = 9;
+        native.BufferContext.ProcessorIndex = 2;
+        first.EtwHeader = TiEtwHeader::Capture(native, 7);
+        auto second = first;
+        native.EventHeader.Flags = EVENT_HEADER_FLAG_PROCESSOR_INDEX;
+        native.EventHeader.EventDescriptor.Id = 10;
+        native.BufferContext.ProcessorIndex = 258;
+        second.EtwHeader = TiEtwHeader::Capture(native, 7);
+        const bool firstPage = headers.IngestThreatIntel({first}, L"recent").Added == 1;
+        const bool secondPage = headers.IngestThreatIntel({first, second}, L"recent").Added == 1;
+        const auto replay = headers.IngestThreatIntel({first, second}, L"recent");
+        const auto kept = headers.AllEvents();
+        Check(context, firstPage && secondPage && !replay.Added && kept.size() == 2 &&
+            kept[0].Evidence.count(L"ti_etw_header_json") && kept[1].Evidence.count(L"ti_etw_header_json") &&
+            kept[0].Evidence.at(L"ti_etw_header_json") == BuildTiEtwHeaderJson(first.EtwHeader) &&
+            kept[1].Evidence.at(L"ti_etw_header_json") == BuildTiEtwHeaderJson(second.EtwHeader) &&
+            kept[1].Origin == TimelineOrigin::EtwUnbound && !kept[1].HeaderCreateTime,
+            L"distinct-ETW-headers-survive-the-same-timestamp-without-creating-a-process-binding");
+        if (!kept.empty())
+        {
+            TimelineStore suppliedHeaders;
+            suppliedHeaders.IngestEvents({kept.back()});
+            const auto rows = suppliedHeaders.AllEvents();
+            Check(context, rows.size() == 1 && rows[0].Origin == TimelineOrigin::Supplied && !rows[0].HeaderCreateTime &&
+                !rows[0].AcquiredTargetPid && rows[0].Evidence.count(L"ti_etw_header_json") &&
+                rows[0].Evidence.at(L"ti_etw_header_json") == BuildTiEtwHeaderJson(second.EtwHeader),
+                L"supplied-raw-header-keeps-its-fields-and-supplied-origin");
+        }
+
         TimelineStore ring(1024);
         std::vector<TimelineLiveEvent> batch(1025);
         for (size_t i = 0; i < batch.size(); ++i)

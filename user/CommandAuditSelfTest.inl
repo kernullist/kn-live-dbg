@@ -774,6 +774,22 @@ static int RunCommandAuditSelfTest()
         const auto callbacks = BuildTiExcludedCallbacksJson(stats.ExcludedCallbacks);
         check(reply.Output.find(L"[ti.excluded.callbacks] " + callbacks) != reply.Output.npos &&
             json.find(L"\"tiExcludedCallbacks\":" + callbacks) != json.npos, L"TI console and MCP expose excluded callback counts");
+        EVENT_RECORD row{};
+        row.EventHeader.EventDescriptor.Id = 65520;
+        row.BufferContext.ProcessorIndex = 0xa500;
+        TiEventRecord legacy, captured;
+        captured.EtwHeader = TiEtwHeader::Capture(row, UINT64_MAX);
+        const auto header = BuildTiEtwHeaderJson(captured.EtwHeader);
+        const auto events = BuildMcpTiEventsJson({legacy, captured}, L"recent", true);
+        std::wostringstream output;
+        auto saved = std::wcout.rdbuf(output.rdbuf());
+        PrintTiEventLine(captured);
+        std::wcout.rdbuf(saved);
+        check(events.find(L"\"etwHeader\":null") != events.npos && events.find(L"\"etwHeader\":" + header) != events.npos &&
+            header.find(L"\"processorNumber\":0,\"processorIndex\":null") != header.npos &&
+            header.find(L"\"subscriptionGeneration\":\"18446744073709551615\"") != header.npos &&
+            output.str().find(L" event_id=65520 cpu_number=0") != std::wstring::npos,
+            L"TI reads preserve the legacy CPU byte, event ID, missing header and full generation");
     }
     std::vector<std::wstring> targetOptions{L"--observe", L"--principal-target", fingerprint, L"ti", boot, L"73", L"100", L"--target-ttl", L"2"};
     check(commandinput::ParseListenerOptions(targetOptions, 0, false, 51766, &listen, &error) && listen.Principals.size() == 1 &&

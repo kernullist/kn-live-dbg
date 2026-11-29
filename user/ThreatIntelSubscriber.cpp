@@ -478,6 +478,26 @@ namespace
 
 TiSubscriber::TiSubscriber() = default;
 
+TiEtwHeader TiEtwHeader::Capture(const EVENT_RECORD& row, uint64_t generation)
+{
+    const auto& h = row.EventHeader;
+    return {h.ProviderId, generation, h.EventDescriptor.Id, h.Flags,
+        static_cast<uint16_t>(GetEventProcessorIndex(&row)), row.BufferContext.LoggerId, h.EventDescriptor.Version};
+}
+
+std::wstring BuildTiEtwHeaderJson(const std::optional<TiEtwHeader>& header)
+{
+    if (!header) { return L"null"; }
+    const auto& h = *header;
+    const auto cpu = std::to_wstring(h.Processor);
+    const auto generation = h.SubscriptionGeneration ? L"\"" + std::to_wstring(h.SubscriptionGeneration) + L"\"" : L"null";
+    return L"{\"providerGuid\":\"" + FormatGuid(h.Provider) + L"\",\"eventId\":" + std::to_wstring(h.EventId) +
+        L",\"version\":" + std::to_wstring(h.Version) + L",\"flags\":" + std::to_wstring(h.Flags) +
+        L",\"processorNumber\":" + (h.UsesProcessorIndex() ? L"null" : cpu) +
+        L",\"processorIndex\":" + (h.UsesProcessorIndex() ? cpu : L"null") +
+        L",\"loggerId\":" + std::to_wstring(h.LoggerId) + L",\"subscriptionGeneration\":" + generation + L"}";
+}
+
 TiSubscriber::~TiSubscriber()
 {
     std::wstring err;
@@ -987,6 +1007,8 @@ void TiSubscriber::OnEventRecord(PEVENT_RECORD eventRecord)
     }
 
     TiEventRecord record;
+    // Start joins the previous ProcessTrace thread before changing Generation.
+    record.EtwHeader = TiEtwHeader::Capture(*eventRecord, TraceLifecycle.Generation);
     DecodeEvent(eventRecord, &record);
 
     // Stack extensions contain a MatchId followed by 32-bit or 64-bit addresses.
@@ -1807,6 +1829,7 @@ bool TiSubscriber::SaveTo(const std::wstring& path, std::wstring* error) const
               << L",\"keyword\":\"0x" << FormatHex64(r.Keyword) << L"\""
               << L",\"version\":" << r.Version;
         AppendTiGenerationJson(line, r);
+        line << L",\"etwHeader\":" << BuildTiEtwHeaderJson(r.EtwHeader);
 
         if (!r.Payload.empty())
         {
@@ -2444,6 +2467,7 @@ bool TiSubscriber::WriteLogLine(const TiEventRecord& record)
           << L",\"keyword\":\"0x" << FormatHex64(record.Keyword) << L"\""
           << L",\"version\":" << record.Version;
     AppendTiGenerationJson(line, record);
+    line << L",\"etwHeader\":" << BuildTiEtwHeaderJson(record.EtwHeader);
 
     if (!record.Payload.empty())
     {

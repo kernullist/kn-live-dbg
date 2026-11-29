@@ -277,15 +277,28 @@ bool TiObserverOwnershipSelfTest(bool native)
                     const auto status = ProcessTrace(&handle, 1, nullptr, nullptr);
                     return CloseTrace(handle) == ERROR_SUCCESS && status == ERROR_SUCCESS;
                 };
-                struct Headers { GUID Provider; size_t Total = 0, Fixture = 0, Metadata = 0, Ti = 0; } headers{providerId};
+                struct Headers {
+                    GUID Provider;
+                    size_t Total = 0, Fixture = 0, Metadata = 0, Ti = 0;
+                    bool ContextMatches = true;
+                } headers{providerId};
                 if (!replay([](PEVENT_RECORD e) {
                     auto& h = *static_cast<Headers*>(e->UserContext);
                     constexpr GUID trace = {0x68fdd900,0x4a3e,0x11d1,{0x84,0xf4,0,0,0xf8,0x04,0x64,0xe3}};
                     ++h.Total;
-                    if (IsEqualGUID(e->EventHeader.ProviderId, h.Provider)) { ++h.Fixture; }
+                    if (IsEqualGUID(e->EventHeader.ProviderId, h.Provider))
+                    {
+                        ++h.Fixture;
+                        const auto context = TiEtwHeader::Capture(*e, 0);
+                        const bool indexed = (e->EventHeader.Flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX) != 0;
+                        const auto cpu = indexed ? e->BufferContext.ProcessorIndex : e->BufferContext.ProcessorNumber;
+                        h.ContextMatches = h.ContextMatches && IsEqualGUID(context.Provider, h.Provider) &&
+                            context.EventId == 1 && context.Version == 0 && context.Flags == e->EventHeader.Flags &&
+                            context.Processor == cpu && context.LoggerId == e->BufferContext.LoggerId;
+                    }
                     if (IsEqualGUID(e->EventHeader.ProviderId, trace)) { ++h.Metadata; }
                     if (IsEqualGUID(e->EventHeader.ProviderId, TiProvider)) { ++h.Ti; }
-                }, &headers) || headers.Ti || headers.Fixture != 1 || !headers.Metadata) { return false; }
+                }, &headers) || headers.Ti || headers.Fixture != 1 || !headers.Metadata || !headers.ContextMatches) { return false; }
                 observed.LogHandle = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                     nullptr, OPEN_EXISTING, 0, nullptr);
                 if (observed.LogHandle == INVALID_HANDLE_VALUE || !replay(TiSubscriber::EventRecordCallbackThunk, &observed)) { return false; }
@@ -392,11 +405,19 @@ bool TiObserverOwnershipSelfTest(bool native)
         feed.ExcludeSelfSnapshot.store(false);
         feed.AddWatchPid(GetCurrentProcessId());
         feed.SetLiveOutput(true);
-        deliver(ti, 0, 32);
+        row.EventHeader.EventDescriptor.Id = 65521;
+        row.BufferContext.ProcessorIndex = 257;
+        row.BufferContext.LoggerId = 19;
+        deliver(ti, EVENT_HEADER_FLAG_PROCESSOR_INDEX, 32);
         const auto kept = feed.SnapshotStats();
+        const auto queued = feed.DrainPrintQueue(2);
+        const auto ring = feed.Recent(0, false);
         if (kept.EventsReceived != 2 || kept.EventsSelfExcluded != 1 || kept.EventsKept != 1 || kept.EventsLogged != 1 ||
             kept.EventsWatchMatched != 1 || kept.ExcludedCallbacks.Records != counts.Records ||
-            feed.DrainPrintQueue(2).size() != 1 || feed.Recent(0, false).size() != 1 || kept.LatestAssignedSequence != 1) { return false; }
+            queued.size() != 1 || ring.size() != 1 || kept.LatestAssignedSequence != 1 || !ring[0].EtwHeader ||
+            !ring[0].EtwHeader->UsesProcessorIndex() || ring[0].EtwHeader->Processor != 257 || ring[0].EtwHeader->EventId != 65521 ||
+            ring[0].EtwHeader->LoggerId != 19 || BuildTiEtwHeaderJson(ring[0].EtwHeader) != BuildTiEtwHeaderJson(queued[0].EtwHeader))
+        { return false; }
         feed.Clear();
         if (feed.SnapshotStats().ExcludedCallbacks.Records != counts.Records || feed.Start(options, &error)) { return false; }
         const auto resetStats = feed.SnapshotStats();

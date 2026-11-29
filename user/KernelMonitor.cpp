@@ -7507,6 +7507,7 @@ bool KmonClassifyTiEvent(const TiEventRecord& record, KmonEvent* out)
         }
     } while (false);
 
+    if (classified && record.EtwHeader) { out->Evidence[L"ti_etw_header_json"] = BuildTiEtwHeaderJson(record.EtwHeader); }
     return classified;
 }
 
@@ -25483,8 +25484,13 @@ bool KernelMonitorSelfTest()
         unnamedLoad.ProcessId = 4;
         unnamedLoad.TaskName = L"DriverObjectLoad";
         unnamedLoad.ImagePath = L"System";
+        EVENT_RECORD headerRow{};
+        headerRow.EventHeader.EventDescriptor.Id = 17;
+        unnamedLoad.EtwHeader = TiEtwHeader::Capture(headerRow, 3);
         if (!KmonClassifyTiEvent(unnamedLoad, &classified) ||
-            classified.Kind != L"driver.official_load")
+            classified.Kind != L"driver.official_load" ||
+            !classified.Evidence.count(L"ti_etw_header_json") ||
+            classified.Evidence.at(L"ti_etw_header_json") != BuildTiEtwHeaderJson(unnamedLoad.EtwHeader))
         {
             break;
         }

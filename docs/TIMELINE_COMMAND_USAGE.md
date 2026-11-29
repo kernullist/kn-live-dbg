@@ -177,6 +177,18 @@ that query. It cannot verify callback coverage throughout the snapshot interval.
 
 ### Read TI session loss
 
+For a retained delivery, `!ti recent` prints the ETW descriptor ID and
+either `cpu_index` or `cpu_number`. The rotating log, `!ti save` and
+structured TI event queries include an `etwHeader` object with the provider
+GUID, descriptor ID and version, header flags, logger ID, processor field
+and subscription generation. The ETW processor-index flag selects a 16-bit
+`processorIndex`. Other headers supply an 8-bit `processorNumber`. CPU zero
+is a recorded value. An absent or null header means that the record supplied
+no such context. The logger ID identifies the recording session and the
+generation counts starts in this subscriber instance. Timeline events and
+direct KMON classifications carry the object as `ti_etw_header_json`.
+[Windows ETW buffer context](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-etw_buffer_context)
+
 `received` in `!ti status` counts callbacks with the TI provider GUID in a
 modern ETW event header, including TI events later excluded by PID.
 Only these deliveries update the last-event time used by `!etw ti-cross`.

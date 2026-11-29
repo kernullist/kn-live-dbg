@@ -165,6 +165,17 @@ relationship row에서 cross-process/memory pivot으로 보인다.
 
 ### TI 세션의 손실 확인
 
+`!ti recent`는 수신한 이벤트의 ETW 식별자와 `cpu_index` 또는
+`cpu_number`를 표시한다. 자동 로그, `!ti save`, 구조화된 TI 이벤트
+조회에는 `etwHeader`가 들어간다. 여기에는 공급자 GUID, 이벤트 식별자와
+버전, 헤더 플래그, 로거 ID, CPU 값, 수신 당시의 구독 세대가 있다.
+프로세서 인덱스 플래그가 있으면 16비트 `processorIndex`, 그 밖에는
+8비트 `processorNumber`를 읽는다. CPU 0도 실제 값이다. 헤더가 없거나
+`null`이면 이 정보는 알 수 없다. 로거 ID의 범위는 해당 기록 세션이고,
+세대는 이 구독기에서 시작한 횟수다. 타임라인과 개별 TI 이벤트를 분류한
+KMON 행은 같은 값을 `ti_etw_header_json`에 보존한다.
+[Windows ETW 버퍼 컨텍스트](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-etw_buffer_context)
+
 `!ti status`의 `received`는 일반 ETW 이벤트 헤더에 TI 공급자 GUID가 있는
 콜백을 센다. 수신 후 자체 PID 필터로 제외한 TI 이벤트도 이 수에 포함된다.
 `!etw ti-cross`는 이 콜백이 도착한 시각을 기준으로 최근 수신 여부를 판단한다.

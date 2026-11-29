@@ -2023,6 +2023,13 @@ other providers contribute only to the excluded-callback counters. A classic
 ETW loss notification carries its own unit and subscription generation into
 sensor health and TI-scoped reconciliation. [Windows event headers](https://learn.microsoft.com/en-us/windows/win32/api/evntcons/ns-evntcons-event_header)
 
+Each admitted TI event can retain its original ETW descriptor ID, provider,
+processor field and logger ID together with the receiving subscription
+generation. The legacy timestamp cursor distinguishes different headers at
+the same timestamp. Importing a timeline row preserves the reported header
+with supplied provenance. Process-lifetime matching still requires a separate
+observation of that process generation. [Header validation](VALIDATION.md#retained-ti-event-headers)
+
 `!hunt` combines memory, process, driver, policy and event evidence. Name/path
 matches remain distinct from exact hashes and observed effects.
 Exact-only public filenames such as `HwAudKiller.exe` are not suffix-normalized.

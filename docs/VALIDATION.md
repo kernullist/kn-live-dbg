@@ -7,6 +7,24 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Retained TI event headers
+
+On 2026-11-29 Windows `tracerpt` and the header reader agreed on the
+provider, event ID, version and processor for all 17 surviving writes in
+two private-provider ETLs. The control recorded five writes on each of
+CPUs 0 and 1. The second file recorded four on CPU 0 and three on CPU 1.
+These are counts of delivered rows. The session counters have no CPU field.
+[Windows ETW buffer context](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-etw_buffer_context)
+
+Three in-memory TI callback records shared a timestamp, task and payload.
+At `337109c` their automatic log lines were identical, as were their
+manual export lines. The updated automatic log, manual export and timeline
+distinguished descriptor IDs 65520 and 65521, legacy processor number 0,
+processor index 257, and logger IDs 19 and 20. A fourth row had no source
+header. The original fields compared equal across both builds after
+removing the new header. The private ETLs measured Windows delivery from
+the test provider. The in-memory cases exercised retention of TI records.
+
 ## TI provider admission
 
 On 2026-11-29 two Windows private-provider ETLs were replayed through the

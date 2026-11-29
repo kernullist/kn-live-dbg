@@ -2500,6 +2500,12 @@ advance `eventsReceived`, the last-event time and, after filtering, the
 ring sequence. Older logs can include trace metadata recorded as TI.
 [Provider admission validation](VALIDATION.md#ti-provider-admission)
 
+For each retained TI event, `!ti recent` prints its ETW descriptor ID and
+CPU field. Automatic JSONL, `!ti save` and structured queries also preserve
+the original provider GUID, header flags, descriptor version, logger ID
+and subscriber generation in `etwHeader`. Older exports can omit the object.
+[Reading the two CPU encodings](TIMELINE_COMMAND_USAGE.md#read-ti-session-loss)
+
 `KnLiveDbg.exe --self-test ti-ownership` checks collisions, rollback,
 same-name replacement and the serialized timeline receipts. A separate private
 session tests a fixture provider's write, the live counter and the final stop.

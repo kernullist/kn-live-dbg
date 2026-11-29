@@ -168,6 +168,7 @@ namespace
         AppendEventKeyPart(&key, event.ImagePath);
         AppendEventKeyPart(&key, event.TargetImageBase);
         AppendEventKeyPart(&key, event.RawPayloadHex);
+        if (event.EtwHeader) { AppendEventKeyPart(&key, BuildTiEtwHeaderJson(event.EtwHeader)); }
 
         for (const TiPayloadField& field : event.Payload)
         {
@@ -2941,6 +2942,7 @@ bool TimelineStore::AddTiRecordLocked(const TiEventRecord& item, const std::wstr
     event.Evidence[L"classification"] = classification.Category;
     event.Evidence[L"classification_reason"] = classification.Reason;
     event.Evidence[L"task_id"] = std::to_wstring(static_cast<uint32_t>(item.TaskId));
+    if (item.EtwHeader) { event.Evidence[L"ti_etw_header_json"] = BuildTiEtwHeaderJson(item.EtwHeader); }
     event.Evidence[L"level"] = std::to_wstring(static_cast<uint32_t>(item.Level));
     event.Evidence[L"opcode"] = std::to_wstring(static_cast<uint32_t>(item.Opcode));
     event.Evidence[L"channel"] = std::to_wstring(static_cast<uint32_t>(item.Channel));

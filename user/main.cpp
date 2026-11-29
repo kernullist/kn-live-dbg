@@ -20676,6 +20676,12 @@ static void PrintTiEventLine(const TiEventRecord& r)
                << L" tid=" << r.ThreadId
                << L" image=";
     PrintColoredText(TiBasenameOnly(r.ImagePath), KNDBG_COLOR_OK);
+    if (r.EtwHeader)
+    {
+        const auto& h = *r.EtwHeader;
+        std::wcout << std::dec << L" event_id=" << h.EventId
+                   << (h.UsesProcessorIndex() ? L" cpu_index=" : L" cpu_number=") << h.Processor;
+    }
 
     // Cross-process target was extracted by OnEventRecord and stashed on
     // the record, so we just render it -- no payload walk or per-print
@@ -46241,6 +46247,7 @@ static std::wstring BuildMcpTiEventsJson(const std::vector<TiEventRecord>& event
             out += L",";
         }
         out += L"{\"timestamp\":" + std::to_wstring(e.Timestamp);
+        out += L",\"etwHeader\":" + BuildTiEtwHeaderJson(e.EtwHeader);
         out += L",\"pid\":" + std::to_wstring(e.ProcessId);
         out += L",\"tid\":" + std::to_wstring(e.ThreadId);
         out += L",\"taskId\":" + std::to_wstring(static_cast<uint32_t>(e.TaskId));

@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <map>
 #include <thread>
@@ -23,6 +24,17 @@ struct TiPayloadField
     std::wstring Name;
     std::wstring Value;
     std::wstring TypeName;
+};
+
+struct TiEtwHeader
+{
+    GUID Provider{};
+    uint64_t SubscriptionGeneration = 0;
+    uint16_t EventId = 0, Flags = 0, Processor = 0, LoggerId = 0;
+    uint8_t Version = 0;
+
+    bool UsesProcessorIndex() const { return (Flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX) != 0; }
+    static TiEtwHeader Capture(const EVENT_RECORD& row, uint64_t generation);
 };
 
 struct TiEventRecord
@@ -61,7 +73,10 @@ struct TiEventRecord
     // Captured with the header process generation. Raw payload fields and
     // imported timeline records cannot supply this binding.
     std::wstring ProcessBootId;
+    std::optional<TiEtwHeader> EtwHeader;
 };
+
+std::wstring BuildTiEtwHeaderJson(const std::optional<TiEtwHeader>& header);
 
 struct TiTraceLifecycle
 {
