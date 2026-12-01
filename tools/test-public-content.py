@@ -19,6 +19,15 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_archived_publisher_assessment(self):
+        for record in (dict(schema="kn.timeline_publisher_assessment.v1"), dict(signed_target_stream_edge=None),
+                       dict(reference_sha512="c" * 128), dict(capture_store_policy_sha256="d" * 64),
+                       dict(target_comparison={})):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                fragment = json.dumps(record)[:-1].encode(encoding)
+                self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", fragment)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The signed_target_stream_edge field identifies a stream."))
+
     def test_timeline_image_archive(self):
         for name in ("load.KNTIMELINE", "load.kntimeline.pending-12"):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")

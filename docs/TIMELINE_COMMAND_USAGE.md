@@ -103,6 +103,34 @@ Once packed, the file can be replayed after the capture export and original stor
 
 An exit code of 0 means the package was verified. Read `observation.reference_stream.status` for the stream result, which can still be unresolved. Packing requires verified retention at capture. Repeating the same pack reuses a matching final file. A different event at the destination is a conflict. If the writer stops before rename, repeat the pack with the original inputs. The reader accepts the final `.kntimeline` name.
 
+### Compare the archived reference with a publisher release
+
+Use this check to ask whether the exact reference retained for one load appears at a named path in an approved distribution. Keep the `.kntimeline` and the offline publisher metadata envelope with their SHA-256 values. Obtain the publisher's root digest through an independent channel and the debugger digest from a trusted build record. Choose a UTC instant at which to evaluate the metadata. [Prepare the TUF envelope](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
+
+Run this from the repository with Python and the packages in `tools/requirements-publisher-truth.txt`. Set `$debugger` and `$caseFile` to the local executable and case, and `$publisherReference` to the saved envelope. Use the three saved file digests, the independent root digest, the exact publisher target path and the UTC instant in `YYYYMMDDTHHMMSSZ` format.
+
+```powershell
+$publisherArgs = @(
+    '--debugger', $debugger, '--debugger-sha256', $debuggerPin,
+    '--archive', $caseFile, '--package-sha256', $casePin,
+    '--publisher-reference', $publisherReference, '--publisher-reference-sha256', $publisherPin,
+    '--trusted-root-sha256', $rootPin, '--target', $targetPath, '--verification-time', $verifyAt
+)
+$assessment = python -B tools/assess-timeline-publisher.py @publisherArgs | ConvertFrom-Json
+$assessment | Select-Object status, reason, reference_trust, signed_target_stream_edge
+```
+
+The specified time controls metadata expiry checks. Dating when the publisher first distributed those bytes requires a separately dated release record.
+
+| Result | Reading the evidence |
+| --- | --- |
+| `matched` | The retained file has the signed length and every signed SHA-256 or SHA-512 digest. Its reference trust is `R-approved` for this publisher, path and evaluation time. |
+| `different` | A verified target descriptor differs in length or digest. The saved file retains its `R-retained` status. |
+| `unresolved` | Read `reason` and, when available, `publisher_proof`. An absent target, missing delegated role, expired metadata or wrong root can leave the comparison open. |
+| `rejected` | The inputs could not establish an admissible case for assessment. |
+
+Both resolved results return exit code 0. An unresolved or rejected assessment returns 1. Argument syntax errors and unsafe output return 2. The report is private. `observation.stream_status` preserves the callback's own comparison. A `signed_target_stream_edge` requires both `matched` and a verified `same_stream` edge. `observation.event_filetime` records the event clock. Deployment approval at that time, the contents of mapped pages and execution each need separate evidence. To enforce a minimum terminal root version or a previously retained history checkpoint, add `--minimum-root-version` or `--previous-checkpoint-sha256` to the arguments. [Publisher history and delegation](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
+
 ## Identify the file used to create a process
 
 On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

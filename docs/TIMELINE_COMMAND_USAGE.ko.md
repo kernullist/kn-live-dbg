@@ -101,6 +101,34 @@ if ($LASTEXITCODE -ne 0) { throw $packed.reason }
 
 종료 코드 0은 보관 파일 검증에 성공했다는 뜻이다. 스트림 비교 결과는 `observation.reference_stream.status`에서 확인하며 미확인 상태도 그대로 재생된다. 보관에는 수집 당시의 검증된 참조가 필요하다. 같은 입력으로 보관을 반복하면 기존 파일을 재사용한다. 다른 이벤트가 같은 파일명을 사용하면 충돌로 처리한다. 최종 이름으로 게시하기 전에 중단됐다면 원래 입력으로 다시 보관한다. 재생에는 최종 `.kntimeline` 파일을 사용한다.
 
+### 보관한 참조와 서명된 배포본 대조
+
+특정 로드에서 보관한 참조가 배포자의 어느 경로에 실린 파일인지 확인할 수 있다. `.kntimeline`과 오프라인 배포 메타데이터 묶음을 각각 SHA-256과 함께 보관한다. 배포자의 최초 루트 해시는 별도 경로로 확보하고, 디버거 실행 파일의 해시는 신뢰하는 빌드 기록에서 가져온다. 메타데이터를 평가할 UTC 시각도 지정한다. [TUF 메타데이터 준비](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
+
+저장소 루트에서 `tools/requirements-publisher-truth.txt`의 패키지를 설치한 Python을 사용한다. `$debugger`, `$caseFile`, `$publisherReference`에는 각각 실행 파일, 보관본, 메타데이터 묶음 경로를 지정한다. 아래 인수에는 따로 보관한 각 파일의 해시와 배포자 루트 해시, 배포 목록에 기록된 정확한 대상 경로, `YYYYMMDDTHHMMSSZ` 형식의 UTC 시각을 넣는다.
+
+```powershell
+$publisherArgs = @(
+    '--debugger', $debugger, '--debugger-sha256', $debuggerPin,
+    '--archive', $caseFile, '--package-sha256', $casePin,
+    '--publisher-reference', $publisherReference, '--publisher-reference-sha256', $publisherPin,
+    '--trusted-root-sha256', $rootPin, '--target', $targetPath, '--verification-time', $verifyAt
+)
+$assessment = python -B tools/assess-timeline-publisher.py @publisherArgs | ConvertFrom-Json
+$assessment | Select-Object status, reason, reference_trust, signed_target_stream_edge
+```
+
+지정한 시각은 메타데이터의 만료 여부를 판단하는 기준이다. 해당 바이트를 실제로 처음 배포한 시점을 정하려면 날짜가 확인된 배포 기록이 필요하다.
+
+| 결과 | 해석 |
+| --- | --- |
+| `matched` | 보관한 참조의 길이와 배포자가 서명한 SHA-256·SHA-512 값이 모두 일치한다. 해당 배포자·경로·평가 시각을 기준으로 참조에 `R-approved`를 부여한다. |
+| `different` | 검증된 배포 항목의 길이나 해시가 다르다. 참조의 신뢰 수준은 `R-retained`다. |
+| `unresolved` | `reason`과, 있으면 `publisher_proof`를 확인한다. 대상 경로가 없거나 위임 메타데이터 누락, 서명 만료, 루트 불일치 등으로 판정을 보류한 경우다. |
+| `rejected` | 입력을 검증할 수 없어 보관본 평가를 거부했다. |
+
+종료 코드는 일치·차이 모두 0, 미확정·거부는 1, 인수 구문 오류나 안전하지 않은 출력은 2다. 판정 보고서는 비공개로 보관한다. `observation.stream_status`는 콜백에서 측정한 결과다. 배포본이 일치하고 콜백의 `same_stream` 관계도 검증됐을 때만 `signed_target_stream_edge`가 생긴다. `observation.event_filetime`은 이벤트 시각이다. 그 시각의 배포 승인, 매핑된 페이지 내용, 실제 실행 여부를 입증하려면 각각 별도 증거가 필요하다. 배포자 루트의 최소 버전은 `--minimum-root-version`으로, 먼저 보관한 이력 체크포인트는 `--previous-checkpoint-sha256`으로 지정할 수 있다. [배포자 이력과 위임](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
+
 ## 프로세스 생성에 사용된 파일 확인
 
 현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

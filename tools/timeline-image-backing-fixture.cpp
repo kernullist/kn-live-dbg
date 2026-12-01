@@ -82,11 +82,11 @@ namespace
         return valid && closed + 1 == installed;
     }
 
-    int Streams(const std::filesystem::path& parent, const std::wstring& privateStore = {})
+    int Streams(const std::filesystem::path& parent, const std::wstring& privateStore = {}, bool separateReference = false)
     {
         const auto root = parent / L"observations";
         if (!std::filesystem::create_directory(root)) { return 30; }
-        const auto selected = parent / L"first.dll";
+        const auto selected = parent / (separateReference ? L"reference.bin" : L"first.dll");
         TimelineImageReference reference;
         if (!reference.Open(selected.wstring())) { return 31; }
         if (!privateStore.empty())
@@ -101,7 +101,8 @@ namespace
             if (attempt != INVALID_HANDLE_VALUE) { CloseHandle(attempt); return false; }
             return GetLastError() == ERROR_SHARING_VIOLATION;
         };
-        if (!denied(selected, GENERIC_WRITE) || !denied(parent / L"alias.dll", GENERIC_WRITE) || !denied(selected, DELETE)) { return 31; }
+        const auto alias = parent / (separateReference ? L"reference-alias.bin" : L"alias.dll");
+        if (!denied(selected, GENERIC_WRITE) || !denied(alias, GENERIC_WRITE) || !denied(selected, DELETE)) { return 31; }
         if (reference.RetainedFile && (!denied(reference.RetainedFile->Path, GENERIC_WRITE) || !denied(reference.RetainedFile->Path, DELETE)))
             { return 42; }
         const auto otherLink = root / L"temporary-link.dll";
@@ -325,6 +326,7 @@ int wmain(int argc, wchar_t** argv)
         std::getline(std::cin, done);
         return 0;
     }
+    if (argc == 4 && std::wstring(argv[1]) == L"--distinct-reference") { return Streams(argv[2], argv[3], true); }
     if (argc == 4 && std::wstring(argv[1]) == L"--streams") { return Streams(argv[2], argv[3]); }
     if (argc == 3 && std::wstring(argv[1]) == L"--streams") { return Streams(argv[2]); }
     if (argc == 3 && std::wstring(argv[1]) == L"--file-ids") { return FileIds(argv[2]); }

@@ -533,6 +533,8 @@ Pin target/source identity and reference artifact
 
 서명은 해당 파일의 배포자·체인·정책 맥락에 대한 정보이며, 현재 메모리 코드의 정상성이나 그 드라이버의 악용 불가능성을 대신하지 않는다. 공격 후 교체된 로컬 파일과 메모리가 서로 일치하는 경우도 `R-local match`와 `approved match`를 구분해야 한다.
 
+이미지 로드 하나를 보관한 뒤에도 배포본을 대조할 수 있다. 현재 `main`의 `assess-timeline-publisher.py`는 보관본을 재생해 참조 전체를 다시 읽고, 별도로 확보한 배포자 루트와 지정한 UTC 시각을 기준으로 TUF 대상 경로를 검증한다. 서명된 길이와 해시가 모두 일치하면 그 참조에 `R-approved`를 부여한다. 로드와의 연결에는 수집 당시 확인한 `same_stream` 관계도 필요하다. 이벤트 시각의 배포 정책, 메모리 페이지와 허용된 hotpatch 여부는 별도 판정으로 남는다. [보관한 참조와 서명된 배포본 대조](TIMELINE_COMMAND_USAGE.ko.md#보관한-참조와-서명된-배포본-대조)
+
 ### 11.3. 정규화의 개선 원칙
 
 PE 섹션 RVA와 파일 오프셋, base relocation, loader가 수정하는 영역, 지원된 동적 재배치, IAT/API-set/forwarder의 의미를 정확한 policy로 처리한다. 실행 섹션 이름이 `.text`인지가 아니라 속성과 실제 매핑을 본다. 지원하지 않는 정규화 영역을 넓게 지워 오탐을 줄이는 방식은 허용하지 않는다.
