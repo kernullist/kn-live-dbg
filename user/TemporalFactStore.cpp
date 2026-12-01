@@ -1,6 +1,7 @@
 #include "TemporalFactStore.h"
 #include "BoundedObservationJson.h"
 #include "KmonHuntingJson.h"
+#include "ObservedByteDifferences.h"
 #include <set>
 
 using namespace bounded_observation_json;
@@ -271,7 +272,8 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
 {
     TemporalFactPage out;
     if (store.State != L"materialized") { out.Status = store.State; return out; }
-    if (query.Limit == 0 || query.Limit > 128 || query.MaximumGapMs > 300000 || query.TimeBudgetMs > 5000 || query.Cursor.size() > 180)
+    if (query.Limit == 0 || query.Limit > 128 || query.MaximumGapMs > 300000 || query.TimeBudgetMs > 5000 || query.Cursor.size() > 180 ||
+        (query.PageContent && !store.MappingGenerations))
     { out.Status = L"invalid_query"; return out; }
     const auto started = GetTickCount64();
     const auto stop = [&]()
@@ -304,6 +306,7 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
         out.ClockWitnessBound = true;
         binding = L":kn.capture_clock_witness.v1:" + w.KeySha256 + L":" + w.FileSha256;
     }
+    if (query.PageContent) { binding += L":kn.observed_page_content.v1"; }
     out.QueryDigest = Hash(store.Digest + L":" + std::to_wstring(query.MaximumGapMs) + L":" + std::to_wstring(query.Limit) + binding);
     if (!Digest(out.QueryDigest)) { out.Status = L"identity_hash_unavailable"; return out; }
     const auto prefix = L"ktf1:" + store.Digest + L":" + out.QueryDigest + L":";
@@ -337,8 +340,27 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
             if (store.ArrivalTimes) { clockOrder += L",\"arrival_order\":" + EvidenceArrivalOrderJson(a.Arrival, b.Arrival); }
             if (store.EventTimes) { clockOrder += L",\"event_clock_order\":" + EvidenceEventOrderJson(a.Event, b.Event); }
             if (store.EtwDeliveries) { clockOrder += L",\"etw_delivery_relation\":" + EvidenceEtwDeliveryRelationJson(a.Event, b.Event); }
-            if (store.MappingGenerations) { clockOrder += L",\"mapping_comparison\":" +
-                mcpjson::Quote(CompareEvidenceMappings(a.Bundle, a.Mapping, b.Bundle, b.Mapping)); }
+            if (store.MappingGenerations)
+            {
+                bool comparableRange = false;
+                const auto comparison = CompareEvidenceMappings(a.Bundle, a.Mapping, b.Bundle, b.Mapping, &comparableRange);
+                clockOrder += L",\"mapping_comparison\":" + mcpjson::Quote(comparison);
+                if (query.PageContent)
+                {
+                    std::wstring content = L"null";
+                    if (comparableRange)
+                    {
+                        // Both indices refer to the exact verified spans in these immutable store rows.
+                        const auto& first = a.Bundle.Spans.at(a.Mapping.PageSpanIndex);
+                        const auto& second = b.Bundle.Spans.at(b.Mapping.PageSpanIndex);
+                        content = L"{\"range_base\":" + N(first.Address) + L",\"compared_bytes\":" + N(first.Bytes.size()) +
+                            L",\"left_span_pointer\":\"/payload/spans/" + std::to_wstring(a.Mapping.PageSpanIndex) +
+                            L"\",\"right_span_pointer\":\"/payload/spans/" + std::to_wstring(b.Mapping.PageSpanIndex) + L"\"" +
+                            ObservedByteDifferenceFields(first.Bytes, second.Bytes) + L"}";
+                    }
+                    clockOrder += L",\"page_content\":" + content;
+                }
+            }
             const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;

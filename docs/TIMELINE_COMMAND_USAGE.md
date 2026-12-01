@@ -589,6 +589,24 @@ assignments for the same page range. A KMON restart can yield
 unverified receipt leaves the original available and the comparison
 `unestablished`. [Catalog and receipt rules](ARCHITECTURE.md#executable-region-mapping-generations)
 
+### Compare the recorded page bytes
+
+Use the same originals and mapping receipt directory. Add `/page-content` to
+get the byte differences for each comparable pair in the result page.
+
+```powershell
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /page-content /json | ConvertFrom-Json
+$report.decisions | Where-Object { $null -ne $_.page_content } | Select-Object -Property left, right -ExpandProperty page_content
+```
+
+Follow `left_span_pointer` and `right_span_pointer` in the respective
+originals. Each `differing_ranges` entry gives a zero-based byte offset from
+`range_base` and a length. Equal pages have `differing_byte_count` of zero and
+an empty list. A page with a difference at every other byte has 2,048 runs.
+A null `page_content` means the pair lacks verified assignments for the same
+range. A difference establishes what the two reads returned. Its writer,
+the time of the write and any execution between reads remain unknown.
+
 ### Check when a reference was observed and verified
 
 Set `$exe` to the development executable, `$cases` to 2–32 retained originals

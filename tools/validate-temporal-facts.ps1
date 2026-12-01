@@ -40,6 +40,8 @@ if ($Cli) {
     if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-mapping.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence mapping validation failed: $LASTEXITCODE" }
+    & python -B (Join-Path $PSScriptRoot 'test-temporal-page-content.py') --cli $Cli --fixture $program
+    if ($LASTEXITCODE -ne 0) { throw "Temporal page content validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence publication validation failed: $LASTEXITCODE" }
 }

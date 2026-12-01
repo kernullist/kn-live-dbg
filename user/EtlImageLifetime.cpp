@@ -6,6 +6,7 @@
 #include "ImageLoaderWindow.h"
 #include "ImageProcessMappings.h"
 #include "ImageVerificationRecipe.h"
+#include "ObservedByteDifferences.h"
 #include "RuntimeCapabilities.h"
 #include "SavedEtlInput.h"
 #include <filesystem>
@@ -748,23 +749,12 @@ namespace
         {
             const auto& a = left.Range;
             const auto& b = right.Range;
-            size_t differences = 0;
-            std::wstring ranges = L"[";
-            for (size_t i = 0; i < a.Bytes.size();)
-            {
-                if (a.Bytes[i] == b.Bytes[i]) { ++i; continue; }
-                const auto start = i++;
-                while (i < a.Bytes.size() && a.Bytes[i] != b.Bytes[i]) { ++i; }
-                if (differences) { ranges += L","; }
-                differences += i - start;
-                ranges += L"{\"offset\":" + N(start) + L",\"length\":" + N(i - start) + L"}";
-            }
             const auto end = decision.LeftFirst ? a.Support.End : b.Support.End;
             const auto begin = decision.LeftFirst ? b.Support.Start : a.Support.Start;
             edge = L"{\"kind\":\"temporal_candidate\",\"order\":" + Quote(decision.LeftFirst ? L"left_before_right" : L"right_before_left") +
                 L",\"earlier_read_end_qpc\":" + Q(end) + L",\"later_read_start_qpc\":" + Q(begin) + L",\"between_read_ticks\":" + Q(begin - end) +
-                L",\"observed_bytes_equal\":" + (differences ? L"false" : L"true") + L",\"differing_byte_count\":" + N(differences) +
-                L",\"differing_ranges\":" + ranges + L"],\"same_retained_reference\":" + (left.Replay.Reference == right.Replay.Reference ? L"true" : L"false") +
+                ObservedByteDifferenceFields(a.Bytes, b.Bytes) + L",\"same_retained_reference\":" +
+                (left.Replay.Reference == right.Replay.Reference ? L"true" : L"false") +
                 L",\"collector_generations_differ\":" + (a.Collector.Pid != b.Collector.Pid || a.Collector.Birth != b.Collector.Birth ? L"true" : L"false") + L"}";
         }
         const auto render = [](const Evaluation& e) { return L"{\"replay\":" + e.Json + L",\"range\":" + e.Range.Json() + L"}"; };

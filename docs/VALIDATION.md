@@ -7,6 +7,33 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Byte differences between retained KMON page observations
+
+On 2026-12-01 the development x64 Release binary with SHA-256 prefix
+`dad535e53b60` compared two saved observations from the same catalog
+generation. It reported one differing byte at offset 127 and two at offset
+2333. The PowerShell example returned both runs from those originals.
+[Query example](TIMELINE_COMMAND_USAGE.md#compare-the-recorded-page-bytes)
+
+An owned Windows process supplied 32 further observations at one page address.
+An independent reader resolved both JSON Pointers for each of the 496 pairs,
+hashed the original file and page bytes, and recomputed every differing run.
+The cases included a full 4,096-byte difference and 2,048 isolated
+differences on a page. Separate controls yielded equal bytes in different
+generations. The native query
+returned the same result while exclusive handles held the originals and
+receipts closed to new readers. Missing or contradictory receipts produced
+no byte comparison. The previous build from `aa8a7e9` and this binary gave
+byte-identical paginated output for the tested default, mapping and combined
+mapping/arrival queries. [Native fixture](../tools/temporal-mapping-fixture.cpp) · [Independent checks](../tools/test-temporal-page-content.py)
+
+The signed private ETL image tests still reported zero differing bytes for
+the identical DLL reload and 48 for the same-address replacement. The command
+and console suites passed 3,105 and 571 checks. MSVC repeated the existing
+C4744 warning for `KmonHuntIndex::NextQueryEpoch`. This run covered retained
+evidence and owned user-mode targets. Writes, execution and mapping continuity
+between two reads remain unverified.
+
 ## Executable page generations across KMON starts
 
 On 2026-12-01 the x64 Release build with SHA-256 prefix `9c56113515a0`

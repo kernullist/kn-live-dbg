@@ -29,10 +29,11 @@ struct EvidenceMappingReceipt
 {
     std::wstring Status = L"receipt_unavailable", ReceiptSha256, Statement;
     bool KeyConflict = false;
+    size_t PageSpanIndex = SIZE_MAX;
 };
 
 EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const EvidenceBundle& bundle);
 bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b);
 const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
-    const EvidenceBundle& b, const EvidenceMappingReceipt& right);
+    const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange = nullptr);

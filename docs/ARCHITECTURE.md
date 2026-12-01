@@ -2167,6 +2167,17 @@ pages. Missing receipts leave the comparison unestablished. These results
 describe two observed assignments. The interval between them can include an
 unobserved unmap and reuse. [Offline query example](TIMELINE_COMMAND_USAGE.md#compare-executable-page-generations)
 
+Adding `/page-content` compares the two verified 4 KiB `target_page` spans for
+the same range, including pairs assigned different generations. Each decision
+identifies the left and right originals. Its `page_content` gives a JSON
+Pointer into each original and lists every maximal run of differing bytes as
+an offset from `range_base` and a length. Equal spans give an empty list. If
+either assignment fails verification or the ranges cannot be matched,
+`page_content` is null and `mapping_comparison` retains the reason. The
+comparison uses the bytes already loaded into the store. The gap limit
+applies to the temporal edge, and switching the content option requires a
+new query cursor. [Page comparison example](TIMELINE_COMMAND_USAGE.md#compare-the-recorded-page-bytes)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

@@ -15,7 +15,7 @@ namespace
             a.SessionKnown == b.SessionKnown && (!a.SessionKnown || a.SessionId == b.SessionId);
     }
 
-    std::wstring Facts(const EvidenceBundle& bundle)
+    std::wstring Facts(const EvidenceBundle& bundle, size_t* pageSpanIndex = nullptr)
     {
         using bounded_observation_json::N;
         const auto& origin = bundle.Origin;
@@ -42,6 +42,7 @@ namespace
         std::vector<uint8_t> agreed;
         if (!page || !EvidenceRead(bundle, base, PageBytes, &agreed) || !KmonComparablePage(agreed) ||
             ContentHash::Bytes(agreed) != r.PageSha256) { return {}; }
+        if (pageSpanIndex) { *pageSpanIndex = static_cast<size_t>(page - bundle.Spans.data()); }
         return L"{\"operation\":\"executable_catalog_page_assignment\",\"catalog_scope\":" + mcpjson::Quote(origin.CollectorScope) +
             L",\"capture_id\":" + mcpjson::Quote(origin.CaptureId) + L",\"native_epoch\":" + N(origin.NativeEpoch) +
             L",\"acquisition\":" + mcpjson::Quote(bundle.Acquisition) + L",\"generation\":" + N(c.MappingGeneration) +
@@ -137,9 +138,12 @@ EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const 
         !KmonHuntHash(hash) || raw != Statement(facts, hash) || json != Envelope(raw, protection)) { return result; }
     if (!VerifyLocalStatement(ProtectedMessage(raw), protection)) { result.Status = L"local_protection_unverified"; return result; }
     if (hash != originalHash) { result.Status = L"original_bytes_mismatch"; return result; }
-    if (facts != Facts(bundle)) { result.Status = L"mapping_fields_mismatch"; return result; }
+    size_t pageSpanIndex = SIZE_MAX;
+    if (facts != Facts(bundle, &pageSpanIndex) || pageSpanIndex == SIZE_MAX)
+        { result.Status = L"mapping_fields_mismatch"; return result; }
     result.Status = L"bound";
     result.Statement = std::move(raw);
+    result.PageSpanIndex = pageSpanIndex;
     return result;
 }
 
@@ -152,8 +156,9 @@ bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b
 }
 
 const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
-    const EvidenceBundle& b, const EvidenceMappingReceipt& right)
+    const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange)
 {
+    if (comparableRange) { *comparableRange = false; }
     if (left.Statement.empty() || right.Statement.empty()) { return L"unestablished"; }
     if (left.KeyConflict || right.KeyConflict) { return L"conflicting_catalog_records"; }
     if (a.Origin.CollectorScope != b.Origin.CollectorScope) { return L"different_catalogs"; }
@@ -168,5 +173,6 @@ const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMa
     if (a.Receipt.Disposition == L"identity_conflict" || b.Receipt.Disposition == L"identity_conflict" ||
         a.Receipt.Disposition == L"prior_process_instance" || b.Receipt.Disposition == L"prior_process_instance" ||
         a.Receipt.Disposition == L"future_event" || b.Receipt.Disposition == L"future_event") { return L"unestablished"; }
+    if (comparableRange) { *comparableRange = true; }
     return x.Context.MappingGeneration == y.Context.MappingGeneration ? L"same_observed_generation" : L"different_observed_generations";
 }

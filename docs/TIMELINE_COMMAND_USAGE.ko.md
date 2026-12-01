@@ -537,6 +537,24 @@ $report.decisions | Select-Object left, right, mapping_comparison
 검증에 실패하면 원본은 조회할 수 있고 비교 결과는 `unestablished`로 남는다.
 [카탈로그와 영수증의 판정 기준](ARCHITECTURE.md#executable-region-mapping-generations)
 
+### 기록된 페이지의 바이트 차이 확인
+
+위와 같은 원본과 영수증 디렉터리를 지정하고 `/page-content`를 추가한다.
+결과에서 비교할 수 있는 쌍의 원본 ID와 바이트 차이를 다음과 같이 확인한다.
+
+```powershell
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /page-content /json | ConvertFrom-Json
+$report.decisions | Where-Object { $null -ne $_.page_content } | Select-Object -Property left, right -ExpandProperty page_content
+```
+
+`left_span_pointer`와 `right_span_pointer`는 각 원본에서 비교에 사용한 읽기
+기록을 가리킨다. `differing_ranges`의 각 항목은 `range_base`에서 몇 바이트
+떨어진 곳부터 몇 바이트가 연속해서 다른지 나타낸다. 페이지가 같으면
+`differing_byte_count`는 0이고 목록은 비어 있다. 한 바이트씩 번갈아 다르면
+2,048개 구간이 나온다. 두 원본에서 같은 범위의 할당을 확인할 수 없으면
+`page_content`는 null이다. 이 결과로 확인할 수 있는 것은 두 번의 읽기에서
+반환된 값이다. 누가 언제 썼는지, 그 사이 코드가 실행됐는지는 미확인으로 남는다.
+
 ### 참조 관측 시각과 검증 시각 확인
 
 `$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집

@@ -107,10 +107,10 @@ def exercise(cli, fixture, root, previous):
     original = paths[1].read_bytes()
 
     def check_unknown(status):
-        result = query(few)
+        result = query(few, "/page-content")
         row = observations(result)[1]
         assert row["mapping_receipt_status"] == status and not row["catalog_assignment"]
-        assert all(edge["mapping_comparison"] == "unestablished" for edge in result["decisions"]
+        assert all(edge["mapping_comparison"] == "unestablished" and edge["page_content"] is None for edge in result["decisions"]
                    if row["id"] in (edge["left"], edge["right"]))
         assert query(few, "/limit", "1", "/cursor", cursor, expected=1)["status"] == "stale_or_invalid_cursor"
 

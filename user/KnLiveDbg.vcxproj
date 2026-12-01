@@ -302,6 +302,7 @@
     <ClInclude Include="EvidencePublication.h" />
     <ClInclude Include="EvidenceArrival.h" />
     <ClInclude Include="EvidenceMapping.h" />
+    <ClInclude Include="ObservedByteDifferences.h" />
     <ClInclude Include="EvidenceEventTime.h" />
     <ClInclude Include="EvidenceTimeReceipt.h" />
     <ClInclude Include="EvidenceInvestigation.h" />

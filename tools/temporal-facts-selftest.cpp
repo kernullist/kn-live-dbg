@@ -4,11 +4,12 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 
 int WriteEventClockFixtures(const wchar_t* directory, const wchar_t* first, const wchar_t* firstProvider,
     const wchar_t* second, const wchar_t* secondProvider);
 int WriteEtwDeliveryFixtures(const wchar_t* directory, const wchar_t* path, const wchar_t* provider);
-int WriteMappingFixtures(const std::filesystem::path& root);
+int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent);
 
 namespace
 {
@@ -136,7 +137,35 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 3 && std::wstring(argv[1]) == L"--write-mappings") { return WriteMappingFixtures(argv[2]); }
+    if (argc == 3 && (std::wstring(argv[1]) == L"--write-mappings" || std::wstring(argv[1]) == L"--write-page-content"))
+        { return WriteMappingFixtures(argv[2], std::wstring(argv[1]) == L"--write-page-content"); }
+    if (argc >= 5 && (std::wstring(argv[1]) == L"--read-page-content" || std::wstring(argv[1]) == L"--read-locked-page-content"))
+    {
+        TemporalFactReceiptDirectories directories;
+        directories.Mapping = argv[2];
+        const std::vector<std::wstring> paths(argv + 3, argv + argc);
+        const auto store = LoadTemporalFactStoreWithReceipts(paths, nullptr, 5000, directories);
+        std::vector<std::unique_ptr<void, decltype(&CloseHandle)>> locks;
+        if (std::wstring(argv[1]) == L"--read-locked-page-content")
+        {
+            for (const std::filesystem::path original : paths)
+            {
+                const auto receipt = std::filesystem::path(directories.Mapping) / (original.filename().wstring() + L".knmapping");
+                for (const auto& path : {original, receipt})
+                {
+                    const auto handle = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (handle == INVALID_HANDLE_VALUE) { return 1; }
+                    locks.emplace_back(handle, &CloseHandle);
+                }
+            }
+            if (LoadTemporalFactStoreWithReceipts(paths, nullptr, 5000, directories).Status() == L"materialized") { return 1; }
+        }
+        TemporalFactQuery query;
+        query.PageContent = true;
+        const auto page = QueryTemporalFacts(store, query);
+        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, query, page)) << '\n';
+        return page.Status == L"ok" ? 0 : 1;
+    }
     if (argc == 7 && std::wstring(argv[1]) == L"--write-event-clocks")
         { return WriteEventClockFixtures(argv[2], argv[3], argv[4], argv[5], argv[6]); }
     if (argc == 5 && std::wstring(argv[1]) == L"--write-etw-deliveries")

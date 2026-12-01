@@ -23,9 +23,30 @@ namespace
         DWORD previous = 0;
         return VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &previous) != FALSE;
     }
+
+    bool SetPagePattern(void* address, int label)
+    {
+        DWORD previous = 0;
+        if (!VirtualProtect(address, 4096, PAGE_READWRITE, &previous) || previous != PAGE_EXECUTE_READ) { return false; }
+        auto* marker = static_cast<uint8_t*>(address);
+        for (size_t i = 0; i < 4096; ++i)
+        {
+            bool different = false;
+            switch (label)
+            {
+            case 12: break;
+            case 13: case 14: different = i == 127 || i == 2333 || i == 2334; break;
+            case 15: different = i < 2 || i == 4095; break;
+            case 16: different = true; break;
+            default: different = label % 2 == 1 && i % 2 == 0; break;
+            }
+            marker[i] = static_cast<uint8_t>(i ^ static_cast<size_t>(different));
+        }
+        return VirtualProtect(address, 4096, previous, &previous) != FALSE;
+    }
 }
 
-int WriteMappingFixtures(const std::filesystem::path& root)
+int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
 {
     SYSTEM_INFO machine{};
     GetSystemInfo(&machine);
@@ -86,6 +107,13 @@ int WriteMappingFixtures(const std::filesystem::path& root)
         ref.Context.Mapping = entry.Latest.Context.Mapping;
         auto& index = &catalog == &first ? firstIndex : &catalog == &restarted ? restartIndex : collisionIndex;
         if (!ref.Context.Mapping.AssignedPage(ref.Address) || !index.Observe(ref, GetTickCount64(), &b.Receipt)) { return false; }
+        if (pageContent && label >= 12 && label % 2)
+        {
+            std::vector<uint8_t> head(8);
+            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(ref.Address), head.data(),
+                head.size(), &read) || read != head.size()) { return false; }
+            b.Spans.push_back({ref.Address, head.size(), L"target_head", L"valid", std::move(head)});
+        }
         b.Spans.push_back({address, bytes.size(), L"target_page", L"valid", bytes});
         b.CaptureEndedMs = GetTickCount64();
         if (label == 6) { b.Origin = {}; }
@@ -135,5 +163,12 @@ int WriteMappingFixtures(const std::filesystem::path& root)
     if (!record(4, restarted, page) || !record(5, restarted, page) || !record(6, restarted, page) ||
         !record(7, first, page + 4096) || !record(8, first, page) || !record(9, collision, page + 4096) ||
         !record(10, first, page) || !record(11, first, page)) { return 1; }
+    if (pageContent)
+    {
+        for (int label = 12; label < 44; ++label)
+        {
+            if (!SetPagePattern(allocation.get(), label) || !record(label, first, page)) { return 1; }
+        }
+    }
     return 0;
 }

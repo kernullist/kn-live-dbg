@@ -15,6 +15,7 @@ struct TemporalFactQuery
     uint64_t MaximumGapMs = 30000, TimeBudgetMs = 1000;
     const std::atomic<bool>* Cancellation = nullptr;
     const etl_profile::CaptureClockWitness* ClockWitness = nullptr;
+    bool PageContent = false;
 };
 
 struct TemporalFactPage
