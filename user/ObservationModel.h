@@ -293,6 +293,23 @@ inline const wchar_t* ObservationRelationName(ObservationRelation relation)
     }
 }
 
+struct ObservationMapping
+{
+    std::wstring Catalog;
+    ObservationRange Range;
+
+    static bool CatalogId(const std::wstring& id)
+    {
+        return id.size() == 32 && id.find_first_not_of(L"0123456789abcdef") == std::wstring::npos &&
+            id.find_first_not_of(L'0') != std::wstring::npos;
+    }
+    bool Valid() const { return CatalogId(Catalog) && Range.Contains(Range.Address); }
+    bool AssignedPage(uint64_t address) const
+    {
+        return Valid() && Range.Size == 4096 && Range.Address == (address & ~4095ull);
+    }
+};
+
 struct ObservationContext
 {
     ObservationIdentity Identity;
@@ -310,6 +327,7 @@ struct ObservationContext
     std::wstring DependencyGroup;
     std::wstring ReferenceSource;
     CodeOwnership Ownership = CodeOwnership::Unknown;
+    ObservationMapping Mapping;
 };
 
 inline void AppendObservationEvidence(
@@ -336,6 +354,12 @@ inline void AppendObservationEvidence(
         evidence->emplace(L"source", context.Source.empty() ? L"unspecified" : context.Source);
         evidence->emplace(L"dependency_group", context.DependencyGroup.empty() ? L"unspecified" : context.DependencyGroup);
         evidence->emplace(L"mapping_generation", std::to_wstring(context.MappingGeneration));
+        if (context.MappingGeneration && context.Mapping.Valid())
+        {
+            evidence->emplace(L"mapping_catalog_scope", context.Mapping.Catalog);
+            evidence->emplace(L"mapping_range_base", std::to_wstring(context.Mapping.Range.Address));
+            evidence->emplace(L"mapping_range_size", std::to_wstring(context.Mapping.Range.Size));
+        }
         evidence->emplace(L"ownership", CodeOwnershipName(context.Ownership));
         evidence->emplace(L"reference_source", context.ReferenceSource.empty() ? L"unverified" : context.ReferenceSource);
         evidence->emplace(L"coverage_status", context.Coverage.Status());

@@ -2140,6 +2140,33 @@ identity. A PFN change alone leaves the cause of the change and the lifetime
 of the Windows allocation unresolved.
 [KMON event fields](KMON_DETECTION_VERIFICATION.md#관측과-판정)
 
+Each KMON start issues a catalog scope. Live region events and scoped hunt
+references carry `mapping_catalog_scope`, `mapping_range_base` and
+`mapping_range_size` alongside the generation. A queued priority capture
+labels the generation supplied by its capture request. A confirmed address
+link records the catalog for both endpoints. A slot generation of zero means
+that the source range was unknown.
+
+A verified reference to a comparable 4 KiB page can also carry a detached
+`.knmapping` receipt. The verification worker retains the catalog observation
+at assignment time. It checks its process, address contract, capture, source,
+ticks, PFN assertion and page hash against the admitted reference and the
+captured page. Successful reads that overlap this page must agree on every
+shared byte. The writer binds the assignment to the SHA-256 of the entire
+published `.kncase` using Windows protection for the collecting user and
+machine. Each run has an independent 8 MiB mapping receipt budget.
+`coverage.evidence_bundle.mapping_receipt` reports the publication outcome.
+
+Offline `!kmon relate /mapping-generations` compares the recorded assignments
+when both receipts verify. Equality requires the same catalog, collection,
+source connection, boot, process assertions, explicit address contract and
+exact page range. Distinct scopes yield `different_catalogs` even when the
+numbers match. Conflicting process, page or known PFN claims for one catalog
+key affect every member of that key in the selected inputs, across result
+pages. Missing receipts leave the comparison unestablished. These results
+describe two observed assignments. The interval between them can include an
+unobserved unmap and reuse. [Offline query example](TIMELINE_COMMAND_USAGE.md#compare-executable-page-generations)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

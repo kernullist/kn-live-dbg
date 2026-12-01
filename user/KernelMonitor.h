@@ -19,6 +19,7 @@
 #include "AnalystSnapshot.h"
 #include "EvidenceBundle.h"
 #include "EvidenceArrival.h"
+#include "EvidenceMapping.h"
 #include "KmonWorkQueue.h"
 #include "KmonCaptureScheduling.h"
 #include "KmonReferenceScheduling.h"
@@ -426,7 +427,7 @@ private:
     void ResetPipeline();
     bool QueueCapture(const std::wstring& role, uint64_t address, uint64_t size,
         const ObservationIdentity& identity, uint64_t eventTimestamp, std::wstring* note,
-        uint64_t mappingGeneration = 0, uint64_t rootCr3 = 0);
+        uint64_t mappingGeneration = 0, uint64_t rootCr3 = 0, const ObservationMapping& mapping = {});
     uint64_t QueueCapturedBytes(const std::wstring& role, uint64_t address,
         const ObservationContext& context, const std::vector<uint8_t>& bytes);
 
@@ -528,7 +529,7 @@ private:
     void ScanUserCallbackSurfaces(const ObservationIdentity& identity,
         const std::vector<std::pair<uint64_t, uint32_t>>& modules);
     void QueueObservedStack(const TiEventRecord& record, const AddressSpaceDescriptor& space);
-    uint64_t ObserveExecutableRegion(ExecutableRegionObservation observation);
+    uint64_t ObserveExecutableRegion(ExecutableRegionObservation observation, ObservationMapping* assigned = nullptr);
     void ScanUserRegionCatalog(HANDLE process, const ObservationIdentity& identity,
         const struct ProcessVadScanResult& vad,
         const std::vector<std::pair<uint64_t, uint32_t>>& modules, bool inventoryComplete);
@@ -669,6 +670,7 @@ private:
         uint64_t QueuedMs = 0;
         uint64_t EventTimestamp = 0;
         uint64_t MappingGeneration = 0;
+        ObservationMapping Mapping;
         uint64_t RootCr3 = 0;
         uint64_t ReadBytes = 0;
         uint64_t FailedBytes = 0;
@@ -700,10 +702,11 @@ private:
         EvidenceBundle Bundle;
         IssuedEvidenceArrival Arrival;
         IssuedEventClocks EventClocks;
+        IssuedEvidenceMapping Mapping;
         KmonPublicationStamp Publication;
     };
     uint64_t QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition = {}, IssuedEvidenceArrival arrival = {},
-        IssuedEventClocks eventClocks = {});
+        IssuedEventClocks eventClocks = {}, IssuedEvidenceMapping mapping = {});
     struct CapturedIrp
     {
         std::wstring CollectionId;
@@ -794,6 +797,7 @@ private:
     std::atomic<size_t> EvidencePublicationReceiptBytes{0};
     std::atomic<size_t> EvidenceArrivalReceiptBytes{0};
     std::atomic<size_t> EvidenceEventTimeReceiptBytes{0};
+    std::atomic<size_t> EvidenceMappingReceiptBytes{0};
     std::atomic<uint64_t> EvidenceLedgerFailed{0};
     KmonWorkQueue<TiEventRecord> CollectedTi{2048};
     KmonWorkQueue<TimelineEvent> CollectedLive{2048};
@@ -942,7 +946,7 @@ private:
     uint64_t ImageSweepTurns = 0;
     ImageVerificationWork* SelectImageSweepWork(uint64_t now);
     std::map<std::pair<uint32_t, uint64_t>, size_t> UserImageCursors;
-    ExecutableRegionCatalog RegionCatalog;
+    ExecutableRegionCatalog RegionCatalog{EvidenceCollectorScope};
     std::map<std::pair<uint32_t, uint64_t>, uint64_t> UserRegionCursors;
     std::map<std::pair<uint32_t, uint64_t>, uint64_t> UserPteCursors;
     std::atomic<uint64_t> CatalogRecords{0};

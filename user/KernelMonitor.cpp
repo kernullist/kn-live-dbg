@@ -8871,7 +8871,6 @@ bool KernelMonitor::Start(
                 HuntIndex = KmonHuntIndex{};
             }
             KernelImageCursor = 0;
-            RegionCatalog = ExecutableRegionCatalog{};
             UserRegionCursors.clear();
             UserPteCursors.clear();
             CatalogRecords.store(0);
@@ -14352,7 +14351,7 @@ void KernelMonitor::ScanOrphanMappedPages()
         observation.Executable = region.Executable;
         observation.Writable = region.Writable;
         observation.SessionUnverified = region.SessionSpace || alternateRoot;
-        const uint64_t generation = ObserveExecutableRegion(observation);
+        const uint64_t generation = ObserveExecutableRegion(observation, &observation.Context.Mapping);
         if (generation != 0 && region.Classification != L"mmio" && !region.SessionSpace)
         {
             if (!alternateRoot)
@@ -14360,7 +14359,7 @@ void KernelMonitor::ScanOrphanMappedPages()
                 QueueExecutableRegionPages(observation, L"kernel_page_candidate");
             }
             QueueCapture(L"kernel_exec_candidate", region.Start, (std::min<uint64_t>)(region.Size, 4096),
-                observation.Context.Identity, ObservationFileTime(), nullptr, generation, region.Cr3);
+                observation.Context.Identity, ObservationFileTime(), nullptr, generation, region.Cr3, observation.Context.Mapping);
         }
         if (region.Classification == L"mmio")
         {

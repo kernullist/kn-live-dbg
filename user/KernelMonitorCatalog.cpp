@@ -4,7 +4,7 @@
 #include <Psapi.h>
 #include <algorithm>
 
-uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation observation)
+uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation observation, ObservationMapping* assigned)
 {
     const auto space = ObservationAddressSpace();
     if (space.Valid())
@@ -23,6 +23,8 @@ uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation obse
     ExecutableRegionMappingEvidence prior;
     const uint64_t generation = RegionCatalog.Observe(observation, &changed, &prior);
     observation.Context.MappingGeneration = generation;
+    observation.Context.Mapping = generation ? RegionCatalog.Snapshot().at(generation).Latest.Context.Mapping : ObservationMapping{};
+    if (assigned) { *assigned = observation.Context.Mapping; }
     CatalogRecords.store(RegionCatalog.Snapshot().size());
     CatalogEvicted.store(RegionCatalog.Evicted);
     if (generation != 0 && changed)
@@ -90,6 +92,8 @@ uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation obse
             event.Evidence[L"relationship"] = ObservationRelationName(relation);
             event.Evidence[L"from_generation"] = std::to_wstring(generation);
             event.Evidence[L"to_generation"] = std::to_wstring(other.Generation);
+            event.Evidence[L"to_range_base"] = std::to_wstring(other.Latest.Range.Address);
+            event.Evidence[L"to_range_size"] = std::to_wstring(other.Latest.Range.Size);
             event.Evidence[L"to_observed_ms"] = std::to_wstring(other.LastSeenMs);
             event.Evidence[L"content_sha256"] = observation.ContentSha256;
             event.Evidence[L"write_mechanism"] = L"unknown";
@@ -240,13 +244,13 @@ void KernelMonitor::ScanUserRegionCatalog(HANDLE process, const ObservationIdent
             {
                 observation.CopyOnWrite = true;
             }
-            const uint64_t generation = ObserveExecutableRegion(observation);
+            const uint64_t generation = ObserveExecutableRegion(observation, &observation.Context.Mapping);
             QueueExecutableRegionPages(observation, observation.Context.Ownership == CodeOwnership::OwnedUnverified ?
                 L"image_page_candidate" : L"user_page_candidate");
             if (generation != 0 && (observation.Context.Ownership == CodeOwnership::UnownedExecutable || observation.CopyOnWrite))
             {
                 QueueCapture(L"user_exec_candidate", base, (std::min<uint64_t>)(region.RegionSize, 4096),
-                    identity, ObservationFileTime(), nullptr, generation);
+                    identity, ObservationFileTime(), nullptr, generation, 0, observation.Context.Mapping);
             }
         }
         else

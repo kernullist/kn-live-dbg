@@ -7,6 +7,40 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Executable page generations across KMON starts
+
+On 2026-12-01 the x64 Release build with SHA-256 prefix `9c56113515a0`
+compared 11 original cases produced by an owned Windows process. The process
+released a reservation and obtained another at the same page address.
+`VirtualQueryEx` reported a different allocation base. The bytes and page
+protection matched. One catalog issued generations 1 and 2. A second catalog
+issued generation 1 at the same address. The CLI reported
+`different_observed_generations` for the first pair and `different_catalogs`
+for the two generation-1 observations.
+
+The independent reader checked the Windows protection descriptor, sealed
+statement, page SHA-256 and whole-file SHA-256. A protected receipt for an
+original containing contradictory reads of the same byte initially qualified.
+The final reader returned `mapping_fields_mismatch` and retained the original
+observation. Further cases covered missing and swapped receipts, a changed
+source connection, a legacy address contract, conflict propagation across
+result pages, stale cursors and hard-linked output handles. The default
+paginated query matched the executable from `a6c64df` byte for byte.
+[Native fixture](../tools/temporal-mapping-fixture.cpp) · [Independent checks](../tools/test-evidence-mapping.py)
+
+The production writer test released its owned page before publishing the
+case and receipt. It also requeued the recovered case in another collection.
+Only the original capture received a mapping receipt. The console suite
+passed 571 checks with the companion process present, and command dispatch
+passed 3,105 checks. These tests cover local observation assignments in
+user-mode memory. Kernel PFNs and continuous mapping lifetime remain
+unverified. [Offline query](TIMELINE_COMMAND_USAGE.md#compare-executable-page-generations)
+
+The MSVC Release link emitted C4744 for the alignment metadata of
+`KmonHuntIndex::NextQueryEpoch` in 20 translation units. The parent build
+reported the same diagnostic in 19. The new mapping receipt implementation
+accounts for the additional instance.
+
 ## Sparse executable region mapping observations
 
 On 2026-12-01 the x64 catalog was tested with one process and the same virtual

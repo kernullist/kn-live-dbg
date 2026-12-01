@@ -68,6 +68,24 @@ namespace
             return false;
         }
         context.Identity.ProcessId = static_cast<uint32_t>(pid);
+        std::wstring raw;
+        if (mcpjson::FindRawValue(json, L"mapping_catalog_scope", &raw) || mcpjson::FindRawValue(json, L"mapping_range_base", &raw) ||
+            mcpjson::FindRawValue(json, L"mapping_range_size", &raw))
+        {
+            auto& mapping = context.Mapping;
+            auto& space = context.AddressSpace;
+            uint64_t bits = 0, pointer = 0, physical = 0;
+            if (!mcpjson::GetString(json, L"mapping_catalog_scope", &mapping.Catalog) ||
+                !Number(json, L"mapping_range_base", &mapping.Range.Address) || !Number(json, L"mapping_range_size", &mapping.Range.Size) ||
+                !context.MappingGeneration || !mapping.AssignedPage(row->Address) || !mcpjson::FindRawValue(json, L"address_space", &raw) ||
+                !Number(raw, L"virtual_bits", &bits) || bits > UINT8_MAX || !Number(raw, L"pointer_bytes", &pointer) || pointer > UINT8_MAX ||
+                !Number(raw, L"physical_bits", &physical) || physical > UINT8_MAX || !Number(raw, L"user_maximum", &space.UserMaximum) ||
+                !Number(raw, L"kernel_minimum", &space.KernelMinimum) || !Boolean(raw, L"legacy_assumed", &space.LegacyAssumed)) { return false; }
+            space.VirtualAddressBits = static_cast<uint8_t>(bits);
+            space.PointerBytes = static_cast<uint8_t>(pointer);
+            space.PhysicalAddressBits = static_cast<uint8_t>(physical);
+            if (!space.Range(mapping.Range.Address, mapping.Range.Size, pid == 0)) { return false; }
+        }
         std::wstring pageVerified;
         if (mcpjson::FindRawValue(json, L"page_executable_verified", &pageVerified) &&
             !Boolean(json, L"page_executable_verified", &row->PageExecutableVerified))
@@ -131,6 +149,8 @@ namespace
         std::string line;
         uint64_t now = 0;
         size_t count = 0;
+        std::wstring catalog;
+        bool haveGeneration = false;
         const auto consume = [&]()
         {
             if (line.empty() || line.size() > 8192 || ++count > 4096)
@@ -141,6 +161,12 @@ namespace
             if (!ParseReference(mcpjson::Utf8ToWide(line), &row) || row.Context.MonotonicMs < now)
             {
                 return false;
+            }
+            if (row.Context.MappingGeneration)
+            {
+                if (haveGeneration && row.Context.Mapping.Catalog != catalog) { return false; }
+                catalog = row.Context.Mapping.Catalog;
+                haveGeneration = true;
             }
             now = row.Context.MonotonicMs;
             index.Retire(row.Context.Identity, row.Root, row.Slot, row.Role);

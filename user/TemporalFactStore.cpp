@@ -149,6 +149,7 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     out.ArrivalTimes = !directories.Arrival.empty();
     out.EventTimes = !directories.Event.empty();
     out.EtwDeliveries = directories.EtwDeliveries;
+    out.MappingGenerations = !directories.Mapping.empty();
     out.Requested = paths.size();
     if (paths.size() < 2 || paths.size() > MaximumBundles || timeBudgetMs > 120000 || (out.EtwDeliveries && !out.EventTimes))
     { out.State = L"invalid_input_scope"; return out; }
@@ -170,7 +171,8 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         std::wstring byteDigest;
         FILE_ID_INFO fileId{};
         if (!LoadEvidenceBundle(path, &row.Bundle, nullptr, &row.Digest, EvidenceBundleMaxJsonBytes, &read,
-            publicationTimes || out.ArrivalTimes || out.EventTimes ? &byteDigest : nullptr, publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
+            publicationTimes || out.ArrivalTimes || out.EventTimes || out.MappingGenerations ? &byteDigest : nullptr,
+            publicationTimes ? &fileId : nullptr) || !Digest(row.Digest))
         { out.State = L"input_unavailable_or_corrupt"; out.Issue = L"input:" + std::to_wstring(out.Rows.size()); out.Rows.clear(); return out; }
         bytes += read;
         if (bytes > MaximumBundles * EvidenceBundleMaxJsonBytes)
@@ -215,6 +217,12 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
                     { row.Event.Delivery.KeyConflict = prior.Event.Delivery.KeyConflict = true; }
             }
         }
+        if (out.MappingGenerations)
+        {
+            if (stop()) { out.Rows.clear(); return out; }
+            try { row.Mapping = ReadEvidenceMapping(directories.Mapping, path, byteDigest, row.Bundle); }
+            catch (const std::exception&) { row.Mapping.Status = L"receipt_unavailable"; }
+        }
         out.Rows.push_back(std::move(row));
     }
     if (stop()) { out.Rows.clear(); return out; }
@@ -224,6 +232,26 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     if (out.ArrivalTimes) { identity += L"kn.evidence_arrival.v1:"; }
     if (out.EventTimes) { identity += L"kn.evidence_event_time.v1:"; }
     if (out.EtwDeliveries) { identity += L"kn.evidence_etw_delivery.v1:"; }
+    if (out.MappingGenerations)
+    {
+        identity += L"kn.evidence_mapping.v1:";
+        using CatalogKey = std::pair<std::wstring, uint64_t>;
+        std::map<CatalogKey, std::vector<TemporalFactStore::Observation*>> assignments;
+        for (auto& row : out.Rows)
+        {
+            if (!row.Mapping.Statement.empty())
+                { assignments[{row.Bundle.Origin.CollectorScope, row.Bundle.Receipt.Reference.Context.MappingGeneration}].push_back(&row); }
+        }
+        for (const auto& group : assignments)
+        {
+            const auto& members = group.second;
+            bool conflict = false;
+            for (size_t i = 0; i < members.size() && !conflict; ++i)
+                for (size_t j = i + 1; j < members.size() && !conflict; ++j)
+                    { conflict = CatalogAssignmentsConflict(members[i]->Bundle, members[j]->Bundle); }
+            for (auto* row : members) { row->Mapping.KeyConflict = conflict; }
+        }
+    }
     for (const auto& row : out.Rows)
     {
         identity += row.Id + L":" + row.Digest + L";";
@@ -231,6 +259,7 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         if (out.ArrivalTimes) { identity += row.Arrival.Status + L":" + row.Arrival.ReceiptSha256 + L";"; }
         if (out.EventTimes) { identity += row.Event.Status + L":" + row.Event.ReceiptSha256 + L";"; }
         if (out.EtwDeliveries) { identity += row.Event.Delivery.Status + L":" + row.Event.Delivery.ReceiptSha256 + L";"; }
+        if (out.MappingGenerations) { identity += row.Mapping.Status + L":" + row.Mapping.ReceiptSha256 + L";"; }
     }
     out.Digest = Hash(identity);
     if (!Digest(out.Digest)) { out.State = L"identity_hash_unavailable"; out.Rows.clear(); return out; }
@@ -308,6 +337,8 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
             if (store.ArrivalTimes) { clockOrder += L",\"arrival_order\":" + EvidenceArrivalOrderJson(a.Arrival, b.Arrival); }
             if (store.EventTimes) { clockOrder += L",\"event_clock_order\":" + EvidenceEventOrderJson(a.Event, b.Event); }
             if (store.EtwDeliveries) { clockOrder += L",\"etw_delivery_relation\":" + EvidenceEtwDeliveryRelationJson(a.Event, b.Event); }
+            if (store.MappingGenerations) { clockOrder += L",\"mapping_comparison\":" +
+                mcpjson::Quote(CompareEvidenceMappings(a.Bundle, a.Mapping, b.Bundle, b.Mapping)); }
             const auto json = DecisionJson(out.QueryDigest, a.Id, b.Id, a.Bundle, b.Bundle, decision, clockOrder);
             if (json.empty()) { out.Status = L"identity_hash_unavailable"; out.Returned = out.Supported = 0; return out; }
             decisions += json;
@@ -353,6 +384,10 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
             L",\"reference_representation\":\"normalized_legacy_compatible\"" +
             L",\"capture_begin_tick\":" + N(row.Bundle.CaptureStartedMs) + L",\"capture_end_tick\":" + N(row.Bundle.CaptureEndedMs) +
             L",\"event_filetime\":" + N(context.Timestamp) + L",\"event_tick\":" + N(context.MonotonicMs) +
+            (store.MappingGenerations ? L",\"mapping_receipt_status\":" + mcpjson::Quote(row.Mapping.Status) +
+                L",\"mapping_receipt_sha256\":" + (row.Mapping.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Mapping.ReceiptSha256)) +
+                L",\"mapping_key_conflict\":" + B(row.Mapping.KeyConflict) +
+                L",\"catalog_assignment\":" + (row.Mapping.Statement.empty() ? L"null" : row.Mapping.Statement) : L"") +
             (store.EventTimes ? L",\"reference_filetime\":" + N(row.Bundle.Receipt.Reference.ReferenceTimestamp) +
                 L",\"event_clock_receipt_status\":" + mcpjson::Quote(row.Event.Status) +
                 L",\"event_clock_receipt_sha256\":" + (row.Event.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Event.ReceiptSha256)) +

@@ -86,6 +86,11 @@ public:
     explicit ExecutableRegionCatalog(size_t capacity = 16384) : Capacity((std::max<size_t>)(1, capacity))
     {
     }
+    explicit ExecutableRegionCatalog(std::wstring scope, size_t capacity = 16384) : ExecutableRegionCatalog(capacity)
+    {
+        if (ObservationMapping::CatalogId(scope)) { CatalogScope = std::move(scope); }
+    }
+    const std::wstring& Scope() const { return CatalogScope; }
 
     uint64_t Observe(const ExecutableRegionObservation& observation, bool* changed = nullptr,
         ExecutableRegionMappingEvidence* priorConflicts = nullptr)
@@ -211,6 +216,7 @@ public:
         if (observation.BackingObject != 0) { mapping.BackingObject.Remember(observation.BackingObject, observation.Context); }
         previous->Latest = observation;
         previous->Latest.Context.MappingGeneration = previous->Generation;
+        previous->Latest.Context.Mapping = {CatalogScope, observation.Range};
         ByInstance[InstanceKey(observation.Context.Identity)].insert(previous->Generation);
         LastSeenOrder.insert({previous->LastSeenMs, previous->Generation});
         for (const auto generation : InstanceRecords(observation.Context.Identity))
@@ -359,6 +365,7 @@ private:
         return found == ByInstance.end() ? empty : found->second;
     }
     size_t Capacity;
+    std::wstring CatalogScope;
     uint64_t NextGeneration = 0;
     std::map<uint64_t, ExecutableRegionRecord> Records;
     std::map<ProcessKey, std::set<uint64_t>> ByInstance;

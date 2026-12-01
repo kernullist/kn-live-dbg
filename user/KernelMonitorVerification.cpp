@@ -645,7 +645,7 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
                 ++pageIndex;
             }
         }
-        const uint64_t generation = ObserveExecutableRegion(observation);
+        const uint64_t generation = ObserveExecutableRegion(observation, &observation.Context.Mapping);
         if (page.Ownership != CodeOwnership::OwnedModified)
         {
             if (page.Ownership == CodeOwnership::OwnedVerified)
@@ -674,6 +674,7 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
         event.Observation.Ownership = page.Ownership;
         event.Observation.Coverage = page.Coverage;
         event.Observation.MappingGeneration = generation;
+        event.Observation.Mapping = observation.Context.Mapping;
         event.Evidence[L"image_base"] = std::to_wstring(base);
         event.Evidence[L"read_operation_id"] = operationId;
         event.Evidence[L"read_set_queued_id"] = std::to_wstring(readSetId);
@@ -1533,6 +1534,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
             size_t Hop;
             KmonHuntReference Reference;
             KmonClockRead Verifier;
+            CapturedCatalogPage Mapping;
         };
         std::vector<PendingReference> pendingReferences;
         std::map<size_t, EvidenceSpan> evidencePages;
@@ -1640,6 +1642,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 const auto verifier = ReadKmonClock();
                 reference.Context.Timestamp = verifier.FileTime;
                 reference.Context.MonotonicMs = verifier.TickMs;
+                CapturedCatalogPage mapping;
                 if (comparable)
                 {
                     ExecutableRegionObservation observation;
@@ -1655,16 +1658,20 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     observation.Executable = true;
                     observation.ContentSha256 = ContentHash::Bytes(page);
                     observation.ContentBytes = page.size();
-                    reference.Context.MappingGeneration = ObserveExecutableRegion(observation);
+                    reference.Context.MappingGeneration = ObserveExecutableRegion(observation, &reference.Context.Mapping);
                     reference.PageSha256 = observation.ContentSha256;
                     reference.PageComparable = KmonComparablePage(page);
+                    if (reference.PageComparable && reference.Context.MappingGeneration)
+                    {
+                        mapping = CaptureCatalogPage(RegionCatalog.Snapshot().at(reference.Context.MappingGeneration), captureId, hop.Address);
+                    }
                     event.Evidence[key + L"capture_id"] = std::to_wstring(
                         QueueCapturedBytes(L"hunt_reference", base, reference.Context, page));
                 }
                 evidencePages.emplace(i, EvidenceSpan{base, 4096, L"target_page",
                     pageCaptured ? L"valid" : (pageAttempted ? L"read_failed" : L"skipped"),
                     pageCaptured ? std::move(page) : std::vector<uint8_t>{}});
-                pendingReferences.push_back({i, std::move(reference), verifier});
+                pendingReferences.push_back({i, std::move(reference), verifier, std::move(mapping)});
             }
         }
         std::vector<EvidenceSpan> confirmedReads;
@@ -1712,6 +1719,12 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     chain.Hops[i].Address, work.Role, captureEndedMs, &link, chain.ReferenceStable ? 0 : work.ObservedMs))
                 {
                     event.Evidence[L"hop_" + std::to_wstring(i) + L"_generation"] = std::to_wstring(link.ToGeneration);
+                    if (!RegionCatalog.Scope().empty())
+                    {
+                        const auto key = L"hop_" + std::to_wstring(i);
+                        event.Evidence[key + L"_catalog_scope"] = RegionCatalog.Scope();
+                        event.Evidence[key + L"_slot_generation"] = std::to_wstring(link.FromGeneration);
+                    }
                 }
             }
             std::lock_guard<std::mutex> lock(HuntMutex);
@@ -1736,9 +1749,11 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     bundle.Spans = confirmedReads;
                     bundle.Spans.push_back(evidencePages.at(pending.Hop));
                     BindEvidenceOrigin(bundle, captureId, captureNativeEpoch, device->ObservationEpoch());
+                    auto mapping = IssueEvidenceMapping(pending.Mapping, bundle);
                     auto clocks = IssueEventClocks(receipt, work.ReferenceClock, work.ObservedAt, work.QueueClock, pending.Verifier);
                     event.Evidence[L"hop_" + std::to_wstring(pending.Hop) + L"_bundle_queued_id"] =
-                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true}, std::move(arrival), std::move(clocks)));
+                        std::to_wstring(QueueEvidenceBundle(std::move(bundle), {captureStartedMs, captureEndedMs, true},
+                            std::move(arrival), std::move(clocks), std::move(mapping)));
                 }
                 if (reference.Id != 0)
                 {

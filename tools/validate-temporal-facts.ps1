@@ -14,7 +14,7 @@ if ($Sanitize) {
     Copy-Item -LiteralPath $validationEnvironment.AsanRuntimePath -Destination $output -Force
 }
 $sources = @('tools\temporal-facts-selftest.cpp', 'tools\temporal-event-clock-fixture.cpp', 'user\TemporalFactStore.cpp', 'user\EvidencePublication.cpp', 'user\EvidenceArrival.cpp',
-    'user\EvidenceEventTime.cpp', 'user\SnapshotBootReceipt.cpp', 'user\EvidenceBundle.cpp', 'user\AnalystSnapshot.cpp') |
+    'tools\temporal-mapping-fixture.cpp', 'user\EvidenceMapping.cpp', 'user\EvidenceEventTime.cpp', 'user\SnapshotBootReceipt.cpp', 'user\EvidenceBundle.cpp', 'user\AnalystSnapshot.cpp') |
     ForEach-Object { '"' + (Join-Path $repo $_) + '"' }
 $command = 'call "{0}" >nul && cl /nologo /std:c++17 /EHsc /W4 /WX /DWIN32_LEAN_AND_MEAN /DNOMINMAX {1} {2} /Fe:"{3}" /Fo:"{4}" /Fd:"{4}temporal.pdb" /link /INCREMENTAL:NO' -f $validationEnvironment.VcVarsPath, $flags, ($sources -join ' '), $program, ($output.Replace('\', '/') + '/')
 $batch = Join-Path $output 'compile.cmd'
@@ -38,6 +38,8 @@ if ($Cli) {
     if ($LASTEXITCODE -ne 0) { throw "Evidence ETW delivery validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-arrival.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence arrival validation failed: $LASTEXITCODE" }
+    & python (Join-Path $PSScriptRoot 'test-evidence-mapping.py') --cli $Cli --fixture $program
+    if ($LASTEXITCODE -ne 0) { throw "Evidence mapping validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence publication validation failed: $LASTEXITCODE" }
 }

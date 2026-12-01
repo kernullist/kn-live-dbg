@@ -518,6 +518,25 @@ $report.decisions | Select-Object -Property left, right -ExpandProperty arrival_
 이때 `different_index_clock`은 서로 다른 인덱스 세대에서 발행된 순번임을 알려준다.
 [도착 순서와 시계 구간의 판정 기준](ARCHITECTURE.md#kmon-index-arrival-time)
 
+### 실행 페이지의 관측 세대 비교
+
+`$cases`에 원본 `.kncase` 경로 2~32개를 담는다. 수집 디렉터리가 여러 개면
+각 파일의 `<원본 이름>.knmapping` 영수증을 이름 그대로 한 디렉터리에 복사하고
+그 경로를 `$mappings`에 지정한다. 수집에 사용한 Windows 설치와 사용자 계정에서 실행한다.
+
+```powershell
+$mappings = Join-Path $logRoot 'case-mapping-generations'
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, mapping_receipt_status, mapping_key_conflict
+$report.decisions | Select-Object left, right, mapping_comparison
+```
+
+`same_observed_generation`과 `different_observed_generations`는 같은 페이지
+범위에 부여한 두 세대를 비교한 결과다. KMON을 다시 시작했다면 두 파일에
+세대 1이 기록돼도 `different_catalogs`가 나올 수 있다. 영수증이 없거나
+검증에 실패하면 원본은 조회할 수 있고 비교 결과는 `unestablished`로 남는다.
+[카탈로그와 영수증의 판정 기준](ARCHITECTURE.md#executable-region-mapping-generations)
+
 ### 참조 관측 시각과 검증 시각 확인
 
 `$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집

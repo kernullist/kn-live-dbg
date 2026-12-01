@@ -3,6 +3,7 @@
 #include "EvidenceBundle.h"
 #include "EvidencePublication.h"
 #include "EvidenceArrival.h"
+#include "EvidenceMapping.h"
 #include "EvidenceEventTime.h"
 #include "CaptureClockWitness.h"
 #include <atomic>
@@ -27,6 +28,7 @@ struct TemporalFactReceiptDirectories
 {
     std::wstring Publication, Arrival, Event;
     bool EtwDeliveries = false;
+    std::wstring Mapping;
 };
 
 class TemporalFactStore
@@ -40,6 +42,7 @@ private:
         EvidencePublicationTime Publication;
         EvidenceArrivalTime Arrival;
         EvidenceEventTime Event;
+        EvidenceMappingReceipt Mapping;
         std::wstring Path, Digest, Id, OriginJson, ReferenceJson;
     };
     std::wstring State = L"unavailable", Issue, Digest;
@@ -47,6 +50,7 @@ private:
     bool PublicationTimes = false;
     bool ArrivalTimes = false;
     bool EventTimes = false;
+    bool MappingGenerations = false;
     bool EtwDeliveries = false;
     std::vector<Observation> Rows;
     friend TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>&,

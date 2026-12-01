@@ -3,7 +3,7 @@
 #include "KmonHunting.h"
 #include "McpJson.h"
 
-inline std::wstring KmonHuntReferenceJson(const KmonHuntReference& row, bool includeAddressSpace = true)
+inline std::wstring KmonHuntReferenceJson(const KmonHuntReference& row, bool includeAddressSpace = true, bool includeMapping = true)
 {
     const auto& context = row.Context;
     const auto& identity = context.Identity;
@@ -32,6 +32,12 @@ inline std::wstring KmonHuntReferenceJson(const KmonHuntReference& row, bool inc
     out += L",\"source\":" + mcpjson::Quote(context.Source);
     out += L",\"dependency_group\":" + mcpjson::Quote(context.DependencyGroup);
     out += L",\"mapping_generation\":" + std::to_wstring(context.MappingGeneration);
+    if (includeMapping && context.MappingGeneration && context.Mapping.AssignedPage(row.Address))
+    {
+        out += L",\"mapping_catalog_scope\":" + mcpjson::Quote(context.Mapping.Catalog) +
+            L",\"mapping_range_base\":" + mcpjson::Quote(std::to_wstring(context.Mapping.Range.Address)) +
+            L",\"mapping_range_size\":" + mcpjson::Quote(std::to_wstring(context.Mapping.Range.Size));
+    }
     out += L",\"observed_ms\":" + std::to_wstring(context.MonotonicMs);
     if (context.ArrivalSequence != 0)
     {
@@ -54,7 +60,7 @@ inline std::wstring KmonHuntReceiptJson(const KmonHuntReceipt& receipt, bool inc
 {
     return L"{\"schema\":\"kmon.receipt.v1\",\"current_disposition\":" + mcpjson::Quote(receipt.Disposition) +
         L",\"arrival_inferred\":" + std::wstring(receipt.ArrivalInferred ? L"true" : L"false") +
-        L",\"reference\":" + KmonHuntReferenceJson(receipt.Reference, includeAddressSpace) + L"}";
+        L",\"reference\":" + KmonHuntReferenceJson(receipt.Reference, includeAddressSpace, false) + L"}";
 }
 
 inline std::wstring KmonHuntCasesJson(const std::vector<KmonHuntCase>& cases, uint64_t now, uint64_t evicted, uint64_t rejected,

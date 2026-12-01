@@ -85,6 +85,12 @@ PFN이 120, 미확인, 140 순서로 관측됐다면 마지막 이벤트의 `pre
 120이고 출처와 시각은 첫 관측의 값이다. 세대 번호는 KMON 실행마다 다시
 매기므로 서로 다른 실행의 기록을 대조할 때는 수집 세션을 함께 확인한다.
 
+`mapping_catalog_scope`는 번호를 발급한 카탈로그를, `mapping_range_base`와
+`mapping_range_size`는 당시의 범위를 나타낸다. `coverage.capture`에
+`mapping_generation_basis=capture_request`가 있으면 캡처를 예약할 때의
+세대다. 저장된 원본에 연결한 페이지 영수증은 `coverage.evidence_bundle`의
+`mapping_receipt`에서 확인한다. [오프라인 세대 비교](TIMELINE_COMMAND_USAGE.ko.md#실행-페이지의-관측-세대-비교)
+
 ## 수집, 캡처와 검사 예산
 
 이벤트 수집, 메모리 캡처, 파일 저장, 분석은 별도 스레드에서 실행된다. 이미지 비교와 카탈로그 갱신은 분석 경로에 남는다. TI와 라이브 타임라인의 도착 순번을 사용하며, 원본 링에서 놓친 구간과 내부 큐의 초과를 기록한다.

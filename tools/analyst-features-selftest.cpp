@@ -336,6 +336,24 @@ namespace
         }
         Check(CompareAnalystSnapshots(a, b, &result, &error) && result.Unchanged == 1 && result.Changed == 0,
             "refresh times and IDs do not change a lead");
+        auto mappedCase = item;
+        auto& mapped = mappedCase.Primary;
+        mapped.Context.MappingGeneration = 1;
+        mapped.Context.Mapping = {std::wstring(32, L'a'), {mapped.Address & ~4095ull, 4096}};
+        const auto assigned = KmonHuntCasesJson({mappedCase}, 1000, 0, 0);
+        mapped.Context.Mapping.Catalog = std::wstring(32, L'b');
+        Check(CompareAnalystSnapshots(assigned, KmonHuntCasesJson({mappedCase}, 1000, 0, 0), &result, &error) &&
+            result.Changed == 1, "catalog reset changes a lead even when its generation number repeats");
+        for (const auto& change : std::vector<std::pair<std::wstring, std::wstring>>{
+            {L"\"mapping_range_size\":\"4096\"", L"\"mapping_range_size\":\"1\""},
+            {L"\"mapping_catalog_scope\":", L"\"other\":"}, {L"\"mapping_generation\":1", L"\"mapping_generation\":0"}})
+        {
+            auto invalid = assigned;
+            const auto where = invalid.find(change.first);
+            if (where != std::wstring::npos) { invalid.replace(where, change.first.size(), change.second); }
+            Check(where != std::wstring::npos && !CompareAnalystSnapshots(invalid, assigned, &result, &error),
+                "snapshot rejects incomplete catalog assignment");
+        }
         auto equivalent = a;
         const auto pfnAt = equivalent.find(L"9007199254740993");
         equivalent.replace(pfnAt, 16, L"09007199254740993");

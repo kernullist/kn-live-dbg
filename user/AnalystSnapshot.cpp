@@ -182,6 +182,13 @@ namespace
         {
             return false;
         }
+        if (fields.count(L"mapping_catalog_scope") || fields.count(L"mapping_range_base") || fields.count(L"mapping_range_size"))
+        {
+            ObservationMapping mapping;
+            if (!Text(fields, L"mapping_catalog_scope", &mapping.Catalog, 32) ||
+                !Number(fields, L"mapping_range_base", &mapping.Range.Address) || !Number(fields, L"mapping_range_size", &mapping.Range.Size) ||
+                !Number(fields, L"mapping_generation", &number) || !number || !mapping.AssignedPage(address)) { return false; }
+        }
         boots->insert(boot);
         *key += L":" + mcpjson::Quote(role) + L":" + std::to_wstring(root) + L":" +
             std::to_wstring(slot) + L":" + std::to_wstring(address);

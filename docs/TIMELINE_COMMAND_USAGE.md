@@ -569,6 +569,26 @@ when no timing receipt exists. After an index reset, `different_index_clock`
 explains why two observations in the same collection can both have sequence 1.
 [Arrival fields and comparison rules](ARCHITECTURE.md#kmon-index-arrival-time)
 
+### Compare executable page generations
+
+Use 2–32 original `.kncase` paths in `$cases`. For cases in separate log
+directories, put copies of their `<original-name>.knmapping` receipts in one
+directory and point `$mappings` there. Keep each receipt's original filename.
+Run under the collecting Windows account and installation.
+
+```powershell
+$mappings = Join-Path $logRoot 'case-mapping-generations'
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, mapping_receipt_status, mapping_key_conflict
+$report.decisions | Select-Object left, right, mapping_comparison
+```
+
+`same_observed_generation` and `different_observed_generations` compare two
+assignments for the same page range. A KMON restart can yield
+`different_catalogs` even when both files record generation 1. A missing or
+unverified receipt leaves the original available and the comparison
+`unestablished`. [Catalog and receipt rules](ARCHITECTURE.md#executable-region-mapping-generations)
+
 ### Check when a reference was observed and verified
 
 Set `$exe` to the development executable, `$cases` to 2–32 retained originals

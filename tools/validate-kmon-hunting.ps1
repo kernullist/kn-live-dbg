@@ -68,6 +68,27 @@ if ($replayed.cases[0].kind -ne 'cross_domain_content' -or $replayed.communicati
 }
 $invalid = Join-Path $output 'invalid.jsonl'
 $rows = @(Get-Content -LiteralPath $synthetic)
+$utf8 = [Text.UTF8Encoding]::new($false)
+$catalog = 'a' * 32
+$scoped = foreach ($rowJson in $rows) {
+    $row = $rowJson | ConvertFrom-Json
+    $address = [decimal]$row.address
+    $row | Add-Member -NotePropertyName mapping_catalog_scope -NotePropertyValue $catalog
+    $row | Add-Member -NotePropertyName mapping_range_base -NotePropertyValue ([string]($address - ($address % 4096)))
+    $row | Add-Member -NotePropertyName mapping_range_size -NotePropertyValue '4096'
+    if ($row.pid) { $row.mapping_generation = 2 }
+    $row | ConvertTo-Json -Depth 6 -Compress
+}
+$scopedFile = Join-Path $output 'catalog-references.jsonl'
+[IO.File]::WriteAllLines($scopedFile, [string[]]$scoped, $utf8)
+$scopedResult = & $replay --replay $scopedFile
+if ($LASTEXITCODE -ne 0 -or ($scopedResult | ConvertFrom-Json).cases[0].related.mapping_catalog_scope -ne $catalog) {
+    throw 'Scoped replay lost the catalog assignment'
+}
+$unknown = $rows[0].Replace('"mapping_generation":1', '"mapping_generation":0')
+[IO.File]::WriteAllLines($scopedFile, [string[]]@($unknown, $scoped[1]), $utf8)
+$null = & $replay --replay $scopedFile
+if ($LASTEXITCODE -ne 0) { throw 'A reference without a generation excluded a scoped observation' }
 $badRows = @(
     '{}',
     '{"pid":1,"pid":2}',
@@ -76,11 +97,15 @@ $badRows = @(
     $rows[1].Replace('"session_id":0', '"session_id":4294967296'),
     $rows[1].Replace('"session_known":false', '"session_known":"false"'),
     $rows[1].Replace('"page_executable_verified":false', '"page_executable_verified":1'),
+    ($scoped[0] + [Environment]::NewLine + $scoped[1].Replace($catalog, ('b' * 32))),
+    ($rows[0] + [Environment]::NewLine + $scoped[1]),
+    $scoped[1].Replace('"mapping_range_size":"4096"', '"mapping_range_size":"4095"'),
+    $scoped[1].Replace('"mapping_range_base":', '"other":'),
     ('x' * 8193)
 )
 foreach ($bad in $badRows)
 {
-    Set-Content -LiteralPath $invalid -Value $bad -Encoding utf8
+    [IO.File]::WriteAllText($invalid, $bad, $utf8)
     # Windows PowerShell 5.1 promotes redirected native stderr to an error.
     # Capture the expected diagnostic separately and check the actual exit code.
     $invalidRun = Start-Process -FilePath $replay `

@@ -210,6 +210,7 @@ void KernelMonitor::ResetPipeline()
     ImageSweepMetadataFailures.store(0);
     EvidenceCollectionEpoch.store(KmonHuntQueryEpochSeed());
     EvidenceCollectorScope = NewEvidenceScope();
+    RegionCatalog = ExecutableRegionCatalog{EvidenceCollectorScope};
     EvidenceQueued.store(0);
     EvidenceWritten.store(0);
     EvidenceFailed.store(0);
@@ -218,6 +219,7 @@ void KernelMonitor::ResetPipeline()
     EvidencePublicationReceiptBytes.store(0);
     EvidenceArrivalReceiptBytes.store(0);
     EvidenceEventTimeReceiptBytes.store(0);
+    EvidenceMappingReceiptBytes.store(0);
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     CapturedRegions.Reset();
@@ -464,7 +466,7 @@ void KernelMonitor::CollectLivePage(TimelineStore* timeline, uint64_t throughEve
 
 bool KernelMonitor::QueueCapture(const std::wstring& role, uint64_t address, uint64_t size,
     const ObservationIdentity& identity, uint64_t eventTimestamp, std::wstring* note,
-    uint64_t mappingGeneration, uint64_t rootCr3)
+    uint64_t mappingGeneration, uint64_t rootCr3, const ObservationMapping& mapping)
 {
     if (CaptureStopping.load() || address == 0 || size == 0 || address > UINT64_MAX - size ||
         (identity.ProcessId != 0 && identity.CreateTime == 0))
@@ -480,6 +482,7 @@ bool KernelMonitor::QueueCapture(const std::wstring& role, uint64_t address, uin
     request.QueuedMs = request.SubmittedMs;
     request.EventTimestamp = eventTimestamp;
     request.MappingGeneration = mappingGeneration;
+    request.Mapping = mapping;
     request.RootCr3 = rootCr3;
     request.Identity = identity;
     request.Role = role;
@@ -697,6 +700,7 @@ void KernelMonitor::CaptureLoop()
             page.RootCr3 = work.RootCr3;
             page.Context.Identity = work.Identity;
             page.Context.MappingGeneration = work.MappingGeneration;
+            page.Context.Mapping = work.Mapping;
             page.Context.Source = L"priority_capture";
             page.Context.Timestamp = ObservationFileTime();
             page.Context.MonotonicMs = GetTickCount64();
@@ -997,7 +1001,7 @@ void KernelMonitor::BindEvidenceOrigin(EvidenceBundle& bundle, const std::wstrin
 }
 
 uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisitionWindow acquisition, IssuedEvidenceArrival arrival,
-    IssuedEventClocks eventClocks)
+    IssuedEventClocks eventClocks, IssuedEvidenceMapping mapping)
 {
     KmonPublicationAdmission admission{PublicationTimings, KmonPublicationFamily::Evidence};
     CapturedEvidence evidence;
@@ -1008,6 +1012,7 @@ uint64_t KernelMonitor::QueueEvidenceBundle(EvidenceBundle bundle, KmonAcquisiti
     evidence.Bundle = std::move(bundle);
     evidence.Arrival = std::move(arrival);
     evidence.EventClocks = std::move(eventClocks);
+    evidence.Mapping = std::move(mapping);
     const uint64_t id = evidence.Id;
     evidence.Publication = {acquisition, GetTickCount64(), true};
     if (!CapturedEvidenceBundles.Push(std::move(evidence))) { EvidenceDropped.fetch_add(1); return 0; }
@@ -1741,6 +1746,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         const wchar_t* receiptStatus = L"original_not_published";
         const wchar_t* arrivalStatus = L"original_not_published";
         const wchar_t* clockStatus = L"original_not_published";
+        const wchar_t* mappingStatus = L"original_not_published";
         EtwDeliveryPublication delivery{L"original_not_published"};
         if (!error && !json.empty() && bytes <= 128ull * 1024 * 1024 - EvidenceBytes.load())
         {
@@ -1784,6 +1790,16 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
                 }
                 catch (...) { clockStatus = L"receipt_write_failed"; }
                 EvidenceEventTimeReceiptBytes.fetch_add(clockBytes + delivery.Bytes);
+                size_t mappingBytes = 0;
+                try
+                {
+                    const auto receipts = std::filesystem::path(directory) / L"case-mapping-generations";
+                    const auto spent = (std::min)(EvidenceMappingReceiptBytes.load(), EvidenceReceiptBudget);
+                    mappingStatus = SaveEvidenceMapping(receipts.wstring(), path.wstring(), publication.BytesSha256,
+                        evidence.Bundle, evidence.Mapping, EvidenceReceiptBudget - spent, mappingBytes);
+                }
+                catch (...) { mappingStatus = L"receipt_write_failed"; }
+                EvidenceMappingReceiptBytes.fetch_add(mappingBytes);
             }
         }
         KmonEvent event;
@@ -1799,6 +1815,7 @@ KmonPublicationResult KernelMonitor::PersistEvidenceBundle(const CapturedEvidenc
         event.Evidence[L"arrival_receipt"] = arrivalStatus;
         event.Evidence[L"event_clock_receipt"] = clockStatus;
         event.Evidence[L"etw_delivery_receipt"] = delivery.Status;
+        event.Evidence[L"mapping_receipt"] = mappingStatus;
         event.Evidence[L"failure"] = written ? L"" : failure;
         PipelineEvents.Push(std::move(event));
     }
@@ -1907,6 +1924,10 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(const CapturedPage& pag
         event.Summary = written ? L"captured bytes persisted" : L"capture persistence failed or session byte budget exhausted";
         event.Evidence[L"capture_id"] = std::to_wstring(page.Id);
         event.Evidence[L"capture_role"] = page.Role;
+        if (page.Context.Mapping.Valid() && page.Context.Source == L"priority_capture")
+        {
+            event.Evidence[L"mapping_generation_basis"] = L"capture_request";
+        }
         event.Evidence[L"capture_path"] = written ? path : L"";
         event.Evidence[L"capture_sha256"] = hash;
         event.Evidence[L"capture_bytes"] = std::to_wstring(page.Bytes.size());
@@ -2721,7 +2742,8 @@ bool KmonPipelineSelfTest()
         row.Range = {0x12000, 4096};
         row.Executable = true;
         const auto first = monitor->ObserveExecutableRegion(row);
-        if (first == 0) { return false; }
+        const auto scope = monitor->RegionCatalog.Scope();
+        if (first == 0 || !ObservationMapping::CatalogId(scope)) { return false; }
 
         ProcessVadScanResult vad;
         vad.Target.HasCreateTime = true;
@@ -2764,6 +2786,12 @@ bool KmonPipelineSelfTest()
         if (sparse.size() != 1 || sparse[0].Kind != L"coverage.region" || sparse[0].Observation.MappingGeneration != next ||
             sparse[0].Evidence.at(L"pfn") != L"unknown" || sparse[0].Evidence.at(L"allocation_base") != L"unknown" ||
             sparse[0].Evidence.at(L"backing_object") != L"0" || sparse[0].Evidence.count(L"previous_generation")) { return false; }
+        if (sparse[0].Evidence.at(L"mapping_catalog_scope") != scope || sparse[0].Evidence.at(L"mapping_range_size") != L"4096")
+            { return false; }
+        monitor->ResetPipeline();
+        ObservationMapping assignment;
+        if (monitor->ObserveExecutableRegion(row, &assignment) != first || !assignment.AssignedPage(row.Range.Address) ||
+            assignment.Catalog == scope || assignment.Catalog != monitor->EvidenceCollectorScope) { return false; }
     }
     if (!KmonImageReadIntegrationSelfTest()) { return false; }
     if (!KmonImageSchedulingIntegrationSelfTest(nullptr)) { return false; }
@@ -3070,6 +3098,7 @@ bool KmonPipelineSelfTest()
                     publication, joinedOk, collisionOk, bounded, weighted, privateOnly, missingOk, quotaOk); break; }
             }
             std::vector<uint8_t> expected(4096, 0x53);
+            for (size_t i = 128; i < expected.size(); ++i) { expected[i] = static_cast<uint8_t>(i); }
             std::memcpy(allocation, expected.data(), expected.size());
             DWORD previous = 0;
             if (!VirtualProtect(allocation, 4096, PAGE_EXECUTE_READ, &previous))
@@ -3588,22 +3617,41 @@ bool KmonPipelineSelfTest()
                 !ReadProcessMemory(GetCurrentProcess(), &pointer, ownedSlot.data(), ownedSlot.size(), &slotRead) || slotRead != ownedSlot.size()) { break; }
             ownedEvidence.Spans = {{ownedReference.Address, 32, L"target_head", L"valid", ownedHead},
                 {ownedReference.Slot, 8, L"pointer_slot", L"valid", ownedSlot}};
-            ownedEvidence.CaptureEndedMs = GetTickCount64();
+            std::vector<uint8_t> ownedPage(expected.size());
+            SIZE_T pageRead = 0;
+            if (!ReadProcessMemory(GetCurrentProcess(), allocation, ownedPage.data(), ownedPage.size(), &pageRead) ||
+                pageRead != ownedPage.size() || ownedPage != expected) { break; }
+            ownedEvidence.Spans.push_back({ownedReference.Address, 4096, L"target_page", L"valid", ownedPage});
             ownedEvidence.ReferenceConsistent = true;
             const auto firstVerifier = ReadKmonClock();
+            ownedEvidence.CaptureEndedMs = GetTickCount64();
             ownedReference.Context.MonotonicMs = firstVerifier.TickMs;
             ownedReference.Context.Timestamp = firstVerifier.FileTime;
+            ExecutableRegionObservation pageObservation;
+            pageObservation.Context = ownedReference.Context;
+            pageObservation.Executable = true;
+            pageObservation.Range = {ownedReference.Address, 4096};
+            pageObservation.ContentSha256 = ContentHash::Bytes(ownedPage);
+            pageObservation.ContentBytes = ownedPage.size();
+            ownedReference.Context.MappingGeneration = monitor.ObserveExecutableRegion(pageObservation, &ownedReference.Context.Mapping);
+            if (!ownedReference.Context.MappingGeneration) { break; }
+            ownedReference.PageSha256 = pageObservation.ContentSha256;
+            ownedReference.PageComparable = KmonComparablePage(ownedPage);
+            const auto firstCaptureId = NewEvidenceScope();
+            const auto sample = CaptureCatalogPage(monitor.RegionCatalog.Snapshot().at(ownedReference.Context.MappingGeneration),
+                firstCaptureId, ownedReference.Address);
             const auto earlierOwnedReference = ownedReference;
             IssuedEvidenceArrival firstArrival;
             if (ObserveEvidenceArrival(monitor.HuntIndex, ownedReference, ownedEvidence.Receipt, firstArrival) == 0) { break; }
-            const auto firstCaptureId = NewEvidenceScope();
             monitor.BindEvidenceOrigin(ownedEvidence, firstCaptureId, 0, 0);
             if (!ownedEvidence.Origin.Valid()) { break; }
             auto changedConnection = ownedEvidence;
             monitor.BindEvidenceOrigin(changedConnection, NewEvidenceScope(), 7, 8);
             if (!changedConnection.Origin.Empty()) { break; }
             const auto firstClocks = IssueEventClocks(ownedEvidence.Receipt, deliverySource, timedRecord.Timestamp, firstQueue, firstVerifier);
-            const uint64_t evidenceId = monitor.QueueEvidenceBundle(std::move(ownedEvidence), {}, firstArrival, firstClocks);
+            const auto firstMapping = IssueEvidenceMapping(sample, ownedEvidence);
+            if (firstMapping.Facts.empty()) { break; }
+            const uint64_t evidenceId = monitor.QueueEvidenceBundle(std::move(ownedEvidence), {}, firstArrival, firstClocks, firstMapping);
             if (evidenceId == 0) { break; }
             EvidenceBundle laterEvidence;
             laterEvidence.Acquisition = L"local_user_reader";
@@ -3616,6 +3664,9 @@ bool KmonPipelineSelfTest()
             laterEvidence.CaptureEndedMs = GetTickCount64();
             laterEvidence.ReferenceConsistent = true;
             const auto laterVerifier = ReadKmonClock();
+            ownedReference.PageComparable = false;
+            ownedReference.PageSha256.clear();
+            ownedReference.Context.Mapping = {};
             ownedReference.Context.MonotonicMs = laterVerifier.TickMs;
             ownedReference.Context.Timestamp = laterVerifier.FileTime;
             IssuedEvidenceArrival laterArrival;
@@ -3663,9 +3714,14 @@ bool KmonPipelineSelfTest()
             const auto related = QueryTemporalFacts(temporal, {});
             const auto timed = LoadTemporalFactStoreWithReceipts({evidencePath, laterPath}, nullptr, 5000,
                 {std::wstring(unique) + L"\\case-publication-times", std::wstring(unique) + L"\\case-arrival-times",
-                 std::wstring(unique) + L"\\case-event-times", true});
+                 std::wstring(unique) + L"\\case-event-times", true, std::wstring(unique) + L"\\case-mapping-generations"});
             const auto timedPage = QueryTemporalFacts(timed, {});
+            const auto timedJson = TemporalFactsJson(timed, {}, timedPage);
             ok = ok && related.Status == L"ok" && related.TotalPairs == 1 && related.Supported == 1 &&
+                monitor.EvidenceMappingReceiptBytes.load() > 0 &&
+                timedJson.find(L"\"mapping_receipt_status\":\"bound\"") != std::wstring::npos &&
+                timedJson.find(L"\"mapping_receipt_status\":\"receipt_unavailable\"") != std::wstring::npos &&
+                timedPage.Decisions.find(L"\"mapping_comparison\":\"unestablished\"") != std::wstring::npos &&
                 timedPage.Status == L"ok" && monitor.EvidencePublicationReceiptBytes.load() > 0 &&
                 monitor.EvidenceArrivalReceiptBytes.load() > 0 &&
                 monitor.EvidenceEventTimeReceiptBytes.load() > 0 &&
@@ -3708,7 +3764,7 @@ bool KmonPipelineSelfTest()
                 noReceipt->EvidenceArrivalReceiptBytes.store(EvidenceReceiptBudget);
                 noReceipt->EvidenceEventTimeReceiptBytes.store(EvidenceReceiptBudget);
                 const auto id = noReceipt->QueueEvidenceBundle(recovered);
-                const auto retryId = noReceipt->QueueEvidenceBundle(recovered, {}, firstArrival, firstClocks);
+                const auto retryId = noReceipt->QueueEvidenceBundle(recovered, {}, firstArrival, firstClocks, firstMapping);
                 noReceipt->WriterStopping.store(true);
                 noReceipt->CaptureWriterLoop();
                 const auto cases = std::filesystem::path(noReceipt->Options.LogDirectory) / L"cases";
@@ -3724,6 +3780,7 @@ bool KmonPipelineSelfTest()
                     if (event.Kind == L"coverage.evidence_bundle")
                     {
                         const bool committed = event.Evidence.at(L"persistence") == L"committed" &&
+                            event.Evidence.at(L"mapping_receipt") == L"no_matching_catalog_sample" &&
                             event.Evidence.at(L"publication_receipt") == L"receipt_budget_exhausted";
                         if (event.Evidence.at(L"evidence_id") == std::to_wstring(id))
                             { reported = committed && event.Evidence.at(L"arrival_receipt") == L"no_matching_admission_sample" &&
@@ -4145,6 +4202,7 @@ bool KmonPipelineSelfTest()
                 raw.EventId = i + 1;
                 ok = monitor.CollectedLive.Push(std::move(raw)) && ok;
             }
+            const auto recordsBeforeDrain = monitor.CatalogRecords.load();
             for (uint64_t i = 0; i < 600; ++i)
             {
                 ExecutableRegionObservation region;
@@ -4157,7 +4215,8 @@ bool KmonPipelineSelfTest()
             }
             monitor.NextPipelineStatusMs = UINT64_MAX;
             monitor.Stop(nullptr);
-            ok = ok && monitor.CapturedRegions.Size() == 0 && monitor.CatalogRecords.load() == 600 &&
+            ok = ok && recordsBeforeDrain == 1 && monitor.CapturedRegions.Size() == 0 &&
+                monitor.CatalogRecords.load() == recordsBeforeDrain + 600 &&
                 monitor.LiveIngested.load() == 513 && monitor.ShutdownEventsProcessed == 513 &&
                 monitor.ShutdownEventsUnanalyzed == 0;
             bool finalStats = false;

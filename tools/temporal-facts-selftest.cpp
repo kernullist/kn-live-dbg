@@ -8,6 +8,7 @@
 int WriteEventClockFixtures(const wchar_t* directory, const wchar_t* first, const wchar_t* firstProvider,
     const wchar_t* second, const wchar_t* secondProvider);
 int WriteEtwDeliveryFixtures(const wchar_t* directory, const wchar_t* path, const wchar_t* provider);
+int WriteMappingFixtures(const std::filesystem::path& root);
 
 namespace
 {
@@ -135,6 +136,7 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 3 && std::wstring(argv[1]) == L"--write-mappings") { return WriteMappingFixtures(argv[2]); }
     if (argc == 7 && std::wstring(argv[1]) == L"--write-event-clocks")
         { return WriteEventClockFixtures(argv[2], argv[3], argv[4], argv[5], argv[6]); }
     if (argc == 5 && std::wstring(argv[1]) == L"--write-etw-deliveries")
