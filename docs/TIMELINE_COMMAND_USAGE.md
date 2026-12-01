@@ -56,7 +56,7 @@ To collect file IDs, run `!timeline live on /image-files` before the image loads
 
 The ring holds up to 32 image-load references. Drain during capture to reduce evictions. `reference_not_retained` means the reference was released before measurement. `file_cleanup_completed` means the original file object had already completed cleanup. A failed or short query leaves the callback’s file-object evidence available. A driver without this capability reports an error before starting the requested capture.
 
-To compare loads against one known file, start with `!timeline live on /reference reference.dll` before the load. This also enables file ID collection. The client hashes a local file of 1 byte to 64 MiB and keeps that handle open for its automatic and manual drains. The open denies writes to the stream and deletion through the selected name until capture stops, another start replaces it, or the connection closes. NTFS can remove another hard link while the handle stays open. Drain any pending loads before stopping if you need their stream comparisons. Keep a copy of the reference bytes for replay.
+To compare loads against one known file, start with `!timeline live on /reference reference.dll` before the load. This also enables file ID collection. The client hashes a local file of 1 byte to 64 MiB and keeps that handle open for its automatic and manual drains. The open denies writes to the stream and deletion through the selected name until capture stops, another start replaces it, or the connection closes. NTFS can remove another hard link while the handle stays open. Drain any pending loads before stopping if you need their stream comparisons. Supply `/retain` to save the reference during capture, or keep an independent copy for replay.
 
 ```text
 !timeline graph /source kernel-live /domain image
@@ -70,6 +70,20 @@ Add `/reference retained.dll` to the offline command to check a saved copy. Read
 The receipt needs a new local file. Replay works under the issuing Windows account and machine after the debugger exits. A successful result gives the original line number, SHA-256 of both input files and the same edge as the graph. The edge identifies the reported image base, virtual image size and file-object fields in the private original. A partial-view flag qualifies the reported size. Keep both files private. A name is optional. Missing extended information, a zero backing object or a supplied timeline record leaves the load without this edge.
 
 The reader accepts a local export up to 512 MiB and a selected row up to 1 MiB. It checks the export's increasing event IDs and LF framing. An unreadable receipt, a duplicate ID, or changed source bytes produce a status and a null edge. Matching a later memory page to the observed file requires a separate observation. [Image load fields](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
+
+### Retain the compared file during capture
+
+Choose an initialized private store. To create one, run `KnLiveDbg.exe --offline !kmon init-store private-evidence /json` in PowerShell. In the debugger, run `!timeline live on /reference reference.dll /retain private-evidence` before the load. The client reads the held reference, publishes one file named by its SHA-256, verifies the copy and prints its path. Repeated captures reuse matching bytes. A conflict or a failed protection check stops the request before the ring is reset. An encrypted source requires an EFS store. A verified copy may already exist if the subsequent driver start fails.
+
+Keep the store, JSONL export and event receipt. After the debugger exits, use the printed blob path with `/retained`, or derive it from the event in PowerShell.
+
+```powershell
+$loadReport = .\KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap | ConvertFrom-Json
+$retainedFile = Join-Path private-evidence ($loadReport.edge.evidence.stream_comparison.reference_sha256 + '.knstreamref')
+.\KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap /retained $retainedFile
+```
+
+`reference_stream.retention_verified` confirms the saved length and SHA-256 and the recorded store policy for this Windows principal and physical directory. A copy in a different store can still be checked by content with `/reference`. The stream result has its own status. For example, `reference_not_retained` can accompany verified reference bytes if the callback's file object was evicted before the drain. That comparison returns exit code 1.
 
 ## Identify the file used to create a process
 

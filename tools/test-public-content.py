@@ -19,6 +19,10 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_timeline_retained_blob_paths(self):
+        for name in ("case.KNSTREAMREF", "sample.knstreamref.pending-123-4-5"):
+            self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
+
     def test_kmon_comparison_archive(self):
         for name in ("case.KNQUERYARCHIVE", ".knqueryarchive.pending-owned", "owner.KNQUERYWORK"):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
@@ -95,6 +99,12 @@ class PublicContentTests(unittest.TestCase):
             json.dumps(dict(image_stream_reference_sha256=digest)),
             json.dumps(dict(image_stream_comparison="different_stream")),
             json.dumps(dict(image_stream_compare_end_utc="4")),
+            json.dumps(dict(image_stream_store_policy_sha256=digest)),
+            json.dumps(dict(image_stream_retained_utc="4")),
+            json.dumps(dict(retention_verified=True)),
+            json.dumps(dict(reference_trust="R-retained")),
+            json.dumps(dict(policy_sha256=digest, verified_utc="4")),
+            "reference retained at example/" + digest + ".knstreamref",
             json.dumps(dict(recorded_comparison="same_stream")),
             json.dumps(dict(reference_sha256=digest, read_begin_utc="1", read_end_utc="2")),
             json.dumps(dict(supplied_sha256=digest, supplied_bytes="32")),

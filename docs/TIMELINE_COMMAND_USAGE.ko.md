@@ -54,7 +54,7 @@ task, WMI entity, memory/VAD transition, snapshot-diff milestone 주변 related 
 
 링은 이미지 로드 최대 32건의 참조를 보관한다. 수집 중 드레인하면 조회 전에 밀려나는 참조를 줄일 수 있다. `reference_not_retained`는 조회 전에 참조가 해제됐음을, `file_cleanup_completed`는 원래 파일 객체가 이미 정리됐음을 뜻한다. 조회가 실패하거나 응답이 짧아도 콜백의 파일 객체 증거는 남는다. 이 기능을 지원하지 않는 드라이버에서는 수집 시작 전에 오류가 표시된다.
 
-특정 파일과 대조하려면 이미지 로드 전에 `!timeline live on /reference reference.dll`을 실행한다. 파일 ID도 함께 수집된다. 클라이언트는 1바이트 이상 64 MiB 이하인 로컬 파일의 SHA-256을 계산하고 자동·수동 드레인에 같은 핸들을 사용한다. 수집을 중지하거나 새로 시작하거나 연결을 닫을 때까지 해당 스트림에 쓰거나 선택한 이름으로 파일을 삭제할 수 없다. NTFS에서는 핸들을 유지하는 동안에도 다른 하드 링크를 삭제할 수 있다. 대기 중인 로드의 스트림 비교가 필요하면 중지 전에 드레인한다. 재검증에 쓸 참조 파일 사본은 따로 보관한다.
+특정 파일과 대조하려면 이미지 로드 전에 `!timeline live on /reference reference.dll`을 실행한다. 파일 ID도 함께 수집된다. 클라이언트는 1바이트 이상 64 MiB 이하인 로컬 파일의 SHA-256을 계산하고 자동·수동 드레인에 같은 핸들을 사용한다. 수집을 중지하거나 새로 시작하거나 연결을 닫을 때까지 해당 스트림에 쓰거나 선택한 이름으로 파일을 삭제할 수 없다. NTFS에서는 핸들을 유지하는 동안에도 다른 하드 링크를 삭제할 수 있다. 대기 중인 로드의 스트림 비교가 필요하면 중지 전에 드레인한다. 재검증용 참조 파일은 `/retain`으로 수집 중에 저장하거나 사본을 따로 보관한다.
 
 ```text
 !timeline graph /source kernel-live /domain image
@@ -68,6 +68,20 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 영수증은 새 로컬 파일에 저장한다. 디버거를 종료한 뒤에도 발급한 Windows 계정과 PC에서 재검증할 수 있다. 성공 결과에는 원본 줄 번호, 두 입력 파일의 SHA-256, 그래프와 동일한 간선이 들어 있다. 비공개 원본에는 콜백이 보고한 이미지 기준 주소, 이미지의 가상 크기, backing 객체 값이 들어 있다. 부분 매핑 여부와 시스템 이미지 여부도 함께 확인한다. 경로명이 없는 로드도 검증할 수 있다. 확장 정보나 파일 객체가 없거나 외부에서 입력된 행이면 간선이 생성되지 않는다.
 
 오프라인 입력 한도는 JSONL 512 MiB, 선택한 행 1 MiB다. 내보낸 파일의 이벤트 ID 순서와 LF 줄 구분을 확인한다. ID가 중복되거나 원본이 변경되거나 영수증을 읽을 수 없으면 상태와 빈 간선을 반환한다. 나중에 관측한 메모리 페이지가 같은 파일에 속하는지 판단하려면 그 페이지에 대한 증거가 필요하다. [Windows 이미지 로드 필드](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
+
+### 수집 시 대조한 파일 보관
+
+기존 비공개 저장소를 선택한다. 새로 만들 때는 PowerShell에서 `KnLiveDbg.exe --offline !kmon init-store private-evidence /json`을 실행한다. 이미지 로드 전에 디버거에서 `!timeline live on /reference reference.dll /retain private-evidence`를 실행한다. 클라이언트는 열린 참조 파일에서 읽은 바이트를 SHA-256 이름의 파일에 저장하고 사본을 검증한 뒤 경로를 표시한다. 같은 바이트는 여러 번 수집해도 한 번만 저장한다. 기존 파일의 내용이 다르거나 보호 정책을 확인할 수 없으면 링을 초기화하기 전에 중단한다. EFS로 암호화된 원본에는 EFS 저장소가 필요하다. 사본 검증 후 드라이버 수집 시작이 실패하면 검증된 사본은 저장소에 남는다.
+
+비공개 저장소와 JSONL, 이벤트 영수증을 함께 보관한다. 디버거 종료 후 표시된 사본 경로를 `/retained`에 넘기거나 PowerShell에서 원본 이벤트로 경로를 구한다.
+
+```powershell
+$loadReport = .\KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap | ConvertFrom-Json
+$retainedFile = Join-Path private-evidence ($loadReport.edge.evidence.stream_comparison.reference_sha256 + '.knstreamref')
+.\KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap /retained $retainedFile
+```
+
+`reference_stream.retention_verified`는 사본의 크기·SHA-256과 수집 당시 Windows 계정 및 저장소 디렉터리에 연결된 보호 정책을 재검증한 결과다. 다른 저장소로 복사한 파일도 `/reference`로 내용을 대조할 수 있다. 스트림 판정은 따로 확인한다. 예를 들어 드레인 전에 콜백의 파일 객체가 밀려났으면 사본을 검증해도 스트림 상태는 `reference_not_retained`이고 종료 코드는 1이다.
 
 ## 프로세스 생성에 사용된 파일 확인
 

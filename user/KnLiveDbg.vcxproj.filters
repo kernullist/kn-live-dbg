@@ -325,6 +325,9 @@
     <ClCompile Include="TimelineImageBacking.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TimelineImageReference.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ProcessImageFileIdentity.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

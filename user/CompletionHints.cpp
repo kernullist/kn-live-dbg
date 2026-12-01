@@ -971,6 +971,7 @@ namespace
         { L"/capacity", L"/capacity <n>", L"kernel ring capacity" },
         { L"/image-files", L"!timeline live on /image-files", L"measure image backing file IDs from retained load objects" },
         { L"/reference", L"!timeline live on /reference <file>", L"compare retained image streams with one reference file" },
+        { L"/retain", L"!timeline live on /reference <file> /retain <private-store>", L"keep the compared bytes under the store's privacy policy" },
         { L"/limit", L"/limit <n>", L"drain cap" },
         { L"help", nullptr, L"show live usage" },
     };

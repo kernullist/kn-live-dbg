@@ -214,6 +214,7 @@
     <ClCompile Include="TimelineDashboard.cpp" />
     <ClCompile Include="TimelineModel.cpp" />
     <ClCompile Include="TimelineImageBacking.cpp" />
+    <ClCompile Include="TimelineImageReference.cpp" />
     <ClCompile Include="TimelineSelfTest.cpp" />
     <ClCompile Include="TimelineStore.cpp" />
     <ClCompile Include="TimelineControlObservation.cpp" />

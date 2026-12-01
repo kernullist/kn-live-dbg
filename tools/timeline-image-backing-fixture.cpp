@@ -5,6 +5,7 @@
 #include "../shared/TimelineImageFilePins.h"
 
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <winternl.h>
 
@@ -81,13 +82,18 @@ namespace
         return valid && closed + 1 == installed;
     }
 
-    int Streams(const std::filesystem::path& parent)
+    int Streams(const std::filesystem::path& parent, const std::wstring& privateStore = {})
     {
         const auto root = parent / L"observations";
         if (!std::filesystem::create_directory(root)) { return 30; }
         const auto selected = parent / L"first.dll";
         TimelineImageReference reference;
         if (!reference.Open(selected.wstring())) { return 31; }
+        if (!privateStore.empty())
+        {
+            std::wstring error;
+            if (!reference.Retain(privateStore, &error)) { std::wcerr << error << L"\n"; return 41; }
+        }
         auto denied = [](const std::filesystem::path& path, DWORD access)
         {
             const auto attempt = CreateFileW(path.c_str(), access,
@@ -96,6 +102,8 @@ namespace
             return GetLastError() == ERROR_SHARING_VIOLATION;
         };
         if (!denied(selected, GENERIC_WRITE) || !denied(parent / L"alias.dll", GENERIC_WRITE) || !denied(selected, DELETE)) { return 31; }
+        if (reference.RetainedFile && (!denied(reference.RetainedFile->Path, GENERIC_WRITE) || !denied(reference.RetainedFile->Path, DELETE)))
+            { return 42; }
         const auto otherLink = root / L"temporary-link.dll";
         if (!CreateHardLinkW(otherLink.c_str(), selected.c_str(), nullptr) || !DeleteFileW(otherLink.c_str()) || !reference.File.Unchanged()) { return 31; }
         using View = std::unique_ptr<void, decltype(&UnmapViewOfFile)>;
@@ -161,6 +169,20 @@ namespace
             r.ImageStream.BeginUtc = (std::max)(r.ImageStream.BeginUtc, r.ReferenceReadEndUtc);
             r.ImageStream.EndUtc = (std::max)(r.ImageStream.EndUtc, r.ImageStream.BeginUtc);
         });
+        if (reference.Retention)
+        {
+            add([](auto& r) { r.ReferenceRetention.reset(); });
+            add([](auto& r) {
+                auto metadata = std::make_shared<TimelineReferenceRetention>(*r.ReferenceRetention);
+                metadata->VerifiedUtc = r.Timestamp100ns + 1;
+                r.ReferenceRetention = std::move(metadata);
+            });
+            add([](auto& r) {
+                auto metadata = std::make_shared<TimelineReferenceRetention>(*r.ReferenceRetention);
+                metadata->PolicySha256.clear();
+                r.ReferenceRetention = std::move(metadata);
+            });
+        }
         int a, b;
         using timeline_image_files::CompareStreams;
         if (CompareStreams(&a, &a, &a, false) != KNDBG_IMAGE_STREAM_SAME ||
@@ -293,6 +315,17 @@ namespace
 // API. It never opens a device or accepts event data from the command line.
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 4 && std::wstring(argv[1]) == L"--retain-file")
+    {
+        TimelineImageReference reference;
+        std::wstring error;
+        if (!reference.Open(argv[2]) || !reference.Retain(argv[3], &error)) { std::wcerr << error << L"\n"; return 41; }
+        std::cout << "retained" << std::endl;
+        std::string done;
+        std::getline(std::cin, done);
+        return 0;
+    }
+    if (argc == 4 && std::wstring(argv[1]) == L"--streams") { return Streams(argv[2], argv[3]); }
     if (argc == 3 && std::wstring(argv[1]) == L"--streams") { return Streams(argv[2]); }
     if (argc == 3 && std::wstring(argv[1]) == L"--file-ids") { return FileIds(argv[2]); }
     if (argc != 2) { return 2; }

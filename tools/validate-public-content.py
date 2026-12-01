@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
-PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -459,12 +459,14 @@ RETAINED_MARKERS += ('"image_file_query"', '"image_file_id_128"', '"image_file_v
                      '"retained_callback_file_object"', "volume-file")
 IMAGE_STREAM_FIELDS = ("image_stream_reference_sha256", "image_stream_reference_bytes", "image_stream_read_begin_utc",
                        "image_stream_read_end_utc", "image_stream_compare_begin_utc", "image_stream_compare_end_utc",
-                       "image_stream_comparison", "recorded_comparison", "reference_stream", "stream_comparison")
+                       "image_stream_comparison", "recorded_comparison", "reference_stream", "stream_comparison",
+                       "image_stream_store_policy", "image_stream_store_policy_sha256", "image_stream_retained_utc",
+                       "retention_verified", "reference_trust")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
-    "stream-reference:", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"')
+    "stream-reference:", ".knstreamref", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"', '"verified_utc"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     *((name,) for name in IMAGE_STREAM_FIELDS),
-    ("reference_sha256", "read_begin_utc", "read_end_utc"), ("supplied_sha256", "supplied_bytes"),
+    ("reference_sha256", "read_begin_utc", "read_end_utc"), ("supplied_sha256", "supplied_bytes"), ("policy_sha256", "verified_utc"),
     ("image_file_query",), ("image_file_id_128",), ("image_file_volume_serial",), ("file_id_query",),
     ("image_file_begin_utc",), ("image_file_end_utc",), ("image_file_ntstatus",), ("image_file_returned_bytes",),
     ("kmon_process_context",), ("bundle_boot_pointer",), ("boot_id", "pid", "creation_filetime", "state"),
@@ -771,9 +773,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
-        if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "stream-reference:", "compared_file_stream", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
+        if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "stream-reference:", ".knstreamref", "compared_file_stream", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
             match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
-                              r'\bstream-reference:[0-9a-f]{64}:[0-9a-f]{64}\b|"scope"\s*:\s*"compared_file_stream"|'
+                              r'\bstream-reference:[0-9a-f]{64}:[0-9a-f]{64}\b|\b[0-9a-f]{64}\.knstreamref\b|"scope"\s*:\s*"compared_file_stream"|'
                               r'(?:node kind=volume-file label=|"label"\s*:\s*")[0-9]{1,20}:[0-9a-f]{32}:[0-9a-f]{64}\b|'
                               r'"scope"\s*:\s*"retained_callback_file_object"|'
                               r'\ballocation-query:[0-9a-f]{64}\b|'

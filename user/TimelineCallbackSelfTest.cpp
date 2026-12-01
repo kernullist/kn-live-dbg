@@ -249,6 +249,10 @@ namespace
         const auto epoch = client.ObservationEpoch();
         bool reused = true;
         TimelineControlLease unused{epoch, 5};
+        std::wstring retained = L"old-output";
+        if (client.ControlTimeline(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, 128, &error, &unused, nullptr, {}, L"missing-store", &retained) ||
+            error != L"Reference retention requires a source file" || !retained.empty() || unused.RequestId || unused.DeviceEpoch ||
+            journal.Snapshot().Total != before) { return false; }
         if (client.ControlTimeline(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, 128, &error, &unused, nullptr, L"unused.dll") ||
             error != L"The driver does not support image stream comparison" || unused.DeviceEpoch || unused.RequestId ||
             journal.Snapshot().Total != before) { return false; }

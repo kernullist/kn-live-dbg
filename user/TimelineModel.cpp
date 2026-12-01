@@ -249,6 +249,16 @@ std::wstring TimelineGraphEdgeToJson(const TimelineGraphEdge& edge)
                 out += L",\"compare_begin_utc\":" + mcpjson::Quote(std::to_wstring(ref.CompareBeginUtc)) +
                     L",\"compare_end_utc\":" + mcpjson::Quote(std::to_wstring(ref.CompareEndUtc));
             }
+            if (ref.Retention)
+            {
+                const auto& stored = *ref.Retention;
+                out += L",\"retention\":{\"status\":\"recorded\",\"policy\":" + mcpjson::Quote(stored.Policy) +
+                    L",\"policy_sha256\":" + mcpjson::Quote(stored.PolicySha256) +
+                    L",\"verified_utc\":" + mcpjson::Quote(std::to_wstring(stored.VerifiedUtc)) +
+                    L",\"source_fields\":[\"/evidence/image_stream_store_policy\",\"/evidence/image_stream_store_policy_sha256\","
+                    L"\"/evidence/image_stream_retained_utc\"]}";
+            }
+            else if (ref.InvalidRetention) { out += L",\"retention\":{\"status\":\"invalid_record\"}"; }
             out += L",\"source_fields\":[\"/evidence/image_stream_comparison\",\"/evidence/image_file_query\","
                 L"\"/evidence/image_stream_reference_sha256\",\"/evidence/image_stream_reference_bytes\","
                 L"\"/evidence/image_stream_read_begin_utc\",\"/evidence/image_stream_read_end_utc\"";

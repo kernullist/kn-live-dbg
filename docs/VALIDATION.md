@@ -7,6 +7,14 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Retaining an image-load reference in a private store
+
+On 2026-12-02 the Windows x64 Release reader (`bae6f9c5e551`) replayed 17 event receipts under each of two NTFS store policies, current-principal ACL and EFS. The capture fixture supplied four native non-executable image/data comparisons and controlled failure records. After the source DLL and its links were removed, each store verified the retained bytes for 11 receipts. Five reproduced a measured stream result. Six verified the reference with an unresolved comparison, including a lost callback pin, reversed comparison times and an invalid sample. The other six receipts lacked complete retention or reference evidence. The previous stream reader reproduced its original results for a match, a difference and an evicted callback reference. [Retention regression](../tools/test-timeline-retained-reference.py)
+
+Three concurrent processes attempted to publish the same bytes. Reuse preserved the saved file's ID and modification time. The verified blob survived termination of a process holding it. A conflicting blob stayed intact, a private pending fragment could not satisfy replay, and a new complete publication restored replay. A different private root, a hard-linked artifact, changed policy evidence in the JSONL and decryption of an EFS blob each prevented retained verification. Both output streams rejected hard-link aliases to the JSONL, receipt, blob and policy file. An encrypted source was refused before publication in an ACL-only store. [Native fixture](../tools/timeline-image-backing-fixture.cpp)
+
+The default JSONL and both graph exports matched the preceding writer byte for byte. The English and Korean PowerShell examples each reproduced a match, a difference and an evicted callback reference in Windows PowerShell 5.1 and PowerShell 7. The capture and file checks ran in user mode. Delivery through a live driver, cleanup during a drain and later mapping continuity still need separate evidence. [Capture and replay commands](TIMELINE_COMMAND_USAGE.md#retain-the-compared-file-during-capture)
+
 ## Image loads compared with a retained file stream
 
 On 2026-12-02 a Windows x64 fixture compared four non-executable `MEM_IMAGE` views against one read-only data view on NTFS. Windows reported the same stream for the original DLL and a hard link. A byte-identical file copy and a named data stream of the original both compared different. The named stream shared the original's volume and file ID. While the reference handle was open, writes through either name and delete access through the selected name failed with a sharing violation. Removing another hard link preserved the held reference bytes. [Native fixture](../tools/timeline-image-backing-fixture.cpp)

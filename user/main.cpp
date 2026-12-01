@@ -21409,11 +21409,11 @@ static void PrintTimelineAdvancedHelp()
     std::wcout << L"  !timeline ingest snapshot [baseline|<path>]\n";
     std::wcout << L"  !timeline live on|off|status|start|stop|clear|drain [/capacity <n>] [/limit <n>]\n";
     std::wcout << L"  !timeline live on [/capacity <n>] /image-files   record file IDs from retained load objects\n";
-    std::wcout << L"  !timeline live on /reference <file>   compare the loaded file stream with a leased reference\n";
+    std::wcout << L"  !timeline live on /reference <file> [/retain <private-store>]   compare image streams and optionally retain reference bytes\n";
     std::wcout << L"  !timeline query [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline graph [/source <name>] [/domain <name>] [/pid <PID>] [/image <name>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>\n";
-    std::wcout << L"  --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file>]\n";
+    std::wcout << L"  --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
     std::wcout << L"  !timeline reconcile snapshot [baseline|<path>] [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>]\n";
     std::wcout << L"  !timeline export <path> [/jsonl]\n";
 }
@@ -21755,7 +21755,9 @@ static bool ControlTimelineLive(
     std::wstring* error,
     TimelineControlLease* acquired = nullptr,
     const TimelineControlLease* expected = nullptr,
-    const std::wstring& referencePath = {})
+    const std::wstring& referencePath = {},
+    const std::wstring& retainStore = {},
+    std::wstring* retainedPath = nullptr)
 {
     bool ok = false;
     std::lock_guard<std::mutex> lock(g_TimelineLiveIoMutex);
@@ -21770,7 +21772,7 @@ static bool ControlTimelineLive(
             }
             break;
         }
-        ok = device->ControlTimeline(action, capacity, error, acquired, expected, referencePath);
+        ok = device->ControlTimeline(action, capacity, error, acquired, expected, referencePath, retainStore, retainedPath);
     } while (false);
 
     return ok;
@@ -25413,7 +25415,7 @@ static void HandleTimelineCommand(
             if (args.size() < 3)
             {
                 std::wcerr << L"usage: !timeline live on|off|status\n";
-                std::wcerr << L"advanced: !timeline live start [/capacity <n>] [/image-files] [/reference <file>]\n"
+                std::wcerr << L"advanced: !timeline live start [/capacity <n>] [/image-files] [/reference <file> [/retain <private-store>]]\n"
                               L"          !timeline live stop|clear|drain [/limit <n>]\n";
                 break;
             }
@@ -25428,9 +25430,9 @@ static void HandleTimelineCommand(
                 liveAction = L"stop";
             }
             if (liveAction != L"start" && std::any_of(args.begin() + 3, args.end(),
-                [](const auto& arg) { return ToLower(arg) == L"/image-files" || ToLower(arg) == L"/reference"; }))
+                [](const auto& arg) { const auto key = ToLower(arg); return key == L"/image-files" || key == L"/reference" || key == L"/retain"; }))
             {
-                std::wcerr << L"/image-files and /reference require !timeline live on or start\n";
+                std::wcerr << L"/image-files, /reference and /retain require !timeline live on or start\n";
                 break;
             }
 
@@ -25452,7 +25454,7 @@ static void HandleTimelineCommand(
             {
                 size_t capacity = KNDBG_TIMELINE_DEFAULT_CAPACITY;
                 bool imageFiles = false;
-                std::wstring referencePath;
+                std::wstring referencePath, retainStore, retainedPath;
                 size_t index = 3;
                 std::wstring parseError;
                 while (index < args.size())
@@ -25464,14 +25466,14 @@ static void HandleTimelineCommand(
                         ++index;
                         continue;
                     }
-                    if (option == L"/reference" && referencePath.empty())
+                    if ((option == L"/reference" && referencePath.empty()) || (option == L"/retain" && retainStore.empty()))
                     {
                         if (index + 1 >= args.size() || args[index + 1].empty() || args[index + 1].front() == L'/')
                         {
-                            std::wcerr << L"!timeline live on /reference requires a local file\n";
+                            std::wcerr << L"!timeline live on " << option << L" requires a local path\n";
                             break;
                         }
-                        referencePath = args[index + 1];
+                        (option == L"/reference" ? referencePath : retainStore) = args[index + 1];
                         index += 2;
                         continue;
                     }
@@ -25502,18 +25504,25 @@ static void HandleTimelineCommand(
                 }
 
                 std::wstring liveError;
+                if (!retainStore.empty() && referencePath.empty())
+                {
+                    std::wcerr << L"!timeline live on /retain requires /reference <file>\n";
+                    break;
+                }
                 if (!ControlTimelineLive(
                         device,
                         imageFiles || !referencePath.empty() ? KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES : KNDBG_TIMELINE_CONTROL_START,
                         static_cast<uint32_t>(capacity),
-                        &liveError, nullptr, nullptr, referencePath))
+                        &liveError, nullptr, nullptr, referencePath, retainStore, &retainedPath))
                 {
                     std::wcerr << L"!timeline live on failed: " << liveError << L"\n";
+                    if (!retainedPath.empty()) { std::wcerr << L"[timeline.live] reference retained at " << retainedPath << L"\n"; }
                     PrintTimelineLiveAccessDeniedHint(liveError);
                     break;
                 }
                 std::wcout << L"[timeline.live] on capacity=" << capacity << (!referencePath.empty() ? L" image_files=on reference_stream=on" :
                     imageFiles ? L" image_files=on" : L"") << L"\n";
+                if (!retainedPath.empty()) { std::wcout << L"[timeline.live] reference retained at " << retainedPath << L"\n"; }
                 if (StartTimelineAutoDrainWorker(state, device))
                 {
                     std::wcout << L"[timeline.live] auto-drain running\n";
@@ -31921,7 +31930,8 @@ static int RunConsoleSurfaceSelfTest()
             &context,
             suffixHelpOutput.find(L"!timeline live on|off|status") != std::wstring::npos &&
                 suffixHelpOutput.find(L"!timeline live on [/capacity <n>] /image-files") != std::wstring::npos &&
-                suffixHelpOutput.find(L"!timeline live on /reference <file>") != std::wstring::npos,
+                suffixHelpOutput.find(L"!timeline live on /reference <file> [/retain <private-store>]") != std::wstring::npos &&
+                suffixHelpOutput.find(L"/retained <blob.knstreamref>") != std::wstring::npos,
             L"advanced-help-routes-timeline-live");
         CheckConsoleSurfaceSelfTest(&context, suffixHelpOutput.find(L"!timeline mapped-from <decimal-event-id>") != std::wstring::npos,
             L"advanced-help-routes-image-backing");
@@ -54214,7 +54224,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedDump) << L"\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
-        std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file>]\n";
+        std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !kmon trace|dump-read|dump-image-iat|verify-image|journal-image|journal-image-source|journal-image-approval|assess-image|replay-image-approval|replay-image-source|replay-image|replay-irp|inventory|journal|store|retire-collection|gc|init-store|privacy|redact-image|redact-irp|disclosure|evidence|relate|graph|replay|why <path> [options]\n";
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
         std::wcout << L"  KnLiveDbg.exe --capture-clock-sample <request-id>   read this boot's clock for a capture witness\n";
@@ -54357,8 +54367,10 @@ int wmain(int argc, wchar_t** argv)
         {
             const bool mapped = args.size() >= 2 && ToLower(args[1]) == L"mapped-from";
             const size_t firstPath = mapped ? 2 : 1;
-            const bool compare = mapped && args.size() == 6 && ToLower(args[4]) == L"/reference" && !args[5].empty();
-            std::vector<DistinctArtifactInput> guards((args.size() - firstPath) * 2);
+            const auto option = mapped && args.size() == 6 && !args[5].empty() ? ToLower(args[4]) : L"";
+            const bool retained = option == L"/retained";
+            const bool compare = retained || option == L"/reference";
+            std::vector<DistinctArtifactInput> guards((args.size() - firstPath + (retained ? 1 : 0)) * 2);
             size_t used = 0;
             for (const DWORD stream : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE })
             {
@@ -54369,13 +54381,18 @@ int wmain(int argc, wchar_t** argv)
                     if (compare && i == 4) { continue; }
                     if (!guards[used++].Hold(sink, args[i], true)) { return 2; }
                 }
+                if (retained)
+                {
+                    const auto policy = std::filesystem::path(args[5]).parent_path() / L"store.knprivacy";
+                    if (!guards[used++].Hold(sink, policy.wstring(), true)) { return 2; }
+                }
             }
             if (!mapped || (args.size() != 4 && !compare))
             {
-                std::wcerr << L"usage: --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file>]\n";
+                std::wcerr << L"usage: --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
                 return 2;
             }
-            const auto result = ReplayTimelineImageBacking(args[2], args[3], compare ? args[5] : L"");
+            const auto result = ReplayTimelineImageBacking(args[2], args[3], compare ? args[5] : L"", retained);
             std::wcout << TimelineImageBackingReplayJson(result) << std::endl;
             if (compare) { return result.ReferenceStatus == L"same_stream" || result.ReferenceStatus == L"different_stream" ? 0 : 1; }
             return result.Edge ? 0 : 1;

@@ -21,7 +21,7 @@ def compact(value):
 
 def build_fixture(directory):
     repo = Path(__file__).resolve().parents[1]
-    sources = ("TimelineStore", "TimelineModel", "TimelineImageBacking", "SnapshotJson", "SnapshotModel",
+    sources = ("TimelineStore", "TimelineModel", "TimelineImageBacking", "TimelineImageReference", "ReferenceArtifact", "EvidencePrivacy", "SnapshotJson", "SnapshotModel",
                "SnapshotBootReceipt", "TimelineControlObservation", "AnalystSnapshot", "ThreatIntelSubscriber")
     fixture = directory / "backing-fixture.exe"
     subprocess.run(["cl", "/nologo", "/O1", "/GL", "/Gy", "/Gw", "/EHsc", "/std:c++17", "/utf-8",

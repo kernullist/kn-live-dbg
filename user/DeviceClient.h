@@ -13,6 +13,7 @@
 
 struct ProcessLoggingAction;
 struct TimelineImageReference;
+struct TimelineReferenceRetention;
 
 struct PhysicalTranslationInfo
 {
@@ -116,6 +117,7 @@ struct TimelineLiveEvent
     KNDBG_IMAGE_STREAM_SAMPLE ImageStream{};
     std::wstring ReferenceSha256;
     uint64_t ReferenceBytes = 0, ReferenceReadBeginUtc = 0, ReferenceReadEndUtc = 0;
+    std::shared_ptr<const TimelineReferenceRetention> ReferenceRetention;
 };
 
 struct IotraceRecord
@@ -285,7 +287,9 @@ public:
         std::wstring* error,
         TimelineControlLease* acquired = nullptr,
         const TimelineControlLease* expected = nullptr,
-        const std::wstring& referencePath = {});
+        const std::wstring& referencePath = {},
+        const std::wstring& retainStore = {},
+        std::wstring* retainedPath = nullptr);
 
     bool ActivateTimeline(TimelineActivation mode, uint32_t capacity, bool& alreadyActive, std::wstring* error,
         TimelineControlLease* acquired = nullptr);

@@ -589,22 +589,32 @@ bool DeviceClient::ControlTimeline(
     std::wstring* error,
     TimelineControlLease* acquired,
     const TimelineControlLease* expected,
-    const std::wstring& referencePath)
+    const std::wstring& referencePath,
+    const std::wstring& retainStore,
+    std::wstring* retainedPath)
 {
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
+    if (retainedPath) { retainedPath->clear(); }
     if (!IsOpen())
     {
         if (acquired) { *acquired = {}; }
         if (error) { *error = L"Device is not open"; }
         return false;
     }
-    const bool detailed = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT) != 0;
+    const auto flags = versionFlags_.load();
+    const bool detailed = (flags & KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT) != 0;
+    const bool imageFileIds = (flags & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID) != 0;
     std::unique_ptr<TimelineImageReference> next;
+    if (!retainStore.empty() && referencePath.empty())
+    {
+        if (acquired) { *acquired = {}; }
+        if (error) { *error = L"Reference retention requires a source file"; }
+        return false;
+    }
     if (!referencePath.empty())
     {
         if (acquired) { *acquired = {}; }
-        if (action != KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES ||
-            !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM))
+        if (action != KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES || !imageFileIds || !(flags & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM))
         {
             if (error) { *error = L"The driver does not support image stream comparison"; }
             return false;
@@ -615,8 +625,13 @@ bool DeviceClient::ControlTimeline(
             if (error) { *error = L"Cannot read and lease the local reference file (1 byte to 64 MiB)"; }
             return false;
         }
+        if (!retainStore.empty())
+        {
+            if (!next->Retain(retainStore, error)) { return false; }
+            if (retainedPath) { *retainedPath = next->RetainedFile->Path; }
+        }
     }
-    if (action == KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES && !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID))
+    else if (action == KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES && !imageFileIds)
     {
         if (acquired) { *acquired = {}; }
         if (error) { *error = L"The driver does not support image file ID capture"; }

@@ -101,10 +101,18 @@ struct TimelineGraphNode
 
 inline constexpr wchar_t TimelineImageBackingPolicy[] = L"kn.timeline_image_backing.v1";
 
+struct TimelineReferenceRetention
+{
+    std::wstring Policy, PolicySha256;
+    uint64_t VerifiedUtc = 0;
+};
+
 struct TimelineStreamReference
 {
     std::wstring Comparison, Sha256;
     uint64_t Bytes = 0, ReadBeginUtc = 0, ReadEndUtc = 0, CompareBeginUtc = 0, CompareEndUtc = 0;
+    std::optional<TimelineReferenceRetention> Retention;
+    bool InvalidRetention = false;
 };
 
 struct TimelineImageBacking

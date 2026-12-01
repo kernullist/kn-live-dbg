@@ -5,11 +5,19 @@
 #include "SymbolArtifactCache.h"
 #include "ReferenceArtifact.h"
 #include "TimelineControlObservation.h"
+#include "EvidencePrivacy.h"
 
 struct TimelineImageReference
 {
     SchemaArtifact File;
     uint64_t ReadBeginUtc = 0, ReadEndUtc = 0;
+    std::unique_ptr<EvidencePrivacyGuard> Store;
+    std::unique_ptr<SchemaArtifact> RetainedFile;
+    std::shared_ptr<const TimelineReferenceRetention> Retention;
+
+    bool Retain(const std::wstring& storeRoot, std::wstring* error);
+    const wchar_t* OpenRetained(const std::wstring& path, const std::wstring& expectedHash,
+        const TimelineReferenceRetention& retention);
 
     bool Open(const std::wstring& name)
     {
@@ -55,6 +63,7 @@ inline bool DecodeTimelineDrainEvent(const uint8_t* row, size_t stride, const Ti
         event.ReferenceBytes = reference->File.Bytes();
         event.ReferenceReadBeginUtc = reference->ReadBeginUtc;
         event.ReferenceReadEndUtc = reference->ReadEndUtc;
+        event.ReferenceRetention = reference->Retention;
     }
     return true;
 }
