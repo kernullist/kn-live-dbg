@@ -280,6 +280,23 @@ inline bool KmonHuntingSelfTest()
     check(pages.Size() == 1 && !pages.Observe(user.Context.Identity, {0x10000, 4096}, 0,
         L"user_page_candidate", 10104), "PID reuse retires old ranges and rejects old instances");
     check(!pages.Next(310104, &sample) && pages.Size() == 0 && pages.Expired == 1, "unrefreshed range expiry");
+    KmonExecutablePages sparsePages;
+    const ObservationRange sameRange{0x10000, 4 * 4096};
+    const auto observeBase = [&](uint64_t base, uint64_t tick)
+    {
+        return sparsePages.Observe(user.Context.Identity, sameRange, base, L"user_page_candidate", tick);
+    };
+    check(observeBase(0x10000, 100) && sparsePages.Next(100, &sample) && sample.Range.Address == 0x10000 &&
+        observeBase(0, 101) && sparsePages.Next(101, &sample) && sample.Range.Address == 0x11000 &&
+        sample.AllocationBase == 0, "a missing allocation base preserves cursor progress and raw absence");
+    check(observeBase(0x8000, 102) && sparsePages.Next(102, &sample) && sample.Range.Address == 0x10000 &&
+        sample.AllocationBase == 0x8000, "a conflicting allocation base restarts at the first page after a gap");
+    const ObservationRange resized{sameRange.Address, 3 * 4096};
+    check(sparsePages.Observe(user.Context.Identity, resized, 0, L"user_page_candidate", 103) &&
+        sparsePages.Next(103, &sample) && sample.Range.Address == resized.Address &&
+        sparsePages.Observe(user.Context.Identity, resized, 0x9000, L"user_page_candidate", 104) &&
+        sparsePages.Next(104, &sample) && sample.Range.Address == resized.Address + 4096,
+        "a resized range starts its own allocation history");
     KmonExecutablePages fairPages;
     fairPages.Observe(user.Context.Identity, {0x10000, 64 * 4096}, 0x10000, L"user_page_candidate", 100);
     auto secondIdentity = user.Context.Identity;

@@ -67,6 +67,7 @@ struct KmonPageWork
     uint64_t LastSeenMs = 0;
     uint64_t EligibleMs = 0;
     std::wstring Role;
+    uint64_t LastKnownAllocationBase = 0;
 };
 
 // Analysis-thread owned. Scheduling a page does not claim that its read succeeded.
@@ -111,11 +112,13 @@ public:
         {
             if (old.Identity.SameInstance(identity) && old.Range.Address == range.Address && old.Role == role)
             {
-                if (old.Range.Size != range.Size || (old.AllocationBase != 0 && allocation != 0 && old.AllocationBase != allocation))
+                const bool resized = old.Range.Size != range.Size;
+                if (resized || (allocation != 0 && old.LastKnownAllocationBase != 0 && old.LastKnownAllocationBase != allocation))
                 {
                     old.NextOffset = 0;
                     old.EligibleMs = 0;
                 }
+                if (resized || allocation != 0) { old.LastKnownAllocationBase = allocation; }
                 old.Range = range;
                 old.AllocationBase = allocation;
                 old.LastSeenMs = now;
@@ -150,7 +153,7 @@ public:
             Erase(victim);
             ++Evicted;
         }
-        Work.push_back({identity, range, allocation, 0, now, 0, role});
+        Work.push_back({identity, range, allocation, 0, now, 0, role, allocation});
         return true;
     }
 

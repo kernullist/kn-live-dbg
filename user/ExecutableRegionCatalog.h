@@ -24,14 +24,43 @@ struct ExecutableRegionObservation
     uint64_t ContentBytes = 0;
 };
 
+struct ExecutableRegionMappingField
+{
+    bool Known = false;
+    uint64_t Value = 0;
+    uint64_t TickMs = 0;
+    uint64_t Timestamp = 0;
+    std::wstring Source;
+
+    bool Differs(uint64_t value) const { return Known && Value != value; }
+
+    void Remember(uint64_t value, const ObservationContext& context)
+    {
+        Known = true;
+        Value = value;
+        TickMs = context.MonotonicMs;
+        Timestamp = context.Timestamp;
+        Source = context.Source;
+    }
+};
+
+struct ExecutableRegionMappingEvidence
+{
+    ExecutableRegionMappingField Pfn;
+    ExecutableRegionMappingField AllocationBase;
+    ExecutableRegionMappingField BackingObject;
+};
+
 struct ExecutableRegionRecord
 {
     uint64_t Generation = 0;
+    uint64_t ReplacesGeneration = 0;
     uint64_t FirstSeenMs = 0;
     uint64_t LastSeenMs = 0;
     uint64_t RetiredAtMs = 0;
     bool Active = true;
     ObservationIdentity IdentityAssertions;
+    ExecutableRegionMappingEvidence Mapping;
     ExecutableRegionObservation Latest;
     std::map<std::wstring, ExecutableRegionObservation> Sources;
     std::set<std::wstring> DependencyGroups;
@@ -58,8 +87,10 @@ public:
     {
     }
 
-    uint64_t Observe(const ExecutableRegionObservation& observation, bool* changed = nullptr)
+    uint64_t Observe(const ExecutableRegionObservation& observation, bool* changed = nullptr,
+        ExecutableRegionMappingEvidence* priorConflicts = nullptr)
     {
+        if (priorConflicts != nullptr) { *priorConflicts = {}; }
         if (changed != nullptr)
         {
             *changed = false;
@@ -83,45 +114,55 @@ public:
             }
         }
         ExecutableRegionRecord* previous = nullptr;
+        const uint64_t observedMs = observation.Context.MonotonicMs;
         for (const auto generation : InstanceRecords(observation.Context.Identity))
         {
             auto& record = Records.at(generation);
             const auto& old = record.Latest;
-            if (old.Context.Identity.SameInstance(observation.Context.Identity) &&
-                old.Range.Overlaps(observation.Range) &&
-                ((!record.Active && record.RetiredAtMs != 0 && observation.Context.MonotonicMs <= record.RetiredAtMs) ||
-                    (record.Active && observation.Context.MonotonicMs < record.LastSeenMs)))
+            if (!old.Context.Identity.SameInstance(observation.Context.Identity) || !old.Range.Overlaps(observation.Range))
+            {
+                continue;
+            }
+            const bool onSplitTick = record.Active && record.ReplacesGeneration != 0 && observedMs == record.FirstSeenMs;
+            if (onSplitTick || (record.Active && observedMs < record.LastSeenMs) ||
+                (!record.Active && record.RetiredAtMs != 0 && observedMs <= record.RetiredAtMs))
             {
                 ++StaleObservations;
                 return 0;
             }
-            if (record.Active && old.Range.Address == observation.Range.Address &&
-                old.Range.Size == observation.Range.Size &&
-                old.Context.Identity.SameInstance(observation.Context.Identity))
+            if (record.Active && old.Range.Address == observation.Range.Address && old.Range.Size == observation.Range.Size)
             {
                 previous = &record;
             }
         }
         bool replacement = previous == nullptr;
+        uint64_t replacesGeneration = 0;
         if (previous != nullptr)
         {
             const auto& old = previous->Latest;
-            if (observation.Context.MonotonicMs < previous->LastSeenMs ||
-                (observation.Context.MonotonicMs == previous->LastSeenMs &&
-                    observation.Context.Timestamp != 0 && old.Context.Timestamp != 0 &&
-                    observation.Context.Timestamp < old.Context.Timestamp))
+            if (observedMs == previous->LastSeenMs && observation.Context.Timestamp != 0 &&
+                old.Context.Timestamp != 0 && observation.Context.Timestamp < old.Context.Timestamp)
             {
                 // Persistence can lag analysis. Old captures must not revive
                 // a retired mapping or replace a newer observation epoch.
                 ++StaleObservations;
                 return 0;
             }
-            replacement = (old.Context.PfnKnown && observation.Context.PfnKnown && old.Context.Pfn != observation.Context.Pfn) ||
-                (old.Context.AllocationBase != 0 && observation.Context.AllocationBase != 0 &&
-                    old.Context.AllocationBase != observation.Context.AllocationBase) ||
-                (old.BackingObject != 0 && observation.BackingObject != 0 && old.BackingObject != observation.BackingObject);
+            const auto& mapping = previous->Mapping;
+            const bool pfnChanged = observation.Context.PfnKnown && mapping.Pfn.Differs(observation.Context.Pfn);
+            const bool baseChanged = observation.Context.AllocationBase != 0 &&
+                mapping.AllocationBase.Differs(observation.Context.AllocationBase);
+            const bool backingChanged = observation.BackingObject != 0 && mapping.BackingObject.Differs(observation.BackingObject);
+            replacement = pfnChanged || baseChanged || backingChanged;
             if (replacement)
             {
+                replacesGeneration = previous->Generation;
+                if (priorConflicts != nullptr)
+                {
+                    if (pfnChanged) { priorConflicts->Pfn = mapping.Pfn; }
+                    if (baseChanged) { priorConflicts->AllocationBase = mapping.AllocationBase; }
+                    if (backingChanged) { priorConflicts->BackingObject = mapping.BackingObject; }
+                }
                 previous->Active = false;
                 previous->RetiredAtMs = observation.Context.MonotonicMs;
             }
@@ -141,19 +182,33 @@ public:
             }
             ExecutableRegionRecord record;
             record.Generation = ++NextGeneration;
+            record.ReplacesGeneration = replacesGeneration;
             record.FirstSeenMs = observation.Context.MonotonicMs;
             previous = &Records.emplace(record.Generation, std::move(record)).first->second;
         }
         if (changed != nullptr)
         {
+            const auto source = previous->Sources.find(observation.Context.Source);
+            const auto* lastSource = source != previous->Sources.end() ? &source->second : nullptr;
             *changed = replacement || previous->Latest.Writable != observation.Writable ||
                 previous->Latest.CopyOnWrite != observation.CopyOnWrite ||
                 previous->Latest.Context.Ownership != observation.Context.Ownership ||
-                previous->Sources.count(observation.Context.Source) == 0;
+                lastSource == nullptr || lastSource->Context.PfnKnown != observation.Context.PfnKnown ||
+                (lastSource->Context.AllocationBase != 0) != (observation.Context.AllocationBase != 0) ||
+                (lastSource->BackingObject != 0) != (observation.BackingObject != 0);
         }
         LastSeenOrder.erase({previous->LastSeenMs, previous->Generation});
         previous->LastSeenMs = observation.Context.MonotonicMs;
         previous->IdentityAssertions = std::move(assertions);
+        // Only this exact range supplies mapping constraints. A containing
+        // source may describe another page, and a sparse sample owns no PFN.
+        auto& mapping = previous->Mapping;
+        if (observation.Context.PfnKnown) { mapping.Pfn.Remember(observation.Context.Pfn, observation.Context); }
+        if (observation.Context.AllocationBase != 0)
+        {
+            mapping.AllocationBase.Remember(observation.Context.AllocationBase, observation.Context);
+        }
+        if (observation.BackingObject != 0) { mapping.BackingObject.Remember(observation.BackingObject, observation.Context); }
         previous->Latest = observation;
         previous->Latest.Context.MappingGeneration = previous->Generation;
         ByInstance[InstanceKey(observation.Context.Identity)].insert(previous->Generation);
@@ -186,14 +241,21 @@ public:
         return previous->Generation;
     }
 
-    const ExecutableRegionRecord* Find(const ObservationIdentity& identity, uint64_t address, uint64_t nowMs) const
+    const ExecutableRegionRecord* Find(const ObservationIdentity& identity, uint64_t address, uint64_t nowMs,
+        uint64_t referenceMs = 0) const
     {
+        if (referenceMs > nowMs) { return nullptr; }
         const ExecutableRegionRecord* result = nullptr;
         for (const auto generation : InstanceRecords(identity))
         {
             const auto& record = Records.at(generation);
-            if (record.Active && record.IdentityAssertions.CompatibleWith(identity) &&
-                record.Latest.Range.Contains(address) && nowMs >= record.LastSeenMs &&
+            if ((!record.Active && referenceMs == 0) || !record.IdentityAssertions.CompatibleWith(identity) ||
+                !record.Latest.Range.Contains(address)) { continue; }
+            // A newer containing range can win the current lookup. It cannot
+            // order an earlier reference across a retained split at this address.
+            if (referenceMs != 0 && record.ReplacesGeneration != 0 &&
+                referenceMs <= record.FirstSeenMs && record.FirstSeenMs <= nowMs) { return nullptr; }
+            if (record.Active && nowMs >= record.LastSeenMs &&
                 nowMs - record.LastSeenMs <= 30000 &&
                 (result == nullptr || record.LastSeenMs > result->LastSeenMs ||
                     (record.LastSeenMs == result->LastSeenMs && record.Latest.Range.Size < result->Latest.Range.Size)))
@@ -201,6 +263,7 @@ public:
                 result = &record;
             }
         }
+        if (result != nullptr && referenceMs != 0 && result->FirstSeenMs > referenceMs) { return nullptr; }
         return result;
     }
 
@@ -225,14 +288,14 @@ public:
     bool LinkAddress(const ObservationIdentity& identity, uint64_t slot, uint64_t target,
         const std::wstring& role, uint64_t nowMs, ExecutableRegionLink* output = nullptr, uint64_t referenceMs = 0)
     {
-        const auto destination = Find(identity, target, nowMs);
-        if (destination == nullptr || (referenceMs != 0 && destination->FirstSeenMs > referenceMs))
+        const auto destination = Find(identity, target, nowMs, referenceMs);
+        if (destination == nullptr)
         {
             return false;
         }
-        const auto source = Find(identity, slot, nowMs);
+        const auto source = Find(identity, slot, nowMs, referenceMs);
         ExecutableRegionLink link;
-        link.FromGeneration = source == nullptr || (referenceMs != 0 && source->FirstSeenMs > referenceMs) ? 0 : source->Generation;
+        link.FromGeneration = source != nullptr ? source->Generation : 0;
         link.ToGeneration = destination->Generation;
         link.TimestampMs = nowMs;
         link.Slot = slot;

@@ -7,6 +7,44 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Sparse executable region mapping observations
+
+On 2026-12-01 the x64 catalog was tested with one process and the same virtual
+range sampled three times. The PFN was 120, absent and then 140. The parent at
+`7c200f1` assigned generations 1, 1 and 1. The updated catalog assigned 1, 1
+and 2 and published the missing PFN from the same source. In the page
+scheduler, a change of allocation base after a missing base restarted the
+range at its first page (`0x10000`). The parent had advanced to `0x12000`.
+
+An independent model checked 30,000 samples at capacities 1, 4 and 16,
+including 14,620 generation changes. In a separate Windows test an owned
+process released a reservation and obtained a new allocation at the same
+sampled page. Across 16 trials, `VirtualQueryEx` reported matching page
+address, size and protection but different allocation bases. Each pair split
+at the second query after an intermediate sample omitted the base.
+
+The catalog regression covers a known PFN of zero, all combinations of
+conflicting fields, source refresh and capacity, and delayed references at
+both ends of a link. The catalog rejected another overlapping observation
+on the split tick even when insertion evicted the prior row. A fresh
+containing observation preserved its own generation after a page split.
+An earlier reference at that address could not acquire the containing generation.
+[Catalog regression cases](../tools/kmon-region-generation-selftest.h)
+
+The x64 Release executable (SHA-256 prefix `6d3049923b10`) passed 571 console
+checks and 3,105 command checks. The KMON pipeline checked the fields of the
+published `coverage.region` events, including separate timestamps for the
+earlier samples. The console suite skipped its optional cross-process
+copy-on-write check because the companion executable was absent. MSVC repeated
+the parent's C4744 linker warning for `KmonHuntIndex::NextQueryEpoch`.
+
+The AddressSanitizer executable passed the model, native allocation and
+overlap checks with `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`. The
+default ASan runtime stopped during interceptor initialization on this host.
+The PFNs and backing objects were fixture inputs. The native allocation test
+measured the mapping of its own process. Kernel object lifetime and mapping
+continuity between observations remain unresolved.
+
 ## Intervening image mapping observations
 
 On 2026-12-01 the x64 Release executable with SHA-256 prefix `796fdfa305af`

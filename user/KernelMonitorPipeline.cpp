@@ -11,6 +11,7 @@
 #include "SchemaArtifact.h"
 #include "EvidencePrivacy.h"
 #include "BoundedObservationJson.h"
+#include "ProcessTriageScanner.h"
 
 #include <algorithm>
 #include <chrono>
@@ -2708,6 +2709,62 @@ bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics)
 
 bool KmonPipelineSelfTest()
 {
+    {
+        const auto monitor = std::make_unique<KernelMonitor>();
+        ExecutableRegionObservation row;
+        row.Context.Identity = ObserveProcessIdentity(GetCurrentProcessId(), GetCurrentProcess());
+        row.Context.Source = L"page_sample";
+        row.Context.MonotonicMs = 1;
+        row.Context.Timestamp = 10;
+        row.Context.AllocationBase = 0x10000;
+        row.Context.PfnKnown = true;
+        row.Range = {0x12000, 4096};
+        row.Executable = true;
+        const auto first = monitor->ObserveExecutableRegion(row);
+        if (first == 0) { return false; }
+
+        ProcessVadScanResult vad;
+        vad.Target.HasCreateTime = true;
+        vad.Target.CreateTime = row.Context.Identity.CreateTime;
+        auto& region = vad.Records.emplace_back();
+        region.StartAddress = row.Range.Address;
+        region.Size = row.Range.Size;
+        region.Executable = true;
+        region.ControlArea = 81;
+        monitor->ScanUserRegionCatalog(nullptr, row.Context.Identity, vad, {}, false);
+        const auto middle = monitor->Recent(1, true);
+        if (middle.size() != 1 || middle[0].Kind != L"coverage.region" || middle[0].Observation.MappingGeneration != first ||
+            middle[0].Evidence.at(L"allocation_base") != L"unknown" || middle[0].Evidence.at(L"pfn") != L"unknown" ||
+            middle[0].Evidence.count(L"previous_generation") != 0) { return false; }
+
+        row.Context.MonotonicMs = middle[0].Observation.MonotonicMs + 1;
+        row.Context.Timestamp = middle[0].Observation.Timestamp + 1;
+        row.Context.AllocationBase = 0x11000;
+        row.Context.Pfn = 17;
+        row.BackingObject = 82;
+        const auto next = monitor->ObserveExecutableRegion(row);
+        const auto events = monitor->Recent(1, true);
+        if (!next || next == first || events.size() != 1 || events[0].Kind != L"coverage.region" ||
+            events[0].Observation.MappingGeneration != next) { return false; }
+        const auto& evidence = events[0].Evidence;
+        if (evidence.at(L"previous_generation") != std::to_wstring(first) ||
+            evidence.at(L"previous_pfn") != L"0" || evidence.at(L"previous_pfn_source") != L"page_sample" ||
+            evidence.at(L"previous_pfn_observed_at") != L"10" || evidence.at(L"previous_allocation_base") != L"65536" ||
+            evidence.at(L"previous_backing_object") != L"81" || evidence.at(L"previous_backing_object_source") != L"kernel_vad" ||
+            evidence.at(L"previous_backing_object_observed_tick_ms") != std::to_wstring(middle[0].Observation.MonotonicMs) ||
+            evidence.at(L"pfn") != L"17" || evidence.at(L"allocation_base") != L"69632" ||
+            evidence.at(L"backing_object") != L"82") { return false; }
+        ++row.Context.MonotonicMs;
+        ++row.Context.Timestamp;
+        row.Context.PfnKnown = false;
+        row.Context.AllocationBase = 0;
+        row.BackingObject = 0;
+        if (monitor->ObserveExecutableRegion(row) != next) { return false; }
+        const auto sparse = monitor->Recent(1, true);
+        if (sparse.size() != 1 || sparse[0].Kind != L"coverage.region" || sparse[0].Observation.MappingGeneration != next ||
+            sparse[0].Evidence.at(L"pfn") != L"unknown" || sparse[0].Evidence.at(L"allocation_base") != L"unknown" ||
+            sparse[0].Evidence.at(L"backing_object") != L"0" || sparse[0].Evidence.count(L"previous_generation")) { return false; }
+    }
     if (!KmonImageReadIntegrationSelfTest()) { return false; }
     if (!KmonImageSchedulingIntegrationSelfTest(nullptr)) { return false; }
     if (!KmonImagePreparationIntegrationSelfTest(nullptr)) { return false; }

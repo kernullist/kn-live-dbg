@@ -2109,10 +2109,36 @@ that key; their compatibility is not transitive. Hunting and executable-region
 reducers keep known constraints separately from the latest raw observation, so
 an unknown refresh cannot bridge conflicting known assertions. These constraints
 remain bounded by the indexes' retention, not by the lifetime of the whole boot.
+
 Hunting also records up to 2,048 receipts with the observation time supplied to the index, arrival time,
 arrival sequence and current-view disposition. Delayed/conflicting receipts do
 not rewind the current view. This in-memory history reports eviction and is not
 itself a durable store; emitted receipt JSON remains subject to log collection loss.
+
+### Executable region mapping generations
+
+For each retained process instance and exact virtual range, KMON remembers the
+last sample that supplied a PFN, allocation base or backing object. A sample
+that omits a field leaves the current raw value unknown. If a later sample
+contradicts a retained value, the catalog retires that generation and starts
+the next one with the new sample. A PFN of zero is valid when its presence
+flag is set. A containing range can supply context about its own range. Its
+fields do not participate in the narrower range's comparison. Physical-page
+links still require a PFN and matching full-page bytes in both current samples.
+
+On a split, `coverage.region` names the previous generation and gives the
+value, source, observation tick and FILETIME of each conflicting prior field.
+The same source also publishes when it gains or loses one of these fields.
+Previously emitted address links keep their generation numbers. For a delayed
+reference at or before a retained split at that address, the destination stays
+unlinked or the source generation stays unknown. This also applies when a
+freshly sampled containing range wins the current lookup. A fresh verification
+can link to the current observation.
+Eviction bounds this history, and starting a new catalog restarts its generation
+numbers. Matching numbers from different runs require separate evidence of
+identity. A PFN change alone leaves the cause of the change and the lifetime
+of the Windows allocation unresolved.
+[KMON event fields](KMON_DETECTION_VERIFICATION.md#관측과-판정)
 
 ### Local current-view ordering
 

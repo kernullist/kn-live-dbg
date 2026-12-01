@@ -4,7 +4,7 @@
 
 #include "../user/CodeTargetResolver.h"
 
-#include "../user/ExecutableRegionCatalog.h"
+#include "kmon-region-generation-selftest.h"
 
 #include "../user/GameBuildManifest.h"
 #include "../user/KmonWorkQueue.h"
@@ -157,7 +157,7 @@ int main(int argc, char** argv)
     std::cout << "[kmon.core] executable sections, relocation, coverage controls: " << (image ? "PASS" : "FAIL") << "\n";
     const bool branches = CodeTargetResolverSelfTest();
     std::cout << "[kmon.core] bounded branch chains and unknown controls: " << (branches ? "PASS" : "FAIL") << "\n";
-    const bool catalog = ExecutableRegionCatalogSelfTest();
+    const bool catalog = ExecutableRegionCatalogSelfTest() && SparseRegionGenerationSelfTest();
     std::cout << "[kmon.core] catalog, COW, identity and mapping reuse: " << (catalog ? "PASS" : "FAIL") << "\n";
     const bool manifest = GameBuildManifestSelfTest() && KmonWorkQueueSelfTest();
     std::cout << "[kmon.core] manifest bounds, secondary vptr, slot and queue controls: " << (manifest ? "PASS" : "FAIL") << "\n";

@@ -97,6 +97,12 @@ snapshots retain their inventory comparisons with an unverified origin.
 Associating snapshots from other installations or independently administered
 collectors still requires an explicit correspondence.
 
+The live executable region catalog preserves the last observed PFN, allocation
+base and backing object across samples that omit those fields. A conflicting
+sample starts a new generation and identifies the earlier source and observation
+time. Unobserved reuse between samples remains open.
+[Mapping generations](ARCHITECTURE.md#executable-region-mapping-generations)
+
 In P13, comparing saved crash and reboot times can expose an event that
 precedes a dump even when the stop fields agree. An operator can inspect
 recorded clock steps preceding Event 41 in the same EVTX, including gaps

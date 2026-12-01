@@ -20,7 +20,8 @@ uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation obse
         observation.Context.MonotonicMs = GetTickCount64();
     }
     bool changed = false;
-    const uint64_t generation = RegionCatalog.Observe(observation, &changed);
+    ExecutableRegionMappingEvidence prior;
+    const uint64_t generation = RegionCatalog.Observe(observation, &changed, &prior);
     observation.Context.MappingGeneration = generation;
     CatalogRecords.store(RegionCatalog.Snapshot().size());
     CatalogEvicted.store(RegionCatalog.Evicted);
@@ -38,11 +39,30 @@ uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation obse
         event.Evidence[L"copy_on_write"] = observation.CopyOnWrite ? L"true" : L"false";
         event.Evidence[L"session_unverified"] = observation.SessionUnverified ? L"true" : L"false";
         event.Evidence[L"image_mapping"] = observation.ImageMapping ? L"true" : L"false";
+        event.Evidence[L"pfn"] = observation.Context.PfnKnown ? std::to_wstring(observation.Context.Pfn) : L"unknown";
+        event.Evidence[L"allocation_base"] = observation.Context.AllocationBase != 0 ?
+            std::to_wstring(observation.Context.AllocationBase) : L"unknown";
         event.Evidence[L"backing_object"] = std::to_wstring(observation.BackingObject);
         event.Evidence[L"execution_observed"] = L"false";
         event.Evidence[L"generation_basis"] = L"observed_identity_or_mapping_change; unseen_reuse_unknown";
-        event.Evidence[L"source_count"] = std::to_wstring(RegionCatalog.Snapshot().at(generation).Sources.size());
-        event.Evidence[L"dependency_group_count"] = std::to_wstring(RegionCatalog.Snapshot().at(generation).DependencyGroups.size());
+        const auto& record = RegionCatalog.Snapshot().at(generation);
+        if (prior.Pfn.Known || prior.AllocationBase.Known || prior.BackingObject.Known)
+        {
+            event.Evidence[L"previous_generation"] = std::to_wstring(record.ReplacesGeneration);
+            const auto addPrior = [&](const std::wstring& key, const ExecutableRegionMappingField& field)
+            {
+                if (!field.Known) { return; }
+                event.Evidence[key] = std::to_wstring(field.Value);
+                event.Evidence[key + L"_observed_tick_ms"] = std::to_wstring(field.TickMs);
+                event.Evidence[key + L"_observed_at"] = std::to_wstring(field.Timestamp);
+                event.Evidence[key + L"_source"] = field.Source.empty() ? L"unspecified" : field.Source;
+            };
+            addPrior(L"previous_pfn", prior.Pfn);
+            addPrior(L"previous_allocation_base", prior.AllocationBase);
+            addPrior(L"previous_backing_object", prior.BackingObject);
+        }
+        event.Evidence[L"source_count"] = std::to_wstring(record.Sources.size());
+        event.Evidence[L"dependency_group_count"] = std::to_wstring(record.DependencyGroups.size());
         RecordEvent(std::move(event));
     }
     if (generation != 0 && !observation.ContentSha256.empty())
@@ -142,7 +162,7 @@ void KernelMonitor::ScanUserRegionCatalog(HANDLE process, const ObservationIdent
             }
             auto observation = make(region.StartAddress, region.Size, L"kernel_vad");
             observation.Context.Identity.Eprocess = vad.Target.Eprocess;
-            observation.Context.AllocationBase = region.StartAddress;
+            // The VAD supplies its range start. It has no separate allocation-base field.
             observation.BackingObject = region.ControlArea;
             observation.Writable = region.Writable;
             observation.CopyOnWrite = region.CopyOnWrite;

@@ -617,7 +617,7 @@ CodeOwnership KernelMonitor::ScanExecutableImage(const std::wstring& path, uint6
         observation.Context.DependencyGroup = L"memory_vs_file";
         observation.Context.Coverage = page.Coverage;
         observation.Context.Ownership = page.Ownership;
-        observation.Context.AllocationBase = base;
+        // The image base locates bytes for comparison. Mapping sources supply the allocation base.
         observation.Range = {base + page.Rva, page.Coverage.RequestedBytes};
         observation.Executable = true;
         observation.ImageMapping = true;
@@ -1708,8 +1708,8 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
             for (size_t i = 0; i < chain.Hops.size(); ++i)
             {
                 ExecutableRegionLink link;
-                if (RegionCatalog.LinkAddress(work.Identity, work.Slot, chain.Hops[i].Address, work.Role, GetTickCount64(), &link,
-                    chain.ReferenceStable ? GetTickCount64() : work.ObservedMs))
+                if ((chain.ReferenceStable || work.ObservedMs != 0) && RegionCatalog.LinkAddress(work.Identity, work.Slot,
+                    chain.Hops[i].Address, work.Role, captureEndedMs, &link, chain.ReferenceStable ? 0 : work.ObservedMs))
                 {
                     event.Evidence[L"hop_" + std::to_wstring(i) + L"_generation"] = std::to_wstring(link.ToGeneration);
                 }
