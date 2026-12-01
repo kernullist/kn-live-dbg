@@ -43,7 +43,7 @@ stored bytes; it does not establish that the original collector was trustworthy.
 Raw captures, local paths and private symbols are local investigation artifacts,
 not inputs to source commits or automatic public exports.
 
-The timeline can now bind an image load to its callback-time backing file object and replay that edge after exit. A durable file ID and continuity to a later KMON page still need contemporaneous identity and lifetime evidence. [Image load backing](ARCHITECTURE.md#image-loads-and-backing-file-objects)
+The timeline can bind an image load to its callback-time backing file object and replay that edge after exit. A separate process-image capture can now identify the file Windows used to create the process by its volume serial and 128-bit file ID. Binding an arbitrary DLL callback to such an ID or establishing continuity to a later KMON page still requires contemporaneous evidence. [Image load backing](ARCHITECTURE.md#image-loads-and-backing-file-objects) · [Process creation image file identity](ARCHITECTURE.md#process-creation-image-file-identity)
 
 Trace/VMI adapters, broad thread-pool layouts, approved reference distribution,
 encrypted remote transport and independent corpus comparisons remain separate

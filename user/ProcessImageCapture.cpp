@@ -2,6 +2,7 @@
 #include "ArtifactOutput.h"
 #include "ProcessObservationSource.h"
 #include "ProcessImageSourceReceipt.h"
+#include "ReferenceArtifact.h"
 #include "ImageVerificationRecipe.h"
 #include "ImageLoaderWindow.h"
 #include "RuntimeCapabilities.h"
@@ -156,6 +157,7 @@ int RunProcessImageCaptureCommand(const std::vector<std::wstring>& args, const s
     image_loader::Registration registration;
     ULONG markerStatus = ERROR_NOT_READY;
     std::wstring recipeDigest;
+    std::wstring primaryImageFile;
     try
     {
         ObservedProcessHandle process(sourceHandles, ProcessHandleSite::DirectImageCapture, initialization.RequestedPid, creation);
@@ -193,6 +195,10 @@ int RunProcessImageCaptureCommand(const std::vector<std::wstring>& args, const s
                 options.AllowResidencyChanges = true;
                 options.MappingObserver = &source;
                 options.PublishedRecipeSha256 = &recipeDigest;
+                options.ObservePublishedReference = [&](const ReferenceArtifact& reference, const std::wstring& digest)
+                {
+                    primaryImageFile = reference.CapturePrimaryImageFileReceipt(process.get(), digest);
+                };
                 if (traceLoader) { options.LoaderWindow = &window; }
                 captured = CaptureObservedImageRecipe(args[2], source, base, static_cast<uint32_t>(rva),
                     static_cast<uint32_t>(length), args[6], options, &recipe, &error, cancellation);
@@ -222,6 +228,7 @@ int RunProcessImageCaptureCommand(const std::vector<std::wstring>& args, const s
         (captured ? recipe.RecordedResult : L"null") +
         L",\"source_initialization\":" + ProcessImageSourceReceiptJson(initialization) +
         L",\"recipe_sha256\":" + mcpjson::Quote(recipeDigest) +
+        (captured ? L",\"primary_image_file\":" + (primaryImageFile.empty() ? L"null" : primaryImageFile) : L"") +
         (traceLoader ? L",\"loader_marker_status\":" + std::to_wstring(markerStatus) +
             L",\"loader_marker_submitted\":" + (captured && markerStatus == ERROR_SUCCESS ? L"true" : L"false") : L"") + L"}";
     // A previously absent name can have acquired an identity during the operation.

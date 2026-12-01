@@ -19,11 +19,15 @@ struct ProcessImageCaptureReport
 {
     std::wstring ReceiptJson, CaptureStatus, SourceStatus, SourceId, TargetId;
     std::wstring OperationId, ReferenceSha256, RecipeSha256, Policy, Consistency, Result;
+    std::wstring PrimaryImageFile;
     bool Published() const { return CaptureStatus == L"recorded" || CaptureStatus == L"interrupted"; }
 };
 
 // Returns the original replay diagnostic on failure. No target or file access.
 const wchar_t* ParseProcessImageCaptureReport(const std::wstring& page, ProcessImageCaptureReport& report);
+struct ImageVerificationRecipe;
+std::wstring ReplayPrimaryImageFile(const std::wstring& receipt, const ImageVerificationRecipe& recipe,
+    const std::wstring& recipeSha256, const std::wstring& reportSha256);
 struct RetainedReferenceArtifact;
 struct ProcessImageSourceFiles
 {

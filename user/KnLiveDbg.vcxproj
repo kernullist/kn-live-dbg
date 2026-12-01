@@ -271,6 +271,7 @@
     <ClCompile Include="ProcessImageCapture.cpp" />
     <ClCompile Include="ProcessImageSourceReceipt.cpp" />
     <ClCompile Include="ProcessImageSourceReplay.cpp" />
+    <ClCompile Include="ProcessImageFileIdentity.cpp" />
     <ClCompile Include="CrashDumpDiagnosis.cpp" />
     <ClCompile Include="RebootTimeline.cpp" />
     <ClCompile Include="RebootEvent.cpp" />

@@ -553,6 +553,14 @@ static bool CaptureImageRecipeImpl(const std::wstring& image, IObservationSource
         return false;
     }
     *recipe = std::move(p);
+    if (options && options->ObservePublishedReference && !recipe->ReadSet.Cancelled &&
+        !(cancellation && cancellation->load()))
+    {
+        // This metadata is supplementary. A failing observer cannot undo the
+        // published root or prevent its digest from reaching the caller.
+        try { options->ObservePublishedReference(original, replay.RecipeSha256); }
+        catch (const std::exception&) {}
+    }
     if (options && options->PublishedRecipeSha256) { options->PublishedRecipeSha256->swap(replay.RecipeSha256); }
     if (error != nullptr)
     {

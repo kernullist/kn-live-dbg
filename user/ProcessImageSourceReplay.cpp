@@ -15,12 +15,14 @@ bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring
     if (retained) { *retained = {}; }
     std::wstring verified = L"null", capture = L"null", pin = L"null";
     std::wstring iat = L"null";
+    std::wstring primaryImageFile;
     const auto finish = [&](const wchar_t* status, bool matched = false)
     {
         output = L"{\"schema\":\"kn.image_source_replay.v1\",\"status\":" + mcpjson::Quote(status) +
             L",\"report_sha256\":" + pin + L",\"capture_status\":" + capture + L",\"source_initialization\":" + verified +
             L",\"original_claim_matched\":" + bounded_observation_json::B(matched) + L",\"collector_authenticated\":false,\"execution_observed\":false" +
-            (iatExport.empty() ? L"" : L",\"iat_reference\":" + iat) + L"}";
+            (iatExport.empty() ? L"" : L",\"iat_reference\":" + iat) +
+            (matched && !primaryImageFile.empty() ? L",\"primary_image_file\":" + primaryImageFile : L"") + L"}";
         return std::wstring_view(status) == L"replayed";
     };
     ReferenceArtifact file;
@@ -96,5 +98,9 @@ bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring
         replay.CaptureInterrupted != (report.CaptureStatus == L"interrupted")) { return finish(L"image_case_mismatch"); }
     if (!iatExport.empty()) { iat = ImageIatReferenceJson(iatExport, evidence, replay, metadata, referenceFile, claimFile.Sha256()); }
     if (!keep()) { iat = L"null"; return finish(L"image_case_unavailable"); }
+    if (!report.PrimaryImageFile.empty())
+    {
+        primaryImageFile = ReplayPrimaryImageFile(report.PrimaryImageFile, recipe, replay.RecipeSha256, reportSha256);
+    }
     return finish(L"replayed", true);
 }

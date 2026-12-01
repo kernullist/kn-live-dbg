@@ -19,6 +19,24 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_process_creation_image_file(self):
+        fields = [
+            dict(schema="kn.process_primary_image_file.v1"),
+            dict(primary_image_file=None),
+            dict(step="compare_creation_image", status_code="0"),
+            dict(scope="process_creation_image", kind="mapped_from"),
+            dict(to="volume-file:23:" + "cd" * 16),
+            {"from": "process-creation-image:" + "dc" * 16 + ":12:34"},
+            dict(original_file_identity="sample", status_domain="win32", step="reopen_file"),
+        ]
+        for record in fields:
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for fragment in (json.dumps(record), "report\n" + json.dumps(record)[:-1]):
+                    with self.subTest(record=record, encoding=encoding, fragment=fragment):
+                        rules = {item["rule"] for item in AUDIT.inspect("renamed.txt", fragment.encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"The process_creation_image scope uses the original file."))
+
     def test_timeline_image_backing(self):
         self.assertTrue(AUDIT.inspect("event.knimagemap", b""))
         digest = "ab" * 32

@@ -4,8 +4,10 @@
 #include "ObservationSource.h"
 #include "RecordingObservationSource.h"
 #include "ProcessMappingObservation.h"
+#include <functional>
 
 namespace image_loader { struct Window; }
+class ReferenceArtifact;
 
 constexpr size_t ImageRecipeMaxBytes = 2 * 1024 * 1024;
 constexpr size_t ImageRecipeMaxReads = 64;
@@ -51,6 +53,7 @@ struct ImageRecipeCaptureOptions
     ObservationOperationBudget Budget{ImageRecipeReadBudget, ImageRecipeMaxReads, ImageRecipeMaxReads, 65536, 5000};
     image_loader::Window* LoaderWindow = nullptr;
     std::wstring* PublishedRecipeSha256 = nullptr;
+    std::function<void(const ReferenceArtifact&, const std::wstring&)> ObservePublishedReference;
 };
 
 struct ImageRecipeReplay

@@ -7,6 +7,14 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Process creation image file identity
+
+On 2026-12-01 the development x64 Release executable with SHA-256 prefix `e9f2cc0c8bf8` made five comparisons against the creation image of one owned Windows process. Both the original name and its hard link identified the executable by the independently measured volume serial and 128-bit file ID. Selecting a range in another loaded module still identified the process executable. Replacing the candidate at the same pathname with a byte-identical copy yielded `STATUS_UNSUCCESSFUL` and an empty edge. Denying execute access on a readable copy yielded Win32 error 5 at reopen and preserved the original byte comparison. [Native and post-exit checks](../tools/test-process-primary-image-file.py)
+
+After the process exited and the candidate names were removed, the test ran 16 replays, including one from a closed archive after moving the direct source report and case. It checked the raw status, boot and process identity, recipe and reference hashes and report pointer. It also exercised a report from the preceding `2d0bd54` build, substituted real receipts, altered fields and a different local protection policy. All 18 original report and case files kept their digests. The existing source suite passed 127 checks and its archive suite passed 541 across six acquisitions. [Source replay](../tools/test-image-source-receipts.py) · [Archive replay](../tools/test-image-source-archive.py)
+
+Run `python -B tools/test-process-primary-image-file.py --exe <current-exe> --previous <preceding-exe>` on Windows to include the older report format. This run covered one x64 Windows host and its local protection policy. File attribution for arbitrary DLL loads and continuity from a callback to a later KMON page remain open. [Process creation image file identity](ARCHITECTURE.md#process-creation-image-file-identity)
+
 ## Image load backing in the timeline
 
 On 2026-12-01 a test-only writer passed twelve controlled records to the production kernel-ring ingestion API and resubmitted one row through the supplied-record API. Three image loads qualified. Two used the same path, image base and file-object value. Each had its own edge and only the second had the partial-view flag. The third was a system image with PID zero and no name. Missing extended information, a missing object, invalid geometry or clock fields and the resubmitted row produced no edge. The x64 Release executable used for replay had SHA-256 prefix `1335776c3d1a`.

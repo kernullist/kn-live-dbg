@@ -61,6 +61,10 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 
 오프라인 입력 한도는 JSONL 512 MiB, 선택한 행 1 MiB다. 내보낸 파일의 이벤트 ID 순서와 LF 줄 구분을 확인한다. ID가 중복되거나 원본이 변경되거나 영수증을 읽을 수 없으면 상태와 빈 간선을 반환한다. 이후 시점의 메모리 페이지 또는 디스크 파일 ID와 연결하려면 별도 증거가 필요하다. [Windows 이미지 로드 필드](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
 
+## 프로세스 생성에 사용된 파일 확인
+
+현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship

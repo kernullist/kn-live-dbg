@@ -403,7 +403,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("ordinal", "expected_bytes", "observed_bytes"), ("win32_status", "final_ordinal", "log_buffers_lost"),
     ("contiguous_inventory_verified", "closed_controller_inventory_verified"),
 ))
-RETAINED_SCHEMAS = ("kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
+RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
                     "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
@@ -414,7 +414,7 @@ RETAINED_SCHEMAS = ("kn.timeline_image_backing.v1", "kn.timeline_image_backing_r
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1")
-RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
+RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
                     '"lastPositiveTiSessionLoss"', '"readEarlierGeneration"', '"ti_session_loss_generation"',
                     '"ti_session_loss_status"', '"ti_read_earlier_generation"',
                     '"tiExcludedCallbacks"', '"lastTiCallbackLoss"', '"ti_callback_loss_generation"', '"ti_excluded_callbacks_json"', '"rtLostBuffer"',
@@ -450,7 +450,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_event_sha256"', '"file_object"
                     '"wintrust_status"', '"finished_utc"', '"root_updates"', '"root_rotation"', '"last_root_sha256"',
                     '"presented_updates"', '"verified_updates"', '"minimum_root_version"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
-    ("original_event_sha256",), ("file_object", "image_base", "image_size"),
+    ("primary_image_file",), ("original_file_identity", "status_domain", "step"), ("original_event_sha256",), ("file_object", "image_base", "image_size"),
     ("archived_attempts", "archived_claims"), ("report_committed", "capture_status"), ("committed_source_report_path",),
     ("retained_collection_id", "active_copies"), ("report_sha256", "claim_file_sha256"),
     ("iat_slot_rva", "instruction_hex"), ("import_lookup_rva", "import_descriptor_rva"), ("instruction_reread", "byte_receipts"),
@@ -750,6 +750,12 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
+        if (not binary or view is not data) and any(tag in text for tag in ("volume-file:", "process-creation-image:", "compare_creation_image", "process_creation_image")):
+            match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
+                              r'\bprocess-creation-image:(?:[0-9a-f]{32}|[0-9a-f]{64}):[0-9]+:[0-9]+\b|'
+                              r'"step"\s*:\s*"compare_creation_image"|"scope"\s*:\s*"process_creation_image"', text)
+            if match:
+                add("private-evidence-bundle", text.count("\n", 0, match.start()) + 1)
         if (not binary or view is not data) and ("image-mapping" in text or "file-object-at-load" in text):
             match = re.search(r'(?m)(?:^[ \t]*node kind=(?:image-mapping|file-object-at-load) label=|'
                               r'\b(?:image-mapping|file-object-at-load):|'

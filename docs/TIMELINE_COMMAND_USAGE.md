@@ -63,6 +63,10 @@ The receipt needs a new local file. Replay works under the issuing Windows accou
 
 The reader accepts a local export up to 512 MiB and a selected row up to 1 MiB. It checks the export's increasing event IDs and LF framing. An unreadable receipt, a duplicate ID, or changed source bytes produce a status and a null edge. The callback identifies the backing object at load time. Linking a later page or on-disk file ID requires additional evidence. [Image load fields](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
 
+## Identify the file used to create a process
+
+On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)
+
 ## Evidence Families
 
 Timeline ingestion normalizes common analyst evidence into stable keys and

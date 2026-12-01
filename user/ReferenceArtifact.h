@@ -46,6 +46,9 @@ public:
     const std::wstring& Sha256() const;
     const std::vector<uint8_t>& Bytes() const;
     std::wstring FileIdentity() const;
+    // Compare the process creation image with this leased file and bind the
+    // observation to the published recipe. No pathname or target address is used.
+    std::wstring CapturePrimaryImageFileReceipt(HANDLE process, const std::wstring& recipeSha256) const;
 private:
     bool Initialize(std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop = nullptr);
     bool OpenHandleImpl(HANDLE file, std::wstring* error, size_t maximumBytes, const std::atomic<bool>* stop);

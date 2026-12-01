@@ -1128,6 +1128,14 @@ value, execution and mapping lifetime remain unverified. A reproduced claim
 can return `iat_reference.status=unavailable` with a reason. A source without
 a reproduced image claim returns `iat_reference=null`.
 
+#### Identify the file used to create the process
+
+On current `main`, a completed `--verify-process-image` capture also compares its leased reference file with the executable file Windows used to create the selected process. It saves the comparison in `primary_image_file`. The `replay-image-source` command above checks the pinned report, reproduces the case and verifies the locally protected statement on the issuing Windows account and machine. A managed image-source archive carries the same evidence. [Archive a process image acquisition](#archive-a-process-image-acquisition)
+
+When `primary_image_file.status` is `bound`, its `mapped_from` edge connects the process creation image to the observed file. The statement records the volume serial number and 128-bit file ID in `original_file_identity`, the PID and process creation FILETIME, the available boot ID and the native call result. The edge points to the statement in the pinned report. This comparison applies to the process executable even when the captured address is in another module. A claim about the backing of that address needs its own mapping evidence. [Windows file identifiers](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
+
+`not_established` retains the native return code. Windows can give the same failure when the files differ or the original backing file is unavailable. `query_unavailable` identifies the failed preparatory step. An interrupted capture can report `not_measured`. A changed or foreign receipt leaves the edge empty. Earlier reports without this field still replay their original image claim. [Native process image comparison](https://github.com/m417z/ntdoc/blob/main/descriptions/processinfoclass.md#processimagefilemapping-44)
+
 ### Read a loaded import slot from a user minidump
 
 Supply one saved AMD64 user-mode minidump, the importing PE, the SHA-256

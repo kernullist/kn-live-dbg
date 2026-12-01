@@ -181,5 +181,6 @@ const wchar_t* ParseProcessImageCaptureReport(const std::wstring& page, ProcessI
     report.Policy = doc.String(L"policy");
     report.Consistency = doc.String(L"consistency");
     report.Result = std::move(claim);
+    if (!doc.Raw(L"primary_image_file", &report.PrimaryImageFile)) { report.PrimaryImageFile.clear(); }
     return nullptr;
 }
