@@ -27,12 +27,21 @@ def exercise(cli, fixture, previous, root):
         label, base, page, catalog, generation, parent_bytes, region, size, state, begin, end, status, written = line.split()
         native[int(label)] = dict(base=int(base), page=int(page), catalog=catalog, generation=int(generation), parent_bytes=int(parent_bytes),
                                   region=int(region), size=int(size), state=int(state), begin=int(begin), end=int(end), status=status, written=int(written))
-    assert set(native) == set(range(1, 18))
+    assert set(native) == set(range(1, 22))
     assert native[1]["base"] < native[1]["page"] == native[3]["page"] == native[3]["base"]
     assert (native[1]["generation"], native[3]["generation"]) == (1, 2)
     assert [native[i]["state"] for i in (12, 14, 15, 16)] == [0x1000, 0x2000, 0x10000, 0x1000]
     assert native[12]["base"] == native[14]["base"] == native[16]["base"] and native[15]["base"] == 0
     assert native[12]["end"] < native[14]["begin"] <= native[14]["end"] < native[15]["begin"] <= native[15]["end"] < native[16]["begin"]
+    assert native[18]["state"] == 0x2000 and native[18]["base"] == native[3]["base"] != native[1]["base"]
+    assert native[2]["end"] < native[18]["begin"] <= native[18]["end"] < native[3]["begin"]
+    assert native[18]["generation"] == native[1]["generation"]
+    assert native[12]["generation"] == native[14]["generation"]
+    assert len({native[i]["generation"] for i in (14, 15, 16)}) == 3
+    assert native[19]["page"] == native[20]["page"] == native[21]["page"]
+    assert native[19]["base"] < native[20]["base"] == native[21]["base"] == native[20]["page"]
+    assert native[19]["generation"] == native[20]["generation"] != native[21]["generation"]
+    assert native[19]["end"] < native[20]["begin"] <= native[20]["end"] < native[21]["begin"]
     files = {i: root / "cases" / f"{i}.kncase" for i in native}
     receipts = root / "case-mapping-generations"
     parents = {i: receipts / (file.name + ".knmapping") for i, file in files.items()}
@@ -60,6 +69,10 @@ def exercise(cli, fixture, previous, root):
         original = files[i].read_bytes()
         payload = json.loads(original)["payload"]
         ref = payload["receipt"]["reference"]
+        page, = (span for span in payload["spans"] if span["role"] == "target_page")
+        raw_page = bytes.fromhex(page["bytes_hex"])
+        assert raw_page == bytes(range(256)) * 16 and int(page["address"]) == truth["page"]
+        assert hashlib.sha256(raw_page).hexdigest() == page["sha256"]
         assert row["reference_allocation_base"] == (payload["allocation_base"] if int(payload["allocation_base"]) else None)
         if i in (5, 6, 13, 17):
             assert truth["status"] == {5: "mapping_receipt_unavailable", 6: "mapping_receipt_unavailable",
@@ -83,6 +96,11 @@ def exercise(cli, fixture, previous, root):
         assert [int(s[key]) for key in ("query_address", "region_base", "region_bytes", "state", "begin_tick", "end_tick")] == [
             truth[key] for key in ("page", "region", "size", "state", "begin", "end")]
         assert s["allocation_base"] == (str(truth["base"]) if truth["state"] != 0x10000 else None)
+        assert row["catalog_assignment"]["assignment"]["generation"] == str(truth["generation"])
+        if i in (14, 15, 18, 20):
+            assert int(row["catalog_assignment"]["assignment"]["observed_tick"]) < truth["begin"]
+            earlier = {14: 12, 15: 12, 18: 1, 20: 19}[i]
+            assert row["reference_allocation_base"] == str(native[earlier]["base"])
         assert not row["mapping_key_conflict"]
     assert observed[14]["reference_allocation_base"] == observed[14]["allocation_observation"]["allocation_base"]
     assert observed[15]["reference_allocation_base"] == str(native[12]["base"]) and observed[15]["allocation_observation"]["allocation_base"] is None
@@ -94,7 +112,10 @@ def exercise(cli, fixture, previous, root):
 
     ids = {row["id"]: i for i, row in observed.items()}
     seen = set()
-    for edge in report["decisions"]:
+    assert int(report["total_pairs"]) == 190 and len(report["decisions"]) == 128 and report["next_cursor"]
+    tail = query(labels[::-1], "/page-content", "/limit", "128", "/cursor", report["next_cursor"])
+    assert not tail["next_cursor"] and len(tail["decisions"]) == 62
+    for edge in report["decisions"] + tail["decisions"]:
         a, b = sorted((ids[edge["left"]], ids[edge["right"]]))
         seen.add((a, b))
         expected = "unestablished"
@@ -105,6 +126,9 @@ def exercise(cli, fixture, previous, root):
             else:
                 expected = "same_observed_allocation_base" if native[a]["base"] == native[b]["base"] else "different_observed_allocation_bases"
         assert edge["allocation_comparison"] == expected and not edge["mapping_lifetime_bound"], (a, b, expected, edge)
+        if expected != "unestablished":
+            same = native[a]["generation"] == native[b]["generation"]
+            assert edge["mapping_comparison"] == ("same_observed_generation" if same else "different_observed_generations")
         assert not any(edge[k] for k in ("continuous_observation_established", "execution_established", "write_established"))
     assert seen == set(itertools.combinations(labels, 2))
     few = [1, 2, 3]
@@ -179,12 +203,13 @@ def exercise(cli, fixture, previous, root):
     doc = json.loads(saved)
     doc["statement"]["allocation_base"] = str(native[3]["base"] - 65536)
     children[3].write_bytes(encode(doc))
-    group = [3, 12, 13, 16]
+    group = [3, 12, 13, 14]
     conflict = query(group, "/limit", "1")
     assert all(row["mapping_key_conflict"] for row in conflict["observations"]) and conflict["next_cursor"]
     assert all(e["mapping_comparison"] == "conflicting_catalog_records" and e["allocation_comparison"] == "unestablished"
                and e["page_content"] is None for e in query(group, "/page-content")["decisions"])
     assert not any(row["mapping_key_conflict"] for row in query(group, enabled=False)["observations"])
+    assert not rows(query(group + [16]))[16]["mapping_key_conflict"]
     children[3].write_bytes(saved)
     for options in (["/allocation-bases"], ["/mapping-generations", receipts, "/allocation-bases", "/allocation-bases"]):
         run([*command(few), *options], 2)
@@ -229,7 +254,8 @@ def exercise(cli, fixture, previous, root):
         if not cursor:
             break
     assert covered == {frozenset((a.name, b.name)) for a, b in itertools.combinations(full_paths, 2)}
-    print("17 native cases, 120 allocation comparisons, decommit/free/reuse, native time brackets and raw hashes, "
+    print("21 native cases, 190 allocation comparisons, earlier assignments across decommit/free/reuse and changed reserved or committed bases, "
+          "native time brackets and raw hashes, "
           "separate reference values, budget, scope, conflict, stale cursors, output handles and 496 paginated pairs passed")
 
 

@@ -1647,6 +1647,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                 {
                     ExecutableRegionObservation observation;
                     observation.Context = reference.Context;
+                    observation.Context.AddressSpace = device->AddressSpace();
                     // A page boundary is not an allocation boundary.
                     MEMORY_BASIC_INFORMATION region = {};
                     CatalogAllocationSample allocation;
@@ -1655,7 +1656,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                         &region, sizeof(region)) == sizeof(region))
                     {
                         allocation = CaptureCatalogAllocation(process, base, region, queryBegin, GetTickCount64());
-                        observation.Context.AllocationBase = allocation.AllocationBase;
+                        observation.Context.AllocationBase = allocation.AllocationBaseForRead(observation.Context, base);
                     }
                     observation.Range = {base, 4096};
                     observation.Executable = true;
@@ -1664,10 +1665,8 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     reference.Context.MappingGeneration = ObserveExecutableRegion(observation, &reference.Context.Mapping);
                     reference.PageSha256 = observation.ContentSha256;
                     reference.PageComparable = KmonComparablePage(page);
-                    if (reference.PageComparable && reference.Context.MappingGeneration)
-                    {
-                        mapping = CaptureCatalogPage(RegionCatalog.Snapshot().at(reference.Context.MappingGeneration), captureId, hop.Address, allocation);
-                    }
+                    mapping = FinishCatalogPageRead(RegionCatalog, observation,
+                        reference.PageComparable ? reference.Context.MappingGeneration : 0, captureId, hop.Address, allocation);
                     event.Evidence[key + L"capture_id"] = std::to_wstring(
                         QueueCapturedBytes(L"hunt_reference", base, reference.Context, page));
                 }

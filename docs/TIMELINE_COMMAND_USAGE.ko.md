@@ -575,6 +575,13 @@ $report.decisions | Select-Object left, right, mapping_comparison, allocation_co
 `free_region_observed`를 확인할 수 있다. 두 끝점의 기준 주소가 같아도
 중간에 해제 후 같은 주소를 다시 할당했을 가능성은 남는다.
 
+현재 `main`에서는 `MEM_FREE` 또는 `MEM_RESERVE`를 조회하기 전에 읽은 페이지가
+기존 세대에 남는다. 이후에 읽은 페이지의 바이트와 할당 기준 주소가 같아도
+`different_observed_generations`가 나올 수 있다. 두 참조가 같은 세대에 속해도
+각 참조를 읽은 뒤의 할당 기준 주소가 다르면 `different_observed_allocation_bases`가
+나온다. 과거 원본에는 수집 당시 부여한 세대 번호가 표시된다. 이전 버전에서
+사용한 `/allocation-bases` 커서는 새 조회로 시작한다.
+
 ### 참조 관측 시각과 검증 시각 확인
 
 `$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집

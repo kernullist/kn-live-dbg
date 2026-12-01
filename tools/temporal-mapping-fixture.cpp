@@ -44,6 +44,54 @@ namespace
         }
         return VirtualProtect(address, 4096, previous, &previous) != FALSE;
     }
+
+    bool CheckFreeQueryBounds(const ExecutableRegionObservation& read, const CatalogAllocationSample& native)
+    {
+        ExecutableRegionCatalog catalog;
+        const auto generation = catalog.Observe(read);
+        if (!generation || native.State != MEM_FREE || read.Context.MonotonicMs >= native.BeginMs) { return false; }
+        const auto withheld = [&](CatalogAllocationSample query)
+        {
+            FinishCatalogPageRead(catalog, read, 0, {}, read.Range.Address, query);
+            return catalog.Snapshot().at(generation).Active;
+        };
+        auto query = native;
+        ++query.ProcessId;
+        if (!withheld(query)) { return false; }
+        query = native;
+        ++query.ProcessCreated;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.EndMs = query.BeginMs - 1;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.BeginMs = query.EndMs = read.Context.MonotonicMs - 1;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.QueryAddress += 4096;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.RegionBase = UINT64_MAX - 4095;
+        if (!withheld(query)) { return false; }
+        query = native;
+        --query.RegionBytes;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.AllocationBase = native.QueryAddress;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.State = MEM_RESERVE;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.State = MEM_COMMIT;
+        query.AllocationBase = native.QueryAddress;
+        if (!withheld(query)) { return false; }
+        query = native;
+        query.BeginMs = query.EndMs = read.Context.MonotonicMs;
+        const auto absent = FinishCatalogPageRead(catalog, read, generation, {}, read.Range.Address, query);
+        return absent.CaptureId.empty() && !catalog.Snapshot().at(generation).Active &&
+            catalog.Snapshot().at(generation).RetiredAtMs == query.EndMs;
+    }
 }
 
 int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& mode)
@@ -56,7 +104,7 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
     if (machine.dwPageSize != 4096 || granularity < 8192) { return 1; }
     std::unique_ptr<void, Release> allocation(VirtualAlloc(nullptr, 2ull * granularity, MEM_RESERVE, PAGE_NOACCESS));
     if (!allocation) { return 1; }
-    const auto page = reinterpret_cast<uintptr_t>(allocation.get()) + granularity;
+    auto page = reinterpret_cast<uintptr_t>(allocation.get()) + granularity;
     if (!FillPage(reinterpret_cast<void*>(page))) { return 1; }
     const auto identity = ObserveProcessIdentity(GetCurrentProcessId(), GetCurrentProcess());
     const auto receipts = (root / L"case-mapping-generations").wstring();
@@ -84,40 +132,56 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         uint64_t end = GetTickCount64();
         const auto referenceBase = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
         if (!ReadProcessMemory(GetCurrentProcess(), ptr, bytes.data(), bytes.size(), &read) || read != bytes.size()) { return false; }
-        if (allocationCases && (label == 14 || label == 15))
+        const auto readTick = GetTickCount64();
+        const auto readFileTime = ObservationFileTime();
+        const bool interrupted = allocationCases && (label == 14 || label == 15 || label == 18 || label == 20);
+        if (interrupted)
         {
+            while (GetTickCount64() <= readTick) { Sleep(1); }
             if (label == 14)
             {
                 if (!VirtualFree(allocation.get(), 4096, MEM_DECOMMIT)) { return false; }
             }
             else { allocation.reset(); }
+            if (label == 18 || label == 20)
+            {
+                allocation.reset(VirtualAlloc(reinterpret_cast<void*>(page), granularity, MEM_RESERVE, PAGE_NOACCESS));
+                if (reinterpret_cast<uintptr_t>(allocation.get()) != page) { return false; }
+                if (label == 20 && !FillPage(allocation.get())) { return false; }
+            }
+        }
+        if (allocationCases)
+        {
             begin = GetTickCount64();
             if (VirtualQueryEx(GetCurrentProcess(), ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) { return false; }
             end = GetTickCount64();
-            const DWORD expectedState = label == 14 ? MEM_RESERVE : MEM_FREE;
+            const DWORD expectedState = label == 15 ? MEM_FREE : (label == 14 || label == 18) ? MEM_RESERVE : MEM_COMMIT;
             if (mbi.State != expectedState) { return false; }
+        }
+        if (interrupted && label != 20)
+        {
             if (label == 15) { allocation.reset(VirtualAlloc(reinterpret_cast<void*>(page), granularity, MEM_RESERVE, PAGE_NOACCESS)); }
             if (reinterpret_cast<uintptr_t>(allocation.get()) != page || !FillPage(allocation.get())) { return false; }
         }
-        const auto allocationSample = CaptureCatalogAllocation(GetCurrentProcess(), address, mbi, begin, end);
+        const auto allocationSample = allocationCases && label == 13 ? CatalogAllocationSample{} :
+            CaptureCatalogAllocation(GetCurrentProcess(), address, mbi, begin, end);
         KmonHuntReference ref;
         ref.Context.Identity = identity;
-        if (allocationCases && (label == 14 || label == 15)) { ref.Context.AllocationBase = referenceBase; }
+        if (interrupted) { ref.Context.AllocationBase = referenceBase; }
         ref.Context.AddressSpace = AddressSpaceDescriptor::FromPagingLevels(4); // Explicit fixture address contract.
         if (label == 11) { ref.Context.AddressSpace = {}; }
         if (label == 8) { ref.Context.Identity.SessionKnown = false; ref.Context.Identity.SessionId = 0; }
         ref.Context.Source = ref.Role = L"owned_mapping_sample";
         ref.Context.DependencyGroup = L"mapping_metadata";
         ref.Context.Ownership = CodeOwnership::UnownedExecutable;
-        ref.Context.MonotonicMs = last = GetTickCount64();
-        ref.Context.Timestamp = ref.ReferenceTimestamp = ObservationFileTime();
+        ref.Context.MonotonicMs = readTick;
+        ref.Context.Timestamp = ref.ReferenceTimestamp = readFileTime;
         ref.Address = ref.Root = address + static_cast<unsigned>(label);
         ref.PageSha256 = ContentHash::Bytes(bytes);
         ref.PageComparable = KmonComparablePage(bytes);
         ExecutableRegionObservation pageSample;
         pageSample.Context = ref.Context;
-        pageSample.Context.AllocationBase = mbi.State == MEM_FREE ? 0 : reinterpret_cast<uintptr_t>(mbi.AllocationBase);
-        if (allocationCases && label == 13) { pageSample.Context.AllocationBase = 0; }
+        pageSample.Context.AllocationBase = allocationSample.AllocationBaseForRead(ref.Context, address);
         pageSample.Range = {address, bytes.size()};
         pageSample.Executable = true;
         pageSample.ContentBytes = bytes.size();
@@ -125,10 +189,10 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         const auto generation = catalog.Observe(pageSample);
         if (!generation) { return false; }
         const auto& entry = catalog.Snapshot().at(generation);
-        const auto sample = CaptureCatalogPage(entry, b.Origin.CaptureId, ref.Address,
-            allocationCases && label == 13 ? CatalogAllocationSample{} : allocationSample);
         ref.Context.MappingGeneration = generation;
         ref.Context.Mapping = entry.Latest.Context.Mapping;
+        if (allocationCases && label == 15 && !CheckFreeQueryBounds(pageSample, allocationSample)) { return false; }
+        const auto sample = FinishCatalogPageRead(catalog, pageSample, generation, b.Origin.CaptureId, ref.Address, allocationSample);
         auto& index = &catalog == &first ? firstIndex : &catalog == &restarted ? restartIndex : collisionIndex;
         if (!ref.Context.Mapping.AssignedPage(ref.Address) || !index.Observe(ref, GetTickCount64(), &b.Receipt)) { return false; }
         if (pageContent && label >= 12 && label % 2)
@@ -139,7 +203,7 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
             b.Spans.push_back({ref.Address, head.size(), L"target_head", L"valid", std::move(head)});
         }
         b.Spans.push_back({address, bytes.size(), L"target_page", L"valid", bytes});
-        b.CaptureEndedMs = GetTickCount64();
+        last = b.CaptureEndedMs = GetTickCount64();
         if (label == 6) { b.Origin = {}; }
         const auto issue = label == 5 ? IssuedEvidenceMapping{} : IssueEvidenceMapping(sample, b);
         const bool bound = label != 5 && label != 6;
@@ -205,7 +269,8 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
                 }
             }
         }
-        std::wcout << label << L' ' << pageSample.Context.AllocationBase << L' ' << address << L' ' << catalog.Scope() << L' '
+        const auto nativeBase = mbi.State == MEM_FREE ? 0 : reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+        std::wcout << label << L' ' << nativeBase << L' ' << address << L' ' << catalog.Scope() << L' '
             << generation << L' ' << size;
         if (allocationCases)
         {
@@ -216,10 +281,17 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         return true;
     };
     if (!record(1, first, page) || !record(2, first, page)) { return 1; }
-    allocation.reset();
-    allocation.reset(VirtualAlloc(reinterpret_cast<void*>(page), granularity, MEM_RESERVE, PAGE_NOACCESS));
-    if (reinterpret_cast<uintptr_t>(allocation.get()) != page || !FillPage(allocation.get()) ||
-        !FillPage(reinterpret_cast<void*>(page + 4096)) || !record(3, first, page)) { return 1; }
+    if (allocationCases)
+    {
+        if (!record(18, first, page)) { return 1; }
+    }
+    else
+    {
+        allocation.reset();
+        allocation.reset(VirtualAlloc(reinterpret_cast<void*>(page), granularity, MEM_RESERVE, PAGE_NOACCESS));
+        if (reinterpret_cast<uintptr_t>(allocation.get()) != page || !FillPage(allocation.get())) { return 1; }
+    }
+    if (!FillPage(reinterpret_cast<void*>(page + 4096)) || !record(3, first, page)) { return 1; }
     if (!record(4, restarted, page) || !record(5, restarted, page) || !record(6, restarted, page) ||
         !record(7, first, page + 4096) || !record(8, first, page) || !record(9, collision, page + 4096) ||
         !record(10, first, page) || !record(11, first, page)) { return 1; }
@@ -233,6 +305,11 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
     if (allocationCases)
     {
         for (int label = 12; label <= 17; ++label) { if (!record(label, first, page)) { return 1; } }
+        allocation.reset(VirtualAlloc(nullptr, 2ull * granularity, MEM_RESERVE, PAGE_NOACCESS));
+        if (!allocation) { return 1; }
+        page = reinterpret_cast<uintptr_t>(allocation.get()) + granularity;
+        if (!FillPage(reinterpret_cast<void*>(page)) || !record(19, restarted, page) ||
+            !record(20, restarted, page) || !record(21, restarted, page)) { return 1; }
     }
     return 0;
 }

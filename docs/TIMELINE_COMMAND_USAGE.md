@@ -627,6 +627,14 @@ can still hold an earlier value. Missing allocation receipts leave
 pair can report equal bases, different bases or `free_region_observed`.
 Equal endpoint bases leave the lifetime between the queries unresolved.
 
+On current `main`, the page read before a `MEM_FREE` or `MEM_RESERVE` query
+keeps its earlier generation. A later read can therefore show
+`different_observed_generations` with identical bytes and allocation bases.
+A reference with a known earlier base can also share a generation with another
+reference while their later queries show `different_observed_allocation_bases`.
+Older captures display the labels originally assigned by their collector.
+Start a fresh `/allocation-bases` query when upgrading from the earlier rule.
+
 ### Check when a reference was observed and verified
 
 Set `$exe` to the development executable, `$cases` to 2–32 retained originals

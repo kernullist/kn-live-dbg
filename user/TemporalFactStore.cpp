@@ -244,7 +244,7 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     if (out.MappingGenerations)
     {
         identity += L"kn.evidence_mapping.v1:";
-        if (out.AllocationBases) { identity += L"kn.evidence_allocation.v1:"; }
+        if (out.AllocationBases) { identity += L"kn.evidence_allocation.v1:read_assignment.v2:"; }
         using CatalogKey = std::pair<std::wstring, uint64_t>;
         std::map<CatalogKey, std::vector<TemporalFactStore::Observation*>> assignments;
         for (auto& row : out.Rows)
@@ -255,15 +255,23 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         for (const auto& group : assignments)
         {
             const auto& members = group.second;
+            uint64_t knownBase = 0;
             bool conflict = false;
             for (size_t i = 0; i < members.size() && !conflict; ++i)
+            {
+                const auto& allocation = members[i]->Mapping.Allocation;
+                if (!allocation.Statement.empty())
+                {
+                    const auto& ref = members[i]->Bundle.Receipt.Reference;
+                    const auto base = allocation.Sample.AllocationBaseForRead(ref.Context, ref.Address & ~4095ull);
+                    if (base && knownBase && base != knownBase) { conflict = true; break; }
+                    if (base) { knownBase = base; }
+                }
                 for (size_t j = i + 1; j < members.size() && !conflict; ++j)
                 {
-                    const auto leftBase = members[i]->Mapping.Allocation.Sample.AllocationBase;
-                    const auto rightBase = members[j]->Mapping.Allocation.Sample.AllocationBase;
-                    conflict = CatalogAssignmentsConflict(members[i]->Bundle, members[j]->Bundle) ||
-                        (leftBase && rightBase && leftBase != rightBase);
+                    conflict = CatalogAssignmentsConflict(members[i]->Bundle, members[j]->Bundle);
                 }
+            }
             for (auto* row : members) { row->Mapping.KeyConflict = conflict; }
         }
     }

@@ -12,6 +12,8 @@ struct CatalogAllocationSample
     uint32_t ProcessId = 0, State = 0;
     uint64_t ProcessCreated = 0, QueryAddress = 0, RegionBase = 0, RegionBytes = 0;
     uint64_t AllocationBase = 0, BeginMs = 0, EndMs = 0;
+
+    uint64_t AllocationBaseForRead(const ObservationContext& reference, uint64_t page) const;
 };
 
 CatalogAllocationSample CaptureCatalogAllocation(HANDLE process, uint64_t address, const MEMORY_BASIC_INFORMATION& region,
@@ -35,6 +37,8 @@ struct IssuedEvidenceMapping
 
 CapturedCatalogPage CaptureCatalogPage(const ExecutableRegionRecord& record, const std::wstring& captureId, uint64_t address,
     const CatalogAllocationSample& allocation = {});
+CapturedCatalogPage FinishCatalogPageRead(ExecutableRegionCatalog& catalog, const ExecutableRegionObservation& read,
+    uint64_t generation, const std::wstring& captureId, uint64_t address, const CatalogAllocationSample& allocation);
 IssuedEvidenceMapping IssueEvidenceMapping(const CapturedCatalogPage& sample, const EvidenceBundle& bundle);
 
 std::wstring EvidenceMappingPath(const std::wstring& directory, const std::wstring& bundlePath);

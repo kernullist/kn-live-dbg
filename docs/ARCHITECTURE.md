@@ -2188,12 +2188,31 @@ bytes of both the original case and its published mapping receipt in a
 `coverage.evidence_bundle` event's `allocation_receipt` field track publication.
 [Windows memory region fields](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
 
+The verifier saves the assignment for the page it read before applying the
+later query. A verified `MEM_FREE` or `MEM_RESERVE` result closes overlapping
+executable observations in the returned region. A reserved page can retain
+the same Windows reservation. If the earlier read supplied its own base and
+a later committed mapping has another, the catalog closes the queried page's
+observation. The next verified read after the query can start a new generation
+even when its address and bytes match. Each saved case keeps its original label.
+
+A query that arrives late leaves a generation first seen after its end tick
+active. If a retained generation already has samples on both sides of the
+query, the catalog closes it to further observations through its latest
+sample. Samples on the boundary tick stay unresolved. A partial overlap ends
+the wider record's claim about its whole extent. Independently sampled
+disjoint pages remain usable. The catalog keeps recent interruption ranges
+per retained process instance. When their count exceeds its retained record
+count, it combines the two oldest ranges and uses the newer cutoff to withhold
+late input. The original receipts retain the precise Windows ranges and times.
+
 Offline `/allocation-bases` loads these observations with `/mapping-generations`.
 The reader checks both file hashes, Windows protection, process identity, the
 capture interval and coverage of the full observed page. The reference's own
 allocation base can differ from the later query. Both values remain available
-with their respective sources. Conflicting positive catalog bases for a single
-generation affect that key across all selected inputs. Equal bases can recur
+with their respective sources. Conflicting bases for the earlier reads affect
+the catalog key across all selected inputs. A committed query can supply the
+base when the reference lacks one. Equal bases can recur
 after release. [Allocation query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
 
 ### Local current-view ordering

@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON page generations across decommit, release and reuse
+
+On 2026-12-01 the x64 Release executable with SHA-256 prefix
+`24c442f59858` replayed two sets of captures from owned Windows processes.
+The four originals collected with `51a65ff` retained generation labels
+`2, 2, 2, 2`. Fresh captures recorded `2, 2, 4, 5` for the initial page,
+the read immediately before decommit, the read immediately before release,
+and the read after reallocation. All four contained the same 4 KiB of bytes.
+Windows returned `MEM_RESERVE` after decommit and `MEM_FREE` after release.
+Both of those queries began on a strictly later tick than the page read.
+[Native capture fixture](../tools/temporal-mapping-fixture.cpp)
+
+Two other captures kept an earlier allocation base while the later query
+found a different reservation at the same address, once reserved and once
+committed. The earlier reader reported conflicting catalog records on those
+inputs. The current reader recovered the original page assignments and
+reported the different query bases. The independent checks covered 21 native
+cases, 190 pair decisions and 496 additional paginated pairs. Replaying the
+two sets preserved all 102 original and receipt file hashes. The default,
+mapping and page-content queries matched the previous executable byte for
+byte on both sets. A cursor from the older allocation-base policy was rejected.
+[Independent allocation checks](../tools/test-evidence-allocation.py)
+
+The catalog regression covered a delayed query, an ambiguous boundary tick,
+partial overlaps, conflicting process assertions and retention pressure. With
+capacity one, an initial implementation admitted a read older than a known
+interruption after evicting its range. The final implementation withheld that
+read and accepted a fresh read beyond the cutoff.
+[Catalog regression](../tools/kmon-region-generation-selftest.h)
+
+The temporal suite passed 147 checks and the native receipt suites. The
+Release KMON core suite, 3,105 command checks and 571 console checks passed,
+including owned-fixture cleanup. The MSVC linker repeated the existing C4744
+warning for `KmonHuntIndex::NextQueryEpoch`. On this host the default MSVC
+AddressSanitizer runtime stopped before the tests while installing an
+interceptor, on both the new core binary and an earlier catalog binary. The
+instrumented core tests ran to completion with the runtime's per-process
+`ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` setting. Coverage excludes the
+failed interception. Native mapping tests used owned user-mode processes.
+
 ## KMON allocation bases at the time of each query
 
 On 2026-12-01 the development x64 Release executable with SHA-256 prefix

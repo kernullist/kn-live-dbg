@@ -2,8 +2,76 @@
 
 #include "../user/ExecutableRegionCatalog.h"
 
+inline bool RegionRetirementSelfTest()
+{
+    ExecutableRegionCatalog catalog;
+    ExecutableRegionObservation row;
+    row.Context.Identity = {L"catalog-test", 42, 1};
+    row.Context.Identity.Eprocess = 123;
+    row.Executable = true;
+    const auto& identity = row.Context.Identity;
+    const ObservationRange outer{0x10000, 0x4000}, neighbor{0x10000, 4096}, page{0x11000, 4096}, third{0x12000, 4096};
+    const auto observe = [&](const ObservationRange& range, uint64_t tick)
+    {
+        row.Range = range;
+        row.Context.MonotonicMs = tick;
+        return catalog.Observe(row);
+    };
+    const auto broad = observe(outer, 5);
+    const auto beside = observe(neighbor, 6);
+    const auto first = observe(page, 7);
+    ExecutableRegionLink saved;
+    if (!broad || !beside || !first || !catalog.LinkAddress(identity, neighbor.Address, page.Address, L"saved", 7, &saved)) { return false; }
+    auto wrong = identity;
+    ++wrong.Eprocess;
+    catalog.RetireRange(wrong, outer, 10);
+    ++wrong.CreateTime;
+    catalog.RetireRange(wrong, outer, 11);
+    if (!catalog.Snapshot().at(broad).Active || !catalog.Snapshot().at(first).Active) { return false; }
+    catalog.RetireRange(identity, page, 12);
+    if (catalog.Snapshot().at(broad).Active || catalog.Snapshot().at(first).Active ||
+        !catalog.Snapshot().at(beside).Active || saved.FromGeneration != beside || saved.ToGeneration != first ||
+        catalog.Find(identity, page.Address, 12) || observe(neighbor, 10) != beside || observe(page, 12)) { return false; }
+    const auto next = observe(page, 13);
+    if (!next || next == first || observe(page, 16) != next ||
+        catalog.LinkAddress(identity, 0, page.Address, L"old", 16, nullptr, 11)) { return false; }
+    catalog.RetireRange(identity, page, 12);
+    if (!catalog.Snapshot().at(next).Active || catalog.Snapshot().at(first).RetiredAtMs != 12) { return false; }
+    // Repeated negative samples can cover only part of an already retired aggregate.
+    catalog.RetireRange(identity, third, 20);
+    catalog.RetireRange(identity, third, 24);
+    if (observe(third, 23) || observe(third, 24) || !observe(third, 25) ||
+        observe(neighbor, 22) != beside || observe(page, 22) != next) { return false; }
+    // The delayed result falls inside a previously published observation epoch.
+    catalog.RetireRange(identity, page, 17);
+    if (catalog.Snapshot().at(next).Active || catalog.Snapshot().at(next).RetiredAtMs != 22 ||
+        observe(page, 22) || saved.ToGeneration != first) { return false; }
+    const auto fresh = observe(page, 23);
+    if (!fresh || fresh == next || !catalog.LinkAddress(identity, 0, page.Address, L"fresh", 24, nullptr, 23)) { return false; }
+
+    ExecutableRegionCatalog bounded(1);
+    row.Range = outer;
+    row.Context.MonotonicMs = 1;
+    if (!bounded.Observe(row)) { return false; }
+    bounded.RetireRange(identity, neighbor, 10);
+    bounded.RetireRange(identity, page, 20);
+    bounded.RetireRange(identity, third, 30);
+    row.Range = page;
+    row.Context.MonotonicMs = 19;
+    if (bounded.Observe(row)) { return false; }
+    row.Range = {outer.Address + 3 * 4096, 4096};
+    if (!bounded.Observe(row) || bounded.Snapshot().size() != 1) { return false; }
+    bounded.RetireRange(identity, page, 35);
+    row.Range = page;
+    row.Context.MonotonicMs = 34;
+    if (bounded.Observe(row)) { return false; }
+    row.Context.MonotonicMs = 36;
+    return bounded.Observe(row) != 0;
+}
+
 inline bool SparseRegionGenerationSelfTest()
 {
+    if (!RegionRetirementSelfTest()) { return false; }
     ExecutableRegionObservation sample;
     sample.Context.Identity.BootId = L"catalog-test";
     sample.Context.Identity.ProcessId = 42;

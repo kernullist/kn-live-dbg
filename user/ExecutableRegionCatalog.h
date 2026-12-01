@@ -3,6 +3,7 @@
 #include "ObservationModel.h"
 
 #include <algorithm>
+#include <list>
 #include <map>
 #include <set>
 #include <string>
@@ -58,6 +59,7 @@ struct ExecutableRegionRecord
     uint64_t FirstSeenMs = 0;
     uint64_t LastSeenMs = 0;
     uint64_t RetiredAtMs = 0;
+    ObservationRange RetiredRange;
     bool Active = true;
     ObservationIdentity IdentityAssertions;
     ExecutableRegionMappingEvidence Mapping;
@@ -120,6 +122,18 @@ public:
         }
         ExecutableRegionRecord* previous = nullptr;
         const uint64_t observedMs = observation.Context.MonotonicMs;
+        const auto instance = ByInstance.find(InstanceKey(assertions));
+        if (instance != ByInstance.end())
+        {
+            for (const auto& gap : instance->second.Gaps)
+            {
+                if (observedMs <= gap.ThroughMs && gap.Range.Overlaps(observation.Range))
+                {
+                    ++StaleObservations;
+                    return 0;
+                }
+            }
+        }
         for (const auto generation : InstanceRecords(observation.Context.Identity))
         {
             auto& record = Records.at(generation);
@@ -130,7 +144,8 @@ public:
             }
             const bool onSplitTick = record.Active && record.ReplacesGeneration != 0 && observedMs == record.FirstSeenMs;
             if (onSplitTick || (record.Active && observedMs < record.LastSeenMs) ||
-                (!record.Active && record.RetiredAtMs != 0 && observedMs <= record.RetiredAtMs))
+                (!record.Active && record.RetiredAtMs != 0 && observedMs <= record.RetiredAtMs &&
+                    (!record.RetiredRange.Size || record.RetiredRange.Overlaps(observation.Range))))
             {
                 ++StaleObservations;
                 return 0;
@@ -179,8 +194,12 @@ public:
                 auto oldest = Records.find(LastSeenOrder.begin()->second);
                 const auto key = InstanceKey(oldest->second.Latest.Context.Identity);
                 auto bucket = ByInstance.find(key);
-                bucket->second.erase(oldest->first);
-                if (bucket->second.empty()) { ByInstance.erase(bucket); }
+                bucket->second.Generations.erase(oldest->first);
+                if (key != InstanceKey(observation.Context.Identity))
+                {
+                    if (bucket->second.Generations.empty()) { ByInstance.erase(bucket); }
+                    else { bucket->second.TrimGaps(); }
+                }
                 LastSeenOrder.erase(LastSeenOrder.begin());
                 Records.erase(oldest);
                 ++Evicted;
@@ -217,7 +236,7 @@ public:
         previous->Latest = observation;
         previous->Latest.Context.MappingGeneration = previous->Generation;
         previous->Latest.Context.Mapping = {CatalogScope, observation.Range};
-        ByInstance[InstanceKey(observation.Context.Identity)].insert(previous->Generation);
+        ByInstance[InstanceKey(observation.Context.Identity)].Generations.insert(previous->Generation);
         LastSeenOrder.insert({previous->LastSeenMs, previous->Generation});
         for (const auto generation : InstanceRecords(observation.Context.Identity))
         {
@@ -275,19 +294,35 @@ public:
 
     void RetireRange(const ObservationIdentity& identity, const ObservationRange& range, uint64_t nowMs = 0)
     {
-        if (range.Size == 0 || range.Address > UINT64_MAX - range.Size)
+        if (range.Size == 0 || range.Address > UINT64_MAX - range.Size || !identity.HasCanonicalKey())
         {
             return;
         }
-        for (const auto generation : InstanceRecords(identity))
+        const auto instance = ByInstance.find(InstanceKey(identity));
+        if (instance == ByInstance.end()) { return; }
+        ObservationIdentity assertions = identity;
+        for (const auto generation : instance->second.Generations)
+        {
+            if (!assertions.MergeAssertions(Records.at(generation).IdentityAssertions)) { return; }
+        }
+        bool tracked = false;
+        for (const auto generation : instance->second.Generations)
         {
             auto& record = Records.at(generation);
             const auto& old = record.Latest.Range;
-            if (record.IdentityAssertions.CompatibleWith(identity) && old.Overlaps(range))
-            {
-                record.Active = false;
-                record.RetiredAtMs = (std::max)(record.RetiredAtMs, (std::max)(nowMs, record.LastSeenMs));
-            }
+            if (!old.Overlaps(range)) { continue; }
+            tracked = true;
+            // A delayed query cannot end a generation first seen after the call.
+            if (!record.Active || (nowMs && record.FirstSeenMs > nowMs)) { continue; }
+            record.Active = false;
+            record.RetiredAtMs = (std::max)(nowMs, record.LastSeenMs);
+            const auto start = (std::max)(old.Address, range.Address);
+            record.RetiredRange = {start, (std::min)(old.Address + old.Size, range.Address + range.Size) - start};
+        }
+        if (nowMs && (tracked || std::any_of(instance->second.Gaps.begin(), instance->second.Gaps.end(),
+            [&](const Gap& gap) { return gap.Range.Overlaps(range); })))
+        {
+            instance->second.RememberGap(range, nowMs);
         }
     }
 
@@ -354,6 +389,47 @@ public:
 
 private:
     using ProcessKey = ObservationIdentity::Key;
+    struct Gap
+    {
+        ObservationRange Range;
+        uint64_t ThroughMs;
+    };
+    struct InstanceHistory
+    {
+        std::set<uint64_t> Generations;
+        std::list<Gap> Gaps;
+
+        void RememberGap(const ObservationRange& range, uint64_t throughMs)
+        {
+            for (auto& gap : Gaps)
+            {
+                if (gap.Range.Address == range.Address && gap.Range.Size == range.Size)
+                {
+                    gap.ThroughMs = (std::max)(gap.ThroughMs, throughMs);
+                    return;
+                }
+            }
+            Gaps.push_back({range, throughMs});
+            TrimGaps();
+        }
+
+        void TrimGaps()
+        {
+            if (Gaps.size() > Generations.size())
+            {
+                // These bounds only withhold late input. Under pressure, cover
+                // both oldest gaps instead of allowing a retired page to revive.
+                const auto earlier = [](const Gap& a, const Gap& b) { return a.ThroughMs < b.ThroughMs; };
+                const auto oldest = std::min_element(Gaps.begin(), Gaps.end(), earlier);
+                const auto range = oldest->Range;
+                Gaps.erase(oldest);
+                auto& next = *std::min_element(Gaps.begin(), Gaps.end(), earlier);
+                const auto start = (std::min)(range.Address, next.Range.Address);
+                const auto end = (std::max)(range.Address + range.Size, next.Range.Address + next.Range.Size);
+                next.Range = {start, end - start};
+            }
+        }
+    };
     static ProcessKey InstanceKey(const ObservationIdentity& identity)
     {
         return identity.CanonicalKey();
@@ -362,13 +438,13 @@ private:
     {
         static const std::set<uint64_t> empty;
         const auto found = ByInstance.find(InstanceKey(identity));
-        return found == ByInstance.end() ? empty : found->second;
+        return found == ByInstance.end() ? empty : found->second.Generations;
     }
     size_t Capacity;
     std::wstring CatalogScope;
     uint64_t NextGeneration = 0;
     std::map<uint64_t, ExecutableRegionRecord> Records;
-    std::map<ProcessKey, std::set<uint64_t>> ByInstance;
+    std::map<ProcessKey, InstanceHistory> ByInstance;
     // Same timestamp ties keep the original lowest-generation eviction order.
     std::set<std::pair<uint64_t, uint64_t>> LastSeenOrder;
     std::vector<ExecutableRegionLink> Links;
