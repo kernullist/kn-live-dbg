@@ -15,7 +15,7 @@ import threading
 
 from etl_reader_process import WindowsFiles, file_hash
 from mutex_wait_evidence import ACQUIRED, ABANDONED, TIMEOUT, FAILED, SERIES_LIMIT, ACTOR_LIMIT, token
-from owned_module_benchmark import check, encoded
+from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import DIAGNOSTIC, digest, local_path, record_bytes
 
 
@@ -97,9 +97,10 @@ def release(api, slot, handle):
 
 
 def actor(args):
-    check(len(args) == 4, "invalid fixture arguments")
+    witnessed = len(args) == 5 and args[-1] == "--scheduler-witness"
+    check(witnessed or len(args) == 4, "invalid fixture arguments")
     run, slot = token(args[0]), int(args[1])
-    handles = [int(x) for x in args[2:]]
+    handles = [int(x) for x in args[2:4]]
     check(slot in (0, 1) and len(set(handles)) == 2 and all(0 < h < (1 << (8*ct.sizeof(w.HANDLE)))-2 for h in handles),
           "invalid inherited handles or slot")
     api = Windows()
@@ -115,8 +116,13 @@ def actor(args):
         identity = WindowsFiles().process_identity(os.getpid())
         check(identity is not None, "cannot identify mutex participant")
         identity.update(tid=api.tid(), thread_created=api.thread_birth())
-        emit(event="start", schema="kn.mutex_actor.v1", witness_id=run, slot=slot, boot_id=api.boot(), qpc_hz=api.tick(hz=True),
-             root=identity, same_objects=matches)
+        start = dict(event="start", schema="kn.mutex_actor.v1", witness_id=run, slot=slot, boot_id=api.boot(), qpc_hz=api.tick(hz=True),
+                     root=identity, same_objects=matches)
+        if witnessed:
+            native_command = ct.WinDLL("kernel32").GetCommandLineW
+            native_command.restype, native_command.argtypes = w.LPCWSTR, []
+            start.update(schema="kn.mutex_actor.v2", command_utf16le_sha256=sha(native_command().encode("utf-16-le")))
+        emit(**start)
         check(all(matches), "inherited mutex differs from its named object")
         before = api.tick()
         result = api.wait(handles[slot], 0)
@@ -235,7 +241,7 @@ def record(args):
     api, files = Windows(), WindowsFiles()
     exe, output = local_path(args.exe), local_path(args.output)
     run = secrets.token_hex(16)
-    objects, handles, actors, targets = [], [], [], []
+    objects, handles, actors, targets, launches = [], [], [], [], []
     with ExitStack() as stack:
         held = set()
         files.parents(stack, output.parent, held)
@@ -256,9 +262,16 @@ def record(args):
             handles.append(h)
             os.set_handle_inheritable(h, True)
         for i in range(2):
-            source, err = stack.enter_context(launched([sys.executable, "-I", "-B", Path(__file__).resolve().with_name("measure-mutex-waits.py"),
-                                                       "--actor", run, i, *handles], ACTOR_LIMIT, handles))
+            command = list(map(str, [sys.executable, "-I", "-B", Path(__file__).resolve().with_name("measure-mutex-waits.py"),
+                                     "--actor", run, i, *handles]))
+            if args.scheduler_witness:
+                command.append("--scheduler-witness")
+                launches.append(dict(command_utf16le_sha256=sha(subprocess.list2cmdline(command).encode("utf-16-le")),
+                                     before_qpc=api.tick()))
+            source, err = stack.enter_context(launched(command, ACTOR_LIMIT, handles))
             start, own = json.loads(source.line()), json.loads(source.line())
+            if args.scheduler_witness:
+                launches[i]["admitted_qpc"] = api.tick()
             process = files.process_identity(source.proc.pid, process_handle=source.proc._handle)
             check(start.get("event") == "start" and start.get("witness_id") == run and own.get("event") == "acquire"
                   and own.get("result") == ACQUIRED and process and all(start["root"][k] == val for k, val in process.items()),
@@ -299,11 +312,16 @@ def record(args):
         participants = []
         for i, (source, diagnostics, identity) in enumerate(actors):
             item = source.finish(diagnostics, ACTOR_LIMIT)
+            if args.scheduler_witness:
+                launches[i]["retired_by_qpc"] = api.tick()
             item.update(process=identity, terminated_by_coordinator=i in killed)
             participants.append(item)
         wct_output = native.pop("stdout")
         native.update(process=collector, exe_sha256=reader_sha, image_binding=matched, begin=begin, end=end, control=control)
-        journal = encoded(dict(schema="kn.mutex_lifetimes.v1", scenario=args.scenario, wct_sha256=wct_output["original_sha256"],
-                              witness_id=run, boot_id=api.boot(), qpc_hz=api.tick(hz=True), objects=objects,
-                              held_until=api.tick(), collector=native, actors=participants))
+        body = dict(schema="kn.mutex_lifetimes.v1", scenario=args.scenario, wct_sha256=wct_output["original_sha256"],
+                    witness_id=run, boot_id=api.boot(), qpc_hz=api.tick(hz=True), objects=objects,
+                    held_until=api.tick(), collector=native, actors=participants)
+        if launches:
+            body.update(schema="kn.mutex_lifetimes.v2", actor_launches=launches)
+        journal = encoded(body)
         return dict(schema="kn.mutex_wait_capture.v1", wct=wct_output, journal=record_bytes(io.BytesIO(journal), len(journal)))

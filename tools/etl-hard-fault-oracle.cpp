@@ -22,6 +22,7 @@ namespace
 {
     constexpr GUID PageFault = {0x3d6fa8d3, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
     constexpr GUID Thread = {0x3d6fa8d1, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
+    constexpr GUID Process = {0x3d6fa8d0, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
     constexpr GUID PerfInfo = {0xce1dbfb4, 0x137e, 0x4da6, {0x87, 0xb0, 0x3f, 0x59, 0xaa, 0x10, 0x2c, 0xbc}};
     constexpr GUID DiskIo = {0x3d6fa8d4, 0xfe05, 0x11d0, {0x9d, 0xda, 0x00, 0xc0, 0x4f, 0xd7, 0xba, 0x7c}};
     constexpr GUID FileIo = {0x90cbdc39, 0x4a3e, 0x11d1, {0x84, 0xf4, 0x00, 0x00, 0xf8, 0x04, 0x64, 0xe3}};
@@ -31,6 +32,7 @@ namespace
         unsigned records = 0, faults = 0, diskRows = 0;
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
+        bool commands = false;
         unsigned first = 0, last = 0;
         std::unordered_map<uint64_t, unsigned> firstPacket, firstObject;
     };
@@ -181,12 +183,39 @@ namespace
             static_cast<unsigned>(e->BufferContext.LoggerId), static_cast<unsigned>(op), static_cast<unsigned>(version));
     }
 
+    void ProcessCommand(PEVENT_RECORD event, Counts& counts)
+    {
+        const auto& h = event->EventHeader;
+        if (counts.error || !IsEqualGUID(h.ProviderId, Process) || h.EventDescriptor.Opcode != 1 ||
+            h.EventDescriptor.Version < 2 || h.EventDescriptor.Version > 4) { return; }
+        ULONG pid = 0;
+        if (!Property(event, counts, L"ProcessId", pid)) { return; }
+        PROPERTY_DATA_DESCRIPTOR descriptor{};
+        descriptor.PropertyName = reinterpret_cast<ULONGLONG>(L"CommandLine");
+        descriptor.ArrayIndex = ULONG_MAX;
+        ULONG length = 0;
+        counts.error = TdhGetPropertySize(event, 0, nullptr, 1, &descriptor, &length);
+        if (counts.error || length <= 2) { return; }
+        std::array<BYTE, 65536> buffer;
+        if (length > buffer.size() || length % 2) { counts.error = ERROR_INVALID_DATA; return; }
+        counts.error = TdhGetProperty(event, 0, nullptr, 1, &descriptor, length, buffer.data());
+        if (counts.error) { return; }
+        if (buffer[length-2] || buffer[length-1]) { counts.error = ERROR_INVALID_DATA; return; }
+        std::array<BYTE, 32> hash{};
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, buffer.data(), length-2, hash.data(), static_cast<ULONG>(hash.size())) < 0)
+        { counts.error = ERROR_INVALID_DATA; return; }
+        std::printf("{\"record_ordinal\":%u,\"payload_pid\":%lu,\"command_utf16le_sha256\":\"", counts.records, pid);
+        for (auto b : hash) { std::printf("%02x", b); }
+        std::puts("\"}");
+    }
+
     void WINAPI Observe(PEVENT_RECORD event)
     {
         auto& counts = *static_cast<Counts*>(event->UserContext);
         ++counts.records;
         const auto& h = event->EventHeader;
         const auto& d = h.EventDescriptor;
+        if (counts.commands) { ProcessCommand(event, counts); return; }
         if (counts.first) { OperationWindow(event, counts); return; }
         if (counts.disk) { DiskRecord(event, counts); return; }
         if (counts.interrupts)
@@ -279,11 +308,13 @@ int wmain(int argc, wchar_t** argv)
     const bool payloads = argc == 3 && std::wcscmp(argv[2], L"--marker-data") == 0;
     const bool interrupts = argc == 3 && std::wcscmp(argv[2], L"--interrupts") == 0;
     const bool disk = argc == 3 && std::wcscmp(argv[2], L"--disk-requests") == 0;
+    const bool commands = argc == 3 && std::wcscmp(argv[2], L"--process-commands") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
     const bool files = faultIo || (argc == 5 && std::wcscmp(argv[2], L"--file-window") == 0);
-    if ((!files && argc != 2 && (argc != 3 || (!payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
+    if ((!files && argc != 2 && (argc != 3 || (!commands && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
         GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) { return 2; }
     Counts counts;
+    counts.commands = commands;
     counts.faultIo = faultIo;
     if (files)
     {

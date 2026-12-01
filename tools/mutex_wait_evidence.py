@@ -43,7 +43,7 @@ def result(row):
     return n
 
 
-def read_actor(record, slot):
+def read_actor(record, slot, *, launched=False):
     fields(record, "process terminated_by_coordinator exit_code stdout stderr", "mutex participant")
     identity(record["process"])
     killed = record["terminated_by_coordinator"]
@@ -56,8 +56,8 @@ def read_actor(record, slot):
     check(not exited or not tail, "incomplete final participant line")
     check(2 <= len(lines) <= 32, "missing participant admission or excess records")
     header, acquisition, *events = (decode(line) for line in lines)
-    fields(header, "schema event witness_id slot boot_id qpc_hz root same_objects", "mutex participant start")
-    check(header["event"] == "start" and header["schema"] == "kn.mutex_actor.v1" and uint(header["slot"], 1) == slot,
+    fields(header, "schema event witness_id slot boot_id qpc_hz root same_objects" + (" command_utf16le_sha256" if launched else ""), "mutex participant start")
+    check(header["event"] == "start" and header["schema"] == ("kn.mutex_actor.v2" if launched else "kn.mutex_actor.v1") and uint(header["slot"], 1) == slot,
           "wrong participant admission")
     token(header["witness_id"])
     if header["boot_id"] is not None:
@@ -126,9 +126,12 @@ def read_actor(record, slot):
     if own and owner["until_qpc"] is None:
         # The last complete line brackets earlier ownership even if a later return or exit was lost.
         owner.update(until_qpc=str(cursor), until_line=len(lines), end="still_owned_at_last_actor_marker")
-    return dict(root=header["root"], transcript_sha256=record["stdout"]["original_sha256"], complete=bool(exited and finish),
+    actor = dict(root=header["root"], transcript_sha256=record["stdout"]["original_sha256"], complete=bool(exited and finish),
                 witness_id=header["witness_id"], boot_id=header["boot_id"], qpc_hz=header["qpc_hz"],
                 same_objects=matches, owner=owner, waits=waits, release_failures=release_failures, last_qpc=cursor, finish_line=finish)
+    if launched:
+        actor["command_utf16le_sha256"] = digest(header["command_utf16le_sha256"])
+    return actor
 
 
 def object_spelling(info):
@@ -215,8 +218,10 @@ def unpack(package):
 def assess(data, journal):
     check(len(data) <= SERIES_LIMIT and len(journal) <= JOURNAL_LIMIT, "wait evidence exceeds bound")
     package = decode(journal)
-    fields(package, "schema scenario wct_sha256 witness_id boot_id qpc_hz objects held_until collector actors", "mutex journal")
-    check(package["schema"] == "kn.mutex_lifetimes.v1" and package["scenario"] in (*SCENARIOS, "cooperative"), "unknown mutex journal")
+    launched = isinstance(package, dict) and package.get("schema") == "kn.mutex_lifetimes.v2"
+    fields(package, "schema scenario wct_sha256 witness_id boot_id qpc_hz objects held_until collector actors" +
+           (" actor_launches" if launched else ""), "mutex journal")
+    check((launched or package["schema"] == "kn.mutex_lifetimes.v1") and package["scenario"] in (*SCENARIOS, "cooperative"), "unknown mutex journal")
     wct_pin = sha(data)
     check(digest(package["wct_sha256"]) == wct_pin, "journal bound to different WCT bytes")
     run, hz, until = token(package["witness_id"]), tick(package["qpc_hz"]), tick(package["held_until"])
@@ -244,7 +249,18 @@ def assess(data, journal):
           last <= tick(c["begin"]) <= tick(c["end"]) <= until,
           "unbound WCT launch")
     check(type(package["actors"]) is list and len(package["actors"]) == 2, "two actor transcripts required")
-    actors = [read_actor(item, i) for i, item in enumerate(package["actors"])]
+    actors = [read_actor(item, i, launched=launched) for i, item in enumerate(package["actors"])]
+    if launched:
+        launches = package["actor_launches"]
+        check(type(launches) is list and len(launches) == 2, "two actor launches required")
+        for a, launch in zip(actors, launches):
+            fields(launch, "command_utf16le_sha256 before_qpc admitted_qpc retired_by_qpc", "actor launch")
+            check(digest(launch["command_utf16le_sha256"]) == a["command_utf16le_sha256"], "actor command differs from its launch")
+            check(last <= tick(launch["before_qpc"]) <= tick(a["owner"]["acquired_qpc"]) + 1 and
+                  tick(a["owner"]["acquired_qpc"]) <= tick(launch["admitted_qpc"]) + 1 and
+                  tick(launch["admitted_qpc"]) <= tick(c["begin"]) <= tick(launch["retired_by_qpc"]) <= until and
+                  a["last_qpc"] <= tick(launch["retired_by_qpc"]) + 1, "invalid actor launch or retirement bracket")
+        check(launches[0]["command_utf16le_sha256"] != launches[1]["command_utf16le_sha256"], "reused actor command")
     check(actors[0]["root"]["pid"] != actors[1]["root"]["pid"] and actors[0]["root"]["tid"] != actors[1]["root"]["tid"] and
           all(a["root"]["pid"] != c["process"]["pid"] for a in actors), "mutex study requires distinct participants")
     err, err_intact = original(c["stderr"], DIAGNOSTIC)
@@ -302,7 +318,7 @@ def assess(data, journal):
             intersections = correlate(cap, views, actors, names, unmatched)
     lifetimes = [dict(slot=i, held_from_qpc=o["held_from"], held_until_qpc=package["held_until"],
                       name_evidence=f"/objects/{i}/native_name") for i, o in enumerate(objects)]
-    return dict(schema="kn.mutex_wait_assessment.v1", journal_sha256=sha(journal), witness_id=run, scenario=package["scenario"],
+    report = dict(schema="kn.mutex_wait_assessment.v1", journal_sha256=sha(journal), witness_id=run, scenario=package["scenario"],
                 boot_id=boot, retained_objects=lifetimes,
                 qpc_hz=package["qpc_hz"], collector_sha256=c["exe_sha256"], wct_sha256=wct_pin,
                 actors=actors, wct_coverage=coverage, scope_gaps=gaps, unmatched_mutex_observations=unmatched, intersections=intersections,
@@ -310,3 +326,6 @@ def assess(data, journal):
                 status="partial" if gaps else "evaluated", mutual_outstanding_wait_observed=bool(intersections),
                 previous_owner_at_wait_return_established=False, continuous_scheduler_blocking_established=False,
                 deadlock_established=False, collector_authenticated=False)
+    if launched:
+        report.update(schema="kn.mutex_wait_assessment.v2", actor_launches=launches)
+    return report

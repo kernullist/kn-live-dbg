@@ -1740,6 +1740,62 @@ common intervals. Exit 1 retains partial evidence and reports the missing
 sources. Exit 2 covers invalid inputs, conflicting identities and output
 collisions. [Cooperative journal and timing contract](ARCHITECTURE.md#cooperative-mutex-lifetimes)
 
+### Measure simultaneous scheduler waits
+
+Use an original Windows kernel ETL to find when two selected threads were
+both in the Waiting state. Each interval ends at a recorded ready event.
+Time spent ready for a CPU appears after that boundary. To attribute a
+wait to a named mutex, capture the application journal in the same run.
+[Scheduler evidence contract](ARCHITECTURE.md#simultaneous-scheduler-waits)
+
+The following PowerShell example starts a uniquely named system logger
+for process, thread, context switch and dispatcher events. Windows must
+allow the current account to start that logger. The directory must be new.
+
+```powershell
+$reader = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+function Get-WaitFilePin([string]$File) {
+    python -I -B -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $File
+}
+$readerPin = Get-WaitFilePin $reader
+$folder = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$r = python -I -B tools/measure-mutex-waits.py capture-scheduler --exe $reader --exe-sha256 $readerPin --scenario retry --directory $folder | ConvertFrom-Json
+if ($r.etl_sha256) {
+    $etl = Join-Path $folder $r.etl_file
+    $waits = Join-Path $folder 'waits.json'
+    python -I -B tools/measure-scheduler-waits.py --exe $reader --exe-sha256 $readerPin --etl $etl --etl-sha256 $r.etl_sha256 --capture $waits --capture-sha256 $r.capture_sha256
+} else {
+    Get-Content -Raw (Join-Path $folder 'session.json') | ConvertFrom-Json | Select-Object start_win32, wait_status, status
+}
+```
+
+`waits.json` retains the WCT and participant records even when the logger
+start returns access denied. `session.json` records the Windows result,
+session cleanup and any completed ETL digest. After an interruption, use
+`stop-scheduler --directory <folder> --owner-sha256 <SHA-256 of owner.json>`
+with the receipt from that acquisition. Recovery checks the live session
+identity, file and flags before stopping it. When collecting a system ETL
+externally, add `--scheduler-witness` to the ordinary mutex `capture` command.
+[Windows system-logger configuration](https://learn.microsoft.com/en-us/windows/win32/etw/configuring-and-starting-a-systemtraceprovider-session)
+
+For a saved ETL, use the following function with its path and the two
+PID/TID pairs from the recording. It uses `$reader` and `$readerPin` above.
+
+```powershell
+function Measure-SavedSchedulerWaits([string]$Trace, [uint32]$LeftProcess, [uint32]$LeftThread, [uint32]$RightProcess, [uint32]$RightThread) {
+    $tracePin = Get-WaitFilePin $Trace
+    python -I -B tools/measure-scheduler-waits.py --exe $reader --exe-sha256 $readerPin --etl $Trace --etl-sha256 $tracePin --left $LeftProcess $LeftThread --right $RightProcess $RightThread
+}
+```
+
+`waiting_overlaps` cites the two scheduler spans by index. Each span
+identifies the switch-out, ready event, subsequent dispatch, and the
+thread lifetime records. `mutex_comparison.overlaps` additionally cites
+the application wait attempts and the WCT observations inside each
+scheduler span. `--output <new-file>` saves the full private report and
+prints its digest. Exit 0 means evaluated, exit 1 means partial evidence,
+and exit 2 marks an invalid input or output collision. [Windows validation](VALIDATION.md#simultaneous-waiting-in-a-recorded-kernel-trace)
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

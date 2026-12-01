@@ -542,6 +542,7 @@
     <ClInclude Include="EtlReferenceBuild.h" />
     <ClInclude Include="EtlReferenceImage.h" />
     <ClInclude Include="EtlSwitchRecord.h" />
+    <ClInclude Include="EtlWaitLifetimes.h" />
     <ClInclude Include="EtlScheduleIntervals.h" />
     <ClInclude Include="WheaRecord.h" />
     <ClInclude Include="WheaEvent.h" />

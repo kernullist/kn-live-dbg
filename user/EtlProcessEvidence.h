@@ -2,6 +2,7 @@
 
 #include "EtlThreadEvidence.h"
 #include "EtlImageEvidence.h"
+#include <string_view>
 
 namespace etl_profile
 {
@@ -29,7 +30,8 @@ namespace etl_profile
             (IsEqualGUID(h.ProviderId, ThreadProvider) && op >= 1 && op <= 4);
     }
 
-    inline bool ProcessSuffix(const uint8_t* p, size_t size, uint8_t width, uint8_t version)
+    inline bool ProcessSuffix(const uint8_t* p, size_t size, uint8_t width, uint8_t version,
+        std::string_view* command = nullptr)
     {
         // WBEM SID is either one zero ULONG or a TOKEN_USER and an inline SID.
         if (size < 4) { return false; }
@@ -52,13 +54,15 @@ namespace etl_profile
             const size_t start = offset;
             while (size - offset >= 2 && (p[offset] || p[offset + 1])) { offset += 2; }
             if (size - offset < 2) { return false; }
+            if (i == 0 && command) { *command = {reinterpret_cast<const char*>(p + start), offset - start}; }
             offset += 2;
             if (!TerminatedUtf16(p + start, offset - start)) { return false; }
         }
         return offset == size;
     }
 
-    inline Match DecodeProcess(const EVENT_RECORD& event, uint32_t record, ProcessEvent& result)
+    inline Match DecodeProcess(const EVENT_RECORD& event, uint32_t record, ProcessEvent& result,
+        std::string_view* command = nullptr)
     {
         const auto& h = event.EventHeader;
         const auto& d = h.EventDescriptor;
@@ -70,7 +74,7 @@ namespace etl_profile
         const size_t trailing = d.Version == 5 ? 8 : 0;
         const auto* p = static_cast<const uint8_t*>(event.UserData);
         if (!width || !p || (event.ExtendedDataCount && !event.ExtendedData) || event.UserDataLength < fixed + trailing ||
-            !ProcessSuffix(p + fixed, event.UserDataLength - fixed - trailing, width, d.Version))
+            !ProcessSuffix(p + fixed, event.UserDataLength - fixed - trailing, width, d.Version, command))
         { return Match::Unsupported; }
 
         result = {};

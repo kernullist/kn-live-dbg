@@ -916,7 +916,9 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 두 프로그램이 뮤텍스 핸들, 대기 호출과 반환, 소유권 해제를 별도로 기록하면 두 호출이 함께 진행 중이던 시간의 하한을 구할 수 있다. 같은 부팅·실행에서 WCT가 관측한 뮤텍스 이름과 소유자 스레드 세대를 보관 핸들의 객체 이름 및 참여 프로그램의 기록과 대조한다. 같은 호출을 두 번 이상 관측한 경우에만 첫 조회가 끝난 시각과 마지막 조회가 시작된 시각 사이의 겹침을 계산한다. 타임아웃 후 같은 핸들로 재시도하면 별도 호출로 계산한다. [뮤텍스 대기 수집과 재생](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)
 
-소유자가 뮤텍스를 해제한 뒤 제3의 스레드가 넘겨받아 종료하는 경우도 검증했다. 이때 대기자의 `WAIT_ABANDONED` 반환값만으로 마지막 소유자를 특정할 수 없다. 두 스레드의 연속적인 커널 차단, 계측되지 않은 커널 자원의 수명, 영구 교착 여부는 Gate 2의 후속 검증 항목이다. [Windows 실측 결과](VALIDATION.md#cooperative-mutex-waits-on-windows)
+소유자가 뮤텍스를 해제한 뒤 제3의 스레드가 넘겨받아 종료하는 경우도 검증했다. 이때 대기자의 `WAIT_ABANDONED` 반환값만으로 마지막 소유자를 특정할 수 없다. [Windows 실측 결과](VALIDATION.md#cooperative-mutex-waits-on-windows)
+
+커널 ETL에서는 Waiting 상태로 CPU에서 내려간 시각부터 ReadyThread 이벤트까지를 계산하고, 두 스레드 세대의 구간을 대조한다. 보관된 실제 ETL에서 동시에 차단된 10개 구간의 양 끝과 원본 레코드를 Windows TDH로 검증했다. 같은 실행의 뮤텍스로 귀속할 때는 두 프로세스의 시작 명령 해시, 스레드 수명, 시계 오차 범위와 각 구간 안의 WCT 관측을 추가로 요구한다. 현재 호스트에서는 시스템 추적 시작이 접근 거부로 끝났다. 같은 뮤텍스 실행에서의 양성 실측, 계측되지 않은 커널 자원의 수명, 영구 교착 여부는 Gate 2에 남아 있다. [스케줄러 대기 실측과 검증 범위](VALIDATION.md#simultaneous-waiting-in-a-recorded-kernel-trace)
 
 ### 17.3. critical path와 성능 회귀
 

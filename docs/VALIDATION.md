@@ -7,6 +7,31 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Simultaneous Waiting in a recorded kernel trace
+
+On 2026-12-02 the x64 Release reader measured two threads from different
+processes in the public TaskbarLatency ETL. Windows TDH decoded the source
+records independently. One thread had nine qualified Waiting-to-Ready spans
+and the other had thirteen. Their ten intersections totaled at least
+8,594 ms. All ten pairs matched the independent calculation in both QPC
+endpoints and all six switch/ready/dispatch record numbers. Changing the
+native page size preserved all results. TDH also reproduced the command
+hashes of four process-start records. [Original TaskbarLatency recording](https://github.com/randomascii/blogstuff/blob/138aae8b20e78183894612a1a7e98e2c8f293b29/TaskbarLatency/2019-09-08_22-34-56%20explorer%20jumplist%20delays.etl) · [Regression](../tools/test-scheduler-waits.py)
+
+Two live mutex participants and their coordinator independently matched
+the Windows launch commands. This Windows token received access denied
+(Win32 5) when it tried to start a kernel scheduler session. The retry
+journal was retained, the session query returned 4201 (instance absent),
+and comparing the unrelated archived ETL produced no mutex attribution.
+Recovery left a running private logger with the same name, path and GUID
+intact after checking its mode. The previous reader and the new reader
+returned byte-identical results for 18 existing native ETL pages and 20
+mutex journal comparisons.
+Data-only tests exercised matching and conflicting launch evidence, reused
+TIDs, retried calls and uncertain clock offsets. An end-to-end positive
+comparison for the same live mutex run still requires a host that can
+record those kernel events. [Collector and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
+
 ## Cooperative mutex waits on Windows
 
 On 2026-12-02 the x64 Release controller and two owned Windows processes

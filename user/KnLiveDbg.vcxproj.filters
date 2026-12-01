@@ -642,6 +642,9 @@
     <ClInclude Include="EtlSwitchRecord.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EtlWaitLifetimes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="EtlScheduleIntervals.h">
       <Filter>Header Files</Filter>
     </ClInclude>

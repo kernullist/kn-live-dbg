@@ -1623,6 +1623,37 @@ during a retry, a completed earlier attempt can still qualify through the
 last recorded ownership marker. Scheduler ready transitions and continuous
 kernel blocking require scheduler evidence. [Command and replay](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)
 
+### Simultaneous scheduler waits
+
+The original ETL provides the Waiting-to-Ready interval for each selected
+thread. The native `--etl-switches --thread-id T --wait-process P` selector
+adds process and thread lifetime records to the existing two-pass switch
+reader. It compares process keys within the file and emits the source
+record number of the matching key. For starting processes it hashes the
+original UTF-16 command bytes up to the terminator. [Windows process event fields](https://learn.microsoft.com/en-us/windows/win32/etw/process-v2-typegroup1)
+
+The overlap reader requires a switch-out reporting Waiting, exactly one
+supported dispatchable ReadyThread event for the payload TID, and a later
+switch-in in the same thread generation and logger. It removes one QPC
+tick at each end before intersecting the two threads' intervals. Time on
+the ready queue, deferred or ambiguous ready sequences, and gaps in the
+trace do not contribute. Each result retains both sets of original record
+numbers. Completed paging, loss accounting, CPU continuity and raw QPC
+scope are checked before computing overlaps. [Windows CSwitch fields](https://learn.microsoft.com/en-us/windows/win32/etw/cswitch) · [Windows ReadyThread fields](https://learn.microsoft.com/en-us/windows/win32/etw/readythread)
+
+Joining a mutex journal requires an original sequential system-logger ETL
+and two independently witnessed launches. The coordinator hashes the actual
+Windows command it passes to each process, including the run nonce. Each
+actor independently hashes its own `GetCommandLineW` result. The same hash
+must appear on a unique ETL process start, followed by the matching process
+end. A unique thread start and end must cover that actor's recorded calls.
+The launch, initial acquisition, final actor marker and observed retirement
+bound the possible offset between the two QPC timelines. Only the interior
+common to every admissible offset is reported. The result identifies a
+named mutex in a scheduler span only when the corresponding WCT query lies
+wholly inside that span for every offset. A permanent deadlock requires
+further evidence. [Capture and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
+
 ### Evidence-checked wait investigations
 
 The offline WCT replayer evaluates seven claims about the requested primary

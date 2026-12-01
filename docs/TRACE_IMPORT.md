@@ -1131,6 +1131,15 @@ require separate evidence. The incoming `new_wait_time` payload keeps
 its original, unspecified unit. Store both full pages and extracted intervals
 with the private trace.
 
+With `--thread-id T --wait-process P`, the `kn.etl_switches.v7` page also
+retains up to 128 process and thread boundary records for the selection.
+The process-start command digest covers the UTF-16LE bytes before the
+terminating NUL. `key_record` identifies an equal nonzero native process
+key by its original ordinal. The count of omitted boundaries and counts of
+unsupported records accompany every page. Two such streams can establish
+simultaneous Waiting intervals and, with matching launch witnesses, relate
+them to recorded mutex calls. [Two-thread command and evidence](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
+
 ### Thread scheduling inside an activity
 
 `--etl-switches --schedule-activity` joins two selected ETW activity

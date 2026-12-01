@@ -46,7 +46,16 @@ def main():
     live.add_argument("--exe", required=True)
     live.add_argument("--exe-sha256", required=True)
     live.add_argument("--scenario", choices=evidence.SCENARIOS, required=True)
+    live.add_argument("--scheduler-witness", action="store_true", help="record launch command digests and clock bounds for an ETL comparison")
     live.add_argument("--output", required=True, help="new private capture file")
+    session = modes.add_parser("capture-scheduler", allow_abbrev=False, help="start an owned kernel ETL and capture both mutex participants")
+    session.add_argument("--exe", required=True)
+    session.add_argument("--exe-sha256", required=True)
+    session.add_argument("--scenario", choices=evidence.SCENARIOS, required=True)
+    session.add_argument("--directory", required=True, help="new private acquisition directory")
+    close = modes.add_parser("stop-scheduler", allow_abbrev=False, help="recover an interrupted owned kernel tracing session")
+    close.add_argument("--directory", required=True)
+    close.add_argument("--owner-sha256", required=True)
     replay = modes.add_parser("replay", allow_abbrev=False, help="compare original participant transcripts and WCT rounds")
     extract = modes.add_parser("extract", allow_abbrev=False, help="write one original source to a new file")
     for sub in (replay, extract):
@@ -60,6 +69,17 @@ def main():
         compare.add_argument("--" + source + "-sha256", required=True)
     args = parser.parse_args()
     with ExitStack() as stack:
+        if args.mode in ("capture-scheduler", "stop-scheduler"):
+            check(os.name == "nt", "scheduler capture requires Windows")
+            from mutex_scheduler_session import capture_session, recover_session
+            folder = local_path(args.directory)
+            protected = [folder / name for name in ("owner.json", "session.json", "started.json", "waits.json")]
+            if folder.is_dir():
+                protected.extend(folder.glob("scheduler-*.etl"))
+            if not outputs_safe(list(map(str, protected))):
+                return 2
+            result, code = (capture_session if args.mode == "capture-scheduler" else recover_session)(args)
+            return write_result(encoded(result)) or code
         if args.mode == "capture":
             check(os.name == "nt", "live mutex capture requires Windows")
             from mutex_wait_capture import record

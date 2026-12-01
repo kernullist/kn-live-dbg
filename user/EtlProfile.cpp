@@ -6,6 +6,7 @@
 #include "EtlDiskIo.h"
 #include "EtlFaultSchedule.h"
 #include "EtlActivitySchedule.h"
+#include "EtlWaitLifetimes.h"
 #include "EtlReadyBatch.h"
 #include "EtlCaptureStatement.h"
 #include "EtlClrEvidence.h"
@@ -59,7 +60,7 @@ namespace
         Family family = Family::Profile;
         bool threads = false, images = false, processes = false;
         bool intervals = false, haveTid = false, builds = false, settings = false, clr = false;
-        uint32_t tid = 0;
+        uint32_t tid = 0, waitPid = 0;
         uint32_t scheduleOf = 0;
         std::vector<uint32_t> readyRecords;
         bool multipleReady = false;
@@ -98,6 +99,7 @@ namespace
         const wchar_t* Prefix() const
         {
             if (handoffMarkers) { return L"{\"schema\":\"kn.etl_handoff_markers.v1\",\"status\":"; }
+            if (waitPid) { return L"{\"schema\":\"kn.etl_switches.v7\",\"status\":"; }
             if (activityMarkers) { return L"{\"schema\":\"kn.etl_activity_markers.v1\",\"status\":"; }
             if (DiskIo()) { return L"{\"schema\":\"kn.etl_disk_io.v1\",\"status\":"; }
             if (multipleReady) { return L"{\"schema\":\"kn.etl_switches.v6\",\"status\":"; }
@@ -196,6 +198,8 @@ namespace
             }
             else if (args[i] == L"--thread-id" && (options.Switches() || options.HardFaults()) && !options.haveTid && Decimal(args[i + 1], UINT32_MAX, options.tid))
             { options.haveTid = true; }
+            else if (args[i] == L"--wait-process" && options.Switches() && !options.waitPid &&
+                Decimal(args[i + 1], UINT32_MAX - 1, options.waitPid) && options.waitPid) {}
             else if ((args[i] == L"--ready-origin" || args[i] == L"--ready-origins") && options.Switches() && !options.ReadyQuery())
             {
                 options.multipleReady = args[i] == L"--ready-origins";
@@ -215,6 +219,8 @@ namespace
             else { return false; }
             ++i;
         }
+        if (options.waitPid && (!options.haveTid || !options.tid || options.tid == UINT32_MAX ||
+            options.ReadyQuery() || options.activityStart || options.settings)) { return false; }
         if (options.ReadyQuery())
         {
             if (haveAfter || haveLimit || options.haveTid || options.intervals || options.settings || options.activityStart) { return false; }
@@ -286,6 +292,7 @@ namespace
         etl_profile::ProcessIndex processIndex;
         etl_profile::ClrIndex clrIndex;
         etl_profile::ScheduleHistory history;
+        etl_profile::WaitLifetimes waitLifetimes;
         std::array<etl_profile::DiskTotals, 3> diskTotals{};
         std::array<etl_profile::DiskEvent, MaxPage> diskPage{};
         etl_profile::HardFaultTotals faultTotals;
@@ -412,6 +419,7 @@ namespace
     void ObserveRecord(Scan& scan, PEVENT_RECORD event)
     {
         if (scan.replaying) { ReplayRecord(*event, scan); return; }
+        if (scan.options.waitPid) { scan.waitLifetimes.Observe(*event, scan.records, scan.options.waitPid, scan.options.tid); }
         if (scan.options.activityMarkers)
         {
             const auto opcode = event->EventHeader.EventDescriptor.Opcode;
@@ -1047,6 +1055,36 @@ namespace
         return result + L"]";
     }
 
+    std::wstring WaitLifetimesJson(const Scan& scan)
+    {
+        const auto& life = scan.waitLifetimes;
+        std::wstring result = L",\"wait_lifetimes\":{\"selected_pid\":" + std::to_wstring(scan.options.waitPid) +
+            L",\"selected_tid\":" + std::to_wstring(scan.options.tid) +
+            L",\"omitted_boundaries\":" + std::to_wstring(life.omitted) +
+            L",\"unsupported_process_boundaries\":" + std::to_wstring(life.unsupportedProcesses) +
+            L",\"unsupported_thread_boundaries\":" + std::to_wstring(life.unsupportedThreads) +
+            L",\"unassigned_ready_records\":" + std::to_wstring(scan.history.unassignedReady) + L",\"boundaries\":[";
+        constexpr wchar_t hex[] = L"0123456789abcdef";
+        for (size_t i = 0; i < life.used; ++i)
+        {
+            const auto& row = life.rows[i];
+            if (i) { result += L','; }
+            std::wstring hash;
+            if (row.hashed)
+            {
+                for (auto b : row.commandHash) { hash += hex[b >> 4]; hash += hex[b & 15]; }
+            }
+            const auto key = life.KeyRecord(i);
+            result += L"{\"record_ordinal\":" + std::to_wstring(row.record) + L",\"raw_timestamp\":" + Quote(std::to_wstring(row.tick)) +
+                L",\"logger_id\":" + std::to_wstring(row.logger) + L",\"opcode\":" + std::to_wstring(row.opcode) +
+                L",\"version\":" + std::to_wstring(row.version) + L",\"payload_pid\":" + std::to_wstring(row.pid) +
+                L",\"payload_tid\":" + (row.tid ? std::to_wstring(row.tid) : L"null") +
+                L",\"key_record\":" + (key ? std::to_wstring(key) : L"null") +
+                L",\"command_utf16le_sha256\":" + (row.hashed ? Quote(hash) : L"null") + L"}";
+        }
+        return result + L"]}";
+    }
+
     std::wstring IntervalsJson(const Scan& scan, size_t index, bool clock, bool gap)
     {
         const auto& e = scan.switchPage[index];
@@ -1403,6 +1441,7 @@ namespace
         if (scan.options.settings) { result += SettingsManifestJson(scan.settings, h); }
         if (scan.options.Switches())
         {
+            if (scan.options.waitPid) { result += WaitLifetimesJson(scan); }
             if (scan.options.WithIntervals())
             {
                 const auto& history = scan.history;
@@ -1814,7 +1853,7 @@ static int ReadSavedEtl(const std::vector<std::wstring>& args, Family family)
     std::wcerr << (scan.options.HardFaults() ?
         L"usage: KnLiveDbg.exe --etl-hard-faults <local.etl> --sha256 <digest> [[--activity-markers|--handoff-markers [--thread-id TID]] [--after N] [--limit 1..128] | --schedule-of <fault-ordinal> | --activity-window <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.DiskIo() ?
         L"usage: KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.Switches() ?
-        L"usage: KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [[--intervals] [--thread-id N] [--capture-settings] | --schedule-activity <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" :
+        L"usage: KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [[--intervals] [--thread-id N] [--capture-settings] | --thread-id N --wait-process PID | --schedule-activity <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" :
         L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
     return 2;
 }
