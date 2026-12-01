@@ -300,6 +300,7 @@
   <ItemGroup>
     <ClInclude Include="AddressInspector.h" />
     <ClInclude Include="AnalystSnapshot.h" />
+    <ClInclude Include="SnapshotFileRead.h" />
     <ClInclude Include="EvidenceBundle.h" />
     <ClInclude Include="EvidencePublication.h" />
     <ClInclude Include="EvidenceArrival.h" />

@@ -34,7 +34,7 @@ struct ReplayedProcessCreationImage
 };
 std::wstring ReplayPrimaryImageFile(const std::wstring& receipt, const ImageVerificationRecipe& recipe,
     const std::wstring& recipeSha256, const std::wstring& reportSha256, ReplayedProcessCreationImage* image = nullptr);
-struct KmonProcessQueryInput { std::wstring Bundle, ReceiptDirectory; };
+struct KmonProcessQueryInput { std::wstring Bundle, ReceiptDirectory; bool IncludeInputReads = false; };
 std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
     const ReplayedProcessCreationImage& image, const std::wstring& reportSha256);
 struct RetainedReferenceArtifact;

@@ -172,10 +172,11 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
             optionsValid = !exportName.empty() && exportName.size() <= 255 &&
                 std::all_of(exportName.begin(), exportName.end(), [](wchar_t c) { return c >= 0x21 && c <= 0x7e; });
         }
-        else if (!archive && !queryOption && !_wcsicmp(option.c_str(), L"/kmon-query") && fields - next >= 2)
+        else if (!archive && !queryOption && fields - next >= 2 &&
+            (!_wcsicmp(option.c_str(), L"/kmon-query") || !_wcsicmp(option.c_str(), L"/kmon-query-inputs")))
         {
             queryOption = next - 1;
-            query = {args[next], args[next + 1]};
+            query = {args[next], args[next + 1], !_wcsicmp(option.c_str(), L"/kmon-query-inputs")};
             optionsValid = pathArg(query.Bundle) && !_wcsicmp(fs::path(query.Bundle).extension().c_str(), L".kncase") &&
                 pathArg(query.ReceiptDirectory);
             next += 2;
@@ -189,7 +190,7 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
     std::vector<DistinctArtifactInput> leases;
     const wchar_t* usage = archive ?
         L"usage: !kmon journal-image-source <capture-report> <report-sha256> <private-store> <collection-id> [directory|capture.kncapture] [/json]\n" :
-        L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query file.kncase receipt-directory] [/json]\n";
+        L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query|/kmon-query-inputs file.kncase receipt-directory] [/json]\n";
     if (!ProtectOutput(sink, args, valid, archive, hasCase, queryOption, leases))
     {
         return WithholdArtifactOutput(transcriptError, valid ? nullptr : usage);

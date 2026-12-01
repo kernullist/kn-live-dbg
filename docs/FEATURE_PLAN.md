@@ -47,6 +47,8 @@ The timeline can bind an image load to its callback-time backing file object and
 
 A private archive can now retain both sides of that KMON comparison and the original native output. It reproduces matching, conflicting and incomplete observations after both acquisition directories have been removed. A partially written archive can reuse verified members from a stopped publisher. The original comparison's process and mapping scope carries through replay. [Archive procedure](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
 
+KMON process comparisons can also retain the size and transfer result for each original file. This preserves the distinction between a missing input, an observed empty file, a failed read and a policy limit. The archive records a separate physical digest for a supplied file whose content the native reader skipped. [File read observations](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
+
 Trace/VMI adapters, broad thread-pool layouts, approved reference distribution,
 encrypted remote transport and independent corpus comparisons remain separate
 work packages below. A local fixture or replay pass does not establish those

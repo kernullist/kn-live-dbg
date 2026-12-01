@@ -606,6 +606,8 @@ P07과 U01의 프로세스 이미지 검증은 Windows가 프로세스 생성에
 
 P06과 P07은 이 대조 결과를 이미지·KMON 수집 디렉터리와 독립적으로 보존한다. 비공개 보관 파일에는 당시의 표준 출력과 그 결과가 인용한 원본이 들어간다. 두 수집 디렉터리를 제거한 뒤에도 발급 환경에서 네이티브 판독기를 다시 실행해 바이트 단위로 같은 결과가 나오는지 확인한다. 기록 당시 빠진 영수증은 미확인 상태로 남는다. 보관 중단 후에는 남은 파일의 해시를 확인하고 이미 완전한 원본을 재사용한다. [보관 및 복구 절차](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
 
+P02·P06·P07의 KMON 대조에서 `/kmon-query-inputs`는 번들과 영수증 두 건을 읽은 순서대로 각 파일의 크기, 실제 전송량, Win32 오류와 원본 해시를 기록한다. 빈 파일과 파일 없음이 구별되며, 선행 자료가 검증되지 않아 열지 않은 영수증도 결과에 남는다. 크기 한도로 읽지 않은 파일은 별도로 기록한 해시를 확인한 뒤 보관하고, 재생 시 당시의 읽기 한도를 다시 적용한다. [파일별 읽기 결과](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
+
 ### 12.5. 사건의 상태와 설명
 
 사건은 `open → investigating → supported/refuted/inconclusive → archived`로 관리하되 새 반증으로 다시 열 수 있다. 원본 사실은 불변이고 해석은 policy version별로 추가한다. 사용자가 “왜 이 드라이버가 관련됐는가?”를 물으면 경로를 이루는 모든 간선의 evidence ID·시각·신뢰 제약을 반환한다.

@@ -73,6 +73,8 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 
 재생 도중 보관기가 강제 종료돼 비공개 작업 복사본이 남으면, 검증된 보관 파일과 해당 작업 디렉터리를 `discard-replay`에 지정한다. 이 명령은 보관본의 결과를 재현한 뒤 복사본을 대조한다. 사용 중이거나 다른 파일이 섞인 디렉터리는 정리를 거부한다.
 
+조회가 `unfulfilled`이면 같은 인수에 `/kmon-query-inputs`를 사용해 세 파일의 읽기 결과를 확인한다. `file_bytes`는 열린 파일에서 확인한 크기이고 `bytes_read`는 실제로 읽은 바이트 수다. 빈 파일, 파일 없음, 크기 한도 초과, 선행 검증 실패로 읽지 않은 경우를 구분할 수 있다. 크기 한도를 넘은 파일을 보관할 때는 해당 파일의 SHA-256을 별도로 제공한다. [입력별 조회 명령](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship

@@ -393,6 +393,9 @@
     <ClInclude Include="AnalystSnapshot.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SnapshotFileRead.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="EvidenceBundle.h">
       <Filter>Header Files</Filter>
     </ClInclude>

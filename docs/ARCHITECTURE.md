@@ -2258,6 +2258,12 @@ Recovery checks the caller-pinned pending bytes, each complete member and any su
 
 Each replay workspace binds its directory name, filesystem identity and comparison digest in a private ownership marker before writing any evidence. Normal completion removes the verified copies. After a forced stop, `discard-replay` takes one explicitly selected workspace and a separately pinned archive. It reproduces the comparison, checks workspace ownership, and acquires every remaining copy exclusively. The files must have one link, the expected access controls, and bytes equal to the archived member or its prefix. Extra entries and named directory streams stop cleanup before any copy is removed. Deletion uses the verified handles. [Windows directory data streams](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirststreamw)
 
+#### KMON input read receipts
+
+The optional `/kmon-query-inputs` comparison retains a physical read observation for each of the three KMON inputs. The bounded UTF-8 reader records the size from the file handle, the transfer count from that read and the Win32 error at the operation that failed. It hashes the physical bytes before text decoding or semantic validation. A rejected path, a failure to open and a size check that prevented reading each carry their own status. Inputs following an unverified dependency keep `not_attempted`. These observations belong to this replay of the evidence files. [Windows file size](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfilesizeex) · [Windows file reads](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile)
+
+The private archive uses its v2 header for comparisons with input receipts. Zero length with the SHA-256 of the empty stream represents a retained empty file. Zero length with an all-zero digest represents an absent member. A size-rejected file can be stored with its measured length and a separately supplied SHA-256, up to 8 MiB for a bundle or 64 KiB for a receipt. Replay repeats the native size check on those bytes and retains the independent digest in its response. The v1 format still applies to the original comparison command. [Inspect input reads](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

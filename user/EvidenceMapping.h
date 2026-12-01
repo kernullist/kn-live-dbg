@@ -4,6 +4,7 @@
 #include <Windows.h>
 
 struct EvidenceBundle;
+struct SnapshotFileRead;
 
 // One completed VirtualQueryEx on the verifier's already-open process handle.
 // The allocation and the reference bytes are separate observations.
@@ -68,8 +69,13 @@ struct EvidenceMappingReceipt
 
 EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const EvidenceBundle& bundle);
+EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceBundle& bundle, SnapshotFileRead* observation);
 EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const EvidenceBundle& bundle, const EvidenceMappingReceipt& mapping);
+EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceBundle& bundle, const EvidenceMappingReceipt& mapping,
+    SnapshotFileRead* observation);
 bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b);
 const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
     const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange = nullptr);

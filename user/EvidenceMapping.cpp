@@ -255,10 +255,16 @@ const wchar_t* SaveEvidenceMapping(const std::wstring& directory, const std::wst
 EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const EvidenceBundle& bundle)
 {
+    return ReadEvidenceMapping(directory, bundlePath, originalHash, bundle, nullptr);
+}
+
+EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceBundle& bundle, SnapshotFileRead* observation)
+{
     EvidenceMappingReceipt result;
     std::wstring json, raw, facts, protection, hash;
     size_t bytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidenceMappingPath(directory, bundlePath), json, bytes, result.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceMappingPath(directory, bundlePath), json, bytes, result.ReceiptSha256, observation))
         { return result; }
     result.Status = L"invalid_receipt";
     if (bytes != json.size() || !KmonHuntHash(result.ReceiptSha256) || !mcpjson::FindRawValue(json, L"statement", &raw) ||
@@ -279,10 +285,16 @@ EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const 
 EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, const std::wstring& bundlePath,
     const std::wstring& originalHash, const EvidenceBundle& bundle, const EvidenceMappingReceipt& mapping)
 {
+    return ReadEvidenceAllocation(directory, bundlePath, originalHash, bundle, mapping, nullptr);
+}
+
+EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceBundle& bundle, const EvidenceMappingReceipt& mapping, SnapshotFileRead* observation)
+{
     EvidenceAllocationReceipt result;
     std::wstring json, raw, seal, mappingHash, recordedHash;
     size_t bytes = 0;
-    if (directory.empty() || !evidence_time_receipt::Read(EvidenceAllocationPath(directory, bundlePath), json, bytes, result.ReceiptSha256))
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceAllocationPath(directory, bundlePath), json, bytes, result.ReceiptSha256, observation))
         { return result; }
     result.Status = L"invalid_receipt";
     CatalogAllocationSample sample;
@@ -300,6 +312,15 @@ EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, 
     return result;
 }
 
+static std::wstring InputReadJson(const SnapshotFileRead& read, size_t limit, const std::wstring& sha)
+{
+    using bounded_observation_json::N;
+    return L"{\"status\":" + mcpjson::Quote(read.Status) + L",\"limit_bytes\":" + N(limit) +
+        L",\"file_bytes\":" + (read.FileBytes ? N(*read.FileBytes) : L"null") + L",\"bytes_read\":" + N(read.BytesRead) +
+        L",\"win32_error\":" + (read.Win32Error ? N(read.Win32Error) : L"null") +
+        L",\"bytes_sha256\":" + (sha.empty() ? L"null" : mcpjson::Quote(sha)) + L"}";
+}
+
 std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
     const ReplayedProcessCreationImage& image, const std::wstring& reportSha256)
 {
@@ -308,13 +329,22 @@ std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
     std::wstring bundleHash, query = L"null";
     EvidenceMappingReceipt mapping;
     EvidenceAllocationReceipt allocation;
+    SnapshotFileRead bundleRead, mappingRead, allocationRead;
     const auto finish = [&](const wchar_t* status, const wchar_t* reason, const std::wstring& edge = L"null")
     {
+        std::wstring reads;
+        if (input.IncludeInputReads)
+        {
+            reads = L",\"input_reads\":{\"schema\":\"kn.kmon_query_input_reads.v1\",\"bundle\":" +
+                InputReadJson(bundleRead, EvidenceBundleMaxJsonBytes, bundleHash) + L",\"mapping\":" +
+                InputReadJson(mappingRead, evidence_time_receipt::MaximumBytes, mapping.ReceiptSha256) +
+                L",\"allocation\":" + InputReadJson(allocationRead, evidence_time_receipt::MaximumBytes, allocation.ReceiptSha256) + L"}";
+        }
         return L"{\"schema\":\"kn.kmon_process_image_context.v1\",\"status\":" + Quote(status) +
             L",\"reason\":" + Quote(reason) + L",\"bundle_sha256\":" + Quote(bundleHash) +
             L",\"mapping_status\":" + Quote(mapping.Status) + L",\"mapping_receipt_sha256\":" + Quote(mapping.ReceiptSha256) +
             L",\"allocation_status\":" + Quote(allocation.Status) + L",\"allocation_receipt_sha256\":" + Quote(allocation.ReceiptSha256) +
-            L",\"query\":" + query + L",\"edge\":" + edge + L",\"page_backing_established\":false}";
+            L",\"query\":" + query + L",\"edge\":" + edge + L",\"page_backing_established\":false" + reads + L"}";
     };
     mapping.Status = allocation.Status = L"not_checked";
     try
@@ -322,12 +352,25 @@ std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
         EvidenceBundle bundle;
         std::filesystem::path path;
         symbol_artifacts::Directories parents;
-        if (!symbol_artifacts::LocalRoot(input.Bundle, &path) || !parents.Pin(path.parent_path(), false) ||
-            !LoadEvidenceBundle(path.wstring(), &bundle, nullptr, nullptr, EvidenceBundleMaxJsonBytes, nullptr, &bundleHash, nullptr))
+        DWORD error = ERROR_SUCCESS;
+        if (!symbol_artifacts::LocalRoot(input.Bundle, &path))
+        {
+            bundleRead.Fail(L"path_rejected");
+            return finish(L"unfulfilled", L"bundle_unavailable_or_corrupt");
+        }
+        if (!parents.Pin(path.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE, &error))
+        {
+            bundleRead.Fail(L"parent_unavailable", error);
+            return finish(L"unfulfilled", L"bundle_unavailable_or_corrupt");
+        }
+        if (!LoadEvidenceBundle(path.wstring(), &bundle, nullptr, nullptr, EvidenceBundleMaxJsonBytes, nullptr,
+            &bundleHash, nullptr, input.IncludeInputReads ? &bundleRead : nullptr))
             { return finish(L"unfulfilled", L"bundle_unavailable_or_corrupt"); }
-        mapping = ReadEvidenceMapping(input.ReceiptDirectory, path.wstring(), bundleHash, bundle);
+        mapping = ReadEvidenceMapping(input.ReceiptDirectory, path.wstring(), bundleHash, bundle,
+            input.IncludeInputReads ? &mappingRead : nullptr);
         if (mapping.Statement.empty()) { return finish(L"unfulfilled", L"mapping_receipt_unverified"); }
-        allocation = ReadEvidenceAllocation(input.ReceiptDirectory, path.wstring(), bundleHash, bundle, mapping);
+        allocation = ReadEvidenceAllocation(input.ReceiptDirectory, path.wstring(), bundleHash, bundle, mapping,
+            input.IncludeInputReads ? &allocationRead : nullptr);
         if (allocation.Statement.empty()) { return finish(L"unfulfilled", L"allocation_receipt_unverified"); }
 
         // The allocation receipt identifies the process handle used in the native

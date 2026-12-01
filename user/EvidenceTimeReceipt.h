@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AnalystSnapshot.h"
+#include "SnapshotFileRead.h"
 #include "SymbolArtifactCache.h"
 
 namespace evidence_time_receipt
@@ -21,12 +22,23 @@ namespace evidence_time_receipt
         return L"recorded";
     }
 
-    inline bool Read(const std::wstring& path, std::wstring& json, size_t& bytes, std::wstring& digest)
+    inline bool Read(const std::wstring& path, std::wstring& json, size_t& bytes, std::wstring& digest,
+        SnapshotFileRead* observation = nullptr)
     {
         std::filesystem::path local;
         symbol_artifacts::Directories parents;
-        return symbol_artifacts::LocalRoot(path, &local) &&
-            parents.Pin(local.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE) &&
-            ReadAnalystSnapshot(local.wstring(), &json, nullptr, MaximumBytes, &bytes, true, &digest);
+        if (observation) { *observation = {}; }
+        if (!symbol_artifacts::LocalRoot(path, &local))
+        {
+            if (observation) { observation->Fail(L"path_rejected"); }
+            return false;
+        }
+        DWORD error = ERROR_SUCCESS;
+        if (!parents.Pin(local.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE, &error))
+        {
+            if (observation) { observation->Fail(L"parent_unavailable", error); }
+            return false;
+        }
+        return ReadAnalystSnapshot(local.wstring(), &json, nullptr, MaximumBytes, &bytes, true, &digest, nullptr, observation);
     }
 }

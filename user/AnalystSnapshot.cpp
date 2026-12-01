@@ -1,4 +1,5 @@
 #include "AnalystSnapshot.h"
+#include "SnapshotFileRead.h"
 #include "ContentHash.h"
 #include "McpJson.h"
 
@@ -7,11 +8,22 @@
 #include <filesystem>
 #include <memory>
 #include <set>
+#include <string_view>
 
 namespace
 {
     constexpr size_t MaxSnapshotBytes = 32 * 1024 * 1024;
     constexpr size_t MaxRows = 40000;
+    std::wstring SnapshotDigest(std::string_view bytes)
+    {
+        try
+        {
+            ContentHash hash;
+            if (bytes.empty() || hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) { return hash.Finish(); }
+        }
+        catch (const std::bad_alloc&) {}
+        return {};
+    }
     using Fields = std::map<std::wstring, std::wstring>;
 
     bool Object(const std::wstring& json, Fields* fields)
@@ -730,10 +742,19 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
 bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
     size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest, FILE_ID_INFO* fileId)
 {
+    return ReadAnalystSnapshot(path, json, error, maximumBytes, bytesRead, directFile, byteDigest, fileId, nullptr);
+}
+
+bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstring* error,
+    size_t maximumBytes, size_t* bytesRead, bool directFile, std::wstring* byteDigest, FILE_ID_INFO* fileId,
+    SnapshotFileRead* observation)
+{
+    SnapshotFileRead unused;
+    auto& attempt = observation ? *observation : unused;
+    attempt = {};
     if (fileId) { *fileId = {}; }
     if (byteDigest != nullptr) { byteDigest->clear(); }
     if (bytesRead != nullptr) { *bytesRead = 0; }
-    bool ok = false;
     std::wstring ignored;
     if (error == nullptr)
     {
@@ -742,59 +763,59 @@ bool ReadAnalystSnapshot(const std::wstring& path, std::wstring* json, std::wstr
     if (json == nullptr)
     {
         *error = L"snapshot output is null";
-        return false;
+        return attempt.Fail(L"invalid_output");
     }
     json->clear();
     *error = L"snapshot cannot be read as bounded UTF-8 JSON";
-    const DWORD attributes = DiskPath(path) ? GetFileAttributesW(path.c_str()) : INVALID_FILE_ATTRIBUTES;
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-    {
-        return false;
-    }
+    if (!DiskPath(path)) { return attempt.Fail(L"path_rejected"); }
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) { return attempt.Fail(L"attributes_failed", GetLastError()); }
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY) { return attempt.Fail(L"directory_rejected"); }
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | (directFile ? FILE_FLAG_OPEN_REPARSE_POINT : 0), nullptr);
-    if (file != INVALID_HANDLE_VALUE)
+    if (file == INVALID_HANDLE_VALUE) { return attempt.Fail(L"open_failed", GetLastError()); }
+    const std::unique_ptr<void, decltype(&CloseHandle)> held(file, &CloseHandle);
+    const DWORD type = GetFileType(file);
+    if (type != FILE_TYPE_DISK)
     {
-        const std::unique_ptr<void, decltype(&CloseHandle)> held(file, &CloseHandle);
-        LARGE_INTEGER length = {};
-        BY_HANDLE_FILE_INFORMATION information = {};
-        if (GetFileType(file) == FILE_TYPE_DISK &&
-            (!directFile || (GetFileInformationByHandle(file, &information) &&
-                (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0)) &&
-            GetFileSizeEx(file, &length) && length.QuadPart > 0 &&
-            static_cast<uint64_t>(length.QuadPart) <= (std::min)(MaxSnapshotBytes, maximumBytes))
-        {
-            std::string bytes(static_cast<size_t>(length.QuadPart), '\0');
-            DWORD read = 0;
-            const bool complete = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read == bytes.size();
-            if (bytesRead != nullptr) { *bytesRead = read; }
-            if (complete)
-            {
-                FILE_ID_INFO identity{};
-                if (fileId && GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity))) { *fileId = identity; }
-                if (byteDigest != nullptr)
-                {
-                    try
-                    {
-                        ContentHash hash;
-                        if (hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size())) { *byteDigest = hash.Finish(); }
-                    }
-                    catch (const std::bad_alloc&) { byteDigest->clear(); }
-                }
-                if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0)
-                {
-                    bytes.erase(0, 3);
-                }
-                *json = mcpjson::Utf8ToWide(bytes);
-                ok = !json->empty();
-            }
-        }
+        const DWORD typeError = type == FILE_TYPE_UNKNOWN ? GetLastError() : ERROR_SUCCESS;
+        return attempt.Fail(typeError ? L"file_type_failed" : L"not_disk_file", typeError);
     }
-    if (ok)
+    if (directFile)
     {
-        error->clear();
+        BY_HANDLE_FILE_INFORMATION information{};
+        if (!GetFileInformationByHandle(file, &information)) { return attempt.Fail(L"metadata_failed", GetLastError()); }
+        if (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+            { return attempt.Fail(L"file_attributes_rejected"); }
     }
-    return ok;
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file, &length)) { return attempt.Fail(L"size_failed", GetLastError()); }
+    if (length.QuadPart < 0) { return attempt.Fail(L"invalid_size"); }
+    attempt.FileBytes = static_cast<uint64_t>(length.QuadPart);
+    if (length.QuadPart == 0)
+    {
+        // Legacy consumers use an empty digest for this rejection. Opt-in receipts bind the empty stream.
+        if (observation && byteDigest) { *byteDigest = SnapshotDigest({}); }
+        return attempt.Fail(L"empty_file");
+    }
+    if (*attempt.FileBytes > (std::min)(MaxSnapshotBytes, maximumBytes)) { return attempt.Fail(L"size_limit_exceeded"); }
+    std::string bytes(static_cast<size_t>(length.QuadPart), '\0');
+    DWORD read = 0;
+    const BOOL success = ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+    const DWORD readError = success ? ERROR_SUCCESS : GetLastError();
+    attempt.BytesRead = read;
+    if (bytesRead) { *bytesRead = read; }
+    if (!success) { return attempt.Fail(L"read_failed", readError); }
+    if (read != bytes.size()) { return attempt.Fail(L"short_read"); }
+    attempt.Status = L"complete";
+    FILE_ID_INFO identity{};
+    if (fileId && GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity))) { *fileId = identity; }
+    if (byteDigest) { *byteDigest = SnapshotDigest(bytes); }
+    if (bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) { bytes.erase(0, 3); }
+    *json = mcpjson::Utf8ToWide(bytes);
+    if (json->empty()) { return false; }
+    error->clear();
+    return true;
 }
 
 bool CompareAnalystSnapshots(const std::wstring& before, const std::wstring& after,

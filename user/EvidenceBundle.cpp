@@ -1,4 +1,5 @@
 #include "EvidenceBundle.h"
+#include "SnapshotFileRead.h"
 #include "AnalystSnapshot.h"
 #include "ContentHash.h"
 #include "KmonHuntingJson.h"
@@ -431,6 +432,13 @@ bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::w
 bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,
     size_t maximumBytes, size_t* bytesRead, std::wstring* byteDigest, FILE_ID_INFO* fileId)
 {
+    return LoadEvidenceBundle(path, bundle, error, digest, maximumBytes, bytesRead, byteDigest, fileId, nullptr);
+}
+
+bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::wstring* error, std::wstring* digest,
+    size_t maximumBytes, size_t* bytesRead, std::wstring* byteDigest, FILE_ID_INFO* fileId, SnapshotFileRead* observation)
+{
+    if (observation) { *observation = {}; }
     if (byteDigest) { byteDigest->clear(); }
     if (fileId) { *fileId = {}; }
     if (bytesRead != nullptr) { *bytesRead = 0; }
@@ -440,11 +448,12 @@ bool LoadEvidenceBundle(const std::wstring& path, EvidenceBundle* bundle, std::w
     if (!BundlePath(path))
     {
         if (error != nullptr) { *error = L"only published .kncase files can be opened"; }
+        if (observation) { observation->Fail(L"path_rejected"); }
         return false;
     }
     symbol_artifacts::Directories parents;
     if (fileId && !PinPublicationSource(path, parents)) { fileId = nullptr; }
-    if (!ReadAnalystSnapshot(path, &json, error, (std::min)(maximumBytes, EvidenceBundleMaxJsonBytes), bytesRead, true, byteDigest, fileId) ||
+    if (!ReadAnalystSnapshot(path, &json, error, (std::min)(maximumBytes, EvidenceBundleMaxJsonBytes), bytesRead, true, byteDigest, fileId, observation) ||
         !ParseEvidenceBundle(json, bundle, error)) { return false; }
     if (digest != nullptr) { mcpjson::GetString(json, L"payload_sha256", digest); }
     return true;

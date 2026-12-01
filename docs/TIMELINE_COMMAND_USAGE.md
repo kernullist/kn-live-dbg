@@ -73,6 +73,8 @@ To compare the targets after exit, supply the image report, its SHA-256 and its 
 
 Before moving both acquisition trees, archive the original comparison stdout and its cited files. The private archive can reproduce the same supported, contradicted or unfulfilled result after the standalone originals are gone. Keep the native comparison digest and archive digest separately. [Pack, replay and recover a comparison](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
 
+Use `/kmon-query-inputs` to inspect a failed comparison. Each file records its measured and transferred byte counts, its native error when available and whether the reader reached it. Keep an independent digest to archive a file rejected by the native size limit. [Input read receipts](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
+
 ## Evidence Families
 
 Timeline ingestion normalizes common analyst evidence into stable keys and

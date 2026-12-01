@@ -1151,6 +1151,18 @@ $page.kmon_process_context | Select-Object status, reason, query, edge
 
 A `supported` comparison means that the query and the executable-file observation identified the same local Windows boot, PID and process creation time. The edge links the allocation receipt to the image node in `primary_image_file.edge.from`. Its SHA-256 values and JSON pointers lead back to the originals. The query may describe free, reserved or committed memory. Its state does not identify a file backing the queried page. Different boots or process generations produce `contradicted`. Missing evidence produces `unfulfilled`. The exit code still describes the image-source replay. Inspect `kmon_process_context.status` for the comparison result. [Process and file evidence](ARCHITECTURE.md#process-creation-image-file-identity)
 
+#### Check which KMON input files the reader could read
+
+Use `/kmon-query-inputs` in place of `/kmon-query` to record the read of the KMON bundle, mapping receipt and allocation receipt. The three entries in `input_reads` follow the reader's dependency order. Inspect these when a comparison returns `unfulfilled`.
+
+```powershell
+$result = & $exe --offline '!kmon' replay-image-source $report $pin $case /kmon-query-inputs $bundle $receipts /json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $result.status }
+$result.kmon_process_context.input_reads | Select-Object bundle, mapping, allocation
+```
+
+Each entry gives the read limit, the size measured on the opened handle, bytes transferred, and any Win32 error returned by the failing operation. A completed physical read has a SHA-256 even when the parser later rejects the bytes. `empty_file` has a measured size of zero and the SHA-256 of the empty stream. A missing file can report `attributes_failed` with Windows error 2. A sharing conflict can report `open_failed` with error 32. `size_limit_exceeded` records the measured size and zero transferred bytes. `not_attempted` means an earlier dependency prevented that read. The existing `/kmon-query` output remains available for replaying older comparisons.
+
 #### Archive and replay a KMON process comparison
 
 Keep the original native UTF-8 output of `replay-image-source /kmon-query`, including its final newline. This PowerShell example writes a new file without changing the native encoding. Here `$imagePin` is the SHA-256 recorded for the image acquisition report, and `$case` is its image case.
@@ -1184,6 +1196,8 @@ $read.observation.kmon_process_context | Select-Object status, reason, page_back
 ```
 
 Keep the archive and comparison digests separately. Replay uses only the archived evidence and requires byte-identical native output, including any named IAT comparison. An unnamed, null IAT result cannot identify the separate export selector. A KMON outcome of `contradicted` or `unfulfilled` can reproduce successfully. A missing receipt digest records a gap in what the original reader could verify. If native output differs, exit 1 reports the historical KMON status and the current status and reason when available. Successful verification of locally protected statements requires the issuing Windows account and machine. [Archive format](ARCHITECTURE.md#private-kmon-comparison-archives)
+
+For a `/kmon-query-inputs` comparison, capture the raw stdout with that same option in the first example. Supply a cited empty file as an input. For a `size_limit_exceeded` entry, supply the file and its independently recorded physical digest using `--bundle-sha256`, `--mapping-sha256` or `--allocation-sha256`. The archive can hold up to 8 MiB for such a bundle and 64 KiB for each receipt. Its `retained_unread_sha256` identifies these separately supplied bytes. Replay still records zero native bytes read for that role. An input above the retention limit, or a historical sharing conflict that cannot be reproduced, prevents publication. A differing input observation appears in `different_input_reads` when the reader reports both sets of inputs. [Native input observations](#check-which-kmon-input-files-the-reader-could-read)
 
 If packing stops before publication, select its `.knqueryarchive.pending-<32 hex digits>` file in the destination store and record its SHA-256 after the writer exits. Run `recover` with the same checks, `--pending $pending --pending-sha256 $pendingPin --out $archive` and the original files for incomplete members. Fully retained members can be recovered after their source files disappear. A partial header needs all cited inputs. If the recovery reader differs from the packing reader, also pass the original `--packing-reader-sha256`. Recovery checks the existing prefix and reproduces the comparison before appending any bytes. [Windows validation](VALIDATION.md#private-kmon-comparison-archives)
 
