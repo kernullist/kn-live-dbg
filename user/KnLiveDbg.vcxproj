@@ -213,6 +213,7 @@
     <ClCompile Include="KernelMonitorMapperPool.cpp" />
     <ClCompile Include="TimelineDashboard.cpp" />
     <ClCompile Include="TimelineModel.cpp" />
+    <ClCompile Include="TimelineImageBacking.cpp" />
     <ClCompile Include="TimelineSelfTest.cpp" />
     <ClCompile Include="TimelineStore.cpp" />
     <ClCompile Include="TimelineControlObservation.cpp" />
@@ -467,6 +468,7 @@
     <ClInclude Include="ProcessLayoutMonitor.h" />
     <ClInclude Include="TimelineDashboard.h" />
     <ClInclude Include="TimelineModel.h" />
+    <ClInclude Include="TimelineImageBacking.h" />
     <ClInclude Include="TimelineSelfTest.h" />
     <ClInclude Include="TimelineStore.h" />
     <ClInclude Include="TimelineControlObservation.h" />

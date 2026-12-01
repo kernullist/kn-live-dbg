@@ -75,6 +75,7 @@
 #include "SnapshotPrinter.h"
 #include "ThreatIntelSubscriber.h"
 #include "TimelineDashboard.h"
+#include "TimelineImageBacking.h"
 #include "ObservationWindows.h"
 #include "TimelineSelfTest.h"
 #include "TimelineStore.h"
@@ -21409,6 +21410,8 @@ static void PrintTimelineAdvancedHelp()
     std::wcout << L"  !timeline live on|off|status|start|stop|clear|drain [/capacity <n>] [/limit <n>]\n";
     std::wcout << L"  !timeline query [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline graph [/source <name>] [/domain <name>] [/pid <PID>] [/image <name>] [/limit <n>] [/oldest|/newest]\n";
+    std::wcout << L"  !timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>\n";
+    std::wcout << L"  --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap>\n";
     std::wcout << L"  !timeline reconcile snapshot [baseline|<path>] [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>]\n";
     std::wcout << L"  !timeline export <path> [/jsonl]\n";
 }
@@ -22067,6 +22070,12 @@ static void PrintTimelineGraph(const TimelineGraphResult& graph)
         {
             std::wcout << L" first=" << edge.FirstEventId
                        << L" last=" << edge.LastEventId;
+        }
+        if (edge.ImageBacking)
+        {
+            std::wcout << L" original_event_sha256=" << edge.ImageBacking->OriginalSha256
+                       << L" sequence=" << edge.ImageBacking->Sequence
+                       << L" partial_map=" << (edge.ImageBacking->PartialMap ? L"true" : L"false");
         }
         std::wcout << L"\n";
     }
@@ -25104,6 +25113,20 @@ static void HandleTimelineCommand(
         }
 
         std::wstring action = ToLower(args[1]);
+        if (action == L"mapped-from")
+        {
+            uint64_t id = 0;
+            if (args.size() != 5 || !commandinput::ParseDigits(args[2], 10, &id) || !id || args[2] != std::to_wstring(id) ||
+                args[3].size() != 64 || args[3].find_first_not_of(L"0123456789abcdef") != std::wstring::npos)
+            {
+                std::wcerr << L"usage: !timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>\n";
+                break;
+            }
+            const auto status = state.Timeline.SaveImageBackingReceipt(id, args[3], args[4]);
+            std::wcout << L"[timeline.mapped-from] " << status << L"\n";
+            if (structuredJsonOut) { *structuredJsonOut = L"{\"status\":" + mcpjson::Quote(status) + L"}"; }
+            break;
+        }
         if (action == L"targets")
         {
             uint64_t pid = 0;
@@ -29584,6 +29607,7 @@ static bool PrintDetailedCommandHelp(const std::vector<std::wstring>& args, size
                 (ToLower(args[detailIndex]) == L"advanced" || ToLower(args[detailIndex]) == L"ingest" ||
                     ToLower(args[detailIndex]) == L"update" || ToLower(args[detailIndex]) == L"live" ||
                     ToLower(args[detailIndex]) == L"query" || ToLower(args[detailIndex]) == L"graph" ||
+                    ToLower(args[detailIndex]) == L"mapped-from" ||
                     ToLower(args[detailIndex]) == L"reconcile" || ToLower(args[detailIndex]) == L"export" ||
                     ToLower(args[detailIndex]) == L"status" || ToLower(args[detailIndex]) == L"clear"))
             {
@@ -31867,6 +31891,13 @@ static int RunConsoleSurfaceSelfTest()
             &context,
             suffixHelpOutput.find(L"!timeline live on|off|status") != std::wstring::npos,
             L"advanced-help-routes-timeline-live");
+        CheckConsoleSurfaceSelfTest(&context, suffixHelpOutput.find(L"!timeline mapped-from <decimal-event-id>") != std::wstring::npos,
+            L"advanced-help-routes-image-backing");
+        std::wstring backingStatus;
+        HandleTimelineCommand({L"!timeline", L"mapped-from", L"1", std::wstring(64, L'0'), L"missing.knimagemap"},
+            dummyTimelineState, &backingStatus);
+        CheckConsoleSurfaceSelfTest(&context, backingStatus == L"{\"status\":\"event_not_retained\"}",
+            L"timeline-image-backing-requires-retained-event");
 
         std::wcout << L"[console.selftest] passed=" << context.Passed
                    << L" failed=" << context.Failed << L"\n";
@@ -54035,6 +54066,8 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
         {
             for (int i = 1; i < argc; ++i)
             {
+                if (i + 1 < argc && _wcsicmp(argv[i], L"--offline") == 0 && _wcsicmp(argv[i + 1], L"!timeline") == 0)
+                    { return code; }
                 if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
                     _wcsicmp(argv[i], L"--etl-switches") == 0 ||
                     _wcsicmp(argv[i], L"--etl-disk-io") == 0 || _wcsicmp(argv[i], L"--etl-hard-faults") == 0 ||
@@ -54149,6 +54182,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedDump) << L"\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
+        std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap>\n";
         std::wcout << L"  KnLiveDbg.exe --offline !kmon trace|dump-read|dump-image-iat|verify-image|journal-image|journal-image-source|journal-image-approval|assess-image|replay-image-approval|replay-image-source|replay-image|replay-irp|inventory|journal|store|retire-collection|gc|init-store|privacy|redact-image|redact-irp|disclosure|evidence|relate|graph|replay|why <path> [options]\n";
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
         std::wcout << L"  KnLiveDbg.exe --capture-clock-sample <request-id>   read this boot's clock for a capture witness\n";
@@ -54287,6 +54321,30 @@ int wmain(int argc, wchar_t** argv)
         // Return before any driver service, symbol engine, or live monitor is constructed.
         const std::vector<std::wstring> args(argv + 2, argv + argc);
         if (!args.empty() && ToLower(args.front()) == L"!diff") { return RunSavedSnapshotDiff(args); }
+        if (!args.empty() && ToLower(args.front()) == L"!timeline")
+        {
+            const bool mapped = args.size() >= 2 && ToLower(args[1]) == L"mapped-from";
+            const size_t firstPath = mapped ? 2 : 1;
+            std::vector<DistinctArtifactInput> guards((args.size() - firstPath) * 2);
+            size_t used = 0;
+            for (const DWORD stream : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE })
+            {
+                const auto sink = GetStdHandle(stream);
+                if (GetFileType(sink) != FILE_TYPE_DISK) { continue; }
+                for (size_t i = firstPath; i < args.size(); ++i)
+                {
+                    if (!guards[used++].Hold(sink, args[i], true)) { return 2; }
+                }
+            }
+            if (!mapped || args.size() != 4)
+            {
+                std::wcerr << L"usage: --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap>\n";
+                return 2;
+            }
+            const auto result = ReplayTimelineImageBacking(args[2], args[3]);
+            std::wcout << TimelineImageBackingReplayJson(result) << std::endl;
+            return result.Edge ? 0 : 1;
+        }
         return RunKmonOfflineCommand(args, true);
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--game-manifest")

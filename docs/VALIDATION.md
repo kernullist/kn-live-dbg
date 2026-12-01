@@ -7,6 +7,14 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Image load backing in the timeline
+
+On 2026-12-01 a test-only writer passed twelve controlled records to the production kernel-ring ingestion API and resubmitted one row through the supplied-record API. Three image loads qualified. Two used the same path, image base and file-object value. Each had its own edge and only the second had the partial-view flag. The third was a system image with PID zero and no name. Missing extended information, a missing object, invalid geometry or clock fields and the resubmitted row produced no edge. The x64 Release executable used for replay had SHA-256 prefix `1335776c3d1a`.
+
+After the writer exited, an independent Python check compared the product's offline edges with the graph and the exact exported UTF-8 bytes. It checked the original row, archive and receipt digests, the physical line number and the source-field pointers. Tests covered changed and missing rows, repeated IDs, stale selections after clear, wrong protection policy, swapped receipts and lines crossing 64 KiB read boundaries. The redirected-output checks included writable hard links to either input and rejection by the restricted launch parser. The previous `4383054` executable returned usage for the new offline command. [Replay checks](../tools/test-timeline-image-backing.py)
+
+To repeat from an x64 Visual Studio developer prompt, run `python -B tools/test-timeline-image-backing.py <path-to-KnLiveDbg.exe>`. The test builds the isolated writer in a temporary directory. This run exercised user-mode provenance and replay under one Windows account. A fresh live driver capture, persistent filesystem identity and a join to a later KMON page remain unverified. [Test writer](../tools/timeline-image-backing-fixture.cpp)
+
 ## KMON mapping queries between retained page reads
 
 On 2026-12-01 the development x64 Release executable with SHA-256 prefix

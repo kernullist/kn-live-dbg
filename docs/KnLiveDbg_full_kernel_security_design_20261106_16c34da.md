@@ -598,6 +598,8 @@ collection/<id>/
 
 `temporal_candidate`를 `observed_write`로 자동 승격하지 않는다. 동일 hash와 PFN은 내용·물리 페이지 관계이지 통신 방향이나 치트 행위자를 확정하는 근거가 아니다.
 
+P07의 이미지 로드 경로에서 `mapped_from`은 커널 콜백 한 건에 기록된 이미지 매핑과 backing 파일 객체를 연결한다. `!timeline graph`는 원본 행의 SHA-256, 링 순번, FILETIME, PID, 부분 매핑 여부를 보존한다. 조사자는 해당 행과 로컬 보호 영수증으로 프로세스 종료 후에도 간선을 재검증할 수 있다. 경로가 같거나 객체 주소가 재사용되어도 다른 콜백은 별도 관측이다. 이후 KMON 페이지가 같은 파일을 사용했는지, 그 파일의 영구 식별자가 무엇인지는 별도 증거가 필요하다. [이미지 로드 원본 검증 절차](TIMELINE_COMMAND_USAGE.ko.md#이미지-로드-원본-검증)
+
 ### 12.5. 사건의 상태와 설명
 
 사건은 `open → investigating → supported/refuted/inconclusive → archived`로 관리하되 새 반증으로 다시 열 수 있다. 원본 사실은 불변이고 해석은 policy version별로 추가한다. 사용자가 “왜 이 드라이버가 관련됐는가?”를 물으면 경로를 이루는 모든 간선의 evidence ID·시각·신뢰 제약을 반환한다.

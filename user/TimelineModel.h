@@ -99,6 +99,19 @@ struct TimelineGraphNode
     uint64_t EventCount = 0;
 };
 
+inline constexpr wchar_t TimelineImageBackingPolicy[] = L"kn.timeline_image_backing.v1";
+
+struct TimelineImageBacking
+{
+    std::wstring OriginalSha256;
+    uint64_t Sequence = 0;
+    uint64_t TimestampFileTime = 0;
+    uint64_t ImageBytes = 0;
+    uint32_t ProcessId = 0;
+    bool PartialMap = false;
+    bool SystemMode = false;
+};
+
 struct TimelineGraphEdge
 {
     std::wstring From;
@@ -107,6 +120,7 @@ struct TimelineGraphEdge
     uint64_t EventCount = 0;
     uint64_t FirstEventId = 0;
     uint64_t LastEventId = 0;
+    std::optional<TimelineImageBacking> ImageBacking;
 };
 
 struct TimelineGraphResult
@@ -193,6 +207,7 @@ struct TimelineAnalysisResult
 std::wstring TimelineToLower(const std::wstring& value);
 const wchar_t* TimelineOriginName(TimelineOrigin origin);
 std::wstring TimelineEventToJson(const TimelineEvent& event);
+std::wstring TimelineGraphEdgeToJson(const TimelineGraphEdge& edge);
 std::wstring BuildTimelineEventsJson(
     const std::vector<TimelineEvent>& events,
     const TimelineQueryOptions& options,

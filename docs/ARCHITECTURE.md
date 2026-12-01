@@ -2234,6 +2234,12 @@ The query sorts citations by begin tick, end tick and original ID. Overlapping c
 can document the same interruption. Their individual order and the number of releases
 remain unresolved. [Inspect the intermediate originals](TIMELINE_COMMAND_USAGE.md#find-mapping-observations-between-two-page-reads)
 
+### Image loads and backing file objects
+
+The kernel ring records the backing `FileObject` from `IMAGE_INFO_EX` when the load callback receives valid extended information. The timeline graph ties one observed mapping to that file object for the duration of the callback. The two node IDs use the SHA-256 of the exact UTF-8 event row, excluding the line terminator. A repeated path, virtual address or object value therefore carries no claim across loads. The edge records the callback sequence, Windows system FILETIME, PID, virtual image size and partial/system flags. Its JSON pointers locate the three mapping fields in the original. [Windows load-image information](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info_ex)
+
+Receipt issuance requires a matching retained kernel-ring row and digest. The offline reader checks the local user-and-machine protection, finds the uniquely ordered event ID in the saved JSONL, hashes that row and derives the edge again. Its report gives the SHA-256 of both input files and the physical line in the supplied archive. The receipt authenticates that row within the local account's trust boundary. Other archive rows, durable file identity, the subsequent lifetime of the section and later KMON page backing each require their own evidence. [Timeline replay procedure](TIMELINE_COMMAND_USAGE.md#verify-an-image-load-against-its-original)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

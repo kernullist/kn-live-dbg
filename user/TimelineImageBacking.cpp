@@ -1,0 +1,233 @@
+#include "TimelineImageBacking.h"
+
+#include "BoundedObservationJson.h"
+#include "CommandInput.h"
+#include "EvidenceTimeReceipt.h"
+#include "SchemaArtifact.h"
+#include "SnapshotBootReceipt.h"
+#include "TimelineStore.h"
+#include "../shared/KnLiveDbgIoctl.h"
+
+#include <array>
+#include <charconv>
+#include <string_view>
+
+namespace
+{
+    constexpr uint64_t MaxArchiveBytes = 512ull << 20;
+    constexpr size_t MaxEventBytes = 1u << 20;
+
+    bool Decimal(const std::wstring& text, uint64_t& number)
+    {
+        return text.size() <= 20 && commandinput::ParseDigits(text, 10, &number) && text == std::to_wstring(number);
+    }
+
+    bool PositiveHex(const std::wstring& text, uint64_t& number)
+    {
+        return text.size() == 18 && text.compare(0, 2, L"0x") == 0 && text.find_first_not_of(L"0123456789abcdef", 2) == text.npos &&
+            commandinput::ParseDigits(text.substr(2), 16, &number) && number != 0;
+    }
+
+    bool Digest(const std::wstring& value)
+    {
+        return value.size() == 64 && value.find_first_not_of(L"0123456789abcdef") == value.npos;
+    }
+
+    std::wstring RowHash(const std::string& bytes)
+    {
+        ContentHash hash;
+        return hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) ? hash.Finish() : std::wstring{};
+    }
+
+    using Object = bounded_observation_json::IndexedObject;
+
+    bool ImageFlag(const Object& evidence, const wchar_t* key, bool& flag)
+    {
+        std::wstring raw;
+        flag = evidence.Raw(key, &raw);
+        return !flag || raw == L"\"true\"";
+    }
+
+    // Callers establish provenance either from the store or from the local
+    // receipt and the exact original bytes before interpreting these fields.
+    std::optional<TimelineGraphEdge> FromOriginal(const std::wstring& json, const std::wstring& digest)
+    {
+        Object row, evidence;
+        std::wstring raw;
+        uint64_t id = 0, pid = 0, base = 0, fileObject = 0;
+        TimelineImageBacking proof;
+        if (!Digest(digest) || !row.Parse(json) || row.String(L"acquisition") != L"local_kernel_ring" ||
+            row.String(L"source") != L"kernel-live" || row.String(L"domain") != L"image" ||
+            row.String(L"action") != L"image-load" || !row.Raw(L"eventId", &raw) || !Decimal(raw, id) || !id ||
+            !row.Raw(L"timestampFileTime", &raw) || !Decimal(raw, proof.TimestampFileTime) || !proof.TimestampFileTime ||
+            (row.Raw(L"pid", &raw) && (!Decimal(raw, pid) || pid > UINT32_MAX)) ||
+            !row.Raw(L"evidence", &raw) || !evidence.Parse(raw) ||
+            evidence.String(L"type") != std::to_wstring(KNDBG_TIMELINE_EVENT_IMAGE_LOAD) ||
+            evidence.String(L"extended_info") != L"true" || !Decimal(evidence.String(L"sequence"), proof.Sequence) || !proof.Sequence ||
+            !PositiveHex(evidence.String(L"image_base"), base) || !PositiveHex(evidence.String(L"image_size"), proof.ImageBytes) ||
+            !commandinput::IsValidAddressRange(base, proof.ImageBytes) || !PositiveHex(evidence.String(L"file_object"), fileObject) ||
+            !ImageFlag(evidence, L"partial_map", proof.PartialMap) || !ImageFlag(evidence, L"system_mode", proof.SystemMode) ||
+            (!pid && !proof.SystemMode)) { return {}; }
+        proof.ProcessId = static_cast<uint32_t>(pid);
+        proof.OriginalSha256 = digest;
+        TimelineGraphEdge edge;
+        edge.From = L"image-mapping:" + digest;
+        edge.To = L"file-object-at-load:" + digest;
+        edge.Kind = L"mapped_from";
+        edge.EventCount = 1;
+        edge.FirstEventId = edge.LastEventId = id;
+        edge.ImageBacking = std::move(proof);
+        return edge;
+    }
+
+    std::wstring Statement(uint64_t id, const std::wstring& digest)
+    {
+        return L"{\"event_id\":" + mcpjson::Quote(std::to_wstring(id)) +
+            L",\"original_event_sha256\":" + mcpjson::Quote(digest) + L"}";
+    }
+
+    std::string ProtectedMessage(const std::wstring& statement)
+    {
+        return mcpjson::WideToUtf8(std::wstring(TimelineImageBackingPolicy) + L":" + statement);
+    }
+
+    std::wstring Envelope(const std::wstring& statement, const std::wstring& protection)
+    {
+        return L"{\"schema\":" + mcpjson::Quote(TimelineImageBackingPolicy) + L",\"statement\":" + statement +
+            L",\"local_protection\":" + mcpjson::Quote(protection) + L"}";
+    }
+
+    const wchar_t* ReadReceipt(const std::wstring& path, uint64_t& id, std::wstring& digest, std::wstring& receiptHash)
+    {
+        size_t bytes = 0;
+        std::wstring json, statement, seal;
+        if (!evidence_time_receipt::Read(path, json, bytes, receiptHash) || !Digest(receiptHash)) { return L"receipt_unavailable"; }
+        if (bytes != json.size() || !mcpjson::FindRawValue(json, L"statement", &statement) ||
+            !bounded_observation_json::Number(statement, L"event_id", &id) || !id ||
+            !mcpjson::GetString(statement, L"original_event_sha256", &digest) || !Digest(digest) ||
+            !mcpjson::GetString(json, L"local_protection", &seal) ||
+            statement != Statement(id, digest) || json != Envelope(statement, seal)) { return L"invalid_receipt"; }
+        return VerifyLocalStatement(ProtectedMessage(statement), seal) ? nullptr : L"local_protection_unverified";
+    }
+
+    bool ReadLineId(std::string_view header, uint64_t& id)
+    {
+        constexpr std::string_view prefix = "{\"eventId\":";
+        if (header.size() <= prefix.size() || header.substr(0, prefix.size()) != prefix) { return false; }
+        const auto* begin = header.data() + prefix.size();
+        const auto* end = header.data() + header.size();
+        const auto parsed = std::from_chars(begin, end, id);
+        return *begin != '0' && parsed.ec == std::errc{} && parsed.ptr != end && *parsed.ptr == ',';
+    }
+
+    const wchar_t* FindOriginal(SchemaArtifact& archive, uint64_t requested, const std::wstring& digest,
+        TimelineImageBackingReplay& result)
+    {
+        const std::string prefix = "{\"eventId\":" + std::to_string(requested) + ",";
+        std::array<char, 64 * 1024> block;
+        std::string header, row;
+        uint64_t last = 0, line = 1, selectedLine = 0;
+        std::optional<TimelineGraphEdge> selected;
+        const auto start = GetTickCount64();
+        for (uint64_t offset = 0; offset < archive.Bytes();)
+        {
+            const auto count = static_cast<DWORD>((std::min<uint64_t>)(block.size(), archive.Bytes() - offset));
+            DWORD got = 0;
+            if (GetTickCount64() - start >= 30000 || !approved_file::ReadAt(archive.Handle(), offset, block.data(), count, &got) ||
+                got != count) { return L"archive_read_incomplete"; }
+            offset += got;
+            std::string_view remaining(block.data(), got);
+            while (!remaining.empty())
+            {
+                const auto end = remaining.find('\n');
+                const auto part = remaining.substr(0, end);
+                // Retain only the eventId prefix of unrelated rows, even across block boundaries.
+                header.append(part.substr(0, 40 - header.size()));
+                const auto common = (std::min)(header.size(), prefix.size());
+                if (header.compare(0, common, prefix, 0, common) == 0)
+                {
+                    if (part.size() > MaxEventBytes - row.size()) { return L"source_event_too_large"; }
+                    row.append(part);
+                }
+                if (end == remaining.npos) { break; }
+                uint64_t id = 0;
+                if (!ReadLineId(header, id) || id <= last) { return L"invalid_archive_order_or_format"; }
+                last = id;
+                if (id == requested)
+                {
+                    if (RowHash(row) != digest) { return L"original_bytes_mismatch"; }
+                    selected = FromOriginal(mcpjson::Utf8ToWide(row), digest);
+                    if (!selected) { return L"unqualified_original"; }
+                    selectedLine = line;
+                }
+                ++line;
+                header.clear();
+                row.clear();
+                remaining.remove_prefix(end + 1);
+            }
+        }
+        if (!header.empty()) { return L"incomplete_final_line"; }
+        if (!selected) { return L"original_event_missing"; }
+        result.Line = selectedLine;
+        result.ArchiveSha256 = archive.Sha256;
+        result.Edge = std::move(selected);
+        return L"bound";
+    }
+}
+
+std::optional<TimelineGraphEdge> TimelineImageBackingEdge(const TimelineEvent& event)
+{
+    if (event.Origin != TimelineOrigin::KernelRing || event.Domain != L"image" ||
+        !event.Evidence.count(L"file_object") || !event.Evidence.count(L"extended_info")) { return {}; }
+    const auto json = TimelineEventToJson(event);
+    const auto bytes = mcpjson::WideToUtf8(json);
+    if (bytes.empty() || bytes.size() > MaxEventBytes) { return {}; }
+    return FromOriginal(json, RowHash(bytes));
+}
+
+std::wstring TimelineStore::SaveImageBackingReceipt(uint64_t eventId, const std::wstring& originalSha256,
+    const std::wstring& newPath) const
+{
+    TimelineEvent row;
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (Events.empty() || eventId < Events.front().EventId || eventId - Events.front().EventId >= Events.size())
+            { return L"event_not_retained"; }
+        row = Events[static_cast<size_t>(eventId - Events.front().EventId)];
+    }
+    auto edge = TimelineImageBackingEdge(row);
+    if (!edge || row.EventId != eventId) { return L"unqualified_event"; }
+    if (edge->ImageBacking->OriginalSha256 != originalSha256) { return L"original_bytes_mismatch"; }
+    const auto statement = Statement(eventId, originalSha256);
+    const auto seal = ProtectLocalStatement(ProtectedMessage(statement));
+    if (seal.empty()) { return L"local_protection_unavailable"; }
+    size_t written = 0;
+    return evidence_time_receipt::Write(newPath, Envelope(statement, seal), evidence_time_receipt::MaximumBytes, written);
+}
+
+TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlPath, const std::wstring& receiptPath)
+{
+    TimelineImageBackingReplay result;
+    uint64_t id = 0;
+    std::wstring digest, receiptHash;
+    if (const auto status = ReadReceipt(receiptPath, id, digest, receiptHash)) { result.Status = status; return result; }
+    std::filesystem::path local;
+    symbol_artifacts::Directories parents;
+    SchemaArtifact archive;
+    if (!symbol_artifacts::LocalRoot(jsonlPath, &local) || !parents.Pin(local.parent_path(), false, FILE_SHARE_READ | FILE_SHARE_WRITE) ||
+        !archive.Open(local.wstring(), MaxArchiveBytes)) { result.Status = L"archive_unavailable"; return result; }
+    result.Status = FindOriginal(archive, id, digest, result);
+    if (result.Edge) { result.ReceiptSha256 = std::move(receiptHash); }
+    return result;
+}
+
+std::wstring TimelineImageBackingReplayJson(const TimelineImageBackingReplay& result)
+{
+    std::wstring out = L"{\"schema\":\"kn.timeline_image_backing_replay.v1\",\"status\":" + mcpjson::Quote(result.Status);
+    if (result.Edge)
+    {
+        out += L",\"archive_sha256\":" + mcpjson::Quote(result.ArchiveSha256) +
+            L",\"receipt_sha256\":" + mcpjson::Quote(result.ReceiptSha256) + L",\"line\":" + std::to_wstring(result.Line);
+    }
+    return out + L",\"edge\":" + (result.Edge ? TimelineGraphEdgeToJson(*result.Edge) : L"null") + L"}";
+}

@@ -43,6 +43,8 @@ stored bytes; it does not establish that the original collector was trustworthy.
 Raw captures, local paths and private symbols are local investigation artifacts,
 not inputs to source commits or automatic public exports.
 
+The timeline can now bind an image load to its callback-time backing file object and replay that edge after exit. A durable file ID and continuity to a later KMON page still need contemporaneous identity and lifetime evidence. [Image load backing](ARCHITECTURE.md#image-loads-and-backing-file-objects)
+
 Trace/VMI adapters, broad thread-pool layouts, approved reference distribution,
 encrypted remote transport and independent corpus comparisons remain separate
 work packages below. A local fixture or replay pass does not establish those

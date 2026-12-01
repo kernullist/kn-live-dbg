@@ -48,6 +48,21 @@ selected process, thread, driver, DLL, TI record, host, file, registry key,
 service, scheduled task, WMI entity, memory/VAD transition, or snapshot-diff
 milestone.
 
+## Verify an image load against its original
+
+On current `main`, a `mapped_from` edge in `!timeline graph` identifies the file object supplied by Windows for that image load. In a session with retained image callbacks, copy the edge's decimal `first` event ID and `original_event_sha256`. Save the receipt while that event is still retained. The JSONL export must contain the same row.
+
+```text
+!timeline graph /source kernel-live /domain image
+!timeline export timeline.jsonl /jsonl
+!timeline mapped-from <decimal-event-id> <original-event-sha256> load.knimagemap
+KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
+```
+
+The receipt needs a new local file. Replay works under the issuing Windows account and machine after the debugger exits. A successful result gives the original line number, SHA-256 of both input files and the same edge as the graph. The edge identifies the reported image base, virtual image size and file-object fields in the private original. A partial-view flag qualifies the reported size. Keep both files private. A name is optional. Missing extended information, a zero backing object or a supplied timeline record leaves the load without this edge.
+
+The reader accepts a local export up to 512 MiB and a selected row up to 1 MiB. It checks the export's increasing event IDs and LF framing. An unreadable receipt, a duplicate ID, or changed source bytes produce a status and a null edge. The callback identifies the backing object at load time. Linking a later page or on-disk file ID requires additional evidence. [Image load fields](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
+
 ## Evidence Families
 
 Timeline ingestion normalizes common analyst evidence into stable keys and

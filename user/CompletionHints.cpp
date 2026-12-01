@@ -919,6 +919,7 @@ namespace
         { L"query", L"!timeline query [filters]", L"advanced: list stored events" },
         { L"targets", L"!timeline targets ti <pid> [after <boot-id> <create-filetime>]", L"advanced: list retained TI process lifetimes for this PID" },
         { L"graph", L"!timeline graph [filters]", L"advanced: relationship graph" },
+        { L"mapped-from", L"!timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>", L"save an image-load backing receipt" },
         { L"reconcile", L"!timeline reconcile snapshot ...", L"advanced: snapshot vs timeline" },
         { L"export", L"!timeline export <path> [/jsonl]", L"advanced: export the store" },
     };
@@ -1734,6 +1735,7 @@ namespace
         SCOPE(L"live", L"!timeline live on|off|status|...", L"kernel live process/image/thread callbacks", kTimelineLiveTokens),
         SCOPE(L"query", L"!timeline query [filters]", L"list stored events", kTimelineQueryTokens),
         SCOPE(L"graph", L"!timeline graph [filters]", L"relationship graph", kTimelineGraphTokens),
+        SCOPE(L"mapped-from", L"!timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>", L"save an image-load backing receipt", kHelpOnlyTokens),
         SCOPE(L"reconcile", L"!timeline reconcile snapshot ...", L"snapshot vs timeline", kTimelineReconcileTokens),
         SCOPE(L"export", L"!timeline export <path> [/jsonl]", L"export the store", kTimelineExportTokens),
     };
@@ -2247,6 +2249,10 @@ namespace
             else if (first == L"graph")
             {
                 scope = L"graph";
+            }
+            else if (first == L"mapped-from")
+            {
+                scope = L"mapped-from";
             }
             else if (first == L"reconcile")
             {

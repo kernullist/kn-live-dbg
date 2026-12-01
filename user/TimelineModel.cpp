@@ -209,6 +209,30 @@ std::wstring BuildTimelineJsonl(const std::vector<TimelineEvent>& events)
     return out;
 }
 
+std::wstring TimelineGraphEdgeToJson(const TimelineGraphEdge& edge)
+{
+    std::wstring out = L"{\"from\":" + mcpjson::Quote(edge.From);
+    out += L",\"to\":" + mcpjson::Quote(edge.To);
+    out += L",\"kind\":" + mcpjson::Quote(edge.Kind);
+    out += L",\"eventCount\":" + std::to_wstring(edge.EventCount);
+    if (edge.FirstEventId) { out += L",\"firstEventId\":" + std::to_wstring(edge.FirstEventId); }
+    if (edge.LastEventId) { out += L",\"lastEventId\":" + std::to_wstring(edge.LastEventId); }
+    if (edge.ImageBacking)
+    {
+        const auto& proof = *edge.ImageBacking;
+        out += L",\"evidence\":{\"policy\":" + mcpjson::Quote(TimelineImageBackingPolicy) + L",\"scope\":\"image_load_callback\"";
+        out += L",\"original_event_sha256\":" + mcpjson::Quote(proof.OriginalSha256);
+        out += L",\"sequence\":" + mcpjson::Quote(std::to_wstring(proof.Sequence));
+        out += L",\"timestamp_filetime\":" + mcpjson::Quote(std::to_wstring(proof.TimestampFileTime));
+        out += L",\"pid\":" + std::to_wstring(proof.ProcessId);
+        out += L",\"image_bytes\":" + mcpjson::Quote(std::to_wstring(proof.ImageBytes));
+        out += proof.PartialMap ? L",\"partial_map\":true" : L",\"partial_map\":false";
+        out += proof.SystemMode ? L",\"system_mode\":true" : L",\"system_mode\":false";
+        out += L",\"source_fields\":[\"/evidence/image_base\",\"/evidence/image_size\",\"/evidence/file_object\"]}";
+    }
+    return out + L"}";
+}
+
 std::wstring BuildTimelineGraphJson(const TimelineGraphResult& graph)
 {
     std::wstring out = L"{\"schema\":\"kn-live-dbg.timeline-graph.v1\"";
@@ -259,20 +283,7 @@ std::wstring BuildTimelineGraphJson(const TimelineGraphResult& graph)
         {
             out += L",";
         }
-        const TimelineGraphEdge& edge = graph.Edges[i];
-        out += L"{\"from\":" + mcpjson::Quote(edge.From);
-        out += L",\"to\":" + mcpjson::Quote(edge.To);
-        out += L",\"kind\":" + mcpjson::Quote(edge.Kind);
-        out += L",\"eventCount\":" + std::to_wstring(edge.EventCount);
-        if (edge.FirstEventId != 0)
-        {
-            out += L",\"firstEventId\":" + std::to_wstring(edge.FirstEventId);
-        }
-        if (edge.LastEventId != 0)
-        {
-            out += L",\"lastEventId\":" + std::to_wstring(edge.LastEventId);
-        }
-        out += L"}";
+        out += TimelineGraphEdgeToJson(graph.Edges[i]);
     }
     out += L"]}";
     return out;

@@ -131,6 +131,7 @@ public:
     TimelineStats GetStats() const;
     TimelineStats GetStats(TimelineScanBudget* budget) const;
     bool ExportJsonl(const std::wstring& path, std::wstring* error) const;
+    std::wstring SaveImageBackingReceipt(uint64_t eventId, const std::wstring& originalSha256, const std::wstring& newPath) const;
 
     // TI recent-mode cursor for callers that want to pull only unprocessed
     // ring records instead of cloning the entire TI ring every update.

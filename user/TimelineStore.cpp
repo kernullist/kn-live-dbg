@@ -1,4 +1,5 @@
 #include "TimelineStore.h"
+#include "TimelineImageBacking.h"
 #include "DeviceClient.h"
 #include "../shared/KnLiveDbgIoctl.h"
 #include "ObservationWindows.h"
@@ -2413,6 +2414,16 @@ namespace
         AddGraphNode(nodes, &eventNodes, L"source", sourceLabel);
         AddGraphNode(nodes, &eventNodes, L"domain", domainLabel);
         AddGraphEdge(edges, &eventEdges, sourceId, domainId, L"source-domain", event.EventId);
+
+        if (auto backing = TimelineImageBackingEdge(event))
+        {
+            const auto& digest = backing->ImageBacking->OriginalSha256;
+            AddGraphNode(nodes, &eventNodes, L"image-mapping", digest);
+            AddGraphNode(nodes, &eventNodes, L"file-object-at-load", digest);
+            AddGraphEdge(edges, &eventEdges, sourceId, backing->From, L"source-observes-mapping", event.EventId);
+            const auto key = backing->From + L"\n" + backing->To + L"\n" + backing->Kind;
+            edges->emplace(key, std::move(*backing));
+        }
 
         std::wstring processId;
         if (event.ProcessId != 0)

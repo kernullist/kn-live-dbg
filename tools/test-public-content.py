@@ -19,6 +19,28 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_timeline_image_backing(self):
+        self.assertTrue(AUDIT.inspect("event.knimagemap", b""))
+        digest = "ab" * 32
+        samples = [
+            json.dumps(dict(schema="kn.timeline_image_backing.v1")),
+            json.dumps(dict(schema="kn.timeline_image_backing_replay.v1")),
+            json.dumps(dict(original_event_sha256=digest)),
+            json.dumps(dict(file_object="example", image_base="example", image_size="example")),
+            json.dumps(dict(to="file-object-at-load:" + digest)),
+            json.dumps(dict(kind="image-mapping", label=digest)),
+            "  node kind=image-mapping label=" + digest,
+            "  edge kind=mapped_from from=image-mapping:" + digest,
+            "  edge kind=source-observes-mapping from=source:kernel-live to=image-mapping:" + digest,
+        ]
+        for sample in samples:
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for prefix in ("", "report\n"):
+                    with self.subTest(sample=sample, encoding=encoding, prefix=prefix):
+                        rules = {item["rule"] for item in AUDIT.inspect("renamed.txt", (prefix + sample).encode(encoding))}
+                        self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use kn.timeline_image_backing.v1 for mapped_from."))
+
     def test_inventory_checkpoints_and_build_reports(self):
         for schema in AUDIT.INVENTORY_WORK_SCHEMAS:
             record = json.dumps(dict(offset="0", schema=schema))

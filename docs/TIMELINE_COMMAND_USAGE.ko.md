@@ -46,6 +46,21 @@ process/thread/driver/DLL/TI record, host, file, registry key, service, schedule
 task, WMI entity, memory/VAD transition, snapshot-diff milestone 주변 related event도
 함께 보여준다.
 
+## 이미지 로드 원본 검증
+
+현재 `main`에서 `!timeline graph`의 `mapped_from` 간선은 Windows가 해당 이미지 로드 시점에 제공한 backing 파일 객체를 가리킨다. 그래프에서 `first`에 표시된 10진 이벤트 ID와 `original_event_sha256`을 복사한다. 이벤트가 저장소에 남아 있을 때 영수증을 만들고 같은 행이 들어 있는 JSONL을 보관한다.
+
+```text
+!timeline graph /source kernel-live /domain image
+!timeline export timeline.jsonl /jsonl
+!timeline mapped-from <decimal-event-id> <original-event-sha256> load.knimagemap
+KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
+```
+
+영수증은 새 로컬 파일에 저장한다. 디버거를 종료한 뒤에도 발급한 Windows 계정과 PC에서 재검증할 수 있다. 성공 결과에는 원본 줄 번호, 두 입력 파일의 SHA-256, 그래프와 동일한 간선이 들어 있다. 비공개 원본에는 콜백이 보고한 이미지 기준 주소, 이미지의 가상 크기, backing 객체 값이 들어 있다. 부분 매핑 여부와 시스템 이미지 여부도 함께 확인한다. 경로명이 없는 로드도 검증할 수 있다. 확장 정보나 파일 객체가 없거나 외부에서 입력된 행이면 간선이 생성되지 않는다.
+
+오프라인 입력 한도는 JSONL 512 MiB, 선택한 행 1 MiB다. 내보낸 파일의 이벤트 ID 순서와 LF 줄 구분을 확인한다. ID가 중복되거나 원본이 변경되거나 영수증을 읽을 수 없으면 상태와 빈 간선을 반환한다. 이후 시점의 메모리 페이지 또는 디스크 파일 ID와 연결하려면 별도 증거가 필요하다. [Windows 이미지 로드 필드](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_image_info)
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship
