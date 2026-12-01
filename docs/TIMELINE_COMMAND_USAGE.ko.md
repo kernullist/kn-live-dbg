@@ -75,6 +75,8 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 
 조회가 `unfulfilled`이면 같은 인수에 `/kmon-query-inputs`를 사용해 세 파일의 읽기 결과를 확인한다. `file_bytes`는 열린 파일에서 확인한 크기이고 `bytes_read`는 실제로 읽은 바이트 수다. 빈 파일, 파일 없음, 크기 한도 초과, 선행 검증 실패로 읽지 않은 경우를 구분할 수 있다. 크기 한도를 넘은 파일을 보관할 때는 해당 파일의 SHA-256을 별도로 제공한다. [입력별 조회 명령](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
 
+파일 잠금이 풀렸거나 크기 한도로 건너뛴 원본을 보관할 수 없으면, 당시 실패한 파일을 `--retain-read-gap`으로 지정한다. 예를 들어 번들을 읽고 매핑 영수증에서 오류 32가 났다면 `mapping`을 지정하고 번들까지 보관한다. 재생 결과 `partially_reproduced`의 `read_gap`에서 당시 오류와 재생 시의 파일 없음 결과를 각각 확인할 수 있다. 두 출력은 해당 영수증 바깥의 모든 바이트가 일치해야 한다. [원래의 읽기 실패 보존](COMMAND_REFERENCE.md#preserve-a-historical-kmon-read-failure)
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship

@@ -1195,13 +1195,32 @@ if ($LASTEXITCODE -ne 0) { throw $read.reason }
 $read.observation.kmon_process_context | Select-Object status, reason, page_backing_established
 ```
 
-Keep the archive and comparison digests separately. Replay uses only the archived evidence and requires byte-identical native output, including any named IAT comparison. An unnamed, null IAT result cannot identify the separate export selector. A KMON outcome of `contradicted` or `unfulfilled` can reproduce successfully. A missing receipt digest records a gap in what the original reader could verify. If native output differs, exit 1 reports the historical KMON status and the current status and reason when available. Successful verification of locally protected statements requires the issuing Windows account and machine. [Archive format](ARCHITECTURE.md#private-kmon-comparison-archives)
+Keep the archive and comparison digests separately. By default, replay requires byte-identical native output from the archived evidence, including any named IAT comparison. An unnamed, null IAT result cannot identify the separate export selector. A KMON outcome of `contradicted` or `unfulfilled` can reproduce successfully. A missing receipt digest records a gap in what the original reader could verify. If native output differs, exit 1 reports the historical KMON status and the current status and reason when available. Successful verification of locally protected statements requires the issuing Windows account and machine. [Archive format](ARCHITECTURE.md#private-kmon-comparison-archives)
 
-For a `/kmon-query-inputs` comparison, capture the raw stdout with that same option in the first example. Supply a cited empty file as an input. For a `size_limit_exceeded` entry, supply the file and its independently recorded physical digest using `--bundle-sha256`, `--mapping-sha256` or `--allocation-sha256`. The archive can hold up to 8 MiB for such a bundle and 64 KiB for each receipt. Its `retained_unread_sha256` identifies these separately supplied bytes. Replay still records zero native bytes read for that role. An input above the retention limit, or a historical sharing conflict that cannot be reproduced, prevents publication. A differing input observation appears in `different_input_reads` when the reader reports both sets of inputs. [Native input observations](#check-which-kmon-input-files-the-reader-could-read)
+For a `/kmon-query-inputs` comparison, capture the raw stdout with that same option in the first example. Supply a cited empty file as an input. For a `size_limit_exceeded` entry, supply the file and its independently recorded physical digest using `--bundle-sha256`, `--mapping-sha256` or `--allocation-sha256`. The archive can hold up to 8 MiB for such a bundle and 64 KiB for each receipt. Its `retained_unread_sha256` identifies these separately supplied bytes. Replay still records zero native bytes read for that role. An input above the retention limit or a historical sharing conflict prevents exact replay. A differing input observation appears in `different_input_reads` when the reader reports both sets of inputs. [Native input observations](#check-which-kmon-input-files-the-reader-could-read)
 
 If packing stops before publication, select its `.knqueryarchive.pending-<32 hex digits>` file in the destination store and record its SHA-256 after the writer exits. Run `recover` with the same checks, `--pending $pending --pending-sha256 $pendingPin --out $archive` and the original files for incomplete members. Fully retained members can be recovered after their source files disappear. A partial header needs all cited inputs. If the recovery reader differs from the packing reader, also pass the original `--packing-reader-sha256`. Recovery checks the existing prefix and reproduces the comparison before appending any bytes. [Windows validation](VALIDATION.md#private-kmon-comparison-archives)
 
 If the archiver stopped while the native reader was using a `.knquery-replay-<32 hex digits>` directory, select that directory as `$stoppedReplay`. Once you have a verified archive, run `python -B tools/archive-kmon-process-query.py discard-replay @checks --archive $archive --archive-sha256 $saved.archive_sha256 --private-workspace $privateStore --scratch $stoppedReplay`. This reproduces the archived comparison before removing its temporary copies. It accepts an incomplete copy only if its bytes match the start of the archived member. A live reader, another comparison, an unexpected entry or a changed copy prevents cleanup. The response gives the number of copies and bytes removed.
+
+#### Preserve a historical KMON read failure
+
+Use `--retain-read-gap` when a `/kmon-query-inputs` comparison stopped before reading any bytes from one KMON file. The supported observations are `open_failed` with error 32, `read_failed` with error 33, `directory_rejected`, `parent_unavailable` with error 2 or 3, and `size_limit_exceeded`. Choose the role shown in the original receipt. Supply the image sources and each KMON file the reader successfully read before it stopped. Omit the unread file, its digest and the later inputs. Keep the independently recorded SHA-256 of the original stdout.
+
+In this example the bundle was read successfully and a sharing conflict prevented the mapping receipt from opening. `$comparison` holds the original native stdout from that attempt. Use an initialized private store and the same `$checks` as above with this comparison's digest.
+
+```powershell
+$gapArchive = Join-Path $privateStore 'mapping-read-gap.knqueryarchive'
+$gap = @('--retain-read-gap', 'mapping')
+$members = @('--comparison', $comparison, '--source', $report, '--recipe', $recipe, '--reference', $reference, '--bundle', $bundle)
+$saved = python -B tools/archive-kmon-process-query.py pack @checks @gap @members --out $gapArchive | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $saved.reason }
+$read = python -B tools/archive-kmon-process-query.py replay @checks @gap --archive $gapArchive --archive-sha256 $saved.archive_sha256 --private-workspace $privateStore | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $read.reason }
+$read | Select-Object status, read_gap
+```
+
+`pack` returns `archived_with_gap`. `replay` returns `partially_reproduced`. The original stdout is stored verbatim and its decoded report is in `historical_observation`. Under `read_gap`, `historical_read` identifies the original failure and `replay_read` records the fresh reader's file-missing result. `replay_stdout_sha256` identifies the fresh native output. Every byte outside that one receipt must match, including both other input receipts and the image and IAT results. The original file's contents remain unknown. Pass the same role to `recover` and `discard-replay` for this archive. [Archive validation](VALIDATION.md#historical-kmon-read-failures)
 
 ### Read a loaded import slot from a user minidump
 

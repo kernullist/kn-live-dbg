@@ -27,6 +27,9 @@ LIMITS = dict(comparison=4 * MIB, source=4 * MIB, recipe=4 * MIB, reference=64 *
               bundle=2 * MIB, mapping=12 * 1024, allocation=12 * 1024)
 MAGIC = b"KNKQARC1"
 READS_MAGIC = b"KNKQARC2"
+GAP_MAGIC = b"KNKQARC3"
+# The archive flags bind the selected role above the low EFS bit.
+GAP_ROLES = (None, "bundle", "mapping", "allocation")
 # A file refused by the native size check may be retained under a separate, operator-supplied pin.
 RETENTION_LIMITS = dict(LIMITS, bundle=8 * MIB, mapping=64 * 1024, allocation=64 * 1024)
 EMPTY_SHA = hashlib.sha256(b"").hexdigest()
@@ -37,18 +40,25 @@ PENDING = ".knqueryarchive.pending-"
 DECODE = runpy.run_path(str(Path(__file__).with_name("evaluate-corpus.py")))["decode_document"]
 
 
-def header_bytes(blobs, require_efs, reader, detailed):
+def header_bytes(blobs, require_efs, reader, detailed, gap):
     fields = []
     for role in LIMITS:
         data = blobs[role]
         fields.extend((len(data), hashlib.sha256(data).digest()) if data is not None else (0, bytes(32)))
-    return HEADER.pack(READS_MAGIC if detailed else MAGIC, int(require_efs), bytes.fromhex(reader), *fields)
+    magic = READS_MAGIC if detailed else MAGIC
+    if gap:
+        magic = GAP_MAGIC
+    flags = (GAP_ROLES.index(gap) << 1) | int(require_efs)
+    return HEADER.pack(magic, flags, bytes.fromhex(reader), *fields)
 
 
-def parse_header(raw):
+def parse_header(raw, gap):
     magic, flags, reader, *fields = HEADER.unpack(raw)
-    check(magic in (MAGIC, READS_MAGIC) and flags in (0, 1), "invalid query archive header")
-    detailed = magic == READS_MAGIC
+    role_index = flags >> 1
+    check((magic == GAP_MAGIC and 0 < role_index < len(GAP_ROLES)) or
+          (magic in (MAGIC, READS_MAGIC) and role_index == 0), "invalid query archive header")
+    check(GAP_ROLES[role_index] == gap, "archive read gap differs from the selected role")
+    detailed = magic != MAGIC
     entries = {}
     for index, (role, maximum) in enumerate((RETENTION_LIMITS if detailed else LIMITS).items()):
         size, pin = fields[2 * index:2 * index + 2]
@@ -56,7 +66,29 @@ def parse_header(raw):
         check(size <= maximum and (size or pin == bytes(32) or empty_file), "invalid query archive member extent")
         entries[role] = size, pin.hex()
     check(entries["comparison"][0] and entries["source"][0], "archive lacks the original comparison or image report")
-    return bool(flags), reader.hex(), entries, detailed
+    return bool(flags & 1), reader.hex(), entries, detailed
+
+
+def historical_failure(context, role):
+    """Only zero-transfer failures with no recorded file hash may remain historical."""
+    check(context["status"] == "unfulfilled" and context["query"] is None and context["edge"] is None and
+          context["page_backing_established"] is False, "read gap requires an unfulfilled comparison without a query or edge")
+    row = context["input_reads"][role]
+    status, size, error = row["status"], row["file_bytes"], row["win32_error"]
+    limit = LIMITS[role]
+    if status in ("size_limit_exceeded", "read_failed"):
+        check(isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,18}", size), "invalid historical read size")
+        length = int(size)
+        if status == "size_limit_exceeded":
+            valid = limit < length <= (1 << 63) - 1 and error is None
+        else:
+            valid = length <= limit and error == "33"
+    else:
+        valid = size is None and (status, error) in (("open_failed", "32"), ("directory_rejected", None),
+                                                     ("parent_unavailable", "2"), ("parent_unavailable", "3"))
+    expected = dict(status=status, limit_bytes=str(limit), file_bytes=size, bytes_read="0", win32_error=error, bytes_sha256=None)
+    check(valid and row == expected and context[KMON_PINS[role]] == "", "unsupported historical read gap")
+    return expected
 
 
 def read_inputs(args, files, protection, *, prefix=None, entries=None, detailed=None):
@@ -101,6 +133,8 @@ def read_inputs(args, files, protection, *, prefix=None, entries=None, detailed=
           context["schema"] == "kn.kmon_process_image_context.v1" and
           context["status"] in ("supported", "contradicted", "unfulfilled"), "expected an original replayed KMON comparison")
     reads = context.get("input_reads")
+    gap = args.retain_read_gap
+    check(gap is None or isinstance(reads, dict), "read gap requires native input receipts")
     check(detailed is None or detailed == ("input_reads" in context), "archive version disagrees with the original input receipts")
     if "input_reads" in context:
         check(isinstance(reads, dict) and reads.get("schema") == "kn.kmon_query_input_reads.v1", "invalid native input receipts")
@@ -116,6 +150,10 @@ def read_inputs(args, files, protection, *, prefix=None, entries=None, detailed=
         pin = context[field]
         check(type(pin) is str, "invalid KMON source digest")
         supplied = getattr(args, role + "_sha256", None)
+        if role == gap:
+            check(not pin and supplied is None, "unread gap cannot take a file digest")
+            member(role, present=False)
+            continue
         measured = None
         limit = LIMITS[role]
         if reads is not None:
@@ -141,7 +179,7 @@ def unread_digests(original, blobs):
     reads = original["kmon_process_context"].get("input_reads")
     if reads is None:
         return {}
-    pins = {role: sha(blobs[role]) for role in KMON_PINS if reads[role]["status"] == "size_limit_exceeded"}
+    pins = {role: sha(blobs[role]) for role in KMON_PINS if reads[role]["status"] == "size_limit_exceeded" and blobs[role] is not None}
     return dict(retained_unread_sha256=pins)
 
 
@@ -167,7 +205,26 @@ class NativeMismatch(ValueError):
             pass
 
 
-def reproduce(files, program, workspace, protection, blobs, original, reference):
+def verify_read_gap(original, comparison, current_stdout, role):
+    historical = historical_failure(original["kmon_process_context"], role)
+    current = DECODE(current_stdout)["kmon_process_context"]["input_reads"]
+    missing = dict(status="attributes_failed", limit_bytes=str(LIMITS[role]), file_bytes=None,
+                   bytes_read="0", win32_error="2", bytes_sha256=None)
+    check(current[role] == missing, "reader did not observe the omitted input as missing")
+    # Substitute only the receipt at its native position. Preserve every byte outside it,
+    # including the image, any IAT result, the remaining receipts and the final newline.
+    def section(reads):
+        return b'"input_reads":' + encoded(reads).removesuffix(b"\n")
+    block = section(current)
+    historical_block = section({**current, role: historical})
+    check(current_stdout.count(block) == 1 and current_stdout.replace(block, historical_block, 1) == comparison,
+          "native output differs outside the selected historical read receipt")
+    return dict(read_gap=dict(role=role, pointer="/kmon_process_context/input_reads/" + role,
+                              historical_read=historical, replay_read=current[role], replay_stdout_sha256=sha(current_stdout),
+                              matching_input_roles=[other for other in KMON_PINS if other != role]))
+
+
+def reproduce(files, program, workspace, protection, blobs, original, reference, gap):
     with private_workspace(files, workspace, protection, blobs, reference) as work, ExitStack() as leases:
         case = work / "image"
         case.mkdir()
@@ -191,8 +248,11 @@ def reproduce(files, program, workspace, protection, blobs, original, reference)
         query = "/kmon-query-inputs" if "input_reads" in original["kmon_process_context"] else "/kmon-query"
         result = native_result(program, "replay-image-source", paths["source"], original["report_sha256"],
                                *options, query, paths["bundle"], work)
+        if result.returncode == 0 and gap:
+            return verify_read_gap(original, blobs["comparison"], result.stdout, gap)
         if result.returncode != 0 or result.stdout != blobs["comparison"]:
             raise NativeMismatch(original, result)
+        return {}
 
 
 def residual(stream, sections):
@@ -231,18 +291,19 @@ def seal_comparison(args, files, program, workspace, protection):
             raw = pending.read(HEADER.size)
             reader = args.packing_reader_sha256 or reader
             if len(raw) == HEADER.size:
-                efs, recorded_reader, entries, detailed = parse_header(raw)
+                efs, recorded_reader, entries, detailed = parse_header(raw, args.retain_read_gap)
                 check(reader == recorded_reader and efs == protection["efs_required"], "pending reader or private policy differs")
         blobs, original, reference = read_inputs(args, files, protection, prefix=pending, entries=entries, detailed=detailed)
-        reproduce(files, program, workspace, protection, blobs, original, reference)
-        header = header_bytes(blobs, protection["efs_required"], reader, "input_reads" in original["kmon_process_context"])
+        verification = reproduce(files, program, workspace, protection, blobs, original, reference, args.retain_read_gap)
+        header = header_bytes(blobs, protection["efs_required"], reader, "input_reads" in original["kmon_process_context"], args.retain_read_gap)
         sections = [header, *(blobs[role] for role in LIMITS if blobs[role] is not None)]
         archive_hash = hashlib.sha256()
         for data in sections:
             archive_hash.update(data)
         result = dict(archive_sha256=archive_hash.hexdigest(), packing_reader_sha256=reader, archive_requires_efs=protection["efs_required"],
                       recipe_file_sha256=sha(blobs["recipe"]) if reference else None,
-                      member_count=len(sections) - 1, comparison_status=original["kmon_process_context"]["status"], **unread_digests(original, blobs))
+                      member_count=len(sections) - 1, comparison_status=original["kmon_process_context"]["status"],
+                      **unread_digests(original, blobs), **verification)
 
         def write(stream, parts):
             for data in parts:
@@ -264,17 +325,18 @@ def replay(args, files, program, workspace, protection):
         size = os.fstat(archive.fileno()).st_size
         check(HEADER.size < size <= MAXIMUM and file_hash(archive) == args.archive_sha256, "archive size or pin mismatch")
         archive.seek(0)
-        efs, reader, entries, detailed = parse_header(archive.read(HEADER.size))
+        efs, reader, entries, detailed = parse_header(archive.read(HEADER.size), args.retain_read_gap)
         check(HEADER.size + sum(n for n, _ in entries.values()) == size, "archive extent mismatch")
         check(protection["efs_required"] or not (efs or encrypted(files, archive)), "workspace would drop archive encryption")
         blobs, original, reference = read_inputs(args, files, protection, prefix=archive, entries=entries, detailed=detailed)
-        reproduce(files, program, workspace, protection, blobs, original, reference)
+        verification = reproduce(files, program, workspace, protection, blobs, original, reference, args.retain_read_gap)
         if args.command == "discard-replay":
             cleared = discard_workspace(files, workspace, local_path(args.scratch), protection, blobs, reference)
-            return dict(cleared, archive_sha256=args.archive_sha256, comparison_status=original["kmon_process_context"]["status"])
+            return dict(cleared, archive_sha256=args.archive_sha256, comparison_status=original["kmon_process_context"]["status"], **verification)
+        observation = dict(historical_observation=original) if args.retain_read_gap else dict(observation=original)
         return dict(archive_sha256=args.archive_sha256, packing_reader_sha256=reader, archive_requires_efs=efs,
                     recipe_file_sha256=sha(blobs["recipe"]) if reference else None,
-                    member_count=sum(data is not None for data in blobs.values()), observation=original, **unread_digests(original, blobs))
+                    member_count=sum(data is not None for data in blobs.values()), **observation, **unread_digests(original, blobs), **verification)
 
 
 def safe_sinks(argv):
@@ -306,6 +368,8 @@ def main(argv):
         op.add_argument("--debugger-sha256", required=True)
         op.add_argument("--comparison-sha256", required=True, help="independent digest of the original native stdout")
         op.add_argument("--recipe-sha256", help="independent digest of the complete recipe file, including its wrapper")
+        op.add_argument("--retain-read-gap", choices=GAP_ROLES[1:],
+                        help="retain one original zero-byte failure and require identical native output outside its input receipt")
         for role in KMON_PINS:
             op.add_argument("--" + role + "-sha256", help="independent physical digest if the native reader skipped the " + role + " bytes")
         if name in ("replay", "discard-replay"):
@@ -348,7 +412,10 @@ def main(argv):
             protection = verified_protection(DECODE(private.stdout))
             action = replay if reading else seal_comparison
             report.update(action(args, files, program, workspace, protection))
-        report.update(status={"pack": "archived", "recover": "recovered", "replay": "reproduced", "discard-replay": "discarded"}[args.command],
+        statuses = {"pack": "archived", "recover": "recovered", "replay": "reproduced", "discard-replay": "discarded"}
+        if args.retain_read_gap:
+            statuses.update(pack="archived_with_gap", recover="recovered_with_gap", replay="partially_reproduced")
+        report.update(status=statuses[args.command],
                       comparison_sha256=args.comparison_sha256, debugger_sha256=args.debugger_sha256)
     except OutputCollision:
         return 2

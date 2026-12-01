@@ -16,7 +16,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNKQARC1", b"KNKQARC2", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
+PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
 PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
@@ -418,6 +418,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backi
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
                     '"kmon_process_context"', '"bundle_boot_pointer"', '"creation_filetime"', "allocation-query:",
                     '"input_reads"', '"retained_unread_sha256"', '"different_input_reads"', '"limit_bytes"',
+                    '"read_gap"', '"historical_observation"', '"historical_read"', '"replay_read"', '"replay_stdout_sha256"', '"matching_input_roles"',
                     '"recipe_file_sha256"', '"comparison_sha256"', '"historical_context_status"', '"current_context_status"', '"removed_copy_files"',
                     '"lastPositiveTiSessionLoss"', '"readEarlierGeneration"', '"ti_session_loss_generation"',
                     '"ti_session_loss_status"', '"ti_read_earlier_generation"',
@@ -456,6 +457,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("kmon_process_context",), ("bundle_boot_pointer",), ("boot_id", "pid", "creation_filetime", "state"),
     ("input_reads",), ("retained_unread_sha256",), ("different_input_reads",), ("limit_bytes", "file_bytes", "bytes_read", "win32_error"),
+    ("read_gap",), ("historical_observation",), ("historical_read",), ("replay_read",), ("replay_stdout_sha256",), ("matching_input_roles",),
     ("primary_image_file",), ("original_file_identity", "status_domain", "step"), ("original_event_sha256",), ("file_object", "image_base", "image_size"),
     ("archived_attempts", "archived_claims"), ("report_committed", "capture_status"), ("committed_source_report_path",),
     ("retained_collection_id", "active_copies"), ("report_sha256", "claim_file_sha256"),

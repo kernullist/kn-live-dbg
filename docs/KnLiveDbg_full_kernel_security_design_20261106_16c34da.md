@@ -608,6 +608,8 @@ P06과 P07은 이 대조 결과를 이미지·KMON 수집 디렉터리와 독립
 
 P02·P06·P07의 KMON 대조에서 `/kmon-query-inputs`는 번들과 영수증 두 건을 읽은 순서대로 각 파일의 크기, 실제 전송량, Win32 오류와 원본 해시를 기록한다. 빈 파일과 파일 없음이 구별되며, 선행 자료가 검증되지 않아 열지 않은 영수증도 결과에 남는다. 크기 한도로 읽지 않은 파일은 별도로 기록한 해시를 확인한 뒤 보관하고, 재생 시 당시의 읽기 한도를 다시 적용한다. [파일별 읽기 결과](COMMAND_REFERENCE.md#check-which-kmon-input-files-the-reader-could-read)
 
+원본에 전송량 0으로 남은 파일 잠금이나 크기 한도 때문에 당시 판독을 그대로 재현할 수 없을 때도, 해당 입력을 명시하면 원래의 실패 영수증과 그 전에 읽은 증거를 함께 보관할 수 있다. 보관본은 원본 표준 출력의 해시, 실패한 파일의 역할, 재생 시 파일이 없었던 결과를 구분해 제공한다. 그 영수증 한 건을 제외한 모든 출력 바이트가 일치해야 `partially_reproduced`가 된다. 읽지 못한 파일의 내용과 해당 페이지의 파일 소속은 미확인 상태로 남는다. [실패 영수증 보관 및 검증](COMMAND_REFERENCE.md#preserve-a-historical-kmon-read-failure)
+
 ### 12.5. 사건의 상태와 설명
 
 사건은 `open → investigating → supported/refuted/inconclusive → archived`로 관리하되 새 반증으로 다시 열 수 있다. 원본 사실은 불변이고 해석은 policy version별로 추가한다. 사용자가 “왜 이 드라이버가 관련됐는가?”를 물으면 경로를 이루는 모든 간선의 evidence ID·시각·신뢰 제약을 반환한다.
