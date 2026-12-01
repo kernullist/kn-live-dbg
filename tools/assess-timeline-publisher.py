@@ -13,6 +13,7 @@ from image_approval_policy import DECODE
 from owned_module_benchmark import encoded, sha
 import publisher_history
 import timeline_deployment
+import timeline_windows_signature
 from retained_corpus import OutputCollision, visit_original
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 from windows_private_archive import held
@@ -117,19 +118,23 @@ def retained_member(stream, package):
     return facts, (offset, length), same_edge
 
 
-def assess(args, stack):
-    try:
-        import publisher_truth as publisher
-    except (ImportError, ValueError):
-        raise Rejected("publisher_verifier_unavailable") from None
-    program, archive, envelope = map(local_path, (args.debugger, args.archive, args.publisher_reference))
+def assess(args, stack, *, windows=False):
+    if windows:
+        program, archive = map(local_path, (args.debugger, args.archive))
+    else:
+        try:
+            import publisher_truth as publisher
+        except (ImportError, ValueError):
+            raise Rejected("publisher_verifier_unavailable") from None
+        program, archive, envelope = map(local_path, (args.debugger, args.archive, args.publisher_reference))
     require(program.suffix.lower() == ".exe" and archive.suffix.lower() == ".kntimeline", "invalid_input_name")
-    reader_pin, case_pin, metadata_pin, root_pin = map(digest, (args.debugger_sha256, args.package_sha256,
-                                                               args.publisher_reference_sha256, args.trusted_root_sha256))
-    target = publisher.target_name(args.target)
-    instant = publisher.verification_time(args.verification_time)
-    floor = publisher.root_version_floor(args.minimum_root_version)
-    checkpoint = digest(args.previous_checkpoint_sha256) if args.previous_checkpoint_sha256 is not None else None
+    reader_pin, case_pin = map(digest, (args.debugger_sha256, args.package_sha256))
+    if not windows:
+        metadata_pin, root_pin = map(digest, (args.publisher_reference_sha256, args.trusted_root_sha256))
+        target = publisher.target_name(args.target)
+        instant = publisher.verification_time(args.verification_time)
+        floor = publisher.root_version_floor(args.minimum_root_version)
+        checkpoint = digest(args.previous_checkpoint_sha256) if args.previous_checkpoint_sha256 is not None else None
     files = WindowsFiles()
 
     def lease(path):
@@ -146,6 +151,8 @@ def assess(args, stack):
     native = replay(program, archive, case_pin)
     require(file_hash(case) == case_pin, "held_package_pin_mismatch")
     facts, extent, stream_edge = retained_member(case, native)
+    if windows:
+        return timeline_windows_signature.assess(args, reader_pin, case_pin, case, marker, facts, extent, stream_edge)
     result = dict(schema=SCHEMA, status="unresolved", reference_trust="R-retained", debugger_sha256=reader_pin,
                   package_sha256=case_pin, publisher_reference_sha256=metadata_pin, trusted_root_sha256=root_pin,
                   verification_time=args.verification_time, target_path=target, minimum_root_version=floor,
@@ -192,24 +199,35 @@ def main(argv):
     paths = guarded_paths(argv)
     if not outputs_safe(paths):
         return 2
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    windows = bool(argv and argv[0] == "windows-signature")
+    if windows:
+        parser = argparse.ArgumentParser(prog=os.path.basename(__file__) + " windows-signature",
+                                         description=timeline_windows_signature.__doc__, allow_abbrev=False)
+    else:
+        parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                         epilog="For Windows PE signing evidence, use windows-signature --help.")
     for flag, help_text in (
             ("--debugger", "installed Windows KnLiveDbg executable"), ("--debugger-sha256", "trusted executable SHA-256"),
-            ("--archive", "single image-load .kntimeline in a private store"), ("--package-sha256", "retained archive SHA-256"),
-            ("--publisher-reference", "offline TUF reference envelope or publisher history"),
-            ("--publisher-reference-sha256", "retained envelope or history SHA-256"),
-            ("--trusted-root-sha256", "independently obtained publisher trust anchor SHA-256"),
-            ("--target", "exact publisher target path"), ("--verification-time", "metadata evaluation UTC, YYYYMMDDTHHMMSSZ")):
+            ("--archive", "single image-load .kntimeline in a private store"), ("--package-sha256", "retained archive SHA-256")):
         parser.add_argument(flag, required=True, help=help_text)
-    parser.add_argument("--minimum-root-version", help="lowest accepted terminal publisher root version")
-    parser.add_argument("--previous-checkpoint-sha256", help="previous publisher history checkpoint retained independently")
-    timeline_deployment.add_arguments(parser)
-    args = parser.parse_args(argv)
-    deployment = timeline_deployment.requested(args, parser)
-    schema = timeline_deployment.SCHEMA if deployment else SCHEMA
+    if windows:
+        args = timeline_windows_signature.arguments(parser, argv[1:])
+        schema = timeline_windows_signature.SCHEMA
+    else:
+        for flag, help_text in (
+                ("--publisher-reference", "offline TUF reference envelope or publisher history"),
+                ("--publisher-reference-sha256", "retained envelope or history SHA-256"),
+                ("--trusted-root-sha256", "independently obtained publisher trust anchor SHA-256"),
+                ("--target", "exact publisher target path"), ("--verification-time", "metadata evaluation UTC, YYYYMMDDTHHMMSSZ")):
+            parser.add_argument(flag, required=True, help=help_text)
+        parser.add_argument("--minimum-root-version", help="lowest accepted terminal publisher root version")
+        parser.add_argument("--previous-checkpoint-sha256", help="previous publisher history checkpoint retained independently")
+        timeline_deployment.add_arguments(parser)
+        args = parser.parse_args(argv)
+        schema = timeline_deployment.SCHEMA if timeline_deployment.requested(args, parser) else SCHEMA
     with ExitStack() as stack:
         try:
-            result, code = assess(args, stack)
+            result, code = assess(args, stack, windows=windows)
         except OutputCollision:
             return 2
         except Rejected as exc:

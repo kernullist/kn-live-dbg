@@ -24,14 +24,14 @@ AT = "20240201T000000Z"
 TARGET = "windows/stable/component.dll"
 
 
-def capture(cli, fixture, root, ids, *, encrypted=False, separate=None):
+def capture(cli, fixture, root, ids, *, encrypted=False, separate=None, image=None):
     root.mkdir()
     source, origin, packing, restored = (root / name for name in ("source", "capture store", "packing store", "restored store"))
     source.mkdir()
     for directory in (origin, packing, restored):
         archive["retained"]["initialize"](cli, directory, encrypted)
     first = source / "first.dll"
-    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", first)
+    shutil.copyfile(image if image is not None else Path(os.environ["SystemRoot"]) / "System32" / "version.dll", first)
     data = first.read_bytes()
     os.link(first, source / "alias.dll")
     shutil.copyfile(first, source / "copy.dll")

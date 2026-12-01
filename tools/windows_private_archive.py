@@ -224,21 +224,23 @@ def verify_pending_file(files, stream, protection):
         check(descriptor_text(actual) == descriptor_text(expected), "pending archive owner or ACL changed")
 
 
-def create_private_handle(files, path, protection):
+def create_private_handle(files, path, protection, *, delete_on_close=False):
     with archive_descriptor(protection) as descriptor:
         security = SecurityAttributes(c.sizeof(SecurityAttributes), descriptor, False)
         # GENERIC_READ | GENERIC_WRITE | DELETE, no sharing, CREATE_NEW.
-        handle = files.create(str(path), 0xc0010000, 0, c.byref(security), 1, 0x80, None)
+        flags = 0x80 | (0x04000000 if delete_on_close else 0)  # FILE_FLAG_DELETE_ON_CLOSE
+        handle = files.create(str(path), 0xc0010000, 0, c.byref(security), 1, flags, None)
     if handle == c.c_void_p(-1).value:
         raise c.WinError(c.get_last_error())
     return handle
 
 
 @contextmanager
-def private_archive_stream(files, path, protection, *, create=False):
+def private_archive_stream(files, path, protection, *, create=False, temporary=False):
     import msvcrt
-    if create:
-        handle = create_private_handle(files, path, protection)
+    if create or temporary:
+        # A temporary file is always new and Windows removes it when the last handle closes.
+        handle = create_private_handle(files, path, protection, delete_on_close=temporary)
     else:
         # Open the reparse point itself, with no sharing. Recovery never truncates a candidate.
         handle = files.create(str(path), 0xc0010000, 0, None, 3, 0x00200000 | 0x00100000, None)

@@ -158,6 +158,27 @@ The deployment authority puts `kn_image_deployment` in the target's signed `cust
 
 Deployment metadata uses the release evaluation time by default. Supply `--deployment-verification-time` to use another UTC instant, `--deployment-minimum-root-version` or `--deployment-previous-checkpoint-sha256` for the administrator's trust history, and `--minimum-deployment-epoch` for a required policy revision. A deployment decision in either direction requires a signed rule meeting the requested epoch. The group is an operator input. Evidence of host enrollment, the latest policy published before the load and installation on that host must come from deployment records. [Release comparison and replay](#compare-the-archived-reference-with-a-publisher-release)
 
+### Verify the Windows signer of an archived image
+
+Use `windows-signature` to check the PE retained in a `.kntimeline` against an expected Windows signer. Obtain the SHA-256 of the signer's DER leaf certificate from a trusted distribution record. For a catalog-signed file, also retain the catalog and its independent whole-file SHA-256. Enter the digests in lower-case hexadecimal. The original PE and capture directory can be removed after packing. The command needs write access to the private store holding the archive.
+
+```powershell
+$signingArgs = @(
+    '--debugger', $debugger, '--debugger-sha256', $debuggerPin,
+    '--archive', $caseFile, '--package-sha256', $casePin,
+    '--signer-sha256', $signerPin, '--revocation', 'cached_chain'
+)
+$catalogArgs = @('--catalog', $catalogFile, '--catalog-sha256', $catalogPin)
+$signature = python -B tools/assess-timeline-publisher.py windows-signature @signingArgs @catalogArgs | ConvertFrom-Json
+$signature | Select-Object status, reason, signature_verified_stream_edge
+```
+
+Omit `@catalogArgs` to check the primary embedded signature. `cached_chain` checks revocation from the replay host's cache. `none` explicitly skips revocation. Both choices use cache-only URL retrieval. Windows reads the verified member through an exclusive temporary file with the store's ACL and encryption policy. Closing the handle removes the copy.
+
+`verified` means Windows accepted the selected signature and its leaf matched the pin. `different_signer` identifies another successfully verified leaf. Both return 0. `unresolved` preserves the Windows status when available. It and `rejected` return 1. Usage or unsafe output returns 2. Keep the JSON private.
+
+`observation.reference_sha256` identifies every retained byte. Authenticode covers the portions defined by the Windows PE signing format. Reference trust remains `R-retained`. The original same-stream comparison is also required for `signature_verified_stream_edge`. Historical trust, deployment approval and the bytes executed in memory each require additional evidence. [Windows executable signing](https://learn.microsoft.com/en-us/windows/win32/secbp/understanding-pe-signatures)
+
 ## Identify the file used to create a process
 
 On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

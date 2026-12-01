@@ -415,7 +415,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
                     "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
                     "kn.kmon_process_image_context.v1", "kn.kmon_query_input_reads.v1", "kn.timeline_publisher_assessment.v1",
-                    "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1")
+                    "kn.timeline_deployment_assessment.v1", "kn.image_deployment_rule.v1", "kn.timeline_windows_signature.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
                     '"kmon_process_context"', '"bundle_boot_pointer"', '"creation_filetime"', "allocation-query:",
                     '"input_reads"', '"retained_unread_sha256"', '"different_input_reads"', '"limit_bytes"',
@@ -466,7 +466,7 @@ IMAGE_STREAM_FIELDS = ("image_stream_reference_sha256", "image_stream_reference_
                        "package_requires_efs", "signed_target_stream_edge", "reference_sha512",
                        "capture_store_policy_sha256", "target_comparison", "kn_image_deployment", "deployment_authority",
                        "signed_deployment_rule", "policy_covered_stream_edge", "authority_expiry_filetime", "minimum_deployment_epoch",
-                       "policy_availability_at_event")
+                       "policy_availability_at_event", "signature_verified_stream_edge", "signature_scope", "trust_evaluated_at")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
     "stream-reference:", ".knstreamref", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"', '"verified_utc"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (

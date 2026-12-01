@@ -150,6 +150,15 @@ class WinTrust:
             self.release(admin, 0)
 
 
+def volume_path_for(files, stream):
+    import msvcrt
+    buf = c.create_unicode_buffer(32768)
+    used = files.final_name(msvcrt.get_osfhandle(stream.fileno()), buf, len(buf), 1)  # VOLUME_NAME_GUID
+    if not 0 < used < len(buf) or not buf.value.startswith("\\\\?\\Volume{"):
+        raise SignatureInputError("signature_volume_path_unavailable")
+    return Path(buf.value)
+
+
 def pinned_file(stack, files, name, limit):
     import msvcrt
     path = local_path(name)
@@ -161,11 +170,7 @@ def pinned_file(stack, files, name, limit):
     size = os.fstat(stream.fileno()).st_size
     if not 0 < size <= limit:
         raise SignatureInputError("signature_input_size_outside_limit")
-    buf = c.create_unicode_buffer(32768)
-    used = files.final_name(msvcrt.get_osfhandle(stream.fileno()), buf, len(buf), 1)  # VOLUME_NAME_GUID
-    if not 0 < used < len(buf) or not buf.value.startswith("\\\\?\\Volume{"):
-        raise SignatureInputError("signature_volume_path_unavailable")
-    volume_path = Path(buf.value)
+    volume_path = volume_path_for(files, stream)
     files.parents(stack, volume_path.parent, set(), share_directory_writes=False)
     canonical = stack.enter_context(files.hold(volume_path))
     identities = []
@@ -192,11 +197,11 @@ def pe_header(stream, size):
     return stream.read(4) == b"PE\0\0"
 
 
-def check_files(image_path, image_pin, limit, catalog_path, policy, proof):
+def check_files(open_image, image_pin, catalog_path, policy, proof):
     import msvcrt
     files = WindowsFiles()
     with ExitStack() as stack:
-        image, name, size = pinned_file(stack, files, image_path, limit)
+        image, name, size = open_image(stack, files)
         observed = file_hash(image)
         proof.update(reference_sha256=observed, reference_bytes=size)
         if observed != image_pin:
@@ -228,7 +233,7 @@ def check_files(image_path, image_pin, limit, catalog_path, policy, proof):
         return status
 
 
-def verify_reference(image_path, image_pin, limit, catalog_path, policy):
+def verify_image(open_image, image_pin, catalog_path, policy):
     proof = dict(signature_policy=policy, started_utc=datetime.now(timezone.utc).isoformat())
     if os.name != "nt":
         status = "windows_trust_unavailable"
@@ -236,7 +241,7 @@ def verify_reference(image_path, image_pin, limit, catalog_path, policy):
         status = "catalog_required" if policy["kind"] == "catalog" else "unexpected_catalog"
     else:
         try:
-            status = check_files(image_path, image_pin, limit, catalog_path, policy, proof)
+            status = check_files(open_image, image_pin, catalog_path, policy, proof)
         except OutputCollision:
             raise
         except SignatureInputError as exc:
@@ -246,3 +251,10 @@ def verify_reference(image_path, image_pin, limit, catalog_path, policy):
             proof["win32_status"] = getattr(exc, "winerror", None)
     proof.update(status=status, finished_utc=datetime.now(timezone.utc).isoformat())
     return proof
+
+
+def verify_reference(image_path, image_pin, limit, catalog_path, policy):
+    def open_image(stack, files):
+        return pinned_file(stack, files, image_path, limit)
+
+    return verify_image(open_image, image_pin, catalog_path, policy)

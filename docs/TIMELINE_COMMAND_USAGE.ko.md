@@ -156,6 +156,27 @@ $decision | Select-Object status, reason, requested_scope, policy_covered_stream
 
 승인 기관의 메타데이터 평가 시각은 기본적으로 배포본 평가 시각과 같다. `--deployment-verification-time`으로 별도 UTC 시각을 지정할 수 있다. 승인 기관의 이력에는 `--deployment-minimum-root-version`과 `--deployment-previous-checkpoint-sha256`을, 필요한 최소 정책 버전에는 `--minimum-deployment-epoch`을 사용한다. 적용과 비적용을 확정하려면 양쪽 서명과 요청한 최소 버전을 충족하는 규칙이 필요하다. 그룹은 운영자가 선택한다. 호스트의 그룹 가입, 로드 직전에 공개되어 있던 최신 정책, 실제 설치 여부를 입증하려면 배포 시스템의 기록이 필요하다. [배포본 대조 절차](#보관한-참조와-서명된-배포본-대조)
 
+### 보관한 이미지의 Windows 서명자 확인
+
+`windows-signature`로 `.kntimeline`에 보관한 PE의 서명자를 확인한다. 신뢰할 수 있는 배포 기록에서 서명자 인증서의 DER 바이트에 대한 SHA-256을 확보한다. 카탈로그 서명을 확인할 때는 카탈로그 파일과 별도로 확보한 파일 전체의 SHA-256도 필요하다. 해시는 소문자 16진수로 입력한다. 패키징이 끝나면 원본 PE와 수집 폴더를 지워도 된다. 재생할 때는 보관본이 있는 비공개 저장소에 임시 파일을 만들 권한이 필요하다.
+
+```powershell
+$signingArgs = @(
+    '--debugger', $debugger, '--debugger-sha256', $debuggerPin,
+    '--archive', $caseFile, '--package-sha256', $casePin,
+    '--signer-sha256', $signerPin, '--revocation', 'cached_chain'
+)
+$catalogArgs = @('--catalog', $catalogFile, '--catalog-sha256', $catalogPin)
+$signature = python -B tools/assess-timeline-publisher.py windows-signature @signingArgs @catalogArgs | ConvertFrom-Json
+$signature | Select-Object status, reason, signature_verified_stream_edge
+```
+
+기본 내장 서명을 확인하려면 `@catalogArgs`를 생략한다. `cached_chain`은 재생 호스트의 캐시에서 인증서 폐기 여부를 확인한다. `none`은 폐기 확인을 생략한다. 두 설정 모두 URL 조회에 로컬 캐시를 사용한다. Windows는 저장소의 ACL과 암호화 정책을 적용한 임시 파일을 독점 핸들로 읽으며, 핸들이 닫히면 사본이 삭제된다.
+
+`verified`는 Windows가 서명을 검증했고 인증서가 지정한 SHA-256과 일치한다는 뜻이다. `different_signer`는 Windows가 검증한 서명자가 다른 경우다. 두 결과의 종료 코드는 0이다. `unresolved`에는 확인 가능한 Windows 상태 코드가 남는다. `unresolved`와 `rejected`는 1, 인자 오류와 입력 파일을 덮어쓸 수 있는 출력 경로는 2를 반환한다. JSON 결과는 비공개로 보관한다.
+
+`observation.reference_sha256`은 보관한 파일 전체를 식별한다. Authenticode의 검증 범위는 Windows PE 서명 형식이 정한 부분이며 참조 등급은 `R-retained`다. `signature_verified_stream_edge`에는 원래 수집에서 동일한 스트림을 확인한 경우에만 간선이 생긴다. 로드 당시의 인증서 신뢰 상태, 배포 승인과 메모리에서 실행된 바이트에는 각각 별도 증거가 필요하다. [Windows 실행 파일 서명](https://learn.microsoft.com/en-us/windows/win32/secbp/understanding-pe-signatures)
+
 ## 프로세스 생성에 사용된 파일 확인
 
 현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

@@ -19,6 +19,13 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_archived_windows_signature_assessment(self):
+        for field in (dict(schema="kn.timeline_windows_signature.v1"), dict(signature_verified_stream_edge=None),
+                      dict(signature_scope="authenticode_pe_image"), dict(trust_evaluated_at="replay")):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                fragment = json.dumps(field)[:-1].encode(encoding)
+                self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", fragment)})
+
     def test_archived_deployment_rule_and_assessment(self):
         rows = (dict(schema="kn.timeline_deployment_assessment.v1"), dict(schema="kn.image_deployment_rule.v1"),
                 dict(kn_image_deployment={}), dict(deployment_authority={}), dict(signed_deployment_rule={}),
