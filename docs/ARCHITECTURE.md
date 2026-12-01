@@ -2215,6 +2215,25 @@ the catalog key across all selected inputs. A committed query can supply the
 base when the reference lacks one. Equal bases can recur
 after release. [Allocation query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
 
+For each pair of verified assignments to the same 4 KiB page, `mapping_history`
+evaluates all selected originals under `kn.intervening_allocation.v1`. The result
+records this policy ID and the allocation query cursor binds it. A bound allocation receipt qualifies when its
+`VirtualQueryEx` interval falls strictly between the two complete capture windows
+and its returned region covers the page. The collector, collection, boot,
+source epoch, process identity assertions and explicit address contract must agree.
+Each citation gives the original ID, receipt hash and statement pointer, native
+state, call interval and covered bytes. A middle query on a neighboring page can
+cover the compared page. The endpoint reads need verified mapping receipts even
+when their own allocation receipts are unavailable.
+
+A capture ID identifies one read session within a collector. Verified hop originals
+from that session can report different pages. Conflicting capture bounds or target
+assertions flag every verified member of the capture before pagination. Such members
+and conflicting catalog assignments cannot support an intervening observation.
+The query sorts citations by begin tick, end tick and original ID. Overlapping calls
+can document the same interruption. Their individual order and the number of releases
+remain unresolved. [Inspect the intermediate originals](TIMELINE_COMMAND_USAGE.md#find-mapping-observations-between-two-page-reads)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

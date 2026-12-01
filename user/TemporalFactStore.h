@@ -46,6 +46,7 @@ private:
         EvidenceEventTime Event;
         EvidenceMappingReceipt Mapping;
         std::wstring Path, Digest, Id, OriginJson, ReferenceJson;
+        bool CaptureConflict = false;
     };
     std::wstring State = L"unavailable", Issue, Digest;
     size_t Requested = 0;
@@ -56,6 +57,9 @@ private:
     bool AllocationBases = false;
     bool EtwDeliveries = false;
     std::vector<Observation> Rows;
+    std::vector<size_t> AllocationQueries;
+    void IndexAllocationQueries();
+    std::wstring MappingHistoryJson(const Observation& left, const Observation& right, bool comparableRange) const;
     friend TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>&,
         const std::atomic<bool>*, uint64_t, const TemporalFactReceiptDirectories&);
     friend TemporalFactPage QueryTemporalFacts(const TemporalFactStore&, const TemporalFactQuery&);

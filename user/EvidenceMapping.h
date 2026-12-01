@@ -73,3 +73,5 @@ EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, 
 bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b);
 const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
     const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange = nullptr);
+bool AllocationQueryCoversEvidencePage(const EvidenceBundle& endpoint, const EvidenceMappingReceipt& page,
+    const EvidenceBundle& intermediate, const EvidenceMappingReceipt& query);

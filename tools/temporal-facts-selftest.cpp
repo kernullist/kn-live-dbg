@@ -137,32 +137,26 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 3 && (std::wstring(argv[1]) == L"--write-mappings" || std::wstring(argv[1]) == L"--write-page-content" ||
-        std::wstring(argv[1]) == L"--write-allocation-bases"))
+    const std::wstring mode = argc >= 2 ? argv[1] : L"";
+    if (argc == 3 && (mode == L"--write-mappings" || mode == L"--write-page-content" ||
+        mode == L"--write-allocation-bases" || mode == L"--write-mapping-history"))
         { return WriteMappingFixtures(argv[2], argv[1]); }
-    if (argc >= 5 && std::wstring(argv[1]) == L"--read-allocation-bases")
+    const bool readAllocations = mode == L"--read-allocation-bases" || mode == L"--read-locked-allocation-bases";
+    if (argc >= 5 && (readAllocations || mode == L"--read-page-content" || mode == L"--read-locked-page-content"))
     {
         TemporalFactReceiptDirectories directories;
         directories.Mapping = argv[2];
-        directories.AllocationBases = true;
-        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, directories);
-        const auto page = QueryTemporalFacts(store, {});
-        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
-        return page.Status == L"ok" ? 0 : 1;
-    }
-    if (argc >= 5 && (std::wstring(argv[1]) == L"--read-page-content" || std::wstring(argv[1]) == L"--read-locked-page-content"))
-    {
-        TemporalFactReceiptDirectories directories;
-        directories.Mapping = argv[2];
+        directories.AllocationBases = readAllocations;
         const std::vector<std::wstring> paths(argv + 3, argv + argc);
         const auto store = LoadTemporalFactStoreWithReceipts(paths, nullptr, 5000, directories);
         std::vector<std::unique_ptr<void, decltype(&CloseHandle)>> locks;
-        if (std::wstring(argv[1]) == L"--read-locked-page-content")
+        if (mode == L"--read-locked-page-content" || mode == L"--read-locked-allocation-bases")
         {
-            for (const std::filesystem::path original : paths)
+            for (const auto& original : paths)
             {
-                const auto receipt = std::filesystem::path(directories.Mapping) / (original.filename().wstring() + L".knmapping");
-                for (const auto& path : {original, receipt})
+                std::vector<std::wstring> files{original, EvidenceMappingPath(directories.Mapping, original)};
+                if (readAllocations) { files.push_back(EvidenceAllocationPath(directories.Mapping, original)); }
+                for (const auto& path : files)
                 {
                     const auto handle = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
                     if (handle == INVALID_HANDLE_VALUE) { return 1; }
@@ -172,7 +166,7 @@ int wmain(int argc, wchar_t** argv)
             if (LoadTemporalFactStoreWithReceipts(paths, nullptr, 5000, directories).Status() == L"materialized") { return 1; }
         }
         TemporalFactQuery query;
-        query.PageContent = true;
+        query.PageContent = !readAllocations;
         const auto page = QueryTemporalFacts(store, query);
         std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, query, page)) << '\n';
         return page.Status == L"ok" ? 0 : 1;

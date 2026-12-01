@@ -306,10 +306,9 @@ bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b
         (x.Context.PfnKnown && y.Context.PfnKnown && x.Context.Pfn != y.Context.Pfn);
 }
 
-const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
-    const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange)
+static const wchar_t* MappingComparisonIssue(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
+    const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool requireSamePage)
 {
-    if (comparableRange) { *comparableRange = false; }
     if (left.Statement.empty() || right.Statement.empty()) { return L"unestablished"; }
     if (left.KeyConflict || right.KeyConflict) { return L"conflicting_catalog_records"; }
     if (a.Origin.CollectorScope != b.Origin.CollectorScope) { return L"different_catalogs"; }
@@ -320,10 +319,29 @@ const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMa
     if (!SameAssertions(x.Context.Identity, y.Context.Identity)) { return L"process_assertions_differ"; }
     if (x.Context.AddressSpace.LegacyAssumed || y.Context.AddressSpace.LegacyAssumed ||
         !SameAddressContract(x.Context.AddressSpace, y.Context.AddressSpace)) { return L"address_contract_unconfirmed"; }
-    if (x.Address / PageBytes != y.Address / PageBytes) { return L"different_ranges"; }
+    if (requireSamePage && x.Address / PageBytes != y.Address / PageBytes) { return L"different_ranges"; }
     if (a.Receipt.Disposition == L"identity_conflict" || b.Receipt.Disposition == L"identity_conflict" ||
         a.Receipt.Disposition == L"prior_process_instance" || b.Receipt.Disposition == L"prior_process_instance" ||
         a.Receipt.Disposition == L"future_event" || b.Receipt.Disposition == L"future_event") { return L"unestablished"; }
-    if (comparableRange) { *comparableRange = true; }
-    return x.Context.MappingGeneration == y.Context.MappingGeneration ? L"same_observed_generation" : L"different_observed_generations";
+    return nullptr;
+}
+
+const wchar_t* CompareEvidenceMappings(const EvidenceBundle& a, const EvidenceMappingReceipt& left,
+    const EvidenceBundle& b, const EvidenceMappingReceipt& right, bool* comparableRange)
+{
+    const auto issue = MappingComparisonIssue(a, left, b, right, true);
+    if (comparableRange) { *comparableRange = issue == nullptr; }
+    if (issue) { return issue; }
+    return a.Receipt.Reference.Context.MappingGeneration == b.Receipt.Reference.Context.MappingGeneration ?
+        L"same_observed_generation" : L"different_observed_generations";
+}
+
+bool AllocationQueryCoversEvidencePage(const EvidenceBundle& endpoint, const EvidenceMappingReceipt& page,
+    const EvidenceBundle& intermediate, const EvidenceMappingReceipt& query)
+{
+    if (query.Allocation.Statement.empty() || MappingComparisonIssue(endpoint, page, intermediate, query, false)) { return false; }
+    const auto& span = endpoint.Spans.at(page.PageSpanIndex);
+    const auto& sample = query.Allocation.Sample;
+    const ObservationRange region{sample.RegionBase, sample.RegionBytes};
+    return region.Contains(span.Address) && span.RequestedBytes <= region.Size - (span.Address - region.Address);
 }

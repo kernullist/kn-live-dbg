@@ -3,12 +3,14 @@
 #include "KmonHuntingJson.h"
 #include "ObservedByteDifferences.h"
 #include <set>
+#include <tuple>
 
 using namespace bounded_observation_json;
 
 namespace
 {
     constexpr const wchar_t* Policy = L"kn.local_temporal_candidate.v1";
+    constexpr const wchar_t* AllocationHistoryPolicy = L"kn.intervening_allocation.v1";
     constexpr size_t MaximumBundles = 32;
 
     std::wstring Hash(const std::wstring& value)
@@ -120,6 +122,90 @@ namespace
             L"},\"mapping_lifetime_bound\":false,\"changed_between_established\":false,\"execution_established\":false,"
             L"\"write_established\":false,\"causality_established\":false,\"continuous_observation_established\":false,\"exact_wall_clock_gap_established\":false}";
     }
+}
+
+void TemporalFactStore::IndexAllocationQueries()
+{
+    // A capture can produce several hop originals from one read session.
+    // All verified parents for that key must agree on its clock and target.
+    using CaptureKey = std::pair<std::wstring, std::wstring>;
+    std::map<CaptureKey, std::vector<size_t>> captures;
+    for (size_t i = 0; i < Rows.size(); ++i)
+    {
+        const auto& row = Rows[i];
+        if (!row.Mapping.Statement.empty())
+            { captures[{row.Bundle.Origin.CollectorScope, row.Bundle.Origin.CaptureId}].push_back(i); }
+    }
+    for (const auto& group : captures)
+    {
+        const auto& members = group.second;
+        const auto& first = Rows[members.front()].Bundle;
+        const auto& context = first.Receipt.Reference.Context;
+        auto identity = context.Identity;
+        for (const auto index : members)
+        {
+            const auto& b = Rows[index].Bundle;
+            const auto& c = b.Receipt.Reference.Context;
+            if (first.CaptureStartedMs != b.CaptureStartedMs || first.CaptureEndedMs != b.CaptureEndedMs ||
+                first.CollectionId != b.CollectionId || first.Origin.NativeEpoch != b.Origin.NativeEpoch ||
+                first.Origin.LocalBootId != b.Origin.LocalBootId || !identity.MergeAssertions(c.Identity) ||
+                !SameAddressContract(context.AddressSpace, c.AddressSpace))
+            {
+                for (const auto member : members) { Rows[member].CaptureConflict = true; }
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < Rows.size(); ++i)
+    {
+        const auto& row = Rows[i];
+        if (!row.CaptureConflict && !row.Mapping.KeyConflict && !row.Mapping.Allocation.Statement.empty())
+            { AllocationQueries.push_back(i); }
+    }
+    std::sort(AllocationQueries.begin(), AllocationQueries.end(), [&](size_t x, size_t y)
+    {
+        const auto& a = Rows[x].Mapping.Allocation.Sample;
+        const auto& b = Rows[y].Mapping.Allocation.Sample;
+        return std::tie(a.BeginMs, a.EndMs, Rows[x].Id) < std::tie(b.BeginMs, b.EndMs, Rows[y].Id);
+    });
+}
+
+std::wstring TemporalFactStore::MappingHistoryJson(const Observation& left, const Observation& right, bool comparableRange) const
+{
+    const auto& earlier = left.Bundle.CaptureStartedMs <= right.Bundle.CaptureStartedMs ? left : right;
+    const auto& later = &earlier == &left ? right : left;
+    const wchar_t* status = L"no_qualifying_query";
+    bool uncommitted = false, freeRegion = false;
+    std::wstring queries = L"[";
+    if (left.CaptureConflict || right.CaptureConflict) { status = L"conflicting_capture_records"; }
+    else if (!comparableRange) { status = L"endpoints_unqualified"; }
+    else if (earlier.Bundle.CaptureEndedMs >= later.Bundle.CaptureStartedMs) { status = L"endpoint_order_unresolved"; }
+    else
+    {
+        const auto& span = earlier.Bundle.Spans.at(earlier.Mapping.PageSpanIndex);
+        for (const auto index : AllocationQueries)
+        {
+            const auto& row = Rows[index];
+            const auto& receipt = row.Mapping.Allocation;
+            const auto& sample = receipt.Sample;
+            // The native call can be strictly inside the gap even when its
+            // enclosing capture overlaps an endpoint. Equal ticks have no order.
+            if (sample.BeginMs <= earlier.Bundle.CaptureEndedMs || sample.EndMs >= later.Bundle.CaptureStartedMs ||
+                !AllocationQueryCoversEvidencePage(earlier.Bundle, earlier.Mapping, row.Bundle, row.Mapping)) { continue; }
+            if (queries.size() > 1) { queries += L","; }
+            queries += L"{\"observation_id\":" + mcpjson::Quote(row.Id) +
+                L",\"allocation_receipt_sha256\":" + mcpjson::Quote(receipt.ReceiptSha256) +
+                L",\"receipt_pointer\":\"/statement\",\"begin_tick\":" + N(sample.BeginMs) + L",\"end_tick\":" + N(sample.EndMs) +
+                L",\"state\":" + N(sample.State) + L",\"overlap_base\":" + N(span.Address) +
+                L",\"overlap_bytes\":" + N(span.RequestedBytes) + L"}";
+            freeRegion |= sample.State == MEM_FREE;
+            uncommitted |= sample.State == MEM_RESERVE || sample.State == MEM_FREE;
+        }
+        if (queries.size() > 1) { status = uncommitted ? L"interruption_observed" : L"committed_observed"; }
+    }
+    return L"{\"policy\":" + mcpjson::Quote(AllocationHistoryPolicy) + L",\"status\":" + mcpjson::Quote(status) + L",\"queries\":" + queries +
+        L"],\"continuous_commitment_contradicted\":" + (uncommitted ? L"true" : L"null") +
+        L",\"continuous_reservation_contradicted\":" + (freeRegion ? L"true" : L"null") + L"}";
 }
 
 TemporalFactStore LoadTemporalFactStore(const std::vector<std::wstring>& paths,
@@ -274,6 +360,7 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
             }
             for (auto* row : members) { row->Mapping.KeyConflict = conflict; }
         }
+        if (out.AllocationBases) { out.IndexAllocationQueries(); }
     }
     for (const auto& row : out.Rows)
     {
@@ -330,6 +417,7 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
         binding = L":kn.capture_clock_witness.v1:" + w.KeySha256 + L":" + w.FileSha256;
     }
     if (query.PageContent) { binding += L":kn.observed_page_content.v1"; }
+    if (store.AllocationBases) { binding += L":"; binding += AllocationHistoryPolicy; }
     out.QueryDigest = Hash(store.Digest + L":" + std::to_wstring(query.MaximumGapMs) + L":" + std::to_wstring(query.Limit) + binding);
     if (!Digest(out.QueryDigest)) { out.Status = L"identity_hash_unavailable"; return out; }
     const auto prefix = L"ktf1:" + store.Digest + L":" + out.QueryDigest + L":";
@@ -380,6 +468,7 @@ TemporalFactPage QueryTemporalFacts(const TemporalFactStore& store, const Tempor
                             L"same_observed_allocation_base" : L"different_observed_allocation_bases"; }
                     }
                     clockOrder += L",\"allocation_comparison\":" + mcpjson::Quote(relation);
+                    clockOrder += L",\"mapping_history\":" + store.MappingHistoryJson(a, b, comparableRange);
                 }
                 if (query.PageContent)
                 {
@@ -447,6 +536,7 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
                 L",\"mapping_key_conflict\":" + B(row.Mapping.KeyConflict) +
                 L",\"catalog_assignment\":" + (row.Mapping.Statement.empty() ? L"null" : row.Mapping.Statement) : L"") +
             (store.AllocationBases ? L",\"allocation_receipt_status\":" + mcpjson::Quote(row.Mapping.Allocation.Status) +
+                L",\"capture_identity_conflict\":" + B(row.CaptureConflict) +
                 L",\"reference_allocation_base\":" + (context.AllocationBase ? N(context.AllocationBase) : L"null") +
                 L",\"allocation_receipt_sha256\":" + (row.Mapping.Allocation.ReceiptSha256.empty() ? L"null" : mcpjson::Quote(row.Mapping.Allocation.ReceiptSha256)) +
                 L",\"allocation_observation\":" + (row.Mapping.Allocation.Statement.empty() ? L"null" : row.Mapping.Allocation.Statement) : L"") +

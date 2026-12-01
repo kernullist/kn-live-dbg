@@ -635,6 +635,37 @@ reference while their later queries show `different_observed_allocation_bases`.
 Older captures display the labels originally assigned by their collector.
 Start a fresh `/allocation-bases` query when upgrading from the earlier rule.
 
+### Find mapping observations between two page reads
+
+Include the intermediate `.kncase` files in `$cases` before running the allocation-base
+command above. For each pair, `mapping_history.queries` lists the qualifying native calls.
+
+```powershell
+foreach ($edge in $report.decisions) {
+    $edge.mapping_history.queries | Select-Object @{n='left';e={$edge.left}}, @{n='right';e={$edge.right}},
+        observation_id, begin_tick, end_tick, state, overlap_base, overlap_bytes
+}
+$report.observations | Select-Object id, source_path
+```
+
+Match `observation_id` to `id` to locate the original. `allocation_receipt_sha256`
+identifies its `.knallocation` file and `receipt_pointer` locates the statement inside.
+The native call must fall strictly between the two complete capture intervals. A query on a
+neighboring page qualifies when its returned region covers the entire compared page.
+
+`interruption_observed` means that Windows reported `MEM_RESERVE` (8192) or
+`MEM_FREE` (65536) during that interval. Either contradicts continuous commitment.
+Only `MEM_FREE` also contradicts continuous reservation. `committed_observed`
+means all qualifying calls reported `MEM_COMMIT` (4096). A null contradiction field
+leaves continuity unknown. `no_qualifying_query` means that none of the selected
+calls qualified. `endpoint_order_unresolved` means the capture intervals touch or
+overlap. Equal endpoint generation labels or bases can coexist with a verified interruption.
+
+`endpoints_unqualified` means the two original page assignments could not be compared.
+`conflicting_capture_records` marks an endpoint whose capture ID carries incompatible
+session facts. Use `capture_identity_conflict` on the observations to find the affected originals.
+[Windows memory states](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+
 ### Check when a reference was observed and verified
 
 Set `$exe` to the development executable, `$cases` to 2–32 retained originals

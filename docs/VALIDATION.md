@@ -7,6 +7,43 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON mapping queries between retained page reads
+
+On 2026-12-01 the development x64 Release executable with SHA-256 prefix
+`ccba69547c7b` replayed two sequences from owned Windows processes. The
+`eedb44e` reader displayed both endpoint assignments and the separate middle
+observation. The new reader also cited the intervening `MEM_RESERVE` and
+`MEM_FREE` receipts on the endpoint pair. Each covered the same 4 KiB page.
+The older sequence kept equal generation labels and bases. The newer sequence
+kept different generation labels and equal bases. All 102 original and receipt
+file hashes matched before and after replay. [Inspect the intermediate originals](TIMELINE_COMMAND_USAGE.md#find-mapping-observations-between-two-page-reads)
+
+On both sequences, default, mapping-only and page-content output matched the
+previous executable byte for byte. The allocation query rejected a cursor
+issued by the previous reader. Both language editions of the PowerShell example
+resolved the free query to its original. [Korean command example](TIMELINE_COMMAND_USAGE.ko.md#두-페이지-읽기-사이의-매핑-관측-찾기)
+
+The fixture produced 22 native cases. An independent check compared all 210 pairs
+from 21 of them against original page geometry, raw query intervals and receipt
+hashes. The remaining case supplied a deliberate catalog-key collision. A free
+query on the first page covered the adjacent page. A decommit query covering
+only the first page did not qualify for the adjacent page. Locally protected
+test variants exercised touching intervals, mismatched process creation times,
+conflicting capture IDs, sparse identity assertions and valid hops sharing a
+capture ID. The materialized report also matched the CLI with the originals
+and receipts exclusively locked. [Mapping history checks](../tools/test-intervening-mappings.py)
+
+With 32 selected originals, four result pages returned all 496 pairs and
+4,960 intermediate citations in the expected order. The temporal suite passed
+147 core checks and its native clock, delivery, publication and mapping tests.
+The native fixtures queried their own user-mode processes. They establish the
+state during individual calls. The exact instant of release, subsequent writes
+and execution remain unknown. [Maximum input checks](../tools/test-evidence-allocation.py)
+
+The Release executable passed 3,105 command checks and 571 console checks.
+The owned-fixture cleanup check passed and the target process exited. The
+MSVC linker repeated the existing C4744 warning for `KmonHuntIndex::NextQueryEpoch`.
+
 ## KMON page generations across decommit, release and reuse
 
 On 2026-12-01 the x64 Release executable with SHA-256 prefix

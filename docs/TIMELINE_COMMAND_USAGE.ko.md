@@ -582,6 +582,35 @@ $report.decisions | Select-Object left, right, mapping_comparison, allocation_co
 나온다. 과거 원본에는 수집 당시 부여한 세대 번호가 표시된다. 이전 버전에서
 사용한 `/allocation-bases` 커서는 새 조회로 시작한다.
 
+### 두 페이지 읽기 사이의 매핑 관측 찾기
+
+위 할당 기준 주소 명령을 실행하기 전에 중간에 수집한 `.kncase`도 `$cases`에 넣는다.
+각 쌍의 `mapping_history.queries`에서 두 읽기 사이에 확인한 네이티브 조회를 볼 수 있다.
+
+```powershell
+foreach ($edge in $report.decisions) {
+    $edge.mapping_history.queries | Select-Object @{n='left';e={$edge.left}}, @{n='right';e={$edge.right}},
+        observation_id, begin_tick, end_tick, state, overlap_base, overlap_bytes
+}
+$report.observations | Select-Object id, source_path
+```
+
+`observation_id`와 `id`를 맞추면 원본 경로가 나온다. `allocation_receipt_sha256`은 해당
+`.knallocation`의 해시이고 `receipt_pointer`는 파일 안의 진술 위치다. 조회 시작은 앞 원본의
+수집 종료보다 늦고 조회 종료는 뒤 원본의 수집 시작보다 빨라야 한다. 인접 페이지를 조회했어도
+Windows가 반환한 영역이 비교할 페이지 전체를 포함하면 근거로 쓸 수 있다.
+
+`interruption_observed`는 Windows가 중간에 `MEM_RESERVE`(8192) 또는 `MEM_FREE`(65536)를
+반환했다는 뜻이다. 두 경우 모두 커밋이 계속됐다는 설명과 모순된다. `MEM_FREE`이면 예약도
+한 번 이상 끊겼다. `committed_observed`는 조건을 만족한 조회에서 모두 `MEM_COMMIT`(4096)를
+관측했다는 뜻이다. 연속성 관련 값이 `null`이면 연속 여부는 미확정이다. `no_qualifying_query`는
+선택한 원본에 조건을 만족하는 조회가 없다는 뜻이고, `endpoint_order_unresolved`는 두 수집 구간이
+겹치거나 경계 시각이 같다는 뜻이다. 양 끝점의 세대 번호나 기준 주소가 같아도 중간 해제는 확인될 수 있다.
+
+`endpoints_unqualified`이면 두 원본의 페이지 할당을 비교할 근거가 부족하다. `conflicting_capture_records`는
+끝점과 같은 수집 ID에 서로 양립할 수 없는 기록이 있다는 뜻이다. 해당 원본은 관측 목록의
+`capture_identity_conflict`로 찾을 수 있다. [Windows 메모리 상태 정의](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+
 ### 참조 관측 시각과 검증 시각 확인
 
 `$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집

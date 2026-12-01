@@ -238,7 +238,15 @@ def exercise(cli, fixture, previous, root):
     full_paths = [maximum / "cases" / (row.split()[0] + ".kncase") for row in full]
     bases = {row.split()[1] for row in full}
     assert len(full_paths) == 32 and len(bases) == 1
+    captures, calls = {}, {}
+    for path in full_paths:
+        payload = json.loads(path.read_bytes())["payload"]
+        captures[path.name] = tuple(int(payload[key]) for key in ("capture_started_ms", "capture_ended_ms"))
+        child = (maximum / "case-mapping-generations" / (path.name + ".knallocation")).read_bytes()
+        statement = json.loads(child)["statement"]
+        calls[path.name] = (int(statement["begin_tick"]), int(statement["end_tick"]), hashlib.sha256(child).hexdigest())
     cursor, covered = "", set()
+    count = 0
     while True:
         ordered = full_paths[::-1] if cursor else full_paths
         resume = ["/cursor", cursor] if cursor else []
@@ -250,13 +258,22 @@ def exercise(cli, fixture, previous, root):
             pair = frozenset((names[edge["left"]], names[edge["right"]]))
             assert pair not in covered and edge["allocation_comparison"] == "same_observed_allocation_base"
             covered.add(pair)
+            early, late = sorted(pair, key=captures.get)
+            expected = sorted((begin, end, digest) for begin, end, digest in calls.values()
+                              if captures[early][1] < begin <= end < captures[late][0])
+            history = edge["mapping_history"]
+            actual = [(int(q["begin_tick"]), int(q["end_tick"]), q["allocation_receipt_sha256"]) for q in history["queries"]]
+            assert actual == expected and history["status"] == ("committed_observed" if expected else "no_qualifying_query")
+            assert history["continuous_commitment_contradicted"] is None and history["continuous_reservation_contradicted"] is None
+            count += len(actual)
         cursor = result["next_cursor"]
         if not cursor:
             break
     assert covered == {frozenset((a.name, b.name)) for a, b in itertools.combinations(full_paths, 2)}
+    assert count == 4960
     print("21 native cases, 190 allocation comparisons, earlier assignments across decommit/free/reuse and changed reserved or committed bases, "
           "native time brackets and raw hashes, "
-          "separate reference values, budget, scope, conflict, stale cursors, output handles and 496 paginated pairs passed")
+          "separate reference values, budget, scope, conflict, stale cursors, output handles and 496 paginated pairs with 4,960 intermediate citations passed")
 
 
 if __name__ == "__main__":

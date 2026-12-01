@@ -44,6 +44,8 @@ if ($Cli) {
     if ($LASTEXITCODE -ne 0) { throw "Temporal page content validation failed: $LASTEXITCODE" }
     & python -B (Join-Path $PSScriptRoot 'test-evidence-allocation.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence allocation validation failed: $LASTEXITCODE" }
+    & python -B (Join-Path $PSScriptRoot 'test-intervening-mappings.py') --cli $Cli --fixture $program
+    if ($LASTEXITCODE -ne 0) { throw "Intervening mapping validation failed: $LASTEXITCODE" }
     & python (Join-Path $PSScriptRoot 'test-evidence-publication.py') --cli $Cli --fixture $program
     if ($LASTEXITCODE -ne 0) { throw "Evidence publication validation failed: $LASTEXITCODE" }
 }

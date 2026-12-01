@@ -97,7 +97,8 @@ namespace
 int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& mode)
 {
     const bool pageContent = mode == L"--write-page-content";
-    const bool allocationCases = mode == L"--write-allocation-bases";
+    const bool history = mode == L"--write-mapping-history";
+    const bool allocationCases = mode == L"--write-allocation-bases" || history;
     SYSTEM_INFO machine{};
     GetSystemInfo(&machine);
     const auto granularity = machine.dwAllocationGranularity;
@@ -305,6 +306,9 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
     if (allocationCases)
     {
         for (int label = 12; label <= 17; ++label) { if (!record(label, first, page)) { return 1; } }
+        // The earlier free query was issued on the first page and its returned
+        // native region also covered this neighboring page.
+        if (history && (!FillPage(reinterpret_cast<void*>(page + 4096)) || !record(22, first, page + 4096))) { return 1; }
         allocation.reset(VirtualAlloc(nullptr, 2ull * granularity, MEM_RESERVE, PAGE_NOACCESS));
         if (!allocation) { return 1; }
         page = reinterpret_cast<uintptr_t>(allocation.get()) + granularity;
