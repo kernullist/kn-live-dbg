@@ -45,6 +45,8 @@ not inputs to source commits or automatic public exports.
 
 The timeline can bind an image load to its callback-time backing file object and replay that edge after exit. A separate process-image capture identifies the file Windows used to create the process by its volume serial and 128-bit file ID. Offline replay can now relate that executable to the target process of an independently archived KMON allocation query. Binding an arbitrary DLL callback to a file ID or establishing the backing of a later KMON page still requires contemporaneous mapping evidence. [Image load backing](ARCHITECTURE.md#image-loads-and-backing-file-objects) · [KMON query process comparison](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
 
+A private archive can now retain both sides of that KMON comparison and the original native output. It reproduces matching, conflicting and incomplete observations after both acquisition directories have been removed. A partially written archive can reuse verified members from a stopped publisher. The original comparison's process and mapping scope carries through replay. [Archive procedure](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
+
 Trace/VMI adapters, broad thread-pool layouts, approved reference distribution,
 encrypted remote transport and independent corpus comparisons remain separate
 work packages below. A local fixture or replay pass does not establish those

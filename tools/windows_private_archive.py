@@ -118,6 +118,18 @@ def native_result(program, *args, timeout=180):
                           stderr=subprocess.DEVNULL, timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+def attributes(files, stream):
+    import msvcrt
+    tag = (w.DWORD * 2)()
+    if not files.info(msvcrt.get_osfhandle(stream.fileno()), 9, tag, c.sizeof(tag)):
+        raise c.WinError(c.get_last_error())
+    return tag[0]
+
+
+def encrypted(files, stream):
+    return bool(attributes(files, stream) & stat.FILE_ATTRIBUTE_ENCRYPTED)
+
+
 def verified_protection(result):
     check(result["schema"] == "kn.evidence_privacy.v1" and result["status"] == "ready" and
           result["root_acl_verified"] is True and type(result["efs_required"]) is bool,
@@ -267,7 +279,7 @@ def extend_sparse_file(stream, end):
 def check_archive_name(destination):
     name = destination.name.casefold()
     check(name not in ("store.knprivacy", "store.knstorelock") and
-          not name.startswith((".knapprovalarchive.pending-", ".kniatarchive.pending-", ".kniat-recover-")),
+          not name.startswith((".knapprovalarchive.pending-", ".kniatarchive.pending-", ".kniat-recover-", ".knqueryarchive.pending-")),
           "archive destination is reserved for store control or temporary files")
 
 

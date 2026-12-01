@@ -69,6 +69,10 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 
 프로세스 종료 후에도 이미지 보고서와 KMON 조회가 같은 프로세스 세대를 가리켰는지 확인할 수 있다. 이미지 원본 보고서와 SHA-256, 이미지 케이스에 이어 `/kmon-query <파일.kncase> <영수증 디렉터리>`를 지정한다. 보통 영수증은 KMON 로그의 `case-mapping-generations`에 있다. `kmon_process_context.status`가 `supported`이면 같은 Windows 부팅에서 두 핸들의 PID와 생성 시각이 일치한다. `contradicted`이면 부팅 또는 프로세스 세대가 다르다. `unfulfilled`이면 `reason`과 각 영수증의 상태에서 부족한 근거를 확인한다. 조회가 `MEM_FREE`를 반환한 경우에도 대상 프로세스는 확인할 수 있다. 조회한 페이지의 파일 소속을 판정하려면 해당 매핑의 증거가 필요하다. [명령 예시](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
 
+이미지와 KMON 원본을 모두 옮길 때는 `archive-kmon-process-query.py pack`으로 대조 결과의 표준 출력 원본과 그 결과가 인용한 파일을 함께 보관한다. 나중에 `replay`에 보관 파일과 별도로 기록해 둔 두 SHA-256(보관 파일, 표준 출력)을 넘기면 두 수집 디렉터리 없이도 당시 결과를 확인할 수 있다. 영수증이 없던 조회는 보관본에서도 `unfulfilled`로 재현된다. [보관·재생·중단 복구 명령](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
+
+재생 도중 보관기가 강제 종료돼 비공개 작업 복사본이 남으면, 검증된 보관 파일과 해당 작업 디렉터리를 `discard-replay`에 지정한다. 이 명령은 보관본의 결과를 재현한 뒤 복사본을 대조한다. 사용 중이거나 다른 파일이 섞인 디렉터리는 정리를 거부한다.
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship

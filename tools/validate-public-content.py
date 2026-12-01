@@ -16,8 +16,8 @@ import stat
 import subprocess
 from pathlib import Path
 
-PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNPUBHS1", b"KNREADW1")
-PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNKQARC1", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
+PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -92,7 +92,7 @@ def alternatives(values) -> str:
 # Both engines match one lower-case path component. '$' alone also matches before a final newline.
 END_OF_NAME = r"(?![\s\S])"
 PRIVATE_DIRECTORY_NAME = "^" + alternatives(PRIVATE_DIRECTORIES) + END_OF_NAME
-PRIVATE_PARENT = re.compile(PRIVATE_DIRECTORY_NAME + r"|^\.knbench-etl-|^\.knapproval-replay-|^\.kniat-replay-")
+PRIVATE_PARENT = re.compile(PRIVATE_DIRECTORY_NAME + r"|^\.knbench-etl-|^\.knapproval-replay-|^\.kniat-replay-|^\.knquery-replay-")
 PRIVATE_FILE_RULES = (
     ("local-state-directory", re.compile(PRIVATE_DIRECTORY_NAME)),
     ("private-operation-journal", re.compile(r"\.knmcpjournal" + END_OF_NAME + r"|\.knmcpjournal\.tmp\.")),
@@ -405,7 +405,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
 ))
 RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
-                    "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1",
+                    "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1", "kn.kmon_query_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
                     "kn.benchmark_target_scope.v1", "kn.benchmark_tuf_reference.v1", "kn.benchmark_tuf_reference.v2",
                     "kn.benchmark_tuf_reference.v3", "kn.benchmark_publisher_report.v3", "kn.publisher_history_result.v1",
@@ -417,6 +417,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backi
                     "kn.kmon_process_image_context.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
                     '"kmon_process_context"', '"bundle_boot_pointer"', '"creation_filetime"', "allocation-query:",
+                    '"recipe_file_sha256"', '"comparison_sha256"', '"historical_context_status"', '"current_context_status"', '"removed_copy_files"',
                     '"lastPositiveTiSessionLoss"', '"readEarlierGeneration"', '"ti_session_loss_generation"',
                     '"ti_session_loss_status"', '"ti_read_earlier_generation"',
                     '"tiExcludedCallbacks"', '"lastTiCallbackLoss"', '"ti_callback_loss_generation"', '"ti_excluded_callbacks_json"', '"rtLostBuffer"',
@@ -460,6 +461,7 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("slot_value_sha256",), ("slot_file_spans",), ("instruction_file_spans",), ("module_list_index", "basename", "coff_timestamp"),
     ("expected_dump_sha256", "expected_reference_sha256", "export"),
     ("packing_reader_sha256",), ("original_report_reproduced", "report_sha256"),
+    ("recipe_file_sha256",), ("comparison_sha256", "member_count"), ("historical_context_status", "current_context_status"), ("removed_copy_files", "removed_copy_bytes"),
     ("pending_archive_sha256",), ("retained_prefix_bytes", "appended_bytes"),
     ("declaration_fields",), ("declaration_spans",), ("reference_field_sha256",),
     ("field_offset", "state", "bytes"), ("reference_import_name", "reference_module", "reference_ordinal"),
@@ -907,7 +909,7 @@ def inspect_stream(name, stream, allow_private_symbols=False):
     header = stream.read(8)
     basename = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if (header in PRIVATE_ARCHIVE_HEADERS or header.startswith(b"MDMP\x93\xa7") or
-            basename.startswith((".kniat-recover-", ".kniatarchive.pending-", ".knapprovalarchive.pending-"))):
+            basename.startswith((".kniat-recover-", ".kniatarchive.pending-", ".knqueryarchive.pending-", ".knapprovalarchive.pending-"))):
         # These signatures or reserved names already reject the file, even for a torn write.
         # Count the full extent without buffering the dump or recovery copy.
         # Windows may report an anonymous Git pipe as seekable and return the buffered position.

@@ -76,6 +76,10 @@
 .knbench-*.tmp
 *.kniatarchive
 *.kniatarchive.pending-*
+*.knqueryarchive
+*.knqueryarchive.pending-*
+*.knquerywork
+.knquery-replay-*/
 .knapproval-replay-*/
 .kniat-replay-*/
 .kniat-recover-*

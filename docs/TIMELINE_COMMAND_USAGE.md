@@ -71,6 +71,8 @@ On current `main`, save the raw stdout and case from `--verify-process-image`, t
 
 To compare the targets after exit, supply the image report, its SHA-256 and its retained image case to `replay-image-source`, then add `/kmon-query <file.kncase> <receipt-directory>`. The two KMON receipts normally reside in `case-mapping-generations` under the log root. A `supported` result in `kmon_process_context.status` identifies the same local boot, PID and process creation time on both handles. A conflict reports `contradicted`. If either source lacks evidence, inspect `reason` and the individual receipt statuses. A free-memory query can still identify its target process. File backing for the queried page requires mapping evidence. [Command example](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
 
+Before moving both acquisition trees, archive the original comparison stdout and its cited files. The private archive can reproduce the same supported, contradicted or unfulfilled result after the standalone originals are gone. Keep the native comparison digest and archive digest separately. [Pack, replay and recover a comparison](COMMAND_REFERENCE.md#archive-and-replay-a-kmon-process-comparison)
+
 ## Evidence Families
 
 Timeline ingestion normalizes common analyst evidence into stable keys and

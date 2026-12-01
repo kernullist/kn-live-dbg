@@ -19,6 +19,25 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_kmon_comparison_archive(self):
+        for name in ("case.KNQUERYARCHIVE", ".knqueryarchive.pending-owned", "owner.KNQUERYWORK"):
+            self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
+        self.assertEqual(AUDIT.path_rule(".knquery-replay-owned/bytes"), "local-state-directory")
+        for name, data, rule in (("renamed.bin", b"KNKQARC1", "private-evidence-bundle"),
+                                 ("renamed.dat", b"KNKQWRK1", "private-evidence-bundle"),
+                                 (".knqueryarchive.pending-owned", b"partial", "private-container-or-capture")):
+            with io.BytesIO(data + bytes(2 << 20)) as stream:
+                size, findings = AUDIT.inspect_stream(name, stream)
+                self.assertEqual(size, len(data) + (2 << 20))
+                self.assertEqual([item["rule"] for item in findings], [rule])
+        for row in (dict(schema="kn.kmon_query_archive.v1"), dict(recipe_file_sha256="a"*64),
+                    dict(comparison_sha256="b"*64, member_count=7),
+                    dict(historical_context_status="supported", current_context_status="unfulfilled"),
+                    dict(removed_copy_files=6, removed_copy_bytes="1024")):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("excerpt.txt", json.dumps(row).encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"An archive uses kn.kmon_query_archive.v1."))
+
     def test_kmon_process_image_context(self):
         samples = (
             dict(schema="kn.kmon_process_image_context.v1"), dict(kmon_process_context=None),

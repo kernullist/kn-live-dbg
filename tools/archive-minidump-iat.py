@@ -19,7 +19,7 @@ from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from retained_corpus import CHUNK, OutputCollision
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
-from windows_private_archive import (SparseReader, check_archive_name, discard_private_copy, extend_sparse_file, held,
+from windows_private_archive import (SparseReader, attributes, check_archive_name, discard_private_copy, encrypted, extend_sparse_file, held,
                                      logical_hash, logical_reader, native_result,
                                      private_archive_stream, publish_archive, replay_directory, seal_archive,
                                      verified_protection, verify_pending_file)
@@ -32,18 +32,6 @@ REPORT_MAX, PE_MAX, DUMP_MAX = 1 << 20, 64 << 20, 8 << 30
 PENDING = ".kniatarchive.pending-"
 RECOVERY_COPY = ".kniat-recover-"
 DECODE = runpy.run_path(str(Path(__file__).with_name("evaluate-corpus.py")))["decode_document"]
-
-
-def attributes(files, stream):
-    import msvcrt
-    tag = (wintypes.DWORD * 2)()
-    if not files.info(msvcrt.get_osfhandle(stream.fileno()), 9, tag, ctypes.sizeof(tag)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return tag[0]
-
-
-def encrypted(files, stream):
-    return bool(attributes(files, stream) & stat.FILE_ATTRIBUTE_ENCRYPTED)
 
 
 def preserve_sparse(files, source, target, size, require_efs):

@@ -1151,6 +1151,44 @@ $page.kmon_process_context | Select-Object status, reason, query, edge
 
 A `supported` comparison means that the query and the executable-file observation identified the same local Windows boot, PID and process creation time. The edge links the allocation receipt to the image node in `primary_image_file.edge.from`. Its SHA-256 values and JSON pointers lead back to the originals. The query may describe free, reserved or committed memory. Its state does not identify a file backing the queried page. Different boots or process generations produce `contradicted`. Missing evidence produces `unfulfilled`. The exit code still describes the image-source replay. Inspect `kmon_process_context.status` for the comparison result. [Process and file evidence](ARCHITECTURE.md#process-creation-image-file-identity)
 
+#### Archive and replay a KMON process comparison
+
+Keep the original native UTF-8 output of `replay-image-source /kmon-query`, including its final newline. This PowerShell example writes a new file without changing the native encoding. Here `$imagePin` is the SHA-256 recorded for the image acquisition report, and `$case` is its image case.
+
+```powershell
+$save = @'
+import subprocess, sys
+with open(sys.argv[1], 'xb') as output:
+    result = subprocess.run(sys.argv[2:], stdout=output)
+raise SystemExit(result.returncode)
+'@
+python -B -c $save $comparison $exe --offline '!kmon' replay-image-source $report $imagePin $case /kmon-query $bundle $receipts /json
+if ($LASTEXITCODE -ne 0) { throw 'Image-source replay failed' }
+$comparisonPin = (Get-FileHash -LiteralPath $comparison -Algorithm SHA256).Hash
+```
+
+From the repository root, supply a trusted reader and its independently checked digest. For a published image, use the original `recipe.knverify` or managed `.kncapture` and its reference `.knblob`. The image report identifies the recipe payload. If you recorded the SHA-256 of the complete recipe file, add `--recipe-sha256 $recipePin` to check its wrapper as well. The example uses a comparison that cites both KMON receipts. Omit any KMON file whose digest is empty in the original result. A failed image acquisition without a recipe takes just its source report on the image side.
+
+```powershell
+$archive = Join-Path $privateStore 'query.knqueryarchive'
+$leaf = [IO.Path]::GetFileName($bundle)
+$inputs = @('--comparison', $comparison, '--source', $report, '--recipe', $recipe, '--reference', $reference,
+    '--bundle', $bundle, '--mapping', (Join-Path $receipts ($leaf + '.knmapping')),
+    '--allocation', (Join-Path $receipts ($leaf + '.knallocation')))
+$checks = @('--debugger', $exe, '--debugger-sha256', $readerPin, '--comparison-sha256', $comparisonPin)
+$saved = python -B tools/archive-kmon-process-query.py pack @checks @inputs --out $archive | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $saved.reason }
+$read = python -B tools/archive-kmon-process-query.py replay @checks --archive $archive --archive-sha256 $saved.archive_sha256 --private-workspace $privateStore | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $read.reason }
+$read.observation.kmon_process_context | Select-Object status, reason, page_backing_established
+```
+
+Keep the archive and comparison digests separately. Replay uses only the archived evidence and requires byte-identical native output, including any named IAT comparison. An unnamed, null IAT result cannot identify the separate export selector. A KMON outcome of `contradicted` or `unfulfilled` can reproduce successfully. A missing receipt digest records a gap in what the original reader could verify. If native output differs, exit 1 reports the historical KMON status and the current status and reason when available. Successful verification of locally protected statements requires the issuing Windows account and machine. [Archive format](ARCHITECTURE.md#private-kmon-comparison-archives)
+
+If packing stops before publication, select its `.knqueryarchive.pending-<32 hex digits>` file in the destination store and record its SHA-256 after the writer exits. Run `recover` with the same checks, `--pending $pending --pending-sha256 $pendingPin --out $archive` and the original files for incomplete members. Fully retained members can be recovered after their source files disappear. A partial header needs all cited inputs. If the recovery reader differs from the packing reader, also pass the original `--packing-reader-sha256`. Recovery checks the existing prefix and reproduces the comparison before appending any bytes. [Windows validation](VALIDATION.md#private-kmon-comparison-archives)
+
+If the archiver stopped while the native reader was using a `.knquery-replay-<32 hex digits>` directory, select that directory as `$stoppedReplay`. Once you have a verified archive, run `python -B tools/archive-kmon-process-query.py discard-replay @checks --archive $archive --archive-sha256 $saved.archive_sha256 --private-workspace $privateStore --scratch $stoppedReplay`. This reproduces the archived comparison before removing its temporary copies. It accepts an incomplete copy only if its bytes match the start of the archived member. A live reader, another comparison, an unexpected entry or a changed copy prevents cleanup. The response gives the number of copies and bytes removed.
+
 ### Read a loaded import slot from a user minidump
 
 Supply one saved AMD64 user-mode minidump, the importing PE, the SHA-256
