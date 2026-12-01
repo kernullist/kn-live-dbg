@@ -146,7 +146,7 @@ int wmain(int argc, wchar_t** argv)
         return std::getline(std::cin, ack) && ack == "done" ? 0 : 1;
     }
     if (argc == 3 && (mode == L"--write-mappings" || mode == L"--write-page-content" ||
-        mode == L"--write-allocation-bases" || mode == L"--write-mapping-history"))
+        mode == L"--write-allocation-bases" || mode == L"--write-mapping-history" || mode == L"--write-allocation-order"))
         { return WriteMappingFixtures(argv[2], argv[1]); }
     const bool readAllocations = mode == L"--read-allocation-bases" || mode == L"--read-locked-allocation-bases";
     if (argc >= 5 && (readAllocations || mode == L"--read-page-content" || mode == L"--read-locked-page-content"))

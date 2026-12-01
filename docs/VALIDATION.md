@@ -7,6 +7,16 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON page reads across immediate address reuse
+
+On 2026-12-02 an owned Windows x64 process read a 4 KiB page, released its reservation, then recommitted the same address under a different allocation base. The page bytes matched before and after reuse. The collector code from `32c1fbe` attributed the later query's base to a read with an unknown base and split the generation at that read. The updated collector retained the original generation through the read, closed it on the changed query, and assigned a new generation to the following read. The fixture recorded the Windows base before each read and the begin and end ticks of each later query. [Native fixture](../tools/temporal-mapping-fixture.cpp)
+
+Six native reads produced 18 original and receipt files. The x64 Release reader with SHA-256 prefix `e6270d908b6e` replayed them. Two protected references that claimed different bases for the same catalog key produced a conflict with both allocation receipts present, with either one missing, and with both missing. A query touching a read's verification tick and a later capture starting on the query's end tick supplied no timing evidence for a conflict. Two parents with different start ticks for the same capture were flagged. All original hashes matched after replay. [Offline regression](../tools/test-evidence-allocation-order.py)
+
+Six assignments from the previous collector kept their original generation numbers. Default, mapping-only and page-content output for those cases matched byte for byte. The allocation query rejected cursors from the previous policy in both directions. Windows PowerShell 5.1 and PowerShell 7 ran the examples in both language editions. [Operator example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
+
+A capacity-one catalog received two conflicting queries out of order. The retirement record was evicted by an observation of the adjacent page. Reads at or before the latest query's end remained withheld, and the next tick admitted a fresh read. A run with the previous cutoff logic admitted a stale read after eviction. This exercise covers an owned user-mode process and controlled delivery orders. Continuous mapping lifetime, backing-file identity and a fresh live-driver capture remain unverified. [Catalog regression](../tools/kmon-region-generation-selftest.h)
+
 ## Historical KMON read failures
 
 On 2026-12-02 the Windows x64 reader with SHA-256 prefix `2bd537522a3c` compared an owned process image and KMON inputs after the process exited. In one control, a sharing violation on the mapping receipt produced Win32 error 32. Default packing rejected the comparison when the same receipt was absent from the replay workspace. The explicit historical mode retained the original stdout, image case and preceding bundle. An independent invocation observed file-not-found error 2. Its stdout hash matched the fresh replay digest. [Windows regression](../tools/test-kmon-query-read-gap.py)

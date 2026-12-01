@@ -32,6 +32,7 @@ struct ExecutableRegionMappingField
     uint64_t TickMs = 0;
     uint64_t Timestamp = 0;
     std::wstring Source;
+    uint64_t QueryBeginMs = 0;
 
     bool Differs(uint64_t value) const { return Known && Value != value; }
 
@@ -42,6 +43,7 @@ struct ExecutableRegionMappingField
         TickMs = context.MonotonicMs;
         Timestamp = context.Timestamp;
         Source = context.Source;
+        QueryBeginMs = 0;
     }
 };
 
@@ -111,14 +113,11 @@ public:
             return 0;
         }
         ObservationIdentity assertions = observation.Context.Identity;
-        for (const auto generation : InstanceRecords(observation.Context.Identity))
+        if (!MergeInstanceAssertions(assertions))
         {
-            if (!assertions.MergeAssertions(Records.at(generation).IdentityAssertions))
-            {
-                ++Rejected;
-                ++IdentityConflicts;
-                return 0;
-            }
+            ++Rejected;
+            ++IdentityConflicts;
+            return 0;
         }
         ExecutableRegionRecord* previous = nullptr;
         const uint64_t observedMs = observation.Context.MonotonicMs;
@@ -143,14 +142,19 @@ public:
                 continue;
             }
             const bool onSplitTick = record.Active && record.ReplacesGeneration != 0 && observedMs == record.FirstSeenMs;
-            if (onSplitTick || (record.Active && observedMs < record.LastSeenMs) ||
+            const bool exact = old.Range.Address == observation.Range.Address && old.Range.Size == observation.Range.Size;
+            const auto& base = record.Mapping.AllocationBase;
+            const bool behindQuery = exact && record.Active &&
+                (observedMs < base.TickMs || (observedMs == base.TickMs && base.QueryBeginMs &&
+                    observation.Context.AllocationBase && base.Differs(observation.Context.AllocationBase)));
+            if (onSplitTick || behindQuery || (record.Active && observedMs < record.LastSeenMs) ||
                 (!record.Active && record.RetiredAtMs != 0 && observedMs <= record.RetiredAtMs &&
                     (!record.RetiredRange.Size || record.RetiredRange.Overlaps(observation.Range))))
             {
                 ++StaleObservations;
                 return 0;
             }
-            if (record.Active && old.Range.Address == observation.Range.Address && old.Range.Size == observation.Range.Size)
+            if (record.Active && exact)
             {
                 previous = &record;
             }
@@ -292,6 +296,30 @@ public:
         return result;
     }
 
+    // A committed allocation query has no page bytes or execution observation of its own.
+    // Keep its measured base and clock separate from Latest, Sources and the byte-read timestamp.
+    void ObserveCommittedBase(const ObservationIdentity& identity, const ObservationRange& page, uint64_t base,
+        uint64_t beginMs, uint64_t endMs)
+    {
+        if (!beginMs || endMs < beginMs || !base || base > page.Address || page.Size != 4096 ||
+            (base & 4095) || (page.Address & 4095) || !identity.HasCanonicalKey()) { return; }
+        auto assertions = identity;
+        if (!MergeInstanceAssertions(assertions)) { return; }
+        for (const auto generation : InstanceRecords(identity))
+        {
+            auto& record = Records.at(generation);
+            const auto& range = record.Latest.Range;
+            if (!record.Active || record.FirstSeenMs > beginMs || range.Address != page.Address || range.Size != page.Size) { continue; }
+            auto& known = record.Mapping.AllocationBase;
+            if (known.Differs(base)) { RetireRange(identity, page, endMs); }
+            else if (record.LastSeenMs <= beginMs && known.TickMs <= beginMs)
+            {
+                known = {true, base, endMs, 0, L"VirtualQueryEx", beginMs};
+            }
+            return;
+        }
+    }
+
     void RetireRange(const ObservationIdentity& identity, const ObservationRange& range, uint64_t nowMs = 0)
     {
         if (range.Size == 0 || range.Address > UINT64_MAX - range.Size || !identity.HasCanonicalKey())
@@ -301,10 +329,7 @@ public:
         const auto instance = ByInstance.find(InstanceKey(identity));
         if (instance == ByInstance.end()) { return; }
         ObservationIdentity assertions = identity;
-        for (const auto generation : instance->second.Generations)
-        {
-            if (!assertions.MergeAssertions(Records.at(generation).IdentityAssertions)) { return; }
-        }
+        if (!MergeInstanceAssertions(assertions)) { return; }
         bool tracked = false;
         for (const auto generation : instance->second.Generations)
         {
@@ -315,9 +340,14 @@ public:
             // A delayed query cannot end a generation first seen after the call.
             if (!record.Active || (nowMs && record.FirstSeenMs > nowMs)) { continue; }
             record.Active = false;
-            record.RetiredAtMs = (std::max)(nowMs, record.LastSeenMs);
+            record.RetiredAtMs = (std::max)({nowMs, record.LastSeenMs, record.Mapping.AllocationBase.TickMs});
             const auto start = (std::max)(old.Address, range.Address);
             record.RetiredRange = {start, (std::min)(old.Address + old.Size, range.Address + range.Size) - start};
+            if (nowMs && record.RetiredAtMs > nowMs)
+            {
+                // Preserve the later cutoff for this intersection if the retired record is evicted.
+                instance->second.RememberGap(record.RetiredRange, record.RetiredAtMs);
+            }
         }
         if (nowMs && (tracked || std::any_of(instance->second.Gaps.begin(), instance->second.Gaps.end(),
             [&](const Gap& gap) { return gap.Range.Overlaps(range); })))
@@ -439,6 +469,14 @@ private:
         static const std::set<uint64_t> empty;
         const auto found = ByInstance.find(InstanceKey(identity));
         return found == ByInstance.end() ? empty : found->second.Generations;
+    }
+    bool MergeInstanceAssertions(ObservationIdentity& assertions) const
+    {
+        for (const auto generation : InstanceRecords(assertions))
+        {
+            if (!assertions.MergeAssertions(Records.at(generation).IdentityAssertions)) { return false; }
+        }
+        return true;
     }
     size_t Capacity;
     std::wstring CatalogScope;

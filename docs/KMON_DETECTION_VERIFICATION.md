@@ -79,8 +79,10 @@ IAT, vtable, CFG 및 그래픽스 데이터의 포인터 슬롯은 경로 검사
 `unknown`이다. `backing_object`의 미확인 값은 기존 형식대로 `0`이다.
 같은 프로세스와 정확히 같은 범위에서 이전 값과 충돌하면 `previous_generation`과
 해당 필드의 `previous_pfn`, `previous_allocation_base`, `previous_backing_object`
-중 충돌한 항목이 기록된다. 각 항목의 `_source`, `_observed_tick_ms`,
-`_observed_at`에서 이전 값의 출처와 시각을 확인할 수 있다. 예를 들어
+중 충돌한 항목이 기록된다. 각 항목의 `_source`와 `_observed_tick_ms`에 이전 값의
+출처와 시각이 남는다. 원본 참조에는 `_observed_at`의 FILETIME도 있다.
+이전 기준 주소의 출처가 `VirtualQueryEx`이면 `previous_allocation_base_query_begin_tick_ms`와
+`previous_allocation_base_observed_tick_ms`가 그 호출의 시작과 끝이다. 예를 들어
 PFN이 120, 미확인, 140 순서로 관측됐다면 마지막 이벤트의 `previous_pfn`은
 120이고 출처와 시각은 첫 관측의 값이다. 세대 번호는 KMON 실행마다 다시
 매기므로 서로 다른 실행의 기록을 대조할 때는 수집 세션을 함께 확인한다.

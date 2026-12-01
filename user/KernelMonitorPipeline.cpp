@@ -3640,7 +3640,7 @@ bool KmonPipelineSelfTest()
             ownedReference.Context.Timestamp = firstVerifier.FileTime;
             ExecutableRegionObservation pageObservation;
             pageObservation.Context = ownedReference.Context;
-            pageObservation.Context.AllocationBase = allocationSample.AllocationBase;
+            pageObservation.Context.AllocationBase = CatalogReadAllocationBase(ownedReference.Context, ownedReference.Address);
             pageObservation.Executable = true;
             pageObservation.Range = {ownedReference.Address, 4096};
             pageObservation.ContentSha256 = ContentHash::Bytes(ownedPage);
@@ -3650,8 +3650,11 @@ bool KmonPipelineSelfTest()
             ownedReference.PageSha256 = pageObservation.ContentSha256;
             ownedReference.PageComparable = KmonComparablePage(ownedPage);
             const auto firstCaptureId = NewEvidenceScope();
-            const auto sample = CaptureCatalogPage(monitor.RegionCatalog.Snapshot().at(ownedReference.Context.MappingGeneration),
+            const auto sample = FinishCatalogPageRead(monitor.RegionCatalog, pageObservation, ownedReference.Context.MappingGeneration,
                 firstCaptureId, ownedReference.Address, allocationSample);
+            const auto& queryBase = monitor.RegionCatalog.Snapshot().at(ownedReference.Context.MappingGeneration).Mapping.AllocationBase;
+            if (sample.Page.Context.AllocationBase || !queryBase.Known || queryBase.Value != pointer ||
+                queryBase.QueryBeginMs != allocationSample.BeginMs || queryBase.TickMs != allocationSample.EndMs) { break; }
             const auto earlierOwnedReference = ownedReference;
             IssuedEvidenceArrival firstArrival;
             if (ObserveEvidenceArrival(monitor.HuntIndex, ownedReference, ownedEvidence.Receipt, firstArrival) == 0) { break; }

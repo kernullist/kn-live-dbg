@@ -2188,19 +2188,23 @@ bytes of both the original case and its published mapping receipt in a
 `coverage.evidence_bundle` event's `allocation_receipt` field track publication.
 [Windows memory region fields](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
 
-The verifier saves the assignment for the page it read before applying the
-later query. A verified `MEM_FREE` or `MEM_RESERVE` result closes overlapping
-executable observations in the returned region. A reserved page can retain
-the same Windows reservation. If the earlier read supplied its own base and
-a later committed mapping has another, the catalog closes the queried page's
-observation. The next verified read after the query can start a new generation
-even when its address and bytes match. Each saved case keeps its original label.
+The verifier assigns the page bytes using the original reference. An unknown
+reference base stays unknown. A later committed `VirtualQueryEx` supplies a
+separate base for that exact page and its own call interval. The catalog keeps
+the read's source, bytes and timestamp. If the query disagrees with a known
+base from an earlier reference or query, the catalog closes the generation
+after saving the read. A subsequent read can start a new generation at the
+same address with the same bytes. `MEM_FREE` and `MEM_RESERVE` close overlapping
+executable observations across the returned region. A reserved page can still
+belong to the same Windows reservation.
 
 A query that arrives late leaves a generation first seen after its end tick
-active. If a retained generation already has samples on both sides of the
-query, the catalog closes it to further observations through its latest
-sample. Samples on the boundary tick stay unresolved. A partial overlap ends
-the wider record's claim about its whole extent. Independently sampled
+active. If a retained generation already has observations on both sides of
+the query, the catalog closes the intersecting range through its latest page
+read or committed base query. This cutoff survives eviction of the record
+while the process history is retained. Samples on the boundary tick stay
+unresolved. A partial overlap ends the wider record's claim about its whole
+extent. Independently sampled
 disjoint pages remain usable. The catalog keeps recent interruption ranges
 per retained process instance. When their count exceeds its retained record
 count, it combines the two oldest ranges and uses the newer cutoff to withhold
@@ -2210,10 +2214,13 @@ Offline `/allocation-bases` loads these observations with `/mapping-generations`
 The reader checks both file hashes, Windows protection, process identity, the
 capture interval and coverage of the full observed page. The reference's own
 allocation base can differ from the later query. Both values remain available
-with their respective sources. Conflicting bases for the earlier reads affect
-the catalog key across all selected inputs. A committed query can supply the
-base when the reference lacks one. Equal bases can recur
-after release. [Allocation query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
+with their respective sources. The `kn.allocation_read_assignment.v3` policy
+checks reference bases bound by the original and mapping receipt even if the
+optional allocation receipt is missing. A committed query can constrain the
+catalog key when one comparable read was verified before the call began and
+another read's capture started after the call ended.
+The query still reports its own base outside that interval. Equal bases can
+recur after release. [Allocation query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
 
 For each pair of verified assignments to the same 4 KiB page, `mapping_history`
 evaluates all selected originals under `kn.intervening_allocation.v1`. The result

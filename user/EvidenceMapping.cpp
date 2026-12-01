@@ -94,13 +94,6 @@ namespace
             MatchesPage(s, r.Context, r.Address & ~(PageBytes - 1));
     }
 
-    uint64_t ReferenceBase(const ObservationContext& reference, uint64_t page)
-    {
-        const auto base = reference.AllocationBase;
-        return base && base <= page && base % PageBytes == 0 && page % PageBytes == 0 &&
-            reference.AddressSpace.UserRange(base, PageBytes) && reference.AddressSpace.UserRange(page, PageBytes) ? base : 0;
-    }
-
     std::wstring AllocationStatement(const CatalogAllocationSample& s, const std::wstring& mappingHash, const std::wstring& originalHash)
     {
         using bounded_observation_json::N;
@@ -134,11 +127,11 @@ CatalogAllocationSample CaptureCatalogAllocation(HANDLE process, uint64_t addres
         region.RegionSize, region.State == MEM_FREE ? 0 : reinterpret_cast<uint64_t>(region.AllocationBase), beginMs, endMs};
 }
 
-uint64_t CatalogAllocationSample::AllocationBaseForRead(const ObservationContext& reference, uint64_t page) const
+uint64_t CatalogReadAllocationBase(const ObservationContext& reference, uint64_t page)
 {
-    // A later reservation can have another base even at exactly the same address.
-    if (const auto earlier = ReferenceBase(reference, page)) { return earlier; }
-    return State == MEM_COMMIT && MatchesPage(*this, reference, page) ? AllocationBase : 0;
+    const auto base = reference.AllocationBase;
+    return base && base <= page && base % PageBytes == 0 && page % PageBytes == 0 &&
+        reference.AddressSpace.UserRange(base, PageBytes) && reference.AddressSpace.UserRange(page, PageBytes) ? base : 0;
 }
 
 CapturedCatalogPage FinishCatalogPageRead(ExecutableRegionCatalog& catalog, const ExecutableRegionObservation& read,
@@ -158,10 +151,14 @@ CapturedCatalogPage FinishCatalogPageRead(ExecutableRegionCatalog& catalog, cons
     {
         catalog.RetireRange(read.Context.Identity, {allocation.RegionBase, allocation.RegionBytes}, allocation.EndMs);
     }
-    else if (const auto earlier = ReferenceBase(read.Context, read.Range.Address); earlier && earlier != allocation.AllocationBase)
+    else if (const auto earlier = CatalogReadAllocationBase(read.Context, read.Range.Address); earlier && earlier != allocation.AllocationBase)
     {
         // Only the page just read supplied this earlier assignment.
         catalog.RetireRange(read.Context.Identity, read.Range, allocation.EndMs);
+    }
+    else
+    {
+        catalog.ObserveCommittedBase(read.Context.Identity, read.Range, allocation.AllocationBase, allocation.BeginMs, allocation.EndMs);
     }
     return captured;
 }
@@ -199,7 +196,7 @@ IssuedEvidenceMapping IssueEvidenceMapping(const CapturedCatalogPage& sample, co
         {
             IssuedEvidenceMapping issued{std::move(facts), KmonHuntReceiptJson(bundle.Receipt), {}};
             if (MatchesAllocation(sample.Allocation, bundle) &&
-                observed.AllocationBase == sample.Allocation.AllocationBaseForRead(c, sample.Page.Range.Address))
+                observed.AllocationBase == CatalogReadAllocationBase(c, sample.Page.Range.Address))
                 { issued.Allocation = sample.Allocation; }
             return issued;
         }

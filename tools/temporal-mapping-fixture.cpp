@@ -52,8 +52,11 @@ namespace
         if (!generation || native.State != MEM_FREE || read.Context.MonotonicMs >= native.BeginMs) { return false; }
         const auto withheld = [&](CatalogAllocationSample query)
         {
-            FinishCatalogPageRead(catalog, read, 0, {}, read.Range.Address, query);
-            return catalog.Snapshot().at(generation).Active;
+            ExecutableRegionCatalog trial;
+            const auto saved = trial.Observe(read);
+            if (!saved) { return false; }
+            FinishCatalogPageRead(trial, read, 0, {}, read.Range.Address, query);
+            return trial.Snapshot().at(saved).Active;
         };
         auto query = native;
         ++query.ProcessId;
@@ -92,13 +95,48 @@ namespace
         return absent.CaptureId.empty() && !catalog.Snapshot().at(generation).Active &&
             catalog.Snapshot().at(generation).RetiredAtMs == query.EndMs;
     }
+
+    bool CheckCommittedQueryBounds(ExecutableRegionObservation read, const CatalogAllocationSample& native)
+    {
+        ExecutableRegionCatalog catalog;
+        read.Context.MonotonicMs = 10;
+        read.Context.AllocationBase = 0;
+        const auto generation = catalog.Observe(read);
+        if (!generation || !native.AllocationBase || native.AllocationBase >= read.Range.Address) { return false; }
+        const auto& record = catalog.Snapshot().at(generation);
+        const auto& field = record.Mapping.AllocationBase;
+        auto foreign = read.Context.Identity;
+        ++foreign.CreateTime;
+        catalog.ObserveCommittedBase(foreign, read.Range, native.AllocationBase, 11, 13);
+        catalog.ObserveCommittedBase(read.Context.Identity, {read.Range.Address + 4096, 4096}, native.AllocationBase, 11, 13);
+        catalog.ObserveCommittedBase(read.Context.Identity, read.Range, native.AllocationBase, 9, 12);
+        if (field.Known) { return false; }
+        catalog.ObserveCommittedBase(read.Context.Identity, read.Range, native.AllocationBase, 11, 13);
+        if (!field.Known || field.Value != native.AllocationBase || field.Source != L"VirtualQueryEx" ||
+            field.QueryBeginMs != 11 || field.TickMs != 13 || field.Timestamp || record.LastSeenMs != 10 ||
+            record.Latest.Context.AllocationBase || record.Sources.size() != 1) { return false; }
+        read.Context.AllocationBase = read.Range.Address;
+        for (const auto tick : {12ull, 13ull})
+        {
+            read.Context.MonotonicMs = tick;
+            if (catalog.Observe(read) || !record.Active) { return false; }
+        }
+        read.Context.MonotonicMs = 14;
+        ExecutableRegionMappingEvidence previous;
+        const auto next = catalog.Observe(read, nullptr, &previous);
+        if (!next || next == generation || record.Active || previous.AllocationBase.QueryBeginMs != 11 ||
+            previous.AllocationBase.TickMs != 13 || previous.AllocationBase.Value != native.AllocationBase) { return false; }
+        catalog.ObserveCommittedBase(read.Context.Identity, read.Range, native.AllocationBase, 11, 13);
+        return catalog.Snapshot().at(next).Active && !catalog.Snapshot().at(next).Mapping.AllocationBase.QueryBeginMs;
+    }
 }
 
 int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& mode)
 {
     const bool pageContent = mode == L"--write-page-content";
     const bool history = mode == L"--write-mapping-history";
-    const bool allocationCases = mode == L"--write-allocation-bases" || history;
+    const bool queryOrder = mode == L"--write-allocation-order";
+    const bool allocationCases = mode == L"--write-allocation-bases" || history || queryOrder;
     SYSTEM_INFO machine{};
     GetSystemInfo(&machine);
     const auto granularity = machine.dwAllocationGranularity;
@@ -153,6 +191,7 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         }
         if (allocationCases)
         {
+            while (GetTickCount64() <= readTick) { Sleep(1); }
             begin = GetTickCount64();
             if (VirtualQueryEx(GetCurrentProcess(), ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) { return false; }
             end = GetTickCount64();
@@ -168,7 +207,10 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
             CaptureCatalogAllocation(GetCurrentProcess(), address, mbi, begin, end);
         KmonHuntReference ref;
         ref.Context.Identity = identity;
-        if (interrupted) { ref.Context.AllocationBase = referenceBase; }
+        // The ordinary mapping/content fixtures use the query that prepared their original reference.
+        // Allocation-order controls deliberately omit that known value on the three live catalog reads.
+        const bool reportReadBase = queryOrder ? (label == 23 || label == 24) : (!allocationCases || interrupted);
+        if (reportReadBase) { ref.Context.AllocationBase = referenceBase; }
         ref.Context.AddressSpace = AddressSpaceDescriptor::FromPagingLevels(4); // Explicit fixture address contract.
         if (label == 11) { ref.Context.AddressSpace = {}; }
         if (label == 8) { ref.Context.Identity.SessionKnown = false; ref.Context.Identity.SessionId = 0; }
@@ -182,7 +224,7 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         ref.PageComparable = KmonComparablePage(bytes);
         ExecutableRegionObservation pageSample;
         pageSample.Context = ref.Context;
-        pageSample.Context.AllocationBase = allocationSample.AllocationBaseForRead(ref.Context, address);
+        pageSample.Context.AllocationBase = CatalogReadAllocationBase(ref.Context, address);
         pageSample.Range = {address, bytes.size()};
         pageSample.Executable = true;
         pageSample.ContentBytes = bytes.size();
@@ -193,6 +235,7 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
         ref.Context.MappingGeneration = generation;
         ref.Context.Mapping = entry.Latest.Context.Mapping;
         if (allocationCases && label == 15 && !CheckFreeQueryBounds(pageSample, allocationSample)) { return false; }
+        if (queryOrder && label == 19 && !CheckCommittedQueryBounds(pageSample, allocationSample)) { return false; }
         const auto sample = FinishCatalogPageRead(catalog, pageSample, generation, b.Origin.CaptureId, ref.Address, allocationSample);
         auto& index = &catalog == &first ? firstIndex : &catalog == &restarted ? restartIndex : collisionIndex;
         if (!ref.Context.Mapping.AssignedPage(ref.Address) || !index.Observe(ref, GetTickCount64(), &b.Receipt)) { return false; }
@@ -278,9 +321,23 @@ int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& 
             std::wcout << L' ' << reinterpret_cast<uintptr_t>(mbi.BaseAddress) << L' ' << mbi.RegionSize << L' ' << mbi.State << L' '
                 << begin << L' ' << end << L' ' << supplemental.Status << L' ' << supplemental.Bytes;
         }
+        if (queryOrder)
+        {
+            const auto& retained = catalog.Snapshot().at(generation);
+            std::wcout << L' ' << referenceBase << L' ' << ref.Context.AllocationBase << L' ' << sample.Page.Context.AllocationBase
+                << L' ' << readTick << L' ' << retained.Active << L' ' << retained.Mapping.AllocationBase.TickMs
+                << L' ' << retained.Mapping.AllocationBase.QueryBeginMs << L' ' << retained.Mapping.AllocationBase.Timestamp;
+        }
         std::wcout << L'\n';
         return true;
     };
+    if (queryOrder)
+    {
+        // Colliding catalogs provide two genuine reference bases under the same key.
+        ExecutableRegionCatalog reused(first.Scope());
+        return record(23, collision, page) && record(19, first, page) && record(20, first, page) &&
+            record(21, first, page) && record(24, reused, page) && record(25, reused, page) ? 0 : 1;
+    }
     if (!record(1, first, page) || !record(2, first, page)) { return 1; }
     if (allocationCases)
     {

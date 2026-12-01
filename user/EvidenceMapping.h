@@ -13,10 +13,9 @@ struct CatalogAllocationSample
     uint32_t ProcessId = 0, State = 0;
     uint64_t ProcessCreated = 0, QueryAddress = 0, RegionBase = 0, RegionBytes = 0;
     uint64_t AllocationBase = 0, BeginMs = 0, EndMs = 0;
-
-    uint64_t AllocationBaseForRead(const ObservationContext& reference, uint64_t page) const;
 };
 
+uint64_t CatalogReadAllocationBase(const ObservationContext& reference, uint64_t page);
 CatalogAllocationSample CaptureCatalogAllocation(HANDLE process, uint64_t address, const MEMORY_BASIC_INFORMATION& region,
     uint64_t beginMs, uint64_t endMs);
 

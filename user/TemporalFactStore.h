@@ -58,6 +58,8 @@ private:
     bool EtwDeliveries = false;
     std::vector<Observation> Rows;
     std::vector<size_t> AllocationQueries;
+    void CheckCaptureConflicts();
+    static bool AllocationBasesConflict(const std::vector<Observation*>& members);
     void IndexAllocationQueries();
     std::wstring MappingHistoryJson(const Observation& left, const Observation& right, bool comparableRange) const;
     friend TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>&,

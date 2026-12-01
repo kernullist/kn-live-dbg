@@ -1649,6 +1649,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     observation.Context = reference.Context;
                     observation.Context.AddressSpace = device->AddressSpace();
                     // A page boundary is not an allocation boundary.
+                    if (pid != 0) { observation.Context.AllocationBase = CatalogReadAllocationBase(observation.Context, base); }
                     MEMORY_BASIC_INFORMATION region = {};
                     CatalogAllocationSample allocation;
                     const auto queryBegin = GetTickCount64();
@@ -1656,7 +1657,6 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                         &region, sizeof(region)) == sizeof(region))
                     {
                         allocation = CaptureCatalogAllocation(process, base, region, queryBegin, GetTickCount64());
-                        observation.Context.AllocationBase = allocation.AllocationBaseForRead(observation.Context, base);
                     }
                     observation.Range = {base, 4096};
                     observation.Executable = true;

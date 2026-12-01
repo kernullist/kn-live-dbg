@@ -11,6 +11,7 @@ namespace
 {
     constexpr const wchar_t* Policy = L"kn.local_temporal_candidate.v1";
     constexpr const wchar_t* AllocationHistoryPolicy = L"kn.intervening_allocation.v1";
+    constexpr const wchar_t* AllocationAssignmentPolicy = L"kn.allocation_read_assignment.v3";
     constexpr size_t MaximumBundles = 32;
 
     std::wstring Hash(const std::wstring& value)
@@ -124,7 +125,7 @@ namespace
     }
 }
 
-void TemporalFactStore::IndexAllocationQueries()
+void TemporalFactStore::CheckCaptureConflicts()
 {
     // A capture can produce several hop originals from one read session.
     // All verified parents for that key must agree on its clock and target.
@@ -156,6 +157,39 @@ void TemporalFactStore::IndexAllocationQueries()
             }
         }
     }
+}
+
+bool TemporalFactStore::AllocationBasesConflict(const std::vector<Observation*>& members)
+{
+    std::set<uint64_t> bases;
+    for (const auto* row : members)
+    {
+        const auto& ref = row->Bundle.Receipt.Reference;
+        if (const auto base = CatalogReadAllocationBase(ref.Context, ref.Address & ~4095ull)) { bases.insert(base); }
+        const auto& receipt = row->Mapping.Allocation;
+        const auto& q = receipt.Sample;
+        if (!row->CaptureConflict && !receipt.Statement.empty() && q.State == MEM_COMMIT)
+        {
+            // A separate query constrains the generation only between comparable, verified page reads.
+            bool before = false, after = false;
+            for (const auto* endpoint : members)
+            {
+                if (endpoint->CaptureConflict || !AllocationQueryCoversEvidencePage(endpoint->Bundle, endpoint->Mapping,
+                    row->Bundle, row->Mapping)) { continue; }
+                // The verifier stamps the reference after reading its bytes. Only the
+                // capture start provides a lower bound for a subsequent page read.
+                before |= endpoint->Bundle.Receipt.Reference.Context.MonotonicMs < q.BeginMs;
+                after |= endpoint->Bundle.CaptureStartedMs > q.EndMs;
+                if (before && after) { bases.insert(q.AllocationBase); break; }
+            }
+        }
+        if (bases.size() > 1) { return true; }
+    }
+    return false;
+}
+
+void TemporalFactStore::IndexAllocationQueries()
+{
     for (size_t i = 0; i < Rows.size(); ++i)
     {
         const auto& row = Rows[i];
@@ -330,7 +364,11 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
     if (out.MappingGenerations)
     {
         identity += L"kn.evidence_mapping.v1:";
-        if (out.AllocationBases) { identity += L"kn.evidence_allocation.v1:read_assignment.v2:"; }
+        if (out.AllocationBases)
+        {
+            identity += std::wstring(L"kn.evidence_allocation.v1:") + AllocationAssignmentPolicy + L":";
+            out.CheckCaptureConflicts();
+        }
         using CatalogKey = std::pair<std::wstring, uint64_t>;
         std::map<CatalogKey, std::vector<TemporalFactStore::Observation*>> assignments;
         for (auto& row : out.Rows)
@@ -341,18 +379,9 @@ TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstri
         for (const auto& group : assignments)
         {
             const auto& members = group.second;
-            uint64_t knownBase = 0;
-            bool conflict = false;
+            bool conflict = out.AllocationBases && TemporalFactStore::AllocationBasesConflict(members);
             for (size_t i = 0; i < members.size() && !conflict; ++i)
             {
-                const auto& allocation = members[i]->Mapping.Allocation;
-                if (!allocation.Statement.empty())
-                {
-                    const auto& ref = members[i]->Bundle.Receipt.Reference;
-                    const auto base = allocation.Sample.AllocationBaseForRead(ref.Context, ref.Address & ~4095ull);
-                    if (base && knownBase && base != knownBase) { conflict = true; break; }
-                    if (base) { knownBase = base; }
-                }
                 for (size_t j = i + 1; j < members.size() && !conflict; ++j)
                 {
                     conflict = CatalogAssignmentsConflict(members[i]->Bundle, members[j]->Bundle);
@@ -563,6 +592,7 @@ std::wstring TemporalFactsJson(const TemporalFactStore& store, const TemporalFac
     }
     observations += L"]";
     return L"{\"schema\":\"kn.temporal_facts.v1\",\"policy\":" + mcpjson::Quote(Policy) +
+        (store.AllocationBases ? L",\"allocation_assignment_policy\":" + mcpjson::Quote(AllocationAssignmentPolicy) : L"") +
         L",\"status\":" + mcpjson::Quote(page.Status) + L",\"store_status\":" + mcpjson::Quote(store.State) +
         L",\"issue\":" + mcpjson::Quote(store.Issue) + L",\"store_digest\":" + mcpjson::Quote(store.Digest) +
         L",\"query_digest\":" + mcpjson::Quote(page.QueryDigest) + L",\"requested_inputs\":" + N(store.Requested) +

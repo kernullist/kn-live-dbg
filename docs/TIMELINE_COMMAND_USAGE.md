@@ -642,6 +642,7 @@ as above, inspect each query and compare its allocation base across captures.
 
 ```powershell
 $report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /allocation-bases /json | ConvertFrom-Json
+$report.allocation_assignment_policy
 $report.observations | Select-Object source_path, allocation_receipt_status, reference_allocation_base, allocation_observation
 $report.decisions | Select-Object left, right, mapping_comparison, allocation_comparison
 ```
@@ -654,13 +655,16 @@ can still hold an earlier value. Missing allocation receipts leave
 pair can report equal bases, different bases or `free_region_observed`.
 Equal endpoint bases leave the lifetime between the queries unresolved.
 
-On current `main`, the page read before a `MEM_FREE` or `MEM_RESERVE` query
-keeps its earlier generation. A later read can therefore show
-`different_observed_generations` with identical bytes and allocation bases.
-A reference with a known earlier base can also share a generation with another
-reference while their later queries show `different_observed_allocation_bases`.
-Older captures display the labels originally assigned by their collector.
-Start a fresh `/allocation-bases` query when upgrading from the earlier rule.
+With `kn.allocation_read_assignment.v3`, a missing reference base stays null.
+Two reads can share a generation while their later queries show
+`different_observed_allocation_bases`. A changed base observed by the later
+query closes that generation for subsequent reads. If two original references
+claim different bases for the same catalog key, `mapping_key_conflict` flags
+both even when the optional allocation receipts are missing. A query supplies
+timing evidence for a conflict when an earlier read was verified before the
+call and a later capture began after it ended. Older captures
+display their originally assigned labels. Start a fresh `/allocation-bases`
+query after upgrading to this policy.
 
 ### Find mapping observations between two page reads
 

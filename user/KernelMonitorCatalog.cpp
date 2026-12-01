@@ -56,7 +56,8 @@ uint64_t KernelMonitor::ObserveExecutableRegion(ExecutableRegionObservation obse
                 if (!field.Known) { return; }
                 event.Evidence[key] = std::to_wstring(field.Value);
                 event.Evidence[key + L"_observed_tick_ms"] = std::to_wstring(field.TickMs);
-                event.Evidence[key + L"_observed_at"] = std::to_wstring(field.Timestamp);
+                if (field.QueryBeginMs) { event.Evidence[key + L"_query_begin_tick_ms"] = std::to_wstring(field.QueryBeginMs); }
+                else { event.Evidence[key + L"_observed_at"] = std::to_wstring(field.Timestamp); }
                 event.Evidence[key + L"_source"] = field.Source.empty() ? L"unspecified" : field.Source;
             };
             addPrior(L"previous_pfn", prior.Pfn);

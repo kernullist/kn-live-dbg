@@ -594,6 +594,7 @@ $report.decisions | Where-Object { $null -ne $_.page_content } | Select-Object -
 
 ```powershell
 $report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /allocation-bases /json | ConvertFrom-Json
+$report.allocation_assignment_policy
 $report.observations | Select-Object source_path, allocation_receipt_status, reference_allocation_base, allocation_observation
 $report.decisions | Select-Object left, right, mapping_comparison, allocation_comparison
 ```
@@ -606,12 +607,13 @@ $report.decisions | Select-Object left, right, mapping_comparison, allocation_co
 `free_region_observed`를 확인할 수 있다. 두 끝점의 기준 주소가 같아도
 중간에 해제 후 같은 주소를 다시 할당했을 가능성은 남는다.
 
-현재 `main`에서는 `MEM_FREE` 또는 `MEM_RESERVE`를 조회하기 전에 읽은 페이지가
-기존 세대에 남는다. 이후에 읽은 페이지의 바이트와 할당 기준 주소가 같아도
-`different_observed_generations`가 나올 수 있다. 두 참조가 같은 세대에 속해도
-각 참조를 읽은 뒤의 할당 기준 주소가 다르면 `different_observed_allocation_bases`가
-나온다. 과거 원본에는 수집 당시 부여한 세대 번호가 표시된다. 이전 버전에서
-사용한 `/allocation-bases` 커서는 새 조회로 시작한다.
+`kn.allocation_read_assignment.v3`에서 원본 참조의 기준 주소가 없으면 값은 null이다.
+두 읽기가 같은 세대여도 후속 조회의 기준 주소가 다르면 `different_observed_allocation_bases`가
+표시된다. 뒤의 조회에서 주소 변경을 확인하면 그 다음 읽기부터 새 세대를 부여할 수 있다.
+같은 카탈로그 세대의 원본 참조 두 건이 서로 다른 기준 주소를 보고했다면, 할당 영수증이
+없어도 `mapping_key_conflict`가 표시된다. 조회 값으로 세대의 충돌을 확인하려면 앞선 읽기의 검증이
+끝난 뒤 조회가 시작되고, 조회가 끝난 뒤 다음 수집이 시작돼야 한다. 과거 원본에는 수집 당시의 세대 번호가 남는다.
+정책을 업그레이드할 때는 `/allocation-bases` 조회를 새로 시작한다.
 
 ### 두 페이지 읽기 사이의 매핑 관측 찾기
 

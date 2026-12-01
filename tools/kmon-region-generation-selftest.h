@@ -66,7 +66,28 @@ inline bool RegionRetirementSelfTest()
     row.Context.MonotonicMs = 34;
     if (bounded.Observe(row)) { return false; }
     row.Context.MonotonicMs = 36;
-    return bounded.Observe(row) != 0;
+    if (!bounded.Observe(row)) { return false; }
+
+    // A delayed conflicting base closes the page through the latest verified query.
+    // A neighboring observation may evict the retired record before a delayed read arrives.
+    ExecutableRegionCatalog delayed(1);
+    row.Context.MonotonicMs = 10;
+    const auto original = delayed.Observe(row);
+    if (!original) { return false; }
+    delayed.ObserveCommittedBase(identity, page, neighbor.Address, 30, 31);
+    delayed.ObserveCommittedBase(identity, page, page.Address, 15, 20);
+    if (delayed.Snapshot().at(original).Active || delayed.Snapshot().at(original).RetiredAtMs != 31) { return false; }
+    row.Range = neighbor;
+    row.Context.MonotonicMs = 40;
+    if (!delayed.Observe(row) || delayed.Snapshot().count(original)) { return false; }
+    row.Range = page;
+    for (const auto tick : {25ull, 31ull})
+    {
+        row.Context.MonotonicMs = tick;
+        if (delayed.Observe(row)) { return false; }
+    }
+    row.Context.MonotonicMs = 32;
+    return delayed.Observe(row) != 0;
 }
 
 inline bool SparseRegionGenerationSelfTest()
