@@ -13,7 +13,10 @@ struct TimelineImageBackingReplay
     std::wstring ReceiptSha256;
     uint64_t Line = 0;
     std::optional<TimelineGraphEdge> Edge;
+    std::wstring ReferenceStatus, ReferenceSha256;
+    uint64_t ReferenceBytes = 0;
 };
 
-TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlPath, const std::wstring& receiptPath);
+TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlPath, const std::wstring& receiptPath,
+    const std::wstring& referencePath = {});
 std::wstring TimelineImageBackingReplayJson(const TimelineImageBackingReplay& result);

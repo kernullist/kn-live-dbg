@@ -56,12 +56,16 @@ To collect file IDs, run `!timeline live on /image-files` before the image loads
 
 The ring holds up to 32 image-load references. Drain during capture to reduce evictions. `reference_not_retained` means the reference was released before measurement. `file_cleanup_completed` means the original file object had already completed cleanup. A failed or short query leaves the callback’s file-object evidence available. A driver without this capability reports an error before starting the requested capture.
 
+To compare loads against one known file, start with `!timeline live on /reference reference.dll` before the load. This also enables file ID collection. The client hashes a local file of 1 byte to 64 MiB and keeps that handle open for its automatic and manual drains. The open denies writes to the stream and deletion through the selected name until capture stops, another start replaces it, or the connection closes. NTFS can remove another hard link while the handle stays open. Drain any pending loads before stopping if you need their stream comparisons. Keep a copy of the reference bytes for replay.
+
 ```text
 !timeline graph /source kernel-live /domain image
 !timeline export timeline.jsonl /jsonl
 !timeline mapped-from <decimal-event-id> <original-event-sha256> load.knimagemap
 KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 ```
+
+Add `/reference retained.dll` to the offline command to check a saved copy. Read `reference_stream.recorded_comparison` for the capture result and `supplied_bytes_match` for the copy's length and SHA-256 check. Exit code 0 covers both `same_stream` and `different_stream` with matching reference bytes. Only `same_stream` adds the edge to the compared stream. A missing comparison or different reference bytes returns 1. A hard link can identify the same stream, while two NTFS data streams can have the same file ID and identical bytes. The comparison describes the load's file stream at the recorded times. Checking the contents of a mapped page needs its own observation. [Windows file stream identity](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_section_object_pointers)
 
 The receipt needs a new local file. Replay works under the issuing Windows account and machine after the debugger exits. A successful result gives the original line number, SHA-256 of both input files and the same edge as the graph. The edge identifies the reported image base, virtual image size and file-object fields in the private original. A partial-view flag qualifies the reported size. Keep both files private. A name is optional. Missing extended information, a zero backing object or a supplied timeline record leaves the load without this edge.
 

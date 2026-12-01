@@ -798,6 +798,9 @@
     <ClInclude Include="TimelineImageBacking.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TimelineImageReference.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="TimelineSelfTest.h">
       <Filter>Header Files</Filter>
     </ClInclude>

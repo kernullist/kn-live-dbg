@@ -457,7 +457,14 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
 RETAINED_MARKERS += ('"image_file_query"', '"image_file_id_128"', '"image_file_volume_serial"', '"file_id_query"',
                      '"image_file_begin_utc"', '"image_file_end_utc"', '"image_file_ntstatus"', '"image_file_returned_bytes"',
                      '"retained_callback_file_object"', "volume-file")
+IMAGE_STREAM_FIELDS = ("image_stream_reference_sha256", "image_stream_reference_bytes", "image_stream_read_begin_utc",
+                       "image_stream_read_end_utc", "image_stream_compare_begin_utc", "image_stream_compare_end_utc",
+                       "image_stream_comparison", "recorded_comparison", "reference_stream", "stream_comparison")
+RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
+    "stream-reference:", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
+    *((name,) for name in IMAGE_STREAM_FIELDS),
+    ("reference_sha256", "read_begin_utc", "read_end_utc"), ("supplied_sha256", "supplied_bytes"),
     ("image_file_query",), ("image_file_id_128",), ("image_file_volume_serial",), ("file_id_query",),
     ("image_file_begin_utc",), ("image_file_end_utc",), ("image_file_ntstatus",), ("image_file_returned_bytes",),
     ("kmon_process_context",), ("bundle_boot_pointer",), ("boot_id", "pid", "creation_filetime", "state"),
@@ -764,8 +771,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
-        if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
+        if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "stream-reference:", "compared_file_stream", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
             match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
+                              r'\bstream-reference:[0-9a-f]{64}:[0-9a-f]{64}\b|"scope"\s*:\s*"compared_file_stream"|'
                               r'(?:node kind=volume-file label=|"label"\s*:\s*")[0-9]{1,20}:[0-9a-f]{32}:[0-9a-f]{64}\b|'
                               r'"scope"\s*:\s*"retained_callback_file_object"|'
                               r'\ballocation-query:[0-9a-f]{64}\b|'

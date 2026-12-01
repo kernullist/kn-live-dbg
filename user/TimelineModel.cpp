@@ -236,6 +236,25 @@ std::wstring TimelineGraphEdgeToJson(const TimelineGraphEdge& edge)
                 L",\"source_fields\":[\"/evidence/image_file_query\",\"/evidence/image_file_ntstatus\",\"/evidence/image_file_returned_bytes\","
                 L"\"/evidence/image_file_begin_utc\",\"/evidence/image_file_end_utc\",\"/evidence/image_file_volume_serial\",\"/evidence/image_file_id_128\"]}";
         }
+        if (proof.Reference)
+        {
+            const auto& ref = *proof.Reference;
+            out += L",\"stream_comparison\":{\"status\":" + mcpjson::Quote(ref.Comparison) +
+                L",\"reference_sha256\":" + mcpjson::Quote(ref.Sha256) +
+                L",\"reference_bytes\":" + mcpjson::Quote(std::to_wstring(ref.Bytes)) +
+                L",\"read_begin_utc\":" + mcpjson::Quote(std::to_wstring(ref.ReadBeginUtc)) +
+                L",\"read_end_utc\":" + mcpjson::Quote(std::to_wstring(ref.ReadEndUtc));
+            if (ref.CompareBeginUtc)
+            {
+                out += L",\"compare_begin_utc\":" + mcpjson::Quote(std::to_wstring(ref.CompareBeginUtc)) +
+                    L",\"compare_end_utc\":" + mcpjson::Quote(std::to_wstring(ref.CompareEndUtc));
+            }
+            out += L",\"source_fields\":[\"/evidence/image_stream_comparison\",\"/evidence/image_file_query\","
+                L"\"/evidence/image_stream_reference_sha256\",\"/evidence/image_stream_reference_bytes\","
+                L"\"/evidence/image_stream_read_begin_utc\",\"/evidence/image_stream_read_end_utc\"";
+            if (ref.CompareBeginUtc) { out += L",\"/evidence/image_stream_compare_begin_utc\",\"/evidence/image_stream_compare_end_utc\""; }
+            out += L"]}";
+        }
         out += L"}";
     }
     return out + L"}";

@@ -1,5 +1,6 @@
 #include "DeviceClient.h"
 #include "TimelineControlObservation.h"
+#include "TimelineImageReference.h"
 #include "ProcessLoggingObservation.h"
 #include "CommandInput.h"
 #include "NativeHandleSnapshot.h"
@@ -102,6 +103,7 @@ bool DeviceClient::Close(DWORD& firstError)
 
 bool DeviceClient::CloseLocked(DWORD* firstError)
 {
+    timelineReference_.reset();
     observationEpoch_.store(0);
     pagingLevels_.store(0);
     versionFlags_.store(0);
@@ -586,7 +588,8 @@ bool DeviceClient::ControlTimeline(
     uint32_t capacity,
     std::wstring* error,
     TimelineControlLease* acquired,
-    const TimelineControlLease* expected)
+    const TimelineControlLease* expected,
+    const std::wstring& referencePath)
 {
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     if (!IsOpen())
@@ -596,13 +599,33 @@ bool DeviceClient::ControlTimeline(
         return false;
     }
     const bool detailed = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT) != 0;
+    std::unique_ptr<TimelineImageReference> next;
+    if (!referencePath.empty())
+    {
+        if (acquired) { *acquired = {}; }
+        if (action != KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES ||
+            !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM))
+        {
+            if (error) { *error = L"The driver does not support image stream comparison"; }
+            return false;
+        }
+        next = std::make_unique<TimelineImageReference>();
+        if (!next->Open(referencePath))
+        {
+            if (error) { *error = L"Cannot read and lease the local reference file (1 byte to 64 MiB)"; }
+            return false;
+        }
+    }
     if (action == KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES && !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID))
     {
         if (acquired) { *acquired = {}; }
         if (error) { *error = L"The driver does not support image file ID capture"; }
         return false;
     }
-    return GetTimelineControlJournal().Submit(action, capacity, ObservationEpoch(), detailed, TimelineControlSender(), error, acquired, expected);
+    const bool accepted = GetTimelineControlJournal().Submit(action, capacity, ObservationEpoch(), detailed, TimelineControlSender(), error, acquired, expected);
+    if (accepted && timeline_callbacks::IsStart(action)) { timelineReference_ = std::move(next); }
+    if (accepted && action == KNDBG_TIMELINE_CONTROL_STOP) { timelineReference_.reset(); }
+    return accepted;
 }
 
 bool DeviceClient::ActivateTimeline(TimelineActivation mode, uint32_t capacity, bool& alreadyActive, std::wstring* error,
@@ -611,7 +634,9 @@ bool DeviceClient::ActivateTimeline(TimelineActivation mode, uint32_t capacity, 
     std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     const bool detailed = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT) != 0;
     auto query = [this](KNDBG_TIMELINE_STATUS_RESPONSE& status, std::wstring* message) { return ReadTimelineStatus(status, message); };
-    return GetTimelineControlJournal().Activate(mode, capacity, ObservationEpoch(), detailed, query, TimelineControlSender(), alreadyActive, error, acquired);
+    const bool accepted = GetTimelineControlJournal().Activate(mode, capacity, ObservationEpoch(), detailed, query, TimelineControlSender(), alreadyActive, error, acquired);
+    if (accepted && !alreadyActive) { timelineReference_.reset(); }
+    return accepted;
 }
 
 bool DeviceClient::ReadTimelineStatus(KNDBG_TIMELINE_STATUS_RESPONSE& response, std::wstring* error)
@@ -672,7 +697,14 @@ bool DeviceClient::DrainTimelineEvents(
 
         DWORD headerLength = FIELD_OFFSET(KNDBG_TIMELINE_DRAIN_RESPONSE, Events);
         const bool imageFiles = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID) != 0;
-        const DWORD stride = imageFiles ? sizeof(KNDBG_TIMELINE_FILE_EVENT) : sizeof(KNDBG_TIMELINE_EVENT_RECORD);
+        const auto* reference = timelineReference_.get();
+        if (reference && (!imageFiles || !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_STREAM)))
+        {
+            if (error) { *error = L"Image stream comparison capability unavailable"; }
+            break;
+        }
+        const DWORD stride = reference ? sizeof(KNDBG_TIMELINE_REFERENCE_EVENT) :
+            imageFiles ? sizeof(KNDBG_TIMELINE_FILE_EVENT) : sizeof(KNDBG_TIMELINE_EVENT_RECORD);
         DWORD bufferLength = headerLength + maxEvents * stride;
         if (bufferLength > KNDBG_MAX_TRANSFER_SIZE)
         {
@@ -685,14 +717,20 @@ bool DeviceClient::DrainTimelineEvents(
 
         std::vector<uint8_t> buffer(bufferLength);
         KNDBG_TIMELINE_DRAIN_REQUEST* request = reinterpret_cast<KNDBG_TIMELINE_DRAIN_REQUEST*>(buffer.data());
-        request->Size = sizeof(*request);
+        request->Size = reference ? sizeof(KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST) : sizeof(*request);
         request->MaxEvents = maxEvents;
+        if (reference)
+        {
+            reinterpret_cast<KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST*>(request)->ReferenceHandle =
+                reinterpret_cast<ULONG_PTR>(reference->File.Handle());
+        }
 
         DWORD returned = 0;
         if (!Ioctl(
-                imageFiles ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_FILES : IOCTL_KNDBG_TIMELINE_DRAIN,
+                reference ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_REFERENCE :
+                    imageFiles ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_FILES : IOCTL_KNDBG_TIMELINE_DRAIN,
                 buffer.data(),
-                sizeof(*request),
+                request->Size,
                 bufferLength,
                 &returned,
                 error))
@@ -710,7 +748,7 @@ bool DeviceClient::DrainTimelineEvents(
 
         KNDBG_TIMELINE_DRAIN_RESPONSE* response =
             reinterpret_cast<KNDBG_TIMELINE_DRAIN_RESPONSE*>(buffer.data());
-        const bool valid = imageFiles ? timeline_image_files::ValidDrain(*response, returned, maxEvents) :
+        const bool valid = imageFiles ? timeline_image_files::ValidDrain(*response, returned, maxEvents, reference != nullptr) :
             response->Count <= maxEvents && returned >= headerLength + response->Count * stride;
         if (!valid)
         {
@@ -722,37 +760,17 @@ bool DeviceClient::DrainTimelineEvents(
         }
 
         events->reserve(response->Count);
-        const auto* extended = reinterpret_cast<const KNDBG_TIMELINE_FILE_EVENT*>(response->Events);
         for (uint32_t index = 0; index < response->Count; ++index)
         {
-            const auto& item = imageFiles ? extended[index].Event : response->Events[index];
-            if (imageFiles && (item.Size != sizeof(item) || item.Reserved || item.ImagePathLength >= KNDBG_TIMELINE_IMAGE_PATH_CHARS))
+            const auto* row = buffer.data() + headerLength + static_cast<size_t>(index) * stride;
+            TimelineLiveEvent event{};
+            if (!DecodeTimelineDrainEvent(row, stride, reference, event))
             {
                 events->clear();
                 if (error) { *error = L"Invalid timeline file event"; }
                 return false;
             }
-            TimelineLiveEvent event = {};
-            if (imageFiles) { event.ImageFile = extended[index].File; }
-            event.Type = item.Type;
-            event.Flags = item.Flags;
-            event.ProcessId = item.ProcessId;
-            event.ParentProcessId = item.ParentProcessId;
-            event.ThreadId = item.ThreadId;
-            event.CreatorProcessId = item.CreatorProcessId;
-            event.CreatorThreadId = item.CreatorThreadId;
-            event.Sequence = item.Sequence;
-            event.Timestamp100ns = item.Timestamp100ns;
-            event.ImageBase = item.ImageBase;
-            event.ImageSize = item.ImageSize;
-            event.FileObject = item.FileObject;
-            uint32_t chars = item.ImagePathLength;
-            if (chars >= KNDBG_TIMELINE_IMAGE_PATH_CHARS)
-            {
-                chars = KNDBG_TIMELINE_IMAGE_PATH_CHARS - 1;
-            }
-            event.ImagePath.assign(item.ImagePath, item.ImagePath + chars);
-            events->push_back(event);
+            events->push_back(std::move(event));
         }
 
         if (status != nullptr)

@@ -1,6 +1,7 @@
 #include "../user/DeviceClient.h"
 #include "../user/SnapshotJson.h"
 #include "../user/TimelineStore.h"
+#include "../user/TimelineImageReference.h"
 #include "../shared/TimelineImageFilePins.h"
 
 #include <filesystem>
@@ -12,6 +13,8 @@ namespace
     using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
     using QueryFile = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
     static_assert(sizeof(KNDBG_TIMELINE_EVENT_RECORD) == 600 && sizeof(KNDBG_TIMELINE_FILE_EVENT) == 656);
+    static_assert(sizeof(KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST) == 16 && offsetof(KNDBG_TIMELINE_REFERENCE_DRAIN_REQUEST, ReferenceHandle) == 8);
+    static_assert(sizeof(KNDBG_TIMELINE_REFERENCE_EVENT) == 680 && offsetof(KNDBG_TIMELINE_REFERENCE_EVENT, Stream) == 656);
     static_assert(sizeof(FILE_ID_INFO) == timeline_image_files::IdInformationBytes);
 
     uint64_t Now()
@@ -76,6 +79,113 @@ namespace
         pins.Clear(close);
         pins.Clear(close);
         return valid && closed + 1 == installed;
+    }
+
+    int Streams(const std::filesystem::path& parent)
+    {
+        const auto root = parent / L"observations";
+        if (!std::filesystem::create_directory(root)) { return 30; }
+        const auto selected = parent / L"first.dll";
+        TimelineImageReference reference;
+        if (!reference.Open(selected.wstring())) { return 31; }
+        auto denied = [](const std::filesystem::path& path, DWORD access)
+        {
+            const auto attempt = CreateFileW(path.c_str(), access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (attempt != INVALID_HANDLE_VALUE) { CloseHandle(attempt); return false; }
+            return GetLastError() == ERROR_SHARING_VIOLATION;
+        };
+        if (!denied(selected, GENERIC_WRITE) || !denied(parent / L"alias.dll", GENERIC_WRITE) || !denied(selected, DELETE)) { return 31; }
+        const auto otherLink = root / L"temporary-link.dll";
+        if (!CreateHardLinkW(otherLink.c_str(), selected.c_str(), nullptr) || !DeleteFileW(otherLink.c_str()) || !reference.File.Unchanged()) { return 31; }
+        using View = std::unique_ptr<void, decltype(&UnmapViewOfFile)>;
+        Handle dataSection(CreateFileMappingW(reference.File.Handle(), nullptr, PAGE_READONLY, 0, 0, nullptr), CloseHandle);
+        View data(dataSection ? MapViewOfFile(dataSection.get(), FILE_MAP_READ, 0, 0, 0) : nullptr, UnmapViewOfFile);
+        using Compare = NTSTATUS (NTAPI*)(void*, void*);
+        const auto compare = reinterpret_cast<Compare>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtAreMappedFilesTheSame"));
+        if (!data || !compare) { return 32; }
+        std::vector<TimelineLiveEvent> rows;
+        for (auto name : {L"first.dll", L"alias.dll", L"copy.dll", L"first.dll:alternate"})
+        {
+            auto source = Open(parent / name);
+            Handle section(source ? CreateFileMappingW(source.get(), nullptr, PAGE_READONLY | SEC_IMAGE_NO_EXECUTE, 0, 0, nullptr) : nullptr, CloseHandle);
+            View image(section ? MapViewOfFile(section.get(), FILE_MAP_READ, 0, 0, 0) : nullptr, UnmapViewOfFile);
+            MEMORY_BASIC_INFORMATION info{};
+            if (!image || VirtualQuery(image.get(), &info, sizeof(info)) != sizeof(info) || info.Type != MEM_IMAGE) { return 33; }
+            KNDBG_TIMELINE_REFERENCE_EVENT wire{};
+            auto& record = wire.Source.Event;
+            record.Size = sizeof(record);
+            record.Type = KNDBG_TIMELINE_EVENT_IMAGE_LOAD;
+            record.Flags = KNDBG_TIMELINE_IMAGE_FLAG_FILE_ID_REQUESTED | KNDBG_TIMELINE_IMAGE_FLAG_EXTENDED;
+            record.FileObject = 0x2345;
+            record.ImageSize = 4096;
+            record.ImageBase = reinterpret_cast<uintptr_t>(image.get());
+            record.ProcessId = GetCurrentProcessId();
+            record.Sequence = rows.size() + 1;
+            record.Timestamp100ns = Now();
+            wire.Stream.BeginUtc = Now();
+            const auto raw = static_cast<uint32_t>(compare(image.get(), data.get()));
+            wire.Stream.EndUtc = Now();
+            if (raw != 0 && raw != 0xc00000d4u) { return 34; }
+            wire.Stream.State = raw ? KNDBG_IMAGE_STREAM_DIFFERENT : KNDBG_IMAGE_STREAM_SAME;
+            TimelineLiveEvent decoded{};
+            auto* bytes = reinterpret_cast<const uint8_t*>(&wire);
+            if (!Query(source.get(), wire.Source.File) || !DecodeTimelineDrainEvent(bytes, sizeof(wire), &reference, decoded)) { return 35; }
+            rows.push_back(std::move(decoded));
+            record.Reserved = 1;
+            if (DecodeTimelineDrainEvent(bytes, sizeof(wire), &reference, decoded)) { return 35; }
+            record.Reserved = 0;
+            if (DecodeTimelineDrainEvent(bytes, sizeof(wire), nullptr, decoded) ||
+                DecodeTimelineDrainEvent(bytes, sizeof(wire.Source), &reference, decoded)) { return 35; }
+        }
+        auto add = [&](auto change)
+        {
+            auto record = rows.front();
+            record.Sequence = rows.size() + 1;
+            change(record);
+            rows.push_back(std::move(record));
+        };
+        add([](auto& r) { r.ImageFile = {}; r.ImageFile.State = KNDBG_IMAGE_FILE_QUERIED; r.ImageFile.NtStatus = 0xc0000010u;
+            r.ImageFile.BeginUtc = r.ImageFile.EndUtc = r.ImageStream.EndUtc; });
+        add([](auto& r) { r.ImageStream.EndUtc = r.ImageStream.BeginUtc - 1; });
+        add([](auto& r) { r.ReferenceReadEndUtc = r.ImageStream.BeginUtc + 1; });
+        add([](auto& r) { r.ImageStream.Reserved = 1; });
+        add([](auto& r) { r.ImageFile = {}; r.ImageFile.State = KNDBG_IMAGE_FILE_NOT_RETAINED; r.ImageStream = {}; });
+        add([](auto& r) { r.FileObject = 0; r.ImageFile = {}; r.ImageFile.State = KNDBG_IMAGE_FILE_NO_OBJECT; r.ImageStream = {}; });
+        add([](auto& r) { r.ImageFile = {}; r.ImageFile.State = KNDBG_IMAGE_FILE_CLEANED_UP; r.ImageStream.State = KNDBG_IMAGE_STREAM_CLEANUP; });
+        add([](auto& r) { r.ImageStream.State = KNDBG_IMAGE_STREAM_UNAVAILABLE; });
+        add([](auto& r) { r.ImageStream.State = KNDBG_IMAGE_STREAM_CHANGED; });
+        add([](auto& r) { r.ReferenceSha256.clear(); r.ImageStream = {}; });
+        add([](auto& r) {
+            r.ReferenceReadEndUtc = r.Timestamp100ns + 1;
+            r.ImageStream.BeginUtc = (std::max)(r.ImageStream.BeginUtc, r.ReferenceReadEndUtc);
+            r.ImageStream.EndUtc = (std::max)(r.ImageStream.EndUtc, r.ImageStream.BeginUtc);
+        });
+        int a, b;
+        using timeline_image_files::CompareStreams;
+        if (CompareStreams(&a, &a, &a, false) != KNDBG_IMAGE_STREAM_SAME ||
+            CompareStreams(&a, &a, &b, false) != KNDBG_IMAGE_STREAM_DIFFERENT ||
+            CompareStreams(&a, &b, &b, false) != KNDBG_IMAGE_STREAM_CHANGED ||
+            CompareStreams(&a, &a, &a, true) != KNDBG_IMAGE_STREAM_CLEANUP ||
+            CompareStreams(nullptr, &a, &a, false) != KNDBG_IMAGE_STREAM_UNAVAILABLE ||
+            CompareStreams(&a, nullptr, &a, false) != KNDBG_IMAGE_STREAM_UNAVAILABLE ||
+            CompareStreams(&a, &a, nullptr, false) != KNDBG_IMAGE_STREAM_UNAVAILABLE) { return 36; }
+        KNDBG_TIMELINE_DRAIN_RESPONSE wire{};
+        wire.Count = 2;
+        wire.Size = offsetof(KNDBG_TIMELINE_DRAIN_RESPONSE, Events) + 2 * sizeof(KNDBG_TIMELINE_REFERENCE_EVENT);
+        if (!timeline_image_files::ValidDrain(wire, wire.Size, 2, true) || timeline_image_files::ValidDrain(wire, wire.Size, 2) ||
+            timeline_image_files::ValidDrain(wire, wire.Size - 1, 2, true)) { return 37; }
+        TimelineStore store;
+        if (store.IngestKernelLive(rows).Added != rows.size() || store.IngestEvents({store.AllEvents().front()}).Added != 1) { return 38; }
+        const auto graph = store.BuildGraph({});
+        std::wstring error;
+        for (const auto& edge : graph.Edges)
+        {
+            if (edge.ImageBacking && store.SaveImageBackingReceipt(edge.FirstEventId, edge.ImageBacking->OriginalSha256,
+                (root / (std::to_wstring(edge.FirstEventId) + L".knimagemap")).wstring()) != L"recorded") { return 39; }
+        }
+        return store.ExportJsonl((root / L"archive.jsonl").wstring(), &error) &&
+            WriteSnapshotTextFile((root / L"graph.json").wstring(), BuildTimelineGraphJson(graph), &error) ? 0 : 40;
     }
 
     int FileIds(const std::filesystem::path& parent)
@@ -183,6 +293,7 @@ namespace
 // API. It never opens a device or accepts event data from the command line.
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc == 3 && std::wstring(argv[1]) == L"--streams") { return Streams(argv[2]); }
     if (argc == 3 && std::wstring(argv[1]) == L"--file-ids") { return FileIds(argv[2]); }
     if (argc != 2) { return 2; }
     const std::filesystem::path root(argv[1]);

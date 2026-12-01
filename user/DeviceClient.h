@@ -5,12 +5,14 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <memory>
 #include <atomic>
 #include "AddressSpaceDescriptor.h"
 #include "NativeReadObservation.h"
 #include "../shared/KnLiveDbgManagedCallbacks.h"
 
 struct ProcessLoggingAction;
+struct TimelineImageReference;
 
 struct PhysicalTranslationInfo
 {
@@ -111,6 +113,9 @@ struct TimelineLiveEvent
     uint64_t FileObject;
     std::wstring ImagePath;
     KNDBG_IMAGE_FILE_QUERY ImageFile{};
+    KNDBG_IMAGE_STREAM_SAMPLE ImageStream{};
+    std::wstring ReferenceSha256;
+    uint64_t ReferenceBytes = 0, ReferenceReadBeginUtc = 0, ReferenceReadEndUtc = 0;
 };
 
 struct IotraceRecord
@@ -279,7 +284,8 @@ public:
         uint32_t capacity,
         std::wstring* error,
         TimelineControlLease* acquired = nullptr,
-        const TimelineControlLease* expected = nullptr);
+        const TimelineControlLease* expected = nullptr,
+        const std::wstring& referencePath = {});
 
     bool ActivateTimeline(TimelineActivation mode, uint32_t capacity, bool& alreadyActive, std::wstring* error,
         TimelineControlLease* acquired = nullptr);
@@ -314,4 +320,5 @@ private:
     std::atomic<uint64_t> observationEpoch_{0};
     HANDLE managedCallbackPort_ = INVALID_HANDLE_VALUE;
     std::mutex managedCallbackMutex_;
+    std::unique_ptr<TimelineImageReference> timelineReference_;
 };

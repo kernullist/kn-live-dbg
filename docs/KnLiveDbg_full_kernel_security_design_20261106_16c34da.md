@@ -529,6 +529,8 @@ Pin target/source identity and reference artifact
 | R-retained | 동일 참조 바이트를 저장하고 hash·policy를 고정함 | 사후 재현 가능한 일치/차이 |
 | R-approved | 승인된 배포본·빌드 manifest·서명 정책과 연결됨 | 해당 승인 정책 기준의 변경 여부 |
 
+이미지 로드에 `/reference`를 사용하면 콜백의 로컬 파일 스트림과 참조 파일의 대응을 기록한다. 사후에 그 대조를 재현하려면 원본 행, 보호된 영수증, 기록된 길이와 SHA-256에 맞는 참조 파일 사본이 필요하다. 배포 승인 여부는 승인 정책의 증거로 따로 판단한다. [스트림 대조와 사본 검증](TIMELINE_COMMAND_USAGE.ko.md#이미지-로드-원본-검증)
+
 서명은 해당 파일의 배포자·체인·정책 맥락에 대한 정보이며, 현재 메모리 코드의 정상성이나 그 드라이버의 악용 불가능성을 대신하지 않는다. 공격 후 교체된 로컬 파일과 메모리가 서로 일치하는 경우도 `R-local match`와 `approved match`를 구분해야 한다.
 
 ### 11.3. 정규화의 개선 원칙
@@ -747,6 +749,8 @@ CPU 기반 코드 관측은 CPU가 실행하지 않는 외부 DMA 읽기를 직�
 ### U01. 이미지·VAD·PTE·section을 한 대상 상태로 결합
 
 현재 선택된 모든 프로세스의 EXE/DLL 실행 비교와 재개 가능한 실행 페이지 순회를 유지한다. 다음 단계는 module list, VAD, 실제 PTE, section/control area/file identity가 같은 mapping을 설명하는지 하나의 상태 모델로 만드는 것이다. [R16]
+
+현재 P07 이미지 로드에서는 `!timeline live on /reference <파일>`로 보관한 콜백 파일 객체의 스트림과 조사자가 연 참조 파일의 스트림을 대조한다. 같은 NTFS 파일 안에서도 데이터 스트림은 여러 개일 수 있어 볼륨·파일 ID와 SHA-256만으로 스트림 일치를 판정할 수 없다. 원본에는 비교 결과와 시각, 참조 파일의 길이·SHA-256·읽기 시각이 남는다. 보호된 영수증과 별도로 보관한 사본으로 같은 스트림과 다른 스트림을 각각 재검증할 수 있다. 로드 뒤 매핑의 수명과 이후 VAD·PTE·실행 페이지의 연결은 해당 시점의 관측이 더 필요하다. [이미지 로드 원본 검증 절차](TIMELINE_COMMAND_USAGE.ko.md#이미지-로드-원본-검증)
 
 불일치는 `loader_unlisted_image`, `private_executable`, `image_bytes_modified`, `unexpected_permission`, `backing_unverified` 등 관측 사실로 나누고 특정 주입 기법명은 추가 증거가 있을 때만 붙인다. 헤더가 없다는 이유로 버리거나 MEM_IMAGE라는 이유로 정상 처리하지 않는다.
 

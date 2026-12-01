@@ -249,6 +249,9 @@ namespace
         const auto epoch = client.ObservationEpoch();
         bool reused = true;
         TimelineControlLease unused{epoch, 5};
+        if (client.ControlTimeline(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, 128, &error, &unused, nullptr, L"unused.dll") ||
+            error != L"The driver does not support image stream comparison" || unused.DeviceEpoch || unused.RequestId ||
+            journal.Snapshot().Total != before) { return false; }
         if (client.ControlTimeline(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, 128, &error, &unused) ||
             error != L"The driver does not support image file ID capture" ||
             unused.RequestId || unused.DeviceEpoch || journal.Snapshot().Total != before) { return false; }

@@ -7,6 +7,7 @@
 #include "SchemaArtifact.h"
 #include "SnapshotBootReceipt.h"
 #include "TimelineStore.h"
+#include "TimelineImageReference.h"
 #include "../shared/TimelineImageFilePins.h"
 
 #include <array>
@@ -41,6 +42,45 @@ namespace
     }
 
     using Object = bounded_observation_json::IndexedObject;
+
+    const wchar_t* StreamState(unsigned state)
+    {
+        switch (state)
+        {
+        case KNDBG_IMAGE_STREAM_UNMEASURED: return L"not_measured";
+        case KNDBG_IMAGE_STREAM_CLEANUP: return L"file_cleanup_completed";
+        case KNDBG_IMAGE_STREAM_UNAVAILABLE: return L"stream_unavailable";
+        case KNDBG_IMAGE_STREAM_CHANGED: return L"source_stream_changed";
+        case KNDBG_IMAGE_STREAM_SAME: return L"same_stream";
+        case KNDBG_IMAGE_STREAM_DIFFERENT: return L"different_stream";
+        default: return L"invalid_sample";
+        }
+    }
+
+    void ReadStreamReference(const Object& evidence, TimelineImageBacking& proof)
+    {
+        TimelineStreamReference ref;
+        ref.Comparison = evidence.String(L"image_stream_comparison");
+        if (ref.Comparison.empty()) { return; }
+        ref.Sha256 = evidence.String(L"image_stream_reference_sha256");
+        if (!Digest(ref.Sha256) || !Decimal(evidence.String(L"image_stream_reference_bytes"), ref.Bytes) ||
+            !ref.Bytes || ref.Bytes > ReferenceArtifactMaxBytes ||
+            !Decimal(evidence.String(L"image_stream_read_begin_utc"), ref.ReadBeginUtc) || !ref.ReadBeginUtc ||
+            !Decimal(evidence.String(L"image_stream_read_end_utc"), ref.ReadEndUtc) || ref.ReadEndUtc < ref.ReadBeginUtc ||
+            ref.ReadEndUtc > proof.TimestampFileTime) { return; }
+        const auto query = evidence.String(L"image_file_query");
+        if (ref.Comparison == L"not_measured" && query == L"reference_not_retained") { ref.Comparison = query; }
+        else
+        {
+            if ((ref.Comparison != L"same_stream" && ref.Comparison != L"different_stream" &&
+                ref.Comparison != L"stream_unavailable" && ref.Comparison != L"source_stream_changed" &&
+                ref.Comparison != L"file_cleanup_completed") || (query != L"queried" && query != L"file_cleanup_completed") ||
+                !Decimal(evidence.String(L"image_stream_compare_begin_utc"), ref.CompareBeginUtc) ||
+                ref.CompareBeginUtc < proof.TimestampFileTime ||
+                !Decimal(evidence.String(L"image_stream_compare_end_utc"), ref.CompareEndUtc) || ref.CompareEndUtc < ref.CompareBeginUtc) { return; }
+        }
+        proof.Reference = std::move(ref);
+    }
 
     void ReadFileId(const Object& evidence, TimelineImageBacking& proof)
     {
@@ -91,6 +131,7 @@ namespace
         proof.ProcessId = static_cast<uint32_t>(pid);
         proof.OriginalSha256 = digest;
         ReadFileId(evidence, proof);
+        ReadStreamReference(evidence, proof);
         TimelineGraphEdge edge;
         edge.From = L"image-mapping:" + digest;
         edge.To = proof.VolumeFileIdentity.empty() ? L"file-object-at-load:" + digest :
@@ -201,6 +242,21 @@ void RecordTimelineImageFileQuery(TimelineEvent& event, const TimelineLiveEvent&
 {
     const auto& q = load.ImageFile;
     auto& fields = event.Evidence;
+    if (!load.ReferenceSha256.empty() && (load.Flags & KNDBG_TIMELINE_IMAGE_FLAG_FILE_ID_REQUESTED))
+    {
+        const auto& stream = load.ImageStream;
+        fields[L"image_stream_reference_sha256"] = load.ReferenceSha256;
+        fields[L"image_stream_reference_bytes"] = std::to_wstring(load.ReferenceBytes);
+        fields[L"image_stream_read_begin_utc"] = std::to_wstring(load.ReferenceReadBeginUtc);
+        fields[L"image_stream_read_end_utc"] = std::to_wstring(load.ReferenceReadEndUtc);
+        fields[L"image_stream_comparison"] = stream.Reserved || (!stream.State && (stream.BeginUtc || stream.EndUtc)) ?
+            L"invalid_sample" : StreamState(stream.State);
+        if (stream.State || stream.BeginUtc || stream.EndUtc)
+        {
+            fields[L"image_stream_compare_begin_utc"] = std::to_wstring(stream.BeginUtc);
+            fields[L"image_stream_compare_end_utc"] = std::to_wstring(stream.EndUtc);
+        }
+    }
     if (!timeline_image_files::ValidSample(load.Type, load.Flags, load.FileObject, q))
     {
         fields[L"image_file_query"] = L"invalid_sample";
@@ -260,9 +316,11 @@ std::wstring TimelineStore::SaveImageBackingReceipt(uint64_t eventId, const std:
     return evidence_time_receipt::Write(newPath, Envelope(statement, seal), evidence_time_receipt::MaximumBytes, written);
 }
 
-TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlPath, const std::wstring& receiptPath)
+TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlPath, const std::wstring& receiptPath,
+    const std::wstring& referencePath)
 {
     TimelineImageBackingReplay result;
+    if (!referencePath.empty()) { result.ReferenceStatus = L"original_unverified"; }
     uint64_t id = 0;
     std::wstring digest, receiptHash;
     if (const auto status = ReadReceipt(receiptPath, id, digest, receiptHash)) { result.Status = status; return result; }
@@ -273,6 +331,17 @@ TimelineImageBackingReplay ReplayTimelineImageBacking(const std::wstring& jsonlP
         !archive.Open(local.wstring(), MaxArchiveBytes)) { result.Status = L"archive_unavailable"; return result; }
     result.Status = FindOriginal(archive, id, digest, result);
     if (result.Edge) { result.ReceiptSha256 = std::move(receiptHash); }
+    if (result.Edge && !referencePath.empty())
+    {
+        const auto& reference = result.Edge->ImageBacking->Reference;
+        if (!reference) { result.ReferenceStatus = L"comparison_unavailable"; return result; }
+        TimelineImageReference supplied;
+        if (!supplied.Open(referencePath)) { result.ReferenceStatus = L"reference_unavailable"; return result; }
+        result.ReferenceBytes = supplied.File.Bytes();
+        result.ReferenceSha256 = supplied.File.Sha256;
+        result.ReferenceStatus = result.ReferenceBytes == reference->Bytes && result.ReferenceSha256 == reference->Sha256 ?
+            reference->Comparison : L"reference_bytes_mismatch";
+    }
     return result;
 }
 
@@ -284,5 +353,29 @@ std::wstring TimelineImageBackingReplayJson(const TimelineImageBackingReplay& re
         out += L",\"archive_sha256\":" + mcpjson::Quote(result.ArchiveSha256) +
             L",\"receipt_sha256\":" + mcpjson::Quote(result.ReceiptSha256) + L",\"line\":" + std::to_wstring(result.Line);
     }
-    return out + L",\"edge\":" + (result.Edge ? TimelineGraphEdgeToJson(*result.Edge) : L"null") + L"}";
+    out += L",\"edge\":" + (result.Edge ? TimelineGraphEdgeToJson(*result.Edge) : L"null");
+    if (!result.ReferenceStatus.empty())
+    {
+        out += L",\"reference_stream\":{\"status\":" + mcpjson::Quote(result.ReferenceStatus);
+        if (result.Edge && result.Edge->ImageBacking->Reference)
+        {
+            out += L",\"recorded_comparison\":" + mcpjson::Quote(result.Edge->ImageBacking->Reference->Comparison);
+        }
+        if (!result.ReferenceSha256.empty())
+        {
+            out += L",\"supplied_sha256\":" + mcpjson::Quote(result.ReferenceSha256) +
+                L",\"supplied_bytes\":" + mcpjson::Quote(std::to_wstring(result.ReferenceBytes));
+            out += result.ReferenceStatus == L"reference_bytes_mismatch" ? L",\"supplied_bytes_match\":false" : L",\"supplied_bytes_match\":true";
+        }
+        out += L",\"edge\":";
+        if (result.ReferenceStatus == L"same_stream")
+        {
+            const auto& original = result.Edge->ImageBacking->OriginalSha256;
+            out += L"{\"kind\":\"mapped_from\",\"scope\":\"compared_file_stream\",\"from\":" + mcpjson::Quote(result.Edge->From) +
+                L",\"to\":" + mcpjson::Quote(L"stream-reference:" + result.ReferenceSha256 + L":" + original) + L"}";
+        }
+        else { out += L"null"; }
+        out += L"}";
+    }
+    return out + L"}";
 }

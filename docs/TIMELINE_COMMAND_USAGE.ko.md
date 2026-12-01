@@ -54,12 +54,16 @@ task, WMI entity, memory/VAD transition, snapshot-diff milestone 주변 related 
 
 링은 이미지 로드 최대 32건의 참조를 보관한다. 수집 중 드레인하면 조회 전에 밀려나는 참조를 줄일 수 있다. `reference_not_retained`는 조회 전에 참조가 해제됐음을, `file_cleanup_completed`는 원래 파일 객체가 이미 정리됐음을 뜻한다. 조회가 실패하거나 응답이 짧아도 콜백의 파일 객체 증거는 남는다. 이 기능을 지원하지 않는 드라이버에서는 수집 시작 전에 오류가 표시된다.
 
+특정 파일과 대조하려면 이미지 로드 전에 `!timeline live on /reference reference.dll`을 실행한다. 파일 ID도 함께 수집된다. 클라이언트는 1바이트 이상 64 MiB 이하인 로컬 파일의 SHA-256을 계산하고 자동·수동 드레인에 같은 핸들을 사용한다. 수집을 중지하거나 새로 시작하거나 연결을 닫을 때까지 해당 스트림에 쓰거나 선택한 이름으로 파일을 삭제할 수 없다. NTFS에서는 핸들을 유지하는 동안에도 다른 하드 링크를 삭제할 수 있다. 대기 중인 로드의 스트림 비교가 필요하면 중지 전에 드레인한다. 재검증에 쓸 참조 파일 사본은 따로 보관한다.
+
 ```text
 !timeline graph /source kernel-live /domain image
 !timeline export timeline.jsonl /jsonl
 !timeline mapped-from <decimal-event-id> <original-event-sha256> load.knimagemap
 KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 ```
+
+오프라인 명령에 `/reference retained.dll`을 추가하면 보관한 사본을 확인한다. `reference_stream.recorded_comparison`은 수집 당시의 스트림 비교 결과이고 `supplied_bytes_match`는 사본의 길이와 SHA-256이 기록과 일치하는지 알려준다. 사본이 일치하면 `same_stream`과 `different_stream` 모두 종료 코드 0을 반환한다. 참조 스트림으로 향하는 간선은 `same_stream`에서만 생긴다. 비교 근거가 없거나 사본의 바이트가 다르면 종료 코드는 1이다. 하드 링크는 같은 스트림을 가리킬 수 있다. 반대로 같은 NTFS 파일의 두 스트림은 파일 ID와 바이트까지 같을 수 있다. 매핑된 페이지의 내용은 해당 페이지를 별도로 관측해야 확인할 수 있다. [Windows 파일 스트림 식별](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_section_object_pointers)
 
 영수증은 새 로컬 파일에 저장한다. 디버거를 종료한 뒤에도 발급한 Windows 계정과 PC에서 재검증할 수 있다. 성공 결과에는 원본 줄 번호, 두 입력 파일의 SHA-256, 그래프와 동일한 간선이 들어 있다. 비공개 원본에는 콜백이 보고한 이미지 기준 주소, 이미지의 가상 크기, backing 객체 값이 들어 있다. 부분 매핑 여부와 시스템 이미지 여부도 함께 확인한다. 경로명이 없는 로드도 검증할 수 있다. 확장 정보나 파일 객체가 없거나 외부에서 입력된 행이면 간선이 생성되지 않는다.
 

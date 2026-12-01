@@ -260,14 +260,119 @@ def exercise_file_ids(cli, previous_cli, fixture, directory):
           f"32-slot rollover/reset, {len(edges)} post-exit replays, {len(edges) if previous_cli else 0} previous-reader checks")
 
 
+def exercise_streams(cli, prior, fixture, directory):
+    root = directory / "streams"
+    root.mkdir()
+    first, alias, copy = (root / name for name in ("first.dll", "alias.dll", "copy.dll"))
+    retained = root / "retained.bin"
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", first)
+    os.link(first, alias)
+    shutil.copyfile(first, copy)
+    shutil.copyfile(first, retained)
+    alternate = Path(str(first) + ":alternate")
+    alternate.write_bytes(first.read_bytes())
+    file_id = runpy.run_path(str(Path(__file__).with_name("test-process-primary-image-file.py")))["file_id"]
+    identity = file_id(first)
+    assert file_id(alias) == file_id(alternate) == identity and file_id(copy) != identity and file_id(retained) != identity
+    reference = retained.read_bytes()
+    assert reference == alternate.read_bytes() == copy.read_bytes()
+    subprocess.run([fixture, "--streams", root], check=True, timeout=60)
+    for path in (alternate, first, alias, copy):
+        path.unlink()
+    published = root / "observations"
+    archive = published / "archive.jsonl"
+    original = archive.read_bytes()
+    lines = original.splitlines()
+    rows = [json.loads(line) for line in lines]
+    graph = json.loads((published / "graph.json").read_bytes())
+    edges = {e["firstEventId"]: e for e in graph["edges"] if e["kind"] == "mapped_from"}
+    assert len(rows) == 16 and set(edges) == set(range(1, 16)) - {10}
+    assert not (published / "10.knimagemap").exists() and not (published / "16.knimagemap").exists()
+    assert rows[-1]["acquisition"] == "supplied_record"
+    def observed_file(row):
+        ev = row["evidence"]
+        return ev["image_file_volume_serial"] + ":" + ev["image_file_id_128"]
+    assert observed_file(rows[0]) == observed_file(rows[1]) == observed_file(rows[3]) == identity
+    assert observed_file(rows[2]) != identity
+    assert "file_id_query" not in edges[5]["evidence"] and int(rows[4]["evidence"]["image_file_ntstatus"]) != 0
+    checked = {"same_stream", "different_stream"}
+    states = {1: "same_stream", 2: "same_stream", 3: "different_stream", 4: "different_stream", 5: "same_stream",
+              6: "comparison_unavailable", 7: "comparison_unavailable", 8: "comparison_unavailable",
+              9: "reference_not_retained", 11: "file_cleanup_completed", 12: "stream_unavailable",
+              13: "source_stream_changed", 14: "comparison_unavailable", 15: "comparison_unavailable"}
+    def replay(product, source, receipt, content, code):
+        extra = ["/reference", content] if content is not None else []
+        run = subprocess.run([product, "--offline", "!timeline", "mapped-from", source, receipt, *extra],
+                             capture_output=True, timeout=45)
+        assert run.returncode == code and not run.stderr, (run.returncode, run.stdout[-360:], run.stderr[-160:])
+        return json.loads(run.stdout)
+    for i, expected in states.items():
+        receipt = published / f"{i}.knimagemap"
+        result = replay(cli, archive, receipt, retained, 0 if expected in checked else 1)
+        stream = result["reference_stream"]
+        assert result["edge"] == edges[i] and result["status"] == "bound" and stream["status"] == expected
+        digest = sha(lines[i - 1])
+        assert result["edge"]["evidence"]["original_event_sha256"] == digest
+        if expected == "comparison_unavailable":
+            assert "recorded_comparison" not in stream and "supplied_sha256" not in stream
+        else:
+            assert stream["supplied_bytes_match"] and stream["supplied_sha256"] == sha(reference)
+            assert int(stream["supplied_bytes"]) == len(reference) and stream["recorded_comparison"] == expected
+            proof = edges[i]["evidence"]["stream_comparison"]
+            assert proof["status"] == expected and proof["reference_sha256"] == sha(reference)
+            assert all(pointer[10:] in rows[i - 1]["evidence"] for pointer in proof["source_fields"])
+            if expected == "reference_not_retained":
+                assert "compare_begin_utc" not in proof and "compare_end_utc" not in proof
+            else:
+                assert int(proof["compare_end_utc"]) >= int(proof["compare_begin_utc"]) >= int(rows[i - 1]["timestampFileTime"])
+                assert int(rows[i - 1]["timestampFileTime"]) >= int(proof["read_end_utc"]) >= int(proof["read_begin_utc"])
+        if expected == "same_stream":
+            assert stream["edge"] == dict(kind="mapped_from", scope="compared_file_stream", **{
+                "from": "image-mapping:" + digest, "to": "stream-reference:" + sha(reference) + ":" + digest})
+        else:
+            assert stream["edge"] is None
+        if prior:
+            old = replay(prior, archive, receipt, None, 0)
+            assert "reference_stream" not in old and "stream_comparison" not in old["edge"]["evidence"]
+            assert old["edge"]["to"] == edges[i]["to"]
+
+    receipt = published / "1.knimagemap"
+    wrong = root / "other.bin"
+    wrong.write_bytes(bytes([reference[0] ^ 1]) + reference[1:])
+    mismatch = replay(cli, archive, receipt, wrong, 1)["reference_stream"]
+    assert mismatch["status"] == "reference_bytes_mismatch" and mismatch["recorded_comparison"] == "same_stream"
+    assert not mismatch["supplied_bytes_match"] and mismatch["edge"] is None
+    assert replay(cli, archive, receipt, root / "absent", 1)["reference_stream"]["status"] == "reference_unavailable"
+    altered = root / "altered.jsonl"
+    altered.write_bytes(original.replace(b'"image_stream_comparison":"same_stream"', b'"image_stream_comparison":"different_stream"', 1))
+    bad = replay(cli, altered, receipt, retained, 1)
+    assert bad["status"] == "original_bytes_mismatch" and bad["edge"] is None and bad["reference_stream"]["status"] == "original_unverified"
+    protected = (archive, receipt, retained)
+    for source in protected:
+        alias = root / ("sink-" + source.name)
+        os.link(source, alias)
+        before = source.read_bytes()
+        for stream in ("stdout", "stderr"):
+            with alias.open("ab") as destination:
+                streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, stream: destination}
+                unsafe = subprocess.run([cli, "--offline", "!timeline", "mapped-from", archive, receipt, "/reference", retained],
+                                        timeout=45, **streams)
+            assert unsafe.returncode == 2 and not unsafe.stdout and not unsafe.stderr and source.read_bytes() == before
+    assert archive.read_bytes() == original and retained.read_bytes() == reference
+    print(f"4 native image/data comparisons, shared NTFS ID across two streams, {len(states)} post-exit reference replays, "
+          f"6 output alias checks, {len(states) if prior else 0} file-ID reader checks")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("fixture", type=Path, nargs="?", help="prebuilt writer, otherwise build with the x64 VS developer environment")
     parser.add_argument("--previous-cli", type=Path, help="verify the previous reader on the new archive")
+    parser.add_argument("--file-id-cli", type=Path, help="verify the file-ID reader on stream comparison rows")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         fixture = args.fixture.resolve() if args.fixture else build_fixture(directory)
         exercise(args.cli.resolve(), fixture, directory)
         exercise_file_ids(args.cli.resolve(), args.previous_cli.resolve() if args.previous_cli else None, fixture, directory)
+        exercise_streams(args.cli.resolve(), args.file_id_cli.resolve() if args.file_id_cli else None, fixture, directory)

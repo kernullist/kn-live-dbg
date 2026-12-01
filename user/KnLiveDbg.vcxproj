@@ -471,6 +471,7 @@
     <ClInclude Include="TimelineDashboard.h" />
     <ClInclude Include="TimelineModel.h" />
     <ClInclude Include="TimelineImageBacking.h" />
+    <ClInclude Include="TimelineImageReference.h" />
     <ClInclude Include="TimelineSelfTest.h" />
     <ClInclude Include="TimelineStore.h" />
     <ClInclude Include="TimelineControlObservation.h" />

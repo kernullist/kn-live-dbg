@@ -50,13 +50,22 @@ namespace timeline_image_files
 
     constexpr unsigned IdInformationBytes = 24;
 
-    inline bool ValidDrain(const KNDBG_TIMELINE_DRAIN_RESPONSE& response, unsigned received, unsigned maximum)
+    inline unsigned CompareStreams(const void* atLoad, const void* current, const void* reference, bool cleaned)
+    {
+        if (cleaned) { return KNDBG_IMAGE_STREAM_CLEANUP; }
+        if (!atLoad || !current || !reference) { return KNDBG_IMAGE_STREAM_UNAVAILABLE; }
+        if (atLoad != current) { return KNDBG_IMAGE_STREAM_CHANGED; }
+        return current == reference ? KNDBG_IMAGE_STREAM_SAME : KNDBG_IMAGE_STREAM_DIFFERENT;
+    }
+
+    inline bool ValidDrain(const KNDBG_TIMELINE_DRAIN_RESPONSE& response, unsigned received, unsigned maximum, bool reference = false)
     {
         const auto header = offsetof(KNDBG_TIMELINE_DRAIN_RESPONSE, Events);
         if (received < header || received > KNDBG_MAX_TRANSFER_SIZE || response.Size != received ||
             response.Reserved || response.Count > maximum) { return false; }
         const auto payload = received - header;
-        return payload % sizeof(KNDBG_TIMELINE_FILE_EVENT) == 0 && payload / sizeof(KNDBG_TIMELINE_FILE_EVENT) == response.Count;
+        const auto stride = reference ? sizeof(KNDBG_TIMELINE_REFERENCE_EVENT) : sizeof(KNDBG_TIMELINE_FILE_EVENT);
+        return payload % stride == 0 && payload / stride == response.Count;
     }
 
     inline bool ValidSample(KNDBG_UINT32 type, KNDBG_UINT32 flags, KNDBG_UINT64 object, const KNDBG_IMAGE_FILE_QUERY& q)
