@@ -104,6 +104,9 @@ inline constexpr wchar_t TimelineImageBackingPolicy[] = L"kn.timeline_image_back
 struct TimelineImageBacking
 {
     std::wstring OriginalSha256;
+    std::wstring VolumeFileIdentity;
+    uint64_t QueryBeginUtc = 0;
+    uint64_t QueryEndUtc = 0;
     uint64_t Sequence = 0;
     uint64_t TimestampFileTime = 0;
     uint64_t ImageBytes = 0;

@@ -21408,6 +21408,7 @@ static void PrintTimelineAdvancedHelp()
     std::wcout << L"  !timeline targets ti <pid> [after <boot-id> <create-filetime>]  List retained TI header-process lifetimes.\n";
     std::wcout << L"  !timeline ingest snapshot [baseline|<path>]\n";
     std::wcout << L"  !timeline live on|off|status|start|stop|clear|drain [/capacity <n>] [/limit <n>]\n";
+    std::wcout << L"  !timeline live on [/capacity <n>] /image-files   record file IDs from retained load objects\n";
     std::wcout << L"  !timeline query [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline graph [/source <name>] [/domain <name>] [/pid <PID>] [/image <name>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>\n";
@@ -25410,7 +25411,7 @@ static void HandleTimelineCommand(
             if (args.size() < 3)
             {
                 std::wcerr << L"usage: !timeline live on|off|status\n";
-                std::wcerr << L"advanced: !timeline live start|stop|clear|drain [/capacity <n>] [/limit <n>]\n";
+                std::wcerr << L"advanced: !timeline live start|stop|clear|drain [/capacity <n>] [/limit <n>] [/image-files]\n";
                 break;
             }
 
@@ -25422,6 +25423,12 @@ static void HandleTimelineCommand(
             else if (liveAction == L"off")
             {
                 liveAction = L"stop";
+            }
+            if (liveAction != L"start" && std::any_of(args.begin() + 3, args.end(),
+                [](const auto& arg) { return ToLower(arg) == L"/image-files"; }))
+            {
+                std::wcerr << L"/image-files requires !timeline live on or start\n";
+                break;
             }
 
             if (liveAction == L"status")
@@ -25441,11 +25448,18 @@ static void HandleTimelineCommand(
             if (liveAction == L"start")
             {
                 size_t capacity = KNDBG_TIMELINE_DEFAULT_CAPACITY;
+                bool imageFiles = false;
                 size_t index = 3;
                 std::wstring parseError;
                 while (index < args.size())
                 {
                     std::wstring option = ToLower(args[index]);
+                    if (option == L"/image-files" && !imageFiles)
+                    {
+                        imageFiles = true;
+                        ++index;
+                        continue;
+                    }
                     if (option == L"/capacity")
                     {
                         if (index + 1 >= args.size())
@@ -25475,7 +25489,7 @@ static void HandleTimelineCommand(
                 std::wstring liveError;
                 if (!ControlTimelineLive(
                         device,
-                        KNDBG_TIMELINE_CONTROL_START,
+                        imageFiles ? KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES : KNDBG_TIMELINE_CONTROL_START,
                         static_cast<uint32_t>(capacity),
                         &liveError))
                 {
@@ -25483,7 +25497,7 @@ static void HandleTimelineCommand(
                     PrintTimelineLiveAccessDeniedHint(liveError);
                     break;
                 }
-                std::wcout << L"[timeline.live] on capacity=" << capacity << L"\n";
+                std::wcout << L"[timeline.live] on capacity=" << capacity << (imageFiles ? L" image_files=on" : L"") << L"\n";
                 if (StartTimelineAutoDrainWorker(state, device))
                 {
                     std::wcout << L"[timeline.live] auto-drain running\n";
@@ -31889,7 +31903,8 @@ static int RunConsoleSurfaceSelfTest()
             L"advanced-help-routes-timeline");
         CheckConsoleSurfaceSelfTest(
             &context,
-            suffixHelpOutput.find(L"!timeline live on|off|status") != std::wstring::npos,
+            suffixHelpOutput.find(L"!timeline live on|off|status") != std::wstring::npos &&
+                suffixHelpOutput.find(L"!timeline live on [/capacity <n>] /image-files") != std::wstring::npos,
             L"advanced-help-routes-timeline-live");
         CheckConsoleSurfaceSelfTest(&context, suffixHelpOutput.find(L"!timeline mapped-from <decimal-event-id>") != std::wstring::npos,
             L"advanced-help-routes-image-backing");

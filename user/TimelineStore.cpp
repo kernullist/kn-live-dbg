@@ -2419,7 +2419,9 @@ namespace
         {
             const auto& digest = backing->ImageBacking->OriginalSha256;
             AddGraphNode(nodes, &eventNodes, L"image-mapping", digest);
-            AddGraphNode(nodes, &eventNodes, L"file-object-at-load", digest);
+            const auto& identity = backing->ImageBacking->VolumeFileIdentity;
+            if (identity.empty()) { AddGraphNode(nodes, &eventNodes, L"file-object-at-load", digest); }
+            else { AddGraphNode(nodes, &eventNodes, L"volume-file", identity + L":" + digest); }
             AddGraphEdge(edges, &eventEdges, sourceId, backing->From, L"source-observes-mapping", event.EventId);
             const auto key = backing->From + L"\n" + backing->To + L"\n" + backing->Kind;
             edges->emplace(key, std::move(*backing));
@@ -2724,6 +2726,7 @@ TimelineEvent BuildTimelineEventFromLiveEvent(const TimelineLiveEvent& live)
     }
     if (live.Type == KNDBG_TIMELINE_EVENT_IMAGE_LOAD)
     {
+        RecordTimelineImageFileQuery(event, live);
         if ((live.Flags & KNDBG_TIMELINE_IMAGE_FLAG_SYSTEM_MODE) != 0)
         {
             event.Evidence[L"system_mode"] = L"true";
@@ -3364,6 +3367,7 @@ TimelineIngestResult TimelineStore::IngestLiveObserverActions(const TimelineCont
         switch (action.Request.Action)
         {
         case KNDBG_TIMELINE_CONTROL_START: row.Action = L"timeline.callbacks.start"; effect = L"initialize_or_reset_ring_and_register_callbacks"; break;
+        case KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES: row.Action = L"timeline.callbacks.start"; effect = L"register_callbacks_and_hold_image_files_for_metadata"; break;
         case KNDBG_TIMELINE_CONTROL_STOP: row.Action = L"timeline.callbacks.stop"; effect = L"stop_callback_delivery_and_unregister"; break;
         case KNDBG_TIMELINE_CONTROL_CLEAR: row.Action = L"timeline.ring.clear"; effect = L"discard_queued_events"; break;
         default: row.Action = L"timeline.control.unknown"; break;

@@ -2,11 +2,12 @@
 
 #include "BoundedObservationJson.h"
 #include "CommandInput.h"
+#include "DeviceClient.h"
 #include "EvidenceTimeReceipt.h"
 #include "SchemaArtifact.h"
 #include "SnapshotBootReceipt.h"
 #include "TimelineStore.h"
-#include "../shared/KnLiveDbgIoctl.h"
+#include "../shared/TimelineImageFilePins.h"
 
 #include <array>
 #include <charconv>
@@ -41,6 +42,25 @@ namespace
 
     using Object = bounded_observation_json::IndexedObject;
 
+    void ReadFileId(const Object& evidence, TimelineImageBacking& proof)
+    {
+        uint64_t serial = 0, begin = 0, end = 0;
+        const auto volume = evidence.String(L"image_file_volume_serial");
+        const auto id = evidence.String(L"image_file_id_128");
+        if (evidence.String(L"image_file_query") == L"queried" &&
+            evidence.String(L"image_file_ntstatus") == L"0" &&
+            evidence.String(L"image_file_returned_bytes") == std::to_wstring(timeline_image_files::IdInformationBytes) &&
+            Decimal(volume, serial) && serial && id.size() == 32 &&
+            id.find_first_not_of(L"0123456789abcdef") == id.npos && id.find_first_not_of(L'0') != id.npos &&
+            Decimal(evidence.String(L"image_file_begin_utc"), begin) && begin >= proof.TimestampFileTime &&
+            Decimal(evidence.String(L"image_file_end_utc"), end) && end >= begin)
+        {
+            proof.VolumeFileIdentity = volume + L":" + id;
+            proof.QueryBeginUtc = begin;
+            proof.QueryEndUtc = end;
+        }
+    }
+
     bool ImageFlag(const Object& evidence, const wchar_t* key, bool& flag)
     {
         std::wstring raw;
@@ -70,9 +90,11 @@ namespace
             (!pid && !proof.SystemMode)) { return {}; }
         proof.ProcessId = static_cast<uint32_t>(pid);
         proof.OriginalSha256 = digest;
+        ReadFileId(evidence, proof);
         TimelineGraphEdge edge;
         edge.From = L"image-mapping:" + digest;
-        edge.To = L"file-object-at-load:" + digest;
+        edge.To = proof.VolumeFileIdentity.empty() ? L"file-object-at-load:" + digest :
+            L"volume-file:" + proof.VolumeFileIdentity + L":" + digest;
         edge.Kind = L"mapped_from";
         edge.EventCount = 1;
         edge.FirstEventId = edge.LastEventId = id;
@@ -172,6 +194,39 @@ namespace
         result.ArchiveSha256 = archive.Sha256;
         result.Edge = std::move(selected);
         return L"bound";
+    }
+}
+
+void RecordTimelineImageFileQuery(TimelineEvent& event, const TimelineLiveEvent& load)
+{
+    const auto& q = load.ImageFile;
+    auto& fields = event.Evidence;
+    if (!timeline_image_files::ValidSample(load.Type, load.Flags, load.FileObject, q))
+    {
+        fields[L"image_file_query"] = L"invalid_sample";
+        return;
+    }
+    switch (q.State)
+    {
+    case KNDBG_IMAGE_FILE_NOT_REQUESTED: return;
+    case KNDBG_IMAGE_FILE_NO_OBJECT: fields[L"image_file_query"] = L"no_file_object"; return;
+    case KNDBG_IMAGE_FILE_NOT_RETAINED: fields[L"image_file_query"] = L"reference_not_retained"; return;
+    case KNDBG_IMAGE_FILE_CLEANED_UP: fields[L"image_file_query"] = L"file_cleanup_completed"; return;
+    }
+    fields[L"image_file_query"] = L"queried";
+    fields[L"image_file_ntstatus"] = std::to_wstring(q.NtStatus);
+    fields[L"image_file_returned_bytes"] = std::to_wstring(q.ReturnedBytes);
+    fields[L"image_file_begin_utc"] = std::to_wstring(q.BeginUtc);
+    fields[L"image_file_end_utc"] = std::to_wstring(q.EndUtc);
+    if (!q.NtStatus && q.ReturnedBytes == timeline_image_files::IdInformationBytes)
+    {
+        fields[L"image_file_volume_serial"] = std::to_wstring(q.VolumeSerial);
+        auto& id = fields[L"image_file_id_128"];
+        for (const auto byte : q.FileId)
+        {
+            id.push_back(L"0123456789abcdef"[byte >> 4]);
+            id.push_back(L"0123456789abcdef"[byte & 15]);
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 #include "SessionWritePolicy.h"
 
 #include "../shared/KnLiveDbgIoctl.h"
+#include "../shared/TimelineImageFilePins.h"
 
 #include <limits>
 #include <sstream>
@@ -595,6 +596,12 @@ bool DeviceClient::ControlTimeline(
         return false;
     }
     const bool detailed = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_CONTROL_RECEIPT) != 0;
+    if (action == KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES && !(versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID))
+    {
+        if (acquired) { *acquired = {}; }
+        if (error) { *error = L"The driver does not support image file ID capture"; }
+        return false;
+    }
     return GetTimelineControlJournal().Submit(action, capacity, ObservationEpoch(), detailed, TimelineControlSender(), error, acquired, expected);
 }
 
@@ -639,6 +646,7 @@ bool DeviceClient::DrainTimelineEvents(
     TimelineLiveStatus* status,
     std::wstring* error)
 {
+    std::lock_guard<std::mutex> lock(managedCallbackMutex_);
     bool ok = false;
 
     do
@@ -663,7 +671,9 @@ bool DeviceClient::DrainTimelineEvents(
         }
 
         DWORD headerLength = FIELD_OFFSET(KNDBG_TIMELINE_DRAIN_RESPONSE, Events);
-        DWORD bufferLength = headerLength + maxEvents * sizeof(KNDBG_TIMELINE_EVENT_RECORD);
+        const bool imageFiles = (versionFlags_.load() & KNDBG_VERSION_FLAG_TIMELINE_IMAGE_FILE_ID) != 0;
+        const DWORD stride = imageFiles ? sizeof(KNDBG_TIMELINE_FILE_EVENT) : sizeof(KNDBG_TIMELINE_EVENT_RECORD);
+        DWORD bufferLength = headerLength + maxEvents * stride;
         if (bufferLength > KNDBG_MAX_TRANSFER_SIZE)
         {
             if (error != nullptr)
@@ -680,7 +690,7 @@ bool DeviceClient::DrainTimelineEvents(
 
         DWORD returned = 0;
         if (!Ioctl(
-                IOCTL_KNDBG_TIMELINE_DRAIN,
+                imageFiles ? IOCTL_KNDBG_TIMELINE_DRAIN_IMAGE_FILES : IOCTL_KNDBG_TIMELINE_DRAIN,
                 buffer.data(),
                 sizeof(*request),
                 bufferLength,
@@ -700,8 +710,9 @@ bool DeviceClient::DrainTimelineEvents(
 
         KNDBG_TIMELINE_DRAIN_RESPONSE* response =
             reinterpret_cast<KNDBG_TIMELINE_DRAIN_RESPONSE*>(buffer.data());
-        if (response->Count > maxEvents ||
-            returned < headerLength + response->Count * sizeof(KNDBG_TIMELINE_EVENT_RECORD))
+        const bool valid = imageFiles ? timeline_image_files::ValidDrain(*response, returned, maxEvents) :
+            response->Count <= maxEvents && returned >= headerLength + response->Count * stride;
+        if (!valid)
         {
             if (error != nullptr)
             {
@@ -711,10 +722,18 @@ bool DeviceClient::DrainTimelineEvents(
         }
 
         events->reserve(response->Count);
+        const auto* extended = reinterpret_cast<const KNDBG_TIMELINE_FILE_EVENT*>(response->Events);
         for (uint32_t index = 0; index < response->Count; ++index)
         {
-            const KNDBG_TIMELINE_EVENT_RECORD& item = response->Events[index];
+            const auto& item = imageFiles ? extended[index].Event : response->Events[index];
+            if (imageFiles && (item.Size != sizeof(item) || item.Reserved || item.ImagePathLength >= KNDBG_TIMELINE_IMAGE_PATH_CHARS))
+            {
+                events->clear();
+                if (error) { *error = L"Invalid timeline file event"; }
+                return false;
+            }
             TimelineLiveEvent event = {};
+            if (imageFiles) { event.ImageFile = extended[index].File; }
             event.Type = item.Type;
             event.Flags = item.Flags;
             event.ProcessId = item.ProcessId;

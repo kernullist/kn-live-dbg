@@ -7,6 +7,14 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Image-load file IDs across pathname replacement
+
+On 2026-12-02, an x64 Windows fixture mapped a private DLL copy with `SEC_IMAGE_NO_EXECUTE` and verified that its view was `MEM_IMAGE`. It kept a handle to the original object, renamed the file on NTFS, and put a byte-identical copy at the first path. A native `FileIdInformation` query on the retained handle identified the original. A query on the reopened path identified the replacement. A separate reader checked both IDs with `GetFileInformationByHandleEx`. The fixture also forced eviction at 33 references, detached one reference across a reset, reused its slot and sequence, and checked that the process handle count returned to its starting value. [Windows fixture](../tools/timeline-image-backing-fixture.cpp)
+
+The writer supplied 15 timeline rows to the production ingestion and graph code. Three yielded event-scoped file IDs, ten retained a file-object edge, and two had no qualifying edge. After the writer exited and both DLL copies were removed, the x64 Release reader (`357424096c21`) replayed all 13 edges. The previous reader (`82b7b13` source) returned its file-object edge for the same 13 receipts. Swapping just the original ID in the archive caused a digest mismatch. The existing 13-row fixture passed all 32 archive reads and 16 redirected-output checks. [Archive regression](../tools/test-timeline-image-backing.py)
+
+The unsigned x64 driver built with WDK 10.0.26100.0. Kernel callback delivery, filesystem cleanup during the query, and driver unload under live load remain unverified. The native file queries above used user-mode handles and the callback rows were test inputs. [Capture and replay](TIMELINE_COMMAND_USAGE.md#verify-an-image-load-against-its-original)
+
 ## KMON page reads across immediate address reuse
 
 On 2026-12-02 an owned Windows x64 process read a 4 KiB page, released its reservation, then recommitted the same address under a different allocation base. The page bytes matched before and after reuse. The collector code from `32c1fbe` attributed the later query's base to a read with an unknown base and split the generation at that read. The updated collector retained the original generation through the read, closed it on the changed query, and assigned a new generation to the following read. The fixture recorded the Windows base before each read and the begin and end ticks of each later query. [Native fixture](../tools/temporal-mapping-fixture.cpp)

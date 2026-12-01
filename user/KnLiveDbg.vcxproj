@@ -568,6 +568,7 @@
     <ClInclude Include="..\shared\KnLiveDbgReadObservation.h" />
     <ClInclude Include="..\shared\KnLiveDbgPaging.h" />
     <ClInclude Include="..\shared\TimelineCallbackControl.h" />
+    <ClInclude Include="..\shared\TimelineImageFilePins.h" />
     <ClInclude Include="..\shared\KnLiveDbgProbeIoctl.h" />
     <ClInclude Include="..\shared\KnLiveDbgVersion.h" />
     <ClInclude Include="..\third_party\zydis\amalgamated\Zydis.h" />

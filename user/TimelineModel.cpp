@@ -228,7 +228,15 @@ std::wstring TimelineGraphEdgeToJson(const TimelineGraphEdge& edge)
         out += L",\"image_bytes\":" + mcpjson::Quote(std::to_wstring(proof.ImageBytes));
         out += proof.PartialMap ? L",\"partial_map\":true" : L",\"partial_map\":false";
         out += proof.SystemMode ? L",\"system_mode\":true" : L",\"system_mode\":false";
-        out += L",\"source_fields\":[\"/evidence/image_base\",\"/evidence/image_size\",\"/evidence/file_object\"]}";
+        out += L",\"source_fields\":[\"/evidence/image_base\",\"/evidence/image_size\",\"/evidence/file_object\"]";
+        if (!proof.VolumeFileIdentity.empty())
+        {
+            out += L",\"file_id_query\":{\"scope\":\"retained_callback_file_object\",\"begin_utc\":" +
+                mcpjson::Quote(std::to_wstring(proof.QueryBeginUtc)) + L",\"end_utc\":" + mcpjson::Quote(std::to_wstring(proof.QueryEndUtc)) +
+                L",\"source_fields\":[\"/evidence/image_file_query\",\"/evidence/image_file_ntstatus\",\"/evidence/image_file_returned_bytes\","
+                L"\"/evidence/image_file_begin_utc\",\"/evidence/image_file_end_utc\",\"/evidence/image_file_volume_serial\",\"/evidence/image_file_id_128\"]}";
+        }
+        out += L"}";
     }
     return out + L"}";
 }

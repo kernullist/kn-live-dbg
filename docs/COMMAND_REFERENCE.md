@@ -2612,6 +2612,8 @@ work before judging a quiet run.
 
 ## TI and timeline
 
+Run `!timeline live on /image-files` before the image load to request a volume serial and 128-bit file ID from the backing file object. This command resets the live ring and starts its usual automatic drain. The graph scopes each measured identity to its original event. The driver reports unavailable or incomplete measurements in that event. [Image file ID capture and replay](TIMELINE_COMMAND_USAGE.md#verify-an-image-load-against-its-original)
+
 On current `main`, `!timeline graph /source kernel-live /domain image` reports a `mapped_from` edge for an image load with a qualified backing file object. Use `!timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>` to save its local receipt. Pair it with the ordinary JSONL export for `KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap>`. Success returns the same edge, both input file digests and a one-based line number. The command exits with 0 for a bound row, 1 for an unresolved row and 2 for invalid arguments or an unsafe output destination. [Verify an image load](TIMELINE_COMMAND_USAGE.md#verify-an-image-load-against-its-original)
 
 ```text

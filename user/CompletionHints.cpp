@@ -969,6 +969,7 @@ namespace
         { L"clear", L"!timeline live clear", L"drop queued live atoms" },
         { L"drain", L"!timeline live drain", L"copy the kernel ring into the timeline now" },
         { L"/capacity", L"/capacity <n>", L"kernel ring capacity" },
+        { L"/image-files", L"!timeline live on /image-files", L"measure image backing file IDs from retained load objects" },
         { L"/limit", L"/limit <n>", L"drain cap" },
         { L"help", nullptr, L"show live usage" },
     };

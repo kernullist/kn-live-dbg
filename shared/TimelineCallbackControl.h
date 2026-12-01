@@ -11,6 +11,10 @@ namespace timeline_callbacks
     constexpr KNDBG_UINT32 Image = KNDBG_TIMELINE_STATUS_IMAGE_CALLBACK;
     constexpr KNDBG_UINT32 Thread = KNDBG_TIMELINE_STATUS_THREAD_CALLBACK;
     constexpr KNDBG_UINT32 Active = KNDBG_TIMELINE_STATUS_ACTIVE;
+    inline bool IsStart(KNDBG_UINT32 action)
+    {
+        return action == KNDBG_TIMELINE_CONTROL_START || action == KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES;
+    }
     constexpr KNDBG_UINT32 Registered = Process | Image | Thread;
     constexpr KNDBG_UINT32 ProcedureNotFound = 0xc000007au;
     constexpr KNDBG_UINT32 Unsuccessful = 0xc0000001u;

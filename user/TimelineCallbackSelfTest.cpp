@@ -249,6 +249,9 @@ namespace
         const auto epoch = client.ObservationEpoch();
         bool reused = true;
         TimelineControlLease unused{epoch, 5};
+        if (client.ControlTimeline(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, 128, &error, &unused) ||
+            error != L"The driver does not support image file ID capture" ||
+            unused.RequestId || unused.DeviceEpoch || journal.Snapshot().Total != before) { return false; }
         if (client.ActivateTimeline(TimelineActivation::StartIfIdle, 128, reused, &error, &unused) || reused ||
             unused.DeviceEpoch || unused.RequestId || error.empty() || journal.Snapshot().Total != before) { return false; }
         std::wcout << L"[callback.activation.native] status_failed=1 start_receipts=0\n";
@@ -303,7 +306,7 @@ bool TimelineCallbackOwnershipSelfTest(bool native)
                       bool wrongEcho = false, bool staleId = false,
                       TimelineControlLease* acquired = nullptr, const TimelineControlLease* expected = nullptr, uint64_t epoch = 7) {
         std::wstring error;
-        return journal.Submit(action, action == KNDBG_TIMELINE_CONTROL_START ? 128u : 0u, epoch, detailed,
+        return journal.Submit(action, IsStart(action) ? 128u : 0u, epoch, detailed,
             [&](KNDBG_TIMELINE_CONTROL_RECEIPT* buffer, DWORD in, DWORD out, DWORD* bytes, DWORD* raw, std::wstring*) {
                 ++sends;
                 correctSizes &= in == (detailed ? sizeof(KNDBG_TIMELINE_RECEIPT_REQUEST) : sizeof(buffer->Request)) &&
@@ -384,6 +387,13 @@ bool TimelineCallbackOwnershipSelfTest(bool native)
     const auto partial = timeline.AllEvents().back();
     if (partial.Evidence.at(L"returned_bytes") != L"16" || partial.Evidence.at(L"win32_status") != std::to_wstring(ERROR_MORE_DATA) ||
         partial.Evidence.at(L"outcome") != L"transport_failed" || partial.Evidence.count(L"callback_calls")) { return false; }
+    TimelineControlLease fileLease;
+    if (!submit(KNDBG_TIMELINE_CONTROL_START_IMAGE_FILES, true, start, full, 0, false, false, &fileLease) ||
+        !fileLease.RequestId || timeline.IngestLiveObserverActions(journal.Snapshot()).Added != 1) { return false; }
+    const auto fileStart = timeline.AllEvents().back();
+    if (fileStart.Action != L"timeline.callbacks.start" || fileStart.Evidence.at(L"request_action") != L"4" ||
+        fileStart.Evidence.at(L"requested_capacity") != L"128" ||
+        !submit(stopAction, true, stop, full, 0, false, false, nullptr, &fileLease)) { return false; }
     std::wcout << L"[callback.fixture.receipt] " << TimelineEventToJson(failure) << L"\n";
     std::wcout << L"[callback.ownership] registration, failed rollback, retry, legacy and malformed receipts passed\n";
     return true;

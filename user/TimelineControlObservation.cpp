@@ -79,9 +79,9 @@ bool ValidateTimelineControlReply(const TimelineControlObservation& row)
     if (!validFlags(r.BeforeFlags) || !validFlags(r.AfterFlags)) { return false; }
     if (request.Action == KNDBG_TIMELINE_CONTROL_CLEAR)
     { return !r.CallCount && r.BeforeFlags == r.AfterFlags && !r.OperationStatus; }
-    if (request.Action != KNDBG_TIMELINE_CONTROL_START && request.Action != KNDBG_TIMELINE_CONTROL_STOP) { return false; }
+    if (!timeline_callbacks::IsStart(request.Action) && request.Action != KNDBG_TIMELINE_CONTROL_STOP) { return false; }
     // Ring allocation can fail before making any callback request.
-    if (request.Action == KNDBG_TIMELINE_CONTROL_START && !r.CallCount && (r.OperationStatus & 0x80000000u))
+    if (timeline_callbacks::IsStart(request.Action) && !r.CallCount && (r.OperationStatus & 0x80000000u))
     { return r.BeforeFlags == r.AfterFlags; }
 
     // Reconcile the reported mask and operation result with the ordered calls.
@@ -98,7 +98,7 @@ bool ValidateTimelineControlReply(const TimelineControlObservation& row)
         return item.NtStatus;
     };
     auto publish = [](uint32_t) {};
-    const auto status = request.Action == KNDBG_TIMELINE_CONTROL_START ? timeline_callbacks::Start(replay, call, publish) :
+    const auto status = timeline_callbacks::IsStart(request.Action) ? timeline_callbacks::Start(replay, call, publish) :
         timeline_callbacks::Stop(replay, call, publish);
     return matched && cursor == r.CallCount && status == r.OperationStatus && replay.AfterFlags == r.AfterFlags;
 }

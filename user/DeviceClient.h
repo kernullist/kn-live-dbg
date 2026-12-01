@@ -110,6 +110,7 @@ struct TimelineLiveEvent
     uint64_t ImageSize;
     uint64_t FileObject;
     std::wstring ImagePath;
+    KNDBG_IMAGE_FILE_QUERY ImageFile{};
 };
 
 struct IotraceRecord

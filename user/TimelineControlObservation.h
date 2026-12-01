@@ -158,7 +158,7 @@ bool TimelineControlJournal::SubmitLocked(uint32_t action, uint32_t capacity, ui
         }
         return false;
     }
-    if (delivered && acquired && action == KNDBG_TIMELINE_CONTROL_START)
+    if (delivered && acquired && timeline_callbacks::IsStart(action))
     {
         acquired->DeviceEpoch = deviceEpoch;
         if (row.Reply == TimelineControlReply::Detailed && !row.Receipt.BeforeFlags && row.Receipt.CallCount)

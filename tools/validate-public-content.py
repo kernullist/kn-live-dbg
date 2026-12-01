@@ -454,7 +454,12 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"reference_signature"', '"signer_certificate_sha256"', '"catalog_member_sha256"', '"catalog_sha256"',
                     '"wintrust_status"', '"finished_utc"', '"root_updates"', '"root_rotation"', '"last_root_sha256"',
                     '"presented_updates"', '"verified_updates"', '"minimum_root_version"')
+RETAINED_MARKERS += ('"image_file_query"', '"image_file_id_128"', '"image_file_volume_serial"', '"file_id_query"',
+                     '"image_file_begin_utc"', '"image_file_end_utc"', '"image_file_ntstatus"', '"image_file_returned_bytes"',
+                     '"retained_callback_file_object"', "volume-file")
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
+    ("image_file_query",), ("image_file_id_128",), ("image_file_volume_serial",), ("file_id_query",),
+    ("image_file_begin_utc",), ("image_file_end_utc",), ("image_file_ntstatus",), ("image_file_returned_bytes",),
     ("kmon_process_context",), ("bundle_boot_pointer",), ("boot_id", "pid", "creation_filetime", "state"),
     ("input_reads",), ("retained_unread_sha256",), ("different_input_reads",), ("limit_bytes", "file_bytes", "bytes_read", "win32_error"),
     ("read_gap",), ("historical_observation",), ("historical_read",), ("replay_read",), ("replay_stdout_sha256",), ("matching_input_roles",),
@@ -759,8 +764,10 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
-        if (not binary or view is not data) and any(tag in text for tag in ("volume-file:", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
+        if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
             match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
+                              r'(?:node kind=volume-file label=|"label"\s*:\s*")[0-9]{1,20}:[0-9a-f]{32}:[0-9a-f]{64}\b|'
+                              r'"scope"\s*:\s*"retained_callback_file_object"|'
                               r'\ballocation-query:[0-9a-f]{64}\b|'
                               r'\bprocess-creation-image:(?:[0-9a-f]{32}|[0-9a-f]{64}):[0-9]+:[0-9]+\b|'
                               r'"step"\s*:\s*"compare_creation_image"|"scope"\s*:\s*"process_creation_image"', text)

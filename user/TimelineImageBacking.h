@@ -2,6 +2,8 @@
 
 #include "TimelineModel.h"
 
+struct TimelineLiveEvent;
+void RecordTimelineImageFileQuery(TimelineEvent& event, const TimelineLiveEvent& load);
 std::optional<TimelineGraphEdge> TimelineImageBackingEdge(const TimelineEvent& event);
 
 struct TimelineImageBackingReplay

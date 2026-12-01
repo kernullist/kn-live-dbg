@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 
@@ -180,12 +181,93 @@ def exercise(cli, fixture, directory):
     print(f"{len(rows)} source rows, {len(edges)} callback edges, {calls} archived reads, {aliases} redirected input checks")
 
 
+def exercise_file_ids(cli, previous_cli, fixture, directory):
+    inputs = directory / "file-ids"
+    inputs.mkdir()
+    first, second = inputs / "first.dll", inputs / "second.dll"
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", first)
+    shutil.copyfile(first, second)
+    file_id = runpy.run_path(str(Path(__file__).with_name("test-process-primary-image-file.py")))["file_id"]
+    original, newer = file_id(first), file_id(second)
+    assert original != newer
+    subprocess.run([fixture, "--file-ids", inputs], check=True, timeout=45)
+    root = inputs / "capture"
+    image = root / "visible.dll"
+    assert file_id(image) == newer and file_id(root / "held.dll") == original
+    assert subprocess.run([fixture, "--file-ids", inputs], timeout=45).returncode == 21
+    image.unlink()
+    (root / "held.dll").unlink()
+    first.unlink()
+    second.unlink()
+    archive = root / "archive.jsonl"
+    before = archive.read_bytes()
+    lines = before.splitlines()
+    rows = [json.loads(line) for line in lines]
+    graph = json.loads((root / "graph.json").read_bytes())
+    edges = {e["firstEventId"]: e for e in graph["edges"] if e["kind"] == "mapped_from"}
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert len(rows) == 15 and set(edges) == set(range(1, 15)) - {4}
+    assert rows[14]["acquisition"] == "supplied_record" and rows[14]["evidence"]["image_file_id_128"] == original.split(":")[1]
+    assert not (root / "4.knimagemap").exists() and not (root / "15.knimagemap").exists()
+    evidence = [r["evidence"] for r in rows]
+    assert [item.get("image_file_query") for item in evidence[:14]] == [
+        "queried", "queried", "queried", "no_file_object", "reference_not_retained", "file_cleanup_completed",
+        "queried", "queried", "queried", "queried", "queried", "invalid_sample", "invalid_sample", None]
+    for i in (3, 4, 5, 6, 7, 11, 12, 13):
+        assert "image_file_id_128" not in evidence[i] and "image_file_volume_serial" not in evidence[i]
+    assert int(evidence[6]["image_file_ntstatus"]) == 0xc0000128 and evidence[7]["image_file_returned_bytes"] == "16"
+    assert evidence[8]["image_file_volume_serial"] == "0" and evidence[9]["image_file_id_128"] == "0" * 32
+    assert int(evidence[10]["image_file_begin_utc"]) > int(evidence[10]["image_file_end_utc"])
+    assert not any(k.startswith("image_file_") for k in evidence[13])
+
+    def replay(product, source, receipt, success=True):
+        run = subprocess.run([product, "--offline", "!timeline", "mapped-from", source, receipt], capture_output=True, timeout=45)
+        assert run.returncode == (0 if success else 1) and not run.stderr, (run.returncode, run.stderr)
+        return json.loads(run.stdout)
+
+    for i, edge in edges.items():
+        digest = sha(lines[i - 1])
+        receipt = root / f"{i}.knimagemap"
+        proof = edge["evidence"]
+        assert proof["original_event_sha256"] == digest and nodes[edge["to"]]["eventCount"] == 1
+        if i <= 3:
+            identity = newer if i == 2 else original
+            fields = evidence[i - 1]
+            assert fields["image_file_volume_serial"] + ":" + fields["image_file_id_128"] == identity
+            assert edge["to"] == "volume-file:" + identity + ":" + digest and nodes[edge["to"]]["kind"] == "volume-file"
+            query = proof["file_id_query"]
+            assert query["scope"] == "retained_callback_file_object"
+            assert len(query["source_fields"]) == 7 and all(pointer[10:] in fields for pointer in query["source_fields"])
+            assert int(query["end_utc"]) >= int(query["begin_utc"]) >= rows[i - 1]["timestampFileTime"]
+            assert fields["image_file_ntstatus"] == "0" and fields["image_file_returned_bytes"] == "24"
+        else:
+            assert edge["to"] == "file-object-at-load:" + digest and "file_id_query" not in proof
+        result = replay(cli, archive, receipt)
+        assert result["status"] == "bound" and result["edge"] == edge and result["line"] == i
+        if previous_cli:
+            old_edge = replay(previous_cli, archive, receipt)["edge"]
+            assert old_edge["to"] == "file-object-at-load:" + digest and "file_id_query" not in old_edge["evidence"]
+    assert edges[1]["to"] != edges[3]["to"]
+    assert len({r["evidence"]["image_path"] for r in rows[:3]}) == 1
+    changed = root / "changed.jsonl"
+    swapped = lines.copy()
+    swapped[0] = swapped[0].replace(original.split(":")[1].encode(), newer.split(":")[1].encode())
+    changed.write_bytes(b"\n".join(swapped) + b"\n")
+    rejected = replay(cli, changed, root / "1.knimagemap", False)
+    assert rejected["status"] == "original_bytes_mismatch" and rejected["edge"] is None
+    assert archive.read_bytes() == before
+    print(f"15 file-ID rows, 3 event-scoped ID edges, 10 object-only edges, read-only MEM_IMAGE pathname replacement, "
+          f"32-slot rollover/reset, {len(edges)} post-exit replays, {len(edges) if previous_cli else 0} previous-reader checks")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("fixture", type=Path, nargs="?", help="prebuilt writer, otherwise build with the x64 VS developer environment")
+    parser.add_argument("--previous-cli", type=Path, help="verify the previous reader on the new archive")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         fixture = args.fixture.resolve() if args.fixture else build_fixture(directory)
         exercise(args.cli.resolve(), fixture, directory)
+        exercise_file_ids(args.cli.resolve(), args.previous_cli.resolve() if args.previous_cli else None, fixture, directory)
