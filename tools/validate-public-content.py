@@ -146,7 +146,7 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
 LOADER_REPLAY_SCHEMA = "kn.image_loader_window_replay.v1"
-LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1")
+LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1", "kn.image_observation_pair.v2")
 LOADER_WINDOW_FIELDS = (frozenset(("capture_start_qpc", "capture_end_qpc")), frozenset(("read_windows", "matching_markers")),
                         frozenset(("strictly_inside_reads", "image")), frozenset(("recorded_loader_interval",)),
                         frozenset(("loader_marker_status", "loader_marker_submitted")),
@@ -155,7 +155,10 @@ LOADER_WINDOW_FIELDS = (frozenset(("capture_start_qpc", "capture_end_qpc")), fro
                         frozenset(("read_window_in_attested_etl",)), frozenset(("expected_etl_sha256", "expected_recipe_sha256")),
                         frozenset(("claim_publication_sha256", "replayed_page_sha256")),
                         frozenset(("supporting_reads", "observed_bytes_sha256")), frozenset(("read_start_qpc", "read_end_qpc")),
-                        frozenset(("earlier_read_end_qpc", "later_read_start_qpc")), frozenset(("observed_bytes_equal", "differing_byte_count")))
+                        frozenset(("earlier_read_end_qpc", "later_read_start_qpc")), frozenset(("observed_bytes_equal", "differing_byte_count")),
+                        frozenset(("original_query_pointer", "overlap_bytes")), frozenset(("continuous_committed_image_contradicted",)),
+                        frozenset(("continuous_reservation_contradicted",)), frozenset(("whole_range_free_in_one_query",)),
+                        frozenset(("mapping_queries", "capture_end_qpc")), frozenset(("query_address", "region_bytes")))
 TRACE_QUERY_SCHEMAS = (*LOADER_SCHEMAS, *ACTIVITY_WAITS_SCHEMAS, "kn.etl_switches.v5", "kn.etl_switches.v4", DISK_IO_SCHEMA, *FAULT_QUERY_SCHEMAS, "kn.execution_trace_query.v2", "kn.v8_profile_query.v1", "kn.etl_page_replay.v1", "kn.etl_page_replay.v2", "kn.etl_capture_statement.v1", *ETL_ROTATION_SCHEMAS, *HANDOFF_SCHEMAS)
 V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-platform,|"
                            r"tick,0x[0-9a-fA-F]+,\d+,[01],0x|code-creation,[A-Za-z]+,-?\d+,\d+,0x|"

@@ -59,14 +59,6 @@ namespace
         }
         return ObservationJson(*o) == json;
     }
-    bool RegionValid(const ProcessMappingQuery& q)
-    {
-        return Success(q) && q.RegionBytes && q.RegionBase <= q.Address && q.RegionBase <= UINT64_MAX - q.RegionBytes &&
-            q.RegionBase + q.RegionBytes > q.Address &&
-            (q.State == MEM_FREE || q.State == MEM_RESERVE || q.State == MEM_COMMIT) &&
-            (q.State == MEM_FREE || (q.AllocationBase <= q.RegionBase &&
-                (q.Type == MEM_IMAGE || q.Type == MEM_MAPPED || q.Type == MEM_PRIVATE)));
-    }
     bool ValidObservation(const ProcessMappingObservation& o, const ObservationSourceCapabilities& caps)
     {
         if (o.SourceId != caps.SourceId || !o.Length || o.Length > 4096 || !ObservationRangeSupported(caps, o.Address, o.Length) ||
@@ -83,7 +75,7 @@ namespace
                 (q.State == MEM_FREE && (q.AllocationBase || q.AllocationProtect || q.Type || q.Protect)) ||
                 (q.State != MEM_COMMIT && q.Protect)) { return false; }
             failure = !q.ReturnedBytes;
-            malformed = q.ReturnedBytes && !RegionValid(q);
+            malformed = q.ReturnedBytes && !ValidProcessMappingRegion(q);
             if (!failure && !malformed) { cursor = (std::min)(o.Address + o.Length, q.RegionBase + q.RegionBytes); }
         }
         if (o.Status == L"identity_changed") { return !o.IdentityRevalidated; }
@@ -99,6 +91,15 @@ namespace
         return a.State == b.State && a.Type == b.Type && a.AllocationBase == b.AllocationBase &&
             a.AllocationProtect == b.AllocationProtect && a.Protect == b.Protect;
     }
+}
+
+bool ValidProcessMappingRegion(const ProcessMappingQuery& q)
+{
+    return Success(q) && q.RegionBytes && q.RegionBase <= q.Address && q.RegionBase <= UINT64_MAX - q.RegionBytes &&
+        q.RegionBase + q.RegionBytes > q.Address &&
+        (q.State == MEM_FREE || q.State == MEM_RESERVE || q.State == MEM_COMMIT) &&
+        (q.State == MEM_FREE || (q.AllocationBase <= q.RegionBase &&
+            (q.Type == MEM_IMAGE || q.Type == MEM_MAPPED || q.Type == MEM_PRIVATE)));
 }
 
 std::wstring ImageProcessMappingsJson(const ImageProcessMappings& mappings)
@@ -195,7 +196,7 @@ ImageProcessMappingAssessment AssessImageProcessMappings(const ImageVerification
         identityChanged |= o.Status == L"identity_changed";
         for (const auto& q : o.Queries)
         {
-            if (!RegionValid(q)) { image = false; continue; }
+            if (!ValidProcessMappingRegion(q)) { image = false; continue; }
             const auto end = (std::min)(o.Address + o.Length, q.RegionBase + q.RegionBytes);
             out.ObservedBytes += end - q.Address;
             if (q.State != MEM_COMMIT) { ++out.UncommittedQueries; }

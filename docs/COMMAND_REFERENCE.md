@@ -598,6 +598,12 @@ groups. Exit 0 returns the ordered raw byte comparison for the same process
 generation and image range. Exit 1 returns both endpoint results and the
 reason a relation could not be established. [Inputs, examples and timing limits](TRACE_IMPORT.md#compare-two-retained-native-image-observations)
 
+Append `--between <etl> <etl-sha256> <case> <recipe-sha256> <report-sha256> <controller-statement>`
+to test for an interruption in the image mapping. The v2 report preserves a
+successful endpoint comparison even when the third input fails validation.
+Exit 0 means the three observations could be compared. The mapping history
+records whether an intervening query saw a change. [Check an intervening mapping observation](TRACE_IMPORT.md#check-an-intervening-mapping-observation)
+
 `KnLiveDbg.exe --offline !kmon journal-image <case-directory> <private-store> <collection-id> /json`
 archives an existing direct recipe/claim publication and its exact reference into
 a store initialized by `init-store`. The collection ID is a canonical decimal

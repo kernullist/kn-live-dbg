@@ -358,13 +358,30 @@ namespace
         }
     };
 
-    struct RangeObservation
+    struct ImageObservationScope
     {
         Identity Collector, Target;
         AddressSpaceDescriptor Space;
         uint64_t Base = 0, Address = 0;
-        uint32_t Rva = 0;
+        uint32_t Rva = 0, Length = 0;
         int64_t Frequency = 0;
+
+        void Bind(const Scan& scan)
+        {
+            const auto& p = scan.Recipe;
+            Collector = scan.Collector;
+            Target = scan.Target;
+            Space = p.ReadSet.Reads.front().Source.AddressSpace;
+            Base = p.ImageBase;
+            Rva = p.Rva;
+            Length = p.Length;
+            Address = Base + Rva;
+            Frequency = scan.Window.Frequency;
+        }
+    };
+
+    struct RangeObservation : ImageObservationScope
+    {
         image_loader::Interval Support;
         std::vector<size_t> Reads;
         std::vector<uint8_t> Bytes;
@@ -421,25 +438,97 @@ namespace
         if (!fullRead) { range.Issue = L"original_full_range_read_missing"; return; }
         range.Digest = ContentHash::Bytes(range.Bytes);
         if (range.Digest.empty()) { range.Issue = L"observed_bytes_hash_unavailable"; return; }
-        range.Base = p.ImageBase;
-        range.Rva = p.Rva;
-        range.Address = address;
-        range.Target = scan.Target;
-        range.Collector = scan.Collector;
-        range.Frequency = scan.Window.Frequency;
-        range.Space = p.ReadSet.Reads.front().Source.AddressSpace;
+        range.Bind(scan);
         range.Issue = nullptr;
     }
 
+    struct MappingSample
+    {
+        std::wstring Pointer;
+        ProcessMappingQuery Query;
+        uint64_t Offset, Length;
+    };
+
+    struct MappingWindow : ImageObservationScope
+    {
+        image_loader::Interval Capture{};
+        std::vector<MappingSample> Samples;
+        const wchar_t* Issue = L"verified_mapping_window_required";
+
+        bool ContradictsCommittedImage(const ProcessMappingQuery& q) const
+        {
+            return q.State != MEM_COMMIT || q.Type != MEM_IMAGE || (q.AllocationBase && q.AllocationBase != Base);
+        }
+
+        std::wstring Json() const
+        {
+            if (Issue) { return L"{\"issue\":" + Quote(Issue) + L"}"; }
+            std::wstring rows = L"[";
+            for (const auto& s : Samples)
+            {
+                const auto& q = s.Query;
+                if (rows.size() > 1) { rows += L","; }
+                rows += L"{\"original_query_pointer\":" + Quote(s.Pointer) + L",\"query_address\":" + N(q.Address) +
+                    L",\"region_base\":" + N(q.RegionBase) + L",\"region_bytes\":" + N(q.RegionBytes) +
+                    L",\"state\":" + N(q.State) + L",\"type\":" + (q.State == MEM_FREE ? L"null" : N(q.Type)) +
+                    L",\"allocation_base\":" + (q.State == MEM_FREE ? L"null" : N(q.AllocationBase)) +
+                    L",\"overlap_offset\":" + N(s.Offset) + L",\"overlap_bytes\":" + N(s.Length) + L"}";
+            }
+            return L"{\"issue\":null,\"target_pid\":" + N(Target.Pid) + L",\"target_creation_filetime\":" + N(Target.Birth) +
+                L",\"address\":" + N(Address) + L",\"length\":" + N(Length) + L",\"qpc_frequency\":" + Q(Frequency) +
+                L",\"capture_start_qpc\":" + Q(Capture.Start) + L",\"capture_end_qpc\":" + Q(Capture.End) +
+                L",\"mapping_queries\":" + rows + L"]}";
+        }
+    };
+
+    void ObserveMappingWindow(const Scan& scan, const std::wstring& loaderIssue, MappingWindow& window)
+    {
+        // A private marker-only recording can bind the original process-handle queries.
+        // Conflicting or incomplete kernel identity evidence cannot qualify that recording.
+        if (loaderIssue != L"recorded_loader_interval" && loaderIssue != L"loader_transition_in_capture" &&
+            loaderIssue != L"loader_boundaries_unavailable" && !(loaderIssue == L"process_generation_unavailable" &&
+                scan.Processes.empty() && scan.Images.empty()))
+            { window.Issue = L"intermediate_loader_evidence_unqualified"; return; }
+        const auto& p = scan.Recipe;
+        if (!p.Length || p.ImageBase > UINT64_MAX - p.Rva || p.ImageBase + p.Rva > UINT64_MAX - p.Length)
+            { window.Issue = L"image_range_unavailable"; return; }
+        window.Bind(scan);
+        window.Capture = scan.Window.Capture;
+        const auto collect = [&](const ProcessMappingObservation& observation, const std::wstring& path) {
+            if (!observation.IdentityRevalidated || observation.SourceId != p.SourceId) { return; }
+            for (size_t i = 0; i < observation.Queries.size(); ++i)
+            {
+                const auto& q = observation.Queries[i];
+                if (!ValidProcessMappingRegion(q)) { continue; }
+                const auto lo = (std::max)(q.RegionBase, window.Address);
+                const auto hi = (std::min)(q.RegionBase + q.RegionBytes, window.Address + window.Length);
+                if (lo < hi)
+                    { window.Samples.push_back({path + L"/queries/" + std::to_wstring(i), q, lo - window.Address, hi - lo}); }
+            }
+        };
+        const std::wstring root = L"/payload/recipe/payload/mapping_set/";
+        for (size_t i = 0; i < p.Mappings.Reads.size(); ++i)
+        {
+            const auto prefix = root + L"reads/" + std::to_wstring(i);
+            collect(p.Mappings.Reads[i].Before, prefix + L"/before");
+            collect(p.Mappings.Reads[i].After, prefix + L"/after");
+        }
+        for (size_t i = 0; i < p.Mappings.Final.size(); ++i)
+            { collect(p.Mappings.Final[i], root + L"final/" + std::to_wstring(i)); }
+        window.Issue = window.Samples.empty() ? L"no_revalidated_mapping_query_covers_range" : nullptr;
+    }
+
+    enum class ObservationUse { Report, Endpoint, Between };
     struct Evaluation
     {
         WindowReplay Replay;
         std::wstring Json;
         DistinctArtifactInput TraceGuard, ClaimGuard, ReferenceGuard, StatementGuard;
         RangeObservation Range;
+        MappingWindow Mapping;
     };
 
-    int Read(const Inputs& inputs, Evaluation& result, bool compare = false)
+    int Read(const Inputs& inputs, Evaluation& result, ObservationUse use = ObservationUse::Report)
     {
         const auto sink = GetStdHandle(STD_OUTPUT_HANDLE);
         const bool disk = GetFileType(sink) == FILE_TYPE_DISK;
@@ -538,8 +627,11 @@ namespace
         const bool match = digest == inputs.ExpectedPage;
         const bool accepted = inputs.StatementPath.empty() || receipt.Statement.Bound();
         const auto disposition = !match ? L"page_mismatch" : accepted ? L"matched" : L"capture_statement_rejected";
-        if (compare && match && receipt.Statement.Bound() && receipt.Statement.CaptureController && out.ReadWindowValidated)
-            { ObserveRange(original, scan, out, issue, result.Range); }
+        if (match && receipt.Statement.Bound() && receipt.Statement.CaptureController && out.ReadWindowValidated)
+        {
+            if (use == ObservationUse::Endpoint) { ObserveRange(original, scan, out, issue, result.Range); }
+            if (use == ObservationUse::Between) { ObserveMappingWindow(scan, issue, result.Mapping); }
+        }
         result.Json = receipt.Json(disposition);
         return match && accepted && measured ? 0 : 1;
     }
@@ -551,39 +643,91 @@ namespace
         bool LeftFirst = false;
     };
 
+    PairDecision CompareScopes(const WindowReplay& left, const ImageObservationScope& a,
+        const WindowReplay& right, const ImageObservationScope& b)
+    {
+        const auto& x = left.Statement;
+        const auto& y = right.Statement;
+        if (x.TargetJson == L"null" || y.TargetJson == L"null" || x.BootJson == L"null" || y.BootJson == L"null")
+            { return {L"unfulfilled", L"controller_target_or_boot_missing"}; }
+        if (x.TargetJson != y.TargetJson || x.BootJson != y.BootJson)
+            { return {L"contradicted", L"controller_targets_or_boots_differ"}; }
+        if (left.Trace == right.Trace && x.SessionJson != y.SessionJson)
+            { return {L"contradicted", L"recording_session_conflict"}; }
+        if (left.Recipe == right.Recipe) { return {L"unfulfilled", L"same_original_observation"}; }
+        if (a.Target.Pid != b.Target.Pid || a.Target.Birth != b.Target.Birth)
+            { return {L"contradicted", L"process_generations_differ"}; }
+        if (!SameAddressContract(a.Space, b.Space))
+            { return {L"contradicted", L"address_space_shapes_differ"}; }
+        if (a.Base != b.Base || a.Rva != b.Rva || a.Length != b.Length)
+            { return {L"contradicted", L"image_ranges_differ"}; }
+        if (a.Frequency != b.Frequency) { return {L"contradicted", L"qpc_frequencies_differ"}; }
+        return {L"supported", nullptr};
+    }
+
     PairDecision Relate(const Evaluation& left, const Evaluation& right)
     {
         const auto& a = left.Range;
         const auto& b = right.Range;
         if (a.Issue || b.Issue) { return {L"unfulfilled", L"endpoint_unqualified"}; }
-        const auto& x = left.Replay.Statement;
-        const auto& y = right.Replay.Statement;
-        if (x.TargetJson == L"null" || y.TargetJson == L"null" || x.BootJson == L"null" || y.BootJson == L"null")
-            { return {L"unfulfilled", L"controller_target_or_boot_missing"}; }
-        if (x.TargetJson != y.TargetJson || x.BootJson != y.BootJson)
-            { return {L"contradicted", L"controller_targets_or_boots_differ"}; }
-        if (left.Replay.Trace == right.Replay.Trace && x.SessionJson != y.SessionJson)
-            { return {L"contradicted", L"recording_session_conflict"}; }
-        if (left.Replay.Recipe == right.Replay.Recipe) { return {L"unfulfilled", L"same_original_observation"}; }
-        if (a.Target.Pid != b.Target.Pid || a.Target.Birth != b.Target.Birth)
-            { return {L"contradicted", L"process_generations_differ"}; }
-        if (!SameAddressContract(a.Space, b.Space))
-            { return {L"contradicted", L"address_space_shapes_differ"}; }
-        if (a.Base != b.Base || a.Rva != b.Rva || a.Bytes.size() != b.Bytes.size())
-            { return {L"contradicted", L"image_ranges_differ"}; }
-        if (a.Frequency != b.Frequency) { return {L"contradicted", L"qpc_frequencies_differ"}; }
+        const auto scope = CompareScopes(left.Replay, a, right.Replay, b);
+        if (scope.Issue) { return scope; }
         if (ClockBefore(a.Support.End, b.Support.Start)) { return {L"supported", nullptr, true}; }
         if (ClockBefore(b.Support.End, a.Support.Start)) { return {L"supported", nullptr, false}; }
         return {L"unfulfilled", L"read_order_unresolved"};
+    }
+
+    PairDecision BindIntermediate(const Evaluation& earlier, const Evaluation& later, const Evaluation& between)
+    {
+        const auto& m = between.Mapping;
+        if (m.Issue) { return {L"unfulfilled", m.Issue}; }
+        for (const auto* endpoint : {&earlier, &later})
+        {
+            const auto scope = CompareScopes(endpoint->Replay, endpoint->Range, between.Replay, m);
+            if (scope.Issue) { return scope; }
+        }
+        if (!ClockBefore(earlier.Range.Support.End, m.Capture.Start) || !ClockBefore(m.Capture.End, later.Range.Support.Start))
+            { return {L"unfulfilled", L"intermediate_capture_not_strictly_between_reads"}; }
+        bool missingBase = false;
+        for (const auto& sample : m.Samples)
+        {
+            if (m.ContradictsCommittedImage(sample.Query)) { return {L"supported", nullptr}; }
+            missingBase |= !sample.Query.AllocationBase;
+        }
+        if (missingBase) { return {L"unfulfilled", L"intermediate_image_allocation_base_unavailable"}; }
+        return {L"supported", nullptr};
+    }
+
+    std::wstring MappingHistoryJson(const MappingWindow& window, const PairDecision& binding)
+    {
+        if (binding.Issue)
+            { return L"{\"status\":" + Quote(binding.Status) + L",\"issue\":" + Quote(binding.Issue) +
+                L",\"continuous_committed_image_contradicted\":null,\"continuous_reservation_contradicted\":null,"
+                L"\"whole_range_free_in_one_query\":null}"; }
+        bool changed = false, freeSeen = false, wholeRangeFree = false;
+        for (const auto& sample : window.Samples)
+        {
+            changed |= window.ContradictsCommittedImage(sample.Query);
+            if (sample.Query.State == MEM_FREE)
+            {
+                freeSeen = true;
+                wholeRangeFree |= sample.Length == window.Length;
+            }
+        }
+        return L"{\"status\":" + Quote(changed ? L"interruption_observed" : L"only_expected_image_sampled") +
+            L",\"issue\":null,\"continuous_committed_image_contradicted\":" + bounded_observation_json::B(changed) +
+            L",\"continuous_reservation_contradicted\":" + bounded_observation_json::B(freeSeen) +
+            L",\"whole_range_free_in_one_query\":" + bounded_observation_json::B(wholeRangeFree) + L"}";
     }
 
     int Compare(const std::vector<std::wstring>& args)
     {
         // Each observation supplies an ETL, ETL pin, capture, recipe pin, report pin and statement.
         etl_profile::StatementAuthority key;
-        if (args.size() != 16 || !etl_profile::ParseStatementAuthority(L"capture_controller", args[1], key)) { return 2; }
-        const auto parse = [&](size_t i, Inputs& in) {
-            if (args[i] != L"--observation" || args[i + 1].empty() || args[i + 3].empty() || args[i + 6].empty() ||
+        const bool withBetween = args.size() == 23;
+        if ((!withBetween && args.size() != 16) || !etl_profile::ParseStatementAuthority(L"capture_controller", args[1], key)) { return 2; }
+        const auto parse = [&](size_t i, const wchar_t* option, Inputs& in) {
+            if (args[i] != option || args[i + 1].empty() || args[i + 3].empty() || args[i + 6].empty() ||
                 !etl_profile::NormalizeDigest(args[i + 2], in.TracePin) || !etl_profile::NormalizeDigest(args[i + 4], in.RecipePin) ||
                 !etl_profile::NormalizeDigest(args[i + 5], in.ExpectedPage)) { return false; }
             in.TracePath = args[i + 1];
@@ -592,10 +736,12 @@ namespace
             in.Authority = key;
             return true;
         };
-        Inputs first, second;
-        if (!parse(2, first) || !parse(9, second)) { return 2; }
-        Evaluation left{{first}}, right{{second}};
-        if (Read(first, left, true) == 2 || Read(second, right, true) == 2) { return 2; }
+        Inputs first, second, intermediate;
+        if (!parse(2, L"--observation", first) || !parse(9, L"--observation", second) ||
+            (withBetween && !parse(16, L"--between", intermediate))) { return 2; }
+        Evaluation left{{first}}, right{{second}}, between{{intermediate}};
+        if (Read(first, left, ObservationUse::Endpoint) == 2 || Read(second, right, ObservationUse::Endpoint) == 2 ||
+            (withBetween && Read(intermediate, between, ObservationUse::Between) == 2)) { return 2; }
         const auto decision = Relate(left, right);
         std::wstring edge = L"null";
         if (!decision.Issue)
@@ -622,11 +768,20 @@ namespace
                 L",\"collector_generations_differ\":" + (a.Collector.Pid != b.Collector.Pid || a.Collector.Birth != b.Collector.Birth ? L"true" : L"false") + L"}";
         }
         const auto render = [](const Evaluation& e) { return L"{\"replay\":" + e.Json + L",\"range\":" + e.Range.Json() + L"}"; };
-        const auto json = L"{\"schema\":\"kn.image_observation_pair.v1\",\"status\":" + Quote(decision.Status) +
-            L",\"issue\":" + (decision.Issue ? Quote(decision.Issue) : std::wstring(L"null")) +
-            L",\"left\":" + render(left) + L",\"right\":" + render(right) + L",\"edge\":" + edge +
+        auto result = decision;
+        std::wstring history;
+        if (withBetween)
+        {
+            if (!decision.Issue)
+                { result = decision.LeftFirst ? BindIntermediate(left, right, between) : BindIntermediate(right, left, between); }
+            history = L",\"endpoint_pair_status\":" + Quote(decision.Status) + L",\"between\":{\"replay\":" + between.Json +
+                L",\"mapping\":" + between.Mapping.Json() + L"},\"mapping_history\":" + MappingHistoryJson(between.Mapping, result);
+        }
+        const auto json = L"{\"schema\":" + Quote(withBetween ? L"kn.image_observation_pair.v2" : L"kn.image_observation_pair.v1") +
+            L",\"status\":" + Quote(result.Status) + L",\"issue\":" + (result.Issue ? Quote(result.Issue) : std::wstring(L"null")) +
+            L",\"left\":" + render(left) + L",\"right\":" + render(right) + L",\"edge\":" + edge + history +
             L",\"continuous_mapping_proven\":false,\"execution_observed\":false,\"writer_observed\":false}";
-        return WriteCapabilityJson(json) ? (decision.Issue ? 1 : 0) : 2;
+        return WriteCapabilityJson(json) ? (result.Issue ? 1 : 0) : 2;
     }
 }
 

@@ -165,6 +165,45 @@ can still have unavailable kernel process boundaries. Exit 1 covers a missing
 prerequisite or a contradiction and returns a null edge with both source
 results. Exit 2 covers invalid arguments and unsafe output destinations.
 
+### Check an intervening mapping observation
+
+To investigate address reuse, keep a third direct image capture or managed
+archive taken between the two endpoint reads. Use the same image base, RVA,
+length and process creation time. A capture taken while the image is absent
+can retain successful Windows region queries alongside failed byte reads.
+Keep its original loader report, ETL and controller statement. Pass their
+pins with the two endpoint groups from the preceding example.
+
+```powershell
+$betweenInput = @('--between', $betweenEtl, $betweenEtlPin, $betweenCase, $betweenRecipePin, $betweenReportPin, $betweenStatement)
+$pair = & $exe --etl-image-lifetime --compare $controllerPoint @leftInput @rightInput @betweenInput | ConvertFrom-Json
+$pair.mapping_history
+$pair.between.mapping.mapping_queries | Select-Object original_query_pointer, state, overlap_offset, overlap_bytes
+```
+
+The complete intermediate capture must fit between the supporting reads,
+with more than one QPC tick at each boundary. All three observations must
+agree on the controller's target and boot, native process generation and
+address-space contract. `mapping_queries` gives the overlap with each
+returned region and the query's JSON pointer in the original claim.
+
+| Intermediate query within the requested range | Meaning |
+|---|---|
+| `MEM_FREE` | The covered addresses were free. This contradicts an uninterrupted reservation. `whole_range_free_in_one_query` records whether one native result covered every requested byte. |
+| `MEM_RESERVE` | The covered addresses were reserved without committed storage. The reservation itself may have persisted. |
+| `MEM_COMMIT` with another base or view type | The observed view differs from the committed image at the endpoints. |
+| Every qualifying query reports the expected committed image | The result is `only_expected_image_sampled`. An unload and reload can still have occurred between samples. |
+
+The `kn.image_observation_pair.v2` report keeps the two original endpoints
+and their byte edge. A rejected intermediate capture returns exit 1 and
+leaves the mapping-history conclusions null. An image query with an unknown
+allocation base leaves the comparison unresolved unless another query
+establishes an interruption. A reproduced single-capture
+report can have unavailable kernel loader boundaries and still supply signed
+timing for the original process-handle queries. Independent pages can change
+between queries. The Windows API reports the region attributes it observed
+at each call. [Windows region queries](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex) [Memory states](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+
 ## Saved Windows CPU samples
 
 `KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit N]`

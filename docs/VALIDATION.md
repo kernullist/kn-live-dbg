@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Intervening image mapping observations
+
+On 2026-12-01 the x64 Release executable with SHA-256 prefix `796fdfa305af`
+compared captures from one Windows host. An owned process unloaded a fixed-base
+DLL, reserved its address, committed private pages there and reloaded the DLL.
+Separate collectors saved image recipes and private ETW read markers at each
+stage. Independent queries on the held process handle checked the state and
+range before and after each intermediate capture. Replay ran after the process
+exited and the source DLL was removed.
+
+One endpoint pair had 64 identical bytes. Two revisions of the fixture DLL
+differed at 48 of the 64 positions. In both cases the intermediate free range
+contradicted continuous reservation of the original addresses. Reserved and
+committed private pages contradicted the committed image state. An earlier
+sample of the loaded image left continuity unresolved, even though the target
+subsequently unloaded the DLL. Reversing the endpoints preserved each mapping
+decision. A signed sample taken after the second read was rejected in both
+orders. The direct and archived free observations produced identical output.
+A separate run loaded the second image at another address and reproduced the
+range rejection with the parent and current executables.
+
+Each reported query resolved to the original claim and its exact overlap.
+The native controls covered split regions, incomplete queries, a missing
+allocation base, conflicting target identity and QPC boundaries. The parent
+at `7c374c0` and this executable agreed byte for byte on six older loader
+reports, twelve signed replays and eight two-endpoint comparisons. The
+operator example ran under Windows PowerShell and PowerShell 7.
+
+The image recipe suite passed 148 native mapping checks and 653 independent
+checks across 16 cases. Both publication formats completed their six
+interruption trials. The instrumented reader passed the native controls and
+reproduced six signed comparisons with
+`ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`. With its default settings,
+MSVC AddressSanitizer stopped during Windows interceptor initialization.
+
+This stage used private collector markers and user-mode mapping queries.
+It records the state seen by each successful call. Establishing the identity
+of an allocation throughout an unsampled interval, or attributing an unload
+to a particular actor, still requires separate evidence. [Compare an intervening mapping](TRACE_IMPORT.md#check-an-intervening-mapping-observation)
+
 ## Retained ETW ring deliveries
 
 On 2026-11-29 the Release x64 executable with SHA-256 prefix `e0f17e6a5062`

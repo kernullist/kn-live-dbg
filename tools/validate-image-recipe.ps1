@@ -65,6 +65,18 @@ if ($LASTEXITCODE -ne 0)
 {
     throw 'Pinned image approval and exact change controls failed'
 }
+function Stop-ImagePublicationIfRunning([Diagnostics.Process]$publisher)
+{
+    if ($publisher.WaitForExit(0)) { return $false }
+    try { $publisher.Kill() }
+    catch [System.InvalidOperationException], [System.ComponentModel.Win32Exception] {
+        # The publisher can finish after the zero-time wait and before TerminateProcess.
+        if (-not $publisher.WaitForExit(1000)) { throw }
+        return $false
+    }
+    $publisher.WaitForExit()
+    return $true
+}
 foreach ($format in @('v1', 'v2'))
 {
     $published = 0
@@ -78,12 +90,7 @@ foreach ($format in @('v1', 'v2'))
         try
         {
             Start-Sleep -Milliseconds $delay
-            $terminated = -not $process.HasExited
-            if ($terminated)
-            {
-                $process.Kill()
-            }
-            $process.WaitForExit()
+            $terminated = (Stop-ImagePublicationIfRunning $process) -and $process.ExitCode -ne 0
             if (-not $terminated -and $process.ExitCode -ne 0)
             {
                 throw 'Image publication failed before interruption'
@@ -121,8 +128,8 @@ foreach ($format in @('v1', 'v2'))
         }
         finally
         {
-            if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
-            $process.Dispose()
+            try { [void](Stop-ImagePublicationIfRunning $process) }
+            finally { $process.Dispose() }
         }
     }
     Write-Output "[image.recipe.publication] format=$format interrupted=6 valid=$published absent=$absent"

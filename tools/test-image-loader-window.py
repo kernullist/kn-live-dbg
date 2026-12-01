@@ -34,20 +34,38 @@ def process_birth(kernel, handle):
     return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
 
 
+class MemoryInfo(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("allocation", ctypes.c_void_p), ("allocation_protect", wintypes.DWORD),
+                ("partition", wintypes.WORD), ("size", ctypes.c_size_t), ("state", wintypes.DWORD),
+                ("protect", wintypes.DWORD), ("type", wintypes.DWORD)]
+
+
+def counter():
+    tick = ctypes.c_int64()
+    assert ctypes.windll.kernel32.QueryPerformanceCounter(ctypes.byref(tick))
+    return tick.value
+
+
+def mapping_sample(handle, address):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.VirtualQueryEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(MemoryInfo), ctypes.c_size_t]
+    kernel.VirtualQueryEx.restype = ctypes.c_size_t
+    region = MemoryInfo()
+    start = counter()
+    assert kernel.VirtualQueryEx(handle, address, ctypes.byref(region), ctypes.sizeof(region)) == ctypes.sizeof(region)
+    return dict(start=start, end=counter(), base=region.base, size=region.size, allocation=region.allocation if region.state != 0x10000 else None,
+                state=region.state, type=region.type if region.state != 0x10000 else None)
+
+
 def child(path):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.LoadLibraryW.argtypes, kernel.LoadLibraryW.restype = [wintypes.LPCWSTR], wintypes.HMODULE
     kernel.FreeLibrary.argtypes = [wintypes.HMODULE]
-    class MemoryInfo(ctypes.Structure):
-        _fields_ = [("base", ctypes.c_void_p), ("allocation", ctypes.c_void_p), ("allocation_protect", wintypes.DWORD),
-                    ("partition", wintypes.WORD), ("size", ctypes.c_size_t), ("state", wintypes.DWORD),
-                    ("protect", wintypes.DWORD), ("type", wintypes.DWORD)]
     kernel.VirtualQuery.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryInfo), ctypes.c_size_t]
     kernel.VirtualQuery.restype = ctypes.c_size_t
-    def counter():
-        tick = ctypes.c_int64()
-        assert kernel.QueryPerformanceCounter(ctypes.byref(tick))
-        return tick.value
+    kernel.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+    kernel.VirtualAlloc.restype = ctypes.c_void_p
+    kernel.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
     birth = process_birth(kernel, -1)
     for _ in range(2):
         content = path.read_bytes()
@@ -71,9 +89,22 @@ def child(path):
         assert command == "reload"
         start = counter()
         assert kernel.VirtualQuery(address, ctypes.byref(region), ctypes.sizeof(region)) == ctypes.sizeof(region)
-        assert region.state == 0x10000 and region.allocation is None  # MEM_FREE at the comparison address
+        assert region.state == 0x10000  # AllocationBase and Type are undefined for MEM_FREE.
         print(json.dumps({"free_start": start, "free_end": counter()}), flush=True)
-        assert sys.stdin.readline().strip() == "load"
+        command = sys.stdin.readline().strip()
+        if command == "reserve":
+            reserved = kernel.VirtualAlloc(base, rva + 64, 0x2000, 0x01)
+            assert reserved == base, ctypes.get_last_error()
+            try:
+                print("reserved", flush=True)
+                command = sys.stdin.readline().strip()
+                if command == "commit":
+                    assert kernel.VirtualAlloc(reserved, rva + 64, 0x1000, 0x02) == reserved
+                    print("committed", flush=True)
+                    command = sys.stdin.readline().strip()
+            finally:
+                assert kernel.VirtualFree(reserved, 0, 0x8000)
+        assert command == "load"
 
 
 def run(args, code=0, cwd=None):
@@ -88,12 +119,12 @@ def loader_command(exe, row):
     return [exe, "--etl-image-lifetime", trace, "--sha256", trace_pin, "--capture", case, "--recipe-sha256", pin]
 
 
-def managed_capture_name(case):
+def managed_capture_name(case, collection="1"):
     digest = sha(Path(case) / "recipe.knverify")
-    return f"image-captures/capture-1-{digest}.kncapture"
+    return f"image-captures/capture-{collection}-{digest}.kncapture"
 
 
-def sign_recordings(root, sessions, openssl, private, scope):
+def sign_recordings(root, sessions, openssl, private, scope, intermediate_trace=None):
     signing = runpy.run_path(str(Path(__file__).with_name("test-etl-capture-statement.py")))
     for role in ("capture_controller", "archive_witness"):
         # This directory inherits the ACL of the initialized private store.
@@ -112,6 +143,11 @@ def sign_recordings(root, sessions, openssl, private, scope):
                 claims = signing["statement"](trace, context)
                 with (root / f"{trace.stem}-{role}.knetlstatement").open("xb") as out:
                     out.write(signer.token(claims) + b"\r\n")
+                if role == "capture_controller" and trace == intermediate_trace:
+                    for key in ("boot_id", "target_id"):
+                        alternate = dict(context, **{key: str(uuid.uuid4())})
+                        with (root / f"other-{key}.knetlstatement").open("xb") as out:
+                            out.write(signer.token(signing["statement"](trace, alternate)) + b"\r\n")
         finally:
             if keydir.exists():
                 for name in ("ephemeral.pem", "public.pem", "input", "signature.der"):
@@ -135,6 +171,7 @@ def study(exe, root, capture_only, private_capturer, openssl, versions=None, boo
     cases = []
     sessions = {}
     observations = []
+    between = {}
     scope = {}
     boot_reader = boot_reader or private_capturer
     def boot_id():
@@ -144,6 +181,32 @@ def study(exe, root, capture_only, private_capturer, openssl, versions=None, boo
         return str(value)
     if openssl and boot_reader:
         scope = {"target_id": str(uuid.uuid4()), "boot_id": boot_id()}
+    def capture(label, actor):
+        case = root / ("capture-" + label)
+        trace = root / ("marker-" + label + ".etl") if private_capturer else etl
+        program = [exe, "--verify-process-image"]
+        if private_capturer:
+            program = [private_capturer, "--private", trace]
+        if openssl:
+            session_id = str(uuid.uuid4() if private_capturer else system_id)
+            sessions[trace] = session_id
+            if private_capturer:
+                program = [private_capturer, "--private-session", "{" + session_id + "}", trace]
+        result = json.loads(run([*program, actor["pid"], actor["birth"], dll, hex(actor["base"]),
+                                 hex(actor["rva"]), "64", case, "--allow-residency", "--trace-loader"]))
+        assert result["original_claim_recorded"] and result["loader_marker_submitted"]
+        return case, result["recipe_sha256"], actor, trace
+
+    def capture_between(label, actor, handle, expected_state):
+        address = actor["base"] + actor["rva"]
+        before = mapping_sample(handle, address)
+        case, pin, _, trace = capture(label, actor)
+        after = mapping_sample(handle, address)
+        for sample in (before, after):
+            assert sample["state"] == expected_state and sample["base"] <= address < address + 64 <= sample["base"] + sample["size"]
+            if expected_state == 0x1000:
+                assert sample["type"] == (0x20000 if label == "private" else 0x1000000)
+        between[label] = dict(case=str(case), pin=pin, trace=str(trace), before=before, after=after)
     try:
         with (versions[0] if versions else system / "version.dll").open("rb") as source, dll.open("xb") as dest:
             copied = os.fstat(dest.fileno())
@@ -176,24 +239,26 @@ def study(exe, root, capture_only, private_capturer, openssl, versions=None, boo
                     assert len(observed) == 64
                     observations.append(observed)
                     actor["range_sha256"] = hashlib.sha256(observed).hexdigest()
-                    case = root / ("capture-" + str(index))
-                    local_etl = root / ("marker-" + str(index) + ".etl") if private_capturer else etl
-                    program = [private_capturer, "--private", local_etl] if private_capturer else [exe, "--verify-process-image"]
-                    if openssl:
-                        session_id = str(uuid.uuid4() if private_capturer else system_id)
-                        sessions[local_etl] = session_id
-                        if private_capturer:
-                            program = [private_capturer, "--private-session", "{" + session_id + "}", local_etl]
-                    args = [*program, actor["pid"], actor["birth"], dll, hex(actor["base"]),
-                            hex(actor["rva"]), "64", case, "--allow-residency", "--trace-loader"]
-                    capture = json.loads(run(args))
-                    assert capture["original_claim_recorded"] and capture["loader_marker_submitted"]
-                    cases.append((case, capture["recipe_sha256"], actor, local_etl))
+                    cases.append(capture(str(index), actor))
+                    if index == 0 and scope:
+                        capture_between("image", actor, int(target._handle), 0x1000)
+                    if index == 1 and scope:
+                        capture_between("after", actor, int(target._handle), 0x1000)
                     target.stdin.write("reload\n" if index == 0 else "release\n")
                     target.stdin.flush()
                     if index == 0:
                         free = json.loads(ready.get(timeout=30))
                         assert 0 < free["free_start"] <= free["free_end"]
+                        if scope:
+                            capture_between("free", actor, int(target._handle), 0x10000)
+                            target.stdin.write("reserve\n")
+                            target.stdin.flush()
+                            assert ready.get(timeout=30).strip() == "reserved"
+                            capture_between("reserved", actor, int(target._handle), 0x2000)
+                            target.stdin.write("commit\n")
+                            target.stdin.flush()
+                            assert ready.get(timeout=30).strip() == "committed"
+                            capture_between("private", actor, int(target._handle), 0x1000)
                         if versions:
                             with dll.open("r+b") as dest, versions[1].open("rb") as source:
                                 if not os.path.samestat(copied, os.fstat(dest.fileno())):
@@ -219,21 +284,32 @@ def study(exe, root, capture_only, private_capturer, openssl, versions=None, boo
     plan = {"private": bool(private_capturer), "cases": [(str(p), pin, actor, str(log), sha(log)) for p, pin, actor, log in cases],
             "managed_capture": managed_capture_name(cases[0][0]), "unmapped": free,
             "differing_offsets": [i for i, (a, b) in enumerate(zip(*observations)) if a != b]}
-    assert bool(plan["differing_offsets"]) == bool(versions)
+    if versions:
+        assert cases[0][2]["base"] == cases[1][2]["base"]  # The validation DLLs use a fixed image base.
+    assert bool(plan["differing_offsets"]) == bool(versions and sha(versions[0]) != sha(versions[1]))
     if openssl:
         if scope:
             assert scope["boot_id"] == boot_id()
             plan["controller_scope"] = scope
+            between["free"]["managed"] = managed_capture_name(between["free"]["case"], "2")
+            plan["between_observations"] = between
         plan["sessions"] = {trace.name: session for trace, session in sessions.items()}
     with (root / "trial.json").open("x", encoding="utf-8") as out:
         json.dump(plan, out)
     if openssl:
-        sign_recordings(root, sessions, openssl, bool(private_capturer), scope)
+        sign_recordings(root, sessions, openssl, bool(private_capturer), scope, Path(between["free"]["trace"]) if between else None)
     for index, row in enumerate(plan["cases"]):
         data = run(loader_command(exe, row), (0, 1))
         retain_original_report(root / f"result-{index}.json", data)
+    for label, item in between.items():
+        trace = Path(item["trace"])
+        args = [exe, "--etl-image-lifetime", trace, "--sha256", sha(trace), "--capture", item["case"], "--recipe-sha256", item["pin"]]
+        retain_original_report(root / f"result-{label}.json", run(args, (0, 1)))
     archived = json.loads(run([exe, "--offline", "!kmon", "journal-image", cases[0][0], root, "1", "/json"]))
     assert archived["status"] == "archived" and Path(archived["capture_path"]) == Path(plan["managed_capture"])
+    if between:
+        archived = json.loads(run([exe, "--offline", "!kmon", "journal-image", between["free"]["case"], root, "2", "/json"]))
+        assert archived["status"] == "archived" and Path(archived["capture_path"]) == Path(between["free"]["managed"])
     if not capture_only:
         verify(exe, root, private_capturer)
 
@@ -423,6 +499,118 @@ def check_replay(args, data, pin, root, trial, code):
     return [*base, *statement_options(root, trace, "capture_controller")]
 
 
+def check_between(command, left, right, pair, trial, root):
+    lanes = {}
+    for label, item in trial["between_observations"].items():
+        trace = Path(item["trace"])
+        case = Path(item["case"])
+        page = root / f"result-{label}.json"
+        lane = ["--between", trace, sha(trace), case, item["pin"], sha(page), root / f"{trace.stem}-capture_controller.knetlstatement"]
+        lanes[label] = lane
+        if label == "after":
+            for a, b in ((left, right), (right, left)):
+                late = json.loads(run([*command, *a, *b, *lane], 1))
+                assert late["endpoint_pair_status"] == "supported" and late["issue"] == "intermediate_capture_not_strictly_between_reads"
+                assert late["mapping_history"]["continuous_committed_image_contradicted"] is None and late["between"]["mapping"]["mapping_queries"]
+                assert int(pair["right"]["range"]["read_end_qpc"]) < item["before"]["start"] < int(late["between"]["mapping"]["capture_start_qpc"])
+            continue
+        raw_report = run([*command, *left, *right, *lane])
+        report = json.loads(raw_report)
+        if "managed" in item:
+            archive = lane.copy()
+            archive[3] = root / item["managed"]
+            assert run([*command, *left, *right, *archive]) == raw_report
+        assert report["schema"] == "kn.image_observation_pair.v2" and report["status"] == report["endpoint_pair_status"] == "supported"
+        assert all(report[k] == pair[k] for k in ("left", "right", "edge", "continuous_mapping_proven", "execution_observed", "writer_observed"))
+        source = report["between"]["replay"]
+        assert source["status"] == "matched" and source["read_window_in_attested_etl"] and source["replayed_page_sha256"] == sha(page)
+        mapping = report["between"]["mapping"]
+        address, length = int(mapping["address"]), int(mapping["length"])
+        actor = trial["cases"][0][2]
+        assert (address, length) == (actor["base"] + actor["rva"], 64)
+        assert (int(mapping["target_pid"]), int(mapping["target_creation_filetime"])) == (actor["pid"], actor["birth"])
+        assert int(pair["edge"]["earlier_read_end_qpc"]) < item["before"]["start"] <= item["before"]["end"] < int(mapping["capture_start_qpc"])
+        assert int(mapping["capture_end_qpc"]) < item["after"]["start"] <= item["after"]["end"] < int(pair["edge"]["later_read_start_qpc"])
+        publication = json.loads((case / "recipe.knverify").read_bytes())
+        original = publication["payload"]["recipe"]["payload"]["mapping_set"]
+        expected_pointers = set()
+        prefix = "/payload/recipe/payload/mapping_set"
+        def check_original(observation, path):
+            if observation["identity_revalidated"]:
+                for i, q in enumerate(observation["queries"]):
+                    if q["region_base"] is None or q["region_bytes"] is None:
+                        continue
+                    base, size = int(q["region_base"]), int(q["region_bytes"])
+                    if max(base, address) < min(base + size, address + length):
+                        expected_pointers.add(f"{prefix}/{path}/queries/{i}")
+        for i, group in enumerate(original["reads"]):
+            for name in ("before", "after"):
+                check_original(group[name], f"reads/{i}/{name}")
+        for i, group in enumerate(original["final"]):
+            check_original(group, f"final/{i}")
+        samples = mapping["mapping_queries"]
+        assert samples and len(samples) == len(expected_pointers) and {s["original_query_pointer"] for s in samples} == expected_pointers
+        for sample in samples:
+            raw = publication
+            for key in sample["original_query_pointer"][1:].split("/"):
+                raw = raw[int(key) if isinstance(raw, list) else key]
+            assert raw["returned_bytes"] == "48" and raw["address"] == sample["query_address"]
+            assert all(raw[k] == sample[k] for k in ("state", "type", "allocation_base", "region_base", "region_bytes"))
+            native = item["before"]
+            assert int(sample["state"]) == native["state"] == item["after"]["state"]
+            assert (None if sample["type"] is None else int(sample["type"])) == native["type"] == item["after"]["type"]
+            assert (None if sample["allocation_base"] is None else int(sample["allocation_base"])) == native["allocation"] == item["after"]["allocation"]
+            lo = max(address, int(raw["region_base"]))
+            hi = min(address + length, int(raw["region_base"]) + int(raw["region_bytes"]))
+            assert (int(sample["overlap_offset"]), int(sample["overlap_bytes"])) == (lo - address, hi - lo)
+        expected = dict(status="only_expected_image_sampled" if label == "image" else "interruption_observed", issue=None,
+                        continuous_committed_image_contradicted=label != "image", continuous_reservation_contradicted=label == "free",
+                        whole_range_free_in_one_query=label == "free")
+        assert report["mapping_history"] == expected
+        reverse = json.loads(run([*command, *right, *left, *lane]))
+        assert reverse["between"] == report["between"] and reverse["mapping_history"] == expected and reverse["edge"]["order"] == "right_before_left"
+    assert {"free", "reserved", "image"} <= lanes.keys()
+    free = lanes["free"]
+    for key in ("boot_id", "target_id"):
+        alternate = root / f"other-{key}.knetlstatement"
+        if alternate.exists():
+            other = free.copy()
+            other[6] = alternate
+            report = json.loads(run([*command, *left, *right, *other], 1))
+            assert report["status"] == "contradicted" and report["issue"] == "controller_targets_or_boots_differ"
+            assert report["edge"] == pair["edge"] and report["mapping_history"]["continuous_reservation_contradicted"] is None
+            assert report["between"]["replay"]["status"] == "matched" and report["between"]["mapping"]["mapping_queries"]
+    for index, expected in ((2, "trace_unavailable_or_pin_mismatch"), (4, "recipe_pin_mismatch"), (5, "page_mismatch"),
+                            (6, "capture_statement_rejected")):
+        bad = free.copy()
+        bad[index] = "0" * 64 if index != 6 else root / "missing.knetlstatement"
+        report = json.loads(run([*command, *left, *right, *bad], 1))
+        assert report["endpoint_pair_status"] == "supported" and report["edge"] == pair["edge"]
+        assert report["between"]["replay"]["status"] == expected and report["issue"] == "verified_mapping_window_required"
+        assert report["mapping_history"]["continuous_committed_image_contradicted"] is None
+    duplicate = ["--between", *left[1:]]
+    assert json.loads(run([*command, *left, *right, *duplicate], 1))["issue"] == "same_original_observation"
+    bad = left.copy()
+    bad[5] = "0" * 64
+    result = json.loads(run([*command, *bad, *right, *free], 1))
+    assert result["edge"] is None and result["between"]["mapping"]["mapping_queries"] and result["mapping_history"]["status"] == "unfulfilled"
+    with tempfile.TemporaryDirectory(dir=root, prefix="between-output-") as temp:
+        alias = Path(temp) / "alias"
+        ref = json.loads((root / "result-free.json").read_bytes())["reference_sha256"]
+        for source in (free[1], free[6], free[3] / "recipe.knverify", free[3] / (ref + ".knblob")):
+            os.link(source, alias)
+            original = sha(source)
+            try:
+                with alias.open("ab", buffering=0) as out:
+                    result = subprocess.run([*command, *bad, *right, *free], stdout=out, stderr=subprocess.PIPE, timeout=60)
+                assert result.returncode == 2 and sha(source) == original
+            finally:
+                alias.unlink()
+    assert run([*command, *left, *right, *free[:-1]], 2) == b""
+    assert run([*command, *left, *right, "--observation", *free[1:]], 2) == b""
+    print("Checked intermediate mappings in both endpoint orders. Retained observations:", ", ".join(sorted(lanes)))
+
+
 def check_pair(exe, root, trial, reports, managed_path):
     point = (root / "capture_controller.hex").read_text(encoding="ascii")
     command = [exe, "--etl-image-lifetime", "--compare", point]
@@ -434,6 +622,19 @@ def check_pair(exe, root, trial, reports, managed_path):
     if "controller_scope" not in trial:
         unknown = json.loads(run([*command, *left, *right], 1))
         assert unknown["issue"] == "controller_target_or_boot_missing" and unknown["edge"] is None
+        return
+    actors = [row[2] for row in trial["cases"]]
+    if (actors[0]["base"], actors[0]["rva"]) != (actors[1]["base"], actors[1]["rva"]):
+        result = json.loads(run([*command, *left, *right], 1))
+        assert result["issue"] == "image_ranges_differ" and result["edge"] is None
+        for label, item in trial.get("between_observations", {}).items():
+            trace = Path(item["trace"])
+            lane = ["--between", trace, sha(trace), item["case"], item["pin"], sha(root / f"result-{label}.json"),
+                    root / f"{trace.stem}-capture_controller.knetlstatement"]
+            report = json.loads(run([*command, *left, *right, *lane], 1))
+            assert report["issue"] == "image_ranges_differ" and report["edge"] is None
+            assert report["mapping_history"]["continuous_reservation_contradicted"] is None
+        print("The loader relocated the second image; the endpoint and intervening joins both retained the range contradiction.")
         return
     data = run([*command, *left, *right])
     pair = json.loads(data)
@@ -508,6 +709,8 @@ def check_pair(exe, root, trial, reports, managed_path):
                 assert p.returncode == 2 and sha(source) == before
             finally:
                 alias.unlink()
+    if trial.get("between_observations"):
+        check_between(command, left, right, pair, trial, root)
     print("Compared two recorded read ranges, independently observed an unmapped gap and checked", difference, "differing bytes.")
 
 

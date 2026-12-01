@@ -65,6 +65,8 @@ try {
     & python -B $test --exe $product --private-capturer $fixture --root (Join-Path $trial 'private') @signing
     if ($LASTEXITCODE) { throw "Private collector checks failed ($LASTEXITCODE)" }
     if ($OpenSsl) {
+        & python -B $test --exe $product --private-capturer $fixture --root (Join-Path $trial 'fixed-same') --versions $versions[0] $versions[0] @signing
+        if ($LASTEXITCODE) { throw "Same-address identical DLL reload checks failed ($LASTEXITCODE)" }
         & python -B $test --exe $product --private-capturer $fixture --root (Join-Path $trial 'replacement') --versions @versions @signing
         if ($LASTEXITCODE) { throw "Same-address DLL replacement checks failed ($LASTEXITCODE)" }
     }

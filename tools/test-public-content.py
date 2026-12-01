@@ -248,7 +248,11 @@ class PublicContentTests(unittest.TestCase):
                      dict(read_window_in_attested_etl=False), dict(expected_etl_sha256="x", expected_recipe_sha256="y"),
                      dict(claim_publication_sha256="a", replayed_page_sha256="b"), dict(schema="kn.image_observation_pair.v1"),
                      dict(supporting_reads=["1"], observed_bytes_sha256="sample"), dict(read_start_qpc="2", read_end_qpc="3"),
-                     dict(earlier_read_end_qpc="3", later_read_start_qpc="7"), dict(observed_bytes_equal=False, differing_byte_count="1")):
+                     dict(earlier_read_end_qpc="3", later_read_start_qpc="7"), dict(observed_bytes_equal=False, differing_byte_count="1"),
+                     dict(schema="kn.image_observation_pair.v2"), dict(original_query_pointer="/sample", overlap_bytes="2"),
+                     dict(continuous_committed_image_contradicted=None), dict(whole_range_free_in_one_query=True),
+                     dict(continuous_reservation_contradicted=True), dict(query_address="8", region_bytes="4"),
+                     dict(mapping_queries=[], capture_end_qpc="8")):
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 raw = ("result " + json.dumps(item)).encode(encoding)
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", raw)})

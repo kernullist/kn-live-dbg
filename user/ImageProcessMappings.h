@@ -8,6 +8,7 @@ inline constexpr const wchar_t* ImageProcessMappingPolicy = L"kn.process_image_m
 std::wstring ImageProcessMappingsJson(const ImageProcessMappings& mappings);
 bool ParseImageProcessMappings(const std::wstring& json, ImageProcessMappings* mappings);
 bool ValidImageProcessMappings(const ImageVerificationRecipe& recipe);
+bool ValidProcessMappingRegion(const ProcessMappingQuery& query);
 
 struct ImageProcessMappingAssessment
 {

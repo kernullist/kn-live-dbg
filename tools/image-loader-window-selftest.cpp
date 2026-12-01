@@ -19,6 +19,7 @@ namespace
             e->Range.Issue = nullptr;
             e->Range.Target = {23, 100};
             e->Range.Bytes = {1};
+            e->Range.Length = 1;
             e->Range.Frequency = 10000000;
             e->Replay.Statement.TargetJson = L"\"target\"";
             e->Replay.Statement.BootJson = L"\"boot\"";
@@ -37,6 +38,7 @@ namespace
         b.Range.Support.Start = 22;
         ++b.Range.Frequency; expect(L"qpc_frequencies_differ"); --b.Range.Frequency;
         ++b.Range.Rva; expect(L"image_ranges_differ"); --b.Range.Rva;
+        ++b.Range.Length; expect(L"image_ranges_differ"); --b.Range.Length;
         b.Range.Space.PointerBytes = 4; expect(L"address_space_shapes_differ"); b.Range.Space.PointerBytes = 8;
         ++b.Range.Target.Birth; expect(L"process_generations_differ"); --b.Range.Target.Birth;
         b.Replay.Recipe = a.Replay.Recipe; expect(L"same_original_observation"); b.Replay.Recipe = L"second";
@@ -44,6 +46,72 @@ namespace
         b.Replay.Statement.BootJson = L"\"new-boot\""; expect(L"controller_targets_or_boots_differ");
         b.Replay.Statement.BootJson = L"null"; expect(L"controller_target_or_boot_missing");
         b.Range.Issue = L"source_unavailable"; expect(L"endpoint_unqualified");
+
+        Inputs intermediate;
+        Evaluation m{{intermediate}};
+        m.Replay.Statement = a.Replay.Statement;
+        m.Replay.Recipe = L"middle";
+        m.Replay.Trace = L"own-middle-trace";
+        m.Mapping.Target = a.Range.Target;
+        m.Mapping.Length = a.Range.Length;
+        m.Mapping.Frequency = a.Range.Frequency;
+        m.Mapping.Issue = nullptr;
+        b.Range.Issue = nullptr;
+        b.Replay.Statement = a.Replay.Statement;
+        b.Range.Support = {40, 50};
+        m.Mapping.Capture = {22, 38};
+        ProcessMappingQuery initial{};
+        initial.State = MEM_COMMIT; initial.Type = MEM_IMAGE;
+        initial.AllocationBase = a.Range.Base = b.Range.Base = m.Mapping.Base = 4096;
+        m.Mapping.Samples.push_back({L"query", initial, 0, 1});
+        const auto bound = BindIntermediate(a, b, m);
+        Require(!bound.Issue, "strictly interior native mapping window");
+        const auto expectGap = [&](const wchar_t* issue) {
+            const auto result = BindIntermediate(a, b, m);
+            Require(result.Issue && std::wstring_view(result.Issue) == issue, "intermediate observation gate");
+        };
+        for (const auto window : {image_loader::Interval{20, 38}, {21, 38}, {22, 39}, {22, 40}, {9, 15}, {51, 60}})
+        {
+            m.Mapping.Capture = window;
+            expectGap(L"intermediate_capture_not_strictly_between_reads");
+        }
+        m.Mapping.Capture = {22, 38};
+        ++m.Mapping.Target.Birth;
+        expectGap(L"process_generations_differ");
+        --m.Mapping.Target.Birth;
+        m.Replay.Trace = b.Replay.Trace;
+        m.Replay.Statement.SessionJson = L"other";
+        expectGap(L"recording_session_conflict");
+        m.Replay.Statement = a.Replay.Statement;
+        m.Replay.Statement.BootJson = L"elsewhere";
+        expectGap(L"controller_targets_or_boots_differ");
+        m.Replay.Statement = a.Replay.Statement;
+        m.Mapping.Samples.front().Query.AllocationBase = 0;
+        expectGap(L"intermediate_image_allocation_base_unavailable");
+        m.Mapping.Samples.push_back({L"known", initial, 0, 1});
+        expectGap(L"intermediate_image_allocation_base_unavailable");
+        m.Mapping.Samples.back().Query.State = MEM_RESERVE;
+        Require(!BindIntermediate(a, b, m).Issue, "a known interruption survives another unknown image base");
+
+        m.Mapping.Length = 64;
+        m.Mapping.Base = 4096;
+        ProcessMappingQuery freePage;
+        freePage.State = MEM_FREE;
+        m.Mapping.Samples = {{L"one", freePage, 0, 32}, {L"two", freePage, 32, 32}};
+        auto history = MappingHistoryJson(m.Mapping, bound);
+        Require(history.find(L"\"continuous_reservation_contradicted\":true") != std::wstring::npos &&
+            history.find(L"\"whole_range_free_in_one_query\":false") != std::wstring::npos, "separate queries never make an atomic range");
+        for (const auto type : {MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE})
+        {
+            m.Mapping.Samples.resize(1);
+            auto& q = m.Mapping.Samples[0].Query;
+            q.State = MEM_COMMIT; q.Type = type; q.AllocationBase = m.Mapping.Base;
+            Require(m.Mapping.ContradictsCommittedImage(q) == (type != MEM_IMAGE), "committed view kind");
+            ++q.AllocationBase;
+            history = MappingHistoryJson(m.Mapping, bound);
+            Require(m.Mapping.ContradictsCommittedImage(q) && history.find(L"\"continuous_committed_image_contradicted\":true") != std::wstring::npos &&
+                history.find(L"\"continuous_reservation_contradicted\":false") != std::wstring::npos, "other allocation or view");
+        }
 
         ImageVerificationRecipe recipe;
         ImageRecipeRead read{100, 2};
@@ -57,6 +125,66 @@ namespace
         Require(!ConsistentImageRecipeBytes(recipe, 100, 2, &bytes), "overlapping read contradiction");
         recipe.Reads.back().Result.Spans.front().Bytes.resize(1);
         Require(!ConsistentImageRecipeBytes(recipe, 100, 2, &bytes), "short retained span");
+    }
+
+    void MappingControls()
+    {
+        ImageVerificationRecipe recipe;
+        recipe.ImageBase = 0x1000;
+        recipe.Rva = 0xff0;
+        recipe.Length = 32;
+        recipe.SourceId = L"owned-fixture";
+        recipe.ReadSet.Reads.emplace_back();
+        const std::wstring pin = L"fixture";
+        Scan scan{recipe, pin};
+        ProcessMappingQuery free{};
+        free.Address = free.RegionBase = 0x1000;
+        free.RegionBytes = 0x1000;
+        free.ReturnedBytes = ProcessMappingQueryBytes;
+        free.State = MEM_FREE;
+        ProcessMappingObservation observation;
+        observation.SourceId = recipe.SourceId;
+        observation.IdentityRevalidated = true;
+        observation.Status = L"query_failed";
+        observation.Queries = {free, ProcessMappingQuery{}};
+        auto& before = recipe.Mappings.Reads.emplace_back().Before;
+        before = observation;
+        auto& after = recipe.Mappings.Reads.front().After;
+        after = observation;
+        after.IdentityRevalidated = false;
+        ProcessMappingQuery reserve = free;
+        reserve.Address = reserve.RegionBase = reserve.AllocationBase = 0x2000;
+        reserve.State = MEM_RESERVE;
+        reserve.Type = MEM_PRIVATE;
+        auto& final = recipe.Mappings.Final.emplace_back();
+        final = observation;
+        final.Status = L"complete";
+        final.Queries = {reserve};
+        const auto sample = [&] {
+            MappingWindow w;
+            ObserveMappingWindow(scan, L"process_generation_unavailable", w);
+            return w;
+        };
+        auto w = sample();
+        Require(!w.Issue && w.Samples.size() == 2 && w.Samples[0].Offset == 0 && w.Samples[0].Length == 16 &&
+            w.Samples[1].Offset == 16 && w.Samples[1].Length == 16, "query coverage crosses the requested range boundary");
+        Require(w.Samples[0].Pointer == L"/payload/recipe/payload/mapping_set/reads/0/before/queries/0" &&
+            w.Samples[1].Pointer == L"/payload/recipe/payload/mapping_set/final/0/queries/0", "original completed query prefix");
+        before.SourceId = L"other";
+        final.Queries[0].RegionBytes = UINT64_MAX;
+        Require(sample().Samples.empty() && sample().Issue, "foreign source and overflow");
+        before.SourceId = recipe.SourceId;
+        before.Queries[0].RegionBytes -= 16;
+        Require(sample().Samples.empty(), "half-open region ending exactly at the requested range");
+        before.Queries[0] = free;
+        before.Queries[0].ReturnedBytes = ProcessMappingQueryBytes - 1;
+        Require(sample().Samples.empty(), "short native response is not a mapping observation");
+        before.Queries[0] = free;
+        scan.Processes.push_back({});
+        Require(sample().Issue != nullptr, "incomplete process evidence cannot use the private marker exception");
+        MappingWindow disputed;
+        ObserveMappingWindow(scan, L"loader_identity_conflict", disputed);
+        Require(disputed.Issue && disputed.Samples.empty(), "contradictory loader evidence");
     }
     struct Properties
     {
@@ -235,7 +363,7 @@ int wmain(int argc, wchar_t** argv)
 {
     try
     {
-        if (argc == 2 && std::wstring(argv[1]) == L"--pair-controls") { PairControls(); return 0; }
+        if (argc == 2 && std::wstring(argv[1]) == L"--pair-controls") { PairControls(); MappingControls(); return 0; }
         if (argc == 2 && std::wstring(argv[1]) == L"--boot-id")
         {
             const auto& boot = ObservationBootId();

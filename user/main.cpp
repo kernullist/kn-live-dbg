@@ -54160,6 +54160,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    [--check-page <report-sha256> [--capture-statement <statement.jws> <capture_controller|archive_witness> <p256-point>]]\n";
         std::wcout << L"  KnLiveDbg.exe --etl-image-lifetime --compare <controller-p256-point>\n";
         std::wcout << L"    --observation <etl> <etl-sha256> <capture> <recipe-sha256> <report-sha256> <statement> (supply twice)\n";
+        std::wcout << L"    [--between <etl> <etl-sha256> <capture> <recipe-sha256> <report-sha256> <statement>]   check an intervening mapping observation\n";
         std::wcout << L"  KnLiveDbg.exe --cloak                  relaunch with randomized session names\n";
         std::wcout << L"  KnLiveDbg.exe --connect <ipv4>:<port>   remote operator client; prompts for password\n";
         std::wcout << L"  KnLiveDbg.exe --game-manifest create <image> <pdb> <layout-or-dash> <new-output>\n";

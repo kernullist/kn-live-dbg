@@ -4569,6 +4569,23 @@ the DLL at that address has been replaced. Mapping continuity, code execution
 and writer identity during the gap each require independent evidence.
 [Cross-collector image comparison](TRACE_IMPORT.md#compare-two-retained-native-image-observations)
 
+The comparison can replay a third native image capture whose entire signed
+marker window falls strictly between the two supporting read intervals. It
+reuses the endpoint rules for controller identity, target, boot, process
+generation, address range and clock. Each successful, identity-revalidated
+`VirtualQueryEx` result contributes its own overlap with the requested range
+and a JSON pointer into the original claim publication. A query can cover
+this range even when the original reader requested the adjacent image header.
+
+A free page within that overlap contradicts a reservation that persisted
+across all three observations. A reserved page or a committed view with a
+different allocation base or type contradicts the endpoint's committed image
+state. The report identifies whether one query saw the whole range free.
+The capture window bounds the individual queries, each with its own extent.
+A matching intermediate image leaves the time between samples
+unobserved. Each endpoint keeps its original byte comparison when the middle
+input cannot be bound. [Intervening mapping observations](TRACE_IMPORT.md#check-an-intervening-mapping-observation)
+
 ### Witnessed capture order
 
 `!kmon relate /clock-witness` compares original v2 bundle capture intervals
