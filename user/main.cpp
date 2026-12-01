@@ -22980,7 +22980,7 @@ static void PrintKmonHelp()
     std::wcout << L"  --offline !kmon redact-image <recipe-directory|kncapture|knslice|knsweep> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon redact-irp <capture.knirp> <new-private-root> [/acl-only] [/json]\n";
     std::wcout << L"  --offline !kmon disclosure <private-root> [/json]  inspect a minimized package; no transfer\n";
-    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/mapping-generations receipt-directory [/page-content]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
+    std::wcout << L"  --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory] [/mapping-generations receipt-directory [/page-content] [/allocation-bases]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms N] [/limit N] [/cursor token] [/budget-ms N] [/json]\n";
     std::wcout << L"  --offline !kmon init-store <new-root> [/acl-only] [/json]  require EFS by default\n";
     std::wcout << L"  --offline !kmon privacy <root> [/audit] [/json]  inspect OS protections\n";
     std::wcout << L"  /layout-ms N    memory layout rescan target, 1000..60000 ms (default 5000)\n";
@@ -23682,6 +23682,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             {
                 const auto option = ToLower(args[i]);
                 if (option == L"/etw-deliveries") { candidates.EtwDeliveries = true; }
+                if (option == L"/allocation-bases") { candidates.AllocationBases = true; }
                 auto* candidate = directoryOption(option, candidates);
                 if (!candidate || i + 1 == args.size()) { continue; }
                 if (!candidate->empty()) { return false; }
@@ -23700,6 +23701,8 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
                     !leases.emplace_back().Hold(sink, EvidenceArrivalPath(candidates.Arrival, args[i]), true)) { return false; }
                 if (!candidates.Mapping.empty() && bundle &&
                     !leases.emplace_back().Hold(sink, EvidenceMappingPath(candidates.Mapping, args[i]), true)) { return false; }
+                if (candidates.AllocationBases && !candidates.Mapping.empty() && bundle &&
+                    !leases.emplace_back().Hold(sink, EvidenceAllocationPath(candidates.Mapping, args[i]), true)) { return false; }
                 if (!candidates.Event.empty() && bundle &&
                     !leases.emplace_back().Hold(sink, EvidenceEventTimePath(candidates.Event, args[i]), true)) { return false; }
                 if (candidates.EtwDeliveries && !candidates.Event.empty() && bundle &&
@@ -23722,6 +23725,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             else if (option == L"/json") { continue; }
             else if (option == L"/etw-deliveries") { receipts.EtwDeliveries = true; }
             else if (option == L"/page-content") { query.PageContent = true; }
+            else if (option == L"/allocation-bases") { receipts.AllocationBases = true; }
             else if (auto* directory = directoryOption(option, receipts))
             {
                 if (++i == args.size()) { valid = false; continue; }
@@ -23746,10 +23750,10 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             else { valid = false; }
         }
         if (!valid || paths.size() < 2 || (receipts.EtwDeliveries && receipts.Event.empty()) ||
-            (query.PageContent && receipts.Mapping.empty()))
+            ((query.PageContent || receipts.AllocationBases) && receipts.Mapping.empty()))
         {
             if (!guard(STD_ERROR_HANDLE)) { return 2; }
-            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory [/etw-deliveries]] [/mapping-generations receipt-directory [/page-content]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
+            std::wcerr << L"usage: --offline !kmon relate <2..32 file.kncase paths> [/event-times receipt-directory [/etw-deliveries]] [/mapping-generations receipt-directory [/page-content] [/allocation-bases]] [/arrival-times receipt-directory] [/publication-times receipt-directory] [/clock-witness file.jws trusted-p256-point] [/gap-ms 0..300000] [/limit 1..128] [/cursor token] [/budget-ms 0..5000] [/json]\n";
             return 2;
         }
         if (!guard(STD_OUTPUT_HANDLE)) { return 2; }

@@ -607,6 +607,26 @@ A null `page_content` means the pair lacks verified assignments for the same
 range. A difference establishes what the two reads returned. Its writer,
 the time of the write and any execution between reads remain unknown.
 
+### Compare observed allocation bases
+
+For a case named `one.kncase`, place `one.kncase.knmapping` and
+`one.kncase.knallocation` in the same receipt directory. Using the same `$cases` and `$mappings`
+as above, inspect each query and compare its allocation base across captures.
+
+```powershell
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /allocation-bases /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, allocation_receipt_status, reference_allocation_base, allocation_observation
+$report.decisions | Select-Object left, right, mapping_comparison, allocation_comparison
+```
+
+`allocation_observation` contains the queried address, region base and length,
+state, allocation base and time interval. A `MEM_FREE` observation has a null
+base. `reference_allocation_base` comes from the case's original reference and
+can still hold an earlier value. Missing allocation receipts leave
+`allocation_comparison` at `unestablished`. With both receipts verified, a
+pair can report equal bases, different bases or `free_region_observed`.
+Equal endpoint bases leave the lifetime between the queries unresolved.
+
 ### Check when a reference was observed and verified
 
 Set `$exe` to the development executable, `$cases` to 2–32 retained originals

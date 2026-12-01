@@ -2178,6 +2178,24 @@ comparison uses the bytes already loaded into the store. The gap limit
 applies to the temporal edge, and switching the content option requires a
 new query cursor. [Page comparison example](TIMELINE_COMMAND_USAGE.md#compare-the-recorded-page-bytes)
 
+When the verifier queries a user-mode page with `VirtualQueryEx`, it retains
+the process ID and creation time from the open handle, the queried address,
+the returned region and state, and the `GetTickCount64` interval around the
+call. A free region has no defined allocation base. A reserved or committed
+region can supply one. The capture writer binds this observation to the exact
+bytes of both the original case and its published mapping receipt in a
+`.knallocation` file. Its independent 8 MiB session budget and the
+`coverage.evidence_bundle` event's `allocation_receipt` field track publication.
+[Windows memory region fields](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+
+Offline `/allocation-bases` loads these observations with `/mapping-generations`.
+The reader checks both file hashes, Windows protection, process identity, the
+capture interval and coverage of the full observed page. The reference's own
+allocation base can differ from the later query. Both values remain available
+with their respective sources. Conflicting positive catalog bases for a single
+generation affect that key across all selected inputs. Equal bases can recur
+after release. [Allocation query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
+
 ### Local current-view ordering
 
 `kn.local_entity_order.v1` admits an independent process or reference path even

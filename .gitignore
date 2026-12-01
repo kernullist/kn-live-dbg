@@ -17,6 +17,8 @@
 *.knarrival.pending-*
 *.knmapping
 *.knmapping.pending-*
+*.knallocation
+*.knallocation.pending-*
 *.kneventtime
 *.knetwdelivery
 *.kneventtime.pending-*

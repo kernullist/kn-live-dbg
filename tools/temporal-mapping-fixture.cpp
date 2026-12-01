@@ -46,8 +46,10 @@ namespace
     }
 }
 
-int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
+int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& mode)
 {
+    const bool pageContent = mode == L"--write-page-content";
+    const bool allocationCases = mode == L"--write-allocation-bases";
     SYSTEM_INFO machine{};
     GetSystemInfo(&machine);
     const auto granularity = machine.dwAllocationGranularity;
@@ -77,10 +79,30 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
         const auto ptr = reinterpret_cast<const void*>(address);
         std::vector<uint8_t> bytes(4096);
         SIZE_T read = 0;
-        if (VirtualQueryEx(GetCurrentProcess(), ptr, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.Protect != PAGE_EXECUTE_READ ||
-            !ReadProcessMemory(GetCurrentProcess(), ptr, bytes.data(), bytes.size(), &read) || read != bytes.size()) { return false; }
+        uint64_t begin = GetTickCount64();
+        if (VirtualQueryEx(GetCurrentProcess(), ptr, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.Protect != PAGE_EXECUTE_READ) { return false; }
+        uint64_t end = GetTickCount64();
+        const auto referenceBase = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+        if (!ReadProcessMemory(GetCurrentProcess(), ptr, bytes.data(), bytes.size(), &read) || read != bytes.size()) { return false; }
+        if (allocationCases && (label == 14 || label == 15))
+        {
+            if (label == 14)
+            {
+                if (!VirtualFree(allocation.get(), 4096, MEM_DECOMMIT)) { return false; }
+            }
+            else { allocation.reset(); }
+            begin = GetTickCount64();
+            if (VirtualQueryEx(GetCurrentProcess(), ptr, &mbi, sizeof(mbi)) != sizeof(mbi)) { return false; }
+            end = GetTickCount64();
+            const DWORD expectedState = label == 14 ? MEM_RESERVE : MEM_FREE;
+            if (mbi.State != expectedState) { return false; }
+            if (label == 15) { allocation.reset(VirtualAlloc(reinterpret_cast<void*>(page), granularity, MEM_RESERVE, PAGE_NOACCESS)); }
+            if (reinterpret_cast<uintptr_t>(allocation.get()) != page || !FillPage(allocation.get())) { return false; }
+        }
+        const auto allocationSample = CaptureCatalogAllocation(GetCurrentProcess(), address, mbi, begin, end);
         KmonHuntReference ref;
         ref.Context.Identity = identity;
+        if (allocationCases && (label == 14 || label == 15)) { ref.Context.AllocationBase = referenceBase; }
         ref.Context.AddressSpace = AddressSpaceDescriptor::FromPagingLevels(4); // Explicit fixture address contract.
         if (label == 11) { ref.Context.AddressSpace = {}; }
         if (label == 8) { ref.Context.Identity.SessionKnown = false; ref.Context.Identity.SessionId = 0; }
@@ -94,7 +116,8 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
         ref.PageComparable = KmonComparablePage(bytes);
         ExecutableRegionObservation pageSample;
         pageSample.Context = ref.Context;
-        pageSample.Context.AllocationBase = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+        pageSample.Context.AllocationBase = mbi.State == MEM_FREE ? 0 : reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+        if (allocationCases && label == 13) { pageSample.Context.AllocationBase = 0; }
         pageSample.Range = {address, bytes.size()};
         pageSample.Executable = true;
         pageSample.ContentBytes = bytes.size();
@@ -102,7 +125,8 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
         const auto generation = catalog.Observe(pageSample);
         if (!generation) { return false; }
         const auto& entry = catalog.Snapshot().at(generation);
-        const auto sample = CaptureCatalogPage(entry, b.Origin.CaptureId, ref.Address);
+        const auto sample = CaptureCatalogPage(entry, b.Origin.CaptureId, ref.Address,
+            allocationCases && label == 13 ? CatalogAllocationSample{} : allocationSample);
         ref.Context.MappingGeneration = generation;
         ref.Context.Mapping = entry.Latest.Context.Mapping;
         auto& index = &catalog == &first ? firstIndex : &catalog == &restarted ? restartIndex : collisionIndex;
@@ -125,7 +149,9 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
         ObservationFilePublication original;
         if (!SaveEvidenceBundle(path, b, nullptr, &original)) { return false; }
         size_t size = 0;
-        const std::wstring status = SaveEvidenceMapping(receipts, path, original.BytesSha256, b, issue, 12288, size);
+        AllocationPublication supplemental;
+        supplemental.Budget = allocationCases && label == 17 ? 0 : 12288;
+        const std::wstring status = SaveEvidenceMapping(receipts, path, original.BytesSha256, b, issue, 12288, size, &supplemental);
         if (bound ? (status != L"recorded" || size == 0) : (status != L"no_matching_catalog_sample" || size)) { return false; }
         if (label == 1)
         {
@@ -150,9 +176,43 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
                 extra || save(b, 0) != L"receipt_budget_exhausted" || extra || save(b, 12288) != L"receipt_write_failed" || extra) { return false; }
             if (KmonHuntReferenceJson(ref).find(L"mapping_catalog_scope") == std::wstring::npos ||
                 EvidenceBundleJson(b).find(L"mapping_catalog_scope") != std::wstring::npos) { return false; }
+            auto incorrect = sample;
+            ++incorrect.Allocation.ProcessCreated;
+            if (IssueEvidenceMapping(incorrect, b).Allocation.State) { return false; }
+            incorrect = sample;
+            incorrect.Page.Context.AllocationBase += 4096;
+            if (IssueEvidenceMapping(incorrect, b).Allocation.State) { return false; }
+            if (allocationCases)
+            {
+                for (const bool collision : {false, true})
+                {
+                    const auto trial = root / (collision ? L"occupied" : L"tiny-budget");
+                    std::filesystem::create_directories(trial);
+                    const auto child = EvidenceAllocationPath(trial.wstring(), path);
+                    if (collision && !SaveObservationJson(child, L"{}", nullptr)) { return false; }
+                    AllocationPublication optional;
+                    optional.Budget = collision ? 12288 : 1;
+                    size_t parentBytes = 0;
+                    if (std::wstring(SaveEvidenceMapping(trial.wstring(), path, original.BytesSha256, b, issue, 12288, parentBytes, &optional)) != L"recorded" ||
+                        !parentBytes || optional.Bytes || std::wstring(optional.Status) != (collision ? L"receipt_write_failed" : L"receipt_budget_exhausted") ||
+                        ReadEvidenceMapping(trial.wstring(), path, original.BytesSha256, b).Status != L"bound") { return false; }
+                    if (collision)
+                    {
+                        std::wstring retained;
+                        if (!ReadAnalystSnapshot(child, &retained, nullptr) || retained != L"{}") { return false; }
+                    }
+                    else if (std::filesystem::exists(child)) { return false; }
+                }
+            }
         }
         std::wcout << label << L' ' << pageSample.Context.AllocationBase << L' ' << address << L' ' << catalog.Scope() << L' '
-            << generation << L' ' << size << L'\n';
+            << generation << L' ' << size;
+        if (allocationCases)
+        {
+            std::wcout << L' ' << reinterpret_cast<uintptr_t>(mbi.BaseAddress) << L' ' << mbi.RegionSize << L' ' << mbi.State << L' '
+                << begin << L' ' << end << L' ' << supplemental.Status << L' ' << supplemental.Bytes;
+        }
+        std::wcout << L'\n';
         return true;
     };
     if (!record(1, first, page) || !record(2, first, page)) { return 1; }
@@ -169,6 +229,10 @@ int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent)
         {
             if (!SetPagePattern(allocation.get(), label) || !record(label, first, page)) { return 1; }
         }
+    }
+    if (allocationCases)
+    {
+        for (int label = 12; label <= 17; ++label) { if (!record(label, first, page)) { return 1; } }
     }
     return 0;
 }

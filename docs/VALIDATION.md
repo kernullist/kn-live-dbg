@@ -7,6 +7,35 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON allocation bases at the time of each query
+
+On 2026-12-01 the development x64 Release executable with SHA-256 prefix
+`a06fc3929bc0` replayed an owned Windows process's same-address remap.
+The two pages had identical bytes but different allocation bases and catalog
+generations. The PowerShell example reported both bases. A second sequence
+recorded a committed page, a free region, and a new committed page at the
+same address. The first and last bases, page contents and catalog generation
+labels matched. The middle query ended before the final query began.
+[Query example](TIMELINE_COMMAND_USAGE.md#compare-observed-allocation-bases)
+
+The initial writer dropped the free observation when the reference retained
+the earlier allocation base. The final writer preserved both. The independent
+reader checked 17 original cases and 120 pair decisions against the native
+measurements, including a decommitted reservation. It verified the Windows
+protection and both file hashes. A further 32 observations produced all 496
+pairs across reordered result pages. Tests covered conflicting assignments
+across pages, swapped and reprotected receipts, independent publication
+budgets, hard-linked output and an unavailable optional file during a
+mapping-only query. The tested default, mapping and page-content queries
+matched `bed060a` byte for byte. [Fixture](../tools/temporal-mapping-fixture.cpp) · [Independent checks](../tools/test-evidence-allocation.py)
+
+The production writer published its retained query after the owned page had
+been released. The command suite passed 3,105 checks. During a concurrent
+console run, `ai-process-capture-bounds-and-timeout` failed. The same binary
+passed all 571 console checks when run separately. MSVC repeated warning C4744 for
+`KmonHuntIndex::NextQueryEpoch`. Validation used user-mode targets. The
+query intervals leave the exact times of release and reuse unresolved.
+
 ## Byte differences between retained KMON page observations
 
 On 2026-12-01 the development x64 Release binary with SHA-256 prefix

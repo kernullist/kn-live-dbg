@@ -3,11 +3,14 @@
 #include "BoundedObservationJson.h"
 #include "EvidenceTimeReceipt.h"
 #include "KmonHuntingJson.h"
+#include "ProcessHandleObservation.h"
 #include "SnapshotBootReceipt.h"
 
 namespace
 {
     constexpr uint64_t PageBytes = 4096;
+    constexpr auto MappingSchema = L"kn.evidence_mapping.v1";
+    constexpr auto AllocationSchema = L"kn.evidence_allocation.v1";
 
     bool SameAssertions(const ObservationIdentity& a, const ObservationIdentity& b)
     {
@@ -57,19 +60,68 @@ namespace
         return L"{\"assignment\":" + facts + L",\"original_bytes_sha256\":" + mcpjson::Quote(hash) + L"}";
     }
 
-    std::wstring Envelope(const std::wstring& statement, const std::wstring& protection)
+    std::wstring Envelope(const std::wstring& statement, const std::wstring& protection, const wchar_t* schema = MappingSchema)
     {
-        return L"{\"schema\":\"kn.evidence_mapping.v1\",\"statement\":" + statement +
+        return L"{\"schema\":" + mcpjson::Quote(schema) + L",\"statement\":" + statement +
             L",\"local_protection\":" + mcpjson::Quote(protection) + L"}";
     }
 
-    std::string ProtectedMessage(const std::wstring& statement)
+    std::string ProtectedMessage(const std::wstring& statement, const wchar_t* schema = MappingSchema)
     {
-        return "kn.evidence_mapping.v1:" + mcpjson::WideToUtf8(statement);
+        return mcpjson::WideToUtf8(std::wstring(schema) + L":" + statement);
+    }
+
+    bool MatchesAllocation(const CatalogAllocationSample& s, const EvidenceBundle& bundle)
+    {
+        const auto& r = bundle.Receipt.Reference;
+        const auto& c = r.Context;
+        if (!s.ProcessId || s.ProcessId != c.Identity.ProcessId || !s.ProcessCreated || s.ProcessCreated != c.Identity.CreateTime ||
+            !s.BeginMs || s.BeginMs < bundle.CaptureStartedMs || s.EndMs < s.BeginMs || s.EndMs > bundle.CaptureEndedMs) { return false; }
+        if (s.QueryAddress != (r.Address & ~(PageBytes - 1)) || !c.AddressSpace.UserRange(s.QueryAddress, PageBytes) ||
+            s.RegionBase % PageBytes || s.RegionBytes % PageBytes || s.RegionBytes < PageBytes ||
+            !c.AddressSpace.UserRange(s.RegionBase, s.RegionBytes) || s.RegionBase > s.QueryAddress ||
+            s.QueryAddress - s.RegionBase > s.RegionBytes - PageBytes) { return false; }
+        // The reference and this query can straddle a release or remap.
+        if (s.State == MEM_FREE) { return s.AllocationBase == 0; }
+        return (s.State == MEM_COMMIT || s.State == MEM_RESERVE) && s.AllocationBase && s.AllocationBase % PageBytes == 0 &&
+            s.AllocationBase <= s.RegionBase && c.AddressSpace.UserRange(s.AllocationBase, PageBytes);
+    }
+
+    std::wstring AllocationStatement(const CatalogAllocationSample& s, const std::wstring& mappingHash, const std::wstring& originalHash)
+    {
+        using bounded_observation_json::N;
+        return L"{\"method\":\"VirtualQueryEx\",\"clock\":\"GetTickCount64\",\"process_id\":" + N(s.ProcessId) +
+            L",\"process_create_time\":" + N(s.ProcessCreated) + L",\"query_address\":" + N(s.QueryAddress) +
+            L",\"region_base\":" + N(s.RegionBase) + L",\"region_bytes\":" + N(s.RegionBytes) + L",\"state\":" + N(s.State) +
+            L",\"allocation_base\":" + (s.State == MEM_FREE ? L"null" : N(s.AllocationBase)) +
+            L",\"begin_tick\":" + N(s.BeginMs) + L",\"end_tick\":" + N(s.EndMs) +
+            L",\"mapping_receipt_sha256\":" + mcpjson::Quote(mappingHash) + L",\"original_bytes_sha256\":" + mcpjson::Quote(originalHash) + L"}";
+    }
+
+    bool ParseAllocation(const std::wstring& raw, CatalogAllocationSample& s, std::wstring& mappingHash, std::wstring& originalHash)
+    {
+        using bounded_observation_json::Number;
+        return Number(raw, L"process_id", &s.ProcessId) && Number(raw, L"process_create_time", &s.ProcessCreated) &&
+            Number(raw, L"query_address", &s.QueryAddress) && Number(raw, L"region_base", &s.RegionBase) &&
+            Number(raw, L"region_bytes", &s.RegionBytes) && Number(raw, L"state", &s.State) &&
+            (s.State == MEM_FREE || Number(raw, L"allocation_base", &s.AllocationBase)) &&
+            Number(raw, L"begin_tick", &s.BeginMs) && Number(raw, L"end_tick", &s.EndMs) &&
+            mcpjson::GetString(raw, L"mapping_receipt_sha256", &mappingHash) && KmonHuntHash(mappingHash) &&
+            mcpjson::GetString(raw, L"original_bytes_sha256", &originalHash) && KmonHuntHash(originalHash) &&
+            raw == AllocationStatement(s, mappingHash, originalHash);
     }
 }
 
-CapturedCatalogPage CaptureCatalogPage(const ExecutableRegionRecord& record, const std::wstring& captureId, uint64_t address)
+CatalogAllocationSample CaptureCatalogAllocation(HANDLE process, uint64_t address, const MEMORY_BASIC_INFORMATION& region,
+    uint64_t beginMs, uint64_t endMs)
+{
+    const auto identity = ReadProcessHandleIdentity(process);
+    return {identity.Pid, region.State, identity.Created, address, reinterpret_cast<uint64_t>(region.BaseAddress),
+        region.RegionSize, region.State == MEM_FREE ? 0 : reinterpret_cast<uint64_t>(region.AllocationBase), beginMs, endMs};
+}
+
+CapturedCatalogPage CaptureCatalogPage(const ExecutableRegionRecord& record, const std::wstring& captureId, uint64_t address,
+    const CatalogAllocationSample& allocation)
 {
     const auto& page = record.Latest;
     const auto& c = page.Context;
@@ -77,7 +129,7 @@ CapturedCatalogPage CaptureCatalogPage(const ExecutableRegionRecord& record, con
         !ObservationMapping::CatalogId(captureId) || !page.Executable || page.ContentBytes != PageBytes ||
         !KmonHuntHash(page.ContentSha256) || page.Range.Address != (address & ~(PageBytes - 1)) || page.Range.Size != PageBytes ||
         c.Mapping.Range.Address != page.Range.Address) { return {}; }
-    try { return {page, captureId, address}; }
+    try { return {page, captureId, address, allocation}; }
     catch (const std::bad_alloc&) { return {}; }
 }
 
@@ -97,7 +149,13 @@ IssuedEvidenceMapping IssueEvidenceMapping(const CapturedCatalogPage& sample, co
     try
     {
         auto facts = Facts(bundle);
-        if (!facts.empty()) { return {std::move(facts), KmonHuntReceiptJson(bundle.Receipt)}; }
+        if (!facts.empty())
+        {
+            IssuedEvidenceMapping issued{std::move(facts), KmonHuntReceiptJson(bundle.Receipt), {}};
+            if (observed.AllocationBase == sample.Allocation.AllocationBase && MatchesAllocation(sample.Allocation, bundle))
+                { issued.Allocation = sample.Allocation; }
+            return issued;
+        }
     }
     catch (const std::bad_alloc&) {} // Optional receipt allocation must not discard the original capture.
     return {};
@@ -108,10 +166,17 @@ std::wstring EvidenceMappingPath(const std::wstring& directory, const std::wstri
     return (std::filesystem::path(directory) / (std::filesystem::path(bundlePath).filename().wstring() + L".knmapping")).wstring();
 }
 
+std::wstring EvidenceAllocationPath(const std::wstring& directory, const std::wstring& bundlePath)
+{
+    return (std::filesystem::path(directory) / (std::filesystem::path(bundlePath).filename().wstring() + L".knallocation")).wstring();
+}
+
 const wchar_t* SaveEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
-    const std::wstring& originalHash, const EvidenceBundle& bundle, const IssuedEvidenceMapping& issued, size_t budget, size_t& written)
+    const std::wstring& originalHash, const EvidenceBundle& bundle, const IssuedEvidenceMapping& issued, size_t budget, size_t& written,
+    AllocationPublication* allocation)
 {
     written = 0;
+    if (allocation) { allocation->Bytes = 0; allocation->Status = L"mapping_receipt_unavailable"; }
     if (issued.Facts.empty() || issued.ReceiptJson != KmonHuntReceiptJson(bundle.Receipt) || issued.Facts != Facts(bundle))
         { return L"no_matching_catalog_sample"; }
     if (!budget) { return L"receipt_budget_exhausted"; }
@@ -120,7 +185,24 @@ const wchar_t* SaveEvidenceMapping(const std::wstring& directory, const std::wst
     const auto protection = ProtectLocalStatement(ProtectedMessage(statement));
     if (protection.empty()) { return L"local_protection_unavailable"; }
     if (directory.empty()) { return L"receipt_write_failed"; }
-    return evidence_time_receipt::Write(EvidenceMappingPath(directory, bundlePath), Envelope(statement, protection), budget, written);
+    ObservationFilePublication parent;
+    const bool hasSample = allocation && MatchesAllocation(issued.Allocation, bundle);
+    const auto status = evidence_time_receipt::Write(EvidenceMappingPath(directory, bundlePath), Envelope(statement, protection),
+        budget, written, hasSample ? &parent : nullptr);
+    if (!written || !allocation) { return status; }
+    if (!hasSample) { allocation->Status = L"no_matching_allocation_query"; return status; }
+    if (!allocation->Budget) { allocation->Status = L"receipt_budget_exhausted"; return status; }
+    if (!KmonHuntHash(parent.BytesSha256)) { allocation->Status = L"mapping_hash_unavailable"; return status; }
+    try
+    {
+        const auto raw = AllocationStatement(issued.Allocation, parent.BytesSha256, originalHash);
+        const auto seal = ProtectLocalStatement(ProtectedMessage(raw, AllocationSchema));
+        if (seal.empty()) { allocation->Status = L"local_protection_unavailable"; return status; }
+        allocation->Status = evidence_time_receipt::Write(EvidenceAllocationPath(directory, bundlePath), Envelope(raw, seal, AllocationSchema),
+            allocation->Budget, allocation->Bytes);
+    }
+    catch (const std::exception&) { allocation->Status = L"receipt_write_failed"; }
+    return status;
 }
 
 EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const std::wstring& bundlePath,
@@ -144,6 +226,30 @@ EvidenceMappingReceipt ReadEvidenceMapping(const std::wstring& directory, const 
     result.Status = L"bound";
     result.Statement = std::move(raw);
     result.PageSpanIndex = pageSpanIndex;
+    return result;
+}
+
+EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, const std::wstring& bundlePath,
+    const std::wstring& originalHash, const EvidenceBundle& bundle, const EvidenceMappingReceipt& mapping)
+{
+    EvidenceAllocationReceipt result;
+    std::wstring json, raw, seal, mappingHash, recordedHash;
+    size_t bytes = 0;
+    if (directory.empty() || !evidence_time_receipt::Read(EvidenceAllocationPath(directory, bundlePath), json, bytes, result.ReceiptSha256))
+        { return result; }
+    result.Status = L"invalid_receipt";
+    CatalogAllocationSample sample;
+    if (bytes != json.size() || !KmonHuntHash(result.ReceiptSha256) || !mcpjson::FindRawValue(json, L"statement", &raw) ||
+        !mcpjson::GetString(json, L"local_protection", &seal) || seal.empty() || seal.size() > 8192 ||
+        !ParseAllocation(raw, sample, mappingHash, recordedHash) || json != Envelope(raw, seal, AllocationSchema)) { return result; }
+    if (!VerifyLocalStatement(ProtectedMessage(raw, AllocationSchema), seal)) { result.Status = L"local_protection_unverified"; return result; }
+    if (recordedHash != originalHash) { result.Status = L"original_bytes_mismatch"; return result; }
+    if (mapping.Statement.empty()) { result.Status = L"mapping_receipt_unverified"; return result; }
+    if (mappingHash != mapping.ReceiptSha256) { result.Status = L"mapping_receipt_bytes_mismatch"; return result; }
+    if (!MatchesAllocation(sample, bundle)) { result.Status = L"allocation_fields_mismatch"; return result; }
+    result.Status = L"bound";
+    result.Statement = std::move(raw);
+    result.Sample = sample;
     return result;
 }
 

@@ -9,7 +9,7 @@
 int WriteEventClockFixtures(const wchar_t* directory, const wchar_t* first, const wchar_t* firstProvider,
     const wchar_t* second, const wchar_t* secondProvider);
 int WriteEtwDeliveryFixtures(const wchar_t* directory, const wchar_t* path, const wchar_t* provider);
-int WriteMappingFixtures(const std::filesystem::path& root, bool pageContent);
+int WriteMappingFixtures(const std::filesystem::path& root, const std::wstring& mode);
 
 namespace
 {
@@ -137,8 +137,19 @@ namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 3 && (std::wstring(argv[1]) == L"--write-mappings" || std::wstring(argv[1]) == L"--write-page-content"))
-        { return WriteMappingFixtures(argv[2], std::wstring(argv[1]) == L"--write-page-content"); }
+    if (argc == 3 && (std::wstring(argv[1]) == L"--write-mappings" || std::wstring(argv[1]) == L"--write-page-content" ||
+        std::wstring(argv[1]) == L"--write-allocation-bases"))
+        { return WriteMappingFixtures(argv[2], argv[1]); }
+    if (argc >= 5 && std::wstring(argv[1]) == L"--read-allocation-bases")
+    {
+        TemporalFactReceiptDirectories directories;
+        directories.Mapping = argv[2];
+        directories.AllocationBases = true;
+        const auto store = LoadTemporalFactStoreWithReceipts(std::vector<std::wstring>(argv + 3, argv + argc), nullptr, 5000, directories);
+        const auto page = QueryTemporalFacts(store, {});
+        std::cout << mcpjson::WideToUtf8(TemporalFactsJson(store, {}, page)) << '\n';
+        return page.Status == L"ok" ? 0 : 1;
+    }
     if (argc >= 5 && (std::wstring(argv[1]) == L"--read-page-content" || std::wstring(argv[1]) == L"--read-locked-page-content"))
     {
         TemporalFactReceiptDirectories directories;

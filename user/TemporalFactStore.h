@@ -30,6 +30,7 @@ struct TemporalFactReceiptDirectories
     std::wstring Publication, Arrival, Event;
     bool EtwDeliveries = false;
     std::wstring Mapping;
+    bool AllocationBases = false;
 };
 
 class TemporalFactStore
@@ -52,6 +53,7 @@ private:
     bool ArrivalTimes = false;
     bool EventTimes = false;
     bool MappingGenerations = false;
+    bool AllocationBases = false;
     bool EtwDeliveries = false;
     std::vector<Observation> Rows;
     friend TemporalFactStore LoadTemporalFactStoreWithReceipts(const std::vector<std::wstring>&,

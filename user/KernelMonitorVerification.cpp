@@ -1649,10 +1649,13 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     observation.Context = reference.Context;
                     // A page boundary is not an allocation boundary.
                     MEMORY_BASIC_INFORMATION region = {};
+                    CatalogAllocationSample allocation;
+                    const auto queryBegin = GetTickCount64();
                     if (pid != 0 && process != nullptr && VirtualQueryEx(process, reinterpret_cast<LPCVOID>(base),
                         &region, sizeof(region)) == sizeof(region))
                     {
-                        observation.Context.AllocationBase = reinterpret_cast<uint64_t>(region.AllocationBase);
+                        allocation = CaptureCatalogAllocation(process, base, region, queryBegin, GetTickCount64());
+                        observation.Context.AllocationBase = allocation.AllocationBase;
                     }
                     observation.Range = {base, 4096};
                     observation.Executable = true;
@@ -1663,7 +1666,7 @@ void KernelMonitor::DrainExecutionReferences(DeviceClient* device, SymbolEngine*
                     reference.PageComparable = KmonComparablePage(page);
                     if (reference.PageComparable && reference.Context.MappingGeneration)
                     {
-                        mapping = CaptureCatalogPage(RegionCatalog.Snapshot().at(reference.Context.MappingGeneration), captureId, hop.Address);
+                        mapping = CaptureCatalogPage(RegionCatalog.Snapshot().at(reference.Context.MappingGeneration), captureId, hop.Address, allocation);
                     }
                     event.Evidence[key + L"capture_id"] = std::to_wstring(
                         QueueCapturedBytes(L"hunt_reference", base, reference.Context, page));

@@ -555,6 +555,26 @@ $report.decisions | Where-Object { $null -ne $_.page_content } | Select-Object -
 `page_content`는 null이다. 이 결과로 확인할 수 있는 것은 두 번의 읽기에서
 반환된 값이다. 누가 언제 썼는지, 그 사이 코드가 실행됐는지는 미확인으로 남는다.
 
+### 관측된 할당 기준 주소 비교
+
+원본이 `one.kncase`라면 `one.kncase.knmapping`과 `one.kncase.knallocation`을
+같은 디렉터리에 둔다. 위 예제의 `$cases`와 `$mappings`를 사용해 각 조회가 반환한 영역과 두
+관측의 할당 기준 주소를 확인한다.
+
+```powershell
+$report = & $exe --offline '!kmon' relate @cases /mapping-generations $mappings /allocation-bases /json | ConvertFrom-Json
+$report.observations | Select-Object source_path, allocation_receipt_status, reference_allocation_base, allocation_observation
+$report.decisions | Select-Object left, right, mapping_comparison, allocation_comparison
+```
+
+`allocation_observation`에는 조회 주소, 영역 시작과 길이, 상태, 할당 기준 주소,
+호출 전후 시각이 들어 있다. `MEM_FREE`이면 할당 기준 주소는 null이다.
+`reference_allocation_base`는 원본에서 읽은 참조의 값이므로 해제 전 주소가
+남아 있을 수 있다. 할당 영수증이 없으면 `allocation_comparison`은
+`unestablished`다. 양쪽 영수증이 검증되면 기준 주소의 일치·차이 또는
+`free_region_observed`를 확인할 수 있다. 두 끝점의 기준 주소가 같아도
+중간에 해제 후 같은 주소를 다시 할당했을 가능성은 남는다.
+
 ### 참조 관측 시각과 검증 시각 확인
 
 `$exe`에 개발 빌드 경로, `$cases`에 원본 경로 2~32개, `$logRoot`에 수집

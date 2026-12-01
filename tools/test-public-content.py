@@ -42,7 +42,7 @@ class PublicContentTests(unittest.TestCase):
         private = ["ops.knmcpjournal.tmp.42", "rows.ETL.ZIP", "logs", "notes/LOGS/t.txt",
                    r"attachments\.KNBENCH-ETL-one\event.xml", ".env.example.prod", "archive.kncampaign-wal",
                    "record.knjlock.pending-1", "record.knbench.pending-1", ".pem", "capture.kncase.pending-7.part",
-                   "original.kncase.KNPUBTIME", "record.knpubtime.pending-7.part", "original.kncase.KNMAPPING", "record.knmapping.pending-7.part", "original.kncase.KNARRIVAL", "record.knarrival.pending-7.part", "original.kncase.KNEVENTTIME", "record.kneventtime.pending-7.part", "original.kncase.KNETWDELIVERY", "record.knetwdelivery.pending-7.part",
+                   "original.kncase.KNPUBTIME", "record.knpubtime.pending-7.part", "original.kncase.KNMAPPING", "record.knmapping.pending-7.part", "original.kncase.KNALLOCATION", "record.knallocation.pending-7.part", "original.kncase.KNARRIVAL", "record.knarrival.pending-7.part", "original.kncase.KNEVENTTIME", "record.kneventtime.pending-7.part", "original.kncase.KNETWDELIVERY", "record.knetwdelivery.pending-7.part",
                    ".env.example\n", ".knbench-first\nsecond.tmp"]
         private += ["record" + ext.upper() for ext in AUDIT.PRIVATE_EXTENSIONS]
         private += ["record" + ext + ".pending-9" for ext in AUDIT.PRIVATE_EXTENSIONS if ext.startswith(".kn")]
@@ -339,7 +339,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("notes.md", b"sha256=" + b"a1" * 32), [])
 
     def test_renamed_evidence_stays_private(self):
-        for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",
+        for schema in ("kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_allocation.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",
                        "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
                        "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                        "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",
