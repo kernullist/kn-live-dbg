@@ -19,6 +19,12 @@
 *.knmapping.pending-*
 *.knallocation
 *.knallocation.pending-*
+*.knimagemap
+*.knimagemap.pending-*
+*.knstreamref
+*.knstreamref.pending-*
+*.kntimeline
+*.kntimeline.pending-*
 *.kneventtime
 *.knetwdelivery
 *.kneventtime.pending-*

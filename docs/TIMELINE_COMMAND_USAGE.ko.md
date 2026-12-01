@@ -83,6 +83,24 @@ $retainedFile = Join-Path private-evidence ($loadReport.edge.evidence.stream_com
 
 `reference_stream.retention_verified`는 사본의 크기·SHA-256과 수집 당시 Windows 계정 및 저장소 디렉터리에 연결된 보호 정책을 재검증한 결과다. 다른 저장소로 복사한 파일도 `/reference`로 내용을 대조할 수 있다. 스트림 판정은 따로 확인한다. 예를 들어 드레인 전에 콜백의 파일 객체가 밀려났으면 사본을 검증해도 스트림 상태는 `reference_not_retained`이고 종료 코드는 1이다.
 
+### 이미지 로드 한 건 보관 및 재생
+
+현재 `main`의 `pack-mapped-from`은 선택한 JSONL 행, 원래 이벤트 영수증, 수집 당시 저장소의 정책 파일, 보관된 참조 바이트를 하나의 `.kntimeline` 파일에 담는다. 보관 시 전체 JSONL의 해시와 행 경계, 이벤트 ID 순서를 확인한다. 전체 JSONL의 SHA-256과 선택한 행 번호는 Windows가 보호하는 별도의 보관 영수증에 연결한다. 다른 이벤트는 원래 JSONL에 남는다.
+
+PowerShell에서 앞 예시의 `$retainedFile`과 새 비공개 저장소를 사용한다. 나중에 재생할 수 있도록 반환된 `package_sha256`을 따로 기록한다.
+
+```powershell
+.\KnLiveDbg.exe --offline !kmon init-store case-archive /json
+$caseFile = Join-Path case-archive 'load.kntimeline'
+$packed = .\KnLiveDbg.exe --offline !timeline pack-mapped-from timeline.jsonl load.knimagemap $retainedFile $caseFile | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $packed.reason }
+.\KnLiveDbg.exe --offline !timeline replay-mapped-from $caseFile $packed.package_sha256
+```
+
+보관을 마치면 원래 JSONL과 수집 저장소가 사라진 뒤에도 재생할 수 있다. 발급 PC에서 초기화한 비공개 저장소 바로 아래에 파일을 두고 발급 계정으로 재생한다. EFS 보관 파일에는 EFS 저장소가 필요하다. 판독기는 보관 파일 해시, 두 영수증과 원본 네 개를 메모리에서 검증한다. `current_store_policy_sha256`은 현재 사본이 있는 저장소를 식별한다. 수집 당시 저장소의 해시는 `observation.edge.evidence.stream_comparison.retention`에 있다. `observation.line`과 `observation.archive_sha256`은 보관할 때 확인한 원래 JSONL의 행 번호와 해시다.
+
+종료 코드 0은 보관 파일 검증에 성공했다는 뜻이다. 스트림 비교 결과는 `observation.reference_stream.status`에서 확인하며 미확인 상태도 그대로 재생된다. 보관에는 수집 당시의 검증된 참조가 필요하다. 같은 입력으로 보관을 반복하면 기존 파일을 재사용한다. 다른 이벤트가 같은 파일명을 사용하면 충돌로 처리한다. 최종 이름으로 게시하기 전에 중단됐다면 원래 입력으로 다시 보관한다. 재생에는 최종 `.kntimeline` 파일을 사용한다.
+
 ## 프로세스 생성에 사용된 파일 확인
 
 현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

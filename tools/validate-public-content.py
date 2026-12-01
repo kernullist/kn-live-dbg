@@ -16,8 +16,8 @@ import stat
 import subprocess
 from pathlib import Path
 
-PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
-PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
+PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -403,7 +403,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("ordinal", "expected_bytes", "observed_bytes"), ("win32_status", "final_ordinal", "log_buffers_lost"),
     ("contiguous_inventory_verified", "closed_controller_inventory_verified"),
 ))
-RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
+RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archive.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
                     "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1", "kn.kmon_query_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
@@ -461,7 +461,8 @@ IMAGE_STREAM_FIELDS = ("image_stream_reference_sha256", "image_stream_reference_
                        "image_stream_read_end_utc", "image_stream_compare_begin_utc", "image_stream_compare_end_utc",
                        "image_stream_comparison", "recorded_comparison", "reference_stream", "stream_comparison",
                        "image_stream_store_policy", "image_stream_store_policy_sha256", "image_stream_retained_utc",
-                       "retention_verified", "reference_trust")
+                       "retention_verified", "reference_trust", "source_timeline_membership", "current_store_policy_sha256",
+                       "package_requires_efs")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
     "stream-reference:", ".knstreamref", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"', '"verified_utc"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (

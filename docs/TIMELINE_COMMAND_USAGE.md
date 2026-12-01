@@ -85,6 +85,24 @@ $retainedFile = Join-Path private-evidence ($loadReport.edge.evidence.stream_com
 
 `reference_stream.retention_verified` confirms the saved length and SHA-256 and the recorded store policy for this Windows principal and physical directory. A copy in a different store can still be checked by content with `/reference`. The stream result has its own status. For example, `reference_not_retained` can accompany verified reference bytes if the callback's file object was evicted before the drain. That comparison returns exit code 1.
 
+### Archive one image load for replay
+
+On current `main`, `pack-mapped-from` saves the selected JSONL row, its original event receipt, the capture store's policy file and the retained reference bytes in one `.kntimeline` file. The packer checks the whole export's hash, event order and line framing. A separate Windows protection statement records that export's SHA-256 and the selected line number. Other events stay in the source export.
+
+In PowerShell, use the `$retainedFile` from the preceding example and a new private store. Save the returned `package_sha256` separately for later replay.
+
+```powershell
+.\KnLiveDbg.exe --offline !kmon init-store case-archive /json
+$caseFile = Join-Path case-archive 'load.kntimeline'
+$packed = .\KnLiveDbg.exe --offline !timeline pack-mapped-from timeline.jsonl load.knimagemap $retainedFile $caseFile | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $packed.reason }
+.\KnLiveDbg.exe --offline !timeline replay-mapped-from $caseFile $packed.package_sha256
+```
+
+Once packed, the file can be replayed after the capture export and original store are gone. Place the package directly in an initialized private store on the issuing machine and use the issuing Windows account. An EFS package requires an EFS store. Replay checks the package digest, both protection statements, and the four members in memory. `current_store_policy_sha256` identifies the directory holding this copy. The capture store's digest is under `observation.edge.evidence.stream_comparison.retention`. `observation.line` and `observation.archive_sha256` come from the check of the source export at packing time.
+
+An exit code of 0 means the package was verified. Read `observation.reference_stream.status` for the stream result, which can still be unresolved. Packing requires verified retention at capture. Repeating the same pack reuses a matching final file. A different event at the destination is a conflict. If the writer stops before rename, repeat the pack with the original inputs. The reader accepts the final `.kntimeline` name.
+
 ## Identify the file used to create a process
 
 On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

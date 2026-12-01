@@ -19,6 +19,20 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_timeline_image_archive(self):
+        for name in ("load.KNTIMELINE", "load.kntimeline.pending-12"):
+            self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
+        raw = b"KNTLIMG1" + bytes(2 << 20)
+        size, findings = AUDIT.inspect_stream("renamed.bin", io.BytesIO(raw))
+        self.assertEqual(size, len(raw))
+        self.assertEqual([item["rule"] for item in findings], ["private-evidence-bundle"])
+        for record in (dict(schema="kn.timeline_image_archive.v1"), dict(source_timeline_membership="locally_attested_at_pack"),
+                       dict(current_store_policy_sha256="a" * 64), dict(package_requires_efs=True)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                fragment = json.dumps(record)[:-1].encode(encoding)
+                self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("fragment.txt", fragment)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read the case.kntimeline file in a private store."))
+
     def test_timeline_retained_blob_paths(self):
         for name in ("case.KNSTREAMREF", "sample.knstreamref.pending-123-4-5"):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")

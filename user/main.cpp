@@ -21414,6 +21414,8 @@ static void PrintTimelineAdvancedHelp()
     std::wcout << L"  !timeline graph [/source <name>] [/domain <name>] [/pid <PID>] [/image <name>] [/limit <n>] [/oldest|/newest]\n";
     std::wcout << L"  !timeline mapped-from <decimal-event-id> <original-event-sha256> <new.knimagemap>\n";
     std::wcout << L"  --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
+    std::wcout << L"  --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";
+    std::wcout << L"  --offline !timeline replay-mapped-from <case.kntimeline> <package-sha256>\n";
     std::wcout << L"  !timeline reconcile snapshot [baseline|<path>] [/source <name>] [/domain <name>] [/pid <PID>] [/limit <n>]\n";
     std::wcout << L"  !timeline export <path> [/jsonl]\n";
 }
@@ -54225,6 +54227,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
+        std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";
+        std::wcout << L"  KnLiveDbg.exe --offline !timeline replay-mapped-from <case.kntimeline> <package-sha256>\n";
         std::wcout << L"  KnLiveDbg.exe --offline !kmon trace|dump-read|dump-image-iat|verify-image|journal-image|journal-image-source|journal-image-approval|assess-image|replay-image-approval|replay-image-source|replay-image|replay-irp|inventory|journal|store|retire-collection|gc|init-store|privacy|redact-image|redact-irp|disclosure|evidence|relate|graph|replay|why <path> [options]\n";
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
         std::wcout << L"  KnLiveDbg.exe --capture-clock-sample <request-id>   read this boot's clock for a capture witness\n";
@@ -54365,6 +54369,12 @@ int wmain(int argc, wchar_t** argv)
         if (!args.empty() && ToLower(args.front()) == L"!diff") { return RunSavedSnapshotDiff(args); }
         if (!args.empty() && ToLower(args.front()) == L"!timeline")
         {
+            if (args.size() >= 2)
+            {
+                const auto action = ToLower(args[1]);
+                if (action == L"pack-mapped-from" || action == L"replay-mapped-from")
+                    { return RunTimelineImageArchiveCommand(args, action == L"pack-mapped-from"); }
+            }
             const bool mapped = args.size() >= 2 && ToLower(args[1]) == L"mapped-from";
             const size_t firstPath = mapped ? 2 : 1;
             const auto option = mapped && args.size() == 6 && !args[5].empty() ? ToLower(args[4]) : L"";
