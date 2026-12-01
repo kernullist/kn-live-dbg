@@ -129,6 +129,33 @@ $assessment | Select-Object status, reason, reference_trust, signed_target_strea
 
 종료 코드는 일치·차이 모두 0, 미확정·거부는 1, 인수 구문 오류나 안전하지 않은 출력은 2다. 판정 보고서는 비공개로 보관한다. `observation.stream_status`는 콜백에서 측정한 결과다. 배포본이 일치하고 콜백의 `same_stream` 관계도 검증됐을 때만 `signed_target_stream_edge`가 생긴다. `observation.event_filetime`은 이벤트 시각이다. 그 시각의 배포 승인, 매핑된 페이지 내용, 실제 실행 여부를 입증하려면 각각 별도 증거가 필요하다. 배포자 루트의 최소 버전은 `--minimum-root-version`으로, 먼저 보관한 이력 체크포인트는 `--previous-checkpoint-sha256`으로 지정할 수 있다. [배포자 이력과 위임](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
 
+### 로드 시각의 배포 승인 규칙 확인
+
+배포자가 제공한 파일도 운영 조직에 따라 특정 그룹과 기간에만 승인될 수 있다. 배포 승인 기관의 오프라인 TUF 메타데이터 묶음과 보관한 SHA-256, 별도로 신뢰하는 루트 해시, 대상 경로, 확인할 그룹을 지정한다. 양쪽이 서명한 파일 길이와 해시가 모두 보관한 참조에 맞아야 한다. 두 기관의 대상 경로와 서명 루트는 서로 달라도 된다. 앞 예시에서 만든 `$publisherArgs`를 그대로 사용한다.
+
+```powershell
+$deploymentArgs = @(
+    '--deployment-reference', $deploymentReference, '--deployment-reference-sha256', $deploymentPin,
+    '--deployment-root-sha256', $deploymentRootPin, '--deployment-target', $deploymentTarget,
+    '--deployment-scope', $scope
+)
+$decision = python -B tools/assess-timeline-publisher.py @publisherArgs @deploymentArgs | ConvertFrom-Json
+$decision | Select-Object status, reason, requested_scope, policy_covered_stream_edge
+```
+
+배포 승인 기관은 대상의 서명된 `custom` 객체에 `kn_image_deployment` 규칙을 넣는다. 판독기는 위임 순서에 따라 실제로 선택한 대상에 있는 규칙을 읽는다. 규칙 객체에는 아래 여덟 필드를 넣고, 그 밖의 배포자 정보는 `custom`의 별도 항목에 둔다. [TUF 대상 형식과 위임](https://theupdateframework.github.io/specification/latest/#file-formats-targets)
+
+| 서명된 필드 | 값 |
+| --- | --- |
+| `schema`, `policy_id`, `policy_epoch` | `kn.image_deployment_rule.v1`, 정책 식별자, 양의 십진수 문자열로 쓴 정책 버전 |
+| `scope` | 대소문자를 구분하는 그룹 ID. ASCII 영문자·숫자로 시작하고 영문자·숫자·마침표·밑줄·하이픈을 포함해 최대 128자 |
+| `publisher_root_sha256`, `publisher_target` | 승인 대상 배포자의 루트 해시와 정확한 배포 경로 |
+| `not_before_filetime`, `not_after_filetime` | Windows FILETIME을 십진수 문자열로 작성한다. 시작 시각은 포함하고 종료 시각은 제외하며 정밀도는 100ns다. |
+
+`covered`는 원본 행의 FILETIME에 해당 참조가 지정한 그룹의 규칙 범위에 들어간다는 뜻이다. 판독기는 두 기관의 메타데이터와 조회 중 거친 위임 역할의 만료 시각을 확인한다. 파일이 다르거나 규칙이 다른 배포본·그룹·기간을 지정하면 `not_covered`다. 이벤트 시점에 역할이 만료됐거나 규칙·인증 근거가 부족하면 `unresolved`로 남긴다. 기존 배포본 대조 결과는 `release_assessment`에 보존한다. 규칙이 적용되고 콜백의 `same_stream` 관계까지 검증됐을 때만 `policy_covered_stream_edge`가 생긴다. 적용과 비적용은 종료 코드 0, 미확정과 거부는 1, 불완전한 인수나 안전하지 않은 출력은 2다.
+
+승인 기관의 메타데이터 평가 시각은 기본적으로 배포본 평가 시각과 같다. `--deployment-verification-time`으로 별도 UTC 시각을 지정할 수 있다. 승인 기관의 이력에는 `--deployment-minimum-root-version`과 `--deployment-previous-checkpoint-sha256`을, 필요한 최소 정책 버전에는 `--minimum-deployment-epoch`을 사용한다. 적용과 비적용을 확정하려면 양쪽 서명과 요청한 최소 버전을 충족하는 규칙이 필요하다. 그룹은 운영자가 선택한다. 호스트의 그룹 가입, 로드 직전에 공개되어 있던 최신 정책, 실제 설치 여부를 입증하려면 배포 시스템의 기록이 필요하다. [배포본 대조 절차](#보관한-참조와-서명된-배포본-대조)
+
 ## 프로세스 생성에 사용된 파일 확인
 
 현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

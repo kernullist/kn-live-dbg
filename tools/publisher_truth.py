@@ -525,6 +525,13 @@ def check_reference(raw, decode, trusted_root, instant, minimum_version=None, pr
 
 
 def compare_target(scope, pin, original, targets, stream, sha512_cache, *, case=None, range_replay=None):
+    comparison, _ = compare_target_with_metadata(scope, pin, original, targets, stream, sha512_cache,
+                                                  case=case, range_replay=range_replay)
+    return comparison
+
+
+def compare_target_with_metadata(scope, pin, original, targets, stream, sha512_cache, *, case=None, range_replay=None):
+    """Return the comparison and the exact target selected by this signed lookup."""
     name, file_bytes, missing = scope
     details = dict(target_path=name, file_bytes=file_bytes)
     if isinstance(targets, DelegatedTargets):
@@ -535,17 +542,17 @@ def compare_target(scope, pin, original, targets, stream, sha512_cache, *, case=
         target = targets.get(name)
         absent = "target_not_in_top_level"
     if original is None:
-        return "unknown", "artifact_missing", details
+        return ("unknown", "artifact_missing", details), target
     if range_replay is None and (missing or original[1] != file_bytes):
-        return "unknown", "incomplete_file", details
+        return ("unknown", "incomplete_file", details), target
     if target is None:
-        return "unknown", absent, details
+        return ("unknown", absent, details), None
     hashes = target.hashes
     if type(target.length) is not int or target.length < 0 or not strong_hashes(hashes):
-        return "unknown", "unsupported_target_descriptor", details
+        return ("unknown", "unsupported_target_descriptor", details), target
     details.update(signed_length=target.length, signed_hashes=hashes)
     if range_replay is not None:
-        return range_replay.compare(case, scope, target, details)
+        return range_replay.compare(case, scope, target, details), target
     observed = {"sha256": pin}
     if "sha512" in hashes:
         if pin not in sha512_cache:
@@ -554,8 +561,8 @@ def compare_target(scope, pin, original, targets, stream, sha512_cache, *, case=
             sha512_cache[pin] = digest.hexdigest()
         observed["sha512"] = sha512_cache[pin]
     if file_bytes == target.length and all(observed[key] == value for key, value in hashes.items()):
-        return "positive", "matches_signed_target", details
-    return "negative", "differs_from_signed_target", details
+        return ("positive", "matches_signed_target", details), target
+    return ("negative", "differs_from_signed_target", details), target
 
 
 def adjudicate(report, stream, objects, cases, trusted_root, at, decode, ratio, minimum_version=None, previous_checkpoint=None,

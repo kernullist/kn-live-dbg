@@ -131,6 +131,33 @@ The specified time controls metadata expiry checks. Dating when the publisher fi
 
 Both resolved results return exit code 0. An unresolved or rejected assessment returns 1. Argument syntax errors and unsafe output return 2. The report is private. `observation.stream_status` preserves the callback's own comparison. A `signed_target_stream_edge` requires both `matched` and a verified `same_stream` edge. `observation.event_filetime` records the event clock. Deployment approval at that time, the contents of mapped pages and execution each need separate evidence. To enforce a minimum terminal root version or a previously retained history checkpoint, add `--minimum-root-version` or `--previous-checkpoint-sha256` to the arguments. [Publisher history and delegation](BENCHMARK_CORPUS.md#verify-a-file-against-a-publishers-release)
 
+### Check the deployment rule at the recorded load time
+
+A release publisher can distribute a file that an operator approves for only one group or period. Supply the deployment authority's own offline TUF envelope, its retained SHA-256, its independently trusted root, its target path and the group to check. Both authorities must sign a descriptor matching the entire retained file. Their target paths and signing roots can differ. Begin with the `$publisherArgs` from the release example above.
+
+```powershell
+$deploymentArgs = @(
+    '--deployment-reference', $deploymentReference, '--deployment-reference-sha256', $deploymentPin,
+    '--deployment-root-sha256', $deploymentRootPin, '--deployment-target', $deploymentTarget,
+    '--deployment-scope', $scope
+)
+$decision = python -B tools/assess-timeline-publisher.py @publisherArgs @deploymentArgs | ConvertFrom-Json
+$decision | Select-Object status, reason, requested_scope, policy_covered_stream_edge
+```
+
+The deployment authority puts `kn_image_deployment` in the target's signed `custom` object. The verifier reads the rule from the exact target selected in delegation order. The rule has the eight fields below. Other publisher information can occupy separate `custom` entries. [TUF target format and delegations](https://theupdateframework.github.io/specification/latest/#file-formats-targets)
+
+| Signed field | Value |
+| --- | --- |
+| `schema`, `policy_id`, `policy_epoch` | `kn.image_deployment_rule.v1`, the policy's identifier and a positive decimal epoch string |
+| `scope` | Case-sensitive group ID, 1–128 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit |
+| `publisher_root_sha256`, `publisher_target` | The approved release publisher's root digest and exact target path |
+| `not_before_filetime`, `not_after_filetime` | Decimal Windows FILETIME strings. The first 100 ns tick is included and the last bound is excluded. |
+
+`covered` applies to the reference for the requested group at the original row's recorded FILETIME. The tool checks both sets of metadata, including the expiry of delegated roles visited during lookup. A measured difference or a rule for another release, group or time yields `not_covered`. A role that expired by the event time, a missing rule or an unauthenticated input leaves the decision `unresolved`. The nested `release_assessment` preserves the original file comparison. Only a covered reference with a verified `same_stream` relation gets a `policy_covered_stream_edge`. Both resolved decisions exit 0, unresolved or rejected inputs exit 1, and incomplete arguments or unsafe output exit 2.
+
+Deployment metadata uses the release evaluation time by default. Supply `--deployment-verification-time` to use another UTC instant, `--deployment-minimum-root-version` or `--deployment-previous-checkpoint-sha256` for the administrator's trust history, and `--minimum-deployment-epoch` for a required policy revision. A deployment decision in either direction requires a signed rule meeting the requested epoch. The group is an operator input. Evidence of host enrollment, the latest policy published before the load and installation on that host must come from deployment records. [Release comparison and replay](#compare-the-archived-reference-with-a-publisher-release)
+
 ## Identify the file used to create a process
 
 On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)

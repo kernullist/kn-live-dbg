@@ -220,7 +220,14 @@ def exercise(cli, reader_pin, fixture, root, previous):
     raw[-2] = ord("1") if raw[-2] == ord("0") else ord("0")
     tamper.write_bytes(raw)
     assert assess(cmd(archive=tamper, package_sha256=sha(raw)), 1)["status"] == "rejected"
-    collisions(cmd(), (path, path.parent / "store.knprivacy", metadata, cli), root / "redirected")
+    # A writable redirection must never target the installed reader used by another verification.
+    disposable_reader = root / "redirection reader.exe"
+    shutil.copyfile(cli, disposable_reader)
+    probe = cmd(debugger=disposable_reader)
+    with disposable_reader.open("ab"):
+        assert assess(probe, 1)["status"] == "rejected"
+    assert run(probe).stdout == saved
+    collisions(probe, (path, path.parent / "store.knprivacy", metadata, disposable_reader), root / "redirected")
     assert run(cmd()).stdout == saved
     print("Passed Windows file, stream, native admission, publisher authority, history, delegation and output-alias controls.", flush=True)
 

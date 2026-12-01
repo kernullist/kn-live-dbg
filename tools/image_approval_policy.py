@@ -127,6 +127,14 @@ def filetime(instant):
     return (delta.days * 86400 + delta.seconds) * 10_000_000 + delta.microseconds * 10
 
 
+def authority_expiry(proof, descriptor):
+    authorities = list(proof["roles"].values())
+    if "delegation_search" in descriptor:
+        # Earlier roles searched can supersede the selected sibling on renewal.
+        authorities.extend(proof["delegated_role_checks"][i] for i in descriptor["delegation_search"]["role_check_indices"])
+    return min(filetime(datetime.fromisoformat(role["expires"])) for role in authorities)
+
+
 def read_document(path, limit):
     with regular_file(path) as stream:
         data = stream.read(limit + 1)
@@ -201,12 +209,7 @@ def select_approval(args, receipt, publisher, parameters):
     approved = next((row for row in policy["approvals"] if all(row[k] == v for k, v in selected.items())), None)
     require(approved is not None, "approval_tuple_missing")
     # Both the captured observation and the assessment must fit the resulting native half-open window.
-    # An earlier role inspected in the ordered search can supersede the selected sibling on renewal.
-    authorities = list(proof["roles"].values())
-    if "delegation_search" in descriptor:
-        authorities.extend(proof["delegated_role_checks"][i] for i in descriptor["delegation_search"]["role_check_indices"])
-    role_expiry = min(filetime(datetime.fromisoformat(v["expires"])) for v in authorities)
-    start, stop = max(start, lower), min(stop, upper, role_expiry)
+    start, stop = max(start, lower), min(stop, upper, authority_expiry(proof, descriptor))
     require(start <= at < stop, "outside_approval_window")
     projected = dict(policy, schema="kn.image_approval_policy.v1", not_before_filetime=str(start),
                      not_after_filetime=str(stop), approvals=[selected])

@@ -19,6 +19,17 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_archived_deployment_rule_and_assessment(self):
+        rows = (dict(schema="kn.timeline_deployment_assessment.v1"), dict(schema="kn.image_deployment_rule.v1"),
+                dict(kn_image_deployment={}), dict(deployment_authority={}), dict(signed_deployment_rule={}),
+                dict(policy_covered_stream_edge=None), dict(authority_expiry_filetime={}), dict(minimum_deployment_epoch="8"),
+                dict(policy_availability_at_event="not_established"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                fragment = json.dumps(row)[:-1].encode(encoding)
+                self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("excerpt.txt", fragment)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The policy_covered_stream_edge field contains the verified edge."))
+
     def test_archived_publisher_assessment(self):
         for record in (dict(schema="kn.timeline_publisher_assessment.v1"), dict(signed_target_stream_edge=None),
                        dict(reference_sha512="c" * 128), dict(capture_store_policy_sha256="d" * 64),
