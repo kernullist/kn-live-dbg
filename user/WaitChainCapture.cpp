@@ -1,5 +1,6 @@
 #include "WaitChainCapture.h"
 #include "CommandInput.h"
+#include "SnapshotModel.h"
 
 #include <Windows.h>
 #include <wct.h>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -260,14 +262,80 @@ namespace
         else { std::cout << "null"; }
     }
 
-    int WriteSeries(std::array<Source, 2>& sources, DWORD count, DWORD pauseMs)
+    void WriteAscii(const std::wstring& hex)
+    {
+        for (auto ch : hex) { std::cout.put(static_cast<char>(ch)); }
+    }
+
+    void WriteMutexNames(const std::optional<Query>& q, const std::wstring& run, const std::optional<DWORD>& session)
+    {
+        std::cout << '[';
+        bool first = true;
+        if (q)
+        {
+            for (DWORD i = 0; i < q->retained; ++i)
+            {
+                const auto& node = q->nodes[i];
+                if (node.ObjectType != WctMutexType) { continue; }
+                const auto* raw = node.LockObject.ObjectName;
+                const auto length = wcsnlen_s(raw, WCT_OBJNAME_LENGTH);
+                const std::wstring_view name(raw, length);
+                const char* comparison = "unavailable";
+                int slot = -1;
+                if (session && length && length < WCT_OBJNAME_LENGTH)
+                {
+                    comparison = "different_name";
+                    for (int j = 0; j < 2; ++j)
+                    {
+                        const auto tail = L"\\BaseNamedObjects\\KnLiveDbg-Mutex-" + run + L"-" + std::to_wstring(j);
+                        if (name == L"\\Sessions\\" + std::to_wstring(*session) + tail) { comparison = "session_name"; slot = j; break; }
+                        if (*session == 0 && name == tail) { comparison = "base_name"; slot = j; break; }
+                    }
+                }
+                if (!first) { std::cout << ','; }
+                first = false;
+                std::cout << "{\"node\":" << i << ",\"slot\":" << (slot < 0 ? "null" : std::to_string(slot))
+                          << ",\"comparison\":\"" << comparison << "\",\"name_utf16le\":";
+                if (slot < 0) { std::cout << "null"; }
+                else
+                {
+                    constexpr char hex[] = "0123456789abcdef";
+                    std::cout << '"';
+                    const auto* bytes = reinterpret_cast<const unsigned char*>(raw);
+                    for (size_t j = 0; j < length * sizeof(WCHAR); ++j)
+                    { std::cout.put(hex[bytes[j] >> 4]).put(hex[bytes[j] & 15]); }
+                    std::cout << '"';
+                }
+                std::cout << '}';
+            }
+        }
+        std::cout << ']';
+    }
+
+    int WriteSeries(std::array<Source, 2>& sources, DWORD count, DWORD pauseMs, const std::wstring& witnessId)
     {
         LARGE_INTEGER frequency{};
         FILETIME birth{}, exitTime{}, kernel{}, user{};
         const BOOL identified = GetProcessTimes(GetCurrentProcess(), &birth, &exitTime, &kernel, &user);
         const ULONGLONG generation = (static_cast<ULONGLONG>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime;
-        const char* schema = sources[0].pid == sources[1].pid ? "kn.wait_series.v1" : "kn.wait_process_series.v1";
-        std::cout << "{\"schema\":\"" << schema << "\",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
+        std::optional<DWORD> session;
+        if (!witnessId.empty())
+        {
+            const auto boot = SnapshotCurrentBootId();
+            DWORD id = 0;
+            if (ProcessIdToSessionId(GetCurrentProcessId(), &id)) { session = id; }
+            std::cout << "{\"schema\":\"kn.wait_process_series.v2\",\"witness_id\":\"";
+            WriteAscii(witnessId);
+            std::cout << "\",\"session_id\":" << (session ? std::to_string(*session) : "null") << ",\"boot_id\":";
+            if (SnapshotHasBootGuid(boot)) { std::cout << '"'; WriteAscii(boot); std::cout << '"'; }
+            else { std::cout << "null"; }
+        }
+        else
+        {
+            const char* schema = sources[0].pid == sources[1].pid ? "kn.wait_series.v1" : "kn.wait_process_series.v1";
+            std::cout << "{\"schema\":\"" << schema << '"';
+        }
+        std::cout << ",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
                   << ",\"collector\":{\"pid\":" << GetCurrentProcessId() << ",\"created\":";
         WriteCounter(identified && generation ? std::optional<ULONGLONG>(generation) : std::nullopt);
         std::cout << ",\"coordinator_tid\":" << GetCurrentThreadId() << "},\"qpc_hz\":";
@@ -322,6 +390,11 @@ namespace
                 else { std::cout << "null"; }
                 std::cout << ",\"receipt\":";
                 sources[i].Write(results[i]);
+                if (!witnessId.empty())
+                {
+                    std::cout << ",\"mutex_names\":";
+                    WriteMutexNames(results[i], witnessId, session);
+                }
                 std::cout << '}';
             }
             std::cout << "]}\n" << std::flush;
@@ -341,20 +414,23 @@ namespace
 
 int RunWaitChainCapture(const std::vector<std::wstring>& args)
 {
-    const bool otherProcess = args.size() == 11 && args[4] == L"--corroborate-process";
+    const bool witnessed = args.size() == 13 && args[11] == L"--witness-id";
+    const bool otherProcess = (args.size() == 11 || witnessed) && args[4] == L"--corroborate-process";
     const bool series = otherProcess || (args.size() == 9 && args[4] == L"--corroborate");
     const size_t peerArg = otherProcess ? 7 : 5;
     uint64_t pid = 0, pc = 0, tid = 0, tc = 0, peerPid = 0, peerPc = 0, peer = 0, peerTime = 0, count = 0, pause = 0;
     if ((!series && args.size() != 4) || !Decimal(args[0], MAXDWORD, &pid) || !Decimal(args[1], UINT64_MAX, &pc) ||
         !Decimal(args[2], MAXDWORD, &tid) || !Decimal(args[3], UINT64_MAX, &tc) ||
         (otherProcess && (!Decimal(args[5], MAXDWORD, &peerPid) || peerPid == pid || !Decimal(args[6], UINT64_MAX, &peerPc))) ||
+        (witnessed && !SnapshotHasBootGuid(args[12])) ||
         (series && (!Decimal(args[peerArg], MAXDWORD, &peer) || peer == tid || !Decimal(args[peerArg + 1], UINT64_MAX, &peerTime) ||
                     !Decimal(args[peerArg + 2], 8, &count) || count < 2 || !Decimal(args[peerArg + 3], 5000, &pause))))
     {
         std::cerr << "usage: --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>"
                      " [--corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>]"
                      "\n       or --corroborate-process <peer-pid> <peer-process-creation-filetime>"
-                     " <peer-tid> <peer-thread-creation-filetime> <rounds 2..8> <pause-ms 1..5000> (decimal)\n";
+                     " <peer-tid> <peer-thread-creation-filetime> <rounds 2..8> <pause-ms 1..5000>"
+                     " [--witness-id <nonzero 32-digit lowercase hex ID>]\n";
         return 2;
     }
     Source first(static_cast<DWORD>(pid), pc, static_cast<DWORD>(tid), tc);
@@ -362,7 +438,7 @@ int RunWaitChainCapture(const std::vector<std::wstring>& args)
     {
         std::array<Source, 2> sources{std::move(first), Source(static_cast<DWORD>(otherProcess ? peerPid : pid),
             otherProcess ? peerPc : pc, static_cast<DWORD>(peer), peerTime)};
-        return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause));
+        return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause), witnessed ? args[12] : L"");
     }
     first.Fence(&Pin::before);
     std::optional<Query> query;

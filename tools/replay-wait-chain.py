@@ -18,7 +18,9 @@ DEPENDENCIES = {**LOCKS, THREAD_WAIT: "thread_termination", SEND_MESSAGE: "synch
 PARTIAL = {234, 565}  # ERROR_MORE_DATA, ERROR_TOO_MANY_THREADS
 WAIT_TIMEOUT, WAIT_FAILED = 258, DWORD
 PROCESS_SERIES = "kn.wait_process_series.v1"
-SERIES_SCHEMAS = ("kn.wait_series.v1", PROCESS_SERIES)
+WITNESSED_SERIES = "kn.wait_process_series.v2"
+PROCESS_SCHEMAS = (PROCESS_SERIES, WITNESSED_SERIES)
+SERIES_SCHEMAS = ("kn.wait_series.v1", *PROCESS_SCHEMAS)
 
 
 def check(ok, reason):
@@ -309,8 +311,9 @@ def cycle_relations(ring):
     return relations
 
 
-def series_view(view, digest, base, *, message_waits):
-    fields(view, "timing receipt")
+def series_view(view, digest, base, *, message_waits, run, session):
+    witnessed = run is not None
+    fields(view, "timing receipt" + (" mutex_names" if witnessed else ""))
     c, timing = view["receipt"], view["timing"]
     a = assess(c, digest, message_waits=message_waits)
     check((timing is not None) == (c["query"] is not None), "timing without its traversal")
@@ -331,6 +334,25 @@ def series_view(view, digest, base, *, message_waits):
     result = {k: a[k] for k in ("requested", "provider_cycle", "observation_interval", "reason", "conclusion",
                                 "scope_boundary", "node_count", "traversal_error", "edges", "potential_cycle")}
     result["receipt"] = base
+    if witnessed:
+        names = view["mutex_names"]
+        expected = [i for i, n in enumerate(c["query"]["nodes"]) if n["type"] == 3] if c["query"] else []
+        check(type(names) is list and len(names) == len(expected), "mutex comparisons differ from original nodes")
+        for index, entry in zip(expected, names):
+            fields(entry, "node slot comparison name_utf16le", "mutex name comparison")
+            reason = entry["comparison"]
+            check(uint(entry["node"]) == index and reason in ("session_name", "base_name", "different_name", "unavailable") and
+                  (session is not None or reason == "unavailable") and (reason != "base_name" or session == 0),
+                  "invalid mutex name comparison")
+            if reason in ("session_name", "base_name"):
+                slot = uint(entry["slot"], 1)
+                name = f"\\BaseNamedObjects\\KnLiveDbg-Mutex-{run}-{slot}"
+                if reason == "session_name":
+                    name = f"\\Sessions\\{session}" + name
+                check(entry["name_utf16le"] == name.encode("utf-16-le").hex(), "WCT mutex name differs from its slot or namespace")
+            else:
+                check(entry["slot"] is None and entry["name_utf16le"] is None, "mutex slot without a matching name")
+        result["mutex_names"] = names
     return result, signature
 
 
@@ -413,7 +435,16 @@ class SeriesLifetimes:
 
 
 def series(c, digest, *, message_waits=True):
-    fields(c, "schema planned_rounds pause_ms collector qpc_hz rounds")
+    witnessed = c.get("schema") == WITNESSED_SERIES
+    fields(c, "schema planned_rounds pause_ms collector qpc_hz rounds" + (" witness_id boot_id session_id" if witnessed else ""))
+    if witnessed:
+        if c["session_id"] is not None:
+            uint(c["session_id"])
+        for name in ("witness_id", "boot_id"):
+            value = c[name]
+            check((name == "boot_id" and value is None) or
+                  (type(value) is str and re.fullmatch(r"[0-9a-f]{32}", value) and value != "0" * 32),
+                  "invalid cooperative run or boot identity")
     total, delay = uint(c["planned_rounds"], 8), uint(c["pause_ms"], 5000)
     check(total >= 2 and delay and type(c["rounds"]) is list and 1 <= len(c["rounds"]) <= total, "invalid series plan")
     collector = c["collector"]
@@ -437,14 +468,15 @@ def series(c, digest, *, message_waits=True):
         views, rings = [], []
         receipts = []
         for vi, v in enumerate(r["views"]):
-            view, ring = series_view(v, digest, f"/rounds/{ri}/views/{vi}/receipt", message_waits=message_waits)
+            view, ring = series_view(v, digest, f"/rounds/{ri}/views/{vi}/receipt", message_waits=message_waits,
+                                     run=c.get("witness_id"), session=c.get("session_id"))
             views.append(view)
             rings.append(ring)
             receipts.append(v["receipt"])
         inputs = [held_inputs(receipt) for receipt in receipts]
         if baseline is None:
             left, right = (receipt["requested"] for receipt in receipts)
-            if c["schema"] == PROCESS_SERIES:
+            if c["schema"] in PROCESS_SCHEMAS:
                 check(left["pid"] != right["pid"] and left["tid"] != right["tid"],
                       "process series requires two distinct process and thread IDs")
             else:
@@ -547,8 +579,11 @@ def series(c, digest, *, message_waits=True):
                 provider_execution_overlap_known=False, wait_interval_intersection_known=False,
                 same_lock_lifetime_verified=False, continuous_wait_proven=False,
                 deadlock_established=False, whole_host_assessed=False, collector_authenticated=False)
-    if c["schema"] == PROCESS_SERIES:
+    if c["schema"] in PROCESS_SCHEMAS:
         assess_process_paths(c, result)
+        if witnessed:
+            result.update(schema="kn.wait_process_series_assessment.v2", witness_id=c["witness_id"],
+                          boot_id=c["boot_id"], session_id=c["session_id"])
     return result
 
 
@@ -733,7 +768,7 @@ def diagnose_process_paths(capture, assessment):
 
 
 def diagnose(capture, assessment):
-    if capture["schema"] == PROCESS_SERIES:
+    if capture["schema"] in PROCESS_SCHEMAS:
         return diagnose_process_paths(capture, assessment)
     paired = capture["schema"] == "kn.wait_series.v1"
     if paired:
@@ -1015,10 +1050,10 @@ def recorded_view_count(capture):
 def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None):
     required = recorded_view_count(capture)
     if policy is None:
-        default_policy = PROCESS_POLICY if capture["schema"] == PROCESS_SERIES else MESSAGE_POLICY
+        default_policy = PROCESS_POLICY if capture["schema"] in PROCESS_SCHEMAS else MESSAGE_POLICY
         policy = proposal.get("policy") if proposal is not None else default_policy
     check(type(policy) is str and policy in CLAIM_POLICIES, "unsupported wait investigation policy")
-    check((capture["schema"] == PROCESS_SERIES) == (policy == PROCESS_POLICY), "wait policy does not match capture scope")
+    check((capture["schema"] in PROCESS_SCHEMAS) == (policy == PROCESS_POLICY), "wait policy does not match capture scope")
     claims = CLAIM_POLICIES[policy]
     claim_names = [row[0] for row in claims]
     rows = proposal_rows(proposal, digest, policy, claim_names) if proposal is not None else []

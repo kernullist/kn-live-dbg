@@ -1582,6 +1582,47 @@ repeated observation. The capture leaves the instant Windows observed each
 wait, the lifetime of a mutex between calls and the eventual wait result
 unknown. [Capture and replay two processes](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
 
+### Cooperative mutex lifetimes
+
+A cooperative acquisition retains two newly created local mutexes until
+both participants and the WCT collector exit. Run ID `R` selects the names
+`Local\KnLiveDbg-Mutex-R-0` and `Local\KnLiveDbg-Mutex-R-1`. Each actor
+compares its inherited handle with a fresh open of each name. The coordinator
+retains the UTF-16 object names returned for its own handles. Witnessed WCT
+records the node position and the original UTF-16 bytes of each matching
+session-qualified name. Replay compares the bytes from the two sources.
+A different mutex with the same owner leaves a gap in object attribution.
+[CompareObjectHandles](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-compareobjecthandles)
+
+`kn.mutex_lifetimes.v1` binds the original WCT SHA-256 to the captured
+boot, run ID, QPC frequency, collector process generation and pinned image.
+Each participant's original JSON lines identify its process and thread
+generations, the handle comparisons, its initial acquisition of its own
+slot, and each finite, non-alertable single-object wait on the peer slot.
+The protocol numbers attempts consecutively, up to eight per participant.
+Each invocation supplies one begin and one native return. Each successful
+or abandoned acquisition requires a corresponding release of the acquired
+object. The owner records release of its original mutex or a last marker
+while still owning it. The two original streams can be captured elsewhere
+under this contract and supplied independently to `compare`. Their hashes
+bind the bytes. Collector and application authenticity depend on their
+provenance. [Recorder](../tools/mutex_wait_capture.py) · [Journal validation](../tools/mutex_wait_evidence.py)
+
+Only a direct WCT mutex dependency with the selected owner and matching
+retained name qualifies. The complete query bracket must lie inside the
+same recorded wait call and peer ownership period. Two such sightings
+bound an interior from the end of the first query plus one QPC tick to
+the start of the last query minus one tick. Intersecting the two actors'
+interiors yields a lower bound for the period when both application calls
+were outstanding. Each reported interval carries the original wait and
+ownership lines and the first and last WCT name witnesses. A new wait call
+starts a new interval. After a release, another thread may acquire the
+same object and later abandon it. The wait return records the disposition.
+Identifying the last owner requires its own evidence. If the journal ends
+during a retry, a completed earlier attempt can still qualify through the
+last recorded ownership marker. Scheduler ready transitions and continuous
+kernel blocking require scheduler evidence. [Command and replay](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)
+
 ### Evidence-checked wait investigations
 
 The offline WCT replayer evaluates seven claims about the requested primary

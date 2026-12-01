@@ -1689,6 +1689,57 @@ use `kn.wait_process_claim_policy.v1` for this receipt. A repeated observation
 can still end in a timeout, a reply or an ordinary release. Inspect the
 application's wait result to determine what happened next.
 
+### Measure overlapping mutex waits and their outcomes
+
+Use `tools/measure-mutex-waits.py` to compare an original WCT series with
+the participating applications' handle, wait and release records. The
+Windows capture command starts two owned processes and the pinned controller.
+Choose `one-way`, `reciprocal`, `retry`, `abandoned` or `interrupted`.
+Each acquisition needs a new private output file.
+
+```powershell
+$reader = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$readerPin = python -I -B -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $reader
+$directory = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+$file = Join-Path $directory 'retry.json'
+$receipt = python -I -B tools/measure-mutex-waits.py capture --exe $reader --exe-sha256 $readerPin --scenario retry --output $file | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Retry capture did not finish' }
+$pin = $receipt.capture_sha256
+$report = python -I -B tools/measure-mutex-waits.py replay --capture $file --sha256 $pin | ConvertFrom-Json
+$report.intersections | Select-Object attempts, qpc, lower_bound_ticks
+$report.actors | ForEach-Object { $_.waits | Select-Object attempt, outcome, return_line }
+```
+
+`attempts` identifies the two individual calls. Each common interval is
+inside repeated sightings of the same waiter on the same retained mutex.
+Divide `lower_bound_ticks` by `qpc_hz` for seconds. The report cites the
+original WCT nodes, name comparisons and participant lines. A timeout ends
+that instance even when the next call waits on the same handle. If WCT
+samples an attempt only once, the call and its return still appear in the
+report and the attempt contributes no measured interval. An abandoned
+wait result means Windows granted ownership after the prior owner's thread
+terminated. [WaitForSingleObject results](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)
+
+Separate WCT and cooperative application records can also be compared.
+`--corroborate-process` accepts `--witness-id <run-id>` after the pause.
+Supply a fresh, nonzero, 32-digit lowercase hexadecimal ID shared with the
+participants. The collector records the Windows boot and session and retains
+the UTF-16 bytes of matching WCT names. These commands extract both original
+byte streams and repeat the comparison.
+
+```powershell
+$wct = Join-Path $directory 'wct.json'
+$journal = Join-Path $directory 'lifetimes.json'
+$w = python -I -B tools/measure-mutex-waits.py extract --capture $file --sha256 $pin --source wct --output $wct | ConvertFrom-Json
+$j = python -I -B tools/measure-mutex-waits.py extract --capture $file --sha256 $pin --source journal --output $journal | ConvertFrom-Json
+python -I -B tools/measure-mutex-waits.py compare --wct $wct --wct-sha256 $w.source_sha256 --journal $journal --journal-sha256 $j.source_sha256
+```
+
+Exit 0 indicates the comparison was evaluated, including cases with zero
+common intervals. Exit 1 retains partial evidence and reports the missing
+sources. Exit 2 covers invalid inputs, conflicting identities and output
+collisions. [Cooperative journal and timing contract](ARCHITECTURE.md#cooperative-mutex-lifetimes)
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

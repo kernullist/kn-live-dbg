@@ -7,6 +7,47 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Cooperative mutex waits on Windows
+
+On 2026-12-02 the x64 Release controller and two owned Windows processes
+recorded five cases. An independent calculation read the original WCT
+query times and mutex-name bytes, the participants' wait calls and
+returns, and the owner's release or final marker. It reproduced every
+reported intersection after the processes exited.
+
+| Workload | Participant observations | Common intervals |
+| --- | --- | --- |
+| One-way wait | Owner released and waiter acquired | 0 |
+| Reciprocal waits | One wait timed out, then the other acquired | 1 |
+| Timeout and retry on the same handle | Both sides timed out once and the new attempt acquired | 2, separated by the return and retry |
+| Owner exited while holding the mutex | Waiter returned `WAIT_ABANDONED` and obtained ownership | 0 |
+| Owner process interrupted during its own wait | Peer obtained abandoned ownership, interrupted call had no recorded return | 0, partial report |
+
+The reciprocal waits overlapped for at least 1,257 ms in this run. The
+retry produced separate lower bounds of 867 ms and 1,304 ms. In an earlier
+capture WCT saw the first attempt only once. Replay retained its timeout
+and reported an interval only for the second attempt. Cutting the final
+run's journal during the retry preserved the completed first interval.
+
+Two live controls checked the owner attribution. When one thread owned
+two mutexes, the waiter stayed on the second after the first was released.
+The WCT name comparison excluded the first mutex on both sides of its
+release. In another
+run the selected owner released its mutex, a third thread acquired it and
+exited, and the waiter received `WAIT_ABANDONED`. WCT recorded that third
+thread. Replay preserved the return and left the last owner's identity
+unassigned. Different boots, wrong generations, foreign namespaces, a
+changed native name and contradictory returns were also tested. These
+measurements bound outstanding application calls on retained objects.
+Kernel scheduler transitions and permanent deadlock remain open.
+[Windows regression](../tools/test-mutex-waits.py) · [Capture and replay](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)
+
+For 34 earlier WCT inputs, 136 comparisons with the previous reader
+produced identical output and exit status. The documented PowerShell
+commands reproduced the retry, extracted both original streams and
+replayed them separately. All 15 captured participant and collector
+process generations had exited when checked.
+
 ## Waits between two Windows processes
 
 On 2026-12-02 the x64 Release controller captured ten WCT series from
@@ -25,8 +66,9 @@ Replay preserved the gaps. Altered copies exercised access failures,
 partial chains, contradictory thread ownership, a running endpoint,
 alternating one-way paths and ambiguous or disjoint reader intervals.
 The test compared wait outcomes in the applications with the recorded
-dependencies. Kernel resource lifetimes and the instants at which both
-waits were active still require independent evidence.
+dependencies. Those WCT-only recordings do not include an independent
+resource lifetime or application wait interval. The cooperative mutex
+measurements above supply both for named mutexes with participant records.
 [Command and replay](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
 
 For 24 single-root and same-process receipts, the previous reader and this

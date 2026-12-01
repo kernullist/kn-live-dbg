@@ -241,10 +241,16 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("joined_packets", "corroborated_results"),
 ))
 WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "kn.wait_message_fixture.v1",
-                     "kn.wait_process_series.v1", "kn.wait_process_series_assessment.v1")
+                     "kn.wait_process_series.v1", "kn.wait_process_series_assessment.v1",
+                     "kn.wait_process_series.v2", "kn.wait_process_series_assessment.v2", "kn.mutex_actor.v1",
+                     "kn.mutex_lifetimes.v1", "kn.mutex_wait_capture.v1", "kn.mutex_wait_assessment.v1",
+                     "kn.mutex_wait_receipt.v1", "kn.mutex_wait_source.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
-                     '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"')
+                     '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
+                     '"same_objects"', '"outstanding_interval_qpc"', '"held_from"', '"attempt"', '"comparison"',
+                     '"owning"', '"name_comparison"', '"native_name"', '"until_line"', '"lower_bound_ticks"',
+                     '"event"', '"utf16le"', '"wait_lines"', '"held_from_qpc"', '"witness_id"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("id", "kind", "round", "evidence"), ("claim", "verdict", "evidence_ids"),
     ("claim", "verdict", "required_evidence_groups"), ("claim", "verdict", "supporting_facts"),
@@ -253,6 +259,15 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("receiver_tid", "receiver_created"), ("send_return_tick", "handler_entry_tick", "handler_leave_tick"),
     ("peer_path", "peer_path_reason"), ("semantics", "waiter", "target", "node_indices"),
     ("qualified_peer_paths", "overlapping_reciprocal_rounds"),
+    ("timing", "receipt", "mutex_names"), ("node", "slot", "comparison"), ("witness_id", "same_objects"),
+    ("slot", "held_from", "native_name"), ("ntstatus", "utf16le"),
+    ("event", "object", "begin", "end", "result"), ("event", "object", "begin", "end", "ok"),
+    ("event", "attempt", "qpc"), ("event", "owning", "qpc"), ("attempt", "outstanding_interval_qpc"),
+    ("object", "acquired_line", "until_line"), ("round", "name_comparison", "retained_name"),
+    ("attempts", "lower_bound_ticks", "qpc"),
+    ("actor_sha256", "wait_lines", "owner_lines"), ("held_from_qpc", "held_until_qpc", "name_evidence"),
+    ("round", "actor", "receipt", "reason"),
+    ("witness_id", "boot_id", "qpc_hz"), ("witness_id", "journal_sha256", "wct_sha256"),
 ))
 DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',

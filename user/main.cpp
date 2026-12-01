@@ -54243,7 +54243,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --io-lifecycle [--completion-port] <wait-ms> <local-directory> [directories...]   record up to 8 overlapped directory requests\n";
         std::wcout << L"  KnLiveDbg.exe --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>   capture one Windows wait chain\n";
         std::wcout << L"    --corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>   repeat paired WCT queries\n";
-        std::wcout << L"    --corroborate-process <peer-pid> <peer-process-creation-filetime> <peer-tid> <peer-thread-creation-filetime> <rounds> <pause-ms>   query two process generations\n";
+        std::wcout << L"    --corroborate-process <peer-pid> <peer-process-creation-filetime> <peer-tid> <peer-thread-creation-filetime> <rounds> <pause-ms> [--witness-id <run-id>]   query two process generations\n";
         std::wcout << L"  KnLiveDbg.exe --verify-process-image <pid> <creation-filetime> <reference> <hex-base> <hex-rva> <length> <new-directory> --allow-residency [--trace-loader]\n";
         std::wcout << L"    record one live user image range through an owned process handle; no driver load\n";
         std::wcout << L"  KnLiveDbg.exe --etl-image-lifetime <local.etl> --sha256 <digest> --capture <directory|managed.kncapture> --recipe-sha256 <digest>\n";
