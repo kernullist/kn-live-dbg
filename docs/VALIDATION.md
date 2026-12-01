@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Waits between two Windows processes
+
+On 2026-12-02 the x64 Release controller captured ten WCT series from
+owned processes. Each participant supplied its own process and thread
+creation times. A blocked mutex waiter acquired the peer's mutex after
+release. In the reciprocal case, one finite wait timed out and released
+its mutex, allowing the other waiter to acquire it. A second reciprocal
+case passed through a local worker thread before reaching the peer. Both
+paths replayed after the processes exited. A thread-handle wait completed
+when its peer exited, and a synchronous window query returned the receiver's
+expected text length. [Two-process regression](../tools/test-wait-processes.py)
+
+The collector also recorded stale process and thread creation times, an
+unselected mutex owner, exit during capture and a new capture after exit.
+Replay preserved the gaps. Altered copies exercised access failures,
+partial chains, contradictory thread ownership, a running endpoint,
+alternating one-way paths and ambiguous or disjoint reader intervals.
+The test compared wait outcomes in the applications with the recorded
+dependencies. Kernel resource lifetimes and the instants at which both
+waits were active still require independent evidence.
+[Command and replay](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
+
+For 24 single-root and same-process receipts, the previous reader and this
+revision produced 96 byte-identical outputs across assessment, diagnosis
+and the two earlier investigation policies. The previous reader rejected the
+new two-process schema. The documented PowerShell capture and investigation
+also reproduced a one-way wait using the participants' reported identities.
+
 ## Windows signing evidence from archived image loads
 
 On 2026-12-02 a Windows x64 NTFS fixture mapped two PE files with `SEC_IMAGE_NO_EXECUTE`. After the capture and packing directories were removed, the reader verified six retained `version.dll` references against an explicitly pinned Microsoft catalog and four `python.exe` references against the Python Software Foundation's embedded signature. Only the original stream and its hard link in each cohort acquired signer-backed edges. Windows SDK SignTool also verified both signatures. The hash of every byte in the tested Python executable matched the member in the 3.12.10 x64 embeddable distribution. GnuPG verified the distribution's detached signature with Python's listed Windows builder key. [Windows regression](../tools/test-timeline-windows-signature.py) · [Python release files](https://www.python.org/downloads/release/python-31210/) · [Builder key](https://www.python.org/downloads/metadata/pgp/)

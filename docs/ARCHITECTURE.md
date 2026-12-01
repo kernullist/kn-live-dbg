@@ -1563,6 +1563,25 @@ For example, a receiver can call `ReplyMessage` and continue processing after
 the sender has returned. A timeout can also end the sender's wait.
 [InSendMessageEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex) and [SendMessageTimeoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw)
 
+### Wait dependencies between two selected processes
+
+A two-process WCT series can follow a local chain to the selected thread
+in a second process. Both process generations and the threads on the path
+must have live handle witnesses before and after the traversal. Each step
+cites its raw nodes and distinguishes a lock owner, an awaited thread and
+a synchronous message receiver. A critical section can occur inside the
+local prefix. A mutex, thread wait or synchronous message can cross the
+process boundary. The first foreign thread ends that traversal.
+[GetThreadWaitChain](https://learn.microsoft.com/en-us/windows/win32/api/wct/nf-wct-getthreadwaitchain)
+
+Two paths support a potential cycle when both start at the selected roots,
+reach the other blocked root in the same round and have overlapping call
+intervals on the collector's clock. Separate rounds retain their directions.
+Consecutive matching rounds with the requested elapsed pause support a
+repeated observation. The capture leaves the instant Windows observed each
+wait, the lifetime of a mutex between calls and the eventual wait result
+unknown. [Capture and replay two processes](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
+
 ### Evidence-checked wait investigations
 
 The offline WCT replayer evaluates seven claims about the requested primary

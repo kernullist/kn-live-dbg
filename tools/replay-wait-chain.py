@@ -17,6 +17,8 @@ LOCKS = {1: "critical_section", 3: "mutex"}
 DEPENDENCIES = {**LOCKS, THREAD_WAIT: "thread_termination", SEND_MESSAGE: "synchronous_message"}
 PARTIAL = {234, 565}  # ERROR_MORE_DATA, ERROR_TOO_MANY_THREADS
 WAIT_TIMEOUT, WAIT_FAILED = 258, DWORD
+PROCESS_SERIES = "kn.wait_process_series.v1"
+SERIES_SCHEMAS = ("kn.wait_series.v1", PROCESS_SERIES)
 
 
 def check(ok, reason):
@@ -442,8 +444,13 @@ def series(c, digest, *, message_waits=True):
         inputs = [held_inputs(receipt) for receipt in receipts]
         if baseline is None:
             left, right = (receipt["requested"] for receipt in receipts)
-            check((left["pid"], left["process_created"]) == (right["pid"], right["process_created"]) and
-                  left["tid"] != right["tid"], "roots require distinct threads in the same process generation")
+            if c["schema"] == PROCESS_SERIES:
+                check(left["pid"] != right["pid"] and left["tid"] != right["tid"],
+                      "process series requires two distinct process and thread IDs")
+            else:
+                check(c["schema"] == "kn.wait_series.v1" and
+                      (left["pid"], left["process_created"]) == (right["pid"], right["process_created"]) and
+                      left["tid"] != right["tid"], "roots require distinct threads in the same process generation")
             baseline = inputs
             for vi, receipt in enumerate(receipts):
                 for pi, witness in enumerate([receipt["process"], *receipt["threads"]]):
@@ -530,7 +537,7 @@ def series(c, digest, *, message_waits=True):
         previous_window = window
     check(len(rows) == total or previous_process is None, "series truncated before a terminal unavailable round")
     conclusion = "repeated_potential_wait_cycle" if streaks else "potential_wait_cycle" if potentials else "inconclusive"
-    return dict(schema="kn.wait_series_assessment.v1", receipt_sha256=digest, collector=collector,
+    result = dict(schema="kn.wait_series_assessment.v1", receipt_sha256=digest, collector=collector,
                 clock="windows_query_performance_counter", frequency_hz=c["qpc_hz"], requested_pause_ms=delay,
                 coverage=dict(planned_rounds=total, recorded_rounds=len(rows), unrecorded_rounds=total-len(rows),
                               planned_queries=2*total, issued_queries=issued, unissued_queries=2*total-issued,
@@ -540,6 +547,119 @@ def series(c, digest, *, message_waits=True):
                 provider_execution_overlap_known=False, wait_interval_intersection_known=False,
                 same_lock_lifetime_verified=False, continuous_wait_proven=False,
                 deadlock_established=False, whole_host_assessed=False, collector_authenticated=False)
+    if c["schema"] == PROCESS_SERIES:
+        assess_process_paths(c, result)
+    return result
+
+
+def held_through_query(pin_, pid, created):
+    return all(bound(pin_, pid, created, phase) for phase in ("initial", "before", "after"))
+
+
+def peer_path(views, receipts, slot):
+    """Resolve only a typed path from this root to the explicitly selected foreign root."""
+    view, peer_view = views[slot], views[1 - slot]
+    src, peer = receipts[slot], receipts[1 - slot]
+    primary, target = src["requested"], peer["requested"]
+    base, peer_base = view["receipt"], peer_view["receipt"]
+    boundary = view["scope_boundary"]
+    if not boundary or boundary["reason"] != "process_scope_boundary":
+        return view["reason"], []
+    nodes = src["query"]["nodes"]
+    last = boundary["node_index"]
+    if last < 2 or last != len(nodes) - 1:
+        return "foreign_endpoint_not_terminal", []
+    foreign = nodes[last]
+    if (foreign["pid"], foreign["tid"]) != (target["pid"], target["tid"]):
+        return "foreign_thread_outside_selected_pair", []
+    if foreign["status"] not in (2, BLOCKED):
+        return "foreign_thread_status_unavailable", []
+    if (not held_through_query(peer["process"], target["pid"], target["process_created"]) or not peer["threads"] or
+            not held_through_query(peer["threads"][0], target["pid"], target["thread_created"])):
+        return "peer_generation_unavailable", []
+
+    # assess() has already qualified every local thread before this boundary.
+    pins = {p["requested"]: (index, p) for index, p in enumerate(src["threads"])}
+    endpoints, witnesses = [], []
+    for n in nodes[:last:2]:
+        index, p = pins[n["tid"]]
+        endpoints.append(dict(pid=primary["pid"], process_created=primary["process_created"],
+                              tid=n["tid"], thread_created=p["created"]))
+        witnesses.append([base + "/process", f"{base}/threads/{index}"])
+    endpoints.append(target)
+    witnesses.append([peer_base + "/process", peer_base + "/threads/0"])
+    if len({e["tid"] for e in endpoints}) != len(endpoints):
+        return "repeated_thread_in_peer_path", []
+    path = []
+    for i in range(0, last, 2):
+        obj = nodes[i + 1]
+        semantics = DEPENDENCIES.get(obj["type"])
+        if not semantics or (i + 2 == last and semantics == "critical_section"):
+            return "unsupported_peer_wait_object", []
+        if nodes[i]["status"] != BLOCKED or obj["status"] != OWNED:
+            return "wait_or_owner_status_unavailable", []
+        step = i // 2
+        evidence = [base + "/requested", peer_base + "/requested", base + "/query",
+                    *[f"{base}/query/nodes/{j}" for j in (i, i + 1, i + 2)],
+                    *witnesses[step], *witnesses[step + 1]]
+        role = {THREAD_WAIT: "awaited_thread", SEND_MESSAGE: "message_receiver"}.get(obj["type"], "lock_owner")
+        path.append(dict(semantics=semantics, waiter=endpoints[step], target_role=role, target=endpoints[step + 1],
+                         observation_clock=src["clock"], observation_interval=view["observation_interval"],
+                         wait_timeout="unknown", cancellation="unknown",
+                         node_indices=[i, i + 1, i + 2], evidence=list(dict.fromkeys(evidence))))
+    return "selected_peer_reached", path
+
+
+def assess_process_paths(capture, result):
+    total_paths = reciprocal = qualified = 0
+    previous = None
+    groups = []
+    for index, (raw, row) in enumerate(zip(capture["rounds"], result["rounds"])):
+        receipts = [v["receipt"] for v in raw["views"]]
+        held = [{p["id"] for p in c["threads"] if held_through_query(p, c["requested"]["pid"], p["created"])}
+                for c in receipts]
+        check(held[0].isdisjoint(held[1]), "live thread ID attributed to two processes")
+        paths = []
+        for slot, view in enumerate(row["views"]):
+            reason, path = peer_path(row["views"], receipts, slot)
+            view.update(peer_path_reason=reason, peer_path=path)
+            paths.append(path)
+            total_paths += bool(path)
+        row["local_cycle_status"] = row["status"]
+        if not all(paths):
+            row["status"] = "directional_peer_wait" if any(paths) else "no_qualified_peer_path"
+            previous = None
+            continue
+        reciprocal += 1
+        if any(c["query"]["nodes"][-1]["status"] != BLOCKED for c in receipts):
+            row["status"] = "reciprocal_paths_with_running_endpoint"
+            previous = None
+            continue
+        if row["overlap_qpc"] is None or result["collector"]["created"] is None:
+            row["status"] = "reciprocal_paths_without_qualified_overlap"
+            previous = None
+            continue
+        qualified += 1
+        row["status"] = "overlapping_reciprocal_paths"
+        signature = [[(s["waiter"], s["semantics"], s["target"]) for s in path] for path in paths]
+        gap = row["previous_gap_lower_bound_ticks"]
+        if (previous == signature and gap is not None and raw["pause"]["signal"]["result"] == WAIT_TIMEOUT and
+                int(gap) * 1000 >= capture["pause_ms"] * int(capture["qpc_hz"])):
+            if groups and groups[-1]["last_round"] == index:
+                groups[-1]["last_round"] = index + 1
+            else:
+                groups.append(dict(first_round=index, last_round=index + 1))
+        previous = signature
+    result["schema"] = "kn.wait_process_series_assessment.v1"
+    result["coverage"].update(qualified_peer_paths=total_paths, reciprocal_rounds=reciprocal,
+                              overlapping_reciprocal_rounds=qualified)
+    result["repeated_peer_groups"] = groups
+    if groups:
+        result["conclusion"] = "repeated_potential_interprocess_wait_cycle"
+    elif qualified:
+        result["conclusion"] = "potential_interprocess_wait_cycle"
+    elif total_paths and result["conclusion"] == "inconclusive":
+        result["conclusion"] = "interprocess_wait_observed"
 
 
 def first_cycle_exit(capture, rounds, first_round, primary, members):
@@ -583,7 +703,38 @@ def primary_owned_wait(edges, primary):
     return None
 
 
+def diagnose_process_paths(capture, assessment):
+    primary = capture["rounds"][0]["views"][0]["receipt"]["requested"]
+    facts, gaps = [], []
+    for row in assessment["rounds"]:
+        for slot, view in enumerate(row["views"]):
+            path = view["peer_path"]
+            if not path:
+                gaps.append(dict(round=row["round"], receipt=view["receipt"], reason=view["peer_path_reason"]))
+            elif slot == 0:
+                evidence = list(dict.fromkeys(p for step in path for p in step["evidence"]))
+                facts.append(dict(kind=PEER_WAIT, round=row["round"], evidence=evidence,
+                                  semantics=[s["semantics"] for s in path], peer=path[-1]["target"]))
+        if row["status"] == "overlapping_reciprocal_paths":
+            facts.append(dict(kind=PEER_CYCLE, round=row["round"], evidence=["/collector", "/qpc_hz", row["evidence"]]))
+    for group in assessment["repeated_peer_groups"]:
+        first, last = group["first_round"], group["last_round"]
+        facts.append(dict(kind=PEER_REPEAT, round=first, last_round=last,
+                          evidence=["/collector", "/qpc_hz", "/pause_ms", *[f"/rounds/{i}" for i in range(first - 1, last)]]))
+    candidates = []
+    for claim, kind, missing, next_observation in PROCESS_HYPOTHESES:
+        support = [i for i, f in enumerate(facts) if f["kind"] == kind]
+        candidates.append(dict(candidate=claim, status="observed" if support else "insufficient_evidence",
+                               supporting_facts=support, counterevidence=[], unobserved=list(missing), next_observation=next_observation))
+    return dict(schema="kn.wait_diagnosis.v1", receipt_sha256=assessment["receipt_sha256"],
+                source_schema=capture["schema"], primary=primary, facts=facts, candidates=candidates,
+                coverage=assessment["coverage"], unclassified_views=gaps, deadlock_established=False,
+                cause_of_hang_established=False, intent_assessed=False, whole_host_assessed=False, collector_authenticated=False)
+
+
 def diagnose(capture, assessment):
+    if capture["schema"] == PROCESS_SERIES:
+        return diagnose_process_paths(capture, assessment)
     paired = capture["schema"] == "kn.wait_series.v1"
     if paired:
         rounds = [[(raw["receipt"], view, view["receipt"])
@@ -733,6 +884,18 @@ EXITS = ("process_termination_observed", "cycle_member_termination_observed")
 OBSERVED_CYCLES = (CYCLE, OTHER_CYCLE)
 INVESTIGATION_POLICY = "kn.wait_claim_policy.v1"
 MESSAGE_POLICY = "kn.wait_claim_policy.v2"
+PROCESS_POLICY = "kn.wait_process_claim_policy.v1"
+PEER_WAIT = "selected_peer_wait_path_observed"
+PEER_CYCLE = "reciprocal_peer_paths_in_overlapping_calls"
+PEER_REPEAT = "reciprocal_peer_paths_in_consecutive_rounds"
+PROCESS_HYPOTHESES = (
+    ("primary_wait_path_to_selected_peer", PEER_WAIT, ("wait_completion", "cause_of_delay"),
+     "compare_the_wait_result_with_owner_progress_target_exit_or_message_reply"),
+    ("reciprocal_wait_paths_in_overlapping_calls", PEER_CYCLE, ("wait_interval_intersection", "timeout_or_cancellation"),
+     "record_both_wait_entries_and_completions_on_a_shared_clock"),
+    ("reciprocal_wait_paths_in_consecutive_rounds", PEER_REPEAT, ("continuous_wait", "same_object_lifetime"),
+     "record_releases_and_reacquisitions_between_traversals"),
+)
 SINGLE_CAPTURE_LIMIT = 64 * 1024
 CAPTURE_LIMIT = 512 * 1024
 PROPOSAL_LIMIT = 32 * 1024
@@ -751,7 +914,7 @@ WAIT_CLAIMS = (
 MESSAGE_FACT = "synchronous_message_wait_observed"
 CLAIM_POLICIES = {INVESTIGATION_POLICY: WAIT_CLAIMS, MESSAGE_POLICY: WAIT_CLAIMS + (
     ("primary_waited_for_message_receiver", (MESSAGE_FACT,), (), ((MESSAGE_FACT,),), ()),
-)}
+), PROCESS_POLICY: tuple((claim, (kind,), (), ((kind,),), ()) for claim, kind, _missing, _next in PROCESS_HYPOTHESES)}
 
 
 def original_value(capture, pointer):
@@ -841,7 +1004,7 @@ def recorded_view_count(capture):
     check(type(capture) is dict, "invalid capture")
     if capture.get("schema") == "kn.wait_chain.v1":
         return 1
-    check(capture.get("schema") == "kn.wait_series.v1", "unsupported investigation source")
+    check(capture.get("schema") in SERIES_SCHEMAS, "unsupported investigation source")
     rounds = capture.get("rounds")
     check(type(rounds) is list and 1 <= len(rounds) <= 8 and
           all(type(r) is dict and type(r.get("views")) is list and len(r["views"]) == 2 for r in rounds),
@@ -852,12 +1015,14 @@ def recorded_view_count(capture):
 def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None):
     required = recorded_view_count(capture)
     if policy is None:
-        policy = proposal.get("policy") if proposal is not None else MESSAGE_POLICY
+        default_policy = PROCESS_POLICY if capture["schema"] == PROCESS_SERIES else MESSAGE_POLICY
+        policy = proposal.get("policy") if proposal is not None else default_policy
     check(type(policy) is str and policy in CLAIM_POLICIES, "unsupported wait investigation policy")
+    check((capture["schema"] == PROCESS_SERIES) == (policy == PROCESS_POLICY), "wait policy does not match capture scope")
     claims = CLAIM_POLICIES[policy]
     claim_names = [row[0] for row in claims]
     rows = proposal_rows(proposal, digest, policy, claim_names) if proposal is not None else []
-    target_pointer = "/rounds/0/views/0/receipt/requested" if capture["schema"] == "kn.wait_series.v1" else "/requested"
+    target_pointer = "/rounds/0/views/0/receipt/requested" if capture["schema"] in SERIES_SCHEMAS else "/requested"
     target = original_value(capture, target_pointer)
     requested_generation(target)
     if proposal is not None:
@@ -874,7 +1039,7 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
                   collector_authenticated=False, deadlock_established=False, cause_of_hang_established=False)
     if required > view_budget:
         return report
-    diagnosis = diagnose(capture, assessment_for(capture, digest, message_waits=policy == MESSAGE_POLICY))
+    diagnosis = diagnose(capture, assessment_for(capture, digest, message_waits=policy != INVESTIGATION_POLICY))
     check(target == diagnosis["primary"], "unresolved primary identity")
     facts = bound_facts(capture, diagnosis)
     hypotheses = wait_hypotheses(facts, claims)
@@ -900,13 +1065,13 @@ def read_capture(stream, digest):
     raw = stream.read(CAPTURE_LIMIT + 1)
     check(len(raw) <= CAPTURE_LIMIT and hashlib.sha256(raw).hexdigest() == digest, "capture size or SHA-256 mismatch")
     capture = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
-    check((type(capture) is dict and capture.get("schema") == "kn.wait_series.v1") or len(raw) <= SINGLE_CAPTURE_LIMIT,
+    check((type(capture) is dict and capture.get("schema") in SERIES_SCHEMAS) or len(raw) <= SINGLE_CAPTURE_LIMIT,
           "single capture size limit exceeded")
     return capture, len(raw)
 
 
 def assessment_for(capture, digest, *, message_waits=True):
-    evaluate = series if type(capture) is dict and capture.get("schema") == "kn.wait_series.v1" else assess
+    evaluate = series if type(capture) is dict and capture.get("schema") in SERIES_SCHEMAS else assess
     return evaluate(capture, digest, message_waits=message_waits)
 
 

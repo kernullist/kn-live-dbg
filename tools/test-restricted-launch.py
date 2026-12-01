@@ -94,6 +94,7 @@ def main():
                      "--application-sha256", digest, "--application-record", "3", "--restart-record", "1"],
                     ["--io-lifecycle", "50", str(root)],
                     ["--wait-chain", "1", "1", "1", "1", "--corroborate", "2", "2", "2", "10"],
+                    ["--wait-chain", "1", "1", "1", "1", "--corroborate-process", "2", "2", "3", "3", "2", "10"],
                     ["--wait-chain", "1", "1", "1", "1"], ["--verify-process-image"], ["write", "on"], ["!kmon", "on"], ["kdinit"],
                     ["--capabilities", "--probe"], ["trace", str(trace)], ["PRIVATE-SENTINEL"],
                 ):

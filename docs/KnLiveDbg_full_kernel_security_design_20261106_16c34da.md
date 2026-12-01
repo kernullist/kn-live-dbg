@@ -912,6 +912,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 처음 결과는 `potential_wait_cycle`로 두고, 적절한 정지 KD snapshot 또는 반복된 동시성 조건으로 보강한다. 전체 wait graph가 없는 상황에서 일부 cycle 미발견을 “교착 없음”으로 보고하지 않는다.
 
+현재 main에서는 선택한 두 프로세스의 스레드 사이에서 뮤텍스 소유자, 종료를 기다리는 스레드, 동기 창 메시지 수신자까지 WCT 경로를 재생할 수 있다. 각 단계에 프로세스·스레드 생성 시각, 조회 전후의 핸들 상태, 원본 노드 위치를 기록한다. 같은 회차에서 두 경로가 상대의 대기 중인 스레드에 도달하고 조회 구간이 겹치면 잠재적 순환으로 표시한다. 반복 관측 뒤에도 한쪽의 제한 시간이 만료되어 양쪽이 진행한 사례를 확인했다. 실제 대기 시간의 교집합, 커널 자원 수명, 교착의 최종 판정은 Gate 2의 후속 검증 항목이다. [두 프로세스의 대기 수집과 재생](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

@@ -1650,9 +1650,48 @@ provider execution, the lifetime of each lock and the duration of each
 thread's wait unknown. A deadlock diagnosis still requires evidence of the
 waits, lock lifetimes and possible exits from the cycle.
 
+### Trace a wait between two processes
+
+Use `--corroborate-process <peer-pid> <peer-process-creation-filetime> <peer-tid> <peer-thread-creation-filetime> <rounds> <pause-ms>`
+after the four primary arguments. Select one thread from each of two known
+processes. The collector holds their process and thread handles across the
+rounds. Windows can return the first foreign thread with the default WCT
+flags. Replay checks whether that thread is the selected peer.
+[GetThreadWaitChain](https://learn.microsoft.com/en-us/windows/win32/api/wct/nf-wct-getthreadwaitchain)
+
+In PowerShell, `$primary` and `$peer` are the two `Get-Process` results.
+Choose `$primaryThread` and `$peerThread` from their respective `.Threads`
+collections. This example takes four rounds with a 100 ms pause.
+
+```powershell
+$firstRoot = @($primary.Id, $primary.StartTime.ToFileTimeUtc(), $primaryThread.Id, $primaryThread.StartTime.ToFileTimeUtc())
+$peerRoot = @($peer.Id, $peer.StartTime.ToFileTimeUtc(), $peerThread.Id, $peerThread.StartTime.ToFileTimeUtc())
+$receipt = & .\x64\Release\KnLiveDbg.exe --wait-chain @firstRoot --corroborate-process @peerRoot 4 100
+if ($LASTEXITCODE -ne 0) { throw 'Two-process wait capture failed' }
+$file = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllLines($file, [string[]]$receipt, [Text.Encoding]::ASCII)
+$pin = python -I -B -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $file
+python -I -B tools/replay-wait-chain.py $file --sha256 $pin --investigate
+```
+
+The private `kn.wait_process_series.v1` receipt preserves both original root
+queries. Replay without options to inspect each view's `peer_path`. Each step
+identifies the waiter, the lock owner, awaited thread or message receiver,
+and the original nodes and handle checks. Its interval uses
+`GetTickCount64` milliseconds. The round's `overlap_qpc` uses performance
+counter ticks. An empty path has a
+`peer_path_reason`. A stale creation time or an unexpected endpoint can
+leave one direction unresolved.
+
+`--diagnose` compares a primary dependency, reciprocal paths in overlapping
+calls and repetition across rounds. `--investigate` and `--check-claims`
+use `kn.wait_process_claim_policy.v1` for this receipt. A repeated observation
+can still end in a timeout, a reply or an ordinary release. Inspect the
+application's wait result to determine what happened next.
+
 ### Compare explanations for a recorded wait
 
-Use the file and SHA-256 from either capture example above. The Python
+Use the file and SHA-256 from a capture above. The Python
 replayer reads the saved bytes and writes a private `kn.wait_diagnosis.v1`
 report. The command also works after the target process has exited.
 
@@ -1660,7 +1699,8 @@ report. The command also works after the target process has exited.
 python tools/replay-wait-chain.py $file --sha256 $pin --diagnose
 ```
 
-The diagnosis compares the recorded explanations for the primary thread.
+For a single root or two roots in one process, the diagnosis compares the
+following explanations for the primary thread.
 
 - Could the first observed cycle involving this thread generation have
   persisted until collection ended? The report lists every matching view
@@ -1716,8 +1756,9 @@ if ($null -ne $claim) {
 ```
 
 The example submits a claim only when replay found decisive witnesses. Supply
-a UTF-8 proposal of up to 32 KiB on standard input. Its policy selects up to
-seven distinct claims in v2 or six in v1, each with 1–32 distinct evidence IDs.
+a UTF-8 proposal of up to 32 KiB on standard input. The same-process policies
+allow seven distinct claims in v2 or six in v1. The two-process policy allows
+three. Each proposed claim takes 1–32 distinct evidence IDs.
 The checker verifies each proposed `supported` or `refuted` verdict against the original file. It reports
 the reason for each rejection, including a missing witness or a citation from
 another observation. An unexpected file digest or target generation, unsupported

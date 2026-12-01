@@ -804,7 +804,8 @@ class PublicContentTests(unittest.TestCase):
         self.assertEqual(AUDIT.inspect("note.txt", encoded(b'{"alg":"ES256","typ":"unrelated"}').encode()), [])
 
     def test_wait_captures_and_reports(self):
-        for schema in ("kn.wait_chain.v1", "kn.wait_assessment.v1", "kn.wait_series.v1", "kn.wait_series_assessment.v1", "kn.wait_diagnosis.v1"):
+        for schema in ("kn.wait_chain.v1", "kn.wait_assessment.v1", "kn.wait_series.v1", "kn.wait_series_assessment.v1",
+                       "kn.wait_process_series.v1", "kn.wait_process_series_assessment.v1", "kn.wait_diagnosis.v1"):
             intact = json.dumps({"requested": {}, "schema": schema})
             cut = "log start\n" + json.dumps({"schema": schema, "requested": {}}, indent=2)[:-3]
             for text in (intact, cut):
@@ -921,6 +922,9 @@ class PublicContentTests(unittest.TestCase):
 
     def test_wait_investigation_exports(self):
         samples = (dict(schema="kn.wait_claim_proposal.v1"), dict(schema="kn.wait_investigation.v1"),
+                   dict(peer_path=[], peer_path_reason="peer_generation_unavailable"),
+                   dict(semantics="mutex", waiter={}, target={}, node_indices=[0, 1, 2]),
+                   dict(qualified_peer_paths=1, overlapping_reciprocal_rounds=0),
                    dict(claim="primary_cycle_observed", verdict="supported", evidence_ids=["a" * 64]),
                    dict(claim="primary_cycle_observed", verdict="supported", supporting_facts=["a" * 64]),
                    dict(candidate="reference_cycle_persisted_to_end_of_capture", unobserved=["continuous_wait"], next_observation="review"),

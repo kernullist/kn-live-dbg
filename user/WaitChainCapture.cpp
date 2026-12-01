@@ -266,7 +266,8 @@ namespace
         FILETIME birth{}, exitTime{}, kernel{}, user{};
         const BOOL identified = GetProcessTimes(GetCurrentProcess(), &birth, &exitTime, &kernel, &user);
         const ULONGLONG generation = (static_cast<ULONGLONG>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime;
-        std::cout << "{\"schema\":\"kn.wait_series.v1\",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
+        const char* schema = sources[0].pid == sources[1].pid ? "kn.wait_series.v1" : "kn.wait_process_series.v1";
+        std::cout << "{\"schema\":\"" << schema << "\",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
                   << ",\"collector\":{\"pid\":" << GetCurrentProcessId() << ",\"created\":";
         WriteCounter(identified && generation ? std::optional<ULONGLONG>(generation) : std::nullopt);
         std::cout << ",\"coordinator_tid\":" << GetCurrentThreadId() << "},\"qpc_hz\":";
@@ -340,21 +341,27 @@ namespace
 
 int RunWaitChainCapture(const std::vector<std::wstring>& args)
 {
-    const bool series = args.size() == 9 && args[4] == L"--corroborate";
-    uint64_t pid = 0, pc = 0, tid = 0, tc = 0, peer = 0, peerTime = 0, count = 0, pause = 0;
+    const bool otherProcess = args.size() == 11 && args[4] == L"--corroborate-process";
+    const bool series = otherProcess || (args.size() == 9 && args[4] == L"--corroborate");
+    const size_t peerArg = otherProcess ? 7 : 5;
+    uint64_t pid = 0, pc = 0, tid = 0, tc = 0, peerPid = 0, peerPc = 0, peer = 0, peerTime = 0, count = 0, pause = 0;
     if ((!series && args.size() != 4) || !Decimal(args[0], MAXDWORD, &pid) || !Decimal(args[1], UINT64_MAX, &pc) ||
         !Decimal(args[2], MAXDWORD, &tid) || !Decimal(args[3], UINT64_MAX, &tc) ||
-        (series && (!Decimal(args[5], MAXDWORD, &peer) || peer == tid || !Decimal(args[6], UINT64_MAX, &peerTime) ||
-                    !Decimal(args[7], 8, &count) || count < 2 || !Decimal(args[8], 5000, &pause))))
+        (otherProcess && (!Decimal(args[5], MAXDWORD, &peerPid) || peerPid == pid || !Decimal(args[6], UINT64_MAX, &peerPc))) ||
+        (series && (!Decimal(args[peerArg], MAXDWORD, &peer) || peer == tid || !Decimal(args[peerArg + 1], UINT64_MAX, &peerTime) ||
+                    !Decimal(args[peerArg + 2], 8, &count) || count < 2 || !Decimal(args[peerArg + 3], 5000, &pause))))
     {
         std::cerr << "usage: --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>"
-                     " [--corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>] (decimal)\n";
+                     " [--corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>]"
+                     "\n       or --corroborate-process <peer-pid> <peer-process-creation-filetime>"
+                     " <peer-tid> <peer-thread-creation-filetime> <rounds 2..8> <pause-ms 1..5000> (decimal)\n";
         return 2;
     }
     Source first(static_cast<DWORD>(pid), pc, static_cast<DWORD>(tid), tc);
     if (series)
     {
-        std::array<Source, 2> sources{std::move(first), Source(static_cast<DWORD>(pid), pc, static_cast<DWORD>(peer), peerTime)};
+        std::array<Source, 2> sources{std::move(first), Source(static_cast<DWORD>(otherProcess ? peerPid : pid),
+            otherProcess ? peerPc : pc, static_cast<DWORD>(peer), peerTime)};
         return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause));
     }
     first.Fence(&Pin::before);
