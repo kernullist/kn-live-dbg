@@ -26,8 +26,17 @@ struct ProcessImageCaptureReport
 // Returns the original replay diagnostic on failure. No target or file access.
 const wchar_t* ParseProcessImageCaptureReport(const std::wstring& page, ProcessImageCaptureReport& report);
 struct ImageVerificationRecipe;
+struct ReplayedProcessCreationImage
+{
+    std::wstring BootId, Node;
+    DWORD Pid = 0;
+    uint64_t Created = 0;
+};
 std::wstring ReplayPrimaryImageFile(const std::wstring& receipt, const ImageVerificationRecipe& recipe,
-    const std::wstring& recipeSha256, const std::wstring& reportSha256);
+    const std::wstring& recipeSha256, const std::wstring& reportSha256, ReplayedProcessCreationImage* image = nullptr);
+struct KmonProcessQueryInput { std::wstring Bundle, ReceiptDirectory; };
+std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
+    const ReplayedProcessCreationImage& image, const std::wstring& reportSha256);
 struct RetainedReferenceArtifact;
 struct ProcessImageSourceFiles
 {
@@ -37,4 +46,4 @@ struct ProcessImageSourceFiles
 
 bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring& reportSha256,
     const std::wstring& imageCase, std::wstring& output, ProcessImageSourceFiles* retained = nullptr,
-    const std::wstring& iatExport = {});
+    const std::wstring& iatExport = {}, const KmonProcessQueryInput* query = nullptr);

@@ -7,6 +7,14 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## KMON allocation query and process creation image
+
+On 2026-12-02 the x64 Release reader with SHA-256 prefix `fb9612fd8f05` replayed image reports and KMON allocation queries from two Windows processes started from the same executable. The native queries covered committed, reserved and free memory. Each image report matched the three queries from its own process. Swapping the reports produced six process-generation conflicts despite the identical executable. A byte-identical copy of the executable supplied as the image reference produced no cross-source edge. One original image report came from the preceding `1178cf7` executable. Default replay of both reports matched that reader byte for byte. [Native comparison and compatibility test](../tools/test-kmon-process-image-context.py)
+
+After both processes exited, the test completed 123 checks. Controls covered the same PID with a different recorded creation time, missing and conflicting boot IDs, a receipt with a different protection policy, substituted originals, an incorrect image report hash and changed KMON file bytes. Twelve redirected-output checks protected the evidence files and their hard links. All 129 original files retained their SHA-256 values. The comparison also reproduced from a closed image archive after the direct report and case were moved. This run exercised the user-mode KMON fixture on one x64 Windows host. File attribution for the queried page and continuity between the two captures remain open. [Comparison procedure](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
+
+To repeat from the repository root, build the fixture with `tools/validate-temporal-facts.ps1`, then run `python -B tools/test-kmon-process-image-context.py --exe <current-exe> --fixture .build/temporal-facts/Release/temporal-facts-selftest.exe --previous <1178cf7-exe>`. The x64 Release link emitted 21 C4744 warnings for `KmonHuntIndex::NextQueryEpoch`. The affected source-file pairs matched the preceding build.
+
 ## Process creation image file identity
 
 On 2026-12-01 the development x64 Release executable with SHA-256 prefix `e9f2cc0c8bf8` made five comparisons against the creation image of one owned Windows process. Both the original name and its hard link identified the executable by the independently measured volume serial and 128-bit file ID. Selecting a range in another loaded module still identified the process executable. Replacing the candidate at the same pathname with a byte-identical copy yielded `STATUS_UNSUCCESSFUL` and an empty edge. Denying execute access on a readable copy yielded Win32 error 5 at reopen and preserved the original byte comparison. [Native and post-exit checks](../tools/test-process-primary-image-file.py)

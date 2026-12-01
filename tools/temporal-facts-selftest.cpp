@@ -138,6 +138,13 @@ namespace
 int wmain(int argc, wchar_t** argv)
 {
     const std::wstring mode = argc >= 2 ? argv[1] : L"";
+    if (argc == 4 && mode == L"--write-allocation-bases" && std::wstring_view(argv[3]) == L"--wait-for-image-capture")
+    {
+        if (WriteMappingFixtures(argv[2], mode)) { return 1; }
+        std::cout << "KMON_QUERY_READY" << std::endl;
+        std::string ack;
+        return std::getline(std::cin, ack) && ack == "done" ? 0 : 1;
+    }
     if (argc == 3 && (mode == L"--write-mappings" || mode == L"--write-page-content" ||
         mode == L"--write-allocation-bases" || mode == L"--write-mapping-history"))
         { return WriteMappingFixtures(argv[2], argv[1]); }

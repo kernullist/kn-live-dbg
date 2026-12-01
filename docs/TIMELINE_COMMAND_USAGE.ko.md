@@ -65,6 +65,10 @@ KnLiveDbg.exe --offline !timeline mapped-from timeline.jsonl load.knimagemap
 
 현재 `main`에서 `--verify-process-image`의 표준 출력 원본과 케이스를 보관하고 보고서의 SHA-256을 기록한다. `--offline !kmon replay-image-source`에 보고서, 해시, 케이스를 넘기면 수집 당시의 파일 대조 결과가 `primary_image_file`에 표시된다. `bound`이면 입력 경로가 하드 링크여도 Windows가 프로세스 생성에 사용한 파일의 볼륨 일련번호와 128비트 파일 ID를 확인할 수 있다. 파일 ID 재사용에 대비해 간선에는 해당 검증 레시피의 해시도 포함된다. 동일성을 확인할 수 없으면 간선은 비어 있고 기존 바이트 비교는 독립적으로 재검증할 수 있다. 개별 DLL이나 이후 KMON 페이지를 연결하려면 해당 매핑의 근거가 필요하다. [수집 및 재검증 명령](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)
 
+## KMON 할당 조회가 가리킨 프로세스 확인
+
+프로세스 종료 후에도 이미지 보고서와 KMON 조회가 같은 프로세스 세대를 가리켰는지 확인할 수 있다. 이미지 원본 보고서와 SHA-256, 이미지 케이스에 이어 `/kmon-query <파일.kncase> <영수증 디렉터리>`를 지정한다. 보통 영수증은 KMON 로그의 `case-mapping-generations`에 있다. `kmon_process_context.status`가 `supported`이면 같은 Windows 부팅에서 두 핸들의 PID와 생성 시각이 일치한다. `contradicted`이면 부팅 또는 프로세스 세대가 다르다. `unfulfilled`이면 `reason`과 각 영수증의 상태에서 부족한 근거를 확인한다. 조회가 `MEM_FREE`를 반환한 경우에도 대상 프로세스는 확인할 수 있다. 조회한 페이지의 파일 소속을 판정하려면 해당 매핑의 증거가 필요하다. [명령 예시](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
+
 ## Evidence Family
 
 Timeline ingest는 분석가가 자주 보는 evidence를 안정적인 key와 relationship

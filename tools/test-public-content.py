@@ -19,6 +19,20 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_kmon_process_image_context(self):
+        samples = (
+            dict(schema="kn.kmon_process_image_context.v1"), dict(kmon_process_context=None),
+            dict(bundle_boot_pointer="/payload/origin/local_boot_id"), {"from": "allocation-query:" + "ce" * 32},
+            dict(boot_id="sample", pid="27", creation_filetime="42", state="0"),
+        )
+        for record in samples:
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for sample in (json.dumps(record), "output\n" + json.dumps(record)[:-1]):
+                    with self.subTest(record=record, encoding=encoding, sample=sample):
+                        self.assertIn("private-evidence-bundle", {row["rule"] for row in
+                                      AUDIT.inspect("renamed.txt", sample.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Replay can compare the KMON query with the process creation image."))
+
     def test_process_creation_image_file(self):
         fields = [
             dict(schema="kn.process_primary_image_file.v1"),

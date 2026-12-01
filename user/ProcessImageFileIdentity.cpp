@@ -135,8 +135,9 @@ std::wstring ReferenceArtifact::CapturePrimaryImageFileReceipt(HANDLE process, c
 }
 
 std::wstring ReplayPrimaryImageFile(const std::wstring& receipt, const ImageVerificationRecipe& recipe,
-    const std::wstring& recipeSha256, const std::wstring& reportSha256)
+    const std::wstring& recipeSha256, const std::wstring& reportSha256, ReplayedProcessCreationImage* verified)
 {
+    if (verified) { *verified = {}; }
     const auto unavailable = [](const wchar_t* status)
     {
         return L"{\"status\":" + mcpjson::Quote(status) + L",\"edge\":null}";
@@ -157,6 +158,7 @@ std::wstring ReplayPrimaryImageFile(const std::wstring& receipt, const ImageVeri
     // after deletion, even if the next query runs on the same boot and volume.
     const auto sourceScope = o.BootId.empty() ? recipeSha256 : o.BootId;
     const auto image = L"process-creation-image:" + sourceScope + L":" + std::to_wstring(o.Pid) + L":" + std::to_wstring(o.Creation);
+    if (verified) { *verified = {o.BootId, image, o.Pid, o.Creation}; }
     return result + L"{\"kind\":\"mapped_from\",\"scope\":\"process_creation_image\",\"from\":" + mcpjson::Quote(image) +
         L",\"to\":" + mcpjson::Quote(L"volume-file:" + o.FileId + L":" + recipeSha256) + L",\"target_id\":" + mcpjson::Quote(target) +
         L",\"policy\":" + mcpjson::Quote(Policy) +

@@ -10,9 +10,11 @@
 #include <string_view>
 
 bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring& reportSha256,
-    const std::wstring& imageCase, std::wstring& output, ProcessImageSourceFiles* retained, const std::wstring& iatExport)
+    const std::wstring& imageCase, std::wstring& output, ProcessImageSourceFiles* retained, const std::wstring& iatExport,
+    const KmonProcessQueryInput* query)
 {
     if (retained) { *retained = {}; }
+    ReplayedProcessCreationImage image;
     std::wstring verified = L"null", capture = L"null", pin = L"null";
     std::wstring iat = L"null";
     std::wstring primaryImageFile;
@@ -22,7 +24,8 @@ bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring
             L",\"report_sha256\":" + pin + L",\"capture_status\":" + capture + L",\"source_initialization\":" + verified +
             L",\"original_claim_matched\":" + bounded_observation_json::B(matched) + L",\"collector_authenticated\":false,\"execution_observed\":false" +
             (iatExport.empty() ? L"" : L",\"iat_reference\":" + iat) +
-            (matched && !primaryImageFile.empty() ? L",\"primary_image_file\":" + primaryImageFile : L"") + L"}";
+            (matched && !primaryImageFile.empty() ? L",\"primary_image_file\":" + primaryImageFile : L"") +
+            (query ? L",\"kmon_process_context\":" + KmonProcessImageContext(*query, image, reportSha256) : L"") + L"}";
         return std::wstring_view(status) == L"replayed";
     };
     ReferenceArtifact file;
@@ -100,7 +103,7 @@ bool ReplayProcessImageSource(const std::wstring& reportPath, const std::wstring
     if (!keep()) { iat = L"null"; return finish(L"image_case_unavailable"); }
     if (!report.PrimaryImageFile.empty())
     {
-        primaryImageFile = ReplayPrimaryImageFile(report.PrimaryImageFile, recipe, replay.RecipeSha256, reportSha256);
+        primaryImageFile = ReplayPrimaryImageFile(report.PrimaryImageFile, recipe, replay.RecipeSha256, reportSha256, query ? &image : nullptr);
     }
     return finish(L"replayed", true);
 }

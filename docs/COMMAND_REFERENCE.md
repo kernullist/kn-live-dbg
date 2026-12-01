@@ -1136,6 +1136,21 @@ When `primary_image_file.status` is `bound`, its `mapped_from` edge connects the
 
 `not_established` retains the native return code. Windows can give the same failure when the files differ or the original backing file is unavailable. `query_unavailable` identifies the failed preparatory step. An interrupted capture can report `not_measured`. A changed or foreign receipt leaves the edge empty. Earlier reports without this field still replay their original image claim. [Native process image comparison](https://github.com/m417z/ntdoc/blob/main/descriptions/processinfoclass.md#processimagefilemapping-44)
 
+#### Identify the process behind a KMON allocation query
+
+On current `main`, add `/kmon-query` with one published KMON case and the directory containing that case's `.knmapping` and `.knallocation` receipts. Save the image report's SHA-256 at acquisition and use that digest for replay. The command checks the image report, the original KMON bytes, the catalog assignment and the allocation query from the process handle. A managed image-source report can supply its image case automatically.
+
+```powershell
+# At acquisition
+$pin = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash
+# At replay
+$page = & $exe --offline '!kmon' replay-image-source $report $pin $case /kmon-query $bundle $receipts /json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $page.status }
+$page.kmon_process_context | Select-Object status, reason, query, edge
+```
+
+A `supported` comparison means that the query and the executable-file observation identified the same local Windows boot, PID and process creation time. The edge links the allocation receipt to the image node in `primary_image_file.edge.from`. Its SHA-256 values and JSON pointers lead back to the originals. The query may describe free, reserved or committed memory. Its state does not identify a file backing the queried page. Different boots or process generations produce `contradicted`. Missing evidence produces `unfulfilled`. The exit code still describes the image-source replay. Inspect `kmon_process_context.status` for the comparison result. [Process and file evidence](ARCHITECTURE.md#process-creation-image-file-identity)
+
 ### Read a loaded import slot from a user minidump
 
 Supply one saved AMD64 user-mode minidump, the importing PE, the SHA-256

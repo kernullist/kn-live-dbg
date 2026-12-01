@@ -4,7 +4,9 @@
 #include "EvidenceTimeReceipt.h"
 #include "KmonHuntingJson.h"
 #include "ProcessHandleObservation.h"
+#include "ProcessImageSourceReceipt.h"
 #include "SnapshotBootReceipt.h"
+#include "SymbolArtifactCache.h"
 
 namespace
 {
@@ -296,6 +298,56 @@ EvidenceAllocationReceipt ReadEvidenceAllocation(const std::wstring& directory, 
     result.Statement = std::move(raw);
     result.Sample = sample;
     return result;
+}
+
+std::wstring KmonProcessImageContext(const KmonProcessQueryInput& input,
+    const ReplayedProcessCreationImage& image, const std::wstring& reportSha256)
+{
+    using mcpjson::Quote;
+    using bounded_observation_json::N;
+    std::wstring bundleHash, query = L"null";
+    EvidenceMappingReceipt mapping;
+    EvidenceAllocationReceipt allocation;
+    const auto finish = [&](const wchar_t* status, const wchar_t* reason, const std::wstring& edge = L"null")
+    {
+        return L"{\"schema\":\"kn.kmon_process_image_context.v1\",\"status\":" + Quote(status) +
+            L",\"reason\":" + Quote(reason) + L",\"bundle_sha256\":" + Quote(bundleHash) +
+            L",\"mapping_status\":" + Quote(mapping.Status) + L",\"mapping_receipt_sha256\":" + Quote(mapping.ReceiptSha256) +
+            L",\"allocation_status\":" + Quote(allocation.Status) + L",\"allocation_receipt_sha256\":" + Quote(allocation.ReceiptSha256) +
+            L",\"query\":" + query + L",\"edge\":" + edge + L",\"page_backing_established\":false}";
+    };
+    mapping.Status = allocation.Status = L"not_checked";
+    try
+    {
+        EvidenceBundle bundle;
+        std::filesystem::path path;
+        symbol_artifacts::Directories parents;
+        if (!symbol_artifacts::LocalRoot(input.Bundle, &path) || !parents.Pin(path.parent_path(), false) ||
+            !LoadEvidenceBundle(path.wstring(), &bundle, nullptr, nullptr, EvidenceBundleMaxJsonBytes, nullptr, &bundleHash, nullptr))
+            { return finish(L"unfulfilled", L"bundle_unavailable_or_corrupt"); }
+        mapping = ReadEvidenceMapping(input.ReceiptDirectory, path.wstring(), bundleHash, bundle);
+        if (mapping.Statement.empty()) { return finish(L"unfulfilled", L"mapping_receipt_unverified"); }
+        allocation = ReadEvidenceAllocation(input.ReceiptDirectory, path.wstring(), bundleHash, bundle, mapping);
+        if (allocation.Statement.empty()) { return finish(L"unfulfilled", L"allocation_receipt_unverified"); }
+
+        // The allocation receipt identifies the process handle used in the native
+        // query. The original's protected mapping receipt binds its local boot.
+        const auto& process = bundle.Receipt.Reference.Context.Identity;
+        const auto& sample = allocation.Sample;
+        query = L"{\"boot_id\":" + Quote(bundle.Origin.LocalBootId) + L",\"pid\":" + N(sample.ProcessId) +
+            L",\"creation_filetime\":" + N(sample.ProcessCreated) + L",\"state\":" + N(sample.State) + L"}";
+        if (image.Node.empty()) { return finish(L"unfulfilled", L"creation_file_unverified"); }
+        if (image.BootId.empty() || !IsRetainedProcessLifetime(process)) { return finish(L"unfulfilled", L"process_scope_incomplete"); }
+        if (bundle.Origin.LocalBootId != image.BootId) { return finish(L"contradicted", L"boot_ids_differ"); }
+        if (image.Pid != sample.ProcessId || image.Created != sample.ProcessCreated)
+            { return finish(L"contradicted", L"process_generations_differ"); }
+        const auto edge = L"{\"kind\":\"same_process_generation\",\"from\":" + Quote(L"allocation-query:" + allocation.ReceiptSha256) +
+            L",\"to\":" + Quote(image.Node) + L",\"image_report_sha256\":" + Quote(reportSha256) +
+            L",\"image_pointer\":\"/primary_image_file/statement\",\"allocation_pointer\":\"/statement\","
+            L"\"bundle_boot_pointer\":\"/payload/origin/local_boot_id\"}";
+        return finish(L"supported", L"same_local_process_generation", edge);
+    }
+    catch (const std::exception&) { return finish(L"unfulfilled", L"context_unavailable"); }
 }
 
 bool CatalogAssignmentsConflict(const EvidenceBundle& a, const EvidenceBundle& b)

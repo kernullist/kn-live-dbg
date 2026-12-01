@@ -413,8 +413,10 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_backi
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
-                    "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1")
+                    "kn.image_approval_policy.v2", "kn.image_approval_provision.v2", "kn.image_approval_archive_result.v1",
+                    "kn.kmon_process_image_context.v1")
 RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-creation-image:", '"primary_image_file"', '"compare_creation_image"', '"process_creation_image"', "volume-file:", '"original_event_sha256"', '"file_object"', "image-mapping", "file-object-at-load", '"tiSessionLoss"', '"ti_session_loss_json"', '"ti_session_loss_sampled"', '"lastRequestFiletime"', '"kernelRingLoss"', '"kernel_ring_loss_status"', '"tiRecentRing"', '"missingSequences"', '"ti_ring_missing_sequences"', '"ti_generation_changes"', '"snapshotBootSource"', '"comparedEvents"', '"acquisition"', '"local_boot_receipt"', '"baseline_boot_source"', '"current_boot_source"', '"delegated_roles"', '"delegated_role_checks"', '"delegation_search"', '"role_check_indices"', '"delegated_role"', '"snapshot_link"',
+                    '"kmon_process_context"', '"bundle_boot_pointer"', '"creation_filetime"', "allocation-query:",
                     '"lastPositiveTiSessionLoss"', '"readEarlierGeneration"', '"ti_session_loss_generation"',
                     '"ti_session_loss_status"', '"ti_read_earlier_generation"',
                     '"tiExcludedCallbacks"', '"lastTiCallbackLoss"', '"ti_callback_loss_generation"', '"ti_excluded_callbacks_json"', '"rtLostBuffer"',
@@ -450,6 +452,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"wintrust_status"', '"finished_utc"', '"root_updates"', '"root_rotation"', '"last_root_sha256"',
                     '"presented_updates"', '"verified_updates"', '"minimum_root_version"')
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
+    ("kmon_process_context",), ("bundle_boot_pointer",), ("boot_id", "pid", "creation_filetime", "state"),
     ("primary_image_file",), ("original_file_identity", "status_domain", "step"), ("original_event_sha256",), ("file_object", "image_base", "image_size"),
     ("archived_attempts", "archived_claims"), ("report_committed", "capture_status"), ("committed_source_report_path",),
     ("retained_collection_id", "active_copies"), ("report_sha256", "claim_file_sha256"),
@@ -750,8 +753,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
-        if (not binary or view is not data) and any(tag in text for tag in ("volume-file:", "process-creation-image:", "compare_creation_image", "process_creation_image")):
+        if (not binary or view is not data) and any(tag in text for tag in ("volume-file:", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
             match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
+                              r'\ballocation-query:[0-9a-f]{64}\b|'
                               r'\bprocess-creation-image:(?:[0-9a-f]{32}|[0-9a-f]{64}):[0-9]+:[0-9]+\b|'
                               r'"step"\s*:\s*"compare_creation_image"|"scope"\s*:\s*"process_creation_image"', text)
             if match:

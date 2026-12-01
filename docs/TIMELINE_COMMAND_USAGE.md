@@ -67,6 +67,10 @@ The reader accepts a local export up to 512 MiB and a selected row up to 1 MiB. 
 
 On current `main`, save the raw stdout and case from `--verify-process-image`, then pin the report's SHA-256. Running `--offline !kmon replay-image-source` with that report, digest and case returns `primary_image_file` when the capture recorded a comparison. A `bound` result identifies the process creation executable by its volume serial and 128-bit file ID, even if the supplied path was a hard link. The file node also names the specific recipe so that a reused ID cannot join unrelated observations. A failed or unavailable comparison leaves the edge empty and preserves the byte comparison for independent replay. An arbitrary DLL or a later KMON page needs its own source evidence. [Capture and replay commands](COMMAND_REFERENCE.md#identify-the-file-used-to-create-the-process)
 
+## Identify the target of a KMON allocation query
+
+To compare the targets after exit, supply the image report, its SHA-256 and its retained image case to `replay-image-source`, then add `/kmon-query <file.kncase> <receipt-directory>`. The two KMON receipts normally reside in `case-mapping-generations` under the log root. A `supported` result in `kmon_process_context.status` identifies the same local boot, PID and process creation time on both handles. A conflict reports `contradicted`. If either source lacks evidence, inspect `reason` and the individual receipt statuses. A free-memory query can still identify its target process. File backing for the queried page requires mapping evidence. [Command example](COMMAND_REFERENCE.md#identify-the-process-behind-a-kmon-allocation-query)
+
 ## Evidence Families
 
 Timeline ingestion normalizes common analyst evidence into stable keys and

@@ -6,6 +6,7 @@
 #include "ImageArchiveDependencies.h"
 #include "ImageClaimPublication.h"
 #include "EvidenceArtifactPublication.h"
+#include "EvidenceMapping.h"
 #include "EvidenceStore.h"
 #include "BoundedObservationJson.h"
 #include <algorithm>
@@ -24,14 +25,22 @@ namespace
     }
 
     bool ProtectOutput(HANDLE sink, const std::vector<std::wstring>& args, bool valid, bool archive,
-        bool hasCase, std::vector<DistinctArtifactInput>& leases)
+        bool hasCase, size_t queryOption, std::vector<DistinctArtifactInput>& leases)
     {
         if (GetFileType(sink) != FILE_TYPE_DISK) { return true; }
         const size_t caseIndex = archive ? 6 : 4;
-        if (args.size() > caseIndex + (archive ? 2 : 3)) { return false; }
+        if (args.size() > caseIndex + (archive ? 2 : 3) + (queryOption ? 3 : 0)) { return false; }
         for (size_t i = 2; i < args.size(); ++i)
         {
-            if (valid && i != 2 && !(archive && i == 4) && !(hasCase && i == caseIndex)) { continue; }
+            if (valid && queryOption && i == queryOption + 2)
+            {
+                const auto& bundle = args[queryOption + 1];
+                for (const auto& receipt : {EvidenceMappingPath(args[i], bundle), EvidenceAllocationPath(args[i], bundle)})
+                    { if (!leases.emplace_back().Hold(sink, receipt, true)) { return false; } }
+                continue;
+            }
+            if (valid && i != 2 && !(archive && i == 4) && !(hasCase && i == caseIndex) &&
+                !(queryOption && i == queryOption + 1)) { continue; }
             if (!HoldImageCommandOperand(sink, args[i], leases)) { return false; }
             fs::path path;
             if (!symbol_artifacts::LocalRoot(args[i], &path)) { continue; }
@@ -147,22 +156,41 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
     const bool archive = args.size() >= 2 && _wcsicmp(args[1].c_str(), L"journal-image-source") == 0;
     const size_t caseIndex = archive ? 6 : 4;
     const bool json = !args.empty() && _wcsicmp(args.back().c_str(), L"/json") == 0;
-    auto fields = args.size() - (json ? 1 : 0);
-    const bool hasExport = !archive && fields > caseIndex && !_wcsnicmp(args[fields - 1].c_str(), L"/iat:", 5);
-    const auto exportName = hasExport ? args[--fields].substr(5) : L"";
-    const bool validExport = !hasExport || (!exportName.empty() && exportName.size() <= 255 &&
-        std::all_of(exportName.begin(), exportName.end(), [](wchar_t c) { return c >= 0x21 && c <= 0x7e; }));
-    const bool hasCase = fields == caseIndex + 1;
-    const bool valid = validExport && (fields == caseIndex || hasCase) && !args[2].empty() && args[3].size() == 64 &&
+    const auto fields = args.size() - (json ? 1 : 0);
+    const auto pathArg = [](const std::wstring& value) { return !value.empty() && value.front() != L'/'; };
+    const bool hasCase = fields > caseIndex && pathArg(args[caseIndex]);
+    std::wstring exportName;
+    size_t queryOption = 0, next = caseIndex + (hasCase ? 1 : 0);
+    KmonProcessQueryInput query;
+    bool optionsValid = fields >= caseIndex;
+    while (optionsValid && next < fields)
+    {
+        const auto& option = args[next++];
+        if (!archive && exportName.empty() && !_wcsnicmp(option.c_str(), L"/iat:", 5))
+        {
+            exportName = option.substr(5);
+            optionsValid = !exportName.empty() && exportName.size() <= 255 &&
+                std::all_of(exportName.begin(), exportName.end(), [](wchar_t c) { return c >= 0x21 && c <= 0x7e; });
+        }
+        else if (!archive && !queryOption && !_wcsicmp(option.c_str(), L"/kmon-query") && fields - next >= 2)
+        {
+            queryOption = next - 1;
+            query = {args[next], args[next + 1]};
+            optionsValid = pathArg(query.Bundle) && !_wcsicmp(fs::path(query.Bundle).extension().c_str(), L".kncase") &&
+                pathArg(query.ReceiptDirectory);
+            next += 2;
+        }
+        else { optionsValid = false; }
+    }
+    const bool valid = optionsValid && !args[2].empty() && args[3].size() == 64 &&
         args[3].find_first_not_of(L"0123456789abcdefABCDEF") == std::wstring::npos &&
-        (!archive || (!args[4].empty() && args[4][0] != L'/' && ValidId(args[5]))) &&
-        (!hasCase || (!args[caseIndex].empty() && args[caseIndex][0] != L'/'));
+        (!archive || (pathArg(args[4]) && ValidId(args[5])));
     const auto sink = GetStdHandle(valid ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
     std::vector<DistinctArtifactInput> leases;
     const wchar_t* usage = archive ?
         L"usage: !kmon journal-image-source <capture-report> <report-sha256> <private-store> <collection-id> [directory|capture.kncapture] [/json]\n" :
-        L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/json]\n";
-    if (!ProtectOutput(sink, args, valid, archive, hasCase, leases))
+        L"usage: !kmon replay-image-source <capture-report> <report-sha256> [directory|capture.kncapture] [/iat:export-name] [/kmon-query file.kncase receipt-directory] [/json]\n";
+    if (!ProtectOutput(sink, args, valid, archive, hasCase, queryOption, leases))
     {
         return WithholdArtifactOutput(transcriptError, valid ? nullptr : usage);
     }
@@ -184,10 +212,10 @@ int RunImageSourceCommand(const std::vector<std::wstring>& args, bool directJson
     }
     else
     {
-        try { ok = ReplayProcessImageSource(args[2], pin, imageCase, output, nullptr, exportName); }
+        try { ok = ReplayProcessImageSource(args[2], pin, imageCase, output, nullptr, exportName, queryOption ? &query : nullptr); }
         catch (const std::exception&) { output = L"{\"schema\":\"kn.image_source_replay.v1\",\"status\":\"replay_failed\"}"; }
     }
-    if (!ProtectOutput(sink, args, true, archive, hasCase, leases)) { return 2; }
+    if (!ProtectOutput(sink, args, true, archive, hasCase, queryOption, leases)) { return 2; }
     if (directJsonOutput) { if (!WriteCapabilityJson(output)) { return 3; } }
     else { std::wcout << output << L"\n"; }
     return ok ? 0 : 1;

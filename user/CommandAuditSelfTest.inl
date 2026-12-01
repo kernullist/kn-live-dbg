@@ -527,6 +527,10 @@ static int RunCommandAuditSelfTest()
         !device.IsOpen(), L"source receipt replay stays read only in the interactive transcript");
     for (const auto& suffix : {L" /bad", L" /json /json"})
     { check(recordedUsage(sourceReplay + suffix, L"replay-image-source"), L"source receipt replay rejects malformed case options"); }
+    check(run(sourceReplay + L" /kmon-query missing.kncase missing-receipts /json").Output.find(L"kn.kmon_process_image_context.v1") !=
+        std::wstring::npos && !device.IsOpen(), L"KMON query target comparison works offline with missing originals");
+    for (const auto& suffix : {L" /kmon-query", L" /kmon-query missing.kncase", L" /kmon-query wrong.txt receipts"})
+    { check(recordedUsage(sourceReplay + suffix, L"replay-image-source"), L"KMON query target comparison rejects malformed operands"); }
     // A wildcard operand cannot be pinned as a local evidence path. With a
     // file-backed stdout the guard returns before reading or writing evidence.
     const auto diskOutput = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_DISK;
