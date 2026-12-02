@@ -1,10 +1,32 @@
 """Compare one directory wait report with the original inputs and TraceProcessor table rows."""
 from copy import deepcopy
+from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
 import json
+import os
+from pathlib import Path
+import tempfile
 
+from etl_reader_process import WindowsFiles
 from etl_ready_correspondence import correlate
+from etl_traceprocessor import admit
 from io_rename_wait_latency import native_interval, outside_bounds
 from owned_module_benchmark import check
+
+
+def check_adapter_path(package):
+    short_name = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    short_name.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    short_name.restype = wintypes.DWORD
+    with tempfile.TemporaryDirectory(prefix="Directory timing reader ") as name, ExitStack() as held:
+        short = ctypes.create_unicode_buffer(32768)
+        check(0 < short_name(name, short, len(short)) < len(short), "cannot identify the test deployment directory")
+        folder = Path(short.value)
+        program, stream, _ = admit(package, folder, WindowsFiles(), held, set(), cpu=True)
+        check(str(program) == str(program.resolve(strict=True)) and os.path.samestat(program.stat(), os.fstat(stream.fileno())),
+              "adapter launch path differs from the normalized pinned deployment")
+        print("normalized CPU adapter launch path, short directory alias present", str(folder) != str(folder.resolve(strict=True)), flush=True)
 
 
 def check_call_bounds():
@@ -39,7 +61,8 @@ def check_latency(folder, query, adapter, baseline, ctx, slot, denied, run, pin)
         reader = sdk.get("reader") or {}
         match = sdk.get("correspondence") or {}
         print("native status", (latency["native_page"] or {}).get("status"), "all marker offsets",
-              (page["kernel_wait"] or {}).get("ordering_for_all_marker_offsets"), "SDK exit", reader.get("exit_code"),
+              (page["kernel_wait"] or {}).get("ordering_for_all_marker_offsets"), "SDK state", reader.get("state"), "exit", reader.get("exit_code"),
+              "binding", (reader.get("image_binding") or {}).get("status"), "win32", (reader.get("image_binding") or {}).get("win32_status"),
               "ready rows", len(match.get("ready_table_rows", [])), "activity rows", len(match.get("activity_table_rows", [])), flush=True)
         projection = sdk.get("projection") or {}
         if len(projection.get("activity_rows", [])) == 1:

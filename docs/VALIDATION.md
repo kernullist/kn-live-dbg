@@ -4405,6 +4405,14 @@ overlap separately. A five-case check enumerates individual ticks across the
 offset range, including a range that can clip either boundary.
 [First timing run](https://github.com/kernullist/kn-live-dbg/actions/runs/46977948070)
 
+In the second Windows Server run, the native interval qualified, but the
+replay could not verify the SDK executable identity despite its successful
+exit. On Windows 11 the pinned CPU executable reproduced that result when
+launched through an 8.3 path. With the normalized path, Windows reported a
+matching image and the same SDK output. The adapter now resolves its launch
+path after retaining all deployment directories and still verifies the child
+image against the held file. [Second timing run](https://github.com/kernullist/kn-live-dbg/actions/runs/46980370905) · [Windows final path names](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
+
 In the pinned TaskbarLatency recording, the native reader and the CPU SDK
 agreed on 5,477 blocked ticks and 100 ready ticks at 10 MHz for the same
 thread activity. Two reads reproduced the same report bytes. This offline

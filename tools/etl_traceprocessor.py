@@ -75,6 +75,9 @@ def admit(values, directory, files, stack, held, *, cpu=False, disk=False, file_
     for parent in (folder, folder / "wpt", folder / "wpt" / "Catalog"):
         parent.mkdir()
         files.parents(stack, parent, held)
+    # Windows can preserve a short launch path in the process image name.
+    # All directory components are now held. Launch using their normalized spelling.
+    folder = folder.resolve(strict=True)
     source.seek(0)
     try:
         image, config, assets = unpack(source, folder, cpu=cpu, disk=disk)
