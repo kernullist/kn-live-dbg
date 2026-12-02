@@ -5,13 +5,14 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, context, validate_note
+from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
 from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
@@ -89,6 +90,10 @@ def trial(base, exe, typed, slot, api, denied):
           "driver rows", dict(Counter(r["event"]["opcode"] for r in data)), "binding", (driver or {}).get("status"),
           "opens/calls/returns", [(len(w["open_records"]), len(w["calls"]), bool(w["returned_completion"])) for w in (driver or {}).get("watched_requests", [])],
           "output bytes", ctx["returned"], flush=True)
+    if driver:
+        print("direct caller records per packet", [sum(c["issuer_context"] != "between_issuer_switches" for c in w["calls"])
+              for w in driver["watched_requests"]], "completion entry within outcome for all marker offsets",
+              [(w["returned_completion"] or {}).get("entry_in_native_outcome_for_all_marker_offsets") for w in driver["watched_requests"]], flush=True)
     for group in sorted({r["group"] for r in calls}):
         members = [r for r in rows if r["group"] == group]
         match_order = list(dict.fromkeys(r["match"] for r in members))
@@ -99,16 +104,19 @@ def trial(base, exe, typed, slot, api, denied):
     if len(data) != len(rows):
         return False
     groups = {}
+    identities = {}
     for source_row, typed in zip(data, rows):
         event = source_row["event"]
         key = source_row["dispatch_group_record"]
         other = groups.setdefault(key, typed["group"])
+        if identities.setdefault(source_row["packet_identity_record"], typed["identity"]) != typed["identity"]:
+            return False
         if ((event["opcode"], event["raw_timestamp"], event["payload_sha256"], event["version"], event["pointer_bytes"], event["payload_bytes"],
              source_row["cpu"], source_row["driver_match_id"], source_row["major"], source_row["minor"], other) !=
                 (typed["op"], typed["tick"], typed["digest"], typed["version"], typed["width"], typed["bytes"], typed["cpu"], typed["match"],
                  None if typed["major"] == -1 else typed["major"], None if typed["minor"] == -1 else typed["minor"], typed["group"])):
             return False
-    if len(set(groups.values())) != len(groups) or len(calls) < 2:
+    if len(set(groups.values())) != len(groups) or len(set(identities.values())) != len(identities) or len(calls) < 2:
         return False
     contexts = {(r["tick"], r["Cpu"], r["Digest"]): r for r in typed_ctx}
     for row in data:
@@ -127,13 +135,14 @@ def trial(base, exe, typed, slot, api, denied):
             return False
         if ((int(right["raw_timestamp"]), right["outgoing_tid"]) if right else (0, 0)) != (t["After"], t["Out"]):
             return False
-    if driver["status"] not in ("both_notifications_dispatched", "both_submissions_in_issuer_slices"):
+    if (driver["status"] not in OBSERVED_DRIVER_PACKETS or written["relation"] != "kernel_wait_and_driver_dispatch_observed" or
+            not all(any(c["issuer_context"] != "between_issuer_switches" for c in w["calls"]) and
+                    w["returned_completion"] and w["returned_completion"]["routine_records"] for w in driver["watched_requests"])):
         return False
     # Replay must withdraw both generations for a crossed clock, a different issuer, an incomplete source or a competing packet.
-    index = dict(records=[dict(event=e, open_path_sha256=next(iter(names))) for w, names in
-                          zip(driver["watched_requests"], open_aliases(note, ctx), strict=True) for e in w["open_records"]])
+    index = dict(records=[r for w in driver["watched_requests"] for r in w["open_records"]])
     def accepted(context, page):
-        return compare_page(note, context, marks, index, page)["status"] in ("both_notifications_dispatched", "both_submissions_in_issuer_slices")
+        return compare_page(note, context, marks, index, page)["status"] in (*OBSERVED_DRIVER_PACKETS, "both_submissions_in_issuer_slices")
     require(accepted(ctx, native), "standalone driver replay disagrees")
     other = deepcopy(ctx)
     other["driver_submissions"][1]["begin_qpc"] = other["driver_submissions"][0]["begin_qpc"]
@@ -147,6 +156,19 @@ def trial(base, exe, typed, slot, api, denied):
     competing = deepcopy(next(r for r in data if r["minor"] == wanted))
     competing["dispatch_group_record"] = 0
     require(not accepted(ctx, dict(native, driver_records=[*data, competing])), "competing packet accepted")
+    reused = deepcopy(native)
+    for row in reused["driver_records"]:
+        row["packet_identity_record"] = 1
+    require(not accepted(ctx, reused), "same packet assigned to two pending requests")
+    altered = deepcopy(native)
+    altered["end_marker"]["payload_sha256"] = "0"*64
+    require(not accepted(ctx, altered), "different closing marker accepted")
+    altered = deepcopy(native)
+    call = next(r for r in altered["driver_records"] if r["minor"] == wanted)
+    call["cpu"] += 1
+    require(not accepted(ctx, altered), "foreign CPU accepted")
+    missing = next(r for r in data if r["event"]["opcode"] == 35)
+    require(not accepted(ctx, dict(native, driver_records=[r for r in data if r is not missing])), "missing return accepted")
     return True
 
 
@@ -160,6 +182,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         results = [trial(Path(tmp), exe, typed, slot, api, args.expect_denied) for api in ("extended", "basic") for slot in (1, 2)]
         require(all(results), "driver dispatch unavailable for one or more watched directories")
+        if not args.expect_denied:
+            cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
+            cross(Path(tmp), [(Path(tmp)/("extended-"+str(slot)), None) for slot in (1, 2)], exe)
+            print("Foreign capture and wrong ETL digest controls passed.", flush=True)
 
 
 if __name__ == "__main__":

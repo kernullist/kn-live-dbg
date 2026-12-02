@@ -66,12 +66,19 @@ namespace etl_file_lifetime
             !Typed(e, L"UniqMatchId", 4, match) || (call && (!Typed(e, L"MajorFunction", 4, major) || !Typed(e, L"MinorFunction", 4, minor))))
         { ++unplaced; return; }
         if (points.size() >= 256 || (packet == packets.end() && packets.size() >= 16)) { overflow = true; return; }
-        if (packet == packets.end()) { packets.push_back({irp, n, false}); packet = packets.end()-1; }
+        if (packet == packets.end())
+        {
+            auto identity = std::find_if(identities.begin(), identities.end(), [irp](const auto& item) { return item.first == irp; });
+            if (identity == identities.end()) { identities.emplace_back(irp, n); identity = identities.end()-1; }
+            packets.push_back({irp, n, identity->second, false});
+            packet = packets.end()-1;
+        }
         if (op == 53) { packet->completed = true; }
         if (notify) { calls.push_back(points.size()); }
         points.emplace_back();
         auto& p = points.back();
         p.group = packet->first;
+        p.token = packet->token;
         p.match = static_cast<uint32_t>(match);
         p.major = static_cast<uint32_t>(major);
         p.minor = static_cast<uint32_t>(minor);
@@ -86,7 +93,8 @@ namespace etl_file_lifetime
         const uint32_t cpu = GetEventProcessorIndex(e);
         const bool stack = IsEqualGUID(h.ProviderId, etl_profile::StackWalkProvider);
         uint64_t trigger = 0;
-        if (stack && (h.EventDescriptor.Opcode != 32 || !Raw(e, 0, 8, trigger))) { return; }
+        if (stack && h.EventDescriptor.Opcode != 32) { return; }
+        const bool missingTrigger = stack && !Raw(e, 0, 8, trigger);
         etl_profile::SwitchEvent sw{};
         const auto edge = etl_profile::DecodeSwitch(*e, &sw);
         for (const auto i : calls)
@@ -94,6 +102,7 @@ namespace etl_file_lifetime
             const auto& call = points[i].source;
             auto& c = points[i].context;
             if (cpu != call.cpu) { continue; }
+            if (missingTrigger) { ++c.unplacedStacks; continue; }
             const bool sameCpuField = ((h.Flags ^ call.flags) & EVENT_HEADER_FLAG_PROCESSOR_INDEX) == 0;
             if (n == call.number)
             {
@@ -105,7 +114,7 @@ namespace etl_file_lifetime
             {
                 const bool usable = sameCpuField && edge == etl_profile::Match::Decoded;
                 auto& dest = n < call.number ? c.before : c.after;
-                dest = {n, usable ? sw.fields.newTid : 0, usable ? sw.fields.oldTid : 0, h.TimeStamp.QuadPart};
+                dest = {n, usable ? sw.fields.newTid : 0, usable ? sw.fields.oldTid : 0, h.TimeStamp.QuadPart, cpu, e->BufferContext.LoggerId};
             }
             if (!stack || trigger != static_cast<uint64_t>(call.tick)) { continue; }
             ++c.stacks;
@@ -131,13 +140,14 @@ namespace etl_file_lifetime
     {
         if (!record) { return L"null"; }
         return L"{\"record_ordinal\":" + N(record) + L",\"raw_timestamp\":" + mcpjson::Quote(std::to_wstring(tick)) +
-            L",\"incoming_tid\":" + N(incoming) + L",\"outgoing_tid\":" + N(outgoing) + L"}";
+            L",\"incoming_tid\":" + N(incoming) + L",\"outgoing_tid\":" + N(outgoing) + L",\"cpu\":" + N(cpu) + L",\"logger_id\":" + N(logger) + L"}";
     }
 
     std::wstring DirectoryDriver::Context::Json() const
     {
         return std::wstring(L"{\"verified\":") + Bool(verified) + L",\"same_cpu_triggers\":" + N(triggers) +
-            L",\"matching_stacks\":" + N(stacks) + L",\"stack\":" + stack.Json() + L",\"stack_pid\":" + N(stackPid) +
+            L",\"matching_stacks\":" + N(stacks) + L",\"unplaced_stacks\":" + N(unplacedStacks) + L",\"stack\":" + stack.Json() +
+            L",\"stack_cpu\":" + (stack.number ? N(stack.cpu) : L"null") + L",\"stack_pid\":" + N(stackPid) +
             L",\"stack_tid\":" + N(stackTid) + L",\"frame_count\":" + N(frames) +
             L",\"previous_switch\":" + before.Json() + L",\"next_switch\":" + after.Json() + L"}";
     }
@@ -150,7 +160,7 @@ namespace etl_file_lifetime
         {
             if (!rows.empty()) { rows += L','; }
             rows += L"{\"event\":" + p.source.Json() + L",\"dispatch_group_record\":" + N(p.group) +
-                L",\"driver_match_id\":" + N(p.match) + L",\"header_pid\":" + N(p.source.headerPid) +
+                L",\"packet_identity_record\":" + N(p.token) + L",\"driver_match_id\":" + N(p.match) + L",\"header_pid\":" + N(p.source.headerPid) +
                 L",\"header_tid\":" + N(p.source.headerTid) + L",\"cpu\":" + N(p.source.cpu) +
                 L",\"major\":" + (p.source.opcode == 34 ? N(p.major) : L"null") +
                 L",\"minor\":" + (p.source.opcode == 34 ? N(p.minor) : L"null") +

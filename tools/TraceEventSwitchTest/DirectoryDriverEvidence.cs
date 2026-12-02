@@ -10,7 +10,7 @@ internal static class DirectoryDriverEvidence
 {
     private sealed class Packet
     {
-        internal int Group;
+        internal int Group, Identity;
         internal bool Completed;
     }
 
@@ -31,6 +31,7 @@ internal static class DirectoryDriverEvidence
         {
             var opens = new HashSet<ulong>();
             var packets = new Dictionary<ulong, Packet>();
+            var identities = new Dictionary<ulong, int>();
             var rows = new List<object>();
             var calls = new List<Call>();
             var counts = new int[5];
@@ -58,7 +59,7 @@ internal static class DirectoryDriverEvidence
                 { calls.Add(new Call { Tick = e.TimeStampQPC, Cpu = e.ProcessorNumber, Digest = payload }); }
                 rows.Add(new { op = (int)e.Opcode, version = e.Version, width = e.PointerSize, bytes = e.EventDataLength,
                     tick = e.TimeStampQPC.ToString(CultureInfo.InvariantCulture), cpu = e.ProcessorNumber,
-                    digest = payload, group = packet.Group, major, minor, match = unchecked((uint)match) });
+                    digest = payload, group = packet.Group, identity = packet.Identity, major, minor, match = unchecked((uint)match) });
             };
             source.Kernel.DiskIODriverMajorFunctionCall += e =>
             {
@@ -78,7 +79,9 @@ internal static class DirectoryDriverEvidence
                 {
                     if (!notify || e.Irp == 0) { return; }
                     if (packets.Count >= 16) { throw new InvalidDataException("Packet limit"); }
-                    packets.Add(e.Irp, packet = new Packet { Group = ++next });
+                    int identity;
+                    if (!identities.TryGetValue(e.Irp, out identity)) { identities.Add(e.Irp, identity = identities.Count+1); }
+                    packets.Add(e.Irp, packet = new Packet { Group = ++next, Identity = identity });
                 }
                 save(e, packet, e.MajorFunction, e.MinorFunction, e.UniqMatchID);
             };

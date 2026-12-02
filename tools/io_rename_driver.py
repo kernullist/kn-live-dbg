@@ -33,7 +33,7 @@ def source_order(*events):
 
 def issuer_context(row, issuer, stack_enabled):
     c, event = row["dispatch_context"], row["event"]
-    if not c or not c["verified"] or not event["payload_sha256"]:
+    if not c or not c["verified"] or not event["payload_sha256"] or (stack_enabled and c["unplaced_stacks"]):
         return None
     identity = (issuer["pid"], issuer["tid"])
     header = (row["header_pid"], row["header_tid"])
@@ -43,16 +43,19 @@ def issuer_context(row, issuer, stack_enabled):
     if stack_enabled and c["matching_stacks"]:
         stack = c["stack"]
         if (c["matching_stacks"] != 1 or c["same_cpu_triggers"] != 1 or not stack or not stack["payload_sha256"] or
-                (c["stack_pid"], c["stack_tid"]) != identity or not 1 <= c["frame_count"] <= 192 or
+                (c["stack_pid"], c["stack_tid"]) != identity or c["stack_cpu"] != row["cpu"] or not 1 <= c["frame_count"] <= 192 or
                 stack["logger_id"] != event["logger_id"] or stack["pointer_bytes"] != event["pointer_bytes"] or
                 stack["record_ordinal"] <= event["record_ordinal"] or int(stack["raw_timestamp"]) < int(event["raw_timestamp"])):
             return None
         direct = True
     before, after = c["previous_switch"], c["next_switch"]
-    scheduled = bool(before and after and source_order(before, event, after) and
-                     before["incoming_tid"] == after["outgoing_tid"] == issuer["tid"])
-    if before and after and not scheduled:
+    if any(edge and (edge["cpu"] != row["cpu"] or edge["logger_id"] != event["logger_id"]) for edge in (before, after)):
         return None
+    if before and (not source_order(before, event) or before["incoming_tid"] != issuer["tid"]):
+        return None
+    if after and (not source_order(event, after) or after["outgoing_tid"] != issuer["tid"]):
+        return None
+    scheduled = bool(before and after)
     if direct:
         return "stack_or_header_and_switches" if scheduled else "stack_or_header"
     return "between_issuer_switches" if scheduled else None
@@ -100,13 +103,13 @@ def compare_page(note, ctx, binding, index, page):
         groups[row["dispatch_group_record"]].append(row)
     notification = [r for r in page["driver_records"] if r["major"] == 12 and r["minor"] in (2, 3)]
     result["status"] = "driver_evidence_partial"
-    selected_groups = []
+    selected_packets = []
     bounds = [lo, hi]
     for i, (begin, end) in enumerate(windows):
         watch = dict(generation=i+1, submission=submissions[i], admission=ctx["driver_admissions"][i], open_records=[],
                      dispatch_group_record=None, calls=[], returned_completion=None)
         result["watched_requests"].append(watch)
-        watch["open_records"] = [r["event"] for r in index["records"] if r["event"]["opcode"] == 64 and
+        watch["open_records"] = [r for r in index["records"] if r["event"]["opcode"] == 64 and
             r["open_path_sha256"] in paths[i] and r["event"]["issuing_tid"] == ctx["issuer"]["tid"] and r["event"]["logger_id"] == logger and
             source_order(page["begin_marker"], r["event"], page["end_marker"]) and int(r["event"]["raw_timestamp"]) < begin]
         # A notification possibly overlapping this call under either marker bound must agree
@@ -119,6 +122,8 @@ def compare_page(note, ctx, binding, index, page):
         rows = groups[group]
         calls = [r for r in rows if r["event"]["opcode"] == 34]
         if calls != possible or not calls or calls[0]["event"]["record_ordinal"] != group:
+            continue
+        if any(r["event"]["opcode"] in (52, 53) and int(r["event"]["raw_timestamp"])+hi < ctx["wait_begin"] for r in rows):
             continue
         for row in calls:
             ret = returned(rows, row, 34, 35)
@@ -138,8 +143,11 @@ def compare_page(note, ctx, binding, index, page):
         outer = returned(rows, calls[0], 34, 35)["event"]
         if any(not source_order(calls[0]["event"], inner["event"], returned(rows, inner, 34, 35)["event"], outer) for inner in calls[1:]):
             continue
+        tokens = {r["packet_identity_record"] for r in rows}
+        if len(tokens) != 1:
+            continue
         watch["dispatch_group_record"] = group
-        selected_groups.append(group)
+        selected_packets.extend(tokens)
         completes = [r for r in rows if r["event"]["opcode"] == 52]
         if len(completes) == 1:
             entry = completes[0]
@@ -148,12 +156,19 @@ def compare_page(note, ctx, binding, index, page):
                 tick = int(entry["event"]["raw_timestamp"])
                 in_window = (ctx["rename_begin"] <= tick+lo and tick+hi <= ctx["wait_return"]
                              if i+1 == ctx["selected_generation"] else ctx["wait_return"] <= tick+lo)
+                routines = [r["event"]["record_ordinal"] for r in rows if r["event"]["opcode"] == 37 and
+                            r["driver_match_id"] == entry["driver_match_id"] and source_order(entry["event"], r["event"], leave["event"])]
                 watch["returned_completion"] = dict(call_record=entry["event"]["record_ordinal"], return_record=leave["event"]["record_ordinal"],
-                                                     in_native_outcome_window=in_window)
-    if len(set(selected_groups)) == 2 and bounds[0] <= 0 <= bounds[1]:
+                                                     routine_records=routines, entry_in_native_outcome_for_all_marker_offsets=in_window)
+    if len(set(selected_packets)) == 2 and bounds[0] <= 0 <= bounds[1]:
         result["common_submission_offset_bounds"] = bounds
-        contexts = {c["issuer_context"] for w in result["watched_requests"] for c in w["calls"]}
-        result["status"] = "both_submissions_in_issuer_slices" if "between_issuer_switches" in contexts else "both_notifications_dispatched"
+        direct = [sum(c["issuer_context"] != "between_issuer_switches" for c in w["calls"]) for w in result["watched_requests"]]
+        if all(count == len(w["calls"]) for count, w in zip(direct, result["watched_requests"], strict=True)):
+            result["status"] = "both_notifications_dispatched"
+        elif all(direct):
+            result["status"] = "both_packets_have_issuer_context"
+        else:
+            result["status"] = "both_submissions_in_issuer_slices"
     return result
 
 

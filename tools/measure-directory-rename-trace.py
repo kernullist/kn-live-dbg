@@ -163,6 +163,8 @@ def correlate(note, live, ctx, report, query, measure):
                     processor=source["processor"], ready_record=ready["record_ordinal"],
                     also_rename_caller=(source["completion_header_pid"], source["completion_header_tid"]) ==
                                        (live["actor"]["pid"], live["actor"]["tid"]))
+    if (report.get("driver_notifications") or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS:
+        return "kernel_wait_and_driver_dispatch_observed" if wake["span"] else "driver_dispatch_observed"
     if packet and wake["span"]:
         return "kernel_wait_and_request_observed"
     if wake["span"] and (report.get("kernel_manifest_request") or {}).get("status") == "completed_directory_notification":
@@ -257,7 +259,7 @@ def replay(args, folder):
         if args.stack_build_etl:
             matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
         if with_driver:
-            matched = (report["driver_notifications"] or {}).get("status") == "both_notifications_dispatched"
+            matched = (report["driver_notifications"] or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:

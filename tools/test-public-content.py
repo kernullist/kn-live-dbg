@@ -115,6 +115,7 @@ class PublicContentTests(unittest.TestCase):
                      dict(schema="kn.io_timed_change_thread_any_capture.v1"), dict(schema="kn.io_timed_rename_capture.v1"),
                      dict(driver_records=[]), dict(driver_stack_win32=0), dict(dispatch_group_record=1), dict(driver_notifications={}),
                      dict(driver_event_counts=[]), dict(driver_match_id=1), dict(common_submission_offset_bounds=[]), dict(dispatch_context={}),
+                     dict(packet_identity_record=1),
                      dict(schema="kn.io_basic_rename_trace_comparison.v1"),
                      dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}), dict(native_outcomes=[]),
                      dict(manifest_directory_packet={}), dict(kernel_manifest_request={}),

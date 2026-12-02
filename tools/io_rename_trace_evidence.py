@@ -14,6 +14,7 @@ STACK_SESSION = PREFIX + "_ready_stack_session.v1"
 DRIVER_FLAGS = FLAGS | 0x00800100  # EVENT_TRACE_FLAG_DRIVER and EVENT_TRACE_FLAG_DISK_IO.
 ORIGINAL_DRIVER_SESSION = PREFIX + "_driver_session.v1"
 DRIVER_SESSION = PREFIX + "_driver_session.v2"
+OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
 
 
 def closing_leaf(note):

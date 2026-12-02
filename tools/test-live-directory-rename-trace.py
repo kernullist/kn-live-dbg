@@ -441,6 +441,8 @@ def cross_run(base, trials, exe):
         os.link(path, mixed/path.name)
     note.update(capture_sha256=foreign["capture_sha256"], actor_pid=foreign["actor_pid"], actor_tid=foreign["actor_tid"],
                 directory_names=foreign["directory_names"], close_marker=foreign["close_marker"])
+    if "watched_directories" in note:
+        note["watched_directories"] = foreign["watched_directories"]
     data = encoded(note)
     (mixed/"session.json").write_bytes(data)
     report_path = base/"mixed-report.json"
@@ -450,7 +452,7 @@ def cross_run(base, trials, exe):
     report = json.loads(report_path.read_bytes())
     require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
             not report.get("kernel_manifest_request") and report["kernel_wait"] is None and report["kernel_rename"] is None and
-            report.get("wait_stack") is None,
+            report.get("wait_stack") is None and report.get("driver_notifications") is None,
             "kernel evidence accepted from another run")
     note["etl_sha256"] = "0"*64
     data = encoded(note)
