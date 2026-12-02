@@ -1698,6 +1698,10 @@ the two file opens. An unavailable provider has a null count.
 When both kernel lifetimes are available, the comparison also checks the
 opened directory and the original success or cancellation for each
 generation. The private report identifies the basis of the assignment.
+When a submission contains one notification from each provider, replay
+also checks the manifest IRP through its own terminal event. Inspect
+`kernel_manifest_request` for that result and `kernel_request` for the
+classic FileIo history.
 [Basic buffer layout](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information)
 
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime

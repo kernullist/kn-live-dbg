@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import encoded, sha
-from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, packet_match, source_names
+from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, manifest_packets, packet_match, source_names
 from saved_etl_comparison import outputs_safe
 
 
@@ -146,6 +146,27 @@ def check_terminal_assignment():
     pairs[1][1]["io_completion"]["candidate_end"]["ntstatus"] = 0xc0000120
     pairs[1][1]["open_path_utf16le"] = name
     require(get() is None, "duplicate watched directory accepted")
+    pairs[1][1]["open_path_utf16le"] = second
+    for call, (classic, page) in zip(calls, pairs):
+        original = dict(classic, record_ordinal=classic["record_ordinal"]+3)
+        call["manifest_record"] = original
+        page.update(boundary_status="candidate_interval", open_completion=dict(packet_status="completed"),
+                    manifest_directory_packet=dict(same_request_fields=True, selected_record=original["record_ordinal"], issue=original,
+                        completion_extra="168", history=dict(start_record=original["record_ordinal"], packet_status="completed",
+                                                            candidate_end=page["io_completion"]["candidate_end"])))
+        page["io_completion"]["candidate_end"]["logger_id"] = 8
+    def matched():
+        return manifest_packets(note, ctx, binding, pairs, dict(calls=calls))["status"] == "completed_directory_notification"
+    require(matched(), "independent manifest pair rejected")
+    first = pairs[0][1]["manifest_directory_packet"]
+    first["same_request_fields"] = False
+    require(not matched(), "manifest from a different IRP accepted")
+    first["same_request_fields"] = True
+    first["history"]["packet_status"] = "packet_conflict"
+    require(not matched(), "intervening manifest use ignored")
+    first["history"]["packet_status"] = "completed"
+    calls[0]["manifest_record"] = dict(first["issue"], payload_sha256="0"*64)
+    require(not matched(), "different manifest issue payload accepted")
 
 
 def check_typed(typed, etl, note, ctx, index, report):
@@ -265,7 +286,7 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
         overlapping = copy.deepcopy(ctx)
         overlapping["submissions"][1]["begin_qpc"] = proof["calls"][0]["return_qpc"]
         require(not basic_submissions(note, overlapping, report["run_evidence"], index)["calls"], "overlapping submissions accepted")
-        for r in report["directory_notifications"][:2]:
+        for r, reader in zip(report["directory_notifications"][:2], report["directory_readers"]):
             page = json.loads(run([exe, "--etl-file-lifetime", etl, "--sha256", note["etl_sha256"],
                                    "--typed-directory-record", str(r["record_ordinal"])], (0, 1)))
             end = page["io_completion"]["candidate_end"] or {}
@@ -279,6 +300,30 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
                 require(any(row.get("opcode") == 76 and row.get("raw_timestamp") == end["raw_timestamp"] and
                             row.get("ntstatus") == end["ntstatus"] and row.get("payload_sha256") == end["payload_sha256"]
                             for row in independent), "independent notification end differs")
+            manifest_packet = reader.get("manifest_directory_packet") or {}
+            mh = manifest_packet.get("history") or {}
+            mi, me = manifest_packet.get("issue"), mh.get("candidate_end")
+            print("manifest packet", mh.get("packet_status"), "same request fields", manifest_packet.get("same_request_fields"),
+                  "candidate status", me.get("ntstatus") if me else None, flush=True)
+            if mi:
+                independent = json.loads(run([typed, etl, "--manifest-notification", mi["raw_timestamp"]]))
+                require(independent["matches"] == 1 and independent["issue"] == mi["payload_sha256"], "independent manifest issue differs")
+                if me:
+                    require(independent["end"] == me["payload_sha256"] and str(independent["endTick"]) == me["raw_timestamp"] and
+                            independent["status"] == me["ntstatus"], "independent manifest terminal differs")
+                if mh["packet_status"] == "completed":
+                    require(independent["conflicts"] == 0 and me is not None, "independent manifest history has a competing record")
+        mp = report["kernel_manifest_request"]
+        if mp["status"] == "completed_directory_notification":
+            require(len(mp["requests"]) == 2 and mp["selected_generation"] == slot and
+                    [r["completion"]["ntstatus"] for r in mp["requests"]] == ([0, 0xc0000120] if slot == 1 else [0xc0000120, 0]),
+                    "wrong manifest request assignment")
+            print("manifest generations", len(mp["requests"]), "selected", slot, "extra matches returned bytes",
+                  mp["requests"][slot-1]["extra_matches_returned_bytes"], flush=True)
+            if check_coverage and report["kernel_request"]["packet"] is None:
+                require(report["relation"] == "kernel_wait_and_manifest_request_observed" and
+                        report["kernel_rename"]["status"] == "rename_path_recorded", "missing manifest packet, wait or held rename path")
+                return folder, report
     if check_coverage and report["kernel_request"]["packet"] is None:
         require(note["file_provider_win32"] == 0 and index["manifest_unplaced"] == 0 and
                 len(manifest) == index["manifest_matches"] and report["kernel_rename"]["status"] == "rename_path_recorded",
@@ -319,7 +364,7 @@ def cross_run(base, trials, exe):
     run(command, (1,))
     report = json.loads(report_path.read_bytes())
     require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
-            report["kernel_wait"] is None and report["kernel_rename"] is None,
+            not report.get("kernel_manifest_request") and report["kernel_wait"] is None and report["kernel_rename"] is None,
             "kernel evidence accepted from another run")
     note["etl_sha256"] = "0"*64
     data = encoded(note)
@@ -349,6 +394,12 @@ def historical(exe, typed, path):
         if expected_status == "packet_conflict":
             require(page["file_record_types"]["unresolved_opcode"] == 84 and not page["request_completion_observed"], "unknown record accepted")
         require(json.loads(run([*args, "--check-page", sha(raw)], (0, 1)))["status"] == "matched", "typed page replay mismatch")
+    args = [*command[:5], "--typed-directory-record", "549878", "--manifest-start", "550098"]
+    raw = run(args, (1,))
+    control = json.loads(raw)["manifest_directory_packet"]
+    require(not control["same_request_fields"] and control["issue"] is None and
+            control["history"]["packet_status"] == "not_selected", "classic event accepted as manifest issue")
+    require(json.loads(run([*args, "--check-page", sha(raw)], (1,)))["status"] == "matched", "unqualified manifest replay mismatch")
     wrong = list(command)
     wrong[4] = "0"*64
     require(json.loads(run(wrong, (1,)))["source_status"] == "digest_mismatch", "wrong ETL digest")

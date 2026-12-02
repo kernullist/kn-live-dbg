@@ -1508,6 +1508,15 @@ unresolved opcode and version seen while waiting for the end. Such an
 event prevents a confirmed completion. The original directory reader and
 its saved page format remain available. [Controlled rename validation](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
+Add `--manifest-start <record>` to select a DirNotify (event 25) from
+`Microsoft-Windows-Kernel-File` in the same ETL. Windows TDH must confirm
+that both providers recorded the same IRP, file object, issuing thread,
+length and information class on the same logger. The reader then follows
+the manifest IRP through OperationEnd (event 24). A competing use, an
+unreadable intervening record or a pending terminal status leaves this
+history unconfirmed. The page retains both sources' original record
+numbers, clocks, payload digests and terminal results.
+
 `--directory-record` selects a classic FileIo v3 directory enumeration (72)
 or change notification (77). Windows TDH reads the issuing TID, requested
 length, information class, file index and final FileName field. The private

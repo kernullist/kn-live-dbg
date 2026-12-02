@@ -916,9 +916,13 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두 번 모두 커널 파일 공급자의 이름 변경 이벤트와 경로 이벤트가 실제 이름 변경 호출 안에 있었고, 기록된 경로는 열린 디렉터리와 파일에서 확인한 이름에 일치했다. 응용 프로그램은 확장 통지를 받았지만 두 ETL 모두 classic FileIo와 커널 파일 공급자의 디렉터리 통지는 0건이었다. 이 실행에서 통지 IRP의 제출과 완료는 미확정이다. [실측 범위](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
 
+기본 통지 API인 `ReadDirectoryChangesW`는 파일 이름과 동작을 반환한다. 파일 ID와 부모 ID는 수집기가 보관한 핸들에서 따로 읽는다. Windows Server 2025에서 같은 이름 변경을 반복했을 때, 기본 API의 제출 4건 모두에서 발행 스레드와 호출 시각이 일치하는 classic FileIo 통지와 manifest 통지를 한 건씩 찾았다. 확장 API로 수집한 두 ETL에서는 두 공급자 모두 통지가 0건이었다. [두 API의 실측 결과](VALIDATION.md#basic-and-extended-directory-notification-apis)
+
 ### 17.2. wait graph
 
 통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
+기본 통지의 제출 시각에는 두 파일 열기로 측정한 시계 오차 범위를 함께 적용한다. 그 범위에서 후보가 달라지면 시각만으로 요청 세대를 정할 수 없다. 이때는 두 디렉터리의 열기·닫기 구간과 실제 완료가 각각 확인되고, 보관한 경로의 성공 통지 및 반대편 요청의 명시적 취소가 응용 프로그램과 커널 양쪽에서 일치해야 귀속한다. 완료와 ReadyThread 당시의 CPU 문맥은 별도로 기록한다. [디렉터리 요청 재생](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
 

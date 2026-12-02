@@ -13,9 +13,27 @@ namespace etl_file_lifetime
 
     namespace
     {
+        constexpr GUID KernelFile = {0xedd08927,0x9cc4,0x4e65,{0xb9,0x70,0xc2,0x56,0x0f,0xb5,0xc2,0x89}};
         bool Body(const EVENT_RECORD& e)
         {
             return e.UserData && e.UserDataLength && (!e.ExtendedDataCount || e.ExtendedData);
+        }
+
+        uint8_t ManifestWidth(const EVENT_HEADER& h)
+        {
+            if (h.Flags & EVENT_HEADER_FLAG_CLASSIC_HEADER) { return 0; }
+            switch (h.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER))
+            {
+            case EVENT_HEADER_FLAG_32_BIT_HEADER: return 4;
+            case EVENT_HEADER_FLAG_64_BIT_HEADER: return 8;
+            default: return 0;
+            }
+        }
+
+        bool ManifestField(PEVENT_RECORD e, PCWSTR name, ULONG offset, ULONG size, void* field)
+        {
+            return Body(*e) && offset + size <= e->UserDataLength && FileIoField(e, name, size, field) &&
+                std::memcmp(static_cast<const BYTE*>(e->UserData) + offset, field, size) == 0;
         }
 
         std::wstring PayloadDigest(const EVENT_RECORD& e)
@@ -100,17 +118,21 @@ namespace etl_file_lifetime
         }
     }
 
-    void PacketHistory::Observe(PEVENT_RECORD e, uint32_t n, uint64_t packet)
+    void PacketHistory::Observe(PEVENT_RECORD e, uint32_t n, uint64_t packet, bool manifest)
     {
         if (!start || !packet || packet != start->packet) { return; }
         ObserveClock(e->EventHeader.TimeStamp.QuadPart, n);
-        if (e->EventHeader.EventDescriptor.Opcode != 76)
+        const auto& h = e->EventHeader;
+        if (manifest ? h.EventDescriptor.Id != 24 : h.EventDescriptor.Opcode != 76)
         {
             if (awaitingEnd) { Conflict(n); }
             checkExtraEnd = false;
             if (n == start->number)
             {
-                seenStart = start->SameEvent(e, n);
+                seenStart = manifest ? (h.EventDescriptor.Id == 25 && h.EventDescriptor.Version == 1 &&
+                    ManifestWidth(h) == start->width && start->logger == e->BufferContext.LoggerId &&
+                    h.TimeStamp.QuadPart == start->tick && start->bytes == e->UserDataLength && start->digest == PayloadDigest(*e)) :
+                    start->SameEvent(e, n);
                 if (pending) { Conflict(firstPending); }
                 awaitingEnd = true;
             }
@@ -122,10 +144,14 @@ namespace etl_file_lifetime
         {
             if (pending != 1) { Conflict(n); }
             candidateEnd.Capture(e, n);
+            if (manifest) { candidateEnd.width = start->width; }
             uint32_t status = 0;
-            if (candidateEnd.bytes >= 2 * start->width + 4 && FileIoField(e, L"NtStatus", 4, &status))
+            if (candidateEnd.bytes >= 2 * start->width + 4 && (manifest ?
+                ManifestField(e, L"Status", 2*start->width, 4, &status) : FileIoField(e, L"NtStatus", 4, &status)))
             { candidateEnd.ntstatus = status; }
             uint64_t actual = 0;
+            if (manifest && ManifestField(e, L"ExtraInformation", start->width, start->width, &actual))
+            { candidateEnd.directoryExtra = actual; }
             if (Transfer(start->opcode) && candidateEnd.bytes >= 2 * start->width &&
                 FileIoField(e, L"ExtraInfo", start->width, &actual) && actual <= UINT32_MAX)
             { candidateEnd.transferred = actual; }
@@ -297,8 +323,7 @@ namespace etl_file_lifetime
     void DirectoryIndex::Observe(PEVENT_RECORD e, uint32_t ordinal)
     {
         const auto& h = e->EventHeader;
-        constexpr GUID kernelFile = {0xedd08927,0x9cc4,0x4e65,{0xb9,0x70,0xc2,0x56,0x0f,0xb5,0xc2,0x89}};
-        if (IsEqualGUID(h.ProviderId, kernelFile)) { ObserveManifest(e, ordinal); return; }
+        if (IsEqualGUID(h.ProviderId, KernelFile)) { ObserveManifest(e, ordinal); return; }
         const auto op = h.EventDescriptor.Opcode;
         if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || (op != 64 && op != 77)) { return; }
         if (op == 77) { ++classicNotifications; }
@@ -414,8 +439,61 @@ namespace etl_file_lifetime
         openPacket.Observe(e, n, packet);
     }
 
+    void Study::ObserveManifest(Pass pass, PEVENT_RECORD e, uint32_t n)
+    {
+        const auto& h = e->EventHeader;
+        const auto& d = h.EventDescriptor;
+        const auto width = ManifestWidth(h);
+        if (pass == Pass::Select && n == manifestOrdinal)
+        {
+            if (!width || d.Id != 25 || d.Version != 1 || d.Opcode) { return; }
+            uint64_t packet = 0, object = 0;
+            uint32_t tid = 0, length = 0, info = 0;
+            if (!ManifestField(e, L"Irp", 0, width, &packet) || !packet || !ManifestField(e, L"FileObject", width, width, &object) ||
+                !object || !ManifestField(e, L"IssuingThreadId", 3*width, 4, &tid) || !tid ||
+                !ManifestField(e, L"Length", 3*width+4, 4, &length) || !ManifestField(e, L"InfoClass", 3*width+8, 4, &info)) { return; }
+            manifestStart.Capture(e, n);
+            manifestStart.width = width;
+            manifestStart.packet = packet;
+            manifestStart.object = object;
+            manifestStart.tid = tid;
+            manifestStart.requested = length;
+            manifestInfo = info;
+            return;
+        }
+        if (pass != Pass::Packets || !manifestStart.number || e->BufferContext.LoggerId != operation.logger) { return; }
+        if (!manifestHistory.start)
+        {
+            manifestPair = decoded && operation.opcode == 77 && !manifestStart.digest.empty() && manifestStart.logger == operation.logger &&
+                manifestStart.width == operation.width && manifestStart.packet == operation.packet && manifestStart.object == operation.object &&
+                manifestStart.tid == operation.tid && manifestStart.requested == operation.requested && manifestInfo == infoClass;
+            if (!manifestPair) { return; }
+            manifestHistory.start = &manifestStart;
+        }
+        if (width != operation.width || d.Opcode || d.Version > 1) { manifestHistory.Opaque(e, n); return; }
+        if (d.Id == 10 || d.Id == 11)
+        {
+            uint64_t key = 0;
+            std::wstring digest;
+            if (d.Version == 0 && ManifestField(e, L"FileKey", 0, width, &key) &&
+                std::wcscmp(ReadSpelling(e, L"FileName", width, digest, true), L"observed") == 0) { return; }
+            manifestHistory.Opaque(e, n);
+            return;
+        }
+        uint64_t packet = 0;
+        const ULONG offset = d.Id == 15 || d.Id == 16 ? 8 : 0;
+        if (d.Id < 12 || d.Id > 34 || (d.Id == 24 && d.Version != 0) || (d.Id >= 31 && d.Version != 1) ||
+            !ManifestField(e, L"Irp", offset, width, &packet) || !packet)
+        { manifestHistory.Opaque(e, n); return; }
+        // A path is supplementary to its operation. A matching path during a directory
+        // notification would still be a competing use of the packet.
+        if (d.Id >= 26 && d.Id <= 28 && !manifestHistory.awaitingEnd) { return; }
+        manifestHistory.Observe(e, n, packet, true);
+    }
+
     void Study::Observe(Pass pass, PEVENT_RECORD e, uint32_t n)
     {
+        if (manifestOrdinal && IsEqualGUID(e->EventHeader.ProviderId, KernelFile)) { ObserveManifest(pass, e, n); return; }
         if (pass == Pass::Select) { Select(e, n); return; }
         const auto& h = e->EventHeader;
         if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || e->BufferContext.LoggerId != operation.logger) { return; }
@@ -441,6 +519,11 @@ namespace etl_file_lifetime
     bool Study::HasDirectoryCompletion() const
     {
         return directoryMode && decoded && !unplacedPackets && std::wcscmp(ioPacket.Status(), L"completed") == 0;
+    }
+
+    bool Study::HasManifestCompletion() const
+    {
+        return manifestPair && std::wcscmp(manifestHistory.Status(), L"completed") == 0;
     }
 
     const wchar_t* Study::Result(bool sourceCovered) const
@@ -480,6 +563,13 @@ namespace etl_file_lifetime
             details += L",\"file_record_types\":{\"names\":" + std::to_wstring(typedNames) + L",\"paths\":" + std::to_wstring(typedPaths) +
                 L",\"maps\":" + std::to_wstring(typedMaps) + L",\"unresolved_opcode\":" + Number(unresolvedOpcode) +
                 L",\"unresolved_version\":" + Number(unresolvedVersion) + L",\"competing_opcode\":" + Number(competingOpcode) + L"}";
+        }
+        if (manifestOrdinal)
+        {
+            details += L",\"manifest_directory_packet\":{\"selected_record\":" + std::to_wstring(manifestOrdinal) +
+                L",\"same_request_fields\":" + (manifestPair ? L"true" : L"false") + L",\"issue\":" + manifestStart.Json() +
+                L",\"history\":" + manifestHistory.Json(sourceCovered, 0) + L",\"completion_extra\":" +
+                (sourceCovered && HasManifestCompletion() ? Count(manifestHistory.candidateEnd.directoryExtra) : L"null") + L"}";
         }
         return details + L",\"lifetime_status\":" + Quote(Result(sourceCovered)) + L",\"selection_status\":" + Quote(selection) +
             L",\"file_start\":" + operation.Json() + L",\"boundary_status\":" + Quote(boundaries) +

@@ -2165,10 +2165,11 @@ namespace
         return WriteCapabilityJson(report) ? (status == L"read" ? 0 : 1) : 2;
     }
 
-    int ReadFileLifetime(const std::wstring& path, const std::wstring& pin, uint32_t selected, const std::wstring& expected, bool directory, bool typed)
+    int ReadFileLifetime(const std::wstring& path, const std::wstring& pin, uint32_t selected, const std::wstring& expected,
+        bool directory, bool typed, uint32_t manifest)
     {
         using etl_file_lifetime::Pass;
-        etl_file_lifetime::Study study(selected, directory, typed);
+        etl_file_lifetime::Study study(selected, directory, typed, manifest);
         std::optional<etl_file_lifetime::DirectoryDispatch> dispatch;
         etl_profile::SavedEtlInput input;
         DWORD error = ERROR_SUCCESS;
@@ -2219,7 +2220,8 @@ namespace
         const bool covered = sourceStatus == L"read";
         const auto status = study.Result(covered);
         const bool packet = covered && study.HasDirectoryCompletion();
-        const auto schema = typed ? L"kn.etl_typed_directory_request.v1" : directory ? L"kn.etl_directory_request.v1" : L"kn.etl_file_lifetime.v1";
+        const auto schema = manifest ? L"kn.etl_manifest_directory_request.v1" : typed ? L"kn.etl_typed_directory_request.v1" :
+            directory ? L"kn.etl_directory_request.v1" : L"kn.etl_file_lifetime.v1";
         std::wstring report = L"{\"schema\":" + Quote(schema) + L",\"source_status\":" + Quote(sourceStatus) +
             L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"expected_source_sha256\":" + Quote(pin) +
             L",\"source_bytes\":" + (opened ? std::to_wstring(input.File.Bytes()) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
@@ -2236,13 +2238,13 @@ namespace
         {
             const auto hash = etl_profile::ReportFileSha256(report);
             matched = !hash.empty() && hash == expected;
-            report = L"{\"schema\":" + Quote(typed ? L"kn.etl_typed_directory_request_replay.v1" :
+            report = L"{\"schema\":" + Quote(manifest ? L"kn.etl_manifest_directory_request_replay.v1" : typed ? L"kn.etl_typed_directory_request_replay.v1" :
                 directory ? L"kn.etl_directory_request_replay.v1" : L"kn.etl_file_lifetime_replay.v1") +
                 L",\"status\":" + Quote(matched ? L"matched" : L"mismatch") +
                 L",\"source_status\":" + Quote(sourceStatus) + L",\"lifetime_status\":" + Quote(status) +
                 L",\"expected_page_sha256\":" + Quote(expected) + L",\"page_sha256\":" + (hash.empty() ? L"null" : Quote(hash)) + L"}";
         }
-        const bool qualified = directory ? packet : std::wcscmp(status, L"bracketed") == 0;
+        const bool qualified = manifest ? covered && study.HasManifestCompletion() : directory ? packet : std::wcscmp(status, L"bracketed") == 0;
         return WriteCapabilityJson(report) ? (matched && qualified ? 0 : 1) : 2;
     }
 }
@@ -2259,15 +2261,23 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
         try { return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return ReadDirectoryIndex(args[0], pin, selected, actor); }, true); }
         catch (const std::bad_alloc&) { return 2; }
     }
-    if ((args.size() != 5 && args.size() != 7) || args[0].empty() || args[1] != L"--sha256" ||
+    if ((args.size() != 5 && args.size() != 7 && args.size() != 9) || args[0].empty() || args[1] != L"--sha256" ||
         !etl_profile::NormalizeDigest(args[2], pin) ||
         (args[3] != L"--record" && args[3] != L"--directory-record" && args[3] != L"--typed-directory-record") ||
-        !Decimal(args[4], MaxRecords, selected) || !selected ||
-        (args.size() == 7 && (args[5] != L"--check-page" || !etl_profile::NormalizeDigest(args[6], expected)))) { return 2; }
+        !Decimal(args[4], MaxRecords, selected) || !selected) { return 2; }
+    uint32_t manifest = 0;
+    size_t next = 5;
+    if (args.size() > next && args[next] == L"--manifest-start")
+    {
+        if (args[3] != L"--typed-directory-record" || !Decimal(args[next+1], MaxRecords, manifest) || !manifest || manifest == selected) { return 2; }
+        next += 2;
+    }
+    if (args.size() != next && (args.size() != next+2 || args[next] != L"--check-page" ||
+        !etl_profile::NormalizeDigest(args[next+1], expected))) { return 2; }
     try
     {
         return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] {
-            return ReadFileLifetime(args[0], pin, selected, expected, args[3] != L"--record", args[3] == L"--typed-directory-record");
+            return ReadFileLifetime(args[0], pin, selected, expected, args[3] != L"--record", args[3] == L"--typed-directory-record", manifest);
         }, true);
     }
     catch (const std::bad_alloc&) { return 2; }

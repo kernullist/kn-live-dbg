@@ -21,6 +21,7 @@ internal static class TraceEventSwitchTest
             { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
             if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
             if (args.Length == 3 && args[1] == "--file-lifetime") { return FileLifetimeEvidence.Run(args[0], args[2]); }
+            if (args.Length == 3 && args[1] == "--manifest-notification") { return FileLifetimeEvidence.ManifestNotification(args[0], args[2]); }
             if (args.Length == 4 && args[1] == "--rename-threads")
             {
                 int issuer, actor;

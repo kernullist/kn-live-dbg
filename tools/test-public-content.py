@@ -84,6 +84,7 @@ class PublicContentTests(unittest.TestCase):
     def test_private_etl_directory_request(self):
         rows = (dict(schema="kn.etl_directory_request.v1"), dict(schema="kn.etl_directory_request_replay.v1"),
                 dict(schema="kn.etl_typed_directory_request.v1"), dict(schema="kn.etl_typed_directory_request_replay.v1"),
+                dict(schema="kn.etl_manifest_directory_request.v1"), dict(schema="kn.etl_manifest_directory_request_replay.v1"),
                 dict(pattern_utf16le="6100"), dict(pattern_sha256="ab"*32),
                 dict(completion_header_tid=7, completion_header_pid=8), dict(issuer_dispatch={}, request_completion_observed=True),
                 dict(completion_extra_info="1", request_elapsed_qpc="10"), dict(ready_header_tid=7, ready_header_pid=8),
@@ -108,7 +109,8 @@ class PublicContentTests(unittest.TestCase):
             "thread_study", "thread_capture_receipt", "thread_receipt"))
         rows.extend((dict(schema="kn.io_basic_rename_capture.v1"), dict(schema="kn.io_basic_rename_comparison.v1"),
                      dict(schema="kn.io_basic_rename_trace_comparison.v1"),
-                     dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}),
+                     dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}), dict(native_outcomes=[]),
+                     dict(manifest_directory_packet={}), dict(kernel_manifest_request={}),
                      dict(rename_reference={}, notify_information_class=2), dict(thread_reference="12", file_reference="16")))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

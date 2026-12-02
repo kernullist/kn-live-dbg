@@ -224,6 +224,54 @@ def manifest_rename(note, ctx, binding, index):
     return result
 
 
+def distinct_native_outcomes(ctx):
+    winner, other = ctx["selected_generation"], 3-ctx["selected_generation"]
+    samples = ctx["outcomes"]
+    results = [(r["generation"], r["ok"], r["error"], r["returned"]) for r in samples if r["kind"] == "result"]
+    cancels = [(r["generation"], r["ok"]) for r in samples if r["kind"] == "cancel"]
+    return (len(results) == 2 and (winner, True, None, ctx["returned"]) in results and (other, False, 995, None) in results and
+            cancels == [(other, True)] and [r["kind"] for r in samples if r["generation"] == other] == ["cancel", "result"])
+
+
+def manifest_packets(note, ctx, binding, pairs, submissions):
+    result = dict(status="manifest_packet_unqualified", requests=[], selected_generation=None)
+    calls = submissions["calls"]
+    if len(pairs) != 2 or len(calls) != 2 or not note["directory_names"] or not distinct_native_outcomes(ctx):
+        return result
+    names = source_names(note["directory_names"])
+    held = ctx["actor"]["parent_final"]["final_name_utf16le"]
+    if not held or names.get("dos", (None, None))[1] != sha(bytes.fromhex(held)):
+        return result
+    aliases = {v[1] for v in names.values()}
+    first, last = binding["open_record"], binding["close_record"]
+    for call, (classic, page) in zip(calls, pairs):
+        record = call["manifest_record"]
+        bundle = page.get("manifest_directory_packet")
+        if not call["classic_record"] or call["classic_record"]["record_ordinal"] != classic["record_ordinal"] or not record or not bundle:
+            return result
+        issue, history = bundle["issue"], bundle["history"]
+        end = history["candidate_end"]
+        if (page["source_status"] != "read" or not bundle["same_request_fields"] or bundle["selected_record"] != record["record_ordinal"] or
+                not issue or any(issue[k] != record[k] for k in ("record_ordinal", "issuing_tid", "raw_timestamp", "logger_id", "payload_sha256")) or
+                history["packet_status"] != "completed" or not end or history["start_record"] != issue["record_ordinal"] or
+                issue["logger_id"] != first["logger_id"] or end["logger_id"] != first["logger_id"] or
+                not first["record_ordinal"] < issue["record_ordinal"] < end["record_ordinal"] < last["record_ordinal"] or
+                page["boundary_status"] != "candidate_interval" or page["open_path_status"] != "observed"):
+            return result
+        selected = call["generation"] == ctx["selected_generation"]
+        on_path = sha(bytes.fromhex(page["open_path_utf16le"])) in aliases
+        if (on_path != selected or end["ntstatus"] != (0 if selected else 0xc0000120) or
+                not int(issue["raw_timestamp"]) < ctx["wait_begin"] or
+                (selected and not ctx["rename_begin"] <= int(end["raw_timestamp"]) <= ctx["wait_return"])):
+            return result
+        result["requests"].append(dict(generation=call["generation"], issue=issue, completion=end,
+                                        classic_issue=classic["record_ordinal"], classic_open=page["create_record"],
+                                        open_path_matches=on_path, classic_open_status=page["open_completion"]["packet_status"],
+                                        extra_matches_returned_bytes=(bundle["completion_extra"] == str(ctx["returned"])) if selected else None))
+    result.update(status="completed_directory_notification", selected_generation=ctx["selected_generation"], native_outcomes=ctx["outcomes"])
+    return result
+
+
 def packet_match(note, ctx, binding, pairs, submissions=None):
     if not note["directory_names"]:
         return "directory_names_unavailable", None
@@ -262,15 +310,9 @@ def packet_match(note, ctx, binding, pairs, submissions=None):
             # Both successful opens bracket their operations. The held path identifies exactly one;
             # separate, opposite terminal results provide a second assignment independent of the clock.
             winner, other = ctx["selected_generation"], 3-ctx["selected_generation"]
-            samples = ctx["outcomes"]
-            results = [(r["generation"], r["ok"], r["error"], r["returned"]) for r in samples if r["kind"] == "result"]
-            cancels = [(r["generation"], r["ok"]) for r in samples if r["kind"] == "cancel"]
-            cancel_first = [r["kind"] for r in samples if r["generation"] == other] == ["cancel", "result"]
             codes = [(r["generation"], (p["io_completion"]["candidate_end"] or {}).get("ntstatus"))
                      for r, (_, p) in zip(calls, pairs) if p["request_completion_observed"]]
-            if (not cancel_first or len(results) != 2 or (winner, True, None, ctx["returned"]) not in results or
-                    (other, False, 995, None) not in results or
-                    cancels != [(other, True)] or sorted(codes) != sorted([(winner, 0), (other, 0xc0000120)])):
+            if not distinct_native_outcomes(ctx) or sorted(codes) != sorted([(winner, 0), (other, 0xc0000120)]):
                 return "kernel_submission_unqualified", None
             basis = "held_path_and_distinct_outcomes"
     if (not page["request_completion_observed"] or not end or end["ntstatus"] != 0 or

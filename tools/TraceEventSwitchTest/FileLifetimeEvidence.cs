@@ -137,6 +137,51 @@ internal static class FileLifetimeEvidence
         return 0;
     }
 
+    internal static int ManifestNotification(string path, string time)
+    {
+        long wanted;
+        if (!long.TryParse(time, NumberStyles.None, CultureInfo.InvariantCulture, out wanted) || wanted <= 0) { return 2; }
+        var provider = new Guid("edd08927-9cc4-4e65-b970-c2560fb5c289");
+        int matches = 0, conflicts = 0, width = 0;
+        ulong packet = 0;
+        string issue = null, end = null;
+        uint? status = null;
+        long? endTick = null;
+        using (var source = new ETWTraceEventSource(path))
+        {
+            source.AllEvents += e =>
+            {
+                if (e.ProviderGuid != provider) { return; }
+                int id = (int)e.ID;
+                long tick = Tick(e);
+                byte[] bytes = e.EventData();
+                if (id == 25 && e.Version == 1 && tick == wanted)
+                {
+                    ++matches;
+                    width = e.PointerSize;
+                    if ((width != 4 && width != 8) || bytes.Length < 3*width+16) { throw new InvalidDataException(); }
+                    packet = width == 8 ? BitConverter.ToUInt64(bytes, 0) : BitConverter.ToUInt32(bytes, 0);
+                    issue = Digest(bytes, 0, bytes.Length);
+                    return;
+                }
+                if (matches != 1 || end != null || id == 10 || id == 11) { return; }
+                int offset = id == 15 || id == 16 ? 8 : 0;
+                if (id < 12 || id > 34 || e.Version > 1 || e.PointerSize != width || bytes.Length < offset+width)
+                { ++conflicts; return; }
+                ulong key = width == 8 ? BitConverter.ToUInt64(bytes, offset) : BitConverter.ToUInt32(bytes, offset);
+                if (key != packet) { return; }
+                if (id != 24 || e.Version != 0 || bytes.Length < 2*width+4) { ++conflicts; return; }
+                end = Digest(bytes, 0, bytes.Length);
+                status = BitConverter.ToUInt32(bytes, 2*width);
+                endTick = tick;
+            };
+            if (!source.Process() || source.EventsLost != 0) { return 1; }
+        }
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        Console.WriteLine(json.Serialize(new { matches, issue, end, endTick, status, conflicts }));
+        return matches == 1 && packet != 0 ? 0 : 1;
+    }
+
     internal static int Run(string path, string selector)
     {
         string[] parts = selector.Split('@');

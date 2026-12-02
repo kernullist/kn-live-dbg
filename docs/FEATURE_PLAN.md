@@ -142,6 +142,13 @@ to its native event wait. Both file providers recorded zero directory
 notifications in these runs. Gate 2 still needs the notification IRP and
 the kernel signal that satisfied the wait. [Same-run kernel measurements](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
 
+In the follow-up API comparison, both providers recorded the two basic
+directory submissions in each Windows Server 2025 trace. Each record named
+the issuing thread and fell inside the corresponding native call. The two
+extended traces recorded zero notifications. Basic notification buffers
+contained the names and actions. The retained handles supplied the file
+and parent IDs. [API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

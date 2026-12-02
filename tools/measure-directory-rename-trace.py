@@ -85,8 +85,15 @@ def correlate(note, live, ctx, report, query, measure):
         for row in starts:
             n = row["record_ordinal"]
             typed = "submissions" in ctx
-            page, receipt = query(["--typed-directory-record" if typed else "--directory-record", str(n)])
+            arguments = ["--typed-directory-record" if typed else "--directory-record", str(n)]
             schema = "kn.etl_typed_directory_request.v1" if typed else "kn.etl_directory_request.v1"
+            if typed:
+                matches = [c["manifest_record"] for c in submissions["calls"] if c["classic_record"] and
+                           c["classic_record"]["record_ordinal"] == n and c["manifest_record"]]
+                if len(matches) == 1:
+                    arguments.extend(["--manifest-start", str(matches[0]["record_ordinal"])])
+                    schema = "kn.etl_manifest_directory_request.v1"
+            page, receipt = query(arguments)
             check(not page or (page["schema"] == schema and page["requested_file_start"] == n),
                   "directory reader selected a different record")
             report["directory_readers"].append(dict(record=n, reader=receipt,
@@ -98,7 +105,10 @@ def correlate(note, live, ctx, report, query, measure):
             if page:
                 if typed:
                     report["directory_readers"][-1]["file_record_types"] = page["file_record_types"]
+                    report["directory_readers"][-1]["manifest_directory_packet"] = page.get("manifest_directory_packet")
                 pairs.append((row, page))
+    if submissions is not None:
+        report["kernel_manifest_request"] = proof.manifest_packets(note, ctx, binding, pairs, submissions)
     status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)
     if packet and wake["span"]:
@@ -111,7 +121,11 @@ def correlate(note, live, ctx, report, query, measure):
                     processor=source["processor"], ready_record=ready["record_ordinal"],
                     also_rename_caller=(source["completion_header_pid"], source["completion_header_tid"]) ==
                                        (live["actor"]["pid"], live["actor"]["tid"]))
-    return "kernel_wait_and_request_observed" if packet and wake["span"] else "kernel_evidence_partial"
+    if packet and wake["span"]:
+        return "kernel_wait_and_request_observed"
+    if wake["span"] and (report.get("kernel_manifest_request") or {}).get("status") == "completed_directory_notification":
+        return "kernel_wait_and_manifest_request_observed"
+    return "kernel_evidence_partial"
 
 
 def replay(args, folder):
@@ -141,7 +155,8 @@ def replay(args, folder):
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
             live, ctx = proof.context(package, note["capture_sha256"])
             if package["schema"] == "kn.io_basic_rename_capture.v1":
-                report.update(schema="kn.io_basic_rename_trace_comparison.v1", notification_api="ReadDirectoryChangesW", basic_submissions=None)
+                report.update(schema="kn.io_basic_rename_trace_comparison.v1", notification_api="ReadDirectoryChangesW",
+                              basic_submissions=None, kernel_manifest_request=None)
             report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
             reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
             if ctx is not None and note["etl_sha256"]:

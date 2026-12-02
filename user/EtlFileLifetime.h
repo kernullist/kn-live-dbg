@@ -35,7 +35,7 @@ namespace etl_file_lifetime
         bool seenStart = false, awaitingEnd = false, checkExtraEnd = false, clockConflict = false;
 
         void Opaque(PEVENT_RECORD e, uint32_t n);
-        void Observe(PEVENT_RECORD e, uint32_t n, uint64_t packet);
+        void Observe(PEVENT_RECORD e, uint32_t n, uint64_t packet, bool manifest = false);
         const wchar_t* Status() const;
         std::wstring Json(bool covered, uint32_t unplaced) const;
     private:
@@ -56,14 +56,15 @@ namespace etl_file_lifetime
     class Study
     {
     public:
-        explicit Study(uint32_t selected, bool directory = false, bool typed = false) :
-            requested(selected), directoryMode(directory), typedDirectory(typed) {}
+        explicit Study(uint32_t selected, bool directory = false, bool typed = false, uint32_t manifest = 0) :
+            requested(selected), directoryMode(directory), typedDirectory(typed), manifestOrdinal(manifest) {}
         Study(const Study&) = delete;
         Study& operator=(const Study&) = delete;
         void Observe(Pass pass, PEVENT_RECORD e, uint32_t n);
         void ChooseBoundaries();
         bool HasOperation() const { return decoded; }
         bool HasDirectoryCompletion() const;
+        bool HasManifestCompletion() const;
         const Record& Operation() const { return operation; }
         const Record& Completion() const { return ioPacket.candidateEnd; }
         const wchar_t* Result(bool sourceCovered) const;
@@ -71,6 +72,11 @@ namespace etl_file_lifetime
     private:
         uint32_t requested, matches = 0, unplacedBoundaries = 0, unplacedPackets = 0, opaquePackets = 0;
         bool directoryMode, typedDirectory;
+        uint32_t manifestOrdinal;
+        Record manifestStart;
+        std::optional<uint32_t> manifestInfo;
+        PacketHistory manifestHistory;
+        bool manifestPair = false;
         uint32_t typedNames = 0, typedPaths = 0, typedMaps = 0;
         std::optional<uint32_t> unresolvedOpcode, unresolvedVersion, competingOpcode;
         std::optional<uint32_t> infoClass, fileIndex;
@@ -90,6 +96,7 @@ namespace etl_file_lifetime
         void Boundary(PEVENT_RECORD e, uint32_t n);
         void Packets(PEVENT_RECORD e, uint32_t n);
         bool ReadOtherFileRecord(PEVENT_RECORD e, uint32_t n);
+        void ObserveManifest(Pass pass, PEVENT_RECORD e, uint32_t n);
         void ReadOpenPath(PEVENT_RECORD e);
         const wchar_t* CleanupPosition(bool covered) const;
     };

@@ -132,7 +132,8 @@ DISK_REQUEST_SCHEMA = "kn.traceprocessor_disk_requests.v1"
 FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1",
                           "kn.etl_file_name_records.v1", "kn.etl_file_lifetime.v1", "kn.etl_file_lifetime_replay.v1",
                           "kn.etl_directory_request.v1", "kn.etl_directory_request_replay.v1",
-                          "kn.etl_typed_directory_request.v1", "kn.etl_typed_directory_request_replay.v1")
+                          "kn.etl_typed_directory_request.v1", "kn.etl_typed_directory_request_replay.v1",
+                          "kn.etl_manifest_directory_request.v1", "kn.etl_manifest_directory_request_replay.v1")
 FAULT_QUERY_SCHEMAS = ("kn.etl_hard_faults.v1", "kn.etl_hard_faults.v2", "kn.etl_hard_faults.v3", "kn.etl_activity_markers.v1",
                        "kn.etl_activity_comparison.v1", "kn.etl_activity_comparison_receipt.v1",
                        "kn.etl_activity_comparison.v2", "kn.etl_activity_comparison_receipt.v2", "kn.traceprocessor_activity_rows.v1")
@@ -214,7 +215,8 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"open_marker"', '"close_marker"', '"directory_names"', '"kernel_dispatcher_object"', '"completion_and_ready_context"',
                      '"clock_offset_bounds"', '"directory_notifications"', '"scheduler_readers"', '"index_coverage"',
                      '"file_path_sha256"', '"manifest_records"', '"kernel_rename"',
-                     '"basic_submissions"', '"submit_begin_qpc"', '"submit_return_qpc"',
+                     '"basic_submissions"', '"submit_begin_qpc"', '"submit_return_qpc"', '"native_outcomes"',
+                     '"manifest_directory_packet"', '"kernel_manifest_request"',
                      '"created_event"', '"operation_event"', '"checked_event"', '"witness_handle"', '"wait_input"', '"same_as_wait_inputs"',
                      '"comparison_win32"', '"event_witness"', '"interior_clear_probe"', '"sole_signaled_at_return"', '"waiting_with_in_call_signals"', '"wait_return_qpc"',
                      '"first_clear"', '"event_qpc_frequency"', '"wait_result"',
@@ -270,7 +272,8 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("open_marker", "close_marker"), ("directory_names", "actor_tid"), ("completion_and_ready_context",), ("kernel_dispatcher_object",),
     ("clock_offset_bounds",), ("directory_notifications",), ("scheduler_readers",), ("index_coverage", "directory_readers"),
     ("file_path_sha256",), ("manifest_records",), ("kernel_rename",),
-    ("basic_submissions",), ("submit_begin_qpc",), ("submit_return_qpc",),
+    ("basic_submissions",), ("submit_begin_qpc",), ("submit_return_qpc",), ("native_outcomes",),
+    ("manifest_directory_packet",), ("kernel_manifest_request",),
     ("rename_actor_sha256",), ("rename_reference", "notify_information_class"),
     ("operation_event",), ("created_event",), ("checked_event",), ("witness_handle",), ("wait_input",),
     ("same_as_wait_inputs",), ("comparison_win32",), ("event_witness", "generations"), ("interior_clear_probe", "prior_signal_probe"),

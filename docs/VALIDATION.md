@@ -4052,6 +4052,49 @@ bytes. Only the extended buffer contained file and parent IDs. Both
 layouts also passed the Unicode wait-all and pinned replay checks.
 [Capture options](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename) · [Independent observer](../tools/ntfs-rename-oracle.cpp)
 
+On Windows Server 2025, the first comparison stopped after the second
+extended capture failed trace qualification. The application had received
+both notifications. The log did not record which qualification failed.
+Subsequent comparisons recorded the stop result, buffers and loss counters
+for each trial. [First comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46903546936)
+
+The next four captures completed with zero lost events and file buffers.
+The held rename path and the waiting thread's switch-out, ReadyThread and
+dispatch matched the application in all four. Native ETW and Microsoft
+TraceEvent agreed on the selected records and original payloads.
+[Four captures on 2026-12-02 UTC](https://github.com/kernullist/kn-live-dbg/actions/runs/46905750628)
+
+| API and selected directory | ETL buffers | Matched classic file records | Matched manifest records | Notifications in the whole ETL, classic / manifest |
+| --- | ---: | ---: | ---: | ---: |
+| Extended, first | 50 | 439 | 4 | 0 / 0 |
+| Extended, second | 94 | 419 | 4 | 0 / 0 |
+| Basic, first | 48 | 421 | 6 | 2 / 2 |
+| Basic, second | 42 | 418 | 6 | 2 / 2 |
+
+Each of the four basic submissions contained one classic DirNotify and
+one manifest DirNotify on the issuing thread. The classic reader found
+an OpEnd candidate with NTSTATUS 0 for each renamed directory and
+`0xC0000120` for the other directory. Its packet check detected an
+intervening file record and withheld completion. This run failed the
+strict packet check in both basic trials.
+
+In a further four captures, the typed classic reader validated eleven
+path operations in the first basic ETL and nine in the second. All four
+notification intervals still contained opcode 84, version 3, whose
+layout was unavailable. Microsoft TraceEvent independently reproduced
+both candidate status codes and payloads. The first and last file opens
+allowed clock offsets under which the notification could fall outside its
+submission. The classic packet and clock-only checks remained unqualified.
+[Typed classic comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46909822950)
+
+The separate typed reader checked 27,307 file-name records and seven path
+operations in the archived scheduler trace. The previously confirmed
+directory requests at records 2371 and 549878 still reproduced. Record
+550117 still had an unresolved opcode 84, version 3 between the request
+and its candidate end. The saved application regression set reproduced
+84 reports byte for byte, four rejected inputs and two pinned trace reports.
+The local Windows 11 token returned Win32 5 at session start.
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
