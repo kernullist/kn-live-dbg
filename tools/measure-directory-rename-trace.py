@@ -1,0 +1,214 @@
+"""Capture and replay Windows kernel I/O and scheduler records for a controlled NTFS rename."""
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
+import io_rename_evidence as rename
+import io_rename_trace_evidence as proof
+import io_wait_study as study
+from owned_module_benchmark import check, encoded, publish_new, sha
+from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
+
+
+def safe_sinks(folder=None):
+    operands = list(sys.argv[1:])
+    if folder is not None and folder.is_dir():
+        # Redirection can be a hard link to an internal input, including one
+        # which cannot be decoded. Guard these before emitting diagnostics.
+        operands.extend(str(folder/name) for name in ("session.json", "owner.json", "started.json", "rename.json"))
+        for i, p in enumerate(folder.glob("scheduler-*.etl")):
+            if i >= 64:
+                return False
+            operands.append(str(p))
+    return outputs_safe(operands)
+
+
+def read_document(files, stack, path, pin, limit):
+    stream = stack.enter_context(files.hold(path))
+    check(outputs_safe(sys.argv[1:], stream), "output aliases a capture source")
+    raw = stream.read(limit+1)
+    check(len(raw) <= limit and sha(raw) == pin, "capture extent or SHA-256 mismatch")
+    return study.decode(raw)
+
+
+def read_page(exe, image, etl, pin, args, files, work):
+    attempt = run_reader(exe, ["--etl-file-lifetime", str(etl), "--sha256", pin, *args], work, 60000, 2*MIB, files, image)
+    receipt = reader_receipt(attempt)
+    data, intact = original(attempt["stdout"], 2*MIB)
+    if (not intact or not data or receipt["stderr_bytes"] or receipt["image_binding"] != study.MATCHED or
+            receipt["state"] != "exited" or receipt["exit_code"] not in (0, 1)):
+        return None, receipt
+    page = study.decode(data)
+    check(page["source_sha256"] == pin, "reader opened a different trace")
+    return page, receipt
+
+
+def correlate(note, live, ctx, report, query, measure):
+    if (not note["cleanup"] or note["cleanup"]["final_query_win32"] != 4201 or note["cleanup"]["stop_win32"] != 0 or
+            note["cleanup"]["events_lost"] or note["cleanup"]["file_buffers_lost"] or not note["cleanup"]["buffers_written"]):
+        return "trace_cleanup_or_loss_unqualified"
+    pid, tid = ctx["issuer"]["pid"], ctx["issuer"]["tid"]
+    index, report["index_reader"] = query(["--directory-threads", str(tid), str(note["actor_tid"])])
+    if not index:
+        return "directory_index_unavailable"
+    check(index["schema"] == "kn.etl_directory_threads.v1" and (index["issuer_tid"], index["actor_tid"]) ==
+          (tid, note["actor_tid"]), "directory index selected different threads")
+    report["index_coverage"] = dict(source_status=index["source_status"], coverage=index["coverage"],
+                                    matching_records=index["matching_records"], unplaced_records=index["unplaced_records"])
+    relation, binding = proof.anchor(note, ctx, index)
+    report["run_relation"], report["run_evidence"] = relation, binding
+    if binding is None:
+        return relation
+    scheduling = measure((pid, tid))
+    report["scheduler_readers"] = scheduling["pages"]
+    report["kernel_wait"] = wake = proof.kernel_wait(binding, ctx, scheduling)
+    first, last = binding["open_record"]["record_ordinal"], binding["close_record"]["record_ordinal"]
+    starts = [r["event"] for r in index["records"] if r["event"]["opcode"] == 77 and
+              r["event"]["issuing_tid"] == tid and first < r["event"]["record_ordinal"] < last]
+    report["directory_notifications"] = starts
+    pairs = []
+    if len(starts) == 2:
+        for row in starts:
+            n = row["record_ordinal"]
+            page, receipt = query(["--directory-record", str(n)])
+            check(not page or (page["schema"] == "kn.etl_directory_request.v1" and page["requested_file_start"] == n),
+                  "directory reader selected a different record")
+            report["directory_readers"].append(dict(record=n, reader=receipt,
+                lifetime=page["lifetime_status"] if page else None, packet=page["io_completion"]["packet_status"] if page else None,
+                open_packet=page["open_completion"]["packet_status"] if page else None,
+                boundaries=page["boundary_status"] if page else None, open_path=page["open_path_status"] if page else None,
+                unplaced_packets=page["unplaced_packet_records"] if page else None,
+                opaque_records=page["opaque_file_records"] if page else None))
+            if page:
+                pairs.append((row, page))
+    status, packet = proof.packet_match(note, ctx, binding, pairs)
+    report["kernel_request"] = dict(status=status, packet=packet)
+    if packet and wake["span"]:
+        dispatch = packet["dispatch"] or {}
+        source = dispatch.get("completion_context") or {}
+        ready = dispatch.get("last_ready") or {}
+        if (dispatch.get("completion_before_issuer_ready") is True and source.get("same_scheduled_thread_context") is True and
+                ready.get("record_ordinal") == wake["span"]["ready"]):
+            report["completion_and_ready_context"] = dict(pid=source["completion_header_pid"], tid=source["completion_header_tid"],
+                    processor=source["processor"], ready_record=ready["record_ordinal"],
+                    also_rename_caller=(source["completion_header_pid"], source["completion_header_tid"]) ==
+                                       (live["actor"]["pid"], live["actor"]["tid"]))
+    return "kernel_wait_and_request_observed" if packet and wake["span"] else "kernel_evidence_partial"
+
+
+def replay(args, folder):
+    files = WindowsFiles()
+    exe = local_path(args.exe)
+    file_pin, exe_pin = digest(args.session_sha256.lower()), digest(args.exe_sha256.lower())
+    check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
+    with ExitStack() as stack:
+        parents = set()
+        files.parents(stack, folder, parents)
+        files.parents(stack, exe.parent, parents)
+        image = stack.enter_context(files.hold(exe))
+        check(file_hash(image) == exe_pin, "reader SHA-256 mismatch")
+        note = read_document(files, stack, folder/"session.json", file_pin, 2*MIB)
+        uid = proof.validate_note(note)
+        owner = read_document(files, stack, folder/"owner.json", note["owner_sha256"], 4096)
+        check(owner == dict(schema=proof.PREFIX+"_owner.v1", session_id=uid.hex), "foreign session owner")
+        report = dict(schema=proof.PREFIX+"_comparison.v1", session_sha256=file_pin, reader_sha256=exe_pin,
+                      capture_sha256=note["capture_sha256"], etl_sha256=note["etl_sha256"], start_win32=note["start_win32"],
+                      cleanup=note["cleanup"], rename_relation=None, request_generation=None, native_wait_line=None,
+                      run_relation=None, run_evidence=None, index_reader=None, index_coverage=None, scheduler_readers=[],
+                      kernel_wait=None, directory_notifications=[], directory_readers=[], kernel_request=None,
+                      completion_and_ready_context=None, kernel_dispatcher_object=None, kernel_signaling_thread=None)
+        reason = "rename_capture_missing"
+        if note["capture_sha256"]:
+            package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
+            live, ctx = proof.context(package, note["capture_sha256"])
+            report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
+            reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
+            if ctx is not None and note["etl_sha256"]:
+                check(note["exe_sha256"] == study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])["collector_sha256"],
+                      "collector identity differs")
+                etl = folder/("scheduler-"+uid.hex+".etl")
+                trace = stack.enter_context(files.hold(etl))
+                pin = note["etl_sha256"]
+                size = os.fstat(trace.fileno()).st_size
+                check(outputs_safe(sys.argv[1:], trace) and 0 < size <= MAX_ETL and file_hash(trace) == pin, "trace extent, pin or alias invalid")
+                work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                measure_thread = runpy.run_path(str(HERE/"measure-scheduler-waits.py"))["measure_thread"]
+                def query(arguments):
+                    return read_page(exe, image, etl, pin, arguments, files, work)
+                def measure(root):
+                    return measure_thread(exe, image, etl, pin, size, root, files, work, 64, 16, dispatch=True)
+                reason = correlate(note, live, ctx, report, query, measure)
+                check(file_hash(trace) == pin, "trace changed during replay")
+        report["relation"] = reason
+        data = encoded(report)
+        matched = reason == "kernel_wait_and_request_observed"
+        if args.check_report:
+            state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
+        else:
+            dst = local_path(args.output)
+            files.parents(stack, dst.parent, parents)
+            publish_new(dst, lambda f: f.write(data))
+            state = "written"
+    return dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=reason, report_sha256=sha(data)), int(not matched or state == "mismatch")
+
+
+def main():
+    if not outputs_safe(sys.argv[1:]):
+        return 2
+    # argparse can write help or an error before parsing the source directory.
+    for i, word in enumerate(sys.argv[1:], 1):
+        value = word.partition("=")[2] if word.startswith("--directory=") else (sys.argv[i+1] if word == "--directory" and i+1 < len(sys.argv) else None)
+        if value is not None:
+            try:
+                if not safe_sinks(local_path(value)):
+                    return 2
+            except (OSError, ValueError):
+                return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    new = modes.add_parser("capture", allow_abbrev=False)
+    saved = modes.add_parser("replay", allow_abbrev=False)
+    clean = modes.add_parser("cleanup", allow_abbrev=False)
+    for sub in (new, saved, clean):
+        sub.add_argument("--directory", required=True)
+    for sub in (new, saved):
+        sub.add_argument("--exe", required=True)
+        sub.add_argument("--exe-sha256", required=True)
+    new.add_argument("--slot", type=int, choices=(1, 2), default=2)
+    new.add_argument("--wait-ms", type=int, default=1200)
+    saved.add_argument("--session-sha256", required=True)
+    dest = saved.add_mutually_exclusive_group(required=True)
+    dest.add_argument("--output")
+    dest.add_argument("--check-report")
+    clean.add_argument("--owner-sha256", required=True)
+    args = parser.parse_args()
+    folder = None
+    try:
+        check(os.name == "nt", "Windows ETW reader required")
+        folder = local_path(args.directory)
+        if not safe_sinks(folder):
+            return 2
+        if args.mode == "replay":
+            receipt, code = replay(args, folder)
+        elif args.mode == "capture":
+            from io_rename_trace_session import capture
+            receipt, code = capture(args)
+        else:
+            from mutex_scheduler_session import recover_session
+            receipt, code = recover_session(args, prefix=proof.PREFIX, enable_flags=proof.FLAGS)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        if safe_sinks(folder):
+            print("Invalid rename trace input or failed I/O.", file=sys.stderr)
+        return 2
+    return (write_result(encoded(receipt)) or code) if safe_sinks(folder) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

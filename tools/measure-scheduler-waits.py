@@ -27,7 +27,7 @@ def lease(stack, files, path, pin, parents, limit=None):
     return path, stream, size
 
 
-def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages):
+def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *, dispatch=False):
     spans, queries, omitted = [], [], Counter()
     view = dict(pid=root[0], tid=root[1], lifetimes=None, spans=spans, pages=queries, gaps=[], qpc_hz=None, log_mode=None)
     after = 0
@@ -101,7 +101,7 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
             and all(row["match_ordinal"] == n for n, row in enumerate(rows, after + 1)),
             "incomplete scheduler page",
         )
-        gaps = scheduler.scheduler_spans(page, root, spans, omitted)
+        gaps = scheduler.scheduler_spans(page, root, spans, omitted, dispatch=dispatch)
         if gaps:
             view["gaps"].extend(gaps)
             break

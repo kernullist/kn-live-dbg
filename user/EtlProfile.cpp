@@ -280,6 +280,19 @@ namespace
         catch (const std::bad_alloc&) { scan.budgetExceeded = true; scan.allocationFailed = true; }
     }
 
+    struct DirectoryIndexScan : TraceCounts
+    {
+        etl_file_lifetime::DirectoryIndex index;
+        bool allocationFailed = false;
+    };
+
+    void ObserveRecord(DirectoryIndexScan& scan, PEVENT_RECORD event)
+    {
+        if (scan.budgetExceeded) { return; }
+        try { scan.index.Observe(event, scan.records); }
+        catch (const std::bad_alloc&) { scan.budgetExceeded = true; scan.allocationFailed = true; }
+    }
+
     std::wstring PayloadHex(const unsigned char* bytes, size_t length)
     {
         static constexpr wchar_t hex[] = L"0123456789abcdef";
@@ -2066,7 +2079,14 @@ int RunEtlHardFaults(const std::vector<std::wstring>& args)
 
 namespace
 {
-    std::wstring FileLifetimeCoverage(const TRACE_LOGFILE_HEADER& h, const FileLifetimeScan& scan)
+    bool CompleteFileCoverage(const TRACE_LOGFILE_HEADER& h, const TraceCounts& scan)
+    {
+        return h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0 && !h.EventsLost && !h.BuffersLost && !scan.lossMarkers &&
+            scan.processedBuffers && etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, scan.processedBuffers) == BufferAccounting::Matched &&
+            !(h.LogFileMode & EVENT_TRACE_FILE_MODE_NEWFILE);
+    }
+
+    std::wstring FileLifetimeCoverage(const TRACE_LOGFILE_HEADER& h, const TraceCounts& scan)
     {
         const auto accounting = etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, scan.processedBuffers);
         return L"{\"records_seen\":" + std::to_wstring(scan.records) + L",\"buffers_processed\":" + std::to_wstring(scan.processedBuffers) +
@@ -2107,6 +2127,36 @@ namespace
             L",\"ready_header_pid\":" + (d.ready.at.record ? std::to_wstring(d.readyHeaderPid) : L"null") +
             L",\"ready_header_tid\":" + (d.ready.at.record ? std::to_wstring(d.readyHeaderTid) : L"null") +
             L",\"same_scheduled_thread_context\":" + (same ? L"true" : L"null") + ThreadPairJson(emitting, true) + L"}}";
+    }
+
+    int ReadDirectoryIndex(const std::wstring& path, const std::wstring& pin, uint32_t issuer, uint32_t actor)
+    {
+        DirectoryIndexScan scan{{}, {issuer, actor}};
+        etl_profile::SavedEtlInput input;
+        DWORD error = ERROR_SUCCESS;
+        const bool opened = input.Open(path, MaxBytes, &error);
+        std::wstring status = !opened ? L"source_unavailable" : input.File.Sha256 != pin ? L"digest_mismatch" : L"read";
+        std::wstring coverage = L"null";
+        if (status == L"read")
+        {
+            auto volumePath = input.PinnedVolumePath();
+            auto log = ConfigureLog(volumePath, scan);
+            Trace trace;
+            auto result = trace.OpenSingle(log);
+            if (!result.failure) { result = trace.ProcessPinned(input.File, volumePath, scan); }
+            coverage = FileLifetimeCoverage(log.LogfileHeader, scan);
+            if (result.failure) { status = scan.allocationFailed ? L"allocation_failed" : result.failure; error = result.win32; }
+            else if (!CompleteFileCoverage(log.LogfileHeader, scan) || scan.index.unplaced || scan.index.matches != scan.index.rows.size())
+            { status = L"partial"; }
+        }
+        std::wstring rows;
+        for (const auto& row : scan.index.rows) { if (!rows.empty()) { rows += L','; } rows += row; }
+        const auto report = L"{\"schema\":\"kn.etl_directory_threads.v1\",\"source_status\":" + Quote(status) +
+            L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
+            L",\"issuer_tid\":" + std::to_wstring(issuer) + L",\"actor_tid\":" + std::to_wstring(actor) +
+            L",\"coverage\":" + coverage + L",\"matching_records\":" + std::to_wstring(scan.index.matches) +
+            L",\"unplaced_records\":" + std::to_wstring(scan.index.unplaced) + L",\"records\":[" + rows + L"]}";
+        return WriteCapabilityJson(report) ? (status == L"read" ? 0 : 1) : 2;
     }
 
     int ReadFileLifetime(const std::wstring& path, const std::wstring& pin, uint32_t selected, const std::wstring& expected, bool directory)
@@ -2150,9 +2200,7 @@ namespace
                 else if (coverage != first) { sourceStatus = L"scan_mismatch"; break; }
                 const auto& h = log.LogfileHeader;
                 processors = h.NumberOfProcessors;
-                if (h.ReservedFlags != 1 || h.PerfFreq.QuadPart <= 0 || h.EventsLost || h.BuffersLost || scan.lossMarkers ||
-                    !scan.processedBuffers || etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, scan.processedBuffers) != BufferAccounting::Matched ||
-                    (h.LogFileMode & EVENT_TRACE_FILE_MODE_NEWFILE)) { sourceStatus = L"partial"; }
+                if (!CompleteFileCoverage(h, scan)) { sourceStatus = L"partial"; }
                 if (!study.HasOperation()) { break; }
                 if (pass == Pass::Boundaries) { study.ChooseBoundaries(); }
                 if (pass == Pass::Dispatch)
@@ -2196,6 +2244,14 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
 {
     uint32_t selected = 0;
     std::wstring pin, expected;
+    if (args.size() == 6 && args[3] == L"--directory-threads")
+    {
+        uint32_t actor = 0;
+        if (args[0].empty() || args[1] != L"--sha256" || !etl_profile::NormalizeDigest(args[2], pin) ||
+            !Decimal(args[4], UINT32_MAX, selected) || !selected || !Decimal(args[5], UINT32_MAX, actor) || !actor) { return 2; }
+        try { return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return ReadDirectoryIndex(args[0], pin, selected, actor); }, true); }
+        catch (const std::bad_alloc&) { return 2; }
+    }
     if ((args.size() != 5 && args.size() != 7) || args[0].empty() || args[1] != L"--sha256" ||
         !etl_profile::NormalizeDigest(args[2], pin) || (args[3] != L"--record" && args[3] != L"--directory-record") ||
         !Decimal(args[4], MaxRecords, selected) || !selected ||

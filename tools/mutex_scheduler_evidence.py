@@ -26,7 +26,7 @@ def generation(lifetimes, pid, tid, first, last, logger):
     return None
 
 
-def scheduler_spans(page, roots, spans, omitted):
+def scheduler_spans(page, roots, spans, omitted, *, dispatch=False):
     life, source = page["wait_lifetimes"], page["interval_source"]
     pid, tid = roots
     check(
@@ -126,6 +126,8 @@ def scheduler_spans(page, roots, spans, omitted):
                     qpc=[str(a + 1), str(b - 1)],
                 )
             )
+            if dispatch:
+                spans[-1]["dispatch_qpc"] = str(c)
     return []
 
 

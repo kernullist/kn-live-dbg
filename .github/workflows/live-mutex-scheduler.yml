@@ -1,6 +1,14 @@
 name: Live Windows mutex comparison
 on:
   workflow_dispatch:
+    inputs:
+      workload:
+        description: Windows wait workload
+        type: choice
+        default: mutex
+        options:
+          - mutex
+          - directory-rename
 
 permissions:
   contents: read
@@ -42,7 +50,15 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Measure the live wait and compare its original records
+        if: inputs.workload != 'directory-rename'
         shell: pwsh
         run: |
           python -I -B tools/test-live-mutex-scheduler.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe" --typed-switches .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          exit $LASTEXITCODE
+
+      - name: Compare NTFS directory waits with same-run kernel records
+        if: inputs.workload == 'directory-rename'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-live-directory-rename-trace.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

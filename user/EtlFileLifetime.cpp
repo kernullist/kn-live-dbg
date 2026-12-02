@@ -9,6 +9,8 @@ namespace etl_file_lifetime
     using etl_profile::FileIoField;
     using mcpjson::Quote;
 
+    static const wchar_t* ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text, bool hashOnly = false);
+
     namespace
     {
         bool Body(const EVENT_RECORD& e)
@@ -258,7 +260,7 @@ namespace etl_file_lifetime
         boundaries = close ? L"candidate_interval" : L"close_not_observed";
     }
 
-    const wchar_t* Study::ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text)
+    static const wchar_t* ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text, bool hashOnly)
     {
         PROPERTY_DATA_DESCRIPTOR field{};
         field.PropertyName = reinterpret_cast<ULONGLONG>(name);
@@ -275,6 +277,12 @@ namespace etl_file_lifetime
         std::vector<uint8_t> bytes(size);
         if (TdhGetProperty(e, 0, nullptr, 1, &field, size, bytes.data()) != ERROR_SUCCESS ||
             std::memcmp(raw + prefix, bytes.data(), size) || bytes[size-2] || bytes[size-1]) { return L"unavailable"; }
+        if (hashOnly)
+        {
+            ContentHash hash;
+            if (hash.Add(bytes.data(), size-2)) { text = hash.Finish(); }
+            return text.empty() ? L"unavailable" : L"observed";
+        }
         static constexpr wchar_t hex[] = L"0123456789abcdef";
         std::wstring value;
         value.reserve((size-2)*2);
@@ -284,6 +292,27 @@ namespace etl_file_lifetime
         }
         text = std::move(value);
         return L"observed";
+    }
+
+    void DirectoryIndex::Observe(PEVENT_RECORD e, uint32_t ordinal)
+    {
+        const auto& h = e->EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || (op != 64 && op != 77)) { return; }
+        uint32_t tid = 0;
+        const auto width = etl_profile::ClassicPointerWidth(h, 3);
+        if (!width || !Body(*e) || !FileIoField(e, L"TTID", 4, &tid) || !tid) { ++unplaced; return; }
+        if (tid != issuer && !(op == 64 && tid == actor)) { return; }
+        if (++matches > 512) { return; }
+        Record row;
+        row.Capture(e, ordinal);
+        row.tid = tid;
+        std::wstring path;
+        const wchar_t* spelling = op == 64 ? ReadSpelling(e, L"OpenPath", 2*width + 16, path, true) : L"not_applicable";
+        if (row.digest.empty() || (op == 64 && std::wcscmp(spelling, L"observed") != 0)) { ++unplaced; }
+        rows.push_back(L"{\"event\":" + row.Json() + L",\"header_pid\":" + std::to_wstring(h.ProcessId) +
+            L",\"header_tid\":" + std::to_wstring(h.ThreadId) + L",\"open_path_status\":" + Quote(spelling) +
+            L",\"open_path_sha256\":" + (path.empty() ? L"null" : Quote(path)) + L"}");
     }
 
     void Study::ReadOpenPath(PEVENT_RECORD e)

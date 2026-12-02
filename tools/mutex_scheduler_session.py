@@ -70,8 +70,9 @@ class Buffer(ct.Structure):
 
 
 class Session:
-    def __init__(self, folder, identity):
+    def __init__(self, folder, identity, enable_flags=PROCESS_THREAD_CSWITCH_DISPATCHER):
         self.identity = identity
+        self.enable_flags = enable_flags
         self.name = "KnLiveDbg-KernelWait-" + identity.hex
         self.path = folder / ("scheduler-" + identity.hex + ".etl")
         dll = ct.WinDLL("advapi32")
@@ -93,7 +94,7 @@ class Session:
         )
         buf = Buffer(self.identity)
         buf.p.node.clock, buf.p.node.flags = 1, 0x20000  # QPC, WNODE_FLAG_TRACED_GUID
-        buf.p.mode, buf.p.enable = SYSTEM_SEQUENTIAL, PROCESS_THREAD_CSWITCH_DISPATCHER
+        buf.p.mode, buf.p.enable = SYSTEM_SEQUENTIAL, self.enable_flags
         buf.p.buffer_kb, buf.p.file_mb, buf.p.flush = 64, 64, 1
         buf.file = str(self.path)
         return self.start_api(ct.byref(self.handle), self.name, ct.byref(buf.p))
@@ -109,7 +110,7 @@ class Session:
             and buf.name == self.name
             and os.path.normcase(buf.file) == os.path.normcase(str(self.path))
             and buf.p.mode & SYSTEM_SEQUENTIAL == SYSTEM_SEQUENTIAL
-            and buf.p.enable & PROCESS_THREAD_CSWITCH_DISPATCHER == PROCESS_THREAD_CSWITCH_DISPATCHER
+            and buf.p.enable & self.enable_flags == self.enable_flags
             and buf.p.node.context
             and (not handle or handle == buf.p.node.context),
             "session ownership could not be verified",
@@ -232,7 +233,7 @@ def capture_session(args):
     ), int(details["status"] != "captured")
 
 
-def recover_session(args):
+def recover_session(args, *, prefix="kn.mutex_scheduler", enable_flags=PROCESS_THREAD_CSWITCH_DISPATCHER):
     folder = local_path(args.directory)
     files = WindowsFiles()
     with ExitStack() as stack:
@@ -244,10 +245,10 @@ def recover_session(args):
         fields(owner, "schema session_id", "scheduler session owner")
         identity = uuid.UUID(hex=owner["session_id"])
         check(
-            owner["schema"] == "kn.mutex_scheduler_owner.v1" and identity.hex == owner["session_id"] and identity.int,
+            owner["schema"] == prefix + "_owner.v1" and identity.hex == owner["session_id"] and identity.int,
             "invalid session owner identity",
         )
-        session = Session(folder, identity)
+        session = Session(folder, identity, enable_flags)
         code, handle = session.owned_handle()
         # StartTrace returns an exact handle. Retain it before the workload so an interrupted capture
         # can be found even if Windows cannot resolve the name. Recheck GUID, path and flags above.
@@ -259,7 +260,7 @@ def recover_session(args):
             launched = decode(data)
             fields(launched, "schema owner_sha256 session_handle", "owned scheduler handle")
             check(
-                launched["schema"] == "kn.mutex_scheduler_started.v1" and launched["owner_sha256"] == sha(raw),
+                launched["schema"] == prefix + "_started.v1" and launched["owner_sha256"] == sha(raw),
                 "scheduler handle belongs to another session",
             )
             original_handle = decimal(launched["session_handle"])
@@ -267,7 +268,7 @@ def recover_session(args):
             via_handle, verified = session.owned_handle(original_handle)
             if via_handle not in (6, INSTANCE_NOT_FOUND):
                 code, handle = via_handle, verified
-        result = dict(schema="kn.mutex_scheduler_cleanup.v1", query_win32=code, cleanup=None)
+        result = dict(schema=prefix + "_cleanup.v1", query_win32=code, cleanup=None)
         if code == 0:
             result["cleanup"] = session.stop(handle)
             code = result["cleanup"]["final_query_win32"]

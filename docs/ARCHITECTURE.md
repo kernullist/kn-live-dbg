@@ -1595,6 +1595,18 @@ This identifies the namespace change and the waited user-mode event in the
 experiment. The kernel signaling thread and IRP generation remain unknown.
 [Command and report](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request)
 
+The optional kernel trace surrounds the workload with two synchronous file
+opens on the modifying thread. The first name contains the session UUID and
+the last contains the SHA-256 of the completed application capture. The
+reader compares the path bytes from each FileIo Create with names read from
+the live handle and checks its QPC against the corresponding open call.
+Within that run it looks for the collector thread's directory requests,
+their file-object lifetimes and terminal packets, and a Waiting-to-Ready
+interval inside the actual event wait. The comparison retains the raw
+record ordinals, digests and clock bounds. A kernel thread executing at
+completion and ReadyThread is reported as scheduler context.
+[Trace capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

@@ -43,6 +43,13 @@ namespace etl_file_lifetime
         void ObserveClock(int64_t tick, uint32_t n);
     };
 
+    struct DirectoryIndex
+    {
+        uint32_t issuer, actor, matches = 0, unplaced = 0;
+        std::vector<std::wstring> rows;
+        void Observe(PEVENT_RECORD e, uint32_t ordinal);
+    };
+
     class Study
     {
     public:
@@ -77,7 +84,6 @@ namespace etl_file_lifetime
         void Boundary(PEVENT_RECORD e, uint32_t n);
         void Packets(PEVENT_RECORD e, uint32_t n);
         void ReadOpenPath(PEVENT_RECORD e);
-        static const wchar_t* ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text);
         const wchar_t* CleanupPosition(bool covered) const;
     };
 }

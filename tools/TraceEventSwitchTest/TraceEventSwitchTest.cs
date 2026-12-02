@@ -21,6 +21,12 @@ internal static class TraceEventSwitchTest
             { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
             if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
             if (args.Length == 3 && args[1] == "--file-lifetime") { return FileLifetimeEvidence.Run(args[0], args[2]); }
+            if (args.Length == 4 && args[1] == "--rename-threads")
+            {
+                int issuer, actor;
+                if (!int.TryParse(args[2], out issuer) || !int.TryParse(args[3], out actor) || issuer <= 0 || actor <= 0) { return 2; }
+                return FileLifetimeEvidence.RenameThreads(args[0], issuer, actor);
+            }
             if (args.Length != 1) { return 2; }
             using (var source = new ETWTraceEventSource(args[0]))
             using (var writer = new StreamWriter(Console.OpenStandardOutput()))

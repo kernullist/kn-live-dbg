@@ -71,6 +71,47 @@ internal static class FileLifetimeEvidence
         }
     }
 
+    internal static int RenameThreads(string path, int issuer, int actor)
+    {
+        var rows = new List<object>();
+        using (var source = new ETWTraceEventSource(path))
+        {
+            Action<TraceEvent, bool> file = (e, create) =>
+            {
+                if (e.Version != 3) { return; }
+                byte[] bytes = e.EventData();
+                int tidAt = (create ? 2 : 3) * e.PointerSize;
+                if (bytes.Length < tidAt+4) { throw new InvalidDataException("Short file record"); }
+                int tid = BitConverter.ToInt32(bytes, tidAt);
+                if (tid != issuer && !(create && tid == actor)) { return; }
+                string name = null;
+                if (create)
+                {
+                    int begin = tidAt+16, end = begin;
+                    while (end+1 < bytes.Length && (bytes[end] != 0 || bytes[end+1] != 0)) { end += 2; }
+                    if (end+1 >= bytes.Length) { throw new InvalidDataException("Unterminated open path"); }
+                    name = Digest(bytes, begin, end-begin);
+                }
+                rows.Add(new { op = (int)e.Opcode, tick = Tick(e), tid, digest = Digest(bytes, 0, bytes.Length), name });
+            };
+            source.Kernel.FileIOCreate += e => file(e, true);
+            source.Kernel.FileIODirNotify += e => file(e, false);
+            source.Kernel.ThreadCSwitch += e =>
+            {
+                if (e.OldThreadID == issuer || e.NewThreadID == issuer)
+                { rows.Add(new { op = 36, tick = Tick(e), oldTid = e.OldThreadID, newTid = e.NewThreadID, state = (int)e.OldThreadState }); }
+            };
+            source.Kernel.DispatcherReadyThread += e =>
+            {
+                if (e.AwakenedThreadID == issuer) { rows.Add(new { op = 50, tick = Tick(e), tid = e.AwakenedThreadID }); }
+            };
+            if (!source.Process() || source.EventsLost != 0) { return 1; }
+        }
+        var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+        foreach (var row in rows) { Console.WriteLine(serializer.Serialize(row)); }
+        return 0;
+    }
+
     internal static int Run(string path, string selector)
     {
         string[] parts = selector.Split('@');

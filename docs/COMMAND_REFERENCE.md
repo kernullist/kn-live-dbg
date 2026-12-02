@@ -1653,6 +1653,39 @@ changes without collecting the modifying thread. The extended Windows API
 supports NTFS on Windows 10 version 1709 and later, and Windows Server 2019
 and later. [Windows API requirements](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesexw)
 
+### Capture a kernel trace of an NTFS rename
+
+On Windows x64 with permission to start a system ETW session, run the
+controlled two-directory workload in a new directory on local NTFS.
+The directory holds the original rename capture, ETL and session receipt.
+Use the current Release reader for replay.
+
+```powershell
+$case = '.\.build\rename-kernel-example'
+$exe = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$pin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$tool = 'tools/measure-directory-rename-trace.py'
+$common = @('--directory', $case, '--exe', $exe, '--exe-sha256', $pin)
+$session = python -I -B $tool capture @common --slot 2 --wait-ms 1600 | ConvertFrom-Json
+$query = @('replay') + $common + @('--session-sha256', $session.session_sha256)
+$saved = python -I -B $tool @query --output "$case\comparison.json" | ConvertFrom-Json
+python -I -B $tool @query --check-report $saved.report_sha256
+```
+
+The report records the evidence for the file opens that bracket the run,
+the scheduler transitions inside the native wait, and each candidate
+directory notification. Exit 1 retains a partial comparison or a report
+digest mismatch. A failed session start preserves the Win32 error and the
+independently collected rename. An interrupted recording can be retired
+with `cleanup --directory <case> --owner-sha256 <SHA-256 of owner.json>`.
+Recovery checks the original session GUID, file, flags and handle.
+
+To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime
+<trace.etl> --sha256 <digest> --directory-threads <issuer-tid> <actor-tid>`.
+File opens carry path digests. Pass a notification's record ordinal to
+`--directory-record` to examine its file object and terminal packet.
+[Directory request fields](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
+
 ## Capture a cooperative kernel I/O trace
 
 On an elevated Windows test host, build the Release fixture and run the

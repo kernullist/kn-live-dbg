@@ -3996,6 +3996,17 @@ cl /nologo /EHsc /O2 /W4 /WX /std:c++17 /DUNICODE /D_UNICODE tools\ntfs-rename-o
 python -B tools/test-directory-rename.py --exe .\x64\Release\KnLiveDbg.exe --oracle "$out\observer.exe"
 ```
 
+## Kernel traces of controlled directory renames
+
+On the Windows 11 build 28000 development host, starting a system ETW
+session returned Win32 5. The local capture retained the rename, its two
+file-open markers and the access error. Replay reported unavailable kernel
+evidence and the final session query returned 4201 (instance absent).
+In the previously pinned Windows scheduler ETL, native thread selection
+identified five directory notifications and two opens for the recorded
+issuer. The live comparison has a separate Windows Server workflow.
+[Trace commands](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename) · [Live comparison test](../tools/test-live-directory-rename-trace.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

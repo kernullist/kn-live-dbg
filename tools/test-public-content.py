@@ -110,6 +110,16 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("excerpt.txt", partial)})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read the notification_buffer_hex field in a private report."))
 
+    def test_private_ntfs_kernel_trace(self):
+        schemas = ["kn.etl_directory_threads.v1"] + ["kn.io_rename_trace_"+s+".v1" for s in
+                    ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay")]
+        rows = [dict(schema=s) for s in schemas] + [dict(open_marker={}, close_marker={}),
+                dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None)]
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("cut.txt", clipped)})
+
     def test_private_etl_file_name_history(self):
         rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
                 dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),

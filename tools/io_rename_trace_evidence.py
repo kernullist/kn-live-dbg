@@ -1,0 +1,176 @@
+"""Join original kernel records to the held directory and native wait in one rename run."""
+import uuid
+
+import io_rename_evidence as rename
+import io_wait_study as study
+from owned_module_benchmark import check, decimal, fields, sha, uint
+from saved_etl_comparison import digest, original
+
+
+PREFIX = "kn.io_rename_trace"
+FLAGS = 0x06000813
+
+
+def source_names(names):
+    required = {"dos", "nt", "volume_relative"}
+    check(type(names) is dict and (names.keys() == required or names.keys() == required | {"opened_"+key for key in required}),
+          "invalid held Windows names")
+    result = {}
+    for form, item in names.items():
+        fields(item, "win32 utf16le", "name query")
+        if uint(item["win32"], 0xffffffff):
+            check(item["utf16le"] is None, "name after failed query")
+            continue
+        raw = rename.octets(item["utf16le"], 65534)
+        check(raw and not len(raw) % 2, "invalid held name length")
+        name = raw.decode("utf-16-le", "surrogatepass")
+        check(name.startswith("\\") and "\0" not in name, "invalid held Windows name")
+        result[form] = (name, sha(raw))
+    return result
+
+
+def validate_note(note):
+    fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 "
+           "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names", "rename trace session")
+    check(note["schema"] == PREFIX+"_session.v1" and uint(note["enable_flags"]) == FLAGS, "unexpected trace plan")
+    uid = uuid.UUID(hex=note["session_id"])
+    check(uid.int and uid.hex == note["session_id"], "invalid trace session identity")
+    digest(note["owner_sha256"])
+    digest(note["exe_sha256"])
+    for key in ("capture_sha256", "etl_sha256"):
+        if note[key] is not None:
+            digest(note[key])
+    check(uint(note["actor_pid"], 0xffffffff) and uint(note["actor_tid"], 0xffffffff) and
+          decimal(note["qpc_frequency"]), "invalid trace actor or clock")
+    err = uint(note["start_win32"], 0xffffffff)
+    cleanup = note["cleanup"]
+    if err:
+        check(cleanup is None and note["etl_sha256"] is None, "trace retained after failed start")
+    elif cleanup is not None:
+        fields(cleanup, "stop_win32 retry_stop_win32 final_query_win32 events_lost file_buffers_lost buffers_written", "trace cleanup")
+        for key, value in cleanup.items():
+            if value is not None or key not in ("stop_win32", "retry_stop_win32"):
+                uint(value, 0xffffffff)
+    if note["directory_names"] is not None:
+        source_names(note["directory_names"])
+    for key in ("open_marker", "close_marker"):
+        m = note[key]
+        if m is None:
+            continue
+        fields(m, "before_qpc after_qpc win32 names", "file open marker")
+        check(0 < decimal(m["before_qpc"]) <= decimal(m["after_qpc"]), "invalid marker time")
+        if uint(m["win32"], 0xffffffff):
+            check(m["names"] is None, "names after failed marker")
+        else:
+            source_names(m["names"])
+    return uid
+
+
+def context(package, pin):
+    live = rename.assess(package, pin)
+    if live["relation"] != "matched_rename":
+        return live, None
+    waits = study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])
+    actor = study.decode(original(package["rename_actor"], rename.ACTOR_LIMIT)[0])
+    raw, full = original(waits["producer"]["stdout"], study.IO["CHANGE_JOURNAL_LIMIT"])
+    check(full, "incomplete native journal")
+    rows = [study.decode(line.removeprefix(b"\xef\xbb\xbf")) for line in raw.splitlines()]
+    w = rows[live["native_wait_line"]-1]["event_witness"]
+    return live, dict(issuer=rows[0], actor=actor, wait_begin=int(w["wait_begin_qpc"]), wait_return=int(w["wait_return_qpc"]),
+                      rename_begin=int(actor["call"]["begin_qpc"]), rename_end=int(actor["call"]["end_qpc"]),
+                      returned=live["notification"]["returned_bytes"])
+
+
+def anchor(note, ctx, index):
+    if index["source_status"] != "read":
+        return "directory_index_incomplete", None
+    if (index["coverage"]["header_perf_frequency"] != note["qpc_frequency"] or
+            note["qpc_frequency"] != ctx["actor"]["qpc_frequency"] or
+            (note["actor_pid"], note["actor_tid"]) != (ctx["actor"]["process"]["pid"], ctx["actor"]["tid"])):
+        return "actor_or_clock_conflict", None
+    selected = []
+    low, high = [], []
+    directories = []
+    for key, leaf in (("open_marker", "begin-"+note["session_id"]), ("close_marker", "end-"+note["capture_sha256"])):
+        marker = note[key]
+        if not marker or marker["win32"]:
+            return "file_marker_unavailable", None
+        names = source_names(marker["names"])
+        if not names or any(name.rpartition("\\")[2] != leaf for name, _ in names.values()):
+            return "file_marker_identity_conflict", None
+        directories.append({form: path.rpartition("\\")[0] for form, (path, _) in names.items()})
+        hashes = {pair[1] for pair in names.values()}
+        matching = [r for r in index["records"] if r["event"]["opcode"] == 64 and
+                    r["event"]["issuing_tid"] == note["actor_tid"] and r["open_path_sha256"] in hashes]
+        if len(matching) != 1:
+            return "file_marker_missing_or_ambiguous", None
+        row, = matching
+        if row["header_pid"] not in (note["actor_pid"], 0xffffffff) or row["header_tid"] not in (note["actor_tid"], 0xffffffff):
+            return "file_marker_emitter_conflict", None
+        tick = int(row["event"]["raw_timestamp"])
+        lo, hi = (int(marker[k]) for k in ("before_qpc", "after_qpc"))
+        if not lo <= tick <= hi:
+            return "file_marker_clock_conflict", None
+        low.append(lo-tick)
+        high.append(hi-tick)
+        selected.append(row)
+    start, end = (r["event"] for r in selected)
+    if (directories[0] != directories[1] or start["logger_id"] != end["logger_id"] or start["record_ordinal"] >= end["record_ordinal"] or
+            not (int(note["open_marker"]["after_qpc"]) < ctx["wait_begin"] < ctx["wait_return"] < int(note["close_marker"]["before_qpc"]))):
+        return "file_marker_order_conflict", None
+    return "same_run", dict(open_record=start, close_record=end, clock_offset_bounds=[max(low), min(high)])
+
+
+def kernel_wait(binding, ctx, view):
+    if view["gaps"] or view["qpc_hz"] != ctx["actor"]["qpc_frequency"]:
+        return dict(status="scheduler_coverage_incomplete", gaps=view["gaps"], span=None)
+    left, right = binding["open_record"], binding["close_record"]
+    candidates = []
+    for span in view["spans"]:
+        out, ready = int(span["qpc"][0])-1, int(span["qpc"][1])+1
+        incoming = int(span["dispatch_qpc"])
+        if (span["logger"] == left["logger_id"] and left["record_ordinal"] < span["switch_out"] < span["ready"] <
+                span["switch_in"] < right["record_ordinal"] and ctx["wait_begin"] < out < ctx["rename_begin"] < ready <= incoming <= ctx["wait_return"]):
+            candidates.append(span)
+    if len(candidates) != 1:
+        return dict(status="scheduler_span_missing_or_ambiguous", gaps=[], span=None)
+    span, = candidates
+    lo, hi = binding["clock_offset_bounds"]
+    out, ready = int(span["qpc"][0])-1, int(span["qpc"][1])+1
+    conservative = (ctx["wait_begin"] < out+lo and out+hi < ctx["rename_begin"] < ready+lo and
+                    int(span["dispatch_qpc"])+hi <= ctx["wait_return"])
+    return dict(status="waiting_ready_dispatched", span=span, ordering_for_all_marker_offsets=conservative, gaps=[])
+
+
+def packet_match(note, ctx, binding, pairs):
+    if not note["directory_names"]:
+        return "directory_names_unavailable", None
+    names = source_names(note["directory_names"])
+    reported = ctx["actor"]["parent_final"]["final_name_utf16le"]
+    if not reported or names.get("dos", (None, None))[1] != sha(bytes.fromhex(reported)):
+        return "watched_directory_conflict", None
+    if len(pairs) != 2:
+        return "kernel_request_count_unqualified", None
+    names = {pair[1] for pair in names.values()}
+    candidates = []
+    for indexed, page in pairs:
+        start = page["file_start"]
+        if (page["source_status"] != "read" or page["directory_request_kind"] != "directory_notification" or not start or
+                any(start[k] != indexed[k] for k in ("record_ordinal", "payload_sha256", "logger_id", "raw_timestamp", "issuing_tid")) or
+                start["issuing_tid"] != ctx["issuer"]["tid"] or start["logger_id"] != binding["open_record"]["logger_id"] or
+                page["open_path_status"] != "observed" or page["lifetime_status"] != "bracketed"):
+            return "kernel_directory_lifetime_unqualified", None
+        if sha(bytes.fromhex(page["open_path_utf16le"])) in names:
+            candidates.append(page)
+    if len(candidates) != 1:
+        return "kernel_directory_path_missing_or_ambiguous", None
+    page, = candidates
+    start, end = page["file_start"], page["io_completion"]["candidate_end"]
+    if (not page["request_completion_observed"] or not end or end["ntstatus"] != 0 or
+            not (binding["open_record"]["record_ordinal"] < start["record_ordinal"] < end["record_ordinal"] <
+                 binding["close_record"]["record_ordinal"]) or
+            not (int(start["raw_timestamp"]) < ctx["wait_begin"] < ctx["rename_begin"] <= int(end["raw_timestamp"]))):
+        return "kernel_completion_unqualified", None
+    return "completed_directory_notification", dict(issue=start, completion=end, create_record=page["create_record"],
+                cleanup_record=page["cleanup_record"], close_record=page["close_record"], dispatch=page["issuer_dispatch"],
+                extra_matches_returned_bytes=page["completion_extra_info"] == str(ctx["returned"]))
