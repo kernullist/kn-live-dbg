@@ -41,7 +41,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_ready_thread_stacks(self):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
-                dict(schema="kn.traceevent_ready_stack_records.v1"),
+                dict(schema="kn.traceevent_ready_stack_records.v1"), dict(schema="kn.traceevent_directory_stack.v1"),
                 dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),
                 dict(stack_payload_sha256="ab"*32, stack_payload_bytes=24), dict(stack_payload_sha256="ab"*32, frames=[]),
                 dict(frame_index=0, payload_offset=16), dict(image_before_record=3, image_after_record=12),
@@ -129,6 +129,7 @@ class PublicContentTests(unittest.TestCase):
                 dict(index_coverage={}, directory_readers=[]), dict(file_path_sha256="ab"*32),
                 dict(ready_stack_win32=0), dict(wait_stack_reader={}), dict(stack_context_matches_rename_caller=True),
                 dict(merged_etl_sha256="ab"*32), dict(stack_functions={}), dict(runtime_begin_rva=8), dict(merged_rsds=[2, 3]), dict(stack_references={}),
+                dict(stack_function_status="bounded_function_names"), dict(merged_image_ids=[3, 8]), dict(original_image=[1, 5], merged_image=[2, 7]),
                 dict(ready_minus_completion_qpc="1"),
                 dict(manifest_records=[]), dict(kernel_rename={})]
         for row in rows:

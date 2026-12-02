@@ -1719,15 +1719,23 @@ record order and QPC remain in the private comparison with exit 1.
 
 #### Identify functions on the recorded directory wait stack
 
-Start with a basic capture made with `--ready-stack`. On the capture
-computer, merge its single ETL to a new private file with image
-identification enabled. For example, use `xperf -merge original.etl
-image-ids.etl`. Keep the original ETL and session files for replay.
-[Windows trace merge](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/merge)
+On the capture computer, collect the basic notification with ReadyThread
+stacks in a fresh directory. The commands below use the reader and tool
+variables from the previous example. Merge the ETL into a separate file
+with Windows Performance Toolkit. Keep the original recording and session
+receipt. [Windows trace merge](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/merge)
 
-The following example extends the replay arguments above. Supply the
-kernel image from the capture host and its matching public PDB. Use a new
-output file. Each path has its own SHA-256 input.
+```powershell
+$case = '.\.build\rename-stack-example'
+$common = @('--directory', $case, '--exe', $exe, '--exe-sha256', $pin)
+$session = python -I -B $tool capture @common --notification-api basic --ready-stack --slot 2 --wait-ms 1600 | ConvertFrom-Json
+$query = @('replay') + $common + @('--session-sha256', $session.session_sha256)
+$source = Get-Item "$case/scheduler-*.etl"
+xperf -merge $source.FullName "$case/image-ids.etl"
+```
+
+Place the capture host's kernel image and matching public PDB under
+`references` in the case directory, then replay both recordings.
 
 ```powershell
 $merged = Get-Item "$case/image-ids.etl"
@@ -1743,6 +1751,7 @@ python -I -B $tool @query @build --check-report $names.report_sha256
 Repeat the image and PDB options for `ntfs.sys` and `ntfs.pdb`.
 Supplying only an image checks its named exports. Supplying only the
 merged ETL checks the recorded build IDs. Replay uses local files.
+The receipt's `stack_function_status` gives the outcome for this comparison.
 `stack_functions` contains the original and merged ordinals, per-frame
 results and the source of each qualified name. Exit 1 preserves partial
 evidence, including a different wait, missing build records or unresolved

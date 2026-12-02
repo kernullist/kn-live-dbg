@@ -61,6 +61,8 @@ class WaitImage:
         cv = self.data[pointer:pointer+length]
         name, terminator, tail = cv[24:].partition(b"\0")
         check(cv[:4] == b"RSDS" and name and terminator and not tail.strip(b"\0"), "invalid CodeView record")
+        check(name.replace(b"\\", b"/").rsplit(b"/", 1)[-1].lower() == SYSTEM_IMAGES[self.leaf].encode("ascii"),
+              "unexpected CodeView PDB for the wait image")
         guid, age = uuid.UUID(bytes_le=cv[4:20]), struct.unpack_from("<I", cv, 20)[0]
         check(guid.int and age, "missing image build identity")
         return str(guid), age
@@ -70,7 +72,7 @@ class WaitImage:
         off, _ = self.extent(rva, size)
         ranges = []
         for begin, end, unwind in struct.iter_unpack("<III", self.data[off:off+size]):
-            check(begin < end <= self.size and unwind and (not ranges or ranges[-1][1] <= begin),
+            check(begin < end <= self.size and 0 < unwind < self.size and (not ranges or ranges[-1][1] <= begin),
                   "invalid or overlapping runtime functions")
             ranges.append((begin, end))
         return ranges
@@ -100,7 +102,7 @@ class WaitImage:
             check(end > start, "unterminated export name")
             name = self.data[start:end].decode("ascii")
             check(all(32 < ord(c) < 127 for c in name), "invalid export name")
-            result.setdefault(address, []).append(name)
+            result.setdefault(address, set()).add(name)
         return result
 
     def frame(self, frame, offset):
@@ -114,6 +116,7 @@ class WaitImage:
         if not begin <= offset < end or (index and offset == begin):
             return dict(status="runtime_range_or_return_boundary_unqualified")
         self.extent(begin, end-begin, executable=True)
-        names = self.exports.get(begin, [])
+        names = self.exports.get(begin, ())
         return dict(status="bounded_export" if len(names) == 1 else "runtime_range_without_unique_export",
-                    runtime_begin_rva=begin, runtime_end_rva=end, export_names=names)
+                    runtime_begin_rva=begin, runtime_end_rva=end, export_name_count=len(names),
+                    export_names=list(names) if len(names) == 1 else [])

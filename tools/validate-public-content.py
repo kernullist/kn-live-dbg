@@ -149,7 +149,8 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           "kn.etl_activity_waits.v6", "kn.etl_activity_waits_receipt.v6",
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
-                          "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1")
+                          "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1",
+                          "kn.traceevent_directory_stack.v1")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
 LOADER_REPLAY_SCHEMA = "kn.image_loader_window_replay.v1"
 LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1", "kn.image_observation_pair.v2")
@@ -221,6 +222,7 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"manifest_directory_packet"', '"kernel_manifest_request"',
                      '"ready_stack_win32"', '"wait_stack_reader"', '"stack_context_matches_rename_caller"', '"ready_minus_completion_qpc"',
                      '"merged_etl_sha256"', '"stack_functions"', '"runtime_begin_rva"', '"merged_rsds"', '"stack_references"',
+                     '"stack_function_status"', '"merged_image_ids"', '"merged_image"',
                      '"created_event"', '"operation_event"', '"checked_event"', '"witness_handle"', '"wait_input"', '"same_as_wait_inputs"',
                      '"comparison_win32"', '"event_witness"', '"interior_clear_probe"', '"sole_signaled_at_return"', '"waiting_with_in_call_signals"', '"wait_return_qpc"',
                      '"first_clear"', '"event_qpc_frequency"', '"wait_result"',
@@ -280,6 +282,7 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("manifest_directory_packet",), ("kernel_manifest_request",),
     ("ready_stack_win32",), ("wait_stack_reader",), ("stack_context_matches_rename_caller",), ("ready_minus_completion_qpc",),
     ("merged_etl_sha256",), ("stack_functions",), ("runtime_begin_rva",), ("merged_rsds",), ("stack_references",),
+    ("stack_function_status",), ("merged_image_ids",), ("original_image", "merged_image"),
     ("rename_actor_sha256",), ("rename_reference", "notify_information_class"),
     ("operation_event",), ("created_event",), ("checked_event",), ("witness_handle",), ("wait_input",),
     ("same_as_wait_inputs",), ("comparison_win32",), ("event_witness", "generations"), ("interior_clear_probe", "prior_signal_probe"),

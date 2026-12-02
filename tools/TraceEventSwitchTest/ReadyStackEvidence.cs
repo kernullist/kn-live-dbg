@@ -11,7 +11,7 @@ using Microsoft.Diagnostics.Tracing.Etlx;
 using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 using Microsoft.Diagnostics.Tracing.Session;
 
-internal static class ReadyStackEvidence
+internal static partial class ReadyStackEvidence
 {
     private sealed class Stack
     {
@@ -63,21 +63,21 @@ internal static class ReadyStackEvidence
         }
     }
 
-    private static string PublicName(TraceModuleFile image, uint rva, string directory, SymbolReader reader,
+    private static string PublicName(string pdbName, Guid guid, int age, uint rva, string directory, SymbolReader reader,
         Dictionary<string, NativeSymbolModule> symbols)
     {
         if (directory == null) { return null; }
-        string leaf = Path.GetFileName(image.PdbName);
+        string leaf = Path.GetFileName(pdbName);
         if (!Regex.IsMatch(leaf ?? "", @"\A[A-Za-z0-9_.-]{1,120}\.pdb\z", RegexOptions.IgnoreCase))
         { throw new InvalidDataException("Invalid PDB leaf"); }
-        string path = Path.Combine(directory, leaf, image.PdbSignature.ToString("N").ToUpperInvariant()
-            + image.PdbAge.ToString("x", CultureInfo.InvariantCulture), leaf);
+        string path = Path.Combine(directory, leaf, guid.ToString("N").ToUpperInvariant()
+            + age.ToString("x", CultureInfo.InvariantCulture), leaf);
         NativeSymbolModule symbol;
         if (!symbols.TryGetValue(path, out symbol))
         {
             if (!File.Exists(path)) { throw new FileNotFoundException("Expected local PDB"); }
             symbol = reader.OpenNativeSymbolFile(path);
-            if (symbol == null || symbol.PdbGuid != image.PdbSignature || symbol.PdbAge != image.PdbAge)
+            if (symbol == null || symbol.PdbGuid != guid || symbol.PdbAge != age)
             { throw new InvalidDataException("PDB identity mismatch"); }
             symbols.Add(path, symbol);
         }
@@ -103,12 +103,12 @@ internal static class ReadyStackEvidence
         return 0;
     }
 
-    internal static int Run(string path, string selection, string directory, bool directoryImages = false)
+    internal static int Run(string path, string selection, string directory)
     {
-        using (File.OpenRead(path)) { return Compare(path, selection, directory, directoryImages); }
+        using (File.OpenRead(path)) { return Compare(path, selection, directory); }
     }
 
-    private static int Compare(string path, string selection, string directory, bool directoryImages)
+    private static int Compare(string path, string selection, string directory)
     {
         var wanted = new HashSet<long>();
         foreach (string value in selection.Split(','))
@@ -162,15 +162,9 @@ internal static class ReadyStackEvidence
                         { throw new InvalidDataException("Raw and indexed stacks disagree"); }
                         uint rva = checked((uint)(raw - image.ImageBase));
                         string leaf = Path.GetFileName(image.Name);
-                        string pdb = Path.GetFileName(image.PdbName);
-                        bool known = (string.Equals(leaf, "ntoskrnl", StringComparison.OrdinalIgnoreCase) ||
-                                      string.Equals(leaf, "ntoskrnl.exe", StringComparison.OrdinalIgnoreCase))
-                                     && string.Equals(pdb, "ntkrnlmp.pdb", StringComparison.OrdinalIgnoreCase);
-                        known |= string.Equals(leaf, "ntfs.sys", StringComparison.OrdinalIgnoreCase)
-                                 && string.Equals(pdb, "ntfs.pdb", StringComparison.OrdinalIgnoreCase);
                         frames.Add(new { leaf, rva, guid = image.PdbSignature, age = image.PdbAge,
                             pdb_leaf = Path.GetFileName(image.PdbName),
-                            function = (!directoryImages || known) ? PublicName(image, rva, directory, reader, symbols) : null });
+                            function = PublicName(image.PdbName, image.PdbSignature, image.PdbAge, rva, directory, reader, symbols) });
                     }
                     if (frames.Count != stack.Addresses.Length) { throw new InvalidDataException("Frame count mismatch"); }
                     Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_stack.v1",

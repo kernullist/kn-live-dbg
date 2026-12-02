@@ -1,4 +1,5 @@
 """Compare one owned wait across its original ETL and a separately pinned image-ID merge."""
+import re
 import uuid
 
 from io_rename_stack_images import SYSTEM_IMAGES
@@ -22,7 +23,16 @@ def wait_sources(report):
             packets.get("status") != "completed_directory_notification" or
             end.get("order") not in ("completion_before_ready", "completion_after_ready", "same_qpc")):
         return None
-    stack, = wait["stack"]["stack_records"]
+    records = wait["stack"]["stack_records"]
+    if len(records) != 1 or len(packets["requests"]) != 2:
+        return None
+    stack = records[0]
+    digests = [stack["stack_payload_sha256"]]
+    digests.extend(report["run_evidence"][k]["payload_sha256"] for k in ("open_record", "close_record"))
+    digests.extend(r[k]["payload_sha256"] for r in packets["requests"] for k in ("issue", "completion"))
+    if (any(not isinstance(d, str) or not re.fullmatch("[0-9a-f]{64}", d) for d in digests)
+            or not 0 < stack["frame_count"] == len(stack["frames"]) <= 192):
+        return None
     span = report["kernel_wait"]["span"]
     markers = tuple(fields(report["run_evidence"][k], "issuing_tid raw_timestamp payload_sha256") for k in ("open_record", "close_record"))
     requests = tuple((r["generation"], fields(r["issue"], "issuing_tid raw_timestamp payload_sha256"),
@@ -53,22 +63,34 @@ def select_frames(raw, merged, images, pdbs):
     a, b = original[1], second[1]
     result.update(merged_ready=merged["wait_stack"]["ready"]["record_ordinal"], original_stack_record=a["record_ordinal"],
                   merged_stack_record=b["record_ordinal"], stack_payload_sha256=a["stack_payload_sha256"])
-    for left, right in zip(a["frames"], b["frames"], strict=True):
+    pairs = list(zip(a["frames"], b["frames"], strict=True))
+    raw_stack = raw["wait_stack"]["stack"]
+    bare = all(raw_stack[k] == 0 for k in ("supported_build_records", "unsupported_build_records", "build_pid_conflicts"))
+    for left, right in pairs:
         old, new = left["image"], right["image"]
         if (fields(left, "frame_index payload_offset") != fields(right, "frame_index payload_offset") or
-                (old is None) != (new is None) or old and (fields(old, "recorded_pid leaf rva size") != fields(new, "recorded_pid leaf rva size")
-                or identity(old) and identity(old) != identity(new))):
+                (old is None) != (new is None) or old and fields(old, "recorded_pid leaf rva size") != fields(new, "recorded_pid leaf rva size")):
             result.update(status="image_mapping_conflict", frames=[])
             return result
+        if not old:
+            continue
+        previous = identity(old)
+        if (previous and previous != identity(new)) or old["build_relation"] == "endpoint_build_conflict":
+            result.update(status="original_build_conflict", frames=[])
+            return result
     named, built = set(), set()
-    for frame in b["frames"]:
+    for original_frame, frame in pairs:
         mapping = frame["image"]
         if not mapping or mapping["recorded_pid"] != 0 or (mapping["leaf"] or "").lower() not in SYSTEM_IMAGES:
             continue
         leaf = mapping["leaf"].lower()
         row = dict(frame_index=frame["frame_index"], leaf=leaf, rva=mapping["rva"], status="image_build_unavailable",
+                   original_image=fields(original_frame, "image_before_record image_after_record"),
                    merged_image=fields(frame, "image_before_record image_after_record"), function_name=None)
         result["frames"].append(row)
+        if not bare and not identity(original_frame["image"]):
+            row["status"] = "original_build_unqualified"
+            continue
         build = identity(mapping)
         if not build:
             continue
@@ -92,8 +114,8 @@ def select_frames(raw, merged, images, pdbs):
                 continue
             begin, pc = bounded["runtime_begin_rva"], mapping["rva"]
             name = lookup(pc, begin)
-            if (not name or (frame["frame_index"] and lookup(pc-1, begin) != name) or
-                    (bounded["export_names"] and name not in bounded["export_names"])):
+            exports = image.exports.get(begin)
+            if (not name or (frame["frame_index"] and lookup(pc-1, begin) != name) or (exports and name not in exports)):
                 row["status"] = "public_symbol_unqualified"
                 continue
             row.update(status="bounded_public_symbol", function_name=name)

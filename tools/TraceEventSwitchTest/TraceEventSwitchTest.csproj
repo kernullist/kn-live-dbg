@@ -20,6 +20,7 @@
     <Compile Include="FileLifetimeEvidence.cs" />
     <Compile Include="DirectoryDispatchEvidence.cs" />
     <Compile Include="ReadyStackEvidence.cs" />
+    <Compile Include="DirectoryStackEvidence.cs" />
     <Reference Include="System" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Net.Http" />

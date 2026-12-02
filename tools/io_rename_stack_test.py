@@ -1,5 +1,6 @@
 """Check function names only for the two Windows images in the controlled wait."""
 from collections import Counter
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import urllib.request
 import uuid
 
 from etl_reader_process import WindowsFiles
+from io_rename_stack_builds import select_frames
 from io_rename_stack_images import SYSTEM_IMAGES, WaitImage
 from owned_module_benchmark import publish_new
 
@@ -17,12 +19,46 @@ def pin(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def check_pairing(raw, require):
+    def compare(first, second):
+        return select_frames(first, second, {}, {})
+    base = compare(raw, raw)
+    require(base["original_ready"] == base["merged_ready"] and base["frames"], "original wait did not match itself")
+    for path, key, value, reason in (
+            (("run_evidence", "open_record"), "payload_sha256", None, "merged_wait_unqualified"),
+            (("kernel_manifest_request", "requests", 1, "completion"), "payload_sha256", "0"*64, "original_records_differ"),
+            (("wait_stack", "ready"), "cpu", -1, "original_records_differ"),
+            (("wait_stack", "stack", "stack_records", 0), "stack_payload_sha256", "0"*64, "original_records_differ"),
+            (("wait_stack", "stack", "stack_records", 0), "frame_count", 0, "merged_wait_unqualified"),
+            (("wait_stack", "stack", "stack_records", 0, "frames", 0), "payload_offset", -1, "image_mapping_conflict")):
+        changed = deepcopy(raw)
+        node = changed
+        for field in path:
+            node = node[field]
+        node[key] = value
+        result = compare(raw, changed)
+        require(result["status"] == reason and not result["frames"], "changed source supplied a build")
+    changed = deepcopy(raw)
+    mapped = next(f["image"] for f in changed["wait_stack"]["stack"]["stack_records"][0]["frames"] if f["image"])
+    mapped["build_relation"] = "endpoint_build_conflict"
+    require(compare(changed, raw)["status"] == "original_build_conflict", "conflicting original image IDs accepted")
+
+
 def references(cache, download, require):
     directory = WindowsFiles().tracerpt.parent
     arguments = []
     for file in (directory/"ntoskrnl.exe", directory/"drivers"/"ntfs.sys"):
         image_pin = pin(file)
         image = WaitImage(file.read_bytes(), file.name, image_pin)
+        if image.leaf == "ntoskrnl.exe":
+            begin = next(k for k in image.starts if len(image.exports.get(k, ())) == 1)
+            name, = image.exports[begin]
+            require(image.frame({"frame_index": 0}, begin)["export_names"] == [name] and
+                    "runtime_begin_rva" not in image.frame({"frame_index": 1}, begin),
+                    "return address at a function boundary accepted")
+            image.exports[begin].add("alternate_test_name")
+            ambiguous = image.frame({"frame_index": 0}, begin)
+            require(ambiguous["export_name_count"] == 2 and not ambiguous["export_names"], "ambiguous exports were named")
         leaf = SYSTEM_IMAGES[image.leaf]
         key = uuid.UUID(image.guid).hex.upper()+format(image.age, "x")
         local = cache/leaf/key/leaf
@@ -46,6 +82,7 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
                     "FsRtlNotifyFullReportChange", "FsRtlNotifyFilterReportChange", "NtSetInformationFile",
                     "NtfsFsdSetInformation", "NtfsCommonSetInformation", "KiReadyThread", "KiDeferredReadySingleThread"}
     for slot, (folder, raw) in enumerate(trials, 1):
+        check_pairing(raw, require)
         note = json.loads((folder/"session.json").read_bytes())
         original = folder/("scheduler-"+note["session_id"]+".etl")
         merged = folder/"image-ids.etl"
@@ -63,22 +100,42 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
               "wait", proof.get("merged_wait_status"), "stack", proof.get("merged_stack_status"), "packet", proof.get("merged_packet_status"),
               "build coverage", proof.get("build_coverage"), flush=True)
         print("frame evidence", dict(Counter(r["status"] for r in proof.get("frames", []))), flush=True)
-        require(proof.get("status") == "bounded_function_names" and page["wait_stack"] == raw["wait_stack"] and
+        require(proof.get("status") == receipt["stack_function_status"] == "bounded_function_names" and page["wait_stack"] == raw["wait_stack"] and
                 receipt["report_sha256"] == pin(output), "no bounded functions for the original wait")
-        require(json.loads(run([*query, "--check-report", pin(output)]))["status"] == "matched", "function replay differs")
+        replay = json.loads(run([*query, "--check-report", pin(output)], (0, 1)))
+        if replay["status"] != "matched":
+            second = folder/"function-replay-check.json"
+            run([*query, "--output", second], (0, 1))
+            observed = json.loads(second.read_bytes())
+            changed = [k for k in ("run_evidence", "index_reader", "kernel_wait", "wait_stack", "directory_readers",
+                                    "scheduler_readers", "wait_stack_reader", "stack_functions") if page.get(k) != observed.get(k)]
+            print("function replay changed sections", changed, flush=True)
+        require(replay["status"] == "matched" and replay["stack_function_status"] == "bounded_function_names", "function replay differs")
+        print("slot", slot, "pinned function report reproduced", flush=True)
         ready = raw["wait_stack"]["ready"]
-        oracle = json.loads(run([typed, merged, "--directory-ready-names", ready["raw_timestamp"], cache]))
-        require(oracle["stack_payload_sha256"] == proof["stack_payload_sha256"], "independent indexed stack differs")
+        oracle = json.loads(run([typed, merged, "--directory-ready-names", ready["raw_timestamp"], str(ready["payload_tid"]), cache]))
+        stack, = raw["wait_stack"]["stack"]["stack_records"]
+        require(oracle["schema"] == "kn.traceevent_directory_stack.v1" and oracle["qpc"] == ready["raw_timestamp"] and
+                oracle["issuer"] == ready["payload_tid"] and oracle["stack_payload_sha256"] == proof["stack_payload_sha256"] and
+                (oracle["width"], oracle["cpu"], oracle["pid"], oracle["tid"], len(oracle["frames"])) ==
+                (stack["pointer_bytes"], stack["cpu"], stack["stack_pid"], stack["stack_tid"], stack["frame_count"]), "independent stack differs")
         named = [r for r in proof["frames"] if r["function_name"]]
         for r in named:
             f = oracle["frames"][r["frame_index"]]
-            require(r["rva"] == f["rva"] and r["pdb_guid"] == f["guid"].lower() and r["pdb_age"] == f["age"] and
-                    r["function_name"] == f["function"] and r["runtime_begin_rva"] <= r["rva"] < r["runtime_end_rva"],
-                    "independent function or range differs")
+            require(f and (r["leaf"], r["rva"], r["pdb_guid"], r["pdb_age"]) == (f["leaf"], f["rva"], f["guid"].lower(), f["age"]),
+                    "independent image identity or RVA differs at frame "+str(r["frame_index"]))
+            require(r["function_name"] == f["function"] and r["runtime_begin_rva"] <= r["rva"] < r["runtime_end_rva"],
+                    "independent function or range differs at frame "+str(r["frame_index"]))
         print("bounded names verified by DIA", len(named), "kernel", sum(r["leaf"] == "ntoskrnl.exe" for r in named),
               "NTFS", sum(r["leaf"] == "ntfs.sys" for r in named), "known wait frames",
               [r["function_name"] for r in named if r["function_name"] in public_names], flush=True)
     cli, _, _ = selected[0]
+    folder, raw = trials[0]
+    note = json.loads((folder/"session.json").read_bytes())
+    same = folder/("scheduler-"+note["session_id"]+".etl")
+    reused = base/"original-as-merge.json"
+    run([*cli, "--stack-build-etl", same, pin(same), "--output", reused], (2,))
+    require(not reused.exists(), "original ETL accepted as its own supplementary merge")
     _, foreign, foreign_pin = selected[1]
     dest = base/"other-build-trace.json"
     run([*cli, "--stack-build-etl", foreign, foreign_pin, "--output", dest], (1,))

@@ -196,6 +196,7 @@ def replay(args, folder):
         if args.stack_build_etl:
             check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
             supplemental, references, symbols, pins = stack_inputs(args, files, stack, parents)
+            check(supplemental[1] != note["etl_sha256"], "expected a separate image-ID merge of the original ETL")
             report.update(schema=proof.PREFIX+"_stack_functions.v1", merged_etl_sha256=supplemental[1],
                           stack_references=pins, stack_functions=None)
         reason = "rename_capture_missing"
@@ -251,7 +252,10 @@ def replay(args, folder):
             files.parents(stack, dst.parent, parents)
             publish_new(dst, lambda f: f.write(data))
             state = "written"
-    return dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=reason, report_sha256=sha(data)), int(not matched or state == "mismatch")
+    receipt = dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=reason, report_sha256=sha(data))
+    if args.stack_build_etl:
+        receipt["stack_function_status"] = (report["stack_functions"] or {}).get("status")
+    return receipt, int(not matched or state == "mismatch")
 
 
 def main():

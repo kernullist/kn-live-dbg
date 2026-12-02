@@ -28,6 +28,12 @@ def require(condition, message):
 
 def run(arguments, codes=(0,)):
     p = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=220)
+    if "--directory-ready-names" in arguments and p.returncode not in codes:
+        label = p.stderr.strip()
+        known = {b"build_marker_limit", b"multiple_inline_stacks", b"image_record_limit", b"ready_trigger",
+                 b"image_lifetime_count", b"image_lifetime_bounds", b"image_build_marker", b"image_range_overlap",
+                 b"InvalidDataException", b"FileNotFoundException"}
+        raise Failure("independent directory stack reader: "+(label.decode("ascii") if label in known else "reader error"))
     require(p.returncode in codes, "unexpected child exit " + str(p.returncode))
     return p.stdout
 
