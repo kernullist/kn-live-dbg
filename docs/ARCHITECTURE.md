@@ -1866,6 +1866,17 @@ establish the interval. Each retained event has an original ordinal, QPC and
 payload digest. The page keeps the spelling supplied at Create separate from
 any later path or scheduler wait claim. [Saved trace evidence](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace)
 
+## Recorded code at a thread wake
+
+The saved scheduler reader can locate the inline StackWalk for an individual
+ReadyThread. It follows the original trigger QPC across a second traversal of
+the same pinned file and checks the logger, CPU, clock, event ordering and
+reported source IDs. It counts other events at the trigger time on every CPU
+of that logger. For a unique stack, each frame can cite the original loader
+boundaries, image-relative offset and matching PDB identity. DPC context
+keeps the scheduler's readying thread unknown. The wait object and the I/O
+packet that signaled it require separate evidence. [Trace format and qualification](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
+
 ## CPU samples from saved ETLs
 
 The standalone `--etl-profile` route opens a pinned ETL through the Windows

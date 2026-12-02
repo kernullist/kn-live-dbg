@@ -2851,6 +2851,55 @@ The v4 file report reproduced its previous SHA-256 using its original
 adapter. With that older helper, requesting the new comparison preserved
 the independently measured disk and file results. [File operation validation](#file-operations-enclosing-disk-requests-on-2026-11-23) · [Fault and I/O query](TRACE_IMPORT.md#hard-faults-and-reads-during-a-thread-activity)
 
+## Storage completion stacks at six ReadyThread events
+
+On 2026-12-02 the x64 Release reader (`7e4c85bce98f`) replayed the six TaskbarLatency file
+reads previously paired with disk reads. In every case the issuing thread
+switched out in Waiting state, a disk read completed, a DPC readied the
+thread, and the scheduler dispatched it before the file operation ended.
+In all six cases the surrounding switches placed the DPC on an idle CPU.
+The ETL contained 1,093,447 records in 115 sequential buffers at 10 MHz
+with zero reported loss. Its logger contained 112,367 inline stack records.
+Each of the six trigger times identified one original event and one stack.
+Windows TDH reproduced the file and disk packet pairs and the issuing TID.
+Disk completion preceded ReadyThread by 1.7–9.0 µs. The target ran again
+8.7–38.3 µs after ReadyThread.
+The table uses one-based ordinals from that ETL. [Source recording](#readythread-cpu-context-on-2026-11-22) · [Independent file and disk endpoints](#file-operations-enclosing-disk-requests-on-2026-11-23)
+
+| File read | Switch out | Disk completion | ReadyThread | StackWalk | Switch in | File completion |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 373168 | 373170 | 373206 | 373207 | 373208 | 373210 | 373213 |
+| 373244 | 373251 | 373269 | 373271 | 373273 | 373277 | 373280 |
+| 397441 | 397455 | 398296 | 398298 | 398302 | 398305 | 398307 |
+| 398318 | 398326 | 398368 | 398369 | 398370 | 398372 | 398374 |
+| 418377 | 418379 | 418382 | 418383 | 418384 | 418386 | 418388 |
+| 452060 | 452079 | 452126 | 452127 | 452130 | 452132 | 452134 |
+
+All six stacks had 22 frames. TraceEvent 3.2.6 independently reproduced
+each StackWalk payload digest and compared its addresses in order against
+the indexed ReadyThread call stack. All 132 native frame RVAs, module names,
+PDB GUIDs and ages agreed after accounting for TraceEvent's `ntoskrnl`
+spelling for `ntoskrnl.exe`. Six pairs of PID-zero image rundown records
+covered the kernel, NTFS, ClassPnP, WDF, EhStorClass and Storport.
+The independent reader opened the matching Microsoft public PDBs. Each
+stack included `RaidpAdapterRedirectDpcRoutine`, `RaidUnitCompleteRequest`,
+`RaidCompleteRequestEx`, `TransferPktComplete`,
+`NtfsMasterIrpSyncCompletionRoutine` and `KeSetEvent`. This places a
+storage completion routine and its event signal on the sampled call path.
+The stack records carry no wait-object or IRP argument. Attribution to a
+particular request remains open. Substituting a PDB from another image
+under the expected name failed the independent identity check. [Independent reader](../tools/TraceEventSwitchTest/ReadyStackEvidence.cs) · [Microsoft public symbols](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/microsoft-public-symbols)
+
+Record 369897 had two inline fragments of 4 and 24 frames. Both were
+retained separately with no frame attribution. A copy of the ETL declaring
+one lost event preserved the observed frame positions and withheld all image
+mappings. The six original ready-origin reports remained byte-identical to
+the prior reader. Synthetic 32-bit and 64-bit fixtures exercised clock,
+CPU, source ID, range overlap, frame limits and record collisions. The
+AddressSanitizer run required the Windows interception continuation setting
+for two host interceptor failures. Release produced the same 20 C4744
+linker warnings as the preceding build. [Replay checks](../tools/test-etl-ready-stack.py) · [Boundary cases](../tools/test-etl-ready-stack.cpp)
+
 ## Opened file object lifetimes on 2026-12-02
 
 On the public TaskbarLatency ETL, each native pass visited 1,093,447

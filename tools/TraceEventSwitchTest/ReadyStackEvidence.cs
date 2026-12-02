@@ -1,0 +1,123 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using Microsoft.Diagnostics.Symbols;
+using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.Etlx;
+
+internal static class ReadyStackEvidence
+{
+    private sealed class Stack
+    {
+        public ulong[] Addresses;
+        public int Width, Cpu;
+        public uint Pid, Tid;
+        public string Sha256;
+    }
+
+    private static string PublicName(TraceModuleFile image, uint rva, string directory, SymbolReader reader,
+        Dictionary<string, NativeSymbolModule> symbols)
+    {
+        if (directory == null) { return null; }
+        string leaf = Path.GetFileName(image.PdbName);
+        if (!Regex.IsMatch(leaf ?? "", @"\A[A-Za-z0-9_.-]{1,120}\.pdb\z", RegexOptions.IgnoreCase))
+        { throw new InvalidDataException("Invalid PDB leaf"); }
+        string path = Path.Combine(directory, leaf, image.PdbSignature.ToString("N").ToUpperInvariant()
+            + image.PdbAge.ToString("x", CultureInfo.InvariantCulture), leaf);
+        NativeSymbolModule symbol;
+        if (!symbols.TryGetValue(path, out symbol))
+        {
+            if (!File.Exists(path)) { throw new FileNotFoundException("Expected local PDB"); }
+            symbol = reader.OpenNativeSymbolFile(path);
+            if (symbol == null || symbol.PdbGuid != image.PdbSignature || symbol.PdbAge != image.PdbAge)
+            { throw new InvalidDataException("PDB identity mismatch"); }
+            symbols.Add(path, symbol);
+        }
+        uint start = 0;
+        return symbol.FindNameForRva(rva, ref start);
+    }
+
+    internal static int Run(string path, string selection, string directory)
+    {
+        using (File.OpenRead(path)) { return Compare(path, selection, directory); }
+    }
+
+    private static int Compare(string path, string selection, string directory)
+    {
+        var wanted = new HashSet<long>();
+        foreach (string value in selection.Split(','))
+        {
+            long tick;
+            if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out tick)
+                || tick <= 0 || !wanted.Add(tick) || wanted.Count > 16) { return 2; }
+        }
+        var stacks = new Dictionary<long, Stack>();
+        using (var source = new ETWTraceEventSource(path))
+        using (var hash = SHA256.Create())
+        {
+            source.Kernel.StackWalkStack += e =>
+            {
+                long tick = e.EventTimeStampQPC;
+                if (!wanted.Contains(tick)) { return; }
+                byte[] bytes = e.EventData();
+                if (e.FrameCount <= 0 || e.FrameCount > 192 || bytes.Length != 16 + e.PointerSize * e.FrameCount
+                    || BitConverter.ToInt64(bytes, 0) != tick) { throw new InvalidDataException("Invalid inline stack"); }
+                var stack = new Stack { Addresses = new ulong[e.FrameCount], Width = e.PointerSize, Cpu = e.ProcessorNumber,
+                    Pid = BitConverter.ToUInt32(bytes, 8), Tid = BitConverter.ToUInt32(bytes, 12),
+                    Sha256 = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() };
+                for (int i = 0; i < e.FrameCount; ++i) { stack.Addresses[i] = e.InstructionPointer(i); }
+                stacks.Add(tick, stack);
+            };
+            if (!source.Process() || stacks.Count != wanted.Count) { return 1; }
+        }
+
+        string etlx = Path.Combine(Path.GetTempPath(), "kn-ready-" + Guid.NewGuid().ToString("N") + ".etlx");
+        try
+        {
+            TraceLog.CreateFromEventTraceLogFile(path, etlx, new TraceLogOptions { ConversionLog = TextWriter.Null });
+            using (var log = new TraceLog(etlx))
+            using (var reader = new SymbolReader(TextWriter.Null, ""))
+            {
+                var symbols = new Dictionary<string, NativeSymbolModule>(StringComparer.OrdinalIgnoreCase);
+                var json = new JavaScriptSerializer();
+                var thread = new Guid("3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c");
+                foreach (var e in log.Events)
+                {
+                    Stack stack;
+                    if (e.TaskGuid != thread || (int)e.Opcode != 50) { continue; }
+                    // Keep the original integer clock shared by both readers.
+#pragma warning disable 618
+                    long tick = e.TimeStampQPC;
+#pragma warning restore 618
+                    if (!stacks.TryGetValue(tick, out stack)) { continue; }
+                    if (!wanted.Remove(tick) || e.ProcessorNumber != stack.Cpu)
+                    { throw new InvalidDataException("Ambiguous ready event"); }
+                    var frames = new List<object>();
+                    for (var item = e.CallStack(); item != null; item = item.Caller)
+                    {
+                        var code = item.CodeAddress;
+                        var image = code.ModuleFile;
+                        ulong raw = stack.Addresses[frames.Count];
+                        // ETLX can move a return PC back one byte to locate its calling instruction.
+                        if (image == null || (code.Address != raw && (raw == 0 || code.Address != raw - 1)))
+                        { throw new InvalidDataException("Raw and indexed stacks disagree"); }
+                        uint rva = checked((uint)(raw - image.ImageBase));
+                        frames.Add(new { leaf = Path.GetFileName(image.Name), rva, guid = image.PdbSignature, age = image.PdbAge,
+                            pdb_leaf = Path.GetFileName(image.PdbName),
+                            function = PublicName(image, rva, directory, reader, symbols) });
+                    }
+                    if (frames.Count != stack.Addresses.Length) { throw new InvalidDataException("Frame count mismatch"); }
+                    Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_stack.v1",
+                        qpc = tick.ToString(CultureInfo.InvariantCulture), cpu = stack.Cpu,
+                        width = stack.Width, pid = stack.Pid, tid = stack.Tid, stack_payload_sha256 = stack.Sha256, frames }));
+                }
+                return wanted.Count == 0 ? 0 : 1;
+            }
+        }
+        finally { File.Delete(etlx); }
+    }
+}

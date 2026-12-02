@@ -19,6 +19,19 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_private_ready_thread_stacks(self):
+        rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
+                dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),
+                dict(stack_payload_sha256="ab"*32, stack_payload_bytes=24), dict(stack_payload_sha256="ab"*32, frames=[]),
+                dict(frame_index=0, payload_offset=16), dict(image_before_record=3, image_after_record=12),
+                dict(before_rsds=4, after_rsds=13), dict(rva=16, guid=None, age=1, function="sample"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                excerpt = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.txt", excerpt)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The stack_payload_sha256 field identifies the StackWalk payload."))
+
     def test_completion_port_thread_evidence(self):
         rows = (dict(schema="kn.io_thread_port_capture.v1"), dict(schema="kn.io_thread_port_study.v1"),
                 dict(schema="kn.io_thread_port_capture_receipt.v1"), dict(schema="kn.io_thread_port_receipt.v1"),

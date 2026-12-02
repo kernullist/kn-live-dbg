@@ -18,7 +18,10 @@
     <Compile Include="TraceEventSwitchTest.cs" />
     <Compile Include="FileNameEvidence.cs" />
     <Compile Include="FileLifetimeEvidence.cs" />
+    <Compile Include="ReadyStackEvidence.cs" />
     <Reference Include="System" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Net.Http" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="[1.0.3]" PrivateAssets="All" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="[3.2.6]" />
   </ItemGroup>

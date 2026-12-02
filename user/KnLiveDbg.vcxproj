@@ -280,6 +280,7 @@
     <ClCompile Include="WerReports.cpp" />
     <ClCompile Include="EtlProfile.cpp" />
     <ClCompile Include="EtlFileLifetime.cpp" />
+    <ClCompile Include="EtlReadyStack.cpp" />
     <ClCompile Include="EtlCanary.cpp" />
     <ClCompile Include="EtlImageLifetime.cpp" />
     <ClCompile Include="WheaRecord.cpp" />
@@ -532,6 +533,7 @@
     <ClInclude Include="EtlFaultSchedule.h" />
     <ClInclude Include="EtlActivitySchedule.h" />
     <ClInclude Include="EtlReadyBatch.h" />
+    <ClInclude Include="EtlReadyStack.h" />
     <ClInclude Include="EtlReadyOrigin.h" />
     <ClInclude Include="EtlActivityWindow.h" />
     <ClInclude Include="EtlProfileRecord.h" />

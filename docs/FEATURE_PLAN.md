@@ -98,16 +98,21 @@ and its contribution to the wait remain open.
 P13 also follows an individual file object's recorded Create and Close and
 checks the open and I/O completion packets. Three selected reads in the SDK
 trace had complete intervals. The six marked reads above had traceable I/O
-completions and zero matching Create, Cleanup or Close records. Explaining
-their waits still requires evidence connecting an operation to the waiting
-thread. [Opened file object lifetimes](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+completions and zero matching Create, Cleanup or Close records.
+[Opened file object lifetimes](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
+For all six reads, the target's ReadyThread now has a recorded storage DPC
+stack between disk completion and redispatch. Original loader records and
+independently matched public symbols identify the NTFS completion routine
+and kernel event signal. The ETL leaves the signaled object's identity and
+the IRP that caused each wake open. [Six recorded wake stacks](VALIDATION.md#storage-completion-stacks-at-six-readythread-events)
 
 For directory requests submitted by KnLiveDbg, P13 now links a sampled
 Waiting state inside a completion-port dequeue to the packet the same call
 later returned. Windows pending-I/O flags on both sides of the sample give
 separate evidence about the issuing thread. The kernel wait object and the
-request responsible for waking it remain open, as does attribution of the
-six reads in the SDK trace. [Completion-port thread validation](VALIDATION.md#thread-io-during-completion-port-dequeues-on-2026-12-02)
+request responsible for waking it remain open in those live runs.
+[Completion-port thread validation](VALIDATION.md#thread-io-during-completion-port-dequeues-on-2026-12-02)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

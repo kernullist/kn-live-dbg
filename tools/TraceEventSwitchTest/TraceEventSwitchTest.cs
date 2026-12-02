@@ -17,6 +17,8 @@ internal static class TraceEventSwitchTest
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if ((args.Length == 3 || args.Length == 4) && args[1] == "--ready-stack")
+            { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
             if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
             if (args.Length == 3 && args[1] == "--file-lifetime") { return FileLifetimeEvidence.Run(args[0], args[2]); }
             if (args.Length != 1) { return 2; }

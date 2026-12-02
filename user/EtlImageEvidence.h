@@ -185,11 +185,12 @@ namespace etl_profile
             return {left, right, left->opcode == 10 && right->opcode == 2 ? L"load_unload" : L"rundown_bracket", true};
         }
 
-        ImageMatch Lookup(const Sample& sample, uint32_t pairedPid, bool clock, bool gap) const
+        ImageMatch Lookup(const Sample& sample, uint32_t pairedPid, bool clock, bool gap, bool allowRecordedPidZero = false) const
         {
             ImageMatch result;
             if (!Complete()) { result.relation = L"index_limit"; return result; }
-            if (!pairedPid || pairedPid == UINT32_MAX) { result.relation = L"thread_pid_unavailable"; return result; }
+            if ((!pairedPid && !allowRecordedPidZero) || pairedPid == UINT32_MAX)
+            { result.relation = L"thread_pid_unavailable"; return result; }
             const auto key = std::make_pair(pairedPid, sample.ip);
             auto it = std::upper_bound(groups.begin(), groups.end(), key, [](const auto& k, const ImageGroup& g) {
                 return k.first == g.pid ? k.second < g.base : k.first < g.pid;

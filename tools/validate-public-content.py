@@ -145,7 +145,8 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           "kn.etl_activity_waits.v4", "kn.etl_activity_waits_receipt.v4", "kn.etl_activity_waits.v5", "kn.etl_activity_waits_receipt.v5",
                           "kn.etl_activity_waits.v6", "kn.etl_activity_waits_receipt.v6",
                           *FILE_OPERATION_SCHEMAS,
-                          DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6")
+                          DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
+                          "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
 LOADER_REPLAY_SCHEMA = "kn.image_loader_window_replay.v1"
 LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1", "kn.image_observation_pair.v2")
@@ -435,6 +436,9 @@ DISK_IO_FIELDS = tuple(frozenset(fields) for fields in (
 ETL_ROTATION_MARKERS = (*ETL_ROTATION_SCHEMAS, '"expected_inventory_sha256"', '"closed_controller_inventory_verified"',
                         '"final_ordinal"', '"etl_bytes"', '"observed_bytes"')
 READY_ORIGIN_FIELDS = tuple(frozenset(keys) for keys in (
+    ("trigger_record", "same_tick_trigger_records"), ("matching_stack_records", "unplaced_inline_records"),
+    ("stack_payload_sha256", "stack_payload_bytes"), ("stack_payload_sha256", "frames"), ("frame_index", "payload_offset"),
+    ("image_before_record", "image_after_record"), ("before_rsds", "after_rsds"), ("rva", "guid", "age", "function"),
     ("requested_ready_record", "source_sha256"), ("source_cpu_context", "target_dispatch"),
     ("readying_tid", "readying_pid"), ("switch_in", "header_binding"), ("preceding_thread_event", "off_cpu_relation"),
     ("ready_total", "activity_total"), ("key", "source_tid", "direct"), ("previous_out", "switch_in_cpu"),
@@ -451,6 +455,8 @@ READY_ORIGIN_FIELDS = tuple(frozenset(keys) for keys in (
     ("initial_qpc", "stop_qpc", "record_ordinal"), ("interrupt_overlap_status", "report_sha256"),
 ))
 READY_ORIGIN_MARKERS = (*ACTIVITY_WAITS_SCHEMAS, '"requested_ready_record"', '"source_cpu_context"', '"readying_pid"', '"header_binding"',
+                        '"same_tick_trigger_records"', '"matching_stack_records"', '"stack_payload_sha256"', '"payload_offset"',
+                        '"image_before_record"', '"before_rsds"', '"function"',
                         '"off_cpu_relation"', '"ready_total"', '"source_tid"', '"switch_in_cpu"', '"requested_ready_records"',
                         '"thread_wait_ticks"', '"ready_position"', '"source_running_overlap_ticks"', '"source_lifetimes"',
                         '"ready_table_rows"', '"origins"', '"activity_waits_status"',

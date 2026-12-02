@@ -163,6 +163,9 @@
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlReadyStack.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlCanary.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -592,6 +595,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlReadyBatch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlReadyStack.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlReadyOrigin.h">

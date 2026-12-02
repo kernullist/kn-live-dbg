@@ -1215,6 +1215,34 @@ attributed source thread. The direct-switch bit records an attempt.
 The page leaves wait-object identity, the reason for the wait and its
 contribution to application latency unresolved. [Microsoft CPU analysis](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/cpu-analysis) · [Direct-switch event flag](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.cpu.readythreadevent.isdirectswitchattempt?view=trace-processor-dotnet-1.0) · [Reader command](COMMAND_REFERENCE.md#find-the-cpu-context-of-a-readythread-event)
 
+### Recorded stack at a ReadyThread event
+
+`--ready-stack <record>` reads one original ReadyThread ordinal and returns
+its CPU context, target dispatch and stack evidence. The classic v2 StackWalk
+event carries the triggering event's QPC, a PID and TID, and up to 192
+pointer-sized instruction addresses. The reader looks for that QPC in the
+payload. The selected event must be the only non-StackWalk record at that
+time on its logger. A match requires one inline stack, compatible CPU and
+header IDs, and a loss-qualified QPC trace. A conflicting thread identity
+in a measured CPU interval also withholds attribution.
+The payload PID and TID describe the stack context. The target TID comes
+from the selected ReadyThread payload. [Windows StackWalk event layout](https://learn.microsoft.com/en-us/windows/win32/etw/stackwalk-event)
+
+Each candidate retains its record number, logger, CPU, payload length and
+the original trigger QPC. Decoded payloads include a SHA-256 and the byte
+offset of every frame. If two inline records share the trigger QPC, both
+remain visible. The page retains at most four records and reports the total.
+It leaves split stacks, stack-key references and extended stack data unresolved.
+
+For each qualified frame, the reader checks image ranges on both sides of the
+trigger. A process-local range requires a matching thread lifetime. A high
+64-bit kernel address can use a PID-zero image range recorded on the same
+logger. Overlapping ranges withhold the mapping. The image basename and RVA
+come from those loader records. A PDB GUID and age require matching ImageID
+and RSDS records at both boundaries. The product needs neither symbols nor
+network access. A DPC stack can identify the sampled completion path while the
+kernel wait object and causing IRP remain unknown. [Command example](COMMAND_REFERENCE.md#read-the-stack-at-a-readythread-event) · [Recorded DPC stacks](VALIDATION.md#storage-completion-stacks-at-six-readythread-events)
+
 ### Waits across one activity
 
 The activity-wait report follows all switch intervals between two original

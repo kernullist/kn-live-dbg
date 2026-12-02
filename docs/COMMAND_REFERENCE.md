@@ -2781,6 +2781,30 @@ selectors in two ETW traversals. The v6 page returns one result per
 requested event in order. A selector that names a different event type
 or lies outside the recording returns the first failed record.
 
+### Read the stack at a ReadyThread event
+
+In the public TaskbarLatency recording, disk completion 373206 precedes the
+target's ReadyThread at 373207. Select the ReadyThread ordinal to inspect
+the saved stack. The following commands read the ETL and replay the exact
+UTF-8 output bytes.
+
+```powershell
+$etl = (Get-Item .\TaskbarLatency.etl).FullName
+$reader = (Get-Item .\x64\Release\KnLiveDbg.exe).FullName
+$pin = (Get-FileHash -LiteralPath $etl -Algorithm SHA256).Hash
+$query = @('--etl-switches', $etl, '--sha256', $pin, '--ready-stack', '373207')
+$page = & $reader @query | ConvertFrom-Json
+$page.ready_stack | Select-Object stack_relation, same_tick_trigger_records, matching_stack_records
+$page.ready_stack.stack_records[0].frames | ForEach-Object { $_.image } | Select-Object leaf, rva, pdb_guid, pdb_age
+$pagePin = python -c "import hashlib, subprocess, sys; print(hashlib.sha256(subprocess.check_output(sys.argv[1:])).hexdigest())" $reader @query
+& $reader @query --check-page $pagePin
+```
+
+`status` describes source acquisition. Check `ready_stack.stack_relation`
+before using a frame. A complete read can have zero matches, a same-tick
+collision or multiple stack fragments. Bytes, frame offsets and image
+coordinates belong in the private evidence report. [Stack interpretation](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
+
 ### Account for waits across one activity
 
 From the repository root, select the two original ETW marker records
