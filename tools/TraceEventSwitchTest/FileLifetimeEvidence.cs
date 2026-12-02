@@ -74,6 +74,8 @@ internal static class FileLifetimeEvidence
     internal static int RenameThreads(string path, int issuer, int actor)
     {
         var rows = new List<object>();
+        int classicNotifications = 0, manifestNotifications = 0;
+        var kernelFile = new Guid("edd08927-9cc4-4e65-b970-c2560fb5c289");
         using (var source = new ETWTraceEventSource(path))
         {
             Action<TraceEvent, bool> file = (e, create) =>
@@ -95,7 +97,29 @@ internal static class FileLifetimeEvidence
                 rows.Add(new { op = (int)e.Opcode, tick = Tick(e), tid, digest = Digest(bytes, 0, bytes.Length), name });
             };
             source.Kernel.FileIOCreate += e => file(e, true);
-            source.Kernel.FileIODirNotify += e => file(e, false);
+            source.Kernel.FileIODirNotify += e => { ++classicNotifications; file(e, false); };
+            source.AllEvents += e =>
+            {
+                if (e.ProviderGuid != kernelFile) { return; }
+                int id = (int)e.ID;
+                if (id == 25) { ++manifestNotifications; }
+                if ((id != 19 && id != 25 && id != 27) || e.Version != 1) { return; }
+                byte[] bytes = e.EventData();
+                int offset = (id == 25 ? 3 : 4) * e.PointerSize;
+                if (bytes.Length < offset + (id == 25 ? 16 : 8)) { throw new InvalidDataException(); }
+                int tid = BitConverter.ToInt32(bytes, offset);
+                if (tid != (id == 25 ? issuer : actor)) { return; }
+                uint info = BitConverter.ToUInt32(bytes, offset + (id == 25 ? 8 : 4));
+                string name = null;
+                if (id == 27)
+                {
+                    int begin = offset + 8, end = begin;
+                    while (end+1 < bytes.Length && (bytes[end] != 0 || bytes[end+1] != 0)) { end += 2; }
+                    if (end+1 >= bytes.Length) { throw new InvalidDataException(); }
+                    name = Digest(bytes, begin, end-begin);
+                }
+                rows.Add(new { op = -1, id, tick = Tick(e), tid, info, digest = Digest(bytes, 0, bytes.Length), name });
+            };
             source.Kernel.ThreadCSwitch += e =>
             {
                 if (e.OldThreadID == issuer || e.NewThreadID == issuer)
@@ -107,6 +131,7 @@ internal static class FileLifetimeEvidence
             };
             if (!source.Process() || source.EventsLost != 0) { return 1; }
         }
+        rows.Add(new { op = -2, classicNotifications, manifestNotifications });
         var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
         foreach (var row in rows) { Console.WriteLine(serializer.Serialize(row)); }
         return 0;

@@ -3,12 +3,18 @@ import uuid
 
 import io_rename_evidence as rename
 import io_wait_study as study
-from owned_module_benchmark import check, decimal, fields, sha, uint
+from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 from saved_etl_comparison import digest, original
 
 
 PREFIX = "kn.io_rename_trace"
 FLAGS = 0x06000813
+
+
+def closing_leaf(note):
+    # Bind the handle aliases and first clock sample as well as the application capture.
+    data = [note[key] for key in ("session_id", "capture_sha256", "directory_names", "open_marker")]
+    return "end-" + sha(b"KnLiveDbg NTFS rename trace v1\0" + encoded(data))
 
 
 def source_names(names):
@@ -30,7 +36,7 @@ def source_names(names):
 
 
 def validate_note(note):
-    fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 "
+    fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
            "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names", "rename trace session")
     check(note["schema"] == PREFIX+"_session.v1" and uint(note["enable_flags"]) == FLAGS, "unexpected trace plan")
     uid = uuid.UUID(hex=note["session_id"])
@@ -43,6 +49,9 @@ def validate_note(note):
     check(uint(note["actor_pid"], 0xffffffff) and uint(note["actor_tid"], 0xffffffff) and
           decimal(note["qpc_frequency"]), "invalid trace actor or clock")
     err = uint(note["start_win32"], 0xffffffff)
+    if note["file_provider_win32"] is not None:
+        uint(note["file_provider_win32"], 0xffffffff)
+        check(not err, "file provider enabled without a session")
     cleanup = note["cleanup"]
     if err:
         check(cleanup is None and note["etl_sha256"] is None, "trace retained after failed start")
@@ -91,7 +100,7 @@ def anchor(note, ctx, index):
     selected = []
     low, high = [], []
     directories = []
-    for key, leaf in (("open_marker", "begin-"+note["session_id"]), ("close_marker", "end-"+note["capture_sha256"])):
+    for key, leaf in (("open_marker", "begin-"+note["session_id"]), ("close_marker", closing_leaf(note))):
         marker = note[key]
         if not marker or marker["win32"]:
             return "file_marker_unavailable", None
@@ -140,6 +149,33 @@ def kernel_wait(binding, ctx, view):
     conservative = (ctx["wait_begin"] < out+lo and out+hi < ctx["rename_begin"] < ready+lo and
                     int(span["dispatch_qpc"])+hi <= ctx["wait_return"])
     return dict(status="waiting_ready_dispatched", span=span, ordering_for_all_marker_offsets=conservative, gaps=[])
+
+
+def manifest_rename(note, ctx, binding, index):
+    result = dict(status="file_provider_unqualified", operation=None, path_event=None, named_end=None)
+    if (note["file_provider_win32"] != 0 or index["manifest_unplaced"] or
+            index["manifest_matches"] != len(index["manifest_records"])):
+        return result
+    first, last = binding["open_record"], binding["close_record"]
+    rows = [r for r in index["manifest_records"] if r["id"] in (19, 27) and r["info_class"] in (10, 65) and
+            r["issuing_tid"] == note["actor_tid"] and r["logger_id"] == first["logger_id"] and
+            first["record_ordinal"] < r["record_ordinal"] < last["record_ordinal"] and
+            ctx["rename_begin"] <= int(r["raw_timestamp"]) <= ctx["rename_end"]]
+    operations = [r for r in rows if r["id"] == 19]
+    if len(operations) == 1:
+        result["operation"], = operations
+    result["status"] = "rename_call_recorded" if result["operation"] else "rename_operation_missing_or_ambiguous"
+    aliases = source_names(note["directory_names"]) if note["directory_names"] else {}
+    candidates = []
+    for end in ("file_before", "file_final"):
+        name = bytes.fromhex(ctx["actor"][end]["final_name_utf16le"]).decode("utf-16-le", "surrogatepass")
+        leaf = name.rpartition("\\")[2]
+        hashes = {sha((p+"\\"+leaf).encode("utf-16-le", "surrogatepass")) for p, _ in aliases.values()}
+        candidates.extend((end, r) for r in rows if r["id"] == 27 and r["file_path_sha256"] in hashes)
+    if len(candidates) == 1 and sum(r["id"] == 27 for r in rows) == 1:
+        result["named_end"], result["path_event"] = candidates[0]
+        result["status"] = "rename_path_recorded"
+    return result
 
 
 def packet_match(note, ctx, binding, pairs):

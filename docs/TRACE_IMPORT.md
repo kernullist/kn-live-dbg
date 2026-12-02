@@ -1480,6 +1480,15 @@ oversized spelling leaves the other object and I/O evidence available.
 
 ### Directory requests in a saved trace
 
+`--directory-threads <issuer-tid> <actor-tid>` searches one pinned ETL for
+the issuer's directory notifications and both threads' file opens. Each
+row includes the original record ordinal, issuing TID, QPC and payload
+digest. For an open, it also hashes the UTF-16 path bytes. The reader checks
+the file path field against the payload before hashing it. A partial result
+reports unplaced records or matches beyond the 512-row limit. The same-run
+comparison uses these rows to find the two file opens around the live wait.
+[NTFS capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
 `--directory-record` selects a classic FileIo v3 directory enumeration (72)
 or change notification (77). Windows TDH reads the issuing TID, requested
 length, information class, file index and final FileName field. The private

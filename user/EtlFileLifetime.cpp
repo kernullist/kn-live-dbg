@@ -297,8 +297,11 @@ namespace etl_file_lifetime
     void DirectoryIndex::Observe(PEVENT_RECORD e, uint32_t ordinal)
     {
         const auto& h = e->EventHeader;
+        constexpr GUID kernelFile = {0xedd08927,0x9cc4,0x4e65,{0xb9,0x70,0xc2,0x56,0x0f,0xb5,0xc2,0x89}};
+        if (IsEqualGUID(h.ProviderId, kernelFile)) { ObserveManifest(e, ordinal); return; }
         const auto op = h.EventDescriptor.Opcode;
         if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || (op != 64 && op != 77)) { return; }
+        if (op == 77) { ++classicNotifications; }
         uint32_t tid = 0;
         const auto width = etl_profile::ClassicPointerWidth(h, 3);
         if (!width || !Body(*e) || !FileIoField(e, L"TTID", 4, &tid) || !tid) { ++unplaced; return; }
@@ -313,6 +316,37 @@ namespace etl_file_lifetime
         rows.push_back(L"{\"event\":" + row.Json() + L",\"header_pid\":" + std::to_wstring(h.ProcessId) +
             L",\"header_tid\":" + std::to_wstring(h.ThreadId) + L",\"open_path_status\":" + Quote(spelling) +
             L",\"open_path_sha256\":" + (path.empty() ? L"null" : Quote(path)) + L"}");
+    }
+
+    void DirectoryIndex::ObserveManifest(PEVENT_RECORD e, uint32_t ordinal)
+    {
+        const auto& h = e->EventHeader;
+        const auto id = h.EventDescriptor.Id;
+        if (id != 19 && id != 25 && id != 27) { return; }
+        if (id == 25) { ++manifestNotifications; }
+        const bool small = (h.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER) != 0;
+        const bool large = (h.Flags & EVENT_HEADER_FLAG_64_BIT_HEADER) != 0;
+        const ULONG width = small ? 4 : 8;
+        const ULONG tidOffset = (id == 25 ? 3 : 4) * width;
+        uint32_t tid = 0, info = 0;
+        if (h.EventDescriptor.Version != 1 || h.EventDescriptor.Opcode || small == large || !Body(*e) ||
+            e->UserDataLength < tidOffset + (id == 25 ? 16u : 8u) ||
+            !FileIoField(e, L"IssuingThreadId", 4, &tid) || !tid ||
+            std::memcmp(static_cast<const uint8_t*>(e->UserData) + tidOffset, &tid, sizeof(tid)))
+        { ++manifestUnplaced; return; }
+        if (tid != (id == 25 ? issuer : actor)) { return; }
+        if (++manifestMatches > 512) { return; }
+        std::wstring path;
+        const auto digest = PayloadDigest(*e);
+        if (digest.empty() || !FileIoField(e, L"InfoClass", 4, &info) ||
+            (id == 27 && std::wcscmp(ReadSpelling(e, L"FilePath", tidOffset+8, path, true), L"observed")))
+        { ++manifestUnplaced; return; }
+        manifestRows.push_back(L"{\"record_ordinal\":" + std::to_wstring(ordinal) +
+            L",\"id\":" + std::to_wstring(id) + L",\"version\":1,\"issuing_tid\":" + std::to_wstring(tid) +
+            L",\"info_class\":" + std::to_wstring(info) + L",\"header_tid\":" + std::to_wstring(h.ThreadId) +
+            L",\"header_pid\":" + std::to_wstring(h.ProcessId) + L",\"logger_id\":" + std::to_wstring(e->BufferContext.LoggerId) +
+            L",\"raw_timestamp\":" + Quote(std::to_wstring(h.TimeStamp.QuadPart)) + L",\"payload_sha256\":" + Quote(digest) +
+            L",\"file_path_sha256\":" + (path.empty() ? L"null" : Quote(path)) + L"}");
     }
 
     void Study::ReadOpenPath(PEVENT_RECORD e)

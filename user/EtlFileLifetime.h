@@ -46,8 +46,11 @@ namespace etl_file_lifetime
     struct DirectoryIndex
     {
         uint32_t issuer, actor, matches = 0, unplaced = 0;
+        uint32_t classicNotifications = 0, manifestNotifications = 0, manifestMatches = 0, manifestUnplaced = 0;
         std::vector<std::wstring> rows;
+        std::vector<std::wstring> manifestRows;
         void Observe(PEVENT_RECORD e, uint32_t ordinal);
+        void ObserveManifest(PEVENT_RECORD e, uint32_t ordinal);
     };
 
     class Study

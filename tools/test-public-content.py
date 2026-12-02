@@ -114,7 +114,9 @@ class PublicContentTests(unittest.TestCase):
         schemas = ["kn.etl_directory_threads.v1"] + ["kn.io_rename_trace_"+s+".v1" for s in
                     ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay")]
         rows = [dict(schema=s) for s in schemas] + [dict(open_marker={}, close_marker={}),
-                dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None)]
+                dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None),
+                dict(clock_offset_bounds=[0, 1]), dict(directory_notifications=[]), dict(scheduler_readers=[]),
+                dict(index_coverage={}, directory_readers=[])]
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)

@@ -61,11 +61,15 @@ def correlate(note, live, ctx, report, query, measure):
     check(index["schema"] == "kn.etl_directory_threads.v1" and (index["issuer_tid"], index["actor_tid"]) ==
           (tid, note["actor_tid"]), "directory index selected different threads")
     report["index_coverage"] = dict(source_status=index["source_status"], coverage=index["coverage"],
-                                    matching_records=index["matching_records"], unplaced_records=index["unplaced_records"])
+                                    matching_records=index["matching_records"], unplaced_records=index["unplaced_records"],
+                                    classic_notifications=index["classic_notifications"], manifest_notifications=index["manifest_notifications"],
+                                    manifest_matches=index["manifest_matches"], manifest_unplaced=index["manifest_unplaced"],
+                                    issuer_manifest_notifications=sum(r["id"] == 25 for r in index["manifest_records"]))
     relation, binding = proof.anchor(note, ctx, index)
     report["run_relation"], report["run_evidence"] = relation, binding
     if binding is None:
         return relation
+    report["kernel_rename"] = proof.manifest_rename(note, ctx, binding, index)
     scheduling = measure((pid, tid))
     report["scheduler_readers"] = scheduling["pages"]
     report["kernel_wait"] = wake = proof.kernel_wait(binding, ctx, scheduling)
@@ -120,7 +124,8 @@ def replay(args, folder):
         check(owner == dict(schema=proof.PREFIX+"_owner.v1", session_id=uid.hex), "foreign session owner")
         report = dict(schema=proof.PREFIX+"_comparison.v1", session_sha256=file_pin, reader_sha256=exe_pin,
                       capture_sha256=note["capture_sha256"], etl_sha256=note["etl_sha256"], start_win32=note["start_win32"],
-                      cleanup=note["cleanup"], rename_relation=None, request_generation=None, native_wait_line=None,
+                      cleanup=note["cleanup"], file_provider_win32=note["file_provider_win32"],
+                      rename_relation=None, request_generation=None, native_wait_line=None, kernel_rename=None,
                       run_relation=None, run_evidence=None, index_reader=None, index_coverage=None, scheduler_readers=[],
                       kernel_wait=None, directory_notifications=[], directory_readers=[], kernel_request=None,
                       completion_and_ready_context=None, kernel_dispatcher_object=None, kernel_signaling_thread=None)

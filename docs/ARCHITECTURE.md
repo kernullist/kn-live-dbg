@@ -1597,7 +1597,8 @@ experiment. The kernel signaling thread and IRP generation remain unknown.
 
 The optional kernel trace surrounds the workload with two synchronous file
 opens on the modifying thread. The first name contains the session UUID and
-the last contains the SHA-256 of the completed application capture. The
+the last contains a digest that binds the completed application capture,
+the watched directory's handle names and the first open's clock sample. The
 reader compares the path bytes from each FileIo Create with names read from
 the live handle and checks its QPC against the corresponding open call.
 Within that run it looks for the collector thread's directory requests,

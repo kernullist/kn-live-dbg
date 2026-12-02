@@ -2151,11 +2151,17 @@ namespace
         }
         std::wstring rows;
         for (const auto& row : scan.index.rows) { if (!rows.empty()) { rows += L','; } rows += row; }
+        std::wstring manifest;
+        for (const auto& row : scan.index.manifestRows) { if (!manifest.empty()) { manifest += L','; } manifest += row; }
         const auto report = L"{\"schema\":\"kn.etl_directory_threads.v1\",\"source_status\":" + Quote(status) +
             L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
             L",\"issuer_tid\":" + std::to_wstring(issuer) + L",\"actor_tid\":" + std::to_wstring(actor) +
             L",\"coverage\":" + coverage + L",\"matching_records\":" + std::to_wstring(scan.index.matches) +
-            L",\"unplaced_records\":" + std::to_wstring(scan.index.unplaced) + L",\"records\":[" + rows + L"]}";
+            L",\"unplaced_records\":" + std::to_wstring(scan.index.unplaced) + L",\"records\":[" + rows + L"]" +
+            L",\"classic_notifications\":" + std::to_wstring(scan.index.classicNotifications) +
+            L",\"manifest_notifications\":" + std::to_wstring(scan.index.manifestNotifications) +
+            L",\"manifest_matches\":" + std::to_wstring(scan.index.manifestMatches) +
+            L",\"manifest_unplaced\":" + std::to_wstring(scan.index.manifestUnplaced) + L",\"manifest_records\":[" + manifest + L"]}";
         return WriteCapabilityJson(report) ? (status == L"read" ? 0 : 1) : 2;
     }
 

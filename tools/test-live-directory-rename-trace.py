@@ -1,5 +1,6 @@
 """Check a real rename trace against an independent typed Windows ETW consumer."""
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import encoded, sha
-from io_rename_trace_evidence import context, source_names
+from io_rename_trace_evidence import anchor, closing_leaf, context, kernel_wait, source_names
 from saved_etl_comparison import outputs_safe
 
 
@@ -35,6 +36,53 @@ def pin(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def check_held_names(note):
+    leaf = closing_leaf(note)
+    names = source_names(note["close_marker"]["names"])
+    require(names and all(name.rpartition("\\")[2] == leaf for name, _ in names.values()), "unbound last file open")
+    altered = copy.deepcopy(note)
+    altered["directory_names"]["nt"] = {"win32": 3, "utf16le": None}
+    require(closing_leaf(altered) != leaf, "changed directory alias accepted")
+    altered = copy.deepcopy(note)
+    altered["open_marker"]["after_qpc"] = str(int(altered["open_marker"]["after_qpc"])+1)
+    require(closing_leaf(altered) != leaf, "changed first open timing accepted")
+
+
+def check_source_controls(note, ctx, index, report):
+    binding = report["run_evidence"]
+    ordinal = binding["close_record"]["record_ordinal"]
+    row, = [r for r in index["records"] if r["event"]["record_ordinal"] == ordinal]
+    remaining = [r for r in index["records"] if r is not row]
+    for rows in (remaining, [*remaining, row, row]):
+        reason, evidence = anchor(note, ctx, dict(index, records=rows))
+        require(reason == "file_marker_missing_or_ambiguous" and evidence is None, "non-unique marker accepted")
+    altered = copy.deepcopy(note)
+    altered["close_marker"]["before_qpc"] = altered["close_marker"]["after_qpc"] = str(int(row["event"]["raw_timestamp"])+1)
+    require(anchor(altered, ctx, index) == ("file_marker_clock_conflict", None), "disjoint marker clock accepted")
+    span = report["kernel_wait"]["span"]
+    for spans in ([], [span, span]):
+        view = dict(gaps=[], qpc_hz=ctx["actor"]["qpc_frequency"], spans=spans)
+        require(kernel_wait(binding, ctx, view)["span"] is None, "non-unique scheduler transition accepted")
+
+
+def check_output_controls(cli, folder, query, output, receipt):
+    note = folder/"session.json"
+    saved = pin(note)
+    # Append mode leaves the input intact before the child can check the hard link.
+    alias = folder/"redirect-test"
+    os.link(note, alias)
+    try:
+        with alias.open("ab") as stream:
+            p = subprocess.run([*cli, "replay", "--directory", folder, "--help"], stdout=stream, stderr=stream, timeout=30)
+        require(p.returncode == 2 and pin(note) == saved, "help wrote into a retained source")
+    finally:
+        alias.unlink()
+    run([*query, "--output", output], (2,))
+    require(pin(output) == receipt["report_sha256"], "existing report changed")
+    mismatch = json.loads(run([*query, "--check-report", "0"*64], (1,)))
+    require(mismatch["status"] == "mismatch", "wrong replay digest accepted")
+
+
 def check_typed(typed, etl, note, ctx, index, report):
     raw = run([typed, etl, "--rename-threads", str(ctx["issuer"]["tid"]), str(note["actor_tid"])])
     rows = [json.loads(line) for line in raw.splitlines()]
@@ -44,6 +92,15 @@ def check_typed(typed, etl, note, ctx, index, report):
     print("native file records", len(native), "typed file records", len(decoded),
           "shared records", len(native & decoded), flush=True)
     require(native == decoded and len(native) == len(index["records"]), "independent directory record disagreement")
+    census, = [r for r in rows if r["op"] == -2]
+    require((census["classicNotifications"], census["manifestNotifications"]) ==
+            (index["classic_notifications"], index["manifest_notifications"]), "independent notification census disagreement")
+    manifest = {(r["id"], int(r["raw_timestamp"]), r["issuing_tid"], r["info_class"], r["payload_sha256"], r["file_path_sha256"])
+                for r in index["manifest_records"]}
+    independent = {(r["id"], r["tick"], r["tid"], r["info"], r["digest"], r["name"]) for r in rows if r["op"] == -1}
+    print("manifest selected", len(manifest), "independent", len(independent), "shared", len(manifest & independent),
+          "global notifications classic", index["classic_notifications"], "manifest", index["manifest_notifications"], flush=True)
+    require(manifest == independent and len(manifest) == len(index["manifest_records"]), "independent manifest records disagreement")
     wake = report["kernel_wait"] or {}
     span = wake.get("span")
     if span:
@@ -58,7 +115,7 @@ def check_typed(typed, etl, note, ctx, index, report):
     return len(decoded)
 
 
-def trial(base, slot, exe, typed, denied):
+def trial(base, slot, exe, typed, denied, check_coverage):
     folder = base/("trace-"+str(slot))
     output = base/("report-"+str(slot)+".json")
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
@@ -69,6 +126,7 @@ def trial(base, slot, exe, typed, denied):
     print("slot", slot, "start Win32", note["start_win32"], "final query Win32",
           (note["cleanup"] or {}).get("final_query_win32"), "rename", receipt["rename_relation"], flush=True)
     require(pin(note_path) == receipt["session_sha256"] and receipt["rename_relation"] == "matched_rename", "rename source incomplete")
+    check_held_names(note)
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     wrote = json.loads(run([*query, "--output", output], (0, 1)))
     report = json.loads(output.read_bytes())
@@ -76,6 +134,7 @@ def trial(base, slot, exe, typed, denied):
     checked = json.loads(run([*query, "--check-report", wrote["report_sha256"]], (0, 1)))
     require(checked["status"] == "matched" and report["kernel_signaling_thread"] is None and report["kernel_dispatcher_object"] is None,
             "replay or unsupported kernel identity")
+    check_output_controls(cli, folder, query, output, wrote)
     cleanup = json.loads(run([*cli, "cleanup", "--directory", folder, "--owner-sha256", receipt["owner_sha256"]]))
     require(cleanup["query_win32"] == 4201 and cleanup["cleanup"] is None, "live session remains")
     require(not list(folder.glob("begin-*")) and not list(folder.glob("end-*")) and not list(folder.glob(".kn-rename-*")), "fixture residue")
@@ -105,8 +164,27 @@ def trial(base, slot, exe, typed, denied):
         print("directory lifetime", item["lifetime"], "packet", item["packet"], "open", item["open_packet"],
               "boundaries", item["boundaries"], "path", item["open_path"], "unplaced", item["unplaced_packets"],
               "opaque", item["opaque_records"], flush=True)
+    manifest = index["manifest_records"]
+    print("file provider Win32", note["file_provider_win32"], "unplaced", index["manifest_unplaced"],
+          "actor rename operations", sum(r["id"] == 19 for r in manifest), "actor rename paths", sum(r["id"] == 27 for r in manifest),
+          "issuer manifest notifications", sum(r["id"] == 25 for r in manifest),
+          "kernel rename", (report["kernel_rename"] or {}).get("status"), flush=True)
+    print("manifest rename classes", sorted({r["info_class"] for r in manifest if r["id"] in (19, 27)}),
+          "in native call", sum(ctx["rename_begin"] <= int(r["raw_timestamp"]) <= ctx["rename_end"]
+                                for r in manifest if r["id"] in (19, 27)), flush=True)
     check_typed(typed, etl, note, ctx, index, report)
     require(report["run_relation"] == "same_run" and report["kernel_wait"]["status"] == "waiting_ready_dispatched", "same-run scheduler evidence")
+    check_source_controls(note, ctx, index, report)
+    if check_coverage and report["kernel_request"]["packet"] is None:
+        require(note["file_provider_win32"] == 0 and index["manifest_unplaced"] == 0 and
+                len(manifest) == index["manifest_matches"] and report["kernel_rename"]["status"] == "rename_path_recorded",
+                "missing original kernel rename path")
+        require(index["source_status"] == "read" and not any(r["event"]["opcode"] == 77 for r in index["records"]) and
+                not any(r["id"] == 25 for r in manifest) and report["relation"] == "kernel_evidence_partial" and
+                report["directory_notifications"] == report["directory_readers"] == [] and
+                report["kernel_request"]["status"] == "kernel_request_count_unqualified", "unsupported packet coverage")
+        print("Verified the kernel rename path and scheduler wait; neither provider recorded an issuer notification.", flush=True)
+        return folder, report
     require(report["kernel_request"]["status"] == "completed_directory_notification", "same-run packet evidence")
     end = report["kernel_request"]["packet"]["completion"]
     typed_life = [json.loads(row) for row in run([typed, etl, "--file-lifetime",
@@ -133,8 +211,15 @@ def cross_run(base, trials, exe):
                "--exe-sha256", pin(exe), "--directory", mixed, "--session-sha256", sha(data), "--output", report_path]
     run(command, (1,))
     report = json.loads(report_path.read_bytes())
-    require(report["run_relation"] != "same_run" and report["kernel_request"] is None and report["kernel_wait"] is None,
+    require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
+            report["kernel_wait"] is None and report["kernel_rename"] is None,
             "kernel evidence accepted from another run")
+    note["etl_sha256"] = "0"*64
+    data = encoded(note)
+    (mixed/"session.json").write_bytes(data)
+    destination = base/"wrong-input-report.json"
+    run([*command[:-3], sha(data), "--output", destination], (2,))
+    require(not destination.exists(), "published a comparison for the wrong trace")
 
 
 def historical(exe, typed, path):
@@ -161,6 +246,8 @@ def main():
     p.add_argument("--exe", required=True, type=Path)
     p.add_argument("--typed", type=Path)
     p.add_argument("--expect-denied", action="store_true")
+    p.add_argument("--check-provider-coverage", action="store_true",
+                   help="also check a measured absence of issuer notifications against the original kernel rename path and both decoders")
     p.add_argument("--reference-etl", type=Path)
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
@@ -172,7 +259,7 @@ def main():
         return
     require(args.expect_denied or typed is not None, "independent ETW reader required")
     def suite(base):
-        trials = [trial(base, slot, exe, typed, args.expect_denied) for slot in (1, 2)]
+        trials = [trial(base, slot, exe, typed, args.expect_denied, args.check_provider_coverage) for slot in (1, 2)]
         if not args.expect_denied:
             cross_run(base, trials, exe)
     if args.keep:

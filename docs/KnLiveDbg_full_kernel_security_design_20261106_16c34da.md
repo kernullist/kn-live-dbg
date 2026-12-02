@@ -916,6 +916,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 ### 17.2. wait graph
 
+통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
 
 서로 다른 시점의 A→B와 B→A를 합쳐 교착이라고 판정하지 않는다. cycle에 포함된 간선들의 유효 시간 교집합과 객체 수명 조건을 확인해야 한다. recursive lock, shared/exclusive lock, event·semaphore·completion port는 소유·대기 의미가 다르다.

@@ -1,6 +1,7 @@
 """Record an owned NTFS rename between two identifiable opens in a kernel ETW session."""
 from contextlib import ExitStack
 import ctypes as ct
+from ctypes import wintypes as w
 import os
 from pathlib import Path
 import runpy
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_trace_evidence import PREFIX, FLAGS
+from io_rename_trace_evidence import PREFIX, FLAGS, closing_leaf
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
 from owned_module_benchmark import check
@@ -16,6 +17,15 @@ from saved_etl_comparison import digest, local_path
 
 
 NAME_FORMS = {"dos": 0, "nt": 2, "volume_relative": 4, "opened_dos": 8, "opened_nt": 10, "opened_volume_relative": 12}
+
+
+def enable_kernel_file(session):
+    enable = ct.WinDLL("advapi32").EnableTraceEx2
+    enable.argtypes = [ct.c_ulonglong, ct.c_void_p, w.ULONG, ct.c_ubyte, ct.c_ulonglong, ct.c_ulonglong, w.ULONG, ct.c_void_p]
+    enable.restype = w.ULONG
+    provider = (ct.c_ubyte * 16).from_buffer_copy(uuid.UUID("edd08927-9cc4-4e65-b970-c2560fb5c289").bytes_le)
+    # File I/O, operation ends and rename/set-link paths on this owned session.
+    return enable(session.handle, ct.byref(provider), 1, 5, 0x860, 0, 5000, None)
 
 
 def handle_names(files, handle):
@@ -62,19 +72,20 @@ def capture(args):
         owner = save(folder/"owner.json", dict(schema=PREFIX+"_owner.v1", session_id=session.identity.hex))
         note = dict(schema=PREFIX+"_session.v1", session_id=session.identity.hex, owner_sha256=owner,
                     exe_sha256=exe_pin, enable_flags=FLAGS, actor_pid=os.getpid(), actor_tid=clock.tid(),
-                    qpc_frequency=clock.tick(hz=True), start_win32=None, cleanup=None, etl_sha256=None,
+                    qpc_frequency=clock.tick(hz=True), start_win32=None, file_provider_win32=None, cleanup=None, etl_sha256=None,
                     capture_sha256=None, open_marker=None, close_marker=None, directory_names=None)
         note["start_win32"] = session.start()
         try:
             if note["start_win32"] == 0:
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
+                note["file_provider_win32"] = enable_kernel_file(session)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
             live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory)
             # The actual last Create in the ETL can attest to these exact original capture bytes.
-            note["close_marker"] = file_marker(files, clock, folder/("end-"+note["capture_sha256"]))
+            note["close_marker"] = file_marker(files, clock, folder/closing_leaf(note))
         finally:
             try:
                 if note["start_win32"] == 0:
