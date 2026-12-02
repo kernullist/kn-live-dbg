@@ -17,7 +17,7 @@ from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, record_bytes, write_result
 
 
-def capture(args, *, observe_directory=None):
+def capture(args, *, observe_directory=None, observe_watches=None):
     check(os.name == "nt", "live acquisition requires Windows")
     from io_rename_actor import RenameActor
     check(1 <= args.wait_ms <= 30000, "invalid wait duration")
@@ -42,6 +42,8 @@ def capture(args, *, observe_directory=None):
             for folder in folders:
                 folder.mkdir()
                 files.parents(handles, folder, parents)
+            if observe_watches is not None:
+                observe_watches(folders)
             actor = RenameActor(files, handles, folders[args.slot-1], work/"journal.bin")
             waits = collect(plan, work, files, exe, pinned, folders, sample_hook=actor.sample, rename_handles=actor.references)
             evidence = actor.finish()

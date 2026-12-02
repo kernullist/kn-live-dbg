@@ -282,8 +282,11 @@ def main():
         sub.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
     new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
-    new.add_argument("--ready-stack", action="store_true",
+    capture_plan = new.add_mutually_exclusive_group()
+    capture_plan.add_argument("--ready-stack", action="store_true",
                      help="record ReadyThread stacks for the controlled basic notification wait")
+    capture_plan.add_argument("--driver-notify", action="store_true",
+                              help="record driver dispatch and completion events for the two watched directories")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
     saved.add_argument("--stack-build-etl", nargs=2, metavar=("ETL", "SHA256"), help="compare a same-host image-ID merge to the original wait")

@@ -1717,6 +1717,13 @@ order undetermined. Multiple stack candidates or a conflict between
 record order and QPC remain in the private comparison with exit 1.
 [ReadyThread stack fields](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
 
+Use `capture --driver-notify` with either notification API to enable the
+Windows driver I/O and disk I/O flags during this workload. The session
+records the two watched directories' file identities and path forms before
+the requests are issued. The closing marker binds these observations and
+the chosen API to the application capture.
+[Driver I/O events](https://learn.microsoft.com/en-us/windows/win32/etw/drivermajorfunctioncall)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

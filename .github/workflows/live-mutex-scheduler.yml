@@ -9,6 +9,7 @@ on:
         options:
           - mutex
           - directory-rename
+          - directory-driver
 
 permissions:
   contents: read
@@ -50,7 +51,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Measure the live wait and compare its original records
-        if: inputs.workload != 'directory-rename'
+        if: inputs.workload == 'mutex'
         shell: pwsh
         run: |
           python -I -B tools/test-live-mutex-scheduler.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe" --typed-switches .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
@@ -68,4 +69,11 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-live-directory-rename-trace.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --check-provider-coverage --stack-functions
+          exit $LASTEXITCODE
+
+      - name: Compare driver dispatches for basic and extended directory notifications
+        if: inputs.workload == 'directory-driver'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-driver-notify.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

@@ -11,11 +11,16 @@ PREFIX = "kn.io_rename_trace"
 FLAGS = 0x06000813
 STACK_FLAGS = FLAGS | 0x4  # EVENT_TRACE_FLAG_IMAGE_LOAD
 STACK_SESSION = PREFIX + "_ready_stack_session.v1"
+DRIVER_FLAGS = FLAGS | 0x00800100  # EVENT_TRACE_FLAG_DRIVER and EVENT_TRACE_FLAG_DISK_IO.
+DRIVER_SESSION = PREFIX + "_driver_session.v1"
 
 
 def closing_leaf(note):
     # Bind the handle aliases and first clock sample as well as the application capture.
     data = [note[key] for key in ("session_id", "capture_sha256", "directory_names", "open_marker")]
+    if note.get("schema") == DRIVER_SESSION:
+        data.extend(note[key] for key in ("schema", "enable_flags", "file_provider_win32", "watched_directories", "notification_api"))
+        return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v1\0" + encoded(data))
     if note.get("schema") == STACK_SESSION:
         data.extend(note[key] for key in ("schema", "enable_flags", "ready_stack_win32", "file_provider_win32"))
         return "end-" + sha(b"KnLiveDbg NTFS rename ready stack v1\0" + encoded(data))
@@ -43,11 +48,20 @@ def source_names(names):
 def validate_note(note):
     check(type(note) is dict, "invalid rename session")
     with_stack = note.get("schema") == STACK_SESSION
+    with_driver = note.get("schema") == DRIVER_SESSION
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
-           "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else ""),
+           "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else "") +
+           (" watched_directories notification_api" if with_driver else ""),
            "rename trace session")
-    check((with_stack or note["schema"] == PREFIX+"_session.v1") and
-          uint(note["enable_flags"]) == (STACK_FLAGS if with_stack else FLAGS), "unexpected trace plan")
+    plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS}
+    check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
+    if with_driver:
+        watches = note["watched_directories"]
+        check(note["notification_api"] in ("basic", "extended") and type(watches) is list and len(watches) in (0, 2), "invalid driver capture plan")
+        for watch in watches:
+            fields(watch, "identity names", "watched directory")
+            rename.snapshot(watch["identity"])
+            source_names(watch["names"])
     uid = uuid.UUID(hex=note["session_id"])
     check(uid.int and uid.hex == note["session_id"], "invalid trace session identity")
     digest(note["owner_sha256"])

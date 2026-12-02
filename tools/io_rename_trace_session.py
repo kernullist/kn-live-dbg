@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_trace_evidence import PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
+from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
 from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
@@ -68,6 +68,19 @@ def file_marker(files, clock, path):
     return dict(before_qpc=before, after_qpc=after, win32=error, names=names)
 
 
+def watched_directory(files, path):
+    from io_rename_actor import snapshot
+    # The fixture already holds every ancestor and this directory against deletion.
+    handle = files.create(str(path), 0x80, 3, None, 3, 0x02200000, None)
+    if handle == ct.c_void_p(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        return dict(identity=snapshot(files, handle), names=handle_names(files, handle))
+    finally:
+        if not files.close(handle):
+            raise ct.WinError(ct.get_last_error())
+
+
 def capture(args):
     folder, exe = local_path(args.directory), local_path(args.exe)
     api = getattr(args, "notification_api", "extended")
@@ -86,7 +99,9 @@ def capture(args):
         check(file_hash(image) == exe_pin, "collector SHA-256 mismatch")
         folder.mkdir()
         files.parents(stack, folder, parents)
-        session = Session(folder, uuid.uuid4(), STACK_FLAGS if with_stack else FLAGS)
+        with_driver = getattr(args, "driver_notify", False)
+        check(not (with_driver and with_stack), "choose one additional capture plan")
+        session = Session(folder, uuid.uuid4(), DRIVER_FLAGS if with_driver else STACK_FLAGS if with_stack else FLAGS)
         owner = save(folder/"owner.json", dict(schema=PREFIX+"_owner.v1", session_id=session.identity.hex))
         note = dict(schema=PREFIX+"_session.v1", session_id=session.identity.hex, owner_sha256=owner,
                     exe_sha256=exe_pin, enable_flags=session.enable_flags, actor_pid=os.getpid(), actor_tid=clock.tid(),
@@ -94,6 +109,8 @@ def capture(args):
                     capture_sha256=None, open_marker=None, close_marker=None, directory_names=None)
         if with_stack:
             note.update(schema=STACK_SESSION, ready_stack_win32=None)
+        if with_driver:
+            note.update(schema=DRIVER_SESSION, watched_directories=[], notification_api=api)
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
@@ -106,7 +123,10 @@ def capture(args):
                                    notification_api=api, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
-            live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory)
+            def sample_watches(folders):
+                note["watched_directories"] = [watched_directory(files, path) for path in folders]
+            live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory,
+                                                     observe_watches=sample_watches if with_driver else None)
             # The actual last Create in the ETL can attest to these exact original capture bytes.
             note["close_marker"] = file_marker(files, clock, folder/closing_leaf(note))
         finally:
