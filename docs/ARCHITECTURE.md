@@ -1582,6 +1582,34 @@ repeated observation. The capture leaves the instant Windows observed each
 wait, the lifetime of a mutex between calls and the eventual wait result
 unknown. [Capture and replay two processes](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
 
+### Retained handles for named mutex waits
+
+An operator who knows a mutex's Win32 name can observe a program that
+does not record its waits. Before the first WCT query, the controller
+opens each selected mutex with `SYNCHRONIZE` and reads the native name
+from its own handle. It holds the handle across all rounds. After the
+last query it reopens the requested name, compares both handles with
+`CompareObjectHandles` and closes them. The observer can therefore keep
+the object alive after the application closes its last handle. Application
+creation and destruction times remain unknown. [OpenMutexW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-openmutexw) · [CompareObjectHandles](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-compareobjecthandles)
+
+The private `kn.retained_mutex_waits.v1` receipt preserves the original
+root queries and their node indices. For each mutex node, the controller
+keeps name bytes only when they exactly match a selected handle's native
+UTF-16 name. It discards empty names and those occupying the last usable
+character of the WCT buffer, where truncation is ambiguous. It records the
+node index even when the name is unavailable. [WCT node layout](https://learn.microsoft.com/en-us/windows/win32/api/wct/ns-wct-waitchain_node_info)
+
+Replay requires a boot ID, collector process generation, QPC frequency
+and a query bracket inside the handle's recorded interval. The reopened
+handle must compare equal. Each sighting identifies one waiter's thread
+generation and cites its original WCT nodes. An owner requires a separate
+thread-generation check in the same view or at the selected peer.
+Aliases can share a sighting. The receipt hash and selection slot identify
+the observation within this capture. The name may refer to a new object
+in a later capture. Time between queries, application wait results and
+continuous ownership remain open. [Capture and replay](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex)
+
 ### Cooperative mutex lifetimes
 
 A cooperative acquisition retains two newly created local mutexes until

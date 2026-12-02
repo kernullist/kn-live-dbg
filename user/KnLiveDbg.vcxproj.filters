@@ -660,6 +660,9 @@
     <ClInclude Include="WaitChainCapture.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WaitMutexObservation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DumpAnalyzer.h">
       <Filter>Header Files</Filter>
     </ClInclude>

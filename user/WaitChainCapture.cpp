@@ -1,6 +1,7 @@
 #include "WaitChainCapture.h"
 #include "CommandInput.h"
 #include "SnapshotModel.h"
+#include "WaitMutexObservation.h"
 
 #include <Windows.h>
 #include <wct.h>
@@ -61,11 +62,14 @@ namespace
             signal && signal->result == WAIT_TIMEOUT;
     }
 
-    std::optional<ULONGLONG> Counter()
+    using wait_mutex::Counter;
+    using wait_mutex::WriteTick;
+
+    void WriteSchema(const char* source, const wait_mutex::Capture* observation)
     {
-        LARGE_INTEGER value{};
-        if (QueryPerformanceCounter(&value) && value.QuadPart >= 0) { return static_cast<ULONGLONG>(value.QuadPart); }
-        return {};
+        std::cout << "{\"schema\":\"";
+        if (observation) { std::cout << "kn.retained_mutex_waits.v1\",\"wct_schema\":\""; }
+        std::cout << source << '"';
     }
 
     struct Query
@@ -184,9 +188,10 @@ namespace
             return session && Bound(process, pid, pc, process.before) && Bound(threads.front(), pid, tc, threads.front().before);
         }
 
-        void Write(const std::optional<Query>& query) const
+        void Write(const std::optional<Query>& query, wait_mutex::Capture* observation = nullptr) const
         {
-            std::cout << "{\"schema\":\"kn.wait_chain.v1\",\"source\":\"windows_wct\",\"clock\":\"GetTickCount64_ms\",\"flags\":0"
+            WriteSchema("kn.wait_chain.v1", observation);
+            std::cout << ",\"source\":\"windows_wct\",\"clock\":\"GetTickCount64_ms\",\"flags\":0"
                       << ",\"node_limit\":" << WCT_MAX_NODE_COUNT << ",\"requested\":{\"pid\":" << pid << ",\"process_created\":\"" << pc
                       << "\",\"tid\":" << tid << ",\"thread_created\":\"" << tc << "\"},\"process\":";
             WritePin(process);
@@ -199,6 +204,7 @@ namespace
             WriteQuery(discovery);
             std::cout << ",\"query\":";
             WriteQuery(query);
+            if (observation) { observation->Observe(query); observation->WriteAndClose(); }
             std::cout << '}';
         }
     };
@@ -256,12 +262,6 @@ namespace
         return !out[0] && !out[1] ? Dispatch{"unavailable"} : dispatch;
     }
 
-    void WriteCounter(const std::optional<ULONGLONG>& n)
-    {
-        if (n) { std::cout << '"' << *n << '"'; }
-        else { std::cout << "null"; }
-    }
-
     void WriteAscii(const std::wstring& hex)
     {
         for (auto ch : hex) { std::cout.put(static_cast<char>(ch)); }
@@ -299,12 +299,7 @@ namespace
                 if (slot < 0) { std::cout << "null"; }
                 else
                 {
-                    constexpr char hex[] = "0123456789abcdef";
-                    std::cout << '"';
-                    const auto* bytes = reinterpret_cast<const unsigned char*>(raw);
-                    for (size_t j = 0; j < length * sizeof(WCHAR); ++j)
-                    { std::cout.put(hex[bytes[j] >> 4]).put(hex[bytes[j] & 15]); }
-                    std::cout << '"';
+                    wait_mutex::WriteName(name);
                 }
                 std::cout << '}';
             }
@@ -312,35 +307,30 @@ namespace
         std::cout << ']';
     }
 
-    int WriteSeries(std::array<Source, 2>& sources, DWORD count, DWORD pauseMs, const std::wstring& witnessId)
+    int WriteSeries(std::array<Source, 2>& sources, DWORD count, DWORD pauseMs, const std::wstring& witnessId,
+        const wait_mutex::Collector& collector, wait_mutex::Capture* observation)
     {
-        LARGE_INTEGER frequency{};
-        FILETIME birth{}, exitTime{}, kernel{}, user{};
-        const BOOL identified = GetProcessTimes(GetCurrentProcess(), &birth, &exitTime, &kernel, &user);
-        const ULONGLONG generation = (static_cast<ULONGLONG>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime;
         std::optional<DWORD> session;
         if (!witnessId.empty())
         {
-            const auto boot = SnapshotCurrentBootId();
             DWORD id = 0;
-            if (ProcessIdToSessionId(GetCurrentProcessId(), &id)) { session = id; }
-            std::cout << "{\"schema\":\"kn.wait_process_series.v2\",\"witness_id\":\"";
+            if (ProcessIdToSessionId(collector.pid, &id)) { session = id; }
+            WriteSchema("kn.wait_process_series.v2", observation);
+            std::cout << ",\"witness_id\":\"";
             WriteAscii(witnessId);
             std::cout << "\",\"session_id\":" << (session ? std::to_string(*session) : "null") << ",\"boot_id\":";
-            if (SnapshotHasBootGuid(boot)) { std::cout << '"'; WriteAscii(boot); std::cout << '"'; }
-            else { std::cout << "null"; }
+            collector.WriteBoot();
         }
         else
         {
             const char* schema = sources[0].pid == sources[1].pid ? "kn.wait_series.v1" : "kn.wait_process_series.v1";
-            std::cout << "{\"schema\":\"" << schema << '"';
+            WriteSchema(schema, observation);
         }
         std::cout << ",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
-                  << ",\"collector\":{\"pid\":" << GetCurrentProcessId() << ",\"created\":";
-        WriteCounter(identified && generation ? std::optional<ULONGLONG>(generation) : std::nullopt);
+                  << ",\"collector\":{\"pid\":" << collector.pid << ",\"created\":";
+        WriteTick(collector.created);
         std::cout << ",\"coordinator_tid\":" << GetCurrentThreadId() << "},\"qpc_hz\":";
-        if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) { WriteCounter(frequency.QuadPart); }
-        else { WriteCounter(std::nullopt); }
+        WriteTick(collector.frequency);
         std::cout << ",\"rounds\":[\n";
 
         HANDLE waitTarget = nullptr;
@@ -367,9 +357,9 @@ namespace
             for (auto& source : sources) { source.Fence(&Pin::after); }
 
             std::cout << ",\"begin_qpc\":";
-            WriteCounter(begin);
+            WriteTick(begin);
             std::cout << ",\"end_qpc\":";
-            WriteCounter(end);
+            WriteTick(end);
             std::cout << ",\"dispatch\":\"" << dispatch.mode << "\",\"failure\":";
             if (dispatch.failure) { std::cout << "{\"stage\":\"" << dispatch.failure << "\",\"win32_error\":" << dispatch.error << '}'; }
             else { std::cout << "null"; }
@@ -382,14 +372,15 @@ namespace
                 {
                     const auto& q = *results[i];
                     std::cout << "{\"reader_tid\":" << q.reader << ",\"begin\":";
-                    WriteCounter(q.beginQpc);
+                    WriteTick(q.beginQpc);
                     std::cout << ",\"end\":";
-                    WriteCounter(q.endQpc);
+                    WriteTick(q.endQpc);
                     std::cout << '}';
                 }
                 else { std::cout << "null"; }
                 std::cout << ",\"receipt\":";
                 sources[i].Write(results[i]);
+                if (observation) { observation->Observe(results[i]); }
                 if (!witnessId.empty())
                 {
                     std::cout << ",\"mutex_names\":";
@@ -402,7 +393,9 @@ namespace
             if (!results[0] && !results[1]) { break; }
             waitTarget = sources[results[0] ? 0 : 1].process.handle.get();
         }
-        std::cout << "]}\n" << std::flush;
+        std::cout << ']';
+        if (observation) { observation->WriteAndClose(); }
+        std::cout << "}\n" << std::flush;
         return std::cout ? 0 : 1;
     }
 
@@ -412,8 +405,21 @@ namespace
     }
 }
 
-int RunWaitChainCapture(const std::vector<std::wstring>& args)
+int RunWaitChainCapture(const std::vector<std::wstring>& input)
 {
+    const auto extra = std::find(input.begin(), input.end(), L"--retain-mutex");
+    const std::vector<std::wstring> args(input.begin(), extra);
+    std::vector<std::wstring> names;
+    for (auto it = extra; it != input.end();)
+    {
+        if (*it++ != L"--retain-mutex" || it == input.end() || it->empty() || it->size() > MAX_PATH ||
+            names.size() == WCT_MAX_NODE_COUNT)
+        {
+            std::cerr << "expected --retain-mutex <existing Win32 mutex name> for each selection\n";
+            return 2;
+        }
+        names.push_back(*it++);
+    }
     const bool witnessed = args.size() == 13 && args[11] == L"--witness-id";
     const bool otherProcess = (args.size() == 11 || witnessed) && args[4] == L"--corroborate-process";
     const bool series = otherProcess || (args.size() == 9 && args[4] == L"--corroborate");
@@ -430,21 +436,28 @@ int RunWaitChainCapture(const std::vector<std::wstring>& args)
                      " [--corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>]"
                      "\n       or --corroborate-process <peer-pid> <peer-process-creation-filetime>"
                      " <peer-tid> <peer-thread-creation-filetime> <rounds 2..8> <pause-ms 1..5000>"
-                     " [--witness-id <nonzero 32-digit lowercase hex ID>]\n";
+                     " [--witness-id <nonzero 32-digit lowercase hex ID>]\n"
+                     "       append --retain-mutex <existing Win32 name> to any form (up to 16 names)\n";
         return 2;
     }
+    std::optional<wait_mutex::Collector> collector;
+    if (series || !names.empty()) { collector.emplace(witnessed || !names.empty()); }
+    std::optional<wait_mutex::Capture> observer;
+    if (!names.empty()) { observer.emplace(*collector, names); }
+    auto* observation = observer ? &*observer : nullptr;
     Source first(static_cast<DWORD>(pid), pc, static_cast<DWORD>(tid), tc);
     if (series)
     {
         std::array<Source, 2> sources{std::move(first), Source(static_cast<DWORD>(otherProcess ? peerPid : pid),
             otherProcess ? peerPc : pc, static_cast<DWORD>(peer), peerTime)};
-        return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause), witnessed ? args[12] : L"");
+        return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause),
+            witnessed ? args[12] : L"", *collector, observation);
     }
     first.Fence(&Pin::before);
     std::optional<Query> query;
-    if (first.Eligible()) { query = ReadChain(first.session.get(), first.tid); }
+    if (first.Eligible()) { query = ReadChain(first.session.get(), first.tid, observation != nullptr); }
     first.Fence(&Pin::after);
-    first.Write(query);
+    first.Write(query, observation);
     std::cout << '\n' << std::flush;
     return std::cout ? 0 : 1;
 }

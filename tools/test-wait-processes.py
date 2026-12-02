@@ -177,8 +177,9 @@ class Actor:
 
 
 @contextmanager
-def start_actor(window=False):
-    name = "Local\\KnWaitPair-" + uuid.uuid4().hex
+def start_actor(window=False, *, name=None):
+    if name is None:
+        name = "Local\\KnWaitPair-" + uuid.uuid4().hex
     args = [sys.executable, "-I", "-B", str(HERE), "--actor", name]
     if window:
         args.append("--window")

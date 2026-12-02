@@ -7,6 +7,44 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Observing an existing named mutex on Windows
+
+On 2026-12-02 the x64 Release controller ran on Windows build 28000.
+The operator supplied the name of an existing mutex. The applications
+gave the controller no wait journal or handle. Each fixture independently
+checked that a zero-time wait timed out before starting its blocking wait.
+The two-process fixture also reported its eventual timeout or acquisition.
+
+| Observed wait | Qualified mutex sightings | Verified owner generations |
+| --- | ---: | ---: |
+| One process waiting on a mutex in an unselected process, single root | 1 | 0 |
+| Same wait with both processes selected, three rounds | 3 | 3 |
+| Same wait with only a different mutex selected, two rounds | 0 | 0 |
+| Two processes waiting on each other's mutex, three rounds | 6 | 6 |
+| Two threads in one process, two rounds, complete 126-code-unit native name | 2 | 2 |
+
+An unprefixed name and its `Local\` spelling identified the same selected
+mutex. Replay counted each query once. With a stale peer creation time,
+both queries identified the waiter and left the owner unknown. An unnamed
+wait, a name at the 127-unit
+boundary and a longer name sharing a selected 126-unit prefix yielded no
+attribution. Opening a missing name returned Win32 error 2. Opening a
+named event as a mutex returned error 6. With both name-recording options
+enabled, replay rejected conflicting names for the same original WCT node.
+
+In a separate capture the application closed its last handle after the
+first complete round. An independent `OpenMutexW` still succeeded while
+the collector held the mutex. After collection it returned error 2 and
+the test created a new mutex with the same spelling. Closing the output
+pipe mid-capture also released the object. These observations bound the
+lifetime of the object held by this collector. Its creation time and the
+owner between samples remain unknown. [Windows test](../tools/test-retained-mutex-waits.py)
+
+The previous and current readers returned byte-identical assessments,
+diagnoses and investigations for 39 archived captures across four WCT
+schemas (117 reports). The two CLIs also agreed on the output bytes for
+all three modes on an example of each schema. [Capture and replay](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex)
+
 ## Simultaneous Waiting in a recorded kernel trace
 
 On 2026-12-02 the x64 Release reader measured two threads from different

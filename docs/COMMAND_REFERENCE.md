@@ -1689,6 +1689,37 @@ use `kn.wait_process_claim_policy.v1` for this receipt. A repeated observation
 can still end in a timeout, a reply or an ordinary release. Inspect the
 application's wait result to determine what happened next.
 
+### Observe a wait on an existing named mutex
+
+Set `$mutexName` to the Win32 name the application uses. Append
+`--retain-mutex` once per name, up to 16 times, to a single-root,
+same-process or two-process WCT command. The collector needs permission
+to open each mutex with `SYNCHRONIZE`. It holds the object alive until
+sampling ends. The application can continue acquiring and releasing it.
+
+This PowerShell example uses the two root argument arrays from the
+preceding section. The private file contains selected names and thread
+identities. Keep its hash with the original capture.
+
+```powershell
+$receipt = & .\x64\Release\KnLiveDbg.exe --wait-chain @firstRoot --corroborate-process @peerRoot 3 100 --retain-mutex $mutexName
+if ($LASTEXITCODE -ne 0) { throw 'Named mutex capture failed' }
+$file = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllLines($file, [string[]]$receipt, [Text.Encoding]::ASCII)
+$pin = python -I -B -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $file
+python -I -B tools/replay-wait-chain.py $file --sha256 $pin
+```
+
+Read `objects` for each requested handle's status. In `sightings`, look
+up the waiter, `observed_owner`, matching selection slots and query times.
+A null owner means the waiter and mutex were identified but the owner's
+generation could not be verified. `unqualified_nodes` gives the reason
+for each unbound WCT mutex node. `coverage` counts all observed mutex
+nodes, including those without a complete selected name. Use
+`--diagnose` to include the WCT diagnosis or `--investigate` to check
+the original wait claims. A repeat sighting cannot determine who owned
+the mutex between queries. [Windows validation](VALIDATION.md#observing-an-existing-named-mutex-on-windows)
+
 ### Measure overlapping mutex waits and their outcomes
 
 Use `tools/measure-mutex-waits.py` to compare an original WCT series with

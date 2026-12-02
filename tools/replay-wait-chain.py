@@ -21,6 +21,7 @@ PROCESS_SERIES = "kn.wait_process_series.v1"
 WITNESSED_SERIES = "kn.wait_process_series.v2"
 PROCESS_SCHEMAS = (PROCESS_SERIES, WITNESSED_SERIES)
 SERIES_SCHEMAS = ("kn.wait_series.v1", *PROCESS_SCHEMAS)
+RETAINED_MUTEX = "kn.retained_mutex_waits.v1"
 
 
 def check(ok, reason):
@@ -311,6 +312,13 @@ def cycle_relations(ring):
     return relations
 
 
+def witness_mutex_spelling(run, session, slot, comparison):
+    name = f"\\BaseNamedObjects\\KnLiveDbg-Mutex-{run}-{slot}"
+    if comparison == "session_name":
+        name = f"\\Sessions\\{session}" + name
+    return name.encode("utf-16-le").hex()
+
+
 def series_view(view, digest, base, *, message_waits, run, session):
     witnessed = run is not None
     fields(view, "timing receipt" + (" mutex_names" if witnessed else ""))
@@ -346,10 +354,8 @@ def series_view(view, digest, base, *, message_waits, run, session):
                   "invalid mutex name comparison")
             if reason in ("session_name", "base_name"):
                 slot = uint(entry["slot"], 1)
-                name = f"\\BaseNamedObjects\\KnLiveDbg-Mutex-{run}-{slot}"
-                if reason == "session_name":
-                    name = f"\\Sessions\\{session}" + name
-                check(entry["name_utf16le"] == name.encode("utf-16-le").hex(), "WCT mutex name differs from its slot or namespace")
+                check(entry["name_utf16le"] == witness_mutex_spelling(run, session, slot, reason),
+                      "WCT mutex name differs from its slot or namespace")
             else:
                 check(entry["slot"] is None and entry["name_utf16le"] is None, "mutex slot without a matching name")
         result["mutex_names"] = names
@@ -1047,7 +1053,188 @@ def recorded_view_count(capture):
     return 2 * len(rounds)
 
 
+def mutex_source(capture):
+    check(capture.get("wct_schema") in ("kn.wait_chain.v1", *SERIES_SCHEMAS) and "mutex_observation" in capture,
+          "missing retained mutex source")
+    base = capture.copy()
+    base["schema"] = base.pop("wct_schema")
+    del base["mutex_observation"]
+    return base
+
+
+def mutex_spelling(value, units):
+    check(type(value) is str and 0 < len(value) <= 4 * units and len(value) % 4 == 0 and
+          re.fullmatch(r"[0-9a-f]+", value), "invalid mutex UTF-16 bytes")
+    check(all(value[i:i + 4] != "0000" for i in range(0, len(value), 4)), "embedded mutex name terminator")
+    return value
+
+
+def mutex_graph_nodes(view):
+    """Use only the local generation-fenced edges and the explicitly bound peer path."""
+    roots = view["requested"]
+    waiters, owners = {}, {}
+    for edge in view["edges"]:
+        if edge.get("lock_semantics") != "mutex":
+            continue
+        actor = dict(pid=roots["pid"], process_created=roots["process_created"],
+                     tid=edge["thread_id"], thread_created=edge["thread_created"])
+        a, b = edge["node_indices"]
+        if edge["relation"] == "waits_for":
+            waiters[b] = actor, edge["evidence"]
+        elif edge["relation"] == "owned_by":
+            owners[a] = actor, edge["evidence"]
+    for step in view.get("peer_path", []):
+        if step["semantics"] == "mutex":
+            node = step["node_indices"][1]
+            waiters[node] = step["waiter"], step["evidence"]
+            owners[node] = step["target"], step["evidence"]
+    return waiters, owners
+
+
+def retained_object_state(obj):
+    if obj["open_win32"]:
+        return "open_failed"
+    if obj["close_win32"]:
+        return "close_failed"
+    if obj["reopen_win32"]:
+        return "reopen_failed"
+    if obj["same_object"] is False and obj["compare_win32"] == 1656:  # ERROR_NOT_SAME_OBJECT
+        return "object_comparison_mismatch"
+    if obj["same_object"] is not True:
+        return "object_comparison_unavailable"
+    name = obj["native_name_utf16le"]
+    if name is None:
+        return "name_unavailable"
+    if len(name) >= 4 * 127:
+        return "outside_wct_name_bound"
+    return "retained"
+
+
+def retained_mutex_assessment(capture, base, wct, digest):
+    observation = capture["mutex_observation"]
+    fields(observation, "boot_id collector_pid collector_created qpc_hz held_from_qpc held_through_qpc objects queries")
+    boot = observation["boot_id"]
+    check(boot is None or (type(boot) is str and re.fullmatch(r"[0-9a-f]{32}", boot) and boot != "0" * 32),
+          "invalid observer boot")
+    pid, created = uint(observation["collector_pid"]), observation["collector_created"]
+    check(pid and (created is None or creation(created)), "invalid observer generation")
+    hz, start, end = (qpc(observation[k]) for k in ("qpc_hz", "held_from_qpc", "held_through_qpc"))
+    check((hz is None or hz > 0) and (start is None or end is None or start <= end), "invalid retention clock")
+    objects = observation["objects"]
+    check(type(objects) is list and 1 <= len(objects) <= LIMIT, "invalid retained mutex roster")
+    pins = {}
+    states = []
+    for slot, obj in enumerate(objects):
+        fields(obj, "requested_utf16le open_win32 name_ntstatus native_name_utf16le reopen_win32 compare_win32 same_object close_win32")
+        mutex_spelling(obj["requested_utf16le"], 260)
+        opened = uint(obj["open_win32"]) == 0
+        status, name, closed = obj["name_ntstatus"], obj["native_name_utf16le"], obj["close_win32"]
+        reopened, compared, same = obj["reopen_win32"], obj["compare_win32"], obj["same_object"]
+        if status is not None:
+            uint(status)
+        if opened:
+            uint(closed)
+            uint(reopened)
+            if reopened == 0:
+                uint(compared)
+                check((same is None and compared == 127) or type(same) is bool, "unexpected mutex comparison result")
+                check(same is not True or compared == 0, "successful mutex comparison has an error")
+            else:
+                check(compared is None and same is None, "mutex comparison without a second handle")
+        else:
+            check(all(x is None for x in (status, name, closed, reopened, compared, same)), "unopened mutex has observations")
+        if name is not None:
+            check(opened and status is not None and status < 0x80000000, "mutex name without a successful handle query")
+            pins.setdefault(mutex_spelling(name, 1024), []).append(slot)
+        states.append(dict(slot=slot, state=retained_object_state(obj), evidence=f"/mutex_observation/objects/{slot}"))
+
+    if base["schema"] == "kn.wait_chain.v1":
+        views = [(base, wct, None)]
+    else:
+        check((base["collector"]["pid"], base["collector"]["created"], base["qpc_hz"]) ==
+              (pid, created, observation["qpc_hz"]), "different WCT and mutex observers")
+        check("boot_id" not in base or base["boot_id"] == boot, "different WCT and mutex boots")
+        views = [(v["receipt"], summary, v["timing"]) for r, assessed in zip(base["rounds"], wct["rounds"])
+                 for v, summary in zip(r["views"], assessed["views"])]
+    queries = observation["queries"]
+    check(type(queries) is list and len(queries) == len(views), "mutex query roster differs from WCT")
+    witness_names = set()
+    session = base.get("session_id")
+    if session is not None:
+        namespaces = ("session_name", "base_name") if session == 0 else ("session_name",)
+        witness_names = {witness_mutex_spelling(base["witness_id"], session, slot, ns)
+                         for slot in range(2) for ns in namespaces}
+    sightings, gaps, matched, total_nodes = [], [], 0, 0
+    for index, ((receipt, view, timing), q) in enumerate(zip(views, queries)):
+        original = receipt["query"]
+        if original is None:
+            check(q is None, "mutex observation on an unissued query")
+            continue
+        fields(q, "begin_qpc end_qpc mutex_nodes")
+        a, b = qpc(q["begin_qpc"]), qpc(q["end_qpc"])
+        clocks = [x for x in (start, a, b, end) if x is not None]
+        check(clocks == sorted(clocks), "WCT query outside the retained handle interval")
+        if timing is not None:
+            check((q["begin_qpc"], q["end_qpc"]) == (timing["begin"], timing["end"]), "mutex query clock differs from WCT")
+        positions = [i for i, n in enumerate(original["nodes"]) if n["type"] == 3]
+        nodes = q["mutex_nodes"]
+        check(type(nodes) is list and len(nodes) == len(positions), "mutex node roster differs from WCT")
+        waiters, owners = mutex_graph_nodes(view)
+        total_nodes += len(nodes)
+        for j, (node, pos) in enumerate(zip(nodes, positions)):
+            fields(node, "node name_utf16le")
+            check(uint(node["node"]) == pos, "wrong WCT mutex node")
+            name = node["name_utf16le"]
+            if name is not None:
+                mutex_spelling(name, 126)
+                check(name in pins, "WCT name does not match a retained object")
+            if "mutex_names" in view:
+                witness = view["mutex_names"][j]
+                spelling = witness["name_utf16le"]
+                if spelling is not None:
+                    check(name == (spelling if spelling in pins else None), "two names for one WCT mutex node")
+                elif name is not None and session is not None:
+                    check(witness["comparison"] == "different_name" and name not in witness_names,
+                          "mutex witness contradicts the selected node name")
+            query_pointer = f"/mutex_observation/queries/{index}"
+            node_pointer = f"{query_pointer}/mutex_nodes/{j}"
+            slots = []
+            if name is not None:
+                matched += 1
+                slots = [slot for slot in pins[name] if states[slot]["state"] == "retained"]
+            if name is None:
+                reason = "no_complete_selected_name"
+            elif not slots:
+                reason = "object_binding_unavailable"
+            elif pos not in waiters:
+                reason = "waiter_binding_unavailable"
+            elif None in (boot, created, hz, start, a, b, end):
+                reason = "observer_identity_or_clock_unavailable"
+            else:
+                reason = None
+            if reason:
+                gaps.append(dict(query_index=index, mutex_node=pos, reason=reason, evidence=node_pointer))
+                continue
+            waiter, evidence = waiters[pos]
+            owner, ownership = owners.get(pos, (None, []))
+            evidence = [*evidence, *ownership, *(states[slot]["evidence"] for slot in slots),
+                        "/mutex_observation/held_from_qpc", "/mutex_observation/held_through_qpc",
+                        "/mutex_observation/boot_id", "/mutex_observation/collector_pid", "/mutex_observation/collector_created",
+                        "/mutex_observation/qpc_hz", query_pointer, node_pointer]
+            sightings.append(dict(query_index=index, mutex_node=pos, retained_slots=slots, waiter=waiter, observed_owner=owner,
+                                  query_qpc=[q["begin_qpc"], q["end_qpc"]], evidence=list(dict.fromkeys(evidence))))
+    return dict(schema="kn.retained_mutex_assessment.v1", receipt_sha256=digest, wct=wct, objects=states,
+                held_qpc=[observation["held_from_qpc"], observation["held_through_qpc"]], sightings=sightings, unqualified_nodes=gaps,
+                coverage=dict(views=len(views), mutex_nodes=total_nodes, selected_name_nodes=matched, qualified_sightings=len(sightings)),
+                collector_authenticated=False, object_creation_observed=False, continuous_wait_established=False,
+                continuous_ownership_established=False, deadlock_established=False)
+
+
 def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None):
+    original = capture
+    retained = type(capture) is dict and capture.get("schema") == RETAINED_MUTEX
+    if retained:
+        capture = mutex_source(capture)
     required = recorded_view_count(capture)
     if policy is None:
         default_policy = PROCESS_POLICY if capture["schema"] in PROCESS_SCHEMAS else MESSAGE_POLICY
@@ -1062,8 +1249,8 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
     requested_generation(target)
     if proposal is not None:
         check(proposal["target"] == target, "proposal targets another process or thread generation")
-    limit = SINGLE_CAPTURE_LIMIT if capture["schema"] == "kn.wait_chain.v1" else CAPTURE_LIMIT
-    plan = dict(goal="check_competing_wait_explanations_for_the_primary_thread", allowed_source=capture["schema"],
+    limit = SINGLE_CAPTURE_LIMIT if not retained and capture["schema"] == "kn.wait_chain.v1" else CAPTURE_LIMIT
+    plan = dict(goal="check_competing_wait_explanations_for_the_primary_thread", allowed_source=original["schema"],
                 operation="replay_retained_wct", hypotheses=claim_names,
                 stop_conditions=["view_budget_exceeded", "pinned_source_exhausted", "proposal_not_verified"], max_capture_bytes=limit,
                 max_views=view_budget, max_claims=len(claims), max_evidence_ids_per_claim=MAX_CITATIONS,
@@ -1074,9 +1261,12 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
                   collector_authenticated=False, deadlock_established=False, cause_of_hang_established=False)
     if required > view_budget:
         return report
-    diagnosis = diagnose(capture, assessment_for(capture, digest, message_waits=policy != INVESTIGATION_POLICY))
+    assessment = assessment_for(capture, digest, message_waits=policy != INVESTIGATION_POLICY)
+    if retained:
+        report["retained_mutex_coverage"] = retained_mutex_assessment(original, capture, assessment, digest)["coverage"]
+    diagnosis = diagnose(capture, assessment)
     check(target == diagnosis["primary"], "unresolved primary identity")
-    facts = bound_facts(capture, diagnosis)
+    facts = bound_facts(original, diagnosis)
     hypotheses = wait_hypotheses(facts, claims)
     checks = check_proposed(rows, hypotheses)
     rejected = any(row["result"] != "verified" for row in checks)
@@ -1100,7 +1290,7 @@ def read_capture(stream, digest):
     raw = stream.read(CAPTURE_LIMIT + 1)
     check(len(raw) <= CAPTURE_LIMIT and hashlib.sha256(raw).hexdigest() == digest, "capture size or SHA-256 mismatch")
     capture = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
-    check((type(capture) is dict and capture.get("schema") in SERIES_SCHEMAS) or len(raw) <= SINGLE_CAPTURE_LIMIT,
+    check((type(capture) is dict and capture.get("schema") in (*SERIES_SCHEMAS, RETAINED_MUTEX)) or len(raw) <= SINGLE_CAPTURE_LIMIT,
           "single capture size limit exceeded")
     return capture, len(raw)
 
@@ -1112,6 +1302,13 @@ def assessment_for(capture, digest, *, message_waits=True):
 
 def replay_stream(stream, digest, explain):
     capture, _ = read_capture(stream, digest)
+    if type(capture) is dict and capture.get("schema") == RETAINED_MUTEX:
+        base = mutex_source(capture)
+        wct = assessment_for(base, digest)
+        report = retained_mutex_assessment(capture, base, wct, digest)
+        if explain:
+            report["wct_diagnosis"] = diagnose(base, wct)
+        return report
     result = assessment_for(capture, digest)
     return diagnose(capture, result) if explain else result
 

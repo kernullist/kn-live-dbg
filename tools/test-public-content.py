@@ -922,6 +922,12 @@ class PublicContentTests(unittest.TestCase):
 
     def test_wait_investigation_exports(self):
         samples = (dict(schema="kn.wait_claim_proposal.v1"), dict(schema="kn.wait_investigation.v1"),
+                   dict(schema="kn.retained_mutex_waits.v1"), dict(schema="kn.retained_mutex_assessment.v1"),
+                   dict(requested_utf16le="7800"), dict(native_name_utf16le="7800"), dict(node=1, name_utf16le="7800"),
+                   dict(query_index=0, mutex_node=1, retained_slots=[2]), dict(query_index=1, mutex_node=3, reason="unavailable"),
+                   dict(begin_qpc="1", end_qpc="2", mutex_nodes=[]), dict(held_from_qpc="1", held_through_qpc="3"),
+                   dict(held_qpc=["1", "3"]), dict(query_qpc=["1", "2"]),
+                   dict(mutex_nodes=3, selected_name_nodes=2, qualified_sightings=1),
                    dict(peer_path=[], peer_path_reason="peer_generation_unavailable"),
                    dict(semantics="mutex", waiter={}, target={}, node_indices=[0, 1, 2]),
                    dict(qualified_peer_paths=1, overlapping_reciprocal_rounds=0),
@@ -948,7 +954,7 @@ class PublicContentTests(unittest.TestCase):
         for obj in samples:
             for encoding in ("utf-8", "utf-16", "utf-16-be", "utf-16-le"):
                 text = "log entry\n" + json.dumps(dict(entry=[obj]), indent=2)[:-4]
-                self.assertTrue(AUDIT.inspect("transcript.txt", text.encode(encoding)))
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("transcript.txt", text.encode(encoding))})
                 self.assertTrue(AUDIT.inspect("renamed.log", ("banner\n" + json.dumps([obj])[:-1]).encode(encoding)))
         self.assertFalse(AUDIT.inspect("manual.md", b"Use kn.wait_investigation.v1 to check evidence_ids."))
 

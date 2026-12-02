@@ -247,7 +247,8 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.mutex_wait_receipt.v1", "kn.mutex_wait_source.v1", "kn.mutex_lifetimes.v2", "kn.mutex_actor.v2",
                      "kn.mutex_wait_assessment.v2", "kn.etl_switches.v7", "kn.scheduler_wait_overlap.v1", "kn.scheduler_wait_receipt.v1",
                      "kn.mutex_scheduler_owner.v1", "kn.mutex_scheduler_started.v1", "kn.mutex_scheduler_session.v1",
-                     "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1")
+                     "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1",
+                     "kn.retained_mutex_waits.v1", "kn.retained_mutex_assessment.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
                      '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
@@ -256,7 +257,9 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"event"', '"utf16le"', '"wait_lines"', '"held_from_qpc"', '"witness_id"', '"command_utf16le_sha256"',
                      '"selected_tid"', '"omitted_boundaries"', '"thread_records"', '"span_indices"', '"process_records"', '"actor_launches"',
                      '"owner_sha256"', '"start_win32"', '"stop_win32"', '"retry_stop_win32"', '"process_bindings"', '"wait_lifetimes"',
-                     '"unqualified_switch_ins"', '"waiting_overlaps"', '"payload_pid"')
+                     '"unqualified_switch_ins"', '"waiting_overlaps"', '"payload_pid"', '"requested_utf16le"',
+                     '"native_name_utf16le"', '"name_utf16le"', '"mutex_nodes"', '"mutex_node"', '"mutex_observation"',
+                     '"held_through_qpc"', '"retained_slots"', '"qualified_sightings"', '"held_qpc"', '"query_qpc"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("id", "kind", "round", "evidence"), ("claim", "verdict", "evidence_ids"),
     ("claim", "verdict", "required_evidence_groups"), ("claim", "verdict", "supporting_facts"),
@@ -280,6 +283,10 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("span_indices", "qpc", "lower_bound_ticks"), ("process_records", "offset_ticks", "logger"),
     ("owner_sha256", "session_sha256", "start_win32"), ("stop_win32", "retry_stop_win32", "final_query_win32"),
     ("owner_sha256", "session_handle"),
+    ("requested_utf16le",), ("native_name_utf16le",), ("name_utf16le",),
+    ("query_index", "mutex_node"), ("mutex_nodes", "begin_qpc", "end_qpc"),
+    ("held_from_qpc", "held_through_qpc"), ("mutex_nodes", "selected_name_nodes", "qualified_sightings"),
+    ("held_qpc",), ("query_qpc",),
     ("after", "limit", "reader"), ("unqualified_switch_ins", "lifetimes", "spans"), ("offset_ticks", "process_bindings", "overlaps"),
 ))
 DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1")

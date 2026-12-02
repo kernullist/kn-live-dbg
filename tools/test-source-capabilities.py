@@ -213,12 +213,14 @@ def main():
     assert wait["availability"] == "not_probed" and wait["consistency"] == "one_live_traversal"
     assert wait["address_contract"] == "not_an_address_reader"
     assert "requested_process_and_thread_creation" in wait["requirements"] and "no_timeout_or_deadlock_proof" in wait["limits"]
+    assert "opt_in_existing_named_mutex_handles" in wait["requirements"]
     life = by_key[("diagnostics", "io_request_lifetime", "win32_directory_changes")]
     assert life["consistency"] == "retained_overlapped_request" and life["address_contract"] == "not_an_address_reader"
     assert "per_generation_manual_reset_event" in life["requirements"] and "no_kernel_dispatch_identity" in life["limits"]
     repeat = by_key[("diagnostics", "wait_cycle_corroboration", "windows_wct")]
     assert repeat["consistency"] == "paired_live_traversals" and repeat["address_contract"] == "not_an_address_reader"
     assert "measured_qpc_overlap" in repeat["requirements"] and "gaps_and_missing_roots_in_denominator" in repeat["limits"]
+    assert "opt_in_existing_named_mutex_handles" in repeat["requirements"] and "continuous_wait_unverified" in repeat["limits"]
     image_replay = by_key[("image", "replay_verification", "recipe")]
     assert "exact_recorded_claim_reproduction" in image_replay["requirements"] and "legacy_claim_not_recorded" in image_replay["limits"]
     assert "no_hard_deadline_or_measured_slo" in by_key[("scheduler", "capture_timing", "native")]["limits"]

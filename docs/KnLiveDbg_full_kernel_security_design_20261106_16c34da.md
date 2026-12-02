@@ -922,6 +922,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 Windows Server 2025에서 두 프로세스가 타임아웃 후 뮤텍스 대기를 재시도하는 동안 커널 ETL과 WCT를 함께 수집했다. 별도 러너에서 두 번 실행했고, 매번 두 스레드가 동시에 대기한 11개 구간 중 2개에서 양쪽 뮤텍스의 이름과 소유자를 원본으로 확인했다. 다른 실행의 기록을 대입했을 때 일치 건수는 모두 0이었다. 계측되지 않은 커널 자원의 수명과 영구 교착 여부는 Gate 2에 남아 있다. [같은 실행의 뮤텍스 검증 기록](VALIDATION.md#named-mutex-waits-in-a-live-kernel-trace)
 
+프로그램이 자체 대기 기록을 남기지 않아도, 이름을 아는 Windows 뮤텍스는 수집기가 핸들을 보관한 구간의 수명을 확인할 수 있다. `--retain-mutex`는 WCT 노드의 전체 이름을 핸들에서 읽은 이름과 대조하고, 수집이 끝날 때 같은 이름으로 다시 열어 두 핸들이 같은 객체를 가리키는지 검사한다. 프로세스 두 개의 상호 대기를 3회 조회해 대기자와 소유자 세대를 양방향에서 확인했다. 마지막 응용 프로그램 핸들을 닫은 경우와 수집 종료 후 같은 이름으로 새 객체를 만든 경우도 검증했다. 이름 없는 자원의 수명, 조회 사이의 소유권과 영구 교착 판정은 Gate 2의 남은 과제다. [외부 관찰 명령](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex) · [수명 검증 결과](VALIDATION.md#observing-an-existing-named-mutex-on-windows)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
