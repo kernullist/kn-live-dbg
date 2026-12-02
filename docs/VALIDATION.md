@@ -4446,6 +4446,24 @@ CLI can also report a repository source filename, line number and Windows
 error code. The regression exercises this path with an incorrect collector
 digest. [Stopped run](https://github.com/kernullist/kn-live-dbg/actions/runs/46966553725)
 
+The final Windows Server 2025 run at `9c3a663` obtained eight qualifying
+captures in eight attempts, with zero reported loss. Each selected tick had
+one ReadyThread and no other non-StackWalk record. The independent reader
+matched both CPU switches around each wake. The rename caller readied the
+issuer inside the selected request's driver completion and within the rename
+interval for every allowed clock offset in all eight cases. Each original
+27-frame stack reproduced in the image-ID merge. DIA confirmed 16 kernel and
+four NTFS names per stack. No verified frame was named `KeSetEvent`, and the
+signaling call's event argument remains unobserved. All eight pinned function
+reports reproduced. The two terminal modes rejected foreign captures and
+incorrect ETL digests. [Final eight-case run](https://github.com/kernullist/kn-live-dbg/actions/runs/46970036191)
+
+The earlier exit 2 did not recur in the final run. Locally, six additional
+extended completion-port slot 2 acquisitions reproduced the notification
+and event with ETW access denied. The separate hosted basic-stack regression
+at `2fa2aa5` reproduced both 24-frame stacks with 13 kernel and four NTFS
+names each. [Basic-stack regression](https://github.com/kernullist/kn-live-dbg/actions/runs/46966562815)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
