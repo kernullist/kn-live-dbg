@@ -54243,6 +54243,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --io-lifecycle [--wait-all | --completion-port] <wait-ms> <local-directory> [directories...]   record up to 8 overlapped directory requests\n";
         std::wcout << L"  KnLiveDbg.exe --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime> [--retain-mutex <existing-name> ...]   capture a Windows wait chain\n";
         std::wcout << L"    --sample-mutex-owners (--retain-mutex <name> | --inherited-mutex <decimal child handle>) ...   sample selected mutex owners around WCT\n";
+        std::wcout << L"  KnLiveDbg.exe --wait-objects sample <count> <spacing-ms> | any|all <timeout-ms>   sample or wait on selected events and semaphores\n";
+        std::wcout << L"    --event|--semaphore <existing name> or --inherited-event|--inherited-semaphore <decimal child handle>\n";
         std::wcout << L"    --corroborate <peer-tid> <peer-creation-filetime> <rounds 2..8> <pause-ms 1..5000>   repeat paired WCT queries\n";
         std::wcout << L"    --corroborate-process <peer-pid> <peer-process-creation-filetime> <peer-tid> <peer-thread-creation-filetime> <rounds> <pause-ms> [--witness-id <run-id>]   query two process generations\n";
         std::wcout << L"  KnLiveDbg.exe --verify-process-image <pid> <creation-filetime> <reference> <hex-base> <hex-rva> <length> <new-directory> --allow-residency [--trace-loader]\n";
@@ -54348,6 +54350,10 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--io-lifecycle")
     {
         return RunIoLifecycleCapture(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--wait-objects")
+    {
+        return RunWaitObjectCapture(std::vector<std::wstring>(argv + 2, argv + argc));
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--wait-chain")
     {

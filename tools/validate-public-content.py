@@ -255,7 +255,8 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.mutex_scheduler_owner.v1", "kn.mutex_scheduler_started.v1", "kn.mutex_scheduler_session.v1",
                      "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1",
                      "kn.retained_mutex_waits.v1", "kn.retained_mutex_assessment.v1",
-                     "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1")
+                     "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1",
+                     "kn.wait_objects.v1", "kn.wait_object_assessment.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
                      '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
@@ -268,8 +269,14 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"native_name_utf16le"', '"name_utf16le"', '"mutex_nodes"', '"mutex_node"', '"mutex_observation"',
                      '"held_through_qpc"', '"retained_slots"', '"qualified_sightings"', '"held_qpc"', '"query_qpc"',
                      '"pss_flags"', '"mutant"', '"owner_tid"', '"owner_observation"', '"snapshot_free_win32"', '"wct_begin_qpc"',
-                     '"sample_qpc"', '"outer_qpc"', '"earlier_sample"', '"generation_bound_owners"', '"name_slot"', '"initial"', '"tick"')
+                     '"sample_qpc"', '"outer_qpc"', '"earlier_sample"', '"generation_bound_owners"', '"name_slot"', '"initial"', '"tick"',
+                     '"current_count"', '"manual_reset"', '"native_satisfied_slots"', '"wait_all"', '"call_relation"', '"evidence_lines"',
+                     '"comparison_indices"', '"first_observation"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
+    ("current_count", "maximum_count"), ("manual_reset", "signaled"), ("native_satisfied_slots", "effects"),
+    ("wait_all", "timeout_ms", "slots"), ("slot", "action", "evidence_lines"), ("slot", "property", "evidence_lines"),
+    ("call_relation", "intent_line", "return_line"),
+    ("comparison_indices", "comparison_line", "slots"), ("first_observation", "other_observation"),
     ("id", "kind", "round", "evidence"), ("claim", "verdict", "evidence_ids"),
     ("claim", "verdict", "required_evidence_groups"), ("claim", "verdict", "supporting_facts"),
     ("claim", "proposed_verdict", "evidence_ids"), ("candidate", "unobserved", "next_observation"),

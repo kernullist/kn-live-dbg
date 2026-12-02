@@ -2,7 +2,7 @@
 
 #include "WaitEvidencePin.h"
 #include "WaitMutexObservation.h"
-#include <processsnapshot.h>
+#include "WaitObjectSnapshot.h"
 #include <set>
 #include <utility>
 
@@ -71,72 +71,31 @@ namespace wait_owners
         }
     };
 
-    struct Snapshot
+    struct Snapshot : wait_snapshot::Result
     {
-        Tick begin, end;
-        ULONGLONG startMs = 0, endMs = 0;
-        DWORD captureError = ERROR_PROC_NOT_FOUND;
-        Error markerError, walkError, markerFree, snapshotFree;
         std::vector<std::optional<Entry>> entries;
-    };
-
-    struct PssApi
-    {
-        HMODULE module = GetModuleHandleW(L"kernel32.dll");
-        decltype(&PssCaptureSnapshot) capture = reinterpret_cast<decltype(capture)>(GetProcAddress(module, "PssCaptureSnapshot"));
-        decltype(&PssWalkMarkerCreate) marker = reinterpret_cast<decltype(marker)>(GetProcAddress(module, "PssWalkMarkerCreate"));
-        decltype(&PssWalkSnapshot) walk = reinterpret_cast<decltype(walk)>(GetProcAddress(module, "PssWalkSnapshot"));
-        decltype(&PssWalkMarkerFree) freeMarker = reinterpret_cast<decltype(freeMarker)>(GetProcAddress(module, "PssWalkMarkerFree"));
-        decltype(&PssFreeSnapshot) freeSnapshot = reinterpret_cast<decltype(freeSnapshot)>(GetProcAddress(module, "PssFreeSnapshot"));
     };
 
     inline Snapshot Read(const std::vector<Selected>& objects)
     {
-        static const PssApi api;
         Snapshot out;
         out.entries.resize(objects.size());
-        out.startMs = GetTickCount64();
-        out.begin = Counter();
-        HPSS snapshot = nullptr;
-        if (api.capture && api.marker && api.walk && api.freeMarker && api.freeSnapshot)
-        {
-            out.captureError = api.capture(GetCurrentProcess(), PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_TYPE_SPECIFIC_INFORMATION,
-                0, &snapshot);
-        }
-        if (out.captureError == ERROR_SUCCESS)
-        {
-            HPSSWALK marker = nullptr;
-            out.markerError = api.marker(nullptr, &marker);
-            if (*out.markerError == ERROR_SUCCESS)
-            {
-                // Only the collector's selected handles leave this walk. Cap the work even for a large inherited handle table.
-                for (unsigned i = 0; i < 4096; ++i)
+        std::vector<HANDLE> selected;
+        selected.reserve(objects.size());
+        for (const auto& object : objects) { selected.push_back(object.same == true ? object.held.get() : nullptr); }
+        wait_snapshot::Walk(selected, PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_TYPE_SPECIFIC_INFORMATION, out,
+            [&](size_t slot, const PSS_HANDLE_ENTRY& item) {
+                Entry entry{static_cast<DWORD>(item.Flags), static_cast<DWORD>(item.ObjectType),
+                    (static_cast<ULONGLONG>(item.CaptureTime.dwHighDateTime) << 32) | item.CaptureTime.dwLowDateTime};
+                if (entry.Specific())
                 {
-                    PSS_HANDLE_ENTRY item{};
-                    out.walkError = api.walk(snapshot, PSS_WALK_HANDLES, marker, &item, sizeof(item));
-                    if (*out.walkError != ERROR_SUCCESS) { break; }
-                    for (size_t j = 0; j < objects.size(); ++j)
-                    {
-                        if (objects[j].same != true || item.Handle != objects[j].held.get()) { continue; }
-                        Entry entry{static_cast<DWORD>(item.Flags), static_cast<DWORD>(item.ObjectType),
-                            (static_cast<ULONGLONG>(item.CaptureTime.dwHighDateTime) << 32) | item.CaptureTime.dwLowDateTime};
-                        if (entry.Specific())
-                        {
-                            const auto& mutant = item.TypeSpecificInformation.Mutant;
-                            entry.pid = mutant.OwnerProcessId;
-                            entry.tid = mutant.OwnerThreadId;
-                            entry.abandoned = mutant.Abandoned != FALSE;
-                        }
-                        out.entries[j] = entry;
-                    }
+                    const auto& mutant = item.TypeSpecificInformation.Mutant;
+                    entry.pid = mutant.OwnerProcessId;
+                    entry.tid = mutant.OwnerThreadId;
+                    entry.abandoned = mutant.Abandoned != FALSE;
                 }
-                // ERROR_SUCCESS in walkError means the walk ended at the cap.
-                out.markerFree = api.freeMarker(marker);
-            }
-            out.snapshotFree = api.freeSnapshot(GetCurrentProcess(), snapshot);
-        }
-        out.end = Counter();
-        out.endMs = GetTickCount64();
+                out.entries[slot] = entry;
+            });
         return out;
     }
 

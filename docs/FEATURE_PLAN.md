@@ -111,9 +111,13 @@ time. Unobserved reuse between samples remains open.
 
 P13 now covers one issuing thread waiting for all of its submitted directory
 notifications. The journal and scheduler samples identify the same call and
-request generations. A timeout can coexist with a completed request. General
-application wait sets, semaphore counts and kernel request identity remain open.
+request generations. A timeout can coexist with a completed request.
 [Wait-all validation](VALIDATION.md#directory-io-wait-all-on-windows)
+
+For selected Windows events and semaphores, P13 can now sample signal state
+and counts or record the collector's own wait-any or wait-all call. Recovering
+another application's wait array and linking it to a kernel request remain open.
+[Selected object validation](VALIDATION.md#selected-windows-event-and-semaphore-waits)
 
 In P13, comparing saved crash and reboot times can expose an event that
 precedes a dump even when the stop fields agree. An operator can inspect

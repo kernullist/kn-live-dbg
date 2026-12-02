@@ -181,6 +181,9 @@
     <ClCompile Include="WaitChainCapture.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="WaitObjectCapture.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DumpAnalyzer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -664,6 +667,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="WaitMutexOwners.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WaitObjectSnapshot.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="WaitEvidencePin.h">

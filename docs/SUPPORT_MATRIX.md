@@ -93,6 +93,8 @@ A dash means the binary declares no standalone probe for that operation.
 | diagnostics / crash_diagnosis | dbgeng_dump | implemented | typed_amd64_saved_context;no_arbitrary_address_input | pinned_offline_dump | — |
 | diagnostics / wer_reports | saved_evtx | implemented | not_an_address_reader | pinned_system_and_application_records | — |
 | diagnostics / io_request_lifetime | win32_directory_changes | implemented | not_an_address_reader | retained_overlapped_request | — |
+| diagnostics / sample_wait_objects | windows_pss | implemented | not_an_address_reader | per_handle_snapshot | — |
+| diagnostics / wait_on_objects | win32_wait | implemented | not_an_address_reader | one_issuing_thread_call | — |
 | diagnostics / wait_chain | windows_wct | implemented | not_an_address_reader | one_live_traversal | — |
 | diagnostics / wait_cycle_corroboration | windows_wct | implemented | not_an_address_reader | paired_live_traversals | — |
 | execution / classify_reference | native | implemented | collector_specific;extended_address_pipeline_unvalidated | source_metadata | `native_connection` |

@@ -1,0 +1,365 @@
+"""Replay a pinned Windows event and semaphore journal."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+
+from owned_module_benchmark import check, decimal, encoded, fields, uint
+from saved_etl_comparison import digest, local_path, outputs_safe, write_result
+
+
+DWORD = 0xffffffff
+TIMEOUT = 258
+NO_MORE_ITEMS = 259
+LIMIT = 128 * 1024
+SCHEMA = "kn.wait_objects.v1"
+COMMON = "schema run seq kind qpc "
+EXTRA = dict(plan="mode samples spacing_ms timeout_ms pid process_created tid thread_created qpc_hz boot_id selectors",
+             handles="admissions comparisons", snapshot="phase begin_qpc end_qpc capture_win32 marker_win32 walk_win32 marker_free_win32 snapshot_free_win32 objects",
+             wait_intent="wait_all timeout_ms slots", wait_return="begin_qpc end_qpc result win32",
+             wait_skipped="", close="close_win32", end="")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    check(len(obj) == len(pairs), "duplicate journal key")
+    return obj
+
+
+def optional(value, parse):
+    return None if value is None else parse(value)
+
+
+def items(value, count):
+    check(type(value) is list and len(value) == count, "unexpected slot or comparison count")
+    return value
+
+
+def win32(value):
+    return uint(value, DWORD)
+
+
+def token(value):
+    return type(value) is str and re.fullmatch("[0-9a-f]{32}", value) and int(value, 16) != 0
+
+
+def read(raw, pin):
+    check(len(raw) <= LIMIT and hashlib.sha256(raw).hexdigest() == digest(pin), "journal size or SHA-256 mismatch")
+    *lines, tail = raw.split(b"\n")
+    check(1 <= len(lines) <= 32 and len(tail) <= 24576, "missing plan or oversized journal")
+    prefix, missing = [], []
+    last_seq, last_tick = -1, 0
+    for i, data in enumerate(lines):
+        check(0 < len(data) <= 24576, "invalid journal line size")
+        row = json.loads(data.decode("utf-8-sig" if i == 0 else "utf-8"), object_pairs_hook=unique)
+        check(type(row) is dict and row.get("schema") == SCHEMA and row.get("kind") in EXTRA, "unknown journal record")
+        kind = row["kind"]
+        fields(row, COMMON + EXTRA[kind], kind)
+        seq = uint(row["seq"], 31)
+        check(seq > last_seq and token(row["run"]), "invalid sequence or run identity")
+        if not i:
+            check(seq == 0 and kind == "plan", "missing initial plan")
+        else:
+            check(row["run"] == prefix[0]["run"] and kind != "plan", "changed provider run or repeated plan")
+        if seq > last_seq + 1:
+            missing.append([last_seq+1, seq-1])
+        tick = optional(row["qpc"], decimal)
+        if kind in ("snapshot", "wait_return"):
+            for field in ("begin_qpc", "end_qpc"):
+                bound = optional(row[field], decimal)
+                if bound is not None:
+                    check(bound >= last_tick, "native clock interval regressed")
+                    last_tick = bound
+        if tick is not None:
+            check(tick >= last_tick, "journal clock regressed")
+            last_tick = tick
+        if kind == "end":
+            check(i == len(lines)-1 and not tail, "data after journal end")
+        if not missing:
+            prefix.append(row)
+        last_seq = seq
+    return prefix, missing, len(lines), len(tail)
+
+
+def plan_fields(p):
+    check(p["mode"] in ("sample", "any", "all") and uint(p["samples"], 8) and
+          (p["boot_id"] is None or token(p["boot_id"])), "invalid wait plan")
+    uint(p["spacing_ms"], 5000)
+    uint(p["timeout_ms"], 30000)
+    if p["mode"] == "sample":
+        check(not p["timeout_ms"], "timeout on a passive sample")
+    else:
+        check(p["samples"] == 1 and not p["spacing_ms"], "sample series on a wait")
+    check(win32(p["pid"]) and win32(p["tid"]) and all(decimal(p[k]) for k in ("process_created", "thread_created", "qpc_hz")),
+          "missing issuing thread identity or clock frequency")
+    slots = p["selectors"]
+    check(type(slots) is list and 1 <= len(slots) <= 16, "invalid wait slot count")
+    for slot in slots:
+        fields(slot, "type source name_utf16le", "selector")
+        check(slot["type"] in ("event", "semaphore") and slot["source"] in ("inherited", "named"), "invalid selector")
+        name = slot["name_utf16le"]
+        if slot["source"] == "named":
+            check(type(name) is str and re.fullmatch(r"(?:[0-9a-f]{4}){1,260}", name) and
+                  "\0" not in bytes.fromhex(name).decode("utf-16-le", "surrogatepass"), "invalid selected name")
+        else:
+            check(name is None, "name on inherited selection")
+    return slots
+
+
+def bindings(row, slots):
+    admissions = items(row["admissions"], len(slots))
+    for slot, a in zip(slots, admissions):
+        fields(a, "status win32", "handle admission")
+        allowed = ("opened", "open_failed") if slot["source"] == "named" else (
+            "opened", "flags_failed", "not_inheritable", "duplicate_failed", "standard_handle")
+        check(a["status"] in allowed and bool(win32(a["win32"])) == a["status"].endswith("_failed"), "invalid handle admission")
+    pairs = items(row["comparisons"], len(slots)*(len(slots)-1)//2)
+    relations = []
+    for i in range(len(slots)):
+        for k in range(i):
+            pair = pairs[len(relations)]
+            if admissions[i]["status"] != "opened" or admissions[k]["status"] != "opened":
+                check(pair is None, "comparison without two open handles")
+                relation = "unavailable"
+            else:
+                fields(pair, "same win32", "handle comparison")
+                same, error = pair["same"], win32(pair["win32"])
+                check((same is None and error != 0) or type(same) is bool, "invalid object comparison")
+                check(same is not True or error == 0, "error on equal handles")
+                relation = "same" if same is True else "distinct" if same is False and error in (0, 1656) else "unavailable"
+            relations.append(dict(slots=[k, i], relation=relation, native=pair))
+    return admissions, relations
+
+
+def slot_state(value, selector, admission, walk_ok):
+    if value is None:
+        return dict(status="no_handle" if admission["status"] != "opened" else "row_missing",
+                    state=None, can_wait=False, pss_type=None, granted_access=None)
+    check(admission["status"] == "opened", "snapshot row without an open handle")
+    fields(value, "pss_type pss_flags capture_filetime granted_access state", "PSS row")
+    kind, flags = win32(value["pss_type"]), win32(value["pss_flags"])
+    stamp = decimal(value["capture_filetime"])
+    access = optional(value["granted_access"], win32)
+    check((access is not None) == bool(flags & 4), "access mask without basic handle information")
+    expected = 4 if selector["type"] == "event" else 6
+    typed = flags & 9 == 9 and bool((access or 0) & 1) and kind == expected
+    state = value["state"]
+    if not typed:
+        check(state is None, "state without matching PSS type, access and flags")
+        status = ("type_unavailable" if not flags & 1 or not kind else "type_mismatch" if kind != expected else
+                  "query_access_unavailable" if not (access or 0) & 1 else "type_information_unavailable")
+    elif kind == 4:
+        fields(state, "manual_reset signaled", "event state")
+        check(all(type(b) is bool for b in state.values()), "invalid event state")
+        status = "observed"
+    else:
+        fields(state, "current_count maximum_count", "semaphore state")
+        check(all(type(n) is int and -(1 << 31) <= n < (1 << 31) for n in state.values()), "invalid semaphore count width")
+        status = "observed" if 0 <= state["current_count"] <= state["maximum_count"] and state["maximum_count"] > 0 else "invalid_count"
+    if not walk_ok or not stamp:
+        status = "snapshot_incomplete"
+    return dict(status=status, state=state if status == "observed" else None, can_wait=bool((access or 0) & 0x100000),
+                pss_type=kind if walk_ok and flags & 1 and kind else None, granted_access=access if walk_ok else None)
+
+
+def snapshot(row, line, phase, slots, admissions):
+    check(row["phase"] == phase, "unexpected snapshot phase")
+    capture = win32(row["capture_win32"])
+    marker, walk, free_marker, free_snapshot = [optional(row[k], win32) for k in
+        ("marker_win32", "walk_win32", "marker_free_win32", "snapshot_free_win32")]
+    check((marker is not None) == (capture == 0) and (free_snapshot is not None) == (capture == 0) and
+          (walk is not None) == (marker == 0) and (free_marker is not None) == (marker == 0), "invalid PSS call sequence")
+    values = items(row["objects"], len(slots))
+    check(walk is not None or not any(v is not None for v in values), "rows without a handle walk")
+    ok = (capture == marker == free_marker == free_snapshot == 0 and walk == NO_MORE_ITEMS and
+          row["begin_qpc"] is not None and row["end_qpc"] is not None)
+    states = [slot_state(v, s, a, ok) for v, s, a in zip(values, slots, admissions)]
+    return dict(evidence_line=line, phase=phase, begin_qpc=row["begin_qpc"], end_qpc=row["end_qpc"], slots=states)
+
+
+def changes(samples, slots):
+    transitions, conflicts = [], []
+    for i, slot in enumerate(slots):
+        fixed, changing = ("manual_reset", "signaled") if slot["type"] == "event" else ("maximum_count", "current_count")
+        first = {}
+        previous = None
+        observed = []
+        for sample in samples:
+            row = sample["slots"][i]
+            point, line = row["state"], sample["evidence_line"]
+            properties = {"pss_type": row["pss_type"], "granted_access": row["granted_access"]}
+            if point is not None:
+                properties[fixed] = point[fixed]
+            for key, value in properties.items():
+                if value is not None:
+                    original, at = first.setdefault(key, (value, line))
+                    if value != original:
+                        conflicts.append(dict(slot=i, property=key, evidence_lines=[at, line]))
+            if point is None:
+                previous = None
+                continue
+            value = point[changing]
+            if previous and previous[0] != value:
+                observed.append(dict(slot=i, property=changing, before=previous[0], after=value, from_qpc=previous[2],
+                                     through_qpc=sample["end_qpc"], evidence_lines=[previous[1], line]))
+            previous = (value, line, sample["begin_qpc"])
+        if not any(c["slot"] == i for c in conflicts):
+            transitions.extend(observed)
+    return transitions, conflicts
+
+
+def alias_conflicts(comparisons, samples, count):
+    # Equality is transitive while all selected handles are retained.
+    groups = [{i} for i in range(count)]
+    for pair in comparisons:
+        if pair["relation"] == "same":
+            a, b = pair["slots"]
+            joined = groups[a] | groups[b]
+            for i in joined:
+                groups[i] = joined
+    conflicts = []
+    for index, group in enumerate(groups):
+        if len(group) < 2 or index != min(group):
+            continue
+        edges = [n for n, pair in enumerate(comparisons) if set(pair["slots"]) <= group]
+        same = [n for n in edges if comparisons[n]["relation"] == "same"]
+        distinct = [n for n in edges if comparisons[n]["relation"] == "distinct"]
+        source = dict(slots=sorted(group), comparison_line=2, comparison_indices=same)
+        if distinct:
+            conflicts.append(dict(source, reason="inconsistent_handle_comparisons", distinct_indices=distinct))
+            continue
+        seen, reported = {}, set()
+        for sample in samples:
+            for slot in sorted(group):
+                row = sample["slots"][slot]
+                state = row["state"] or {}
+                # Access rights belong to each handle. Only object properties are shared.
+                props = (("pss_type", row["pss_type"]), ("manual_reset", state.get("manual_reset")),
+                         ("maximum_count", state.get("maximum_count")))
+                for key, value in props:
+                    if value is None or key in reported:
+                        continue
+                    observed = [sample["evidence_line"], slot]
+                    witnesses = seen.setdefault(key, {})
+                    other = next((where for (peer, prior), where in witnesses.items() if peer != slot and prior != value), None)
+                    if other is not None:
+                        conflicts.append(dict(source, reason="inconsistent_object_property", property=key,
+                                              first_observation=other, other_observation=observed))
+                        reported.add(key)
+                    witnesses.setdefault((slot, value), observed)
+    return conflicts
+
+
+class PrefixEnded(Exception):
+    pass
+
+
+def assess(raw, pin):
+    rows, missing, total, tail = read(raw, pin)
+    p = rows[0]
+    slots = plan_fields(p)
+    roster = list(range(len(slots)))
+    pos = 1
+    def take(kind):
+        nonlocal pos
+        if pos == len(rows):
+            raise PrefixEnded
+        check(rows[pos]["kind"] == kind, "journal record differs from the planned operation")
+        pos += 1
+        return rows[pos-1], pos
+    comparisons, samples = [], []
+    admissions = closing = None
+    passive = p["mode"] == "sample"
+    wait = None if passive else dict(mode=p["mode"], timeout_ms=p["timeout_ms"], slots=roster, status="unobserved", call_relation=None, intent_line=None,
+                                     return_line=None, result=None, win32=None, native_satisfied_slots=[], effects=[])
+    ended = False
+    try:
+        bound, _ = take("handles")
+        admissions, comparisons = bindings(bound, slots)
+        for _ in range(p["samples"]):
+            row, line = take("snapshot")
+            samples.append(snapshot(row, line, "sample" if passive else "before", slots, admissions))
+        if not passive:
+            ready = (all(s["status"] == "observed" and s["can_wait"] for s in samples[0]["slots"]) and
+                     all(pair["relation"] == "distinct" for pair in comparisons))
+            if ready:
+                intent, line = take("wait_intent")
+                order = items(intent["slots"], len(slots))
+                check([uint(i, 15) for i in order] == roster and intent["wait_all"] is (p["mode"] == "all") and
+                      win32(intent["timeout_ms"]) == p["timeout_ms"], "wait operands differ from the plan")
+                wait.update(intent_line=line, status="return_unobserved")
+                returned, line = take("wait_return")
+                result = win32(returned["result"])
+                error = optional(returned["win32"], win32)
+                check((error is not None) == (result == DWORD), "invalid wait error")
+                status = ("satisfied" if result < len(slots) else "timeout" if result == TIMEOUT else
+                          "failed" if result == DWORD else "unexpected_return")
+                selected = (roster if p["mode"] == "all" else [result]) if status == "satisfied" else []
+                if status in ("satisfied", "timeout"):
+                    wait["call_relation"] = "waits_for_all_of" if p["mode"] == "all" else "waits_for_any_of"
+                wait.update(return_line=line, status=status, result=result, win32=error, begin_qpc=returned["begin_qpc"],
+                            end_qpc=returned["end_qpc"], native_satisfied_slots=selected)
+                row, line = take("snapshot")
+                samples.append(snapshot(row, line, "after", slots, admissions))
+            else:
+                _, line = take("wait_skipped")
+                wait.update(status="skipped", skip_line=line)
+        row, _ = take("close")
+        closing = [optional(v, win32) for v in items(row["close_win32"], len(slots))]
+        check(all((v is not None) == (a["status"] == "opened") for v, a in zip(closing, admissions)), "close without admitted handle")
+        take("end")
+        check(pos == len(rows), "unexpected records after end")
+        ended = True
+    except PrefixEnded:
+        pass
+    transitions, conflicts = changes(samples, slots)
+    aliases = alias_conflicts(comparisons, samples, len(slots))
+    disputed = {c["slot"] for c in conflicts} | {i for c in aliases for i in c["slots"]}
+    if wait and wait["status"] == "satisfied":
+        for i in wait["native_satisfied_slots"]:
+            if i in disputed:
+                continue
+            state = samples[0]["slots"][i]["state"]
+            action = ("semaphore_decrement" if slots[i]["type"] == "semaphore" else
+                      "manual_event_satisfied" if state["manual_reset"] else "auto_event_reset")
+            wait["effects"].append(dict(slot=i, action=action, evidence_lines=[samples[0]["evidence_line"], wait["intent_line"], wait["return_line"]]))
+    complete = (ended and not disputed and all(v == 0 for v in closing) and all(p["relation"] != "unavailable" for p in comparisons) and
+                all(s["status"] == "observed" for sample in samples for s in sample["slots"]) and
+                (passive or wait["status"] in ("satisfied", "timeout")) and all(row["qpc"] is not None for row in rows) and
+                (passive or (wait.get("begin_qpc") is not None and wait.get("end_qpc") is not None)))
+    return dict(schema="kn.wait_object_assessment.v1", receipt_sha256=pin, status="complete" if complete else "partial",
+                journal_complete=ended, qualified_prefix_lines=len(rows), committed_lines=total, missing_sequences=missing,
+                trailing_bytes=tail, issuer={k:p[k] for k in ("run", "pid", "process_created", "tid", "thread_created", "qpc_hz", "boot_id")},
+                mode=p["mode"], selectors=slots, admissions=admissions, comparisons=comparisons, snapshots=samples,
+                wait=wait, observed_changes=[change for change in transitions if change["slot"] not in disputed],
+                property_conflicts=conflicts, alias_conflicts=aliases, close_win32=closing)
+
+
+def main():
+    if not outputs_safe(sys.argv[1:]):
+        return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("journal")
+    parser.add_argument("--sha256", required=True)
+    args = parser.parse_args()
+    try:
+        path, pin = local_path(args.journal), digest(args.sha256.lower())
+        check(stat.S_ISREG(path.stat().st_mode), "regular journal required")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if not outputs_safe(sys.argv[1:], stream):
+                return 2
+            check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "regular journal required")
+            report = assess(stream.read(LIMIT+1), pin)
+            return write_result(encoded(report)) or int(report["status"] != "complete")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        if outputs_safe(sys.argv[1:]):
+            print(f"Wait object replay failed: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

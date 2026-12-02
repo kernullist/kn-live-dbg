@@ -209,6 +209,13 @@ def main():
     assert "per_original_policy_partitions" in image_claims["limits"] and "original_claim_reproduction_requires_publication" in image_claims["limits"]
     assert "collection_membership_separate" in image_claims["limits"]
     assert "slice_sweep_2Mi_UTF16_units" in image_claims["limits"]
+    sample_objects = by_key[("diagnostics", "sample_wait_objects", "windows_pss")]
+    wait_objects = by_key[("diagnostics", "wait_on_objects", "win32_wait")]
+    for operation in (sample_objects, wait_objects):
+        assert operation["availability"] == "not_probed" and operation["address_contract"] == "not_an_address_reader"
+    assert "query_state_access" in sample_objects["requirements"] and "non_consuming" in sample_objects["limits"]
+    assert "distinct_retained_typed_handles" in wait_objects["requirements"]
+    assert "successful_wait_consumes_semaphore_or_auto_reset_signal" in wait_objects["limits"]
     wait = by_key[("diagnostics", "wait_chain", "windows_wct")]
     assert wait["availability"] == "not_probed" and wait["consistency"] == "one_live_traversal"
     assert wait["address_contract"] == "not_an_address_reader"

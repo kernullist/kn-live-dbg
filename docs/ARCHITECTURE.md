@@ -1668,6 +1668,47 @@ A retained name can connect a WCT sighting to the PSS samples around
 it. Even if two objects have the same owner, an unnamed WCT node
 provides no object identity for that comparison. [Command and output](COMMAND_REFERENCE.md#sample-mutex-owners-around-a-wait-query)
 
+### Selected event and semaphore waits
+
+The collector holds one local handle per selected slot. Named opens request
+query access for sampling and additionally request synchronization access for
+a wait. An inherited selector duplicates the explicit child handle with its
+existing access. Windows Process Snapshotting reads the collector's own handle
+table. The journal retains only rows for the selected handles, with the PSS
+type, access, capture time, and type-specific event or semaphore state.
+A missing row, incomplete walk or insufficient access leaves a coverage gap.
+[PSS handle entries](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ns-processsnapshot-pss_handle_entry)
+
+The compiled capability inventory lists passive sampling and an active wait
+separately. The active contract includes the effect on semaphores and
+auto-reset events. Availability for a particular object is established by
+the capture's own admission and PSS records.
+[Compiled support matrix](SUPPORT_MATRIX.md)
+
+Pairwise handle comparisons identify aliases even for unnamed objects.
+Aliases are permitted in passive samples. An active wait requires a complete
+typed observation of the entire requested array and distinct retained objects.
+Replay checks that handle equality is transitive and that observations of the
+same object agree on its type, reset mode or maximum count. Access rights
+belong to each handle. Current counts and signal states can change between
+entries in the same snapshot.
+[Windows handle comparison](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-compareobjecthandles)
+
+The collector flushes its intended wait operands before entering the native
+call. The return record supplies the actual call interval on the performance
+counter, the raw result and any Win32 error. A successful wait-any identifies
+one slot. A successful wait-all covers the full array. Replay links these
+calls to their issuing thread and records the documented effect for each
+satisfied object. An interrupted journal ending at the intent leaves the
+outcome unknown. A semaphore has no owning thread.
+[Windows semaphore objects](https://learn.microsoft.com/en-us/windows/win32/sync/semaphore-objects)
+
+A difference between adjacent samples bounds a change between the start of
+the earlier sample and the end of the later one. Several releases and waits
+can occur between two equal counts. Identifying which external thread acted,
+or how long it was blocked, requires independent evidence.
+[Collect and replay selected objects](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
+
 ### Cooperative mutex lifetimes
 
 A cooperative acquisition retains two newly created local mutexes until

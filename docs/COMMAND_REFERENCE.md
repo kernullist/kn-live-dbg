@@ -1786,6 +1786,55 @@ and bounds the change in QPC ticks. `wct_comparisons` records how the
 named WCT sighting compares with the surrounding samples. The same owner
 on both sides can release and reacquire between samples. [Windows validation](VALIDATION.md#mutex-ownership-changes-on-windows)
 
+### Observe events and semaphore counts
+
+On current main, `--wait-objects sample <samples 1..8> <spacing-ms 0..5000>`
+reads the selected objects without consuming a signal or a semaphore permit.
+Append 1–16 selections in order. Use `--event <name>` or `--semaphore <name>`
+for existing named objects. A parent that explicitly passes an inheritable
+handle can use `--inherited-event <decimal child handle>` or
+`--inherited-semaphore <decimal child handle>`, including for unnamed objects.
+Each sample reports an event's reset mode and signal state or a semaphore's
+current and maximum counts.
+
+Use `--wait-objects any <timeout-ms>` or `--wait-objects all <timeout-ms>`
+with the same selectors to make the collector itself wait. The timeout is
+0–30000 ms. A successful wait consumes one permit from each satisfied
+semaphore and resets each satisfied auto-reset event. A manual-reset event
+stays signaled until a participant resets it. Each selected handle must have
+query and synchronization access and refer to a distinct object.
+[Windows wait semantics](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects)
+
+This PowerShell example creates two objects for the command, waits for both,
+then replays the saved journal after closing the objects.
+
+```powershell
+$name = 'Local\KnWait-' + [guid]::NewGuid().ToString('N')
+$sem = [Threading.Semaphore]::new(2, 4, "$name-S")
+$evt = [Threading.EventWaitHandle]::new($true, [Threading.EventResetMode]::AutoReset, "$name-E")
+try {
+    $rows = & .\x64\Release\KnLiveDbg.exe --wait-objects all 0 --event "$name-E" --semaphore "$name-S"
+    if ($LASTEXITCODE -ne 0) { throw 'Wait object capture failed' }
+} finally {
+    $evt.Dispose()
+    $sem.Dispose()
+}
+$file = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllLines($file, [string[]]$rows, [Text.Encoding]::ASCII)
+$pin = python -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $file
+$json = python -B tools/replay-wait-objects.py $file --sha256 $pin
+if ($LASTEXITCODE -ne 0) { throw 'Wait object replay incomplete' }
+$report = $json | ConvertFrom-Json
+$report.wait.effects | Select-Object slot, action, evidence_lines
+```
+
+The example reports `auto_event_reset` for slot 0 and `semaphore_decrement`
+for slot 1. An ordinary timeout is a recorded outcome. Exit 1 indicates a
+partial capture or replay. Exit 2 indicates invalid arguments or replay
+input. Keep the journal and report private. They contain the selected
+object names and issuing thread identity.
+[Object identity and evidence lines](ARCHITECTURE.md#selected-event-and-semaphore-waits)
+
 ### Measure overlapping mutex waits and their outcomes
 
 Use `tools/measure-mutex-waits.py` to compare an original WCT series with

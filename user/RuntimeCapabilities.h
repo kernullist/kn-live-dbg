@@ -120,6 +120,8 @@ inline const wchar_t* CapabilityAddressContract(const std::wstring& domain,
         return L"backend_defined;command_text_only";
     }
     if ((backend == L"etl" && operation == L"hard_fault") ||
+        (domain == L"diagnostics" && ((backend == L"windows_pss" && operation == L"sample_wait_objects") ||
+            (backend == L"win32_wait" && operation == L"wait_on_objects"))) ||
         domain == L"schema" || domain == L"session" || domain == L"scheduler" ||
         backend == L"windows_wct" || backend == L"win32_directory_changes" || backend == L"saved_evtx")
     {

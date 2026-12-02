@@ -928,6 +928,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 
 현재 main의 디렉터리 I/O 수집기는 한 스레드가 요청별 완료 이벤트 중 하나를 기다리는 경우와 모두를 기다리는 경우를 구분한다. 전체 대기가 성공하면 해당 호출에 포함된 모든 이벤트를 확인한 것이다. 타임아웃이면 취소를 보내기 전에 각 요청을 다시 조회해 이미 완료된 요청과 아직 대기 중인 요청을 구분한다. 조회 사이에도 완료가 발생할 수 있어, 각 결과에는 원본 행과 개별 조회 구간을 붙인다. 이 범위는 수집기가 직접 제출한 요청과 보관한 이벤트에 한정된다. [전체 대기 수집과 재생](COMMAND_REFERENCE.md#wait-for-all-directory-notifications)
 
+현재 main에서는 지정한 이벤트의 리셋 방식과 신호 상태, 세마포어의 현재·최대 카운트를 상태 변경 없이 읽는다. 수집기 자신이 해당 핸들 배열로 대기한 경우에는 호출 스레드, 전체 대기 조건, 실제 반환값 및 충족된 슬롯을 원본 행과 함께 재생한다. 같은 객체의 별칭은 핸들 비교로 확인한다. 세마포어 카운트가 바뀌어도 이 자료만으로 다른 스레드를 소유자나 해제자로 특정할 수 없다. [이벤트·세마포어 수집과 재생](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

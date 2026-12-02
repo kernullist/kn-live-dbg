@@ -3722,6 +3722,39 @@ replayed to their original SHA-256. These runs cover the owned user-mode
 requests. Kernel IRP allocation and packet enqueue time remain open.
 [Capture example](COMMAND_REFERENCE.md#follow-requests-through-an-io-completion-port) · [Regression controls](../tools/test-io-completion-port.py)
 
+## Selected Windows event and semaphore waits
+
+On 2026-12-02 the x64 Release controller on Windows build 28000 observed
+named and explicitly inherited objects. The fixture checked the retained
+objects directly with Win32 waits and the previous count returned by
+`ReleaseSemaphore`. It kept the original collector journal for pinned replay.
+
+| Operation | Observed result |
+| --- | --- |
+| Sample a semaphore twice through a name and an inherited alias | Both slots reported 3 of 7 permits. The fixture then acquired exactly 3. The sampled auto-reset and manual-reset events both remained signaled. |
+| Wait-any on a ready semaphore and two signaled events | Windows selected slot 0. The semaphore went from 3 to 2. |
+| Wait-all on that set | The semaphore went from 2 to 1, the auto-reset event cleared and the manual-reset event stayed signaled. |
+| Wait-all with one clear event | The wait timed out. The fixture still acquired both original permits and the auto-reset signal. |
+| Release 3 permits to a blocked wait-all | The collector acquired one permit and the fixture acquired the remaining 2. A separate .NET process reported Waiting in all 10 readings of the same thread generation. |
+
+Eight passive snapshots of 16 separate semaphores returned all 128 counts
+and 120 distinct-handle comparisons. Another run reported counts of 1, 3
+and 3. The fixture consumed and restored a permit between the last two
+snapshots. Replay reported the first difference and kept the intervening
+operations unknown.
+
+The 11 tests also exercised a journal cut after the wait intent, retiring
+and recreating an object under the same name, wrong-type handles, missing
+access, aliases and a closed output pipe. Repinned contradictory inputs
+preserved the original handle comparisons and property observations while
+marking the report partial. The PowerShell example replayed the expected
+auto-reset and semaphore effects after both objects were closed.
+
+The controller reported 72 capability contracts across 261 command routes.
+The generated support matrix lists passive sampling and active waiting as
+separate operations. Both report `not_probed` in the default inventory.
+[Operator procedure](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts) · [Windows fixture and replay controls](../tools/test-wait-objects.py)
+
 ## Directory I/O wait-all on Windows
 
 On 2026-12-02 the x64 Release collector on Windows build 28000 waited on two
