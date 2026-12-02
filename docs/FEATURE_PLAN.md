@@ -148,9 +148,8 @@ extended traces recorded zero notifications. Basic notification buffers
 contained the names and actions. The retained handles supplied the file
 and parent IDs. The final comparison followed all four basic requests to
 their manifest OperationEnd. In each trial, the selected packet completed
-with 168 bytes and the other was canceled. Gate 2 still needs the kernel
-dispatcher object, the signaling routine and an observed extended-API
-notification packet. [API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
+with 168 bytes and the other was canceled.
+[API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
 Two further basic-API traces captured the stack at the issuing thread's
 ReadyThread. Each had 24 mapped frames and the rename caller's PID and TID.
@@ -162,10 +161,15 @@ each repeat stack, 17 frames mapped to the kernel image and five to NTFS.
 Current `main` can compare the original directory wait with a same-host
 image-ID merge and pinned Windows symbols. In two Windows Server 2025 trials,
 13 kernel frames and four NTFS frames in each 24-frame stack had verified names. Both
-contained `IofCompleteRequest` and `NtfsCommonSetInformation`. Binding
-the signal to the specific kernel event and observing the extended API's
-notification packet remain open in Gate 2.
+contained `IofCompleteRequest` and `NtfsCommonSetInformation`.
 [Function names on the controlled wait](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
+
+Driver I/O tracing identified two distinct notification IRPs per run for
+both APIs. Each packet had nested dispatches and returns during its native
+submission, followed by a completion call, a completion routine and a return.
+Gate 2 still needs the kernel event that released the wait and the routine
+that signaled it. The extended request's terminal kernel status and transfer
+count also remain open. [Driver dispatch trials](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

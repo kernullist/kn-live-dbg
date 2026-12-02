@@ -1511,6 +1511,24 @@ oversized spelling leaves the other object and I/O evidence available.
 
 ### Directory requests in a saved trace
 
+`--directory-driver-records <begin-create-record> <end-create-record>`
+reads driver I/O between the collector's two file markers in one SHA-256
+pinned ETL. It selects major function 12 with minor function 2 (basic) or
+3 (extended). Within each recorded IRP it pairs a dispatch (34) with its
+return (35) by match ID. A later complete request (52) and return (53)
+have their own match ID, which can also identify a completion routine (37).
+The page identifies packets by first record ordinal. [Microsoft driver I/O events](https://learn.microsoft.com/en-us/windows/win32/etw/drivermajorfunctioncall)
+
+The rename replay verifies both marker payloads and the original admissions
+of the two directories. It checks each pair of dispatch and return records
+against its native call interval, allows for the measured clock bounds when
+checking for competing notifications, and reads each dispatch's CPU again
+from the pinned source. A unique inline stack can identify the issuer even
+when the driver event header omits its thread ID. An interval between two
+switches identifies the scheduled thread on that CPU. Replay distinguishes
+a packet with direct issuer evidence from one supported only by that interval.
+[Controlled driver dispatch validation](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
+
 `--directory-threads <issuer-tid> <actor-tid>` searches one pinned ETL for
 the issuer's directory notifications and both threads' file opens. Each
 row includes the original record ordinal, issuing TID, QPC and payload

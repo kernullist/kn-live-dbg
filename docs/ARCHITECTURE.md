@@ -1632,6 +1632,14 @@ completion when the classic trace contains a record with an unknown
 layout. The dispatcher object and the code that signaled it require
 separate evidence. [Directory request replay](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
 
+The driver I/O capture also times the extended API and binds both watched
+directory identities to the closing marker. An offline pass groups notification
+dispatches and returns by IRP and match ID. A second pass over the same
+pinned ETL checks the issuing context against the original stack and adjacent
+CPU switches. Replay requires different IRPs for the two pending requests.
+It retains each packet's completion records alongside the application's own
+success or cancellation result. [Measured driver dispatches](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

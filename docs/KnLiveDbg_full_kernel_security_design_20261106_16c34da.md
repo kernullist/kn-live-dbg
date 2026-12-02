@@ -920,6 +920,10 @@ Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두
 
 기본 API로 제출한 각 요청은 두 공급자가 기록한 IRP·파일 객체·발행 스레드·요청 길이·정보 클래스를 대조한 뒤 manifest의 OperationEnd까지 추적한다. 두 디렉터리를 번갈아 시험해 네 요청의 종료를 확인했다. 이름이 바뀐 쪽은 두 번 모두 성공했고 완료 정보가 반환된 168바이트와 일치했다. 반대쪽은 두 번 모두 `STATUS_CANCELLED`였다. classic FileIo 기록에서는 스키마가 확인되지 않은 opcode 84가 중간에 있어 같은 완료를 단독으로 확정할 수 없었다. [완료 검증 기록](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
+드라이버 I/O 이벤트를 켠 Windows Server 2025 실측에서는 기본·확장 API 모두 두 디렉터리의 통지 IRP를 구별했다. 재생기는 같은 실행에서 확인한 디렉터리 파일 ID와 열기 기록, 각 API 호출 전후의 QPC, 발행 스레드의 스택과 CPU 전환을 대조한다. 각 IRP에서 중첩된 디스패치 두 건과 그 반환, 이후의 완료 호출·콜백·반환을 확인했다. 기본 통지는 부 기능 2, 확장 통지는 부 기능 3으로 기록됐다. 확장 요청의 커널 종료 상태와 전송 바이트는 이 이벤트에 들어 있지 않으므로 응용 프로그램이 받은 결과를 별도로 기록한다. [통지 IRP 실측](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
+
+최종 네 실행에서는 디스패치 16건 모두 발행 스레드의 스택과 CPU 전환이 일치했다. 취소한 요청의 완료 호출은 허용되는 모든 시계 오차에서 대기 반환 뒤에 있었다. 이름이 바뀐 요청도 원래 IRP에서 완료 호출까지 추적했다. 두 파일 표식에서 구한 시계 오차로는 이 호출이 이름 변경 시작과 대기 반환 사이에 있었는지 확정하기 어려웠다. [최종 Windows Server 검증](https://github.com/kernullist/kn-live-dbg/actions/runs/46935272809)
+
 ### 17.2. wait graph
 
 통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
@@ -970,7 +974,7 @@ Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레
 
 함수명을 검증할 때는 수집 PC에서 이미지 식별 기록을 보강한 ETL 사본을 사용한다. 원본과 사본에서 두 파일 마커, 요청 세대별 시작·완료, 대기 전이 및 스택 페이로드가 일치해야 한다. 프레임의 모듈과 RVA를 다시 확인하고, 두 이미지 경계의 빌드 식별자와 보관한 PE의 CodeView 식별자를 대조한다. x64 함수 표의 범위와 시작점을 확인한 이름에 원본 스택과 사본의 레코드 번호를 남긴다. [함수 판독 절차](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack)
 
-Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정했다. 원본 ReadyThread 스택은 각각 24프레임이었고, 두 판독기에서 커널 13프레임과 NTFS 4프레임의 함수명이 일치했다. 두 실행 모두 `IofCompleteRequest`, `NtfsCommonSetInformation`, `NtfsFsdSetInformation`, `NtSetInformationFile`이 기록됐다. 선택한 통지의 완료는 ReadyThread보다 각각 17·19 QPC 틱 앞섰다. 이로써 요청 완료와 이름 변경 중 실행된 함수들을 확인했다. 대기 중인 특정 커널 이벤트와 그 이벤트에 신호를 보낸 루틴의 연결, 확장 API의 통지 IRP는 Gate 2의 남은 항목이다. [실측과 대조 결과](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
+Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정했다. 원본 ReadyThread 스택은 각각 24프레임이었고, 두 판독기에서 커널 13프레임과 NTFS 4프레임의 함수명이 일치했다. 두 실행 모두 `IofCompleteRequest`, `NtfsCommonSetInformation`, `NtfsFsdSetInformation`, `NtSetInformationFile`이 기록됐다. 선택한 통지의 완료는 ReadyThread보다 각각 17·19 QPC 틱 앞섰다. 이로써 요청 완료와 이름 변경 중 실행된 함수들을 확인했다. 대기 중인 특정 커널 이벤트와 그 이벤트에 신호를 보낸 루틴을 연결하는 증거는 Gate 2의 남은 항목이다. [실측과 대조 결과](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
 
 ### 17.3. critical path와 성능 회귀
 

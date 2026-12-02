@@ -1725,9 +1725,12 @@ StackWalk for driver dispatch. The closing marker binds the directory
 identities, the chosen API, the stack setup result and the application journal.
 Replay compares the original call and return on each packet with the two
 submission intervals. It reports the stack or header identity and the
-adjacent CPU switches when available. Driver completion events carry no
-terminal status or byte count.
-[Driver I/O events](https://learn.microsoft.com/en-us/windows/win32/etw/drivermajorfunctioncall)
+adjacent CPU switches when available. A successful driver replay requires
+two distinct packets, paired dispatch returns in both native calls and a
+stack or event-header match to the issuer on each packet. If one nested
+call has only scheduler evidence, its entry in the report says so. Driver
+completion events carry no terminal status or byte count.
+[Driver records in a saved trace](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
 
 #### Identify functions on the recorded directory wait stack
 

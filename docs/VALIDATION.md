@@ -4209,6 +4209,64 @@ identity of the kernel event and the routine that signaled that particular
 event remain open.
 [Stack replay and interpretation](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
 
+### Driver dispatch for controlled directory notifications
+
+On 2026-12-03 KST the Windows Server 2025 fixture watched two NTFS
+directories with the same API, renamed a file in one, and canceled the
+other request after the wait returned. It repeated each API with the
+opposite directory selected. An initial trace recorded four driver calls
+with minor function 3 per extended trial and four with minor function 2
+per basic trial. Their event headers omitted the issuer and the driver
+file-object field did not match the issuer's classic file opens. The
+initial object-based attribution failed. [Initial Windows comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46933049815)
+
+The next run measured both API submissions with QPC. The native reader
+and Microsoft TraceEvent agreed on two IRPs and the 14 driver records for
+those requests in each ETL. Each packet had two nested major-function calls (34), their
+returns in reverse order (35), and a complete request, completion routine
+and return (52, 37, 53). The dispatch payloads were version 2 and 36
+bytes. For all 16 dispatches the recorded CPU switched into and out of the
+issuing thread on either side of the call. For 15 dispatches an inline
+stack also named that process and thread. [Timed Windows comparison at edfa9ca](https://github.com/kernullist/kn-live-dbg/actions/runs/46934552147)
+
+| API | Renamed directory | Driver minor | IRPs | Dispatches with issuer stack | Native notification bytes | Lost events / file buffers |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Extended | First | 3 | 2 | 3 of 4 | 312 | 0 / 0 |
+| Extended | Second | 3 | 2 | 4 of 4 | 312 | 0 / 0 |
+| Basic | First | 2 | 2 | 4 of 4 | 168 | 0 / 0 |
+| Basic | Second | 2 | 2 | 4 of 4 | 168 | 0 / 0 |
+
+The final four trials at `6f1c54d` matched all 16 dispatches to issuer
+stacks and CPU switches. Both readers agreed on all 56 records for the
+eight original requests. Each ETL included the issuer's wait and two
+distinct packets. All four sessions reported zero lost events and buffers.
+For every clock offset allowed by the file markers the canceled packet
+entered completion after the wait returned. For the renamed directory,
+the marker bounds were too wide to place completion between the rename
+and the wait return for every offset. Its call and return remained
+identified on the original packet by their match ID.
+[Final Windows Server comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46935272809)
+
+Replay rejected a reused packet assigned to both pending requests, an
+overlapping submission, a different issuer or CPU, a missing dispatch
+return, a competing packet, and an altered marker. Mixing two recorded
+runs produced no driver assignment. A wrong ETL digest produced no report.
+[Driver comparison and negative controls](../tools/test-directory-driver-notify.py)
+
+The application recorded successful notification bytes on the renamed
+directory and Win32 error 995 on its canceled sibling. The driver
+completion events carry neither terminal NTSTATUS nor transfer count.
+The kernel event that released the wait and the routine that signaled
+that event remain unverified. [Microsoft completion event fields](https://learn.microsoft.com/en-us/windows/win32/etw/drivercompleterequest)
+
+On the local Windows 11 host each kernel session start returned Win32 5.
+All four application notifications and pinned replays completed, and the
+final session queries returned 4201. Both readers found zero events of
+these five driver types in the archived scheduler ETL. It retained seven independently
+matched file records. Replaying 84 older reports and four rejected inputs
+preserved their outcomes, and both original trace report digests matched.
+[Replay commands](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
