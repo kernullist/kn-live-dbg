@@ -1739,10 +1739,10 @@ reference reader checks the declared debug directory and file bounds through
 the same lease used for its SHA-256. [Merge-time build comparison](TRACE_IMPORT.md#compare-merge-time-build-identifiers)
 
 `--etl-switches` uses the same pinned input and raw ETW callbacks to page
-through Thread/CSwitch v2, v3 and v4. The event header and scheduler payload
+through Thread/CSwitch v2–v4 and the 28-byte, 64-bit-header v5 form. The event header and scheduler payload
 retain their own IDs. An original record ordinal locates the switch across
 all events in the file and a switch ordinal drives paging. The decoder retains
-the wait-mode or flags byte according to the event version. The report exposes
+the v2 wait-mode byte, v3/v4 flags and the complete original v5 payload. The report exposes
 the incoming wait-time value as recorded.
 [Saved context switches](TRACE_IMPORT.md#saved-windows-context-switches)
 

@@ -122,7 +122,7 @@ class ImageOracle:
                     reported_rva=paired_rva if len(candidates) == 1 else None, witnesses=candidates[:2])
 
 
-def switch_values(system, ns, fields, ordinal, version):
+def switch_values(system, ns, fields, ordinal, version, raw=None):
     def number(key):
         assert fields[key].isascii()
         return int(fields[key], 0)
@@ -133,14 +133,18 @@ def switch_values(system, ns, fields, ordinal, version):
         return value - 256 if value >= 128 else value
 
     execution = system.find(ns + "Execution").attrib
-    return (ordinal, int(system.find(ns + "TimeCreated").attrib["RawTime"]), int(execution["ProcessorID"], 0),
+    header = (ordinal, int(system.find(ns + "TimeCreated").attrib["RawTime"]), int(execution["ProcessorID"], 0),
             int(execution["ProcessID"], 0), int(execution["ThreadID"], 0), int(system.findtext(ns + "Keywords"), 0),
             int(system.findtext(ns + "Channel") or "0", 0), int(system.findtext(ns + "Level"), 0),
-            int(system.findtext(ns + "Task"), 0), version, number("NewThreadId"), number("OldThreadId"),
-            signed_byte("NewThreadPriority"), signed_byte("OldThreadPriority"), number("PreviousCState"),
-            signed_byte("SpareByte"), signed_byte("OldThreadWaitReason"), signed_byte("OldThreadWaitMode") if version == 2 else None,
-            number("ThreadFlags") & 255 if version >= 3 else None, signed_byte("OldThreadState"),
-            signed_byte("OldThreadWaitIdealProcessor"), number("NewThreadWaitTime"), number("Reserved"))
+            int(system.findtext(ns + "Task"), 0), version)
+    if version == 5 and raw:
+        new, old, p, q, reason, state, ideal, wait = struct.unpack("<IIbb2xbxbbI8x", bytes.fromhex(raw))
+        return header + (new, old, p, q, None, None, reason, None, None, state, ideal, wait, None)
+    return header + (number("NewThreadId"), number("OldThreadId"), signed_byte("NewThreadPriority"), signed_byte("OldThreadPriority"),
+            number("PreviousCState") if version < 5 else None, signed_byte("SpareByte") if version < 5 else None,
+            signed_byte("OldThreadWaitReason"), signed_byte("OldThreadWaitMode") if version == 2 else None,
+            number("ThreadFlags") & 255 if version in (3, 4) else None, signed_byte("OldThreadState"),
+            signed_byte("OldThreadWaitIdealProcessor"), number("NewThreadWaitTime"), number("Reserved") if version < 5 else None)
 
 
 def oracle(etl, folder, want_images, want_switches=False, schedule=None, processes=None, builds=None, include_samples=False, clr=None, disk=None):
@@ -186,7 +190,7 @@ def oracle(etl, folder, want_images, want_switches=False, schedule=None, process
                 event.clear()
                 root.clear()
                 continue
-            if (want_images or processes is not None) and guid == "68fdd900-4a3e-11d1-84f4-0000f80464e3":
+            if (want_images or want_switches or processes is not None) and guid == "68fdd900-4a3e-11d1-84f4-0000f80464e3":
                 width = event.find(ns + "EventData/" + ns + "Data[@Name='PointerSize']")
                 if width is not None:
                     pointer_width = int(width.text, 0)
@@ -219,9 +223,10 @@ def oracle(etl, folder, want_images, want_switches=False, schedule=None, process
                 system = event.find(ns + "System")
                 if system.findtext(ns + "EventID") == "0" and system.findtext(ns + "Opcode") == "36":
                     version = int(system.findtext(ns + "Version"))
-                    if version in (2, 3, 4):
+                    if version in (2, 3, 4) or (version == 5 and pointer_width == 8):
                         fields = {x.attrib["Name"]: x.text for x in event.findall(ns + "EventData/" + ns + "Data")}
-                        switches.append(switch_values(system, ns, fields, records, version))
+                        raw = event.findtext(ns + "ProcessingErrorData/" + ns + "EventPayload") or event.findtext(ns + "BinaryEventData")
+                        switches.append(switch_values(system, ns, fields, records, version, raw))
                         if schedule is not None:
                             r = switches[-1]
                             schedule.switch(records, r[1], r[2], version, len(switches), r[10], r[11], r[19], r[16])
@@ -656,12 +661,13 @@ def exercise_switches(exe, etl, pin, expected_count, folder, all_pages, short_ta
     migrated = 0
     assert len(expected) == expected_count, (len(expected), expected_count)
     compared = set()
+    versions = [2, 3, 4, 5] if any(row[9] == 5 for row in expected) else [2, 3, 4]
     for after, limit in page_cases(expected_count, all_pages):
         options = [] if (after, limit) == (0, 64) else ["--limit", limit, "--after", after]
         report = run(exe, etl, pin, *flags, *options, switches=True)
         assert report["status"] == "read" and report["source_sha256"] == pin and report["source_bytes"] == etl.stat().st_size
         assert (report["provider_guid"], report["event_id"], report["opcode"], report["versions"]) == (
-            "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 0, 36, [2, 3, 4])
+            "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 0, 36, versions)
         assert (report["records_seen"], report["decoded_switches"], report["unsupported_switch_records"]) == (records, expected_count, 0)
         assert "samples" not in report and report["after"] == after
         assert report["next_after"] == (after + limit if after + limit < expected_count else None)

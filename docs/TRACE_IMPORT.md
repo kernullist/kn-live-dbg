@@ -1076,6 +1076,13 @@ incoming wait-time field and reserved value. Byte 13 is the signed
 and 4. The other field is null. The event header supplies CPU, timestamp,
 logger ID, descriptor, stack-extension count and separate header PID/TID.
 
+The 28-byte CSwitch v5 layout requires a 64-bit event header. Its rows expose
+both thread IDs and priorities, the outgoing wait reason, state and ideal
+processor, and the incoming wait-time field. They also retain all 28 bytes in
+`raw_payload_hex`. The remaining named payload fields are null. Pages list v5
+in `versions` or `switch_versions` when the file contains a decoded v5 record.
+Other payload lengths and a 32-bit v5 header count as unsupported.
+
 `decoded_switches` and `unsupported_switch_records` count the supported
 and unsupported records for this provider and opcode. A valid trace with
 zero decoded switches returns an empty page. The raw `new_wait_time` has

@@ -936,6 +936,7 @@ class PublicContentTests(unittest.TestCase):
                    dict(payload_pid=10, key_record=1, command_utf16le_sha256="2" * 64),
                    dict(record_ordinal=12, payload_pid=10, command_utf16le_sha256="2" * 64),
                    dict(record_ordinal=12, payload_pid=10, opcode=1, logger_id=2, raw_timestamp="45"),
+                   dict(raw_payload_hex="01" * 28, record_ordinal=12, raw_timestamp="45", cpu=0, logger_id=2, opcode=36, version=5),
                    dict(thread_records=[2, 14], switch_out=4, ready=9),
                    dict(span_indices=[0, 0], lower_bound_ticks="2", qpc=["4", "6"]),
                    dict(stop_win32=0, retry_stop_win32=None, final_query_win32=4201),

@@ -241,6 +241,7 @@ def main():
     switches = by_key[("execution", "context_switch", "etl")]
     assert switches["implementation"] == "implemented" and switches["consistency"] == "reported_scheduler_event"
     assert "classic_thread_opcode36_versions2_3_4" in switches["requirements"]
+    assert "classic_cswitch_v5_x64_28_bytes" in switches["requirements"]
     assert all(item in switches["requirements"] for item in ("opt_in_on_cpu_and_off_cpu_intervals", "readythread_v2_boundaries", "numeric_tid_filter"))
     assert "recorded_capture_settings" in switches["requirements"] and "1024_capture_setting_records" in switches["limits"]
     assert "no_authenticated_thread_lifetime_or_wait_cause" in switches["limits"]

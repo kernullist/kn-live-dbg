@@ -24,8 +24,18 @@ def require_private(row):
         assert any(h["rule"] == "private-evidence-bundle" for h in hits), tuple(row)
 
 
-def tdh(oracle, path):
-    p = subprocess.run([oracle, path, "--scheduler"], check=True, capture_output=True, timeout=240)
+def tdh(oracle, path, *, typed_switches=None):
+    typed = {}
+    if typed_switches is not None:
+        result = subprocess.run([typed_switches, path], check=True, capture_output=True, timeout=240)
+        for line in result.stdout.splitlines():
+            row = json.loads(line)
+            key = (row["raw_timestamp"], row["cpu"], row["version"])
+            if key in typed:
+                raise ValueError("ambiguous TraceEvent switch coordinate")
+            typed[key] = row
+    selector = "--scheduler-index" if typed_switches is not None else "--scheduler"
+    p = subprocess.run([oracle, path, selector], check=True, capture_output=True, timeout=240)
     switches, faults = [], []
     lifetimes, ready, transitions = defaultdict(list), defaultdict(list), defaultdict(list)
     last_cpu = {}
@@ -36,6 +46,11 @@ def tdh(oracle, path):
         elif "faulting_thread_id" in row:
             faults.append(row)
         elif row["opcode"] == 36:
+            if typed_switches is not None:
+                other = typed.pop((row["raw_timestamp"], row["cpu"], row["version"]), None)
+                if other is None or any(other[k] != row[k] for k in row.keys() & other.keys()):
+                    raise ValueError("original switch and TraceEvent disagree")
+                row.update(other)
             switches.append(row)
             row["switch_ordinal"] = len(switches)
             cpu = row["cpu"]
@@ -47,6 +62,8 @@ def tdh(oracle, path):
             ready[row["payload_tid"]].append(row)
         else:
             lifetimes[row["payload_tid"]].append(row)
+    if typed:
+        raise ValueError("TraceEvent has unmatched switch records")
     return footer, faults, switches, lifetimes, ready, transitions
 
 

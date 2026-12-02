@@ -34,8 +34,15 @@ jobs:
           cl /nologo /EHsc /O2 /W4 /WX /std:c++17 /DUNICODE /D_UNICODE tools\etl-hard-fault-oracle.cpp /Fo"%RUNNER_TEMP%\wait-tdh.obj" /Fe"%RUNNER_TEMP%\wait-tdh.exe"
           exit /b %errorlevel%
 
+      - name: Build the locked Microsoft TraceEvent switch reader
+        shell: pwsh
+        run: |
+          $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          & $msbuild tools/TraceEventSwitchTest/TraceEventSwitchTest.csproj /restore /nologo /v:quiet /warnaserror /p:RestoreLockedMode=true
+          exit $LASTEXITCODE
+
       - name: Measure the live wait and compare its original records
         shell: pwsh
         run: |
-          python -I -B tools/test-live-mutex-scheduler.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe"
+          python -I -B tools/test-live-mutex-scheduler.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe" --typed-switches .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

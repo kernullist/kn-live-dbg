@@ -272,6 +272,8 @@ one DiskIo family covering reads, writes, flushes and their initiations,
 opcodes 10 through 15 in versions 2 and 3. It matches the DiskIo provider
 GUID and recognizes both Windows names and numeric opcodes. The native count
 covers qualified payloads. The external count covers matching descriptors.
+These registered comparisons keep their original v2–v4 switch scope during
+replay. The live mutex comparison also checks the 28-byte CSwitch v5 form.
 Timing and individual requests require per-record evidence. [Disk I/O reader](TRACE_IMPORT.md#read-saved-disk-io-response-times)
 
 Replay reads

@@ -34,7 +34,7 @@ namespace
         unsigned records = 0, faults = 0, diskRows = 0;
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
-        bool commands = false, processLifetimes = false, switchFormats = false;
+        bool commands = false, processLifetimes = false, switchFormats = false, schedulerIndex = false;
         struct Layout { unsigned count = 0, sampled = 0, readable = 0xfff, prefix = 0xfff; };
         std::map<std::tuple<USHORT, UCHAR, USHORT, USHORT>, Layout> formats;
         unsigned first = 0, last = 0;
@@ -164,6 +164,14 @@ namespace
             if (!Property(e, counts, L"NewThreadId", tid) || !Property(e, counts, L"OldThreadId", other) ||
                 !Property(e, counts, L"OldThreadState", state) || !Property(e, counts, L"OldThreadWaitReason", reason)) { return; }
             std::printf("{\"new_thread_id\":%u,\"old_thread_id\":%u,\"old_state\":%d,\"old_wait_reason\":%d", tid, other, state, reason);
+        }
+        else if (op == 36 && version == 5 && counts.schedulerIndex)
+        {
+            if (e->UserDataLength != 28 || !e->UserData) { counts.error = ERROR_INVALID_DATA; return; }
+            std::printf("{\"raw_payload_hex\":\"");
+            const auto* bytes = static_cast<const UCHAR*>(e->UserData);
+            for (USHORT i = 0; i < e->UserDataLength; ++i) { std::printf("%02x", static_cast<unsigned>(bytes[i])); }
+            std::putchar('"');
         }
         else if (op == 50 && version == 2)
         {
@@ -362,9 +370,10 @@ int wmain(int argc, wchar_t** argv)
     const bool commands = argc == 3 && std::wcscmp(argv[2], L"--process-commands") == 0;
     const bool processLifetimes = argc == 3 && std::wcscmp(argv[2], L"--process-lifetimes") == 0;
     const bool switchFormats = argc == 3 && std::wcscmp(argv[2], L"--switch-formats") == 0;
+    const bool schedulerIndex = argc == 3 && std::wcscmp(argv[2], L"--scheduler-index") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
     const bool files = faultIo || (argc == 5 && std::wcscmp(argv[2], L"--file-window") == 0);
-    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !switchFormats && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
+    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !switchFormats && !schedulerIndex && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
         GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) { return 2; }
     Counts counts;
     counts.commands = commands;
@@ -381,7 +390,8 @@ int wmain(int argc, wchar_t** argv)
         counts.last = number(argv[4]);
         if (!counts.first || counts.last < counts.first || counts.last - counts.first > 4096) { return 2; }
     }
-    counts.scheduler = argc == 3 && std::wcscmp(argv[2], L"--scheduler") == 0;
+    counts.schedulerIndex = schedulerIndex;
+    counts.scheduler = schedulerIndex || (argc == 3 && std::wcscmp(argv[2], L"--scheduler") == 0);
     counts.payloads = payloads;
     counts.interrupts = interrupts;
     counts.disk = disk;

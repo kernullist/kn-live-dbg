@@ -5,19 +5,19 @@
 
 namespace etl_profile
 {
-    // Classic Thread/CSwitch versions 2, 3 and 4 share this pointer-free layout.
-    // Byte 13 is the old wait mode in version 2 and ThreadFlags in versions 3/4.
+    // Versions 2-4 end at byte 24. The 64-bit v5 form retains the scheduler
+    // fields used for interval reconstruction and adds four opaque bytes.
     struct SwitchFields
     {
         uint32_t newTid, oldTid;
         int8_t newPriority, oldPriority;
         uint8_t previousCState;
         int8_t spare, oldWaitReason, modeOrFlags, oldState, idealProcessor;
-        uint32_t newWaitTime, reserved;
+        uint32_t newWaitTime, reserved, v5Tail;
     };
 
-    static_assert(sizeof(SwitchFields) == 24 && offsetof(SwitchFields, modeOrFlags) == 13 &&
-        offsetof(SwitchFields, newWaitTime) == 16);
+    static_assert(sizeof(SwitchFields) == 28 && offsetof(SwitchFields, modeOrFlags) == 13 &&
+        offsetof(SwitchFields, newWaitTime) == 16 && offsetof(SwitchFields, v5Tail) == 24);
 
     struct SwitchEvent : RecordEnvelope
     {
@@ -30,16 +30,18 @@ namespace etl_profile
         const auto& h = event.EventHeader;
         const auto& d = h.EventDescriptor;
         if (!IsEqualGUID(h.ProviderId, ThreadProvider) || d.Opcode != 36) { return Match::Other; }
-        if (d.Version < 2 || d.Version > 4) { return Match::Unsupported; }
+        if (d.Version < 2 || d.Version > 5) { return Match::Unsupported; }
         const auto width = ClassicPointerWidth(h, d.Version);
-        if (!width || !event.UserData || event.UserDataLength != sizeof(SwitchFields) ||
+        const bool v5 = d.Version == 5;
+        const auto length = v5 ? sizeof(SwitchFields) : offsetof(SwitchFields, v5Tail);
+        if (!width || (v5 && width != 8) || !event.UserData || event.UserDataLength != length ||
             (event.ExtendedDataCount && !event.ExtendedData)) { return Match::Unsupported; }
         if (output)
         {
             *output = {};
             ReadEnvelope(event, width, *output);
             output->version = d.Version;
-            std::memcpy(&output->fields, event.UserData, sizeof(SwitchFields));
+            std::memcpy(&output->fields, event.UserData, length);
         }
         return Match::Decoded;
     }

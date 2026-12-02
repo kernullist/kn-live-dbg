@@ -436,10 +436,10 @@ static bool CheckImageEvidence()
 static bool CheckSwitchRecord()
 {
     using namespace etl_profile;
-    std::array<uint8_t, 25> storage{
+    std::array<uint8_t, 29> storage{
         0xee, 0x78, 0x56, 0x34, 0x12, 0x98, 0xba, 0xdc, 0xfe,
         0xff, 0x7f, 0xa5, 0xf0, 0x80, 0x86, 5, 0xff,
-        1, 2, 3, 4, 0xff, 0xfe, 0xfd, 0xfc
+        1, 2, 3, 4, 0xff, 0xfe, 0xfd, 0xfc, 0xe1, 0xe2, 0xe3, 0xe4
     };
     EVENT_RECORD event{};
     event.UserData = storage.data() + 1;
@@ -461,9 +461,15 @@ static bool CheckSwitchRecord()
             EVENT_HEADER_FLAG_64_BIT_HEADER | EVENT_HEADER_FLAG_PROCESSOR_INDEX);
         event.BufferContext.ProcessorIndex = width == 4 ? 31 : 301;
         event.BufferContext.LoggerId = 29;
-        for (uint8_t version = 2; version <= 4; ++version)
+        for (uint8_t version = 2; version <= 5; ++version)
         {
             h.EventDescriptor.Version = version;
+            event.UserDataLength = version == 5 ? 28 : 24;
+            if (version == 5 && width == 4)
+            {
+                if (DecodeSwitch(event, &point) != Match::Unsupported) { return false; }
+                continue;
+            }
             if (DecodeSwitch(event, nullptr) != Match::Decoded || DecodeSwitch(event, &point) != Match::Decoded) { return false; }
             const auto& f = point.fields;
             if (point.version != version || point.timestamp != 1234 || point.headerTid != 87 || point.headerPid != 92 ||
@@ -472,9 +478,17 @@ static bool CheckSwitchRecord()
                 f.newTid != 0x12345678u || f.oldTid != 0xfedcba98u || f.newPriority != -1 ||
                 f.oldPriority != 127 || f.previousCState != 0xa5 || f.spare != -16 ||
                 f.oldWaitReason != -128 || f.modeOrFlags != -122 || f.oldState != 5 ||
-                f.idealProcessor != -1 || f.newWaitTime != 0x04030201u || f.reserved != 0xfcfdfeffu) { return false; }
+                f.idealProcessor != -1 || f.newWaitTime != 0x04030201u || f.reserved != 0xfcfdfeffu ||
+                f.v5Tail != (version == 5 ? 0xe4e3e2e1u : 0u)) { return false; }
         }
     }
+    for (USHORT length : {USHORT{24}, USHORT{27}, USHORT{29}, USHORT{65535}})
+    {
+        event.UserDataLength = length;
+        if (DecodeSwitch(event, &point) != Match::Unsupported) { return false; }
+    }
+    h.EventDescriptor.Version = 4;
+    event.UserDataLength = 24;
     auto bad = event;
     bad.ExtendedData = nullptr;
     if (DecodeSwitch(bad, nullptr) != Match::Unsupported) { return false; }
@@ -482,7 +496,7 @@ static bool CheckSwitchRecord()
     bad.UserData = nullptr;
     if (DecodeSwitch(bad, &point) != Match::Unsupported) { return false; }
     bad = event;
-    for (USHORT length : {USHORT{0}, USHORT{23}, USHORT{25}, USHORT{65535}})
+    for (USHORT length : {USHORT{0}, USHORT{23}, USHORT{25}, USHORT{28}, USHORT{65535}})
     {
         bad.UserDataLength = length;
         if (DecodeSwitch(bad, nullptr) != Match::Unsupported) { return false; }
@@ -494,7 +508,7 @@ static bool CheckSwitchRecord()
     bad.EventHeader.EventDescriptor.Id = 1;
     if (DecodeSwitch(bad, &point) != Match::Unsupported) { return false; }
     bad = event;
-    for (uint8_t version : {uint8_t{0}, uint8_t{1}, uint8_t{5}})
+    for (uint8_t version : {uint8_t{0}, uint8_t{1}, uint8_t{5}, uint8_t{6}})
     {
         bad.EventHeader.EventDescriptor.Version = version;
         if (DecodeSwitch(bad, nullptr) != Match::Unsupported) { return false; }

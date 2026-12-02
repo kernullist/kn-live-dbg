@@ -1,0 +1,49 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Diagnostics.Tracing;
+
+internal static class TraceEventSwitchTest
+{
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int handle);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetFileType(IntPtr handle);
+
+    private static int Main(string[] args)
+    {
+        if (args.Length != 1 || GetFileType(GetStdHandle(-11)) != 3) { return 2; }
+        try
+        {
+            using (var source = new ETWTraceEventSource(args[0]))
+            using (var writer = new StreamWriter(Console.OpenStandardOutput()))
+            {
+                source.Kernel.ThreadCSwitch += e =>
+                {
+                    if (e.Version < 2 || e.Version > 5) { return; }
+                    if (e.EventDataLength != (e.Version == 5 ? 28 : 24)) { throw new InvalidDataException(); }
+                    writer.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "{{\"raw_timestamp\":\"{0}\",\"cpu\":{1},\"version\":{2},\"new_thread_id\":{3},\"old_thread_id\":{4}," +
+                        "\"old_state\":{5},\"old_wait_reason\":{6},\"new_priority\":{7},\"old_priority\":{8}," +
+                        "\"old_wait_ideal_processor\":{9},\"new_wait_time\":{10}}}",
+                        // Original event coordinates are integer QPC ticks. Milliseconds lose identity.
+#pragma warning disable 618
+                        e.TimeStampQPC, e.ProcessorNumber, e.Version, unchecked((uint)e.NewThreadID), unchecked((uint)e.OldThreadID),
+#pragma warning restore 618
+                        unchecked((sbyte)e.OldThreadState), unchecked((sbyte)e.OldThreadWaitReason),
+                        unchecked((sbyte)e.NewThreadPriority), unchecked((sbyte)e.OldThreadPriority),
+                        unchecked((sbyte)e.OldThreadWaitIdealProcessor), unchecked((uint)e.NewThreadWaitTime)));
+                };
+                if (!source.Process()) { return 1; }
+            }
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine(e.GetType().Name);
+            return 1;
+        }
+    }
+}

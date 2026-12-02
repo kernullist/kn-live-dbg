@@ -89,14 +89,32 @@ def named_queries(wct, journal, actors, slot, attempt, lo, hi):
     return names
 
 
-def check_originals(oracle, etl, report, wct, journal):
+def check_switch_page(exe, etl, digest, switches):
+    result = subprocess.run([exe, "--etl-switches", etl, "--sha256", digest, "--limit", "64"],
+                            check=True, capture_output=True, timeout=120)
+    page = json.loads(result.stdout)
+    require(page["status"] == "read" and len(switches) == page["decoded_switches"] and switches,
+            "switch enumeration disagrees")
+    rows = page["switches"]
+    require(len(rows) == min(64, len(switches)), "incomplete native switch page")
+    fields = ("record_ordinal", "raw_timestamp", "cpu", "version", "logger_id", "old_thread_id", "new_thread_id",
+              "old_state", "old_wait_reason", "old_priority", "new_priority", "old_wait_ideal_processor", "new_wait_time")
+    for actual, original in zip(rows, switches):
+        for key in fields:
+            require(actual[key] == original[key], f"native and typed switch field disagrees - {key}")
+        if actual["version"] == 5:
+            require(actual["raw_payload_hex"] == original["raw_payload_hex"] and
+                    all(actual[k] is None for k in ("old_wait_mode", "thread_flags", "previous_c_state", "spare_byte", "reserved_field")),
+                    "v5 opaque switch bytes disagree")
+    print(f"TraceEvent switches {len(switches)}, native field comparisons {len(rows)}", flush=True)
+
+
+def check_originals(oracle, etl, report, wct, journal, scheduler):
     from_test = runpy.run_path(str(HERE / "test-mutex-waits.py"))
     actors = [from_test["transcript"](a) for a in journal["actors"]]
     calls = from_test["oracle"](wct, journal)
     require(calls, "original WCT contains no overlapping named calls")
-    footer, _, _, lives, readies, transitions = runpy.run_path(str(HERE / "test-etl-fault-schedule.py"))["tdh"](
-        oracle, etl
-    )
+    footer, _, _, lives, readies, transitions = scheduler
     require(
         footer["clock_type"] == 1 and footer["frequency"] == int(journal["qpc_hz"]) == int(report["qpc_hz"]),
         "clock or frequency mismatch",
@@ -253,7 +271,7 @@ def report_gaps(report, exe, etl):
         print(f"Participant {slot} counters", ", ".join(counts), flush=True)
 
 
-def run(exe, oracle, directory):
+def run(exe, oracle, directory, typed_switches=None):
     folder = directory / "owned"
     program = ["--exe", exe, "--exe-sha256", pin(exe)]
     collector = "measure-mutex-waits.py"
@@ -283,12 +301,22 @@ def run(exe, oracle, directory):
             and cleanup["buffers_written"] > 0,
             "unclean or lossy kernel recording",
         )
+        print(f"Captured buffers {int(cleanup['buffers_written'])}, lost events and buffers 0", flush=True)
         etl = folder / session["etl_file"]
         require(pin(etl) == receipt["etl_sha256"], "original ETL digest mismatch")
         for row in tdh_rows(oracle, etl, "--switch-formats"):
             keys = ("id", "version", "bytes", "flags", "count", "sampled", "readable_mask", "prefix_mask")
             require(all(type(row.get(key)) is int and 0 <= row[key] < 2**32 for key in keys), "invalid TDH format summary")
             print("CSwitch format", ", ".join(f"{key}={row[key]}" for key in keys), flush=True)
+            require(row["version"] != 5 or typed_switches is not None, "v5 comparison requires the TraceEvent reader")
+        try:
+            scheduler = runpy.run_path(str(HERE / "test-etl-fault-schedule.py"))["tdh"](oracle, etl, typed_switches=typed_switches)
+        except ValueError:
+            raise GateFailure("independent switch association failed") from None
+        except subprocess.CalledProcessError as exc:
+            raise GateFailure(f"independent scheduler reader returned {exc.returncode}") from None
+        if typed_switches is not None:
+            check_switch_page(exe, etl, receipt["etl_sha256"], scheduler[2])
         trace = [*program, "--etl", etl, "--etl-sha256", receipt["etl_sha256"]]
         comparisons = "measure-scheduler-waits.py"
         waits = folder / "waits.json"
@@ -299,7 +327,7 @@ def run(exe, oracle, directory):
             report_gaps(report, exe, etl)
             raise GateFailure("scheduler and mutex evidence was partial")
         wct, journal = sources(waits)
-        counts = check_originals(oracle, etl, report, wct, journal)
+        counts = check_originals(oracle, etl, report, wct, journal, scheduler)
         foreign = directory / "other.json"
         other = invoke(
             collector, ["capture", *program, "--scheduler-witness", "--scenario", "reciprocal", "--output", foreign]
@@ -317,7 +345,7 @@ def run(exe, oracle, directory):
                     "recorded process still active",
                 )
         print(
-            f"TDH overlaps {counts[0]}, named overlaps {counts[1]}, distinct pairs of wait calls {counts[2]}, foreign matches 0"
+            f"Scheduler overlaps {counts[0]}, named overlaps {counts[1]}, distinct pairs of wait calls {counts[2]}, foreign matches 0"
         )
     finally:
         owner = folder / "owner.json"
@@ -333,11 +361,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe", type=Path, required=True)
     p.add_argument("--oracle", type=Path, required=True)
+    p.add_argument("--typed-switches", type=Path, help="Microsoft TraceEvent test reader for v5 switches")
     args = p.parse_args()
     try:
         exe, oracle = args.exe.resolve(strict=True), args.oracle.resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="kn-mutex-integration-") as temp:
-            run(exe, oracle, Path(temp))
+            run(exe, oracle, Path(temp), args.typed_switches.resolve(strict=True) if args.typed_switches else None)
     except GateFailure as exc:
         print("Live comparison failed -", exc, file=sys.stderr)
         return 1

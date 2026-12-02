@@ -33,8 +33,8 @@ comparison for the same live mutex run still requires a host that can
 record those kernel events. [Collector and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
 
 The manually dispatched **Live Windows mutex comparison** builds the x64
-Release reader and a separate TDH test reader. It captures a fresh mutex
-retry on a Windows runner. The test rechecks both launches, lifetime
+Release reader, a TDH test reader and a locked Microsoft TraceEvent test
+reader. It captures a fresh mutex retry on a Windows runner. The test rechecks both launches, lifetime
 boundaries, clock offsets, scheduler events and WCT names against their
 original records. A second mutex workload tests whether a different run
 can be attributed to the first trace. The test requires a positive match
@@ -42,6 +42,14 @@ in the first run, an empty comparison for the second, and a closed logger.
 Only counts and test status go to the job log. The ETL and journals stay
 in the temporary test directory through replay.
 [Workflow](../.github/workflows/live-mutex-scheduler.yml) · [Live comparison test](../tools/test-live-mutex-scheduler.py)
+
+On Windows Server 2025 the system logger opened and closed cleanly. The first
+two runs found 6,542 and 8,034 unsupported switches. The second capture contained
+only CSwitch v5 with 28-byte payloads. TDH returned none of the twelve named
+properties for its eight samples. The v5 check joins typed TraceEvent rows to
+original callbacks by QPC, CPU and descriptor version, compares the first 64
+native switch rows, and verifies their complete payload bytes. ReadyThread and
+lifetime properties still come from TDH. [Observed v5 descriptors](https://github.com/kernullist/kn-live-dbg/actions/runs/46777365284)
 
 ## Cooperative mutex waits on Windows
 

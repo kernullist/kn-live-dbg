@@ -601,6 +601,7 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("relation", "candidate_ranges", "reported_rva", "witnesses"),
     ("before_record", "after_record"),
     ("switch_ordinal", "record_ordinal", "raw_timestamp", "cpu"),
+    ("raw_payload_hex", "record_ordinal", "raw_timestamp", "cpu"),
     ("new_thread_id", "old_thread_id", "new_priority", "old_priority"),
     ("new_thread_id", "old_thread_id", "old_wait_reason"),
     ("relation", "elapsed_ticks", "previous_switch"),

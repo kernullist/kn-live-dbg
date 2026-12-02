@@ -40,7 +40,7 @@ namespace
     constexpr FamilyFields EventFamilies[] = {
         {L"cpu_sample", L",\"provider_guid\":\"ce1dbfb4-137e-4da6-87b0-3f59aa102cbc\",\"event_id\":0,\"opcode\":46,\"version\":2",
             L",\"decoded_samples\":", L",\"unsupported_profile_records\":"},
-        {L"context_switch", L",\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,\"opcode\":36,\"versions\":[2,3,4]",
+        {L"context_switch", L",\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,\"opcode\":36",
             L",\"decoded_switches\":", L",\"unsupported_switch_records\":"},
         {L"disk_io", L",\"provider_guid\":\"3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,\"opcodes\":[10,11,12,13,14,15],\"versions\":[2,3]",
             L",\"decoded_disk_records\":", L",\"unsupported_disk_records\":"},
@@ -255,6 +255,15 @@ namespace
         bool budgetExceeded = false;
     };
 
+    std::wstring PayloadHex(const unsigned char* bytes, size_t length)
+    {
+        static constexpr wchar_t hex[] = L"0123456789abcdef";
+        std::wstring result;
+        result.reserve(2 * length);
+        for (size_t i = 0; i < length; ++i) { result.push_back(hex[bytes[i] >> 4]); result.push_back(hex[bytes[i] & 15]); }
+        return result;
+    }
+
     struct HandoffPayload
     {
         std::array<unsigned char, handoff_events::MaxPayload> data{};
@@ -275,10 +284,7 @@ namespace
             if (!selected) { return L"null"; }
             std::wstring result = L"{\"payload_bytes\":" + std::to_wstring(length) + L",\"payload_hex\":";
             if (!complete) { return result + L"null}"; }
-            static constexpr wchar_t hex[] = L"0123456789abcdef";
-            result.push_back(L'"');
-            for (size_t i = 0; i < length; ++i) { result.push_back(hex[data[i] >> 4]); result.push_back(hex[data[i] & 15]); }
-            return result + L"\"}";
+            return result + L'"' + PayloadHex(data.data(), length) + L"\"}";
         }
     };
 
@@ -309,7 +315,7 @@ namespace
         std::array<etl_profile::IntervalWitnesses, MaxPage> witnesses{};
         uint32_t matched = 0;
         size_t used = 0, replayedRows = 0;
-        bool replaying = false, replayMismatch = false;
+        bool replaying = false, replayMismatch = false, sawSwitchV5 = false;
     };
 
     void ReplayActivityMarker(const EVENT_RECORD& event, Scan& scan)
@@ -477,6 +483,7 @@ namespace
             {
                 row.record = scan.records;
                 row.ordinal = ++scan.decoded;
+                if (row.version == 5) { scan.sawSwitchV5 = true; }
                 scan.origins.SelectSwitch(row);
             }
             return;
@@ -505,6 +512,7 @@ namespace
         if (match == etl_profile::Match::Unsupported) { ++scan.unsupported; }
         if (match != etl_profile::Match::Decoded) { return; }
         ++scan.decoded;
+        if (scan.options.Switches() && event->EventHeader.EventDescriptor.Version == 5) { scan.sawSwitchV5 = true; }
         if (scan.options.haveTid && sw->fields.oldTid != scan.options.tid && sw->fields.newTid != scan.options.tid) { return; }
         ++scan.matched;
         if (keep)
@@ -1108,15 +1116,17 @@ namespace
     std::wstring SwitchJson(const etl_profile::SwitchEvent& s, const std::wstring& intervals)
     {
         const auto& f = s.fields;
+        const bool v5 = s.version == 5;
         return L"{\"switch_ordinal\":" + std::to_wstring(s.ordinal) + RecordLocationJson(s) +
             L",\"version\":" + std::to_wstring(s.version) + L",\"new_thread_id\":" + std::to_wstring(f.newTid) +
             L",\"old_thread_id\":" + std::to_wstring(f.oldTid) + L",\"new_priority\":" + std::to_wstring(f.newPriority) +
-            L",\"old_priority\":" + std::to_wstring(f.oldPriority) + L",\"previous_c_state\":" + std::to_wstring(f.previousCState) +
-            L",\"spare_byte\":" + std::to_wstring(f.spare) + L",\"old_wait_reason\":" + std::to_wstring(f.oldWaitReason) +
+            L",\"old_priority\":" + std::to_wstring(f.oldPriority) + L",\"previous_c_state\":" + (v5 ? L"null" : std::to_wstring(f.previousCState)) +
+            L",\"spare_byte\":" + (v5 ? L"null" : std::to_wstring(f.spare)) + L",\"old_wait_reason\":" + std::to_wstring(f.oldWaitReason) +
             L",\"old_wait_mode\":" + (s.version == 2 ? std::to_wstring(f.modeOrFlags) : L"null") +
-            L",\"thread_flags\":" + (s.version >= 3 ? std::to_wstring(static_cast<uint8_t>(f.modeOrFlags)) : L"null") +
+            L",\"thread_flags\":" + (s.version == 3 || s.version == 4 ? std::to_wstring(static_cast<uint8_t>(f.modeOrFlags)) : L"null") +
             L",\"old_state\":" + std::to_wstring(f.oldState) + L",\"old_wait_ideal_processor\":" + std::to_wstring(f.idealProcessor) +
-            L",\"new_wait_time\":" + std::to_wstring(f.newWaitTime) + L",\"reserved_field\":" + std::to_wstring(f.reserved) +
+            L",\"new_wait_time\":" + std::to_wstring(f.newWaitTime) + L",\"reserved_field\":" + (v5 ? L"null" : std::to_wstring(f.reserved)) +
+            (v5 ? L",\"raw_payload_hex\":" + Quote(PayloadHex(reinterpret_cast<const unsigned char*>(&f), sizeof(f))) : L"") +
             RecordHeaderJson(s) + intervals + L"}";
     }
 
@@ -1368,10 +1378,19 @@ namespace
             h.ReservedFlags == 3 ? L"cpu_cycle" : L"unknown";
         const bool partial = Partial(scan, accounting, h);
         const auto comparison = etl_profile::BufferComparisonName(accounting);
+        std::wstring descriptor = scan.options.Fields().descriptor;
+        if (scan.options.Switches())
+        {
+            if (scan.options.ReadyQuery())
+            {
+                descriptor = L",\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,"
+                    L"\"ready_opcode\":50,\"ready_version\":2,\"switch_opcode\":36,\"switch_versions\":";
+            }
+            else { descriptor += L",\"versions\":"; }
+            descriptor += scan.sawSwitchV5 ? L"[2,3,4,5]" : L"[2,3,4]";
+        }
         auto result = std::wstring(scan.options.Prefix()) + Quote(partial ? L"partial" : L"read") + L",\"source_sha256\":" + Quote(source.Sha256) +
-            L",\"source_bytes\":" + std::to_wstring(source.Bytes()) +
-            (scan.options.ReadyQuery() ? L",\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,"
-                L"\"ready_opcode\":50,\"ready_version\":2,\"switch_opcode\":36,\"switch_versions\":[2,3,4]" : scan.options.Fields().descriptor) +
+            L",\"source_bytes\":" + std::to_wstring(source.Bytes()) + descriptor +
             L",\"clock\":{\"raw_type\":" + std::to_wstring(h.ReservedFlags) + L",\"kind\":" + Quote(clock) +
             L",\"header_perf_frequency\":" + Quote(std::to_wstring(h.PerfFreq.QuadPart)) + L"}" +
             L",\"log_header\":{\"pointer_bytes\":" + std::to_wstring(h.PointerSize) + L",\"processors\":" + std::to_wstring(h.NumberOfProcessors) +

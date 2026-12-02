@@ -20,7 +20,7 @@ FAMILIES = (
     ("cpu_profile", "--etl-profile", "samples", "decoded_samples", "unsupported_profile_records",
      "ce1dbfb4-137e-4da6-87b0-3f59aa102cbc", r"(?:SampleProf|46)", "2"),
     ("context_switch", "--etl-switches", "switches", "decoded_switches", "unsupported_switch_records",
-     "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", r"(?:CSwitch|36)", "[234]"),
+     "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", r"(?:CSwitch|36)", "[2345]"),
 )
 
 
@@ -82,6 +82,10 @@ def first_payload(operation, row):
     if operation == "cpu_profile":
         return (int(row["instruction_pointer"], 16).to_bytes(row["pointer_bytes"], "little") +
                 struct.pack("<IHH", row["sampled_thread_id"], row["count_field"], row["reserved_field"]))
+    if row["version"] == 5:
+        payload = bytes.fromhex(row["raw_payload_hex"])
+        assert len(payload) == 28 and row["pointer_bytes"] == 8
+        return payload
     mode_or_flags = row["old_wait_mode"] if row["version"] == 2 else row["thread_flags"]
     return struct.pack("<IIbbBbbBbbII", row["new_thread_id"], row["old_thread_id"], row["new_priority"],
                        row["old_priority"], row["previous_c_state"], row["spare_byte"], row["old_wait_reason"],
