@@ -353,6 +353,137 @@ class WaitObjects(unittest.TestCase):
         self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(self.permits(replacement), 3)
 
+    def test_slot_citations_resolve_in_original_bytes(self):
+        _, sn = self.make("semaphore", 2, 5)
+        _, en = self.make("auto", True)
+        raw = self.run_capture(["any", 0, "--semaphore", sn, "--event", en], save="slot-any")
+        # Pin a second serialization with the BOM, CRLF and unusual whitespace intact.
+        variants = [raw, b"\xef\xbb\xbf" + b"".join(b" " + line + b" \r\n" for line in raw.splitlines())]
+        for source in variants:
+            physical = source.splitlines(keepends=True)
+            for slot in (0, 1):
+                view = READ(source, pin(source), slot)
+                self.assertEqual(view["receipt_sha256"], pin(source))
+                self.assertEqual((view["status"], view["wait_status"], view["selected_by_wait"]), ("complete", "satisfied", slot == 0))
+                self.assertEqual(view["effect"]["action"] if view["effect"] else None, "semaphore_decrement" if slot == 0 else None)
+                self.assertEqual(len(view["sources"]), len(physical))
+                offset = 0
+                for i, (ref, line) in enumerate(zip(view["sources"], physical), 1):
+                    self.assertEqual((ref["line"], ref["byte_offset"], ref["byte_length"], ref["line_sha256"]),
+                                     (i, offset, len(line), pin(line)))
+                    end = offset + len(line)
+                    native = json.loads(source[offset:end])
+                    self.assertEqual(ref["kind"], native["kind"])
+                    value = native
+                    for part in ref["json_pointer"].split("/")[1:]:
+                        value = value[int(part) if isinstance(value, list) else part]
+                    if ref["kind"] == "plan":
+                        self.assertEqual(value, view["selector"])
+                    elif ref["kind"] == "snapshot":
+                        snap = next(s for s in view["observations"] if s["line"] == i)
+                        self.assertEqual(value["state"], snap["state"])
+                    elif ref["kind"] == "wait_intent":
+                        self.assertEqual(value, slot)
+                    elif ref["kind"] == "wait_return":
+                        self.assertIs(view["selected_by_wait"], value == slot)
+                    offset = end
+                self.assertEqual(offset, len(source))
+
+    def test_last_slot_selected_and_alias_comparison_sources(self):
+        clear = [self.make("manual", False)[1] for _ in range(15)]
+        sem, name = self.make("semaphore", 1, 3)
+        args = ["any", 0]
+        for en in clear:
+            args.extend(["--event", en])
+        raw = self.run_capture([*args, "--semaphore", name], save="slot-last")
+        rows = [json.loads(line) for line in raw.splitlines()]
+        self.assertEqual(rows[4]["result"], 15)
+        for slot in range(16):
+            view = READ(raw, pin(raw), slot)
+            self.assertIs(view["selected_by_wait"], slot == 15)
+            self.assertEqual(len(view["comparisons"]), 15)
+            self.assertTrue(all(p["relation"] == "distinct" for p in view["comparisons"]))
+        self.assertEqual(READ(raw, pin(raw), 15)["effect"]["action"], "semaphore_decrement")
+        self.assertEqual(self.permits(sem), 0)
+        raw = self.run_capture(["sample", 1, 0, "--semaphore", name, "--event", clear[0], "--inherited-semaphore", sem],
+                               passed=[sem], save="slot-alias")
+        view = READ(raw, pin(raw), 2)
+        self.assertEqual([(p["slots"], p["relation"]) for p in view["comparisons"]], [([0, 2], "same"), ([1, 2], "distinct")])
+        rows = [json.loads(line) for line in raw.splitlines()]
+        for pair in view["comparisons"]:
+            _, key, index = pair["json_pointer"].split("/")
+            native = rows[pair["line"]-1][key][int(index)]
+            self.assertEqual(native, pair["native"])
+            self.assertIs(native["same"], pair["relation"] == "same")
+
+    def test_slot_handles_partial_evidence_and_disputed_effects(self):
+        _, sn = self.make("semaphore", 2, 5)
+        _, en = self.make("manual", True)
+        raw = self.run_capture(["all", 0, "--semaphore", sn, "--event", en])
+        lines = raw.splitlines(keepends=True)
+        cases = ((b"".join(lines[:4]) + lines[4][:12], 4, "return_unobserved", None),
+                 (b"".join(lines[:3] + lines[4:]), 3, "unobserved", None),
+                 (b"".join(lines[:5]), 5, "satisfied", True))
+        for source, count, outcome, selected in cases:
+            view = READ(source, pin(source), 0)
+            self.assertEqual((view["status"], view["wait_status"], view["selected_by_wait"]), ("partial", outcome, selected))
+            self.assertEqual([r["line"] for r in view["sources"]], list(range(1, count+1)))
+            self.assertEqual(view["effect"]["action"] if view["effect"] else None, "semaphore_decrement" if selected else None)
+        rows = [json.loads(line) for line in lines]
+        rows[5]["objects"][0]["state"]["maximum_count"] += 1
+        source = encode(rows)
+        affected, peer = [READ(source, pin(source), slot) for slot in (0, 1)]
+        self.assertTrue(affected["selected_by_wait"] and peer["selected_by_wait"])
+        self.assertEqual((affected["status"], affected["effect"], affected["property_conflicts"][0]["evidence_lines"]),
+                         ("partial", None, [3, 6]))
+        self.assertEqual((peer["effect"]["action"], peer["property_conflicts"]), ("manual_event_satisfied", []))
+        _, clear = self.make("manual", False)
+        for args, outcome in ((["all", 0, "--semaphore", sn, "--event", clear], "timeout"),
+                              (["sample", 2, 0, "--semaphore", sn], None)):
+            source = self.run_capture(args)
+            view = READ(source, pin(source), 0)
+            self.assertEqual((view["status"], view["wait_status"], view["selected_by_wait"], view["effect"]),
+                             ("complete", outcome, None, None))
+
+    def test_check_saved_slot_report(self):
+        name = "Local\\KnWaitObjects-" + uuid.uuid4().hex
+        handle = semaphore(None, 1, 3, name)
+        self.assertTrue(handle)
+        _, en = self.make("manual", True)
+        try:
+            raw = self.run_capture(["all", 0, "--semaphore", name, "--event", en])
+        finally:
+            close(handle)
+        self.assertFalse(open_semaphore(1, False, name))
+        path = self.folder / "slot-pin.jsonl"
+        path.write_bytes(raw)
+        args = ("--sha256", pin(raw), "--slot", "0")
+        original = self.cli(path, *args)
+        self.assertEqual(original.returncode, 0)
+        expected = pin(original.stdout)
+        check = self.cli(path, *args, "--check-report", expected)
+        self.assertEqual(check.returncode, 0)
+        self.assertEqual(json.loads(check.stdout), dict(schema="kn.wait_object_slot_check.v1", receipt_sha256=pin(raw),
+                         slot=0, report_sha256=expected, matched=True, status="complete"))
+        for slot, proposed in ((1, expected), (0, pin(original.stdout + b" "))):
+            wrong = self.cli(path, "--sha256", pin(raw), "--slot", str(slot), "--check-report", proposed)
+            self.assertEqual(wrong.returncode, 1)
+            self.assertFalse(json.loads(wrong.stdout)["matched"])
+        for extra in (("--check-report", expected), ("--slot", "-1"), ("--slot", "2"), ("--slot", "0", "--check-report", "bad")):
+            self.assertEqual(self.cli(path, "--sha256", pin(raw), *extra).returncode, 2)
+        rewritten = b"\xef\xbb\xbf" + b"\r\n".join(raw.splitlines()) + b"\r\n"
+        path.write_bytes(rewritten)
+        wrong = self.cli(path, "--sha256", pin(rewritten), "--slot", "0", "--check-report", expected)
+        self.assertEqual(wrong.returncode, 1)
+        self.assertFalse(json.loads(wrong.stdout)["matched"])
+        shortened = b"".join(raw.splitlines(keepends=True)[:4])
+        path.write_bytes(shortened)
+        args = ("--sha256", pin(shortened), "--slot", "0")
+        partial = self.cli(path, *args)
+        verified = self.cli(path, *args, "--check-report", pin(partial.stdout))
+        self.assertEqual((partial.returncode, verified.returncode), (1, 1))
+        self.assertTrue(json.loads(verified.stdout)["matched"])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

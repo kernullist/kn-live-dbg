@@ -115,7 +115,8 @@ request generations. A timeout can coexist with a completed request.
 [Wait-all validation](VALIDATION.md#directory-io-wait-all-on-windows)
 
 For selected Windows events and semaphores, P13 can now sample signal state
-and counts or record the collector's own wait-any or wait-all call. Recovering
+and counts or record the collector's own wait-any or wait-all call. Each slot
+can be replayed with verifiable byte ranges in the saved journal. Recovering
 another application's wait array and linking it to a kernel request remain open.
 [Selected object validation](VALIDATION.md#selected-windows-event-and-semaphore-waits)
 

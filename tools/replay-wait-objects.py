@@ -7,7 +7,7 @@ import re
 import stat
 import sys
 
-from owned_module_benchmark import check, decimal, encoded, fields, uint
+from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 
 
@@ -257,10 +257,46 @@ class PrefixEnded(Exception):
     pass
 
 
-def assess(raw, pin):
+def slot_report(raw, rows, view, slot):
+    # Each pointer is relative to its complete original JSONL record.
+    pointers = {"plan": f"/selectors/{slot}", "handles": f"/admissions/{slot}", "snapshot": f"/objects/{slot}",
+                "wait_intent": f"/slots/{slot}", "wait_return": "/result", "wait_skipped": "",
+                "close": f"/close_win32/{slot}", "end": ""}
+    sources, comparisons = [], []
+    start = 0
+    for line, row in enumerate(rows, 1):
+        end = raw.index(b"\n", start) + 1
+        sources.append(dict(line=line, kind=row["kind"], byte_offset=start, byte_length=end-start,
+                            line_sha256=sha(raw[start:end]), json_pointer=pointers[row["kind"]]))
+        if row["kind"] == "handles":
+            comparisons = [dict(line=line, json_pointer=f"/comparisons/{i}", **pair)
+                           for i, pair in enumerate(view["comparisons"]) if slot in pair["slots"]]
+        start = end
+    wait = view["wait"]
+    selected = None
+    effect = None
+    if wait and wait["status"] == "satisfied":
+        selected = slot in wait["native_satisfied_slots"]
+        effect = next((item for item in wait["effects"] if item["slot"] == slot), None)
+    observations = [dict(line=s["evidence_line"], phase=s["phase"], begin_qpc=s["begin_qpc"], end_qpc=s["end_qpc"],
+                         **s["slots"][slot]) for s in view["snapshots"]]
+    return dict(schema="kn.wait_object_slot.v1", receipt_sha256=view["receipt_sha256"], status=view["status"],
+                slot=slot, selector=view["selectors"][slot], issuer=view["issuer"], mode=view["mode"],
+                wait_status=wait["status"] if wait else None, selected_by_wait=selected, effect=effect,
+                comparisons=comparisons, observations=observations,
+                observed_changes=[c for c in view["observed_changes"] if c["slot"] == slot],
+                property_conflicts=[c for c in view["property_conflicts"] if c["slot"] == slot],
+                alias_conflicts=[c for c in view["alias_conflicts"] if slot in c["slots"]],
+                journal_complete=view["journal_complete"], committed_lines=view["committed_lines"],
+                missing_sequences=view["missing_sequences"], trailing_bytes=view["trailing_bytes"], sources=sources)
+
+
+def assess(raw, pin, slot=None):
     rows, missing, total, tail = read(raw, pin)
     p = rows[0]
     slots = plan_fields(p)
+    if slot is not None:
+        uint(slot, len(slots)-1)
     roster = list(range(len(slots)))
     pos = 1
     def take(kind):
@@ -330,12 +366,13 @@ def assess(raw, pin):
                 all(s["status"] == "observed" for sample in samples for s in sample["slots"]) and
                 (passive or wait["status"] in ("satisfied", "timeout")) and all(row["qpc"] is not None for row in rows) and
                 (passive or (wait.get("begin_qpc") is not None and wait.get("end_qpc") is not None)))
-    return dict(schema="kn.wait_object_assessment.v1", receipt_sha256=pin, status="complete" if complete else "partial",
+    view = dict(schema="kn.wait_object_assessment.v1", receipt_sha256=pin, status="complete" if complete else "partial",
                 journal_complete=ended, qualified_prefix_lines=len(rows), committed_lines=total, missing_sequences=missing,
                 trailing_bytes=tail, issuer={k:p[k] for k in ("run", "pid", "process_created", "tid", "thread_created", "qpc_hz", "boot_id")},
                 mode=p["mode"], selectors=slots, admissions=admissions, comparisons=comparisons, snapshots=samples,
                 wait=wait, observed_changes=[change for change in transitions if change["slot"] not in disputed],
                 property_conflicts=conflicts, alias_conflicts=aliases, close_win32=closing)
+    return view if slot is None else slot_report(raw, rows, view, slot)
 
 
 def main():
@@ -344,17 +381,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("journal")
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--slot", type=int, help="report one zero-based slot with byte ranges in the original journal")
+    parser.add_argument("--check-report", help="compare the reproduced slot report with its saved SHA-256")
     args = parser.parse_args()
     try:
         path, pin = local_path(args.journal), digest(args.sha256.lower())
+        expected = digest(args.check_report.lower()) if args.check_report is not None else None
+        check(expected is None or args.slot is not None, "a saved slot report requires --slot")
         check(stat.S_ISREG(path.stat().st_mode), "regular journal required")
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
             if not outputs_safe(sys.argv[1:], stream):
                 return 2
             check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "regular journal required")
-            report = assess(stream.read(LIMIT+1), pin)
-            return write_result(encoded(report)) or int(report["status"] != "complete")
+            report = assess(stream.read(LIMIT+1), pin, args.slot)
+            payload = encoded(report)
+            if expected is not None:
+                actual = sha(payload)
+                result = dict(schema="kn.wait_object_slot_check.v1", receipt_sha256=pin, slot=args.slot,
+                              report_sha256=actual, matched=expected == actual, status=report["status"])
+                return write_result(encoded(result)) or int(not result["matched"] or report["status"] != "complete")
+            return write_result(payload) or int(report["status"] != "complete")
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         if outputs_safe(sys.argv[1:]):
             print(f"Wait object replay failed: {exc}", file=sys.stderr)

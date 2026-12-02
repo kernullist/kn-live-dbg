@@ -1835,6 +1835,35 @@ input. Keep the journal and report private. They contain the selected
 object names and issuing thread identity.
 [Object identity and evidence lines](ARCHITECTURE.md#selected-event-and-semaphore-waits)
 
+### Verify one slot in a saved wait
+
+Use the journal and SHA-256 from the preceding example. Slot 1 is the
+semaphore. This saves its replay report as the exact bytes emitted by Python
+and checks the file's digest against a fresh replay.
+
+```powershell
+$slotFile = [IO.Path]::GetTempFileName()
+@'
+import subprocess, sys
+journal, pin, output = sys.argv[1:]
+with open(output, "wb") as saved:
+    subprocess.run([sys.executable, "-B", "tools/replay-wait-objects.py", journal,
+                    "--sha256", pin, "--slot", "1"], stdout=saved, check=True)
+'@ | python - $file $pin $slotFile
+if ($LASTEXITCODE -ne 0) { throw 'Slot replay incomplete' }
+$slotReport = Get-Content -LiteralPath $slotFile -Raw | ConvertFrom-Json
+$slotReport.sources | Where-Object kind -eq 'wait_return' | Select-Object line, byte_offset, byte_length, line_sha256, json_pointer
+$slotPin = (Get-FileHash -LiteralPath $slotFile -Algorithm SHA256).Hash
+python -B tools/replay-wait-objects.py $file --sha256 $pin --slot 1 --check-report $slotPin
+```
+
+Each byte offset starts at zero in the original journal. Hash the indicated
+length, including the line ending, then resolve the JSON Pointer inside
+that record. The native return is at `/result`. A successful wait-any can
+leave a ready slot unselected. A group timeout leaves `selected_by_wait`
+null for every slot. A matching partial report returns exit 1 with
+`matched` set to true. A digest mismatch also returns 1 and sets it to false.
+
 ### Measure overlapping mutex waits and their outcomes
 
 Use `tools/measure-mutex-waits.py` to compare an original WCT series with

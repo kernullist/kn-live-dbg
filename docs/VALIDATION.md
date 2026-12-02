@@ -3755,6 +3755,29 @@ The generated support matrix lists passive sampling and active waiting as
 separate operations. Both report `not_probed` in the default inventory.
 [Operator procedure](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts) · [Windows fixture and replay controls](../tools/test-wait-objects.py)
 
+### Checking an individual slot against the journal
+
+On 2026-12-02, nine saved journals reproduced their previous full reports
+byte for byte. Their 34 slot reports cited 327 record ranges and 272 handle
+comparisons. Each range matched the original bytes and the SHA-256 computed
+directly over them. All comparison pointers resolved to the recorded result.
+The Windows tests also verified ranges after adding a UTF-8 byte order
+mark, leading spaces and CRLF line endings to a journal and pinning it again.
+
+A wait-any with two ready objects selected only the semaphore in slot 0.
+With 15 clear events before the ready semaphore, Windows selected slot 15.
+For a named semaphore also inherited by the collector, the slot report's
+comparison pointer resolved to the original equality result.
+
+A wait-all journal ending at the intent left both selection and effect unknown.
+Cutting the same journal after the return preserved the observed
+selection and effect. Changing a later maximum count suppressed the disputed
+semaphore effect and preserved the manual-reset event's result. A saved
+partial report matched on replay and retained its partial status. The
+15-test suite rejected digests from another slot, a reserialized journal
+and a report with an extra trailing space.
+[Slot verification procedure](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
+
 ## Directory I/O wait-all on Windows
 
 On 2026-12-02 the x64 Release collector on Windows build 28000 waited on two

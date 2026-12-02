@@ -1709,6 +1709,15 @@ can occur between two equal counts. Identifying which external thread acted,
 or how long it was blocked, requires independent evidence.
 [Collect and replay selected objects](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
 
+A slot report identifies each record in the verified prefix by its original
+byte range, SHA-256 and a JSON Pointer within that record. Record hashes
+include the line ending and any initial byte order mark. The journal digest
+also covers bytes after a gap. Each handle comparison involving the slot
+points to the pair's entry in the original handles record. A successful
+native return can establish selection even when conflicting type information
+leaves the effect unknown.
+[Verify a slot report](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
+
 ### Cooperative mutex lifetimes
 
 A cooperative acquisition retains two newly created local mutexes until

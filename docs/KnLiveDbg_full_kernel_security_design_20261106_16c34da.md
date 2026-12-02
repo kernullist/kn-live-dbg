@@ -930,6 +930,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 
 현재 main에서는 지정한 이벤트의 리셋 방식과 신호 상태, 세마포어의 현재·최대 카운트를 상태 변경 없이 읽는다. 수집기 자신이 해당 핸들 배열로 대기한 경우에는 호출 스레드, 전체 대기 조건, 실제 반환값 및 충족된 슬롯을 원본 행과 함께 재생한다. 같은 객체의 별칭은 핸들 비교로 확인한다. 세마포어 카운트가 바뀌어도 이 자료만으로 다른 스레드를 소유자나 해제자로 특정할 수 없다. [이벤트·세마포어 수집과 재생](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
 
+각 슬롯의 보고서는 원본 행의 바이트 위치와 길이, SHA-256, 해당 행 안의 JSON Pointer를 제공한다. 수집 프로세스가 종료된 뒤에도 같은 원본에서 보고서를 재현하고 저장본의 해시와 대조할 수 있다. 전체 대기가 타임아웃이면 어느 슬롯이 준비됐는지는 미확인으로 남긴다. [슬롯별 근거 검증](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
