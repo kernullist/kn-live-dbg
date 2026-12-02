@@ -1850,6 +1850,51 @@ can also return 1 after the interval was measured. A bad input digest returns
 2. The report and its reader receipts contain private capture data.
 [Validation](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)
 
+#### Compare paired directory waits across recordings
+
+Use `compare` to measure how much a second run of the same directory workload
+changed. It replays each original session with the pinned native reader and
+Microsoft CPU adapter. Give each `--pair` a baseline directory and its original
+session receipt hash, followed by the candidate directory and its receipt hash.
+The command accepts 1–32 pairs.
+
+For two new runs, use the `$exe`, `$pin`, `$tool` and `$latency` from the
+preceding examples. Choose new capture directories and a new private output.
+
+```powershell
+$before = '.\.build\rename-pair-baseline'
+$after = '.\.build\rename-pair-candidate'
+$readerArgs = @('--exe', $exe, '--exe-sha256', $pin)
+$settings = @('--wait-objects', '--notification-api', 'extended', '--slot', '2', '--wait-ms', '1600')
+$b = python -I -B $tool capture @readerArgs @settings --directory $before | ConvertFrom-Json
+$c = python -I -B $tool capture @readerArgs @settings --directory $after | ConvertFrom-Json
+$pair = @('--pair', $before, $b.session_sha256, $after, $c.session_sha256)
+$diff = python -I -B $tool compare @readerArgs @latency @pair --output .\.build\directory-wait-pair.json | ConvertFrom-Json
+python -I -B $tool compare @readerArgs @latency @pair --check-report $diff.report_sha256
+```
+
+Differences are candidate minus baseline in exact rational nanoseconds. Each
+run uses its own QPC frequency. For a bounded duration, the smallest possible
+change compares the candidate lower bound with the baseline upper bound. The
+largest compares their opposite ends. An undetermined rename split stays
+empty for that metric. A side's replay hash can be checked separately using
+the single-session `replay --wait-latency` command.
+
+Additional `--pair` arguments retain their input order. Results group by
+recorded workload and completion outcomes, including the capture executable,
+Windows build and architecture, watched volumes, sample and wait settings,
+notification API, slot, terminal mode and requested stack configuration. Each
+group lists its pair numbers and counts the usable pairs for each metric.
+Median bounds and direction counts describe those recorded differences.
+The saved settings do not identify physical hardware, background load or a
+cause for a change.
+
+A reused recording disqualifies every pairing that uses it. The report
+retains missing originals, denied measurements and mismatched settings.
+Exit 0 means every pair supplied the core timings. Exit 1 retains an
+incomplete comparison or reports a changed comparison digest. Exit 2 reports
+invalid inputs such as a bad source pin. [Validation](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

@@ -29,9 +29,9 @@ def pin(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(operation, arguments, codes=(0,)):
+def run(operation, arguments, codes=(0,), *, timeout=220):
     try:
-        child = subprocess.run(arguments, capture_output=True, timeout=220)
+        child = subprocess.run(arguments, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ValueError(operation+" exceeded the child timeout") from None
     if child.returncode not in codes:

@@ -29,7 +29,7 @@ TRACE_FAILURE_FILES = frozenset((
     "measure-directory-rename-trace.py", "io_rename_trace_session.py", "measure-directory-rename.py", "measure-io-waits.py",
     "io_rename_trace_evidence.py", "io_rename_evidence.py", "io_rename_event_stack.py", "io_rename_driver.py",
     "io_rename_terminals.py", "io_wait_object_capture.py", "io_wait_objects.py", "io_rename_actor.py",
-    "etl_reader_process.py", "mutex_scheduler_session.py", "io_rename_wait_latency.py",
+    "etl_reader_process.py", "mutex_scheduler_session.py", "io_rename_wait_latency.py", "io_rename_wait_comparison.py",
 ))
 
 
@@ -168,6 +168,8 @@ def context(package, pin, *, driver=False):
                                    begin_qpc=r["submit_begin_qpc"], return_qpc=r["submit_return_qpc"])
                               for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
     if driver:
+        ctx["sampling_plan"] = {k: waits[k] for k in ("host", "request_count", "wait_ms", "interval_ms", "sample_limit")}
+        ctx["journal_sha256"] = live["journal_sha256"]
         ctx["driver_submissions"] = [dict(generation=r["generation"], line=i+1, line_sha256=sha(lines[i]),
                                           begin_qpc=r.get("submit_begin_qpc"), return_qpc=r.get("submit_return_qpc"))
                                      for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]

@@ -14,6 +14,7 @@ on:
           - directory-wait-objects
           - directory-event-stacks
           - directory-wait-latency
+          - directory-wait-comparison
 
 permissions:
   contents: read
@@ -105,13 +106,18 @@ jobs:
           python -I -B tools/test-directory-driver-notify.py --check-event-stacks --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
-      - name: Measure the blocked and ready portions of the original directory wait
-        if: inputs.workload == 'directory-wait-latency'
+      - name: Build the locked TraceProcessor CPU adapter
+        if: inputs.workload == 'directory-wait-latency' || inputs.workload == 'directory-wait-comparison'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
           & $msbuild tools/TraceProcessorReadyTest/TraceProcessorReadyTest.csproj /restore /t:PackageAdapter /nologo /v:quiet /warnaserror /p:Configuration=Release /p:RestoreLockedMode=true
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          exit $LASTEXITCODE
+
+      - name: Measure the blocked and ready portions of the original directory wait
+        if: inputs.workload == 'directory-wait-latency'
+        shell: pwsh
+        run: |
           python -I -B tools/test-directory-driver-notify.py --check-wait-objects --latency-adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
@@ -120,4 +126,11 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-directory-driver-notify.py --check-event-stacks --latency-adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          exit $LASTEXITCODE
+
+      - name: Compare independent pairs of retained NTFS directory waits
+        if: inputs.workload == 'directory-wait-comparison'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-wait-comparison.py --exe x64/Release/KnLiveDbg.exe --adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip
           exit $LASTEXITCODE

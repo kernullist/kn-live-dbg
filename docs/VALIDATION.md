@@ -4440,6 +4440,20 @@ The independent symbol reader verified 16 kernel and four NTFS names per
 stack. The signaling routine and its event argument remain unobserved.
 Both matrices rejected mixed captures and incorrect ETL digests.
 
+### Paired comparisons of retained directory waits
+
+The paired replay independently reopens both session receipts, source
+captures and ETLs. It retains each single-session replay digest, the native
+and SDK output hashes, the SDK row selection and the original timing bounds.
+A shared acquisition anywhere in the pair list excludes every affected pair.
+[Usage](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings)
+
+The arithmetic checks cover different QPC frequencies, reversing the arms,
+an uncertain time split, independent clock bounds and a median for two
+pairs. Reusing the ETL, owner, rename capture, native journal or event source
+separately excludes both affected pairs. Changed workload settings and
+terminal results are also checked. [Comparison checks](../tools/test-directory-wait-comparison.py)
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory

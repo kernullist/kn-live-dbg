@@ -191,6 +191,11 @@ and how long it was ready before it next ran. The optional replay verifies
 the original scheduler transitions against Microsoft TraceProcessor.
 [Directory wait timing](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event)
 
+Repeated directory waits can be compared in independent baseline/candidate
+pairs. The comparison records unmatched conditions, reused sources and
+missing measurements alongside the differences for comparable runs.
+[Paired wait comparison](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

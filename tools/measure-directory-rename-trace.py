@@ -1,6 +1,6 @@
 """Capture and replay Windows kernel I/O and scheduler records for a controlled NTFS rename."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import runpy
@@ -21,9 +21,11 @@ from io_rename_stack_builds import select_frames
 from io_rename_stack_images import SYSTEM_IMAGES, WaitImage
 
 
-def safe_sinks(folder=None):
+def safe_sinks(*folders):
     operands = list(sys.argv[1:])
-    if folder is not None and folder.is_dir():
+    for folder in folders:
+        if folder is None or not folder.is_dir():
+            continue
         # Redirection can be a hard link to an internal input, including one
         # which cannot be decoded. Guard these before emitting diagnostics.
         operands.extend(str(folder/name) for name in ("session.json", "owner.json", "started.json", "rename.json"))
@@ -34,8 +36,24 @@ def safe_sinks(folder=None):
     return outputs_safe(operands)
 
 
-def read_document(files, stack, path, pin, limit):
-    stream = stack.enter_context(files.hold(path))
+class MissingOriginal(FileNotFoundError):
+    """Identify the specific original that a requested replay could not open."""
+
+    def __init__(self, role, cause, note=None):
+        super().__init__(cause.errno, cause.strerror, None, getattr(cause, "winerror", None))
+        self.role = role
+        self.note = note
+
+
+def hold_original(files, stack, path, note=None):
+    try:
+        return stack.enter_context(files.hold(path))
+    except FileNotFoundError as exc:
+        raise MissingOriginal("etl" if path.suffix == ".etl" else path.stem, exc, note) from exc
+
+
+def read_document(files, stack, path, pin, limit, note=None):
+    stream = hold_original(files, stack, path, note)
     check(outputs_safe(sys.argv[1:], stream), "output aliases a capture source")
     raw = stream.read(limit+1)
     check(len(raw) <= limit and sha(raw) == pin, "capture extent or SHA-256 mismatch")
@@ -179,20 +197,24 @@ def correlate(note, live, ctx, report, query, measure):
     return "kernel_evidence_partial"
 
 
-def replay(args, folder):
+@contextmanager
+def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=None):
     files = WindowsFiles()
     exe = local_path(args.exe)
-    file_pin, exe_pin = digest(args.session_sha256.lower()), digest(args.exe_sha256.lower())
-    check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
+    exe_pin = digest(args.exe_sha256.lower())
     with ExitStack() as stack:
         parents = set()
-        files.parents(stack, folder, parents)
+        originals = source_stack if source_stack is not None else stack
+        try:
+            files.parents(originals, folder, parents)
+        except FileNotFoundError as exc:
+            raise MissingOriginal("session", exc) from exc
         files.parents(stack, exe.parent, parents)
         image = stack.enter_context(files.hold(exe))
         check(file_hash(image) == exe_pin, "reader SHA-256 mismatch")
-        note = read_document(files, stack, folder/"session.json", file_pin, 2*MIB)
+        note = read_document(files, originals, folder/"session.json", file_pin, 2*MIB)
         uid = proof.validate_note(note)
-        owner = read_document(files, stack, folder/"owner.json", note["owner_sha256"], 4096)
+        owner = read_document(files, originals, folder/"owner.json", note["owner_sha256"], 4096, note)
         check(owner == dict(schema=proof.PREFIX+"_owner.v1", session_id=uid.hex), "foreign session owner")
         report = dict(schema=proof.PREFIX+"_comparison.v1", session_sha256=file_pin, reader_sha256=exe_pin,
                       capture_sha256=note["capture_sha256"], etl_sha256=note["etl_sha256"], start_win32=note["start_win32"],
@@ -232,13 +254,16 @@ def replay(args, folder):
         if args.wait_latency:
             import etl_traceprocessor
             check(with_objects, "wait latency requires both original directory events")
-            runtime_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            runtime = etl_traceprocessor.admit(args.wait_latency, runtime_dir, files, stack, parents, cpu=True)
+            runtime = latency_runtime
+            if runtime is None:
+                runtime_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                runtime = etl_traceprocessor.admit(args.wait_latency, runtime_dir, files, stack, parents, cpu=True)
             report.update(schema=proof.PREFIX+"_held_wait_latency.v1", latency_adapter=runtime[2],
                           wait_latency=dict(status="original_capture_unavailable", native_reader=None, native_page=None, sdk_query=None, interval=None))
         reason = "rename_capture_missing"
+        ctx = None
         if note["capture_sha256"]:
-            package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
+            package = read_document(files, originals, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT, note)
             live, ctx = proof.context(package, note["capture_sha256"], driver=with_driver)
             basic_capture = package["schema"] in ("kn.io_basic_rename_capture.v1", "kn.io_basic_result_rename_capture.v1", OBJECT_CAPTURES[0])
             check(with_objects == (package["schema"] in OBJECT_CAPTURES), "retained event capture plan differs")
@@ -267,7 +292,7 @@ def replay(args, folder):
                 check(note["exe_sha256"] == study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])["collector_sha256"],
                       "collector identity differs")
                 etl = folder/("scheduler-"+uid.hex+".etl")
-                trace = stack.enter_context(files.hold(etl))
+                trace = hold_original(files, originals, etl, note)
                 pin = note["etl_sha256"]
                 size = os.fstat(trace.fileno()).st_size
                 check(outputs_safe(sys.argv[1:], trace) and 0 < size <= MAX_ETL and file_hash(trace) == pin, "trace extent, pin or alias invalid")
@@ -310,7 +335,6 @@ def replay(args, folder):
                     check(file_hash(merged_file) == merge_pin, "merged trace changed during replay")
                 check(file_hash(trace) == pin, "trace changed during replay")
         report["relation"] = reason
-        data = encoded(report)
         matched = reason == "kernel_wait_and_request_observed"
         if note["schema"] == proof.STACK_SESSION:
             witness = report["wait_stack"] or {}
@@ -336,30 +360,93 @@ def replay(args, folder):
                 matched = matched and report["event_ready_functions"] is not None
         if args.wait_latency:
             matched = matched and report["wait_latency"]["status"] == "measured"
-        if args.check_report:
-            state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
-        else:
-            dst = local_path(args.output)
-            files.parents(stack, dst.parent, parents)
+        yield report, matched, note, ctx
+
+
+def write_comparison(args, report):
+    data = encoded(report)
+    pin = sha(data)
+    if args.check_report:
+        state = "matched" if digest(args.check_report.lower()) == pin else "mismatch"
+    else:
+        dst = local_path(args.output)
+        with ExitStack() as stack:
+            WindowsFiles().parents(stack, dst.parent, set())
             publish_new(dst, lambda f: f.write(data))
-            state = "written"
-    receipt = dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=reason, report_sha256=sha(data))
+        state = "written"
+    return state, pin
+
+
+def replay(args, folder):
+    check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
+    with observation(args, folder, digest(args.session_sha256.lower())) as (report, matched, note, _):
+        state, pin = write_comparison(args, report)
+    receipt = dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=report["relation"], report_sha256=pin)
     if args.stack_build_etl:
         receipt["stack_function_status"] = (report["stack_functions"] or {}).get("status")
-    if with_driver:
+    if note["schema"] in proof.DRIVER_SESSIONS:
         receipt["driver_notification_status"] = (report["driver_notifications"] or {}).get("status")
     if args.driver_terminals:
         receipt["driver_terminal_status"] = (report["driver_terminals"] or {}).get("status")
-    if with_results:
+    if note["schema"] in proof.RESULT_SESSIONS:
         receipt["directory_result_status"] = (report["directory_results"] or {}).get("status")
         receipt["completion_port_status"] = (report["directory_results"] or {}).get("port_status")
-    if with_objects:
+    if note["schema"] in proof.OBJECT_SESSIONS:
         receipt["held_wait_object_status"] = (report["held_wait_objects"] or {}).get("status")
-    if joint:
+    if note["schema"] == proof.OBJECT_READY_SESSION:
         receipt["event_ready_stack_observed"] = report["event_ready_stack"] is not None
     if args.wait_latency:
         receipt["wait_latency_status"] = report["wait_latency"]["status"]
     return receipt, int(not matched or state == "mismatch")
+
+
+def compare_runs(args):
+    import etl_traceprocessor
+    import io_rename_wait_comparison as comparison
+    check(1 <= len(args.pair) <= comparison.MAX_PAIRS, "invalid number of directory wait pairs")
+    check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
+    selections = [(local_path(b), digest(bp.lower()), local_path(c), digest(cp.lower())) for b, bp, c, cp in args.pair]
+    exe, exe_pin = local_path(args.exe), digest(args.exe_sha256.lower())
+    files = WindowsFiles()
+    with ExitStack() as stack:
+        parents = set()
+        if args.output:
+            output = local_path(args.output)
+            files.parents(stack, output.parent, parents)
+            destination = output.parent.resolve(strict=True)/output.name
+            name = destination.name.casefold()
+            reserved = (name in ("session.json", "owner.json", "started.json", "rename.json") or
+                        (name.startswith("scheduler-") and name.endswith(".etl")))
+            for b, _, c, _ in selections:
+                for folder in (b, c):
+                    case = folder.resolve(strict=False)
+                    check(destination != case and destination not in case.parents and not (destination.parent == case and reserved),
+                          "comparison output occupies an original capture path")
+        files.parents(stack, exe.parent, parents)
+        check(file_hash(stack.enter_context(files.hold(exe))) == exe_pin, "reader SHA-256 mismatch")
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        runtime = etl_traceprocessor.admit(args.wait_latency, work, files, stack, parents, cpu=True)
+        sides = {}
+
+        def read(folder, pin):
+            selection = (str(folder), pin)
+            if selection not in sides:
+                try:
+                    with observation(args, folder, pin, latency_runtime=runtime, source_stack=stack) as observed:
+                        sides[selection] = comparison.side(*observed)
+                except MissingOriginal as error:
+                    unavailable = dict(status="original_unavailable", missing_original=error.role, session_sha256=pin)
+                    if error.note is not None:
+                        unavailable.update({k: error.note[k] for k in ("owner_sha256", "etl_sha256", "capture_sha256", "start_win32")})
+                    sides[selection] = unavailable
+            return sides[selection]
+
+        pairs = [(read(b, bp), read(c, cp)) for b, bp, c, cp in selections]
+        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2], **comparison.summarize(pairs))
+        state, pin = write_comparison(args, report)
+    receipt = dict(schema=proof.PREFIX+"_wait_comparison_receipt.v1", status=state, report_sha256=pin,
+                   planned_pairs=report["planned_pairs"], compared_pairs=report["compared_pairs"])
+    return receipt, int(state == "mismatch" or report["compared_pairs"] != report["planned_pairs"])
 
 
 def failure_location(error):
@@ -381,22 +468,31 @@ def main():
     if not outputs_safe(sys.argv[1:]):
         return 2
     # argparse can write help or an error before parsing the source directory.
+    folders = []
     for i, word in enumerate(sys.argv[1:], 1):
-        value = word.partition("=")[2] if word.startswith("--directory=") else (sys.argv[i+1] if word == "--directory" and i+1 < len(sys.argv) else None)
-        if value is not None:
+        option, equals, inline = word.partition("=")
+        if option not in ("--directory", "--pair"):
+            continue
+        values = ([inline] if equals else []) + sys.argv[i+1:i+4]
+        for value in (values[:1] if option == "--directory" else values[:3:2]):
             try:
-                if not safe_sinks(local_path(value)):
-                    return 2
+                folders.append(local_path(value))
             except (OSError, ValueError):
                 return 2
+    try:
+        if not safe_sinks(*folders):
+            return 2
+    except (OSError, ValueError):
+        return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True)
     new = modes.add_parser("capture", allow_abbrev=False)
     saved = modes.add_parser("replay", allow_abbrev=False)
+    paired = modes.add_parser("compare", allow_abbrev=False, help="compare repeated pairs of independently recorded directory waits")
     clean = modes.add_parser("cleanup", allow_abbrev=False)
     for sub in (new, saved, clean):
         sub.add_argument("--directory", required=True)
-    for sub in (new, saved):
+    for sub in (new, saved, paired):
         sub.add_argument("--exe", required=True)
         sub.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
@@ -412,8 +508,11 @@ def main():
                      help="retain the two terminal OVERLAPPED results, optionally checking a private completion port")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
-    saved.add_argument("--wait-latency", nargs=2, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
-                       help="compare blocked and ready time for the retained directory event with Microsoft TraceProcessor")
+    paired.add_argument("--pair", nargs=4, action="append", required=True, metavar=("BASE_DIR", "BASE_SESSION_SHA", "CAND_DIR", "CAND_SESSION_SHA"))
+    paired.set_defaults(driver_terminals=False, stack_image=(), stack_pdb=(), stack_build_etl=None)
+    for sub in (saved, paired):
+        sub.add_argument("--wait-latency", nargs=2, required=sub is paired, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
+                         help="compare blocked and ready time for the retained directory event with Microsoft TraceProcessor")
     saved.add_argument("--driver-terminals", action="store_true",
                        help="check file-provider terminal status against the two recorded notification IRPs")
     saved.add_argument("--stack-build-etl", nargs=2, metavar=("ETL", "SHA256"), help="compare a same-host image-ID merge to the original wait")
@@ -421,19 +520,20 @@ def main():
                        help="identify sampled functions in a pinned ntoskrnl.exe or ntfs.sys")
     saved.add_argument("--stack-pdb", nargs=2, action="append", default=[], metavar=("PDB", "SHA256"),
                        help="use a matching local public PDB for the supplied image")
-    dest = saved.add_mutually_exclusive_group(required=True)
-    dest.add_argument("--output")
-    dest.add_argument("--check-report")
+    for sub in (saved, paired):
+        dest = sub.add_mutually_exclusive_group(required=True)
+        dest.add_argument("--output")
+        dest.add_argument("--check-report")
     clean.add_argument("--owner-sha256", required=True)
     args = parser.parse_args()
-    folder = None
     try:
         check(os.name == "nt", "Windows ETW reader required")
-        folder = local_path(args.directory)
-        if not safe_sinks(folder):
+        if not safe_sinks(*folders):
             return 2
         if args.mode == "replay":
-            receipt, code = replay(args, folder)
+            receipt, code = replay(args, local_path(args.directory))
+        elif args.mode == "compare":
+            receipt, code = compare_runs(args)
         elif args.mode == "capture":
             from io_rename_trace_session import capture
             receipt, code = capture(args)
@@ -441,11 +541,11 @@ def main():
             from mutex_scheduler_session import recover_session
             receipt, code = recover_session(args, prefix=proof.PREFIX, enable_flags=proof.FLAGS)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as error:
-        if safe_sinks(folder):
+        if safe_sinks(*folders):
             print("Invalid rename trace input or failed I/O.", file=sys.stderr)
             print(failure_location(error), file=sys.stderr)
         return 2
-    return (write_result(encoded(receipt)) or code) if safe_sinks(folder) else 2
+    return (write_result(encoded(receipt)) or code) if safe_sinks(*folders) else 2
 
 
 if __name__ == "__main__":
