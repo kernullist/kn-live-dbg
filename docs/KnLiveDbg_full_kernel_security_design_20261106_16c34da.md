@@ -968,6 +968,8 @@ Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레
 
 두 디렉터리를 번갈아 선택한 기본 통지 대기 실험을 두 차례 수행했다. 네 실행 모두 ReadyThread의 스택 하나에서 24프레임이 이미지 범위에 매핑됐고, PID·TID는 이름을 바꾼 스레드와 일치했다. 선택된 요청의 manifest 완료가 ReadyThread보다 첫 검증에서 16·14 QPC 틱, 재검증에서 21·16틱 앞섰다. 재검증 스택마다 17프레임은 `ntoskrnl.exe`, 5프레임은 `ntfs.sys`에 속했다. 함수명을 확인하는 데 필요한 이미지 빌드와 PDB의 대응 기록은 없었고, 신호된 커널 객체와 신호 루틴은 미확인이다. [원본 스택 대조 결과](VALIDATION.md#readythread-stacks-in-controlled-directory-waits)
 
+함수명을 검증할 때는 수집 PC에서 이미지 식별 기록을 보강한 ETL 사본을 사용한다. 원본과 사본에서 두 파일 마커, 요청 세대별 시작·완료, 대기 전이 및 스택 페이로드가 일치해야 한다. 프레임의 모듈과 RVA를 다시 확인하고, 두 이미지 경계의 빌드 식별자와 보관한 PE의 CodeView 식별자를 대조한다. x64 함수 표의 범위와 시작점을 확인한 이름에 원본 스택과 사본의 레코드 번호를 남긴다. [함수 판독 절차](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

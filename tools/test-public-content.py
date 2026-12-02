@@ -122,12 +122,13 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_ntfs_kernel_trace(self):
         schemas = ["kn.etl_directory_threads.v1"] + ["kn.io_rename_trace_"+s+".v1" for s in
-                    ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay", "ready_stack_session", "ready_stack_comparison")]
+                    ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay", "ready_stack_session", "ready_stack_comparison", "stack_functions")]
         rows = [dict(schema=s) for s in schemas] + [dict(open_marker={}, close_marker={}),
                 dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None),
                 dict(clock_offset_bounds=[0, 1]), dict(directory_notifications=[]), dict(scheduler_readers=[]),
                 dict(index_coverage={}, directory_readers=[]), dict(file_path_sha256="ab"*32),
                 dict(ready_stack_win32=0), dict(wait_stack_reader={}), dict(stack_context_matches_rename_caller=True),
+                dict(merged_etl_sha256="ab"*32), dict(stack_functions={}), dict(runtime_begin_rva=8), dict(merged_rsds=[2, 3]), dict(stack_references={}),
                 dict(ready_minus_completion_qpc="1"),
                 dict(manifest_records=[]), dict(kernel_rename={})]
         for row in rows:

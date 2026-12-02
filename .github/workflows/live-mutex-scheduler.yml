@@ -63,9 +63,9 @@ jobs:
           python -I -B tools/test-live-directory-rename-trace.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --check-provider-coverage --compare-notification-apis
           exit $LASTEXITCODE
 
-      - name: Compare ReadyThread stacks for both completed directory waits
+      - name: Compare ReadyThread stacks and public functions for both directory waits
         if: inputs.workload == 'directory-rename'
         shell: pwsh
         run: |
-          python -I -B tools/test-live-directory-rename-trace.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --check-provider-coverage --ready-stack
+          python -I -B tools/test-live-directory-rename-trace.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --check-provider-coverage --stack-functions
           exit $LASTEXITCODE

@@ -15,6 +15,8 @@ import io_rename_trace_evidence as proof
 import io_wait_study as study
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
+from io_rename_stack_builds import select_frames
+from io_rename_stack_images import SYSTEM_IMAGES, WaitImage
 
 
 def safe_sinks(folder=None):
@@ -36,6 +38,36 @@ def read_document(files, stack, path, pin, limit):
     raw = stream.read(limit+1)
     check(len(raw) <= limit and sha(raw) == pin, "capture extent or SHA-256 mismatch")
     return study.decode(raw)
+
+
+def stack_inputs(args, files, stack, parents):
+    def held(pair, limit):
+        path, pin = local_path(pair[0]), digest(pair[1].lower())
+        files.parents(stack, path.parent, parents)
+        stream = stack.enter_context(files.hold(path))
+        size = os.fstat(stream.fileno()).st_size
+        check(outputs_safe(sys.argv[1:], stream) and 0 < size <= limit and file_hash(stream) == pin, "invalid stack input or digest")
+        stream.seek(0)
+        return path, pin, stream, size
+    etl = held(args.stack_build_etl, MAX_ETL)
+    images, pdbs, pins = {}, {}, {}
+    check(len(args.stack_image) <= 2 and len(args.stack_pdb) <= 2, "too many wait references")
+    for pair in args.stack_image:
+        path, pin, stream, size = held(pair, 64*MIB)
+        leaf = path.name.lower()
+        check(leaf in SYSTEM_IMAGES and leaf not in images, "unexpected or duplicate wait image")
+        data = stream.read(size+1)
+        check(len(data) == size and sha(data) == pin, "wait image changed")
+        images[leaf] = WaitImage(data, leaf, pin)
+        pins[leaf] = dict(image_sha256=pin, pdb_sha256=None)
+    for pair in args.stack_pdb:
+        from io_rename_stack_pdb import open_wait_pdb
+        path, pin, stream, _ = held(pair, 128*MIB)
+        leaf = next((key for key, name in SYSTEM_IMAGES.items() if name == path.name.lower()), None)
+        check(leaf in images and leaf not in pdbs, "PDB requires its unique pinned wait image")
+        pdbs[leaf] = stack.enter_context(open_wait_pdb(path, stream, images[leaf]))
+        pins[leaf]["pdb_sha256"] = pin
+    return etl, images, pdbs, dict(sorted(pins.items()))
 
 
 def read_page(exe, image, etl, pin, args, files, work, mode):
@@ -160,6 +192,12 @@ def replay(args, folder):
         if note["schema"] == proof.STACK_SESSION:
             report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
                           wait_stack_reader=None, wait_stack=None)
+        check(args.stack_build_etl or not (args.stack_image or args.stack_pdb), "wait references require a build ETL")
+        if args.stack_build_etl:
+            check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
+            supplemental, references, symbols, pins = stack_inputs(args, files, stack, parents)
+            report.update(schema=proof.PREFIX+"_stack_functions.v1", merged_etl_sha256=supplemental[1],
+                          stack_references=pins, stack_functions=None)
         reason = "rename_capture_missing"
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
@@ -182,11 +220,19 @@ def replay(args, folder):
                 check(outputs_safe(sys.argv[1:], trace) and 0 < size <= MAX_ETL and file_hash(trace) == pin, "trace extent, pin or alias invalid")
                 work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 measure_thread = runpy.run_path(str(HERE/"measure-scheduler-waits.py"))["measure_thread"]
-                def query(arguments, mode="--etl-file-lifetime"):
-                    return read_page(exe, image, etl, pin, arguments, files, work, mode)
-                def measure(root):
-                    return measure_thread(exe, image, etl, pin, size, root, files, work, 64, 16, dispatch=True)
-                reason = correlate(note, live, ctx, report, query, measure)
+                def compare(path, source_pin, length, target):
+                    def query(arguments, mode="--etl-file-lifetime"):
+                        return read_page(exe, image, path, source_pin, arguments, files, work, mode)
+                    def measure(root):
+                        return measure_thread(exe, image, path, source_pin, length, root, files, work, 64, 16, dispatch=True)
+                    return correlate(note, live, ctx, target, query, measure)
+                reason = compare(etl, pin, size, report)
+                if args.stack_build_etl and report["wait_stack"]:
+                    path, merge_pin, merged_file, length = supplemental
+                    other = dict(directory_readers=[], wait_stack=None, kernel_manifest_request=None)
+                    compare(path, merge_pin, length, other)
+                    report["stack_functions"] = select_frames(report, other, references, symbols)
+                    check(file_hash(merged_file) == merge_pin, "merged trace changed during replay")
                 check(file_hash(trace) == pin, "trace changed during replay")
         report["relation"] = reason
         data = encoded(report)
@@ -196,6 +242,8 @@ def replay(args, folder):
             completion = witness.get("manifest_completion") or {}
             matched = (witness.get("status") == "matched_inline_stack" and
                        completion.get("order") in ("completion_before_ready", "completion_after_ready", "same_qpc"))
+        if args.stack_build_etl:
+            matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -234,6 +282,11 @@ def main():
                      help="record ReadyThread stacks for the controlled basic notification wait")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
+    saved.add_argument("--stack-build-etl", nargs=2, metavar=("ETL", "SHA256"), help="compare a same-host image-ID merge to the original wait")
+    saved.add_argument("--stack-image", nargs=2, action="append", default=[], metavar=("PE", "SHA256"),
+                       help="identify sampled functions in a pinned ntoskrnl.exe or ntfs.sys")
+    saved.add_argument("--stack-pdb", nargs=2, action="append", default=[], metavar=("PDB", "SHA256"),
+                       help="use a matching local public PDB for the supplied image")
     dest = saved.add_mutually_exclusive_group(required=True)
     dest.add_argument("--output")
     dest.add_argument("--check-report")

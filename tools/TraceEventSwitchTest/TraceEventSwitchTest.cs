@@ -17,6 +17,10 @@ internal static class TraceEventSwitchTest
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if (args.Length == 3 && args[1] == "--merge-image-ids")
+            { return ReadyStackEvidence.MergeImageIds(args[0], args[2]); }
+            if (args.Length == 4 && args[1] == "--directory-ready-names")
+            { return ReadyStackEvidence.Run(args[0], args[2], args[3], true); }
             if ((args.Length == 3 || args.Length == 4) && args[1] == "--ready-stack")
             { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
             if (args.Length == 4 && args[1] == "--ready-stack-records")

@@ -1717,6 +1717,37 @@ order undetermined. Multiple stack candidates or a conflict between
 record order and QPC remain in the private comparison with exit 1.
 [ReadyThread stack fields](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
 
+#### Identify functions on the recorded directory wait stack
+
+Start with a basic capture made with `--ready-stack`. On the capture
+computer, merge its single ETL to a new private file with image
+identification enabled. For example, use `xperf -merge original.etl
+image-ids.etl`. Keep the original ETL and session files for replay.
+[Windows trace merge](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/merge)
+
+The following example extends the replay arguments above. Supply the
+kernel image from the capture host and its matching public PDB. Use a new
+output file. Each path has its own SHA-256 input.
+
+```powershell
+$merged = Get-Item "$case/image-ids.etl"
+$kernel = Get-Item "$case/references/ntoskrnl.exe"
+$pdb = Get-Item "$case/references/ntkrnlmp.pdb"
+$build = @('--stack-build-etl', $merged.FullName, (Get-FileHash $merged.FullName).Hash)
+$build += @('--stack-image', $kernel.FullName, (Get-FileHash $kernel.FullName).Hash)
+$build += @('--stack-pdb', $pdb.FullName, (Get-FileHash $pdb.FullName).Hash)
+$names = python -I -B $tool @query @build --output "$case/functions.json" | ConvertFrom-Json
+python -I -B $tool @query @build --check-report $names.report_sha256
+```
+
+Repeat the image and PDB options for `ntfs.sys` and `ntfs.pdb`.
+Supplying only an image checks its named exports. Supplying only the
+merged ETL checks the recorded build IDs. Replay uses local files.
+`stack_functions` contains the original and merged ordinals, per-frame
+results and the source of each qualified name. Exit 1 preserves partial
+evidence, including a different wait, missing build records or unresolved
+functions for a requested image.
+
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime
 <trace.etl> --sha256 <digest> --directory-threads <issuer-tid> <actor-tid>`.
 File opens carry path digests. Pass a notification's record ordinal to

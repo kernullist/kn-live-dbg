@@ -9,6 +9,7 @@ using Microsoft.Diagnostics.Symbols;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
 using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
+using Microsoft.Diagnostics.Tracing.Session;
 
 internal static class ReadyStackEvidence
 {
@@ -84,12 +85,30 @@ internal static class ReadyStackEvidence
         return symbol.FindNameForRva(rva, ref start);
     }
 
-    internal static int Run(string path, string selection, string directory)
+    internal static int MergeImageIds(string original, string destination)
     {
-        using (File.OpenRead(path)) { return Compare(path, selection, directory); }
+        string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(destination)), ".kn-image-ids-" + Guid.NewGuid().ToString("N"));
+        string temporary = Path.Combine(folder, "image-ids.etl");
+        using (File.OpenRead(original))
+        {
+            if (File.Exists(destination)) { return 2; }
+            Directory.CreateDirectory(folder);
+            try
+            {
+                TraceEventSession.Merge(new[] { Path.GetFullPath(original) }, temporary, TraceEventMergeOptions.ImageIDsOnly);
+                File.Move(temporary, destination);
+            }
+            finally { File.Delete(temporary); Directory.Delete(folder); }
+        }
+        return 0;
     }
 
-    private static int Compare(string path, string selection, string directory)
+    internal static int Run(string path, string selection, string directory, bool directoryImages = false)
+    {
+        using (File.OpenRead(path)) { return Compare(path, selection, directory, directoryImages); }
+    }
+
+    private static int Compare(string path, string selection, string directory, bool directoryImages)
     {
         var wanted = new HashSet<long>();
         foreach (string value in selection.Split(','))
@@ -142,9 +161,16 @@ internal static class ReadyStackEvidence
                         if (image == null || (code.Address != raw && (raw == 0 || code.Address != raw - 1)))
                         { throw new InvalidDataException("Raw and indexed stacks disagree"); }
                         uint rva = checked((uint)(raw - image.ImageBase));
-                        frames.Add(new { leaf = Path.GetFileName(image.Name), rva, guid = image.PdbSignature, age = image.PdbAge,
+                        string leaf = Path.GetFileName(image.Name);
+                        string pdb = Path.GetFileName(image.PdbName);
+                        bool known = (string.Equals(leaf, "ntoskrnl", StringComparison.OrdinalIgnoreCase) ||
+                                      string.Equals(leaf, "ntoskrnl.exe", StringComparison.OrdinalIgnoreCase))
+                                     && string.Equals(pdb, "ntkrnlmp.pdb", StringComparison.OrdinalIgnoreCase);
+                        known |= string.Equals(leaf, "ntfs.sys", StringComparison.OrdinalIgnoreCase)
+                                 && string.Equals(pdb, "ntfs.pdb", StringComparison.OrdinalIgnoreCase);
+                        frames.Add(new { leaf, rva, guid = image.PdbSignature, age = image.PdbAge,
                             pdb_leaf = Path.GetFileName(image.PdbName),
-                            function = PublicName(image, rva, directory, reader, symbols) });
+                            function = (!directoryImages || known) ? PublicName(image, rva, directory, reader, symbols) : null });
                     }
                     if (frames.Count != stack.Addresses.Length) { throw new InvalidDataException("Frame count mismatch"); }
                     Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_stack.v1",

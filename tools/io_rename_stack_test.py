@@ -1,0 +1,103 @@
+"""Check function names only for the two Windows images in the controlled wait."""
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import sys
+import urllib.request
+import uuid
+
+from etl_reader_process import WindowsFiles
+from io_rename_stack_images import SYSTEM_IMAGES, WaitImage
+from owned_module_benchmark import publish_new
+
+
+def pin(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def references(cache, download, require):
+    directory = WindowsFiles().tracerpt.parent
+    arguments = []
+    for file in (directory/"ntoskrnl.exe", directory/"drivers"/"ntfs.sys"):
+        image_pin = pin(file)
+        image = WaitImage(file.read_bytes(), file.name, image_pin)
+        leaf = SYSTEM_IMAGES[image.leaf]
+        key = uuid.UUID(image.guid).hex.upper()+format(image.age, "x")
+        local = cache/leaf/key/leaf
+        if not local.exists() and download:
+            url = "https://msdl.microsoft.com/download/symbols/"+leaf+"/"+key+"/"+leaf
+            with urllib.request.urlopen(url, timeout=60) as source:
+                data = source.read((128 << 20)+1)
+            require(data.startswith(b"Microsoft C/C++ MSF") and len(data) <= 128 << 20, "unexpected public PDB response")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            publish_new(local, lambda stream: stream.write(data))
+        require(local.is_file(), "matching public PDB missing")
+        arguments.extend(["--stack-image", file, image_pin, "--stack-pdb", local, pin(local)])
+    return arguments
+
+
+def validate(base, trials, exe, typed, existing_cache, run, require):
+    cache = existing_cache or base/"symbols"
+    refs = references(cache, existing_cache is None, require)
+    selected = []
+    public_names = {"KeSetEvent", "KeSetEventBoostPriority", "IofCompleteRequest", "IopfCompleteRequest", "IopCompleteRequest",
+                    "FsRtlNotifyFullReportChange", "FsRtlNotifyFilterReportChange", "NtSetInformationFile",
+                    "NtfsFsdSetInformation", "NtfsCommonSetInformation", "KiReadyThread", "KiDeferredReadySingleThread"}
+    for slot, (folder, raw) in enumerate(trials, 1):
+        note = json.loads((folder/"session.json").read_bytes())
+        original = folder/("scheduler-"+note["session_id"]+".etl")
+        merged = folder/"image-ids.etl"
+        run([typed, original, "--merge-image-ids", merged])
+        require(pin(original) == raw["etl_sha256"], "image-ID merge changed its source")
+        cli = [sys.executable, "-I", "-B", Path(__file__).with_name("measure-directory-rename-trace.py"), "replay",
+               "--directory", folder, "--exe", exe, "--exe-sha256", pin(exe), "--session-sha256", raw["session_sha256"]]
+        selected.append((cli, merged, pin(merged)))
+        query = [*cli, "--stack-build-etl", merged, selected[-1][2], *refs]
+        output = folder/"wait-functions.json"
+        receipt = json.loads(run([*query, "--output", output], (0, 1)))
+        page = json.loads(output.read_bytes())
+        proof = page["stack_functions"] or {}
+        print("slot", slot, "image-ID comparison", proof.get("status"), "anchor", proof.get("merged_run_relation"),
+              "wait", proof.get("merged_wait_status"), "stack", proof.get("merged_stack_status"), "packet", proof.get("merged_packet_status"),
+              "build coverage", proof.get("build_coverage"), flush=True)
+        print("frame evidence", dict(Counter(r["status"] for r in proof.get("frames", []))), flush=True)
+        require(proof.get("status") == "bounded_function_names" and page["wait_stack"] == raw["wait_stack"] and
+                receipt["report_sha256"] == pin(output), "no bounded functions for the original wait")
+        require(json.loads(run([*query, "--check-report", pin(output)]))["status"] == "matched", "function replay differs")
+        ready = raw["wait_stack"]["ready"]
+        oracle = json.loads(run([typed, merged, "--directory-ready-names", ready["raw_timestamp"], cache]))
+        require(oracle["stack_payload_sha256"] == proof["stack_payload_sha256"], "independent indexed stack differs")
+        named = [r for r in proof["frames"] if r["function_name"]]
+        for r in named:
+            f = oracle["frames"][r["frame_index"]]
+            require(r["rva"] == f["rva"] and r["pdb_guid"] == f["guid"].lower() and r["pdb_age"] == f["age"] and
+                    r["function_name"] == f["function"] and r["runtime_begin_rva"] <= r["rva"] < r["runtime_end_rva"],
+                    "independent function or range differs")
+        print("bounded names verified by DIA", len(named), "kernel", sum(r["leaf"] == "ntoskrnl.exe" for r in named),
+              "NTFS", sum(r["leaf"] == "ntfs.sys" for r in named), "known wait frames",
+              [r["function_name"] for r in named if r["function_name"] in public_names], flush=True)
+    cli, _, _ = selected[0]
+    _, foreign, foreign_pin = selected[1]
+    dest = base/"other-build-trace.json"
+    run([*cli, "--stack-build-etl", foreign, foreign_pin, "--output", dest], (1,))
+    foreign_result = json.loads(dest.read_bytes())["stack_functions"]
+    require(foreign_result and not foreign_result["frames"] and foreign_result["status"] != "paired_image_builds",
+            "foreign merged trace supplied build evidence")
+    wrong = base/"wrong-build-hash.json"
+    run([*cli, "--stack-build-etl", foreign, "0"*64, "--output", wrong], (2,))
+    require(not wrong.exists(), "report published for a wrong merge digest")
+    from shutil import copyfile
+    bad = base/"wrong-pdb"
+    bad.mkdir()
+    other_pdb = next(cache.glob("ntfs.pdb/*/ntfs.pdb"))
+    impostor = bad/"ntkrnlmp.pdb"
+    copyfile(other_pdb, impostor)
+    whole, merged, merge_pin = selected[0]
+    repeat = base/"wrong-pdb.json"
+    run([*whole, "--stack-build-etl", merged, merge_pin, *refs[:3], "--stack-pdb", impostor, pin(impostor), "--output", repeat], (1,))
+    refused = json.loads(repeat.read_bytes())["stack_functions"]
+    tested = [r for r in refused["frames"] if r["leaf"] == "ntoskrnl.exe"]
+    require(tested and any(r["status"] == "pdb_build_conflict" for r in tested) and not any(r["function_name"] for r in tested),
+            "foreign PDB supplied a function name")

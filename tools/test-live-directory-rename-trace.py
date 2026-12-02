@@ -498,9 +498,12 @@ def main():
     plans = p.add_mutually_exclusive_group()
     plans.add_argument("--compare-notification-apis", action="store_true", help="exercise both native directory APIs in each directory slot")
     plans.add_argument("--ready-stack", action="store_true", help="collect and independently compare ReadyThread stacks in both basic slots")
+    plans.add_argument("--stack-functions", action="store_true", help="also check same-host image-ID merges and bounded public symbols")
+    p.add_argument("--symbol-cache", type=Path, help="existing Microsoft public PDB store; uses only local files when supplied")
     p.add_argument("--reference-etl", type=Path)
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
+    require(not args.symbol_cache or args.stack_functions, "symbol cache requires the stack function test")
     check_submission_boundaries()
     check_terminal_assignment()
     check_completion_order()
@@ -514,7 +517,8 @@ def main():
     def suite(base):
         series = []
         failures = []
-        apis = ("extended", "basic") if args.compare_notification_apis else ("basic" if args.ready_stack else "extended",)
+        stack = args.ready_stack or args.stack_functions
+        apis = ("extended", "basic") if args.compare_notification_apis else ("basic" if stack else "extended",)
         for api in apis:
             root = base/api if args.compare_notification_apis else base
             if root != base:
@@ -522,13 +526,16 @@ def main():
             trials = []
             for slot in (1, 2):
                 try:
-                    trials.append(trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api, args.ready_stack))
+                    trials.append(trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api, stack))
                 except Failure as exc:
                     failures.append(f"{api} slot {slot}: {exc}")
                     print(failures[-1], flush=True)
             series.append(trials)
             if len(trials) == 2 and not args.expect_denied:
                 cross_run(root, trials, exe)
+                if args.stack_functions:
+                    from io_rename_stack_test import validate
+                    validate(root, trials, exe, typed, args.symbol_cache.resolve(strict=True) if args.symbol_cache else None, run, require)
         require(not failures, ", ".join(failures))
         if len(series) == 2 and not args.expect_denied:
             cross_run(base, (series[1][0], series[0][0]), exe)

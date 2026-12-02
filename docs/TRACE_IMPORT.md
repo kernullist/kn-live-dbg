@@ -1254,6 +1254,18 @@ and RSDS records at both boundaries. The product needs neither symbols nor
 network access. A DPC stack can identify the sampled completion path while the
 kernel wait object and causing IRP remain unknown. [Command example](COMMAND_REFERENCE.md#read-the-stack-at-a-readythread-event) · [Recorded DPC stacks](VALIDATION.md#storage-completion-stacks-at-six-readythread-events)
 
+For a captured basic directory wait, an image-ID merge can supply build
+records for the kernel and NTFS. Replay finds both original file markers,
+both request histories and the same scheduler interval in the supplied
+ETL. It compares the original stack payload digest and every mapped frame
+before using the merged build records. The recorded GUID, PDB age and
+image size must agree with the pinned reference PE. Names come from an
+export at the start of an x64 runtime-function entry or a matching local
+public PDB symbol at that start. For a return frame, the PC and preceding
+byte must belong to the same range. A name on the readying stack
+identifies sampled code. The signaled object needs its own witness.
+[Directory wait symbol replay](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack) · [Windows x64 function tables](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)
+
 ### Waits across one activity
 
 The activity-wait report follows all switch intervals between two original
