@@ -1441,7 +1441,7 @@ preceding scheduler, disk and file evidence.
 
 ### Opened file objects in a saved trace
 
-The `--etl-file-lifetime` reader selects one classic FileIo v3 read, write
+The `--etl-file-lifetime` reader uses `--record` to select one classic FileIo v3 read, write
 or flush by its original record number. It holds the SHA-256-pinned ETL for
 the query. A second pass finds Create (64), Cleanup (65) and Close (66)
 records with the selected start's `FileObject`, logger and pointer width.
@@ -1477,6 +1477,41 @@ creates or an exceeded boundary limit leaves the lifetime unresolved.
 The open spelling has a separate 8,192-byte limit. A missing, malformed or
 oversized spelling leaves the other object and I/O evidence available.
 [Command and replay](COMMAND_REFERENCE.md#check-the-lifetime-of-an-opened-file-object) · [Validation](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
+### Directory requests in a saved trace
+
+`--directory-record` selects a classic FileIo v3 directory enumeration (72)
+or change notification (77). Windows TDH reads the issuing TID, requested
+length, information class, file index and final FileName field. The private
+page preserves the original UTF-16LE query pattern, including an empty
+pattern. It accepts up to 8,192 bytes of spelling. The changed name or
+directory entries returned to the application require separate output
+records. [Windows directory event fields](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-direnum)
+
+The reader checks outstanding and reused IRP values against file events in
+the same logger and pointer width. A unique terminal OpEnd yields the
+original NTSTATUS, the operation-specific ExtraInfo value and elapsed QPC
+ticks since submission. A conflict leaves the candidate OpEnd available for
+inspection and withholds the completion claim. The object lifetime requires
+its own Create and Close evidence. [Windows operation-end fields](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-opend)
+
+For a confirmed packet, the reader traverses the same ETL again and
+rechecks the start and end headers and payload hashes. It compares the
+issuing TID's last switch-out and next switch-in across all CPUs with
+the ReadyThread sequence between them. Ordered records can establish a
+tick interval for that numeric TID. Attributing the interval to the
+request's thread generation also requires an opening before the request
+and a closing after the selected interval, with consistent PID, TID and
+logger. Duplicate dispatchable ReadyThread events, an intervening thread
+boundary or a clock conflict can prevent the corresponding measurement.
+
+The completion context compares the OpEnd header PID, TID and processor
+with the recorded thread lifetime and both switches on that CPU. When
+ReadyThread falls inside the same CPU interval, the reader can report
+`same_scheduled_thread_context`. The ReadyThread header can omit both
+IDs. A conflicting header, a DPC-ready flag or a different CPU withholds
+this association. Identifying the code or dispatcher object that caused
+the wake requires further evidence. [Command example](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion) · [Recorded cases](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
 
 ### Hard faults and reads during a thread activity
 

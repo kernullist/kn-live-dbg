@@ -37,6 +37,13 @@ namespace
                 body.resize(2 * w + 4);
                 Put(0, packet, w); Put(w, 16, w);
             }
+            else if (op == 72 || op == 77)
+            {
+                body.resize(3 * w + 20);
+                Put(0, packet, w); Put(w, object, w); Put(3 * w, 7, 4);
+                Put(3 * w + 4, 8, 4); Put(3 * w + 8, 1, 4); Put(3 * w + 12, 2, 4);
+                Put(3 * w + 16, 0xd800, 2);
+            }
             else
             {
                 Put(0, packet, w); Put(w, object, w); Put(3 * w, 7, 4);
@@ -65,9 +72,9 @@ namespace
         return {{64,w,10,501}, {76,w,20,501}, {io,w,30,502}, {76,w,40,502}, {65,w,50,503}, {66,w,60,504}};
     }
 
-    std::wstring Check(Events events, uint32_t selected, const wchar_t* expected, bool covered = true)
+    std::wstring Check(Events events, uint32_t selected, const wchar_t* expected, bool covered = true, bool directory = false)
     {
-        etl_file_lifetime::Study study(selected);
+        etl_file_lifetime::Study study(selected, directory);
         for (auto pass : {Pass::Select, Pass::Boundaries, Pass::Packets})
         {
             uint32_t n = 0;
@@ -90,6 +97,33 @@ namespace
 
     void Controls(uint8_t w)
     {
+        for (auto op : {uint8_t{72}, uint8_t{77}})
+        {
+            auto rows = Generation(w, op);
+            Check(rows, 3, L"other_event");
+            const auto select = [&](const wchar_t* expected) { return Check(rows, 3, expected, true, true); };
+            auto r = select(L"bracketed");
+            Contains(r, L"\"pattern_utf16le\":\"00d8\"");
+            Contains(r, L"\"directory_info_class\":1,\"directory_file_index\":2");
+            Contains(r, L"\"completion_extra_info\":\"16\",\"request_elapsed_qpc\":\"10\"");
+            Contains(r, L"\"transferred_bytes\":null");
+            rows[3].Put(2*w, 0x103, 4);
+            Contains(select(L"io_completion_unconfirmed"), L"\"request_elapsed_qpc\":null");
+            rows[3].Put(2*w, 0xc000000fu, 4);
+            Contains(select(L"bracketed"), L"\"ntstatus\":3221225487");
+            Contains(Check(rows, 3, L"source_incomplete", false, true), L"\"request_elapsed_qpc\":null");
+            rows.insert(rows.begin()+3, Event(84,w,35,800));
+            Contains(select(L"io_completion_unconfirmed"), L"\"packet_status\":\"packet_conflict\"");
+            rows.erase(rows.begin()+3);
+            rows[2].Put(0, 0, w);
+            Contains(select(L"packet_unplaced"), L"\"request_elapsed_qpc\":null");
+            rows[2].body.pop_back(); select(L"unsupported_directory_start");
+            rows[2].body.pop_back(); select(L"unsupported_directory_start");
+            rows[2].body.insert(rows[2].body.end(), {0,0,97,0}); select(L"unsupported_directory_start");
+            rows[2].body.resize(3*w+16+8194+2);
+            for (size_t i=3*w+16; i+2<rows[2].body.size(); i+=2) { rows[2].Put(i, 97, 2); }
+            Contains(select(L"packet_unplaced"), L"\"pattern_status\":\"byte_limit\",\"pattern_utf16le\":null");
+        }
         auto g = Generation(w);
         auto report = Check(g, 3, L"bracketed");
         Contains(report, L"\"open_path_utf16le\":\"00d8\"");

@@ -81,6 +81,19 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
         self.assertFalse(AUDIT.inspect("guide.md", b"The open_path_utf16le field preserves bytes at Create."))
 
+    def test_private_etl_directory_request(self):
+        rows = (dict(schema="kn.etl_directory_request.v1"), dict(schema="kn.etl_directory_request_replay.v1"),
+                dict(pattern_utf16le="6100"), dict(pattern_sha256="ab"*32),
+                dict(completion_header_tid=7, completion_header_pid=8), dict(issuer_dispatch={}, request_completion_observed=True),
+                dict(completion_extra_info="1", request_elapsed_qpc="10"), dict(ready_header_tid=7, ready_header_pid=8),
+                dict(recorded_tid_interval="off_cpu", switch_out={}))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The pattern_utf16le field holds the query pattern."))
+
     def test_private_etl_file_name_history(self):
         rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
                 dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),

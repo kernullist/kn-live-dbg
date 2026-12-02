@@ -2997,6 +2997,34 @@ page digest matched. Exit 1 retains incomplete evidence, an input digest
 mismatch or a replay mismatch. Exit 2 covers invalid arguments or an output
 failure. [Field meanings and limits](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace) · [Measured record numbers](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+### Follow a directory request to completion
+
+Use `--directory-record` with the original one-based record number of a
+DirNotify or DirEnum in a saved ETL. In the public ETWAnalyzer scheduler
+recording, notification 549878 has a terminal OpEnd followed by a ReadyThread
+for the issuing TID. Enumeration 2371 has a completed open and a later Close.
+The example uses `scheduler.etl` as the local name of that recording.
+
+```powershell
+$exe = (Resolve-Path '.\x64\Release\KnLiveDbg.exe').Path
+$etl = (Resolve-Path '.\scheduler.etl').Path
+$sha = 'b4cf77219bacbe8b7ed9467e2b499962cc679373cf141eaae8c25c23bdc7fb23'
+$query = @('--etl-file-lifetime', $etl, '--sha256', $sha, '--directory-record', '549878')
+$page = & $exe @query | ConvertFrom-Json
+$page | Select-Object request_completion_observed, lifetime_status, request_elapsed_qpc
+$page.issuer_dispatch | Select-Object recorded_tid_interval, issuer_interval, completion_to_ready_ticks, ready_to_dispatch_ticks
+$page.issuer_dispatch.completion_context | Select-Object processor, cpu_interval, same_scheduled_thread_context
+$pageSha = python -c "import hashlib,subprocess,sys; print(hashlib.sha256(subprocess.run(sys.argv[1:],stdout=subprocess.PIPE,check=True).stdout).hexdigest())" $exe @query
+& $exe @query --check-page $pageSha
+```
+
+Exit 0 requires a qualified terminal packet and a match for any supplied
+page hash. Check `ntstatus` for the operation's outcome and `lifetime_status`
+for the object bracket. Exit 1 retains partial evidence or a hash mismatch.
+Exit 2 covers invalid arguments or failure to write the report. Keep the
+page private because it can include the directory query pattern and the
+spelling supplied at Create. [Trace provenance](VALIDATION.md#context-switch-trace-comparison) · [Field meanings](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
+
 ### Compare hard faults with disk and file reads
 
 Use the same `$query` and `$disk` from the activity wait examples. Build

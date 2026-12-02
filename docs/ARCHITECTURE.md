@@ -1896,6 +1896,15 @@ establish the interval. Each retained event has an original ordinal, QPC and
 payload digest. The page keeps the spelling supplied at Create separate from
 any later path or scheduler wait claim. [Saved trace evidence](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace)
 
+The directory selector accepts a DirNotify or DirEnum start. A verified
+OpEnd triggers a fourth pass over the same pinned ETL. That pass locates the
+issuer TID's switch-out, ReadyThread and switch-in around completion. It
+also checks which thread Windows scheduled on the CPU that logged OpEnd.
+The reader qualifies the issuing thread's lifetime and the completion CPU's
+scheduled thread independently. A missing opening boundary can leave the
+former unresolved even when the CPU switches and elapsed times are known.
+[Directory packet and scheduler evidence](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
+
 ## Recorded code at a thread wake
 
 The saved scheduler reader can locate the inline StackWalk for an individual

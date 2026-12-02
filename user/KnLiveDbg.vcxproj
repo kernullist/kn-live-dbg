@@ -549,6 +549,7 @@
     <ClInclude Include="EtlWaitLifetimes.h" />
     <ClInclude Include="EtlFileIoFields.h" />
     <ClInclude Include="EtlFileLifetime.h" />
+    <ClInclude Include="EtlDirectoryDispatch.h" />
     <ClInclude Include="EtlScheduleIntervals.h" />
     <ClInclude Include="WheaRecord.h" />
     <ClInclude Include="WheaEvent.h" />

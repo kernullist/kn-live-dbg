@@ -18,6 +18,7 @@
     <Compile Include="TraceEventSwitchTest.cs" />
     <Compile Include="FileNameEvidence.cs" />
     <Compile Include="FileLifetimeEvidence.cs" />
+    <Compile Include="DirectoryDispatchEvidence.cs" />
     <Compile Include="ReadyStackEvidence.cs" />
     <Reference Include="System" />
     <Reference Include="System.Web.Extensions" />

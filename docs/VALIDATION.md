@@ -3947,6 +3947,56 @@ python -B tools/test-io-event-witness.py --exe .\x64\Release\KnLiveDbg.exe
 
 [Commands and report fields](COMMAND_REFERENCE.md#identify-the-request-events-in-a-directory-wait) · [Live regression and replay controls](../tools/test-io-event-witness.py)
 
+## Directory requests and scheduler records on 2026-12-02
+
+On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
+3.2.6 read six DirNotify and 1,040 DirEnum records from the pinned
+ETWAnalyzer scheduler ETL. Windows delivered 877,318 records in 181
+sequential buffers with zero reported loss. The clock ran at 10 MHz.
+The comparison used all six notifications and two enumerations.
+[Original archive and ETL hashes](#context-switch-trace-comparison)
+
+| Start record | OpEnd candidate | Result |
+| --- | --- | --- |
+| 549878, notification | 550098 | One recorded packet generation completed with NTSTATUS 0 after 13,350 QPC ticks. The recording had no matching object boundaries. |
+| 550117, 559161, 608669, notifications | 559150, 608643, 856463 respectively | Both readers found matching IRP values and payloads. An intervening FileIo event with an unavailable schema in each interval prevented attribution. |
+| 460322 and 856501, notifications | None | Neither reader found a later OpEnd for the selected IRP. |
+| 2371, enumeration | 2374 | Create 2369 completed at 2370. The enumeration returned NTSTATUS `0xC000000F` before Cleanup 2375 and Close 2378. |
+| 1690, enumeration | 1693 | A competing file record prevented packet attribution. The 219 matching object boundaries exceeded the 128-row limit. |
+
+For notification 549878, record 549894 switched the issuing TID out in
+Waiting state. Twenty ticks (2.0 µs) after OpEnd, ReadyThread 550099
+reported that TID. Switch 550103 dispatched it another 102 ticks (10.2 µs)
+later. The completion header matched the thread scheduled on CPU 2. Switches
+549977 and 550128 enclosed both OpEnd and ReadyThread, and thread start
+478982 and end-rundown 783747 enclosed those CPU switches. The ReadyThread
+header omitted its source PID and TID. For the issuing TID, the only lifetime
+record was end-rundown 736137. The preserved records support the timing and
+scheduled CPU context. The issuing generation, signaling actor and waited
+kernel object remain unresolved. The collector's live event-wait experiment
+used a different execution. [Live event waits](#identifying-completion-events-in-directory-waits)
+
+TraceEvent independently compared request lengths, information classes,
+file indexes, pattern bytes, file payload hashes, NTSTATUS, ExtraInfo,
+switch and ready timestamps, and thread boundaries. The private page and
+replay checks covered matching and mismatched hashes, a buffer removed from
+the end of a copy, a loss indicator in the header, and an output handle
+sharing the input or its hard link. In 23 comparisons, the previous
+`--record` reader and this build produced identical bytes and exit codes.
+Native controls exercised 32- and 64-bit directory payloads, overlong and malformed
+patterns, IRP conflicts, TID reuse, equal timestamps, ReadyThread flags,
+header and processor conflicts, and changed payloads across passes. The
+Windows ASan runs used the host's interceptor-failure override and reported
+two interception warnings per executable. To reproduce the comparison, build
+the x64 Release application and the TraceEvent test reader, then save the
+pinned ETL locally as `scheduler.etl`.
+
+```powershell
+python -B tools/test-etl-directory-requests.py --exe .\x64\Release\KnLiveDbg.exe --etl .\scheduler.etl --traceevent .build\traceevent-switch-test\bin\TraceEventSwitchTest.exe
+```
+
+[Command](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion) · [Recorded comparison](../tools/test-etl-directory-requests.py) · [Scheduler controls](../tools/test-etl-directory-dispatch.cpp)
+
 ## Selected Windows event and semaphore waits
 
 On 2026-12-02 the x64 Release controller on Windows build 28000 observed

@@ -910,6 +910,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 저장 ETL에서 개별 읽기·쓰기·플러시의 `FileObject` 수명을 조회할 수 있다. 원본 레코드 번호와 QPC 순서가 모두 맞고, Create와 I/O 양쪽에서 요청 패킷의 완료가 확인되며, 성공한 열기부터 닫기까지 구간이 하나로 정해지면 `bracketed`로 기록한다. Create의 경로 바이트는 열기 시점의 근거로 보존한다. 공개 ETL에서 별도로 선택한 읽기 3건은 이 조건을 충족했다. 앞서 표시한 읽기 6건은 각각 I/O 완료가 확인됐지만 해당 객체의 열기·정리·닫기 기록은 없었다. 이 6건과 스레드 대기를 연결하는 인과 관계는 미확정이다. [파일 객체 수명 검증](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+디렉터리 변경 통지와 열거도 원본 레코드 번호로 선택한다. 같은 로거에서 요청부터 종료까지 IRP 값의 중복 사용과 순서를 검사한다. ETWAnalyzer 원본의 변경 통지 6건 중 4건에서 같은 IRP 값의 종료 레코드를 찾았다. 그중 1건은 요청의 완료가 확인됐고, 나머지 3건은 중간에 해석할 수 없는 파일 이벤트가 있어 후보로 남았다. 별도의 열거 요청에서는 열기부터 닫기까지의 수명과 실패 NTSTATUS를 함께 확인했다. [디렉터리 요청 검증](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
+
 ### 17.2. wait graph
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
@@ -943,6 +945,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 현재 main에서는 지정한 이벤트의 리셋 방식과 신호 상태, 세마포어의 현재·최대 카운트를 상태 변경 없이 읽는다. 수집기 자신이 해당 핸들 배열로 대기한 경우에는 호출 스레드, 전체 대기 조건, 실제 반환값 및 충족된 슬롯을 원본 행과 함께 재생한다. 같은 객체의 별칭은 핸들 비교로 확인한다. 세마포어 카운트가 바뀌어도 이 자료만으로 다른 스레드를 소유자나 해제자로 특정할 수 없다. [이벤트·세마포어 수집과 재생](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
 
 각 슬롯의 보고서는 원본 행의 바이트 위치와 길이, SHA-256, 해당 행 안의 JSON Pointer를 제공한다. 수집 프로세스가 종료된 뒤에도 같은 원본에서 보고서를 재현하고 저장본의 해시와 대조할 수 있다. 전체 대기가 타임아웃이면 어느 슬롯이 준비됐는지는 미확인으로 남긴다. [슬롯별 근거 검증](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
+
+같은 ETL에서 완료가 확인된 변경 통지 1건은 `OpEnd` 이후 20 QPC 틱에 발행 TID의 `ReadyThread`가 기록됐고, 102틱 뒤 해당 TID가 CPU에 배정됐다. 완료와 준비 이벤트는 같은 CPU의 스레드 실행 구간에 들어간다. 발행 TID의 시작 경계와 신호 대상 객체는 원본에 없어 요청이 대기 스레드를 깨웠는지는 미확인이다. 앞의 수집기 이벤트 대기는 별도 실행이다. [스케줄러 근거 판독 절차](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion)
 
 ### 17.3. critical path와 성능 회귀
 

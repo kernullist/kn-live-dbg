@@ -121,6 +121,14 @@ signal while a second process independently observed the other event already
 signaled. Attribution to the signaling actor, kernel dispatcher object and IRP
 remains open. [Directory event validation](VALIDATION.md#identifying-completion-events-in-directory-waits)
 
+In a separate public scheduler ETL, P13 follows a directory change request
+through its original OpEnd, then finds a ReadyThread for the recorded TID
+20 QPC ticks later. A further 102 ticks elapsed before dispatch. The trace
+establishes the scheduled thread on the completion CPU and lacks an opening
+boundary for the requester. Gate 2 still needs the same-run evidence that
+identifies the signaled object and which request woke the waiting thread.
+[Directory packet and scheduler validation](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

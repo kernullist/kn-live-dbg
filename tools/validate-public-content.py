@@ -130,7 +130,8 @@ def text_views(data: bytes) -> list[str]:
 DISK_IO_SCHEMA = "kn.etl_disk_io.v1"
 DISK_REQUEST_SCHEMA = "kn.traceprocessor_disk_requests.v1"
 FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1",
-                          "kn.etl_file_name_records.v1", "kn.etl_file_lifetime.v1", "kn.etl_file_lifetime_replay.v1")
+                          "kn.etl_file_name_records.v1", "kn.etl_file_lifetime.v1", "kn.etl_file_lifetime_replay.v1",
+                          "kn.etl_directory_request.v1", "kn.etl_directory_request_replay.v1")
 FAULT_QUERY_SCHEMAS = ("kn.etl_hard_faults.v1", "kn.etl_hard_faults.v2", "kn.etl_hard_faults.v3", "kn.etl_activity_markers.v1",
                        "kn.etl_activity_comparison.v1", "kn.etl_activity_comparison_receipt.v1",
                        "kn.etl_activity_comparison.v2", "kn.etl_activity_comparison_receipt.v2", "kn.traceprocessor_activity_rows.v1")
@@ -364,6 +365,8 @@ DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS,
                    '"file_names_status"', '"key_label"', '"name_records_seen"', '"name_record"', '"file_name_scope"', '"name_page"',
                    '"name_key_index"', '"name_spelling_sha256"',
                    '"open_path_utf16le"', '"open_path_sha256"', '"lifetime_witness"', '"packet_status"', '"matching_boundaries"',
+                   '"pattern_utf16le"', '"pattern_sha256"', '"completion_header_tid"', '"issuer_dispatch"',
+                   '"completion_extra_info"', '"ready_header_tid"', '"recorded_tid_interval"',
                    '"lifetime_passes"', '"payload_sha256"', '"create_record"', '"lifetime_status"',
                    '"table_row"', '"packet"', '"fault_io_status"', '"fault_query"', '"fault_file_object_value"', '"fault_disk_object_value"',
                    '"disk_overlap_ticks"', '"matching_disk_ticks"', '"waiting_before_ready"', '"faulting_tid"', '"initial"')
@@ -436,6 +439,9 @@ DISK_IO_FIELDS = tuple(frozenset(fields) for fields in (
     ("name_page", "key_relation"),
     ("name_key_index", "operand_index"), ("name_spelling_sha256",),
     ("open_path_utf16le",), ("open_path_sha256",), ("lifetime_witness",), ("packet_status", "candidate_end"),
+    ("pattern_utf16le",), ("pattern_sha256",), ("completion_header_tid", "completion_header_pid"),
+    ("issuer_dispatch", "request_completion_observed"), ("completion_extra_info", "request_elapsed_qpc"),
+    ("ready_header_tid", "ready_header_pid"), ("recorded_tid_interval", "switch_out"),
     ("matching_boundaries", "boundary_records"), ("lifetime_passes", "requested_file_start"),
     ("record_ordinal", "payload_sha256"), ("create_record", "close_record"), ("lifetime_status", "page_sha256"),
     ("file_record_reader_sha256", "package_sha256"), ("table_row", "operation", "start_ns", "stop_ns"),

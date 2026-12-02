@@ -6,7 +6,7 @@
 
 namespace etl_file_lifetime
 {
-    enum class Pass { Select, Boundaries, Packets };
+    enum class Pass { Select, Boundaries, Packets, Dispatch };
 
     struct Record
     {
@@ -14,13 +14,16 @@ namespace etl_file_lifetime
         int64_t tick = 0;
         uint16_t logger = 0, bytes = 0;
         uint8_t width = 0, version = 0, opcode = 0;
+        uint32_t headerPid = 0, headerTid = 0, cpu = 0;
+        uint16_t flags = 0;
         uint64_t packet = 0, object = 0; // Equality operands within this ETL only.
         std::optional<uint32_t> tid, requested, ntstatus;
-        std::optional<uint64_t> offset, transferred;
+        std::optional<uint64_t> offset, transferred, directoryExtra;
         std::wstring digest;
 
         void Capture(PEVENT_RECORD e, uint32_t ordinal);
         bool SameEvent(PEVENT_RECORD e, uint32_t ordinal) const;
+        bool SameContext(PEVENT_RECORD e, uint32_t ordinal) const;
         std::wstring Json() const;
     };
 
@@ -43,16 +46,23 @@ namespace etl_file_lifetime
     class Study
     {
     public:
-        explicit Study(uint32_t selected) : requested(selected) {}
+        explicit Study(uint32_t selected, bool directory = false) : requested(selected), directoryMode(directory) {}
         Study(const Study&) = delete;
         Study& operator=(const Study&) = delete;
         void Observe(Pass pass, PEVENT_RECORD e, uint32_t n);
         void ChooseBoundaries();
         bool HasOperation() const { return decoded; }
+        bool HasDirectoryCompletion() const;
+        const Record& Operation() const { return operation; }
+        const Record& Completion() const { return ioPacket.candidateEnd; }
         const wchar_t* Result(bool sourceCovered) const;
         std::wstring Json(bool sourceCovered) const;
     private:
         uint32_t requested, matches = 0, unplacedBoundaries = 0, unplacedPackets = 0, opaquePackets = 0;
+        bool directoryMode;
+        std::optional<uint32_t> infoClass, fileIndex;
+        const wchar_t* patternStatus = L"not_observed";
+        std::wstring patternHex;
         bool decoded = false;
         const wchar_t* selection = L"record_not_observed";
         const wchar_t* boundaries = L"not_examined";
@@ -67,6 +77,7 @@ namespace etl_file_lifetime
         void Boundary(PEVENT_RECORD e, uint32_t n);
         void Packets(PEVENT_RECORD e, uint32_t n);
         void ReadOpenPath(PEVENT_RECORD e);
+        static const wchar_t* ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text);
         const wchar_t* CleanupPosition(bool covered) const;
     };
 }

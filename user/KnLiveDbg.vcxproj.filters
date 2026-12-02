@@ -663,6 +663,9 @@
     <ClInclude Include="EtlFileLifetime.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EtlDirectoryDispatch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="EtlScheduleIntervals.h">
       <Filter>Header Files</Filter>
     </ClInclude>

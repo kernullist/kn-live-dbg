@@ -54,6 +54,7 @@ def independent(reader, etl, report):
         assert native["ntstatus"] == other["ntstatus"]
         if key == "io_completion" and selected["opcode"] in (67, 68):
             assert int(native["transferred_bytes"]) == other["extra"] <= selected["requested_bytes"]
+    return rows
 
 
 def main():
