@@ -4396,6 +4396,15 @@ the kernel trace returned Win32 5. Both replays returned 1 with an empty
 interval. Neither the native scheduler reader nor the SDK ran on those
 missing traces.
 
+The first Windows Server capture had zero reported loss and identified the
+selected event and scheduler wait. Its clock markers allowed a different
+ordering across the ETL and native call, so the first timing replay stopped
+before reading the CPU SDK. The revised replay checks the clear-event sample
+inside both intervals for every allowed offset and evaluates call-boundary
+overlap separately. A five-case check enumerates individual ticks across the
+offset range, including a range that can clip either boundary.
+[First timing run](https://github.com/kernullist/kn-live-dbg/actions/runs/46977948070)
+
 In the pinned TaskbarLatency recording, the native reader and the CPU SDK
 agreed on 5,477 blocked ticks and 100 ready ticks at 10 MHz for the same
 thread activity. Two reads reproduced the same report bytes. This offline

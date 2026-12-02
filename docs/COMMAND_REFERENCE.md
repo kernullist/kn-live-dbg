@@ -1834,13 +1834,18 @@ matching ready-event and thread-activity rows in TraceProcessor. It uses the
 original ETL even when a separate image-ID merge is supplied to name stack
 frames. [Windows wait analysis](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/optimizing-performance-and-responsiveness-exercise-3)
 
-The sum of the two durations covers the selected off-CPU interval.
-`outside_selected_span_ticks` covers the rest of the native wait call, which
-can include execution and other waits. The report also splits blocked time
-at the start of the rename using the two clock markers. Pair the lower bound
-of one part with the upper bound of the other to recover the total.
-If capture, thread identity, clock ordering or SDK agreement is incomplete,
-replay leaves the interval empty and returns 1. A requested stack comparison
+The two durations sum to the selected off-CPU interval on the ETL clock.
+The retained event must have been observed clear inside both that interval
+and the native wait call for every offset allowed by the two clock markers.
+If an interval endpoint could cross a call boundary, the report gives a range
+for the rest of the call in `outside_selected_span_tick_bounds`. It supplies
+`outside_selected_span_ticks` only when that range has one value. The remaining
+time can include execution and other waits. When the rename start lies inside
+the blocked interval at every permitted offset, the report also splits blocked
+time at the rename. Pair the lower bound of one part with the upper bound of
+the other to recover the total.
+If the event, scheduler interval or SDK rows cannot be matched, replay leaves
+the interval empty and returns 1. A requested stack comparison
 can also return 1 after the interval was measured. A bad input digest returns
 2. The report and its reader receipts contain private capture data.
 [Validation](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)

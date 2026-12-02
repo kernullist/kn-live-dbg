@@ -386,6 +386,8 @@ def main():
         p.error("--latency-adapter requires a retained-event test")
     adapter = None
     if args.latency_adapter:
+        from directory_wait_latency_checks import check_call_bounds
+        check_call_bounds()
         package = args.latency_adapter.resolve(strict=True)
         adapter = (package, pin(package))
     if args.check_event_stacks:

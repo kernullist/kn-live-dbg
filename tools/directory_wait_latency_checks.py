@@ -3,8 +3,15 @@ from copy import deepcopy
 import json
 
 from etl_ready_correspondence import correlate
-from io_rename_wait_latency import native_interval
+from io_rename_wait_latency import native_interval, outside_bounds
 from owned_module_benchmark import check
+
+
+def check_call_bounds():
+    # Include offsets that clip each endpoint separately and both within the same range.
+    for lo, hi in ((0, 0), (-2, 3), (-7, 3), (-2, 8), (-7, 8)):
+        samples = [sum(not 105+d <= tick < 116+d for tick in range(100, 120)) for d in range(lo, hi+1)]
+        check(outside_bounds(100, 120, 105, 116, lo, hi) == [min(samples), max(samples)], "clipped wait accounting differs")
 
 
 def check_latency(folder, query, adapter, baseline, ctx, slot, denied, run, pin):
@@ -34,6 +41,14 @@ def check_latency(folder, query, adapter, baseline, ctx, slot, denied, run, pin)
         print("native status", (latency["native_page"] or {}).get("status"), "all marker offsets",
               (page["kernel_wait"] or {}).get("ordering_for_all_marker_offsets"), "SDK exit", reader.get("exit_code"),
               "ready rows", len(match.get("ready_table_rows", [])), "activity rows", len(match.get("activity_table_rows", [])), flush=True)
+        projection = sdk.get("projection") or {}
+        if len(projection.get("activity_rows", [])) == 1:
+            observed, = projection["activity_rows"]
+            native = latency["native_page"]["target_dispatch"]
+            print("activity agrees on issuer", observed["target_pid"] == ctx["issuer"]["pid"] and observed["target_tid"] == ctx["issuer"]["tid"],
+                  "switch-out", observed["previous_out"] == native["switch_out"]["raw_timestamp"],
+                  "switch-in", observed["switch_in"] == native["switch_in"]["raw_timestamp"],
+                  "CPU", observed["switch_in_cpu"] == native["switch_in"]["cpu"], flush=True)
     check(latency["status"] == "measured", "selected directory wait has no independently measured interval")
     data, origin, doc = latency["interval"], latency["native_page"], sdk["projection"]
     rows = sdk["correspondence"]
@@ -46,16 +61,25 @@ def check_latency(folder, query, adapter, baseline, ctx, slot, denied, run, pin)
           cpu == origin["selected_ready"]["cpu"] and rows["scope"] == "target_dispatch" and not rows["cpu_slice_rows"] and
           sdk["native_page_sha256"] == latency["native_reader"]["stdout_sha256"] and doc["source_sha256"] == page["etl_sha256"],
           "CPU table or source identity differs")
-    blocked, runnable, outside = (int(data[k]) for k in ("blocked_ticks", "ready_queue_ticks", "outside_selected_span_ticks"))
+    blocked, runnable = (int(data[k]) for k in ("blocked_ticks", "ready_queue_ticks"))
     check(data["generation"] == slot and data["wait_slot"] == slot-1 and data["native_wait_qpc"] == [str(begin), str(end)] and
           data["rename_begin_qpc"] == str(rename) and 0 < blocked == ready-out and 0 < runnable == incoming-ready and
-          0 <= outside == end-begin-(incoming-out) and blocked+runnable == int(data["off_cpu_ticks"]) and
-          blocked+runnable+outside == int(data["wait_call_ticks"]) == end-begin, "wait accounting differs from CPU activity")
-    offsets = page["run_evidence"]["clock_offset_bounds"]
-    check(list(map(int, data["blocked_before_rename_ticks"])) == sorted(rename-out-offset for offset in offsets) and
-          list(map(int, data["rename_to_ready_ticks"])) == sorted(ready+offset-rename for offset in offsets),
-          "rename durations do not use both marker bounds")
-    for changed in (dict(kernel_dispatcher_object=None), dict(kernel_wait=dict(page["kernel_wait"], ordering_for_all_marker_offsets=False)),
+          blocked+runnable == int(data["off_cpu_ticks"]) and int(data["wait_call_ticks"]) == end-begin, "wait accounting differs from CPU activity")
+    lo, hi = page["run_evidence"]["clock_offset_bounds"]
+    # Translate each possible interval, counting the leading and trailing uncovered ticks separately.
+    def outside_at(offset):
+        return max(0, out+offset-begin)+max(0, end-incoming-offset)
+    low, high = outside_at(0), max(outside_at(lo), outside_at(hi))
+    check(data["outside_selected_span_tick_bounds"] == [str(low), str(high)] and blocked+runnable+low == end-begin and
+          data["outside_selected_span_ticks"] == (str(low) if low == high else None), "wait-call offset bounds disagree")
+    if out+hi < rename < ready+lo:
+        check(list(map(int, data["blocked_before_rename_ticks"])) == [rename-out-hi, rename-out-lo] and
+              list(map(int, data["rename_to_ready_ticks"])) == [ready+lo-rename, ready+hi-rename],
+              "rename durations do not use both marker bounds")
+    else:
+        check(data["blocked_before_rename_ticks"] is None and data["rename_to_ready_ticks"] is None, "ambiguous rename time accepted")
+    ordering = page["kernel_wait"]["ordering_for_all_marker_offsets"]
+    for changed in (dict(kernel_dispatcher_object=None), dict(kernel_wait=dict(page["kernel_wait"], ordering_for_all_marker_offsets=not ordering)),
                     dict(kernel_dispatcher_object=dict(page["kernel_dispatcher_object"], generation=3-slot)),
                     dict(run_evidence=dict(page["run_evidence"], clock_offset_bounds=[0, rename-out]))):
         check(native_interval(ctx, dict(page, **changed), origin) is None, "foreign event or ambiguous native order supplied timings")
@@ -77,4 +101,5 @@ def check_latency(folder, query, adapter, baseline, ctx, slot, denied, run, pin)
     match, = correlate(changed, [origin], page["etl_sha256"], origin["source_bytes"], target_only=True)
     check(match == rows, "issuer timings depend on optional readying-thread data")
     print("verified wait ticks", "generation", slot, "hz", data["qpc_frequency"], "call", end-begin,
-          "blocked", blocked, "ready", runnable, "outside", outside, flush=True)
+          "blocked", blocked, "ready", runnable, "outside bounds", low, high,
+          "rename split", data["rename_to_ready_ticks"] is not None, flush=True)

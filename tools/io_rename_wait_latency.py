@@ -6,10 +6,18 @@ from io_wait_study import decode
 from mutex_scheduler_evidence import generation
 
 
+def outside_bounds(start, end, switched_out, switched_in, lo, hi):
+    """Time outside a scheduler interval that overlaps the wait at every admitted offset."""
+    # At zero the entire interval is inside the call. Shifting to either
+    # extreme yields the shortest possible overlap, even if both ends can cross.
+    min_overlap = min(min(end, switched_in+d)-max(start, switched_out+d) for d in (lo, hi))
+    return [end-start-(switched_in-switched_out), end-start-min_overlap]
+
+
 def native_interval(ctx, report, origin):
     obj = report["kernel_dispatcher_object"]
     wait = report["kernel_wait"]
-    if (not obj or obj != selected_at_dispatch(ctx, report) or not wait["ordering_for_all_marker_offsets"] or wait["gaps"] or
+    if (not obj or obj != selected_at_dispatch(ctx, report) or wait["gaps"] or
             origin["source_sha256"] != report["etl_sha256"] or
             origin["status"] != "read" or not origin.get("target_dispatch") or not origin.get("selected_ready")):
         return None
@@ -35,6 +43,7 @@ def native_interval(ctx, report, origin):
         return None
     switched_out, readied, switched_in = (int(r["raw_timestamp"]) for r in (out, ready, incoming))
     start, end, rename = ctx["wait_begin"], ctx["wait_return"], ctx["rename_begin"]
+    clear_begin, clear_end = map(int, report["held_wait_objects"]["clear_sample_qpc"])
     lo, hi = report["run_evidence"]["clock_offset_bounds"]
     blocked, runnable = readied-switched_out, switched_in-readied
     hz = ctx["actor"]["qpc_frequency"]
@@ -42,16 +51,24 @@ def native_interval(ctx, report, origin):
             span["qpc"] != [str(switched_out+1), str(readied-1)] or span["dispatch_qpc"] != incoming["raw_timestamp"] or
             min(blocked, runnable) <= 0 or (str(blocked), str(runnable)) !=
             (dispatch["switch_out_to_ready_ticks"], dispatch["ready_to_switch_in_ticks"]) or
-            lo > hi or not (start < switched_out+lo and switched_out+hi < rename < readied+lo and switched_in+hi <= end)):
+            not lo <= 0 <= hi or not start < switched_out < rename < readied < switched_in <= end or
+            not start < clear_begin <= clear_end <= rename < end):
         return None
+    contains = start < switched_out+lo and switched_in+hi <= end
+    splits = switched_out+hi < rename < readied+lo
+    if wait["ordering_for_all_marker_offsets"] is not (contains and splits):
+        return None
+    elapsed, off_cpu = end-start, switched_in-switched_out
+    outside = outside_bounds(start, end, switched_out, switched_in, lo, hi)
     return dict(generation=obj["generation"], wait_slot=obj["wait_slot"], held_source_sha256=obj["held_source_sha256"],
                 wait_line_sha256=obj["wait_line_sha256"], wait_line=obj["wait_line"], completion_return=obj["completion_return"],
                 thread_records=span["thread_records"], switch_out=obj["switch_out"], ready=obj["ready"], switch_in=obj["switch_in"],
                 qpc_frequency=hz, native_wait_qpc=[str(start), str(end)], rename_begin_qpc=str(rename),
-                wait_call_ticks=str(end-start), blocked_ticks=str(blocked), ready_queue_ticks=str(runnable),
-                off_cpu_ticks=str(switched_in-switched_out), outside_selected_span_ticks=str(end-start-(switched_in-switched_out)),
-                blocked_before_rename_ticks=[str(rename-switched_out-hi), str(rename-switched_out-lo)],
-                rename_to_ready_ticks=[str(readied+lo-rename), str(readied+hi-rename)])
+                wait_call_ticks=str(elapsed), blocked_ticks=str(blocked), ready_queue_ticks=str(runnable), off_cpu_ticks=str(off_cpu),
+                outside_selected_span_tick_bounds=list(map(str, outside)),
+                outside_selected_span_ticks=str(outside[0]) if outside[0] == outside[1] else None,
+                blocked_before_rename_ticks=[str(rename-switched_out-hi), str(rename-switched_out-lo)] if splits else None,
+                rename_to_ready_ticks=[str(readied+lo-rename), str(readied+hi-rename)] if splits else None)
 
 
 def measure(ctx, report, runtime, etl, pin, size, native, work, files):

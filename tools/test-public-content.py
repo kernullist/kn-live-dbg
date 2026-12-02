@@ -125,6 +125,7 @@ class PublicContentTests(unittest.TestCase):
                      dict(wait_latency_status="measured"), dict(native_wait_qpc=["2", "15"]), dict(outside_selected_span_ticks="2"),
                      dict(blocked_before_rename_ticks=["3", "4"]), dict(rename_to_ready_ticks=["2", "3"]),
                      dict(ready_queue_ticks="1"), dict(wait_call_ticks="8"), dict(native_page=None, sdk_query=None, interval=None),
+                     dict(outside_selected_span_tick_bounds=["8", "10"]),
                      dict(schema="kn.io_rename_trace_held_ready_functions.v1"), dict(event_ready_stack={}), dict(event_ready_functions={}),
                      dict(event_ready_stack_observed=True), dict(ke_set_event_frames=[]), dict(readying_actor=None), dict(signal_event_argument=None),
                      dict(ready_minus_entry_qpc="2"), dict(ready_inside_rename_for_all_marker_offsets=False),
