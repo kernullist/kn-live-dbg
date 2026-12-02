@@ -43,6 +43,7 @@ class MissingOriginal(FileNotFoundError):
         super().__init__(cause.errno, cause.strerror, None, getattr(cause, "winerror", None))
         self.role = role
         self.note = note
+        self.source_pins = {}
 
 
 def hold_original(files, stack, path, note=None):
@@ -58,6 +59,15 @@ def read_document(files, stack, path, pin, limit, note=None):
     raw = stream.read(limit+1)
     check(len(raw) <= limit and sha(raw) == pin, "capture extent or SHA-256 mismatch")
     return study.decode(raw)
+
+
+def original_trace(files, stack, folder, uid, note):
+    path = folder/("scheduler-"+uid.hex+".etl")
+    stream = hold_original(files, stack, path, note)
+    size = os.fstat(stream.fileno()).st_size
+    pin = note["etl_sha256"]
+    check(outputs_safe(sys.argv[1:], stream) and 0 < size <= MAX_ETL and file_hash(stream) == pin, "trace extent, pin or alias invalid")
+    return path, pin, stream, size
 
 
 def stack_inputs(args, files, stack, parents):
@@ -262,6 +272,13 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                           wait_latency=dict(status="original_capture_unavailable", native_reader=None, native_page=None, sdk_query=None, interval=None))
         reason = "rename_capture_missing"
         ctx = None
+        admitted_trace = missing_trace = None
+        if source_stack is not None and note["etl_sha256"]:
+            try:
+                admitted_trace = original_trace(files, originals, folder, uid, note)
+            except MissingOriginal as error:
+                # Keep checking the independent native capture when its ETL is absent.
+                missing_trace = error
         if note["capture_sha256"]:
             package = read_document(files, originals, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT, note)
             live, ctx = proof.context(package, note["capture_sha256"], driver=with_driver)
@@ -291,11 +308,10 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
             if ctx is not None and note["etl_sha256"]:
                 check(note["exe_sha256"] == study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])["collector_sha256"],
                       "collector identity differs")
-                etl = folder/("scheduler-"+uid.hex+".etl")
-                trace = hold_original(files, originals, etl, note)
-                pin = note["etl_sha256"]
-                size = os.fstat(trace.fileno()).st_size
-                check(outputs_safe(sys.argv[1:], trace) and 0 < size <= MAX_ETL and file_hash(trace) == pin, "trace extent, pin or alias invalid")
+                if missing_trace is None:
+                    admitted_trace = admitted_trace or original_trace(files, originals, folder, uid, note)
+            if ctx is not None and admitted_trace is not None:
+                etl, pin, trace, size = admitted_trace
                 work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 measure_thread = runpy.run_path(str(HERE/"measure-scheduler-waits.py"))["measure_thread"]
                 def compare(path, source_pin, length, target):
@@ -334,6 +350,11 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                         report["event_ready_functions"] = event_functions(report)
                     check(file_hash(merged_file) == merge_pin, "merged trace changed during replay")
                 check(file_hash(trace) == pin, "trace changed during replay")
+        if missing_trace is not None:
+            if ctx is not None:
+                missing_trace.source_pins.update(journal_sha256=ctx["journal_sha256"],
+                                                 held_source_sha256=(report["held_wait_objects"] or {}).get("source_sha256"))
+            raise missing_trace
         report["relation"] = reason
         matched = reason == "kernel_wait_and_request_observed"
         if note["schema"] == proof.STACK_SESSION:
@@ -438,6 +459,7 @@ def compare_runs(args):
                     unavailable = dict(status="original_unavailable", missing_original=error.role, session_sha256=pin)
                     if error.note is not None:
                         unavailable.update({k: error.note[k] for k in ("owner_sha256", "etl_sha256", "capture_sha256", "start_win32")})
+                    unavailable.update(error.source_pins)
                     sides[selection] = unavailable
             return sides[selection]
 

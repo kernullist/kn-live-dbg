@@ -1892,8 +1892,10 @@ cause for a change.
 A reused recording disqualifies every pairing that uses it. The report
 retains missing originals, denied measurements and mismatched settings.
 Exit 0 means every pair supplied the core timings. Exit 1 retains an
-incomplete comparison or reports a changed comparison digest. Exit 2 reports
-invalid inputs such as a bad source pin. [Validation](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
+incomplete comparison or reports a changed comparison digest. After verifying
+the session and owner, the command checks any declared ETL even when the
+native capture is missing. Exit 2 reports invalid inputs such as a bad
+source pin. [Validation](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
 
 #### Identify functions on the recorded directory wait stack
 

@@ -225,6 +225,10 @@ def exercise(folder, common, denied):
     check(missing["status"] == "original_unavailable" and missing["missing_original"] == ("rename" if denied else "etl") and
           missing["capture_sha256"] == pin(b[0]/"rename.json") and incomplete["compared_pairs"] == 0,
           "missing source member or its pin was lost")
+    if not denied:
+        complete = result["pairs"][0]["candidate"]
+        check(all(missing[k] and missing[k] == complete[k] for k in ("journal_sha256", "held_source_sha256")),
+              "missing ETL hid an already verified original")
     collision = folder/"must-not-publish.json"
     def rejected(arguments, **streams):
         child = subprocess.run(arguments, stdout=streams.get("stdout", subprocess.PIPE), stderr=streams.get("stderr", subprocess.PIPE), timeout=120)
@@ -244,6 +248,23 @@ def exercise(folder, common, denied):
     foreign_member = a[0]/("rename.json" if denied else next(a[0].glob("scheduler-*.etl")).name)
     os.link(foreign_member, missing_path)
     rejected([*compare, "--pair", *a, clone, b[1], "--output", collision])
+
+    # A session may have closed its trace without retaining a native capture.
+    # Exercise admission separately from timing on that explicitly partial plan.
+    interrupted = folder/"no-native-capture"
+    interrupted.mkdir()
+    session = json.loads((b[0]/"session.json").read_bytes())
+    session.update(start_win32=0, capture_sha256=None, etl_sha256=session["etl_sha256"] or "1"*64)
+    (interrupted/"session.json").write_text(json.dumps(session), encoding="utf-8")
+    os.link(b[0]/"owner.json", interrupted/"owner.json")
+    selection = (interrupted, pin(interrupted/"session.json"))
+    _, _, missing_trace = write("missing-trace-without-native-capture", [(a, selection)], 1)
+    check(missing_trace["pairs"][0]["candidate"]["missing_original"] == "etl", "declared ETL was skipped")
+    (interrupted/("scheduler-"+session["session_id"]+".etl")).write_bytes(b"incomplete test capture")
+    rejected([*compare, "--pair", *a, *selection, "--output", collision])
+    session["capture_sha256"] = pin(b[0]/"rename.json")
+    (interrupted/"session.json").write_text(json.dumps(session), encoding="utf-8")
+    rejected([*compare, "--pair", *a, interrupted, pin(interrupted/"session.json"), "--output", collision])
     for source, channel in ((a[0]/"session.json", "stdout"), (b[0]/"rename.json", "stderr")):
         original_pin = pin(source)
         alias = folder/("alias-"+source.name)
