@@ -14,6 +14,7 @@ import io_rename_evidence as rename
 import io_rename_trace_evidence as proof
 import io_wait_study as study
 from io_wait_objects import CAPTURES as OBJECT_CAPTURES, selected_at_dispatch
+from io_rename_event_stack import event_functions, recorded_wake
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
 from io_rename_stack_builds import select_frames
@@ -145,13 +146,15 @@ def correlate(note, live, ctx, report, query, measure):
                 pairs.append((row, page))
     if submissions is not None:
         report["kernel_manifest_request"] = proof.manifest_packets(note, ctx, binding, pairs, submissions)
-    if note["schema"] == proof.STACK_SESSION and note["ready_stack_win32"] == 0 and wake["span"]:
+    if note["schema"] in proof.READY_SESSIONS and note["ready_stack_win32"] == 0 and wake["span"]:
         ordinal = wake["span"]["ready"]
         page, report["wait_stack_reader"] = query(["--ready-stack", str(ordinal)], mode="--etl-switches")
         if page:
             check(page["schema"] == "kn.etl_ready_stack.v1" and page["requested_ready_record"] == ordinal,
                   "wrong ReadyThread stack page")
-            report["wait_stack"] = proof.stack_at_wait(page, wake["span"], ctx, report["kernel_manifest_request"])
+            report["wait_stack"] = proof.stack_at_wait(page, wake["span"], ctx, report.get("kernel_manifest_request"))
+            if note["schema"] == proof.OBJECT_READY_SESSION:
+                report["wait_stack"]["source_cpu_context"] = page["source_cpu_context"]
     status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)
     if packet and wake["span"]:
@@ -198,12 +201,13 @@ def replay(args, folder):
                       run_relation=None, run_evidence=None, index_reader=None, index_coverage=None, scheduler_readers=[],
                       kernel_wait=None, directory_notifications=[], directory_readers=[], kernel_request=None,
                       completion_and_ready_context=None, kernel_dispatcher_object=None, kernel_signaling_thread=None)
-        if note["schema"] == proof.STACK_SESSION:
+        joint = note["schema"] == proof.OBJECT_READY_SESSION
+        if note["schema"] in proof.READY_SESSIONS:
             report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
                           wait_stack_reader=None, wait_stack=None)
         with_driver = note["schema"] in proof.DRIVER_SESSIONS
         with_results = note["schema"] in proof.RESULT_SESSIONS
-        with_objects = note["schema"] == proof.OBJECT_SESSION
+        with_objects = note["schema"] in proof.OBJECT_SESSIONS
         if with_driver:
             report.update(schema=proof.PREFIX+"_driver_comparison.v1", notification_api=note["notification_api"], driver_notifications=None)
         if args.driver_terminals:
@@ -214,13 +218,17 @@ def replay(args, folder):
                           driver_terminals=None, dispatch_result_pairs=None)
         if with_objects:
             report.update(schema=proof.PREFIX+"_held_objects.v1", held_wait_objects=None)
+        if joint:
+            report.update(schema=proof.PREFIX+"_held_ready.v1", event_ready_stack=None)
         check(args.stack_build_etl or not (args.stack_image or args.stack_pdb), "wait references require a build ETL")
         if args.stack_build_etl:
-            check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
+            check(note["schema"] in proof.READY_SESSIONS, "build ETL requires a ReadyThread stack capture")
             supplemental, references, symbols, pins = stack_inputs(args, files, stack, parents)
             check(supplemental[1] != note["etl_sha256"], "expected a separate image-ID merge of the original ETL")
             report.update(schema=proof.PREFIX+"_stack_functions.v1", merged_etl_sha256=supplemental[1],
                           stack_references=pins, stack_functions=None)
+            if joint:
+                report.update(schema=proof.PREFIX+"_held_ready_functions.v1", event_ready_functions=None)
         reason = "rename_capture_missing"
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
@@ -263,21 +271,32 @@ def replay(args, folder):
                         return read_page(exe, image, path, source_pin, arguments, files, work, mode)
                     def measure(root):
                         return measure_thread(exe, image, path, source_pin, length, root, files, work, 64, 16, dispatch=True)
-                    return correlate(note, live, ctx, target, query, measure)
+                    relation = correlate(note, live, ctx, target, query, measure)
+                    if with_results:
+                        from io_rename_terminals import dispatch_result_pairs
+                        target["dispatch_result_pairs"] = dispatch_result_pairs(ctx, target["driver_notifications"], target["directory_results"],
+                                                                               target["driver_terminals"])
+                    if with_objects:
+                        target["kernel_dispatcher_object"] = selected_at_dispatch(ctx, target)
+                        if target["kernel_dispatcher_object"]:
+                            relation = "kernel_wait_and_retained_event_observed"
+                    if joint:
+                        target["event_ready_stack"] = recorded_wake(target, ctx)
+                        if target["event_ready_stack"]:
+                            relation = "retained_event_and_ready_stack_observed"
+                    return relation
                 reason = compare(etl, pin, size, report)
-                if with_results:
-                    from io_rename_terminals import dispatch_result_pairs
-                    report["dispatch_result_pairs"] = dispatch_result_pairs(ctx, report["driver_notifications"], report["directory_results"],
-                                                                         report["driver_terminals"])
-                if with_objects:
-                    report["kernel_dispatcher_object"] = selected_at_dispatch(ctx, report)
-                    if report["kernel_dispatcher_object"]:
-                        reason = "kernel_wait_and_retained_event_observed"
                 if args.stack_build_etl and report["wait_stack"]:
                     path, merge_pin, merged_file, length = supplemental
                     other = dict(directory_readers=[], wait_stack=None, kernel_manifest_request=None)
+                    if joint:
+                        other.update(held_wait_objects=report["held_wait_objects"], directory_results=report["directory_results"],
+                                     native_wait_line=report["native_wait_line"], kernel_wait=None, run_relation=None,
+                                     driver_notifications=None, driver_terminals=None)
                     compare(path, merge_pin, length, other)
                     report["stack_functions"] = select_frames(report, other, references, symbols)
+                    if joint:
+                        report["event_ready_functions"] = event_functions(report)
                     check(file_hash(merged_file) == merge_pin, "merged trace changed during replay")
                 check(file_hash(trace) == pin, "trace changed during replay")
         report["relation"] = reason
@@ -288,8 +307,6 @@ def replay(args, folder):
             completion = witness.get("manifest_completion") or {}
             matched = (witness.get("status") == "matched_inline_stack" and
                        completion.get("order") in ("completion_before_ready", "completion_after_ready", "same_qpc"))
-        if args.stack_build_etl:
-            matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
         if with_driver:
             matched = (report["driver_notifications"] or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS
         if with_results:
@@ -300,6 +317,13 @@ def replay(args, folder):
             matched = matched and (report["driver_terminals"] or {}).get("status") == "both_file_terminals_observed"
         if with_objects:
             matched = matched and report["kernel_dispatcher_object"] is not None
+        if joint:
+            matched = matched and report["event_ready_stack"] is not None
+        if args.stack_build_etl:
+            built = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
+            matched = matched and built if joint else built
+            if joint and args.stack_image:
+                matched = matched and report["event_ready_functions"] is not None
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -319,6 +343,8 @@ def replay(args, folder):
         receipt["completion_port_status"] = (report["directory_results"] or {}).get("port_status")
     if with_objects:
         receipt["held_wait_object_status"] = (report["held_wait_objects"] or {}).get("status")
+    if joint:
+        receipt["event_ready_stack_observed"] = report["event_ready_stack"] is not None
     return receipt, int(not matched or state == "mismatch")
 
 
@@ -348,7 +374,7 @@ def main():
     new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
     capture_plan = new.add_mutually_exclusive_group()
     capture_plan.add_argument("--ready-stack", action="store_true",
-                     help="record ReadyThread stacks for the controlled basic notification wait")
+                     help="record ReadyThread stacks for the basic wait or combine with --wait-objects for either notification API")
     capture_plan.add_argument("--driver-notify", action="store_true",
                               help="record driver dispatch and completion events for the two watched directories")
     new.add_argument("--wait-objects", action="store_true",

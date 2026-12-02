@@ -1785,6 +1785,26 @@ arguments require a separate observation. For just the two-process measurement,
 use `tools/measure-directory-rename.py capture --wait-objects` with `--exe`,
 `--exe-sha256` and a new `--output` file. [Validation](VALIDATION.md#retained-events-in-controlled-directory-waits)
 
+#### Trace the thread that readied the directory issuer
+
+Add `--ready-stack --wait-objects` to the same capture command. Either
+notification API and either terminal source can be used. Windows receives one
+stack configuration containing both ReadyThread and driver dispatch. A second
+configuration call would replace the first list. [Windows stack configuration](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-tracesetinformation)
+
+Replay locates one inline stack at the ReadyThread record for the selected
+event and reports where it falls relative to the matching driver's completion
+entry and return. The rename caller is identified as the readying thread only
+when its retained lifetime, stack identity, CPU switches, thread boundaries
+and ReadyThread flags agree. A matching stack in DPC context leaves this thread
+field empty. Plain replay returns 1 if the event or stack cannot be linked.
+[ReadyThread fields](https://learn.microsoft.com/en-us/windows/win32/etw/readythread)
+
+Use the image-ID merge and reference options below to name the sampled functions
+for that event. A merge must reproduce the original driver records for both
+request generations. The comparison reports any verified `KeSetEvent` frame
+and leaves its event argument unassigned. [Windows stack record fields](https://learn.microsoft.com/en-us/windows/win32/etw/stackwalk-event)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

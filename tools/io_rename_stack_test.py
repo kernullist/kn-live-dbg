@@ -24,9 +24,16 @@ def check_pairing(raw, require):
         return select_frames(first, second, {}, {})
     base = compare(raw, raw)
     require(base["original_ready"] == base["merged_ready"] and base["frames"], "original wait did not match itself")
+    if "event_ready_stack" in raw:
+        records = raw["driver_notifications"]["driver_page"]["driver_records"]
+        ordinal = raw["dispatch_result_pairs"][1]["completion_return"]
+        pos = next(i for i, row in enumerate(records) if row["event"]["record_ordinal"] == ordinal)
+        completion = ("driver_notifications", "driver_page", "driver_records", pos, "event")
+    else:
+        completion = ("kernel_manifest_request", "requests", 1, "completion")
     for path, key, value, reason in (
             (("run_evidence", "open_record"), "payload_sha256", None, "merged_wait_unqualified"),
-            (("kernel_manifest_request", "requests", 1, "completion"), "payload_sha256", "0"*64, "original_records_differ"),
+            (completion, "payload_sha256", "0"*64, "original_records_differ"),
             (("wait_stack", "ready"), "cpu", -1, "original_records_differ"),
             (("wait_stack", "stack", "stack_records", 0), "stack_payload_sha256", "0"*64, "original_records_differ"),
             (("wait_stack", "stack", "stack_records", 0), "frame_count", 0, "merged_wait_unqualified"),
@@ -102,7 +109,7 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
         print("frame evidence", dict(Counter(r["status"] for r in proof.get("frames", []))), flush=True)
         require(proof.get("status") == receipt["stack_function_status"] == "bounded_function_names" and page["wait_stack"] == raw["wait_stack"] and
                 receipt["report_sha256"] == pin(output), "no bounded functions for the original wait")
-        replay = json.loads(run([*query, "--check-report", pin(output)], (0, 1)))
+        replay = json.loads(run([*query, "--check-report", pin(output)], (0,) if "event_ready_stack" in raw else (0, 1)))
         if replay["status"] != "matched":
             second = folder/"function-replay-check.json"
             run([*query, "--output", second], (0, 1))
@@ -129,6 +136,16 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
         print("bounded names verified by DIA", len(named), "kernel", sum(r["leaf"] == "ntoskrnl.exe" for r in named),
               "NTFS", sum(r["leaf"] == "ntfs.sys" for r in named), "known wait frames",
               [r["function_name"] for r in named if r["function_name"] in public_names], flush=True)
+        if "event_ready_stack" in raw:
+            from io_rename_event_stack import event_functions
+            attribution = page["event_ready_functions"]
+            require(page["event_ready_stack"] == raw["event_ready_stack"] and attribution == event_functions(page) and attribution and
+                    attribution["generation"] == slot and attribution["signal_event_argument"] is None and page["kernel_signaling_thread"] is None and
+                    attribution["named_frames"] == [dict(frame_index=r["frame_index"], image=r["leaf"], name=r["function_name"]) for r in named],
+                    "named frames disagree with the selected event or source stack")
+            for field in ("original_ready", "original_stack_record", "stack_payload_sha256"):
+                require(event_functions(dict(page, stack_functions=dict(proof, **{field: None}))) is None, "crossed stack supplied function names")
+            print("retained event function frames", len(named), "KeSetEvent frames", len(attribution["ke_set_event_frames"]), flush=True)
     cli, _, _ = selected[0]
     folder, raw = trials[0]
     note = json.loads((folder/"session.json").read_bytes())
@@ -139,9 +156,11 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
     _, foreign, foreign_pin = selected[1]
     dest = base/"other-build-trace.json"
     run([*cli, "--stack-build-etl", foreign, foreign_pin, "--output", dest], (1,))
-    foreign_result = json.loads(dest.read_bytes())["stack_functions"]
+    foreign_page = json.loads(dest.read_bytes())
+    foreign_result = foreign_page["stack_functions"]
     require(foreign_result and not foreign_result["frames"] and foreign_result["status"] != "paired_image_builds",
             "foreign merged trace supplied build evidence")
+    require(foreign_page.get("event_ready_functions") is None, "foreign merge supplied functions for an event")
     wrong = base/"wrong-build-hash.json"
     run([*cli, "--stack-build-etl", foreign, "0"*64, "--output", wrong], (2,))
     require(not wrong.exists(), "report published for a wrong merge digest")

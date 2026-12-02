@@ -984,6 +984,8 @@ Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정�
 
 Windows Server 2025에서 두 API와 두 슬롯을 이벤트·완료 포트 모드로 각각 측정했다. 8회 모두 대기 중인 두 객체가 비신호 상태였고, 이름 변경 뒤 원래 대기가 선택한 이벤트가 같은 실행의 스케줄러 전환 및 해당 요청의 드라이버 완료 기록과 일치했다. 이벤트 16개의 동일성과 8번의 대기 선택을 확인했다. 신호를 보낸 루틴을 식별하려면 같은 객체에 대한 신호 호출 근거가 더 필요하다. [서버 검증 기록](https://github.com/kernullist/kn-live-dbg/actions/runs/46952911851)
 
+`--ready-stack --wait-objects`는 같은 실행에서 선택된 이벤트를 발행 스레드의 ReadyThread 스택과 연결한다. 이름을 바꾼 스레드가 실제로 해당 CPU에서 실행 중이었는지 앞뒤 문맥 전환, 스레드 수명, 스택의 PID·TID와 DPC 플래그로 검증한다. 커널 스택의 이름을 판독할 때에는 원본과 이미지 식별 정보를 추가한 사본에서 두 요청의 드라이버 레코드도 대조한다. 스택에서 관측한 함수와 해당 함수에 실제로 전달된 이벤트 인자는 별도 근거로 기록한다. [같은 실행의 대기 이벤트와 호출 스택](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

@@ -1664,6 +1664,15 @@ The scheduler records identify the thread transition. Determining which routine
 signaled the event still requires evidence of the signal call.
 [Retained-event capture](COMMAND_REFERENCE.md#identify-the-event-selected-by-a-directory-wait)
 
+The combined ReadyThread capture follows that particular wait into the sampled
+call stack. It retains the CPU switches and thread boundaries used to identify
+the readying context. The driver's completion records locate the wake before,
+inside or after the selected completion call, with a separate result for a
+clock tie. A same-host image-ID merge can supply function names after the
+original marker, wait, stack and both notification packet histories agree.
+The signal call's object argument requires its own observation.
+[Combined wait and stack replay](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

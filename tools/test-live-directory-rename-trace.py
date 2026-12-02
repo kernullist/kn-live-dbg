@@ -229,7 +229,7 @@ def check_typed(typed, etl, note, ctx, index, report):
     return len(decoded)
 
 
-def check_wait_stack(exe, typed, etl, note, ctx, report):
+def check_wait_stack(exe, typed, etl, note, ctx, report, *, require_manifest=True):
     evidence = report["wait_stack"] or {}
     stack = evidence.get("stack") or {}
     rows = stack.get("stack_records", [])
@@ -250,20 +250,21 @@ def check_wait_stack(exe, typed, etl, note, ctx, report):
     raw = run([exe, "--etl-switches", etl, "--sha256", note["etl_sha256"], "--ready-stack", str(span["ready"])])
     page = json.loads(raw)
     require(page["ready_stack"] == stack and page["selected_ready"] == ready, "standalone stack evidence differs")
-    packets = report["kernel_manifest_request"]
+    packets = report.get("kernel_manifest_request") or {}
     terminal = evidence["manifest_completion"]
-    require(packets["status"] == "completed_directory_notification" and terminal and terminal["generation"] == ctx["selected_generation"],
-            "missing selected manifest completion")
-    end, = [r["completion"] for r in packets["requests"] if r["generation"] == ctx["selected_generation"]]
-    require(all(terminal[k] == end[k] for k in ("payload_sha256", "record_ordinal", "raw_timestamp")) and
-            int(terminal["ready_minus_completion_qpc"]) == int(ready["raw_timestamp"])-int(end["raw_timestamp"]) and
-            terminal["order"] in ("completion_before_ready", "completion_after_ready", "same_qpc"),
-            "missing selected manifest completion or contradictory ordering")
+    if require_manifest or terminal or packets.get("status") == "completed_directory_notification":
+        require(packets.get("status") == "completed_directory_notification" and terminal and terminal["generation"] == ctx["selected_generation"],
+                "missing selected manifest completion")
+        end, = [r["completion"] for r in packets["requests"] if r["generation"] == ctx["selected_generation"]]
+        require(all(terminal[k] == end[k] for k in ("payload_sha256", "record_ordinal", "raw_timestamp")) and
+                int(terminal["ready_minus_completion_qpc"]) == int(ready["raw_timestamp"])-int(end["raw_timestamp"]) and
+                terminal["order"] in ("completion_before_ready", "completion_after_ready", "same_qpc"),
+                "missing selected manifest completion or contradictory ordering")
     images = [f["image"] for r in rows for f in r["frames"] if f["image"]]
     leaves = [(image["leaf"] or "").lower() for image in images]
     print("independent stack payloads", len(rows), "mapped frames", len(images),
           "stack context matches rename caller", evidence["stack_context_matches_rename_caller"],
-          "selected manifest end", terminal["order"], "ready minus end QPC", terminal["ready_minus_completion_qpc"], flush=True)
+          "selected manifest end", (terminal or {}).get("order"), "ready minus end QPC", (terminal or {}).get("ready_minus_completion_qpc"), flush=True)
     print("mapped ntoskrnl frames", leaves.count("ntoskrnl.exe"), "ntfs frames", leaves.count("ntfs.sys"),
           "frames with paired build records", sum(image["build_relation"] == "paired_merge_build" for image in images), flush=True)
     require(stack_at_wait(dict(page, status="partial"), span, ctx, packets)["stack"] is None, "partial source accepted")
@@ -452,7 +453,8 @@ def cross_run(base, trials, exe):
     report = json.loads(report_path.read_bytes())
     require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
             not report.get("kernel_manifest_request") and report["kernel_wait"] is None and report["kernel_rename"] is None and
-            report.get("wait_stack") is None and report.get("driver_notifications") is None and report.get("kernel_dispatcher_object") is None,
+            report.get("wait_stack") is None and report.get("driver_notifications") is None and report.get("kernel_dispatcher_object") is None and
+            report.get("event_ready_stack") is None,
             "kernel evidence accepted from another run")
     note["etl_sha256"] = "0"*64
     data = encoded(note)

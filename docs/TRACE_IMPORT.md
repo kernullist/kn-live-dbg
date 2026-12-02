@@ -1618,6 +1618,13 @@ wait-line digests to the scheduler record ordinals and the matching driver
 completion. Importing the ETL alone supplies only the recorded kernel events.
 [Retained wait inputs](COMMAND_REFERENCE.md#identify-the-event-selected-by-a-directory-wait)
 
+With `--ready-stack --wait-objects`, the original and the image-ID merge can
+use different record ordinals. Replay compares each generation's driver payload
+digests, opcodes, CPUs and QPC values as well as the marker and wake evidence.
+It accepts function names only for the selected event's original stack. The
+report retains the source CPU switches even if attribution to a thread fails.
+[Combined trace](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
+
 ### Hard faults and reads during a thread activity
 
 `--fault-io` compares each timed hard fault with each pending disk read

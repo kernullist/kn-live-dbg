@@ -12,6 +12,7 @@ on:
           - directory-driver
           - directory-terminals
           - directory-wait-objects
+          - directory-event-stacks
 
 permissions:
   contents: read
@@ -94,4 +95,11 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-directory-driver-notify.py --check-wait-objects --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          exit $LASTEXITCODE
+
+      - name: Trace the readying context and functions for the selected directory event
+        if: inputs.workload == 'directory-event-stacks'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-driver-notify.py --check-event-stacks --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

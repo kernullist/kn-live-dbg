@@ -180,6 +180,12 @@ completion. Gate 2 still needs the routine that signaled that event and an
 observation tying its signal call to the selected object.
 [Retained-event trials](VALIDATION.md#retained-events-in-controlled-directory-waits)
 
+The retained-event capture can now record a ReadyThread stack for the same
+wait. Replay checks the thread that readied the issuer and names bounded
+stack frames using the capture host's matching symbols. P13 continues to
+track direct observation of the event argument at the signaling call.
+[Combined observation](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

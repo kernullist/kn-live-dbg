@@ -12,7 +12,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
+from io_rename_trace_evidence import (DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBJECT_READY_FLAGS,
+                                      OBJECT_READY_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note)
 from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
@@ -88,22 +89,31 @@ def check_results(package, report, source, slot, api):
     require(compare(bad, lines, slot)["port_status"] != res["port_status"], "failed port association accepted")
 
 
-def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None, objects=False):
+def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mode=None, objects=False, ready_stack=False):
     folder = base/(api+"-"+str(slot))
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
     options = ["--terminal-source", source_mode] if source_mode else []
     if objects and source_mode == "event":
         options = []  # The held-object plan defaults to the original event result.
+    if ready_stack:
+        options.append("--ready-stack")
     mode = "--wait-objects" if objects else "--driver-notify"
     receipt = run([*cli, "capture", *shared, mode, *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
                   (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
-    schema = OBJECT_SESSION if objects else RESULT_SESSION if source_mode else DRIVER_SESSION
+    if ready_stack:
+        try:
+            validate_note(dict(note, ready_stack_win32=87, driver_stack_win32=0))
+        except ValueError:
+            pass
+        else:
+            raise ValueError("divergent results for one stack configuration accepted")
+    schema = OBJECT_READY_SESSION if ready_stack else OBJECT_SESSION if objects else RESULT_SESSION if source_mode else DRIVER_SESSION
     require(pin(folder/"session.json") == receipt["session_sha256"] and note["schema"] == schema and
             note.get("terminal_source") == source_mode and
-            note["enable_flags"] == DRIVER_FLAGS and note["notification_api"] == api, "capture plan mismatch")
+            note["enable_flags"] == (OBJECT_READY_FLAGS if ready_stack else DRIVER_FLAGS) and note["notification_api"] == api, "capture plan mismatch")
     cases = note["watched_directories"]
     require(len(cases) == 2 and all(d["identity"]["id_win32"] == d["identity"]["name_win32"] == 0 for d in cases) and
             cases[0]["identity"]["file_id_info_hex"] != cases[1]["identity"]["file_id_info_hex"], "directory identity missing")
@@ -126,7 +136,8 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
     if objects:
         from directory_wait_object_checks import check_objects
         require(written["held_wait_object_status"] == "both_dispatcher_events_observed" and
-                report["schema"] == "kn.io_rename_trace_held_objects.v1", "wrong retained event comparison")
+                report["schema"] == ("kn.io_rename_trace_held_ready.v1" if ready_stack else "kn.io_rename_trace_held_objects.v1"),
+                "wrong retained event comparison")
         check_objects(package, report, live, slot)
     if denied:
         require(note["start_win32"] == 5 and report["run_evidence"] is None and not list(folder.glob("*.etl")), "denied capture has kernel evidence")
@@ -136,6 +147,9 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
         if objects:
             require(report["kernel_dispatcher_object"] is None and report["kernel_signaling_thread"] is None, "denied scheduler link")
             run([*query, "--check-report", pin(output)], (1,))
+        if ready_stack:
+            require(note["ready_stack_win32"] is note["driver_stack_win32"] is None and report["event_ready_stack"] is None and
+                    report["wait_stack"] is None and written["event_ready_stack_observed"] is False, "denied trace supplied a stack")
         print(api, "slot", slot, "StartTrace Win32 5, retained notification bytes", ctx["returned"], flush=True)
         return True
     counters = note["cleanup"] or {}
@@ -146,7 +160,7 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
     source = folder/("scheduler-"+note["session_id"]+".etl")
     marks = report["run_evidence"]
     selector = "--notify-driver-terminals" if terminals else "--notify-driver-records"
-    page = run([typed, source, selector, str(ctx["issuer"]["tid"]),
+    page = run([typed_reader, source, selector, str(ctx["issuer"]["tid"]),
                 marks["open_record"]["raw_timestamp"], marks["close_record"]["raw_timestamp"]])
     schema = "kn.traceevent_directory_driver_terminals.v1" if terminals else "kn.traceevent_directory_driver.v2"
     require(page["schema"] == schema, "unexpected independent records")
@@ -236,6 +250,10 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
         if ((int(right["raw_timestamp"]), right["outgoing_tid"]) if right else (0, 0)) != (t["After"], t["Out"]):
             return False
     expected = "kernel_wait_and_retained_event_observed" if objects else "kernel_wait_and_driver_dispatch_observed"
+    if ready_stack:
+        expected = "retained_event_and_ready_stack_observed"
+        print("joint wake", (report.get("wait_stack") or {}).get("status"), "retained selection", bool(report.get("kernel_dispatcher_object")),
+              "driver status", driver["status"], "ready stack linked", written["event_ready_stack_observed"], flush=True)
     if (driver["status"] not in OBSERVED_DRIVER_PACKETS or written["relation"] != expected or
             not all(any(c["issuer_context"] != "between_issuer_switches" for c in w["calls"]) and
                     w["returned_completion"] and w["returned_completion"]["routine_records"] for w in driver["watched_requests"])):
@@ -284,6 +302,11 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
         if objects:
             from directory_wait_object_checks import check_link
             check_link(ctx, report, slot)
+        if ready_stack:
+            from directory_wait_object_checks import check_event_stack
+            check_stack = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["check_wait_stack"]
+            check_stack(exe, typed_reader, source, note, ctx, report, require_manifest=False)
+            check_event_stack(ctx, report, slot)
         run([*query, "--check-report", pin(output)])
         return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
@@ -298,20 +321,36 @@ def main():
     modes.add_argument("--check-terminals", action="store_true")
     modes.add_argument("--check-results", action="store_true")
     modes.add_argument("--check-wait-objects", action="store_true")
+    modes.add_argument("--check-event-stacks", action="store_true")
     args = p.parse_args()
+    if args.check_event_stacks:
+        from directory_wait_object_checks import check_stack_setup
+        check_stack_setup()
     exe, typed = (x.resolve(strict=True) for x in (args.exe, args.typed))
     with tempfile.TemporaryDirectory() as tmp:
-        results_mode = args.check_results or args.check_wait_objects
+        objects = args.check_wait_objects or args.check_event_stacks
+        results_mode = args.check_results or objects
+        symbol_cache = None
         for source in (("event", "port") if results_mode else (None,)):
             base = Path(tmp)/(source or "driver")
             base.mkdir()
-            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or results_mode, source, args.check_wait_objects)
+            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or results_mode, source, objects, args.check_event_stacks)
                        for api in ("extended", "basic") for slot in (1, 2)]
             require(all(results), "driver dispatch or requested terminal evidence unavailable for one or more watched directories")
             if not args.expect_denied:
                 cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
                 cross(base, [(base/("extended-"+str(slot)), None) for slot in (1, 2)], exe)
                 print("Foreign capture and wrong ETL digest controls passed.", flush=True)
+                if args.check_event_stacks:
+                    from io_rename_stack_test import validate
+                    raw_run = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["run"]
+                    for api in ("basic", "extended"):
+                        folders = [base/(api+"-"+str(slot)) for slot in (1, 2)]
+                        trials = [(f, json.loads((f/"comparison.json").read_bytes())) for f in folders]
+                        work = base/(api+"-functions")
+                        work.mkdir()
+                        validate(work, trials, exe, typed, symbol_cache, raw_run, require)
+                        symbol_cache = symbol_cache or work/"symbols"
 
 
 if __name__ == "__main__":

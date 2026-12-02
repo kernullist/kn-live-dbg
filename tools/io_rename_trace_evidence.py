@@ -16,7 +16,11 @@ ORIGINAL_DRIVER_SESSION = PREFIX + "_driver_session.v1"
 DRIVER_SESSION = PREFIX + "_driver_session.v2"
 RESULT_SESSION = PREFIX + "_directory_results_session.v1"
 OBJECT_SESSION = PREFIX + "_held_objects_session.v1"
-RESULT_SESSIONS = (RESULT_SESSION, OBJECT_SESSION)
+OBJECT_READY_SESSION = PREFIX + "_held_ready_session.v1"
+OBJECT_READY_FLAGS = DRIVER_FLAGS | STACK_FLAGS
+OBJECT_SESSIONS = (OBJECT_SESSION, OBJECT_READY_SESSION)
+READY_SESSIONS = (STACK_SESSION, OBJECT_READY_SESSION)
+RESULT_SESSIONS = (RESULT_SESSION, *OBJECT_SESSIONS)
 DRIVER_SESSIONS = (DRIVER_SESSION, *RESULT_SESSIONS)
 OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
 
@@ -30,6 +34,9 @@ def closing_leaf(note):
             data.append(note["driver_stack_win32"])
             if note["schema"] in RESULT_SESSIONS:
                 data.append(note["terminal_source"])
+                if note["schema"] == OBJECT_READY_SESSION:
+                    data.append(note["ready_stack_win32"])
+                    return "end-" + sha(b"KnLiveDbg NTFS retained event ready stack v1\0" + encoded(data))
                 if note["schema"] == OBJECT_SESSION:
                     return "end-" + sha(b"KnLiveDbg NTFS retained events v1\0" + encoded(data))
                 return "end-" + sha(b"KnLiveDbg NTFS directory results v1\0" + encoded(data))
@@ -61,7 +68,7 @@ def source_names(names):
 
 def validate_note(note):
     check(type(note) is dict, "invalid rename session")
-    with_stack = note.get("schema") == STACK_SESSION
+    with_stack = note.get("schema") in READY_SESSIONS
     with_driver = note.get("schema") in (*DRIVER_SESSIONS, ORIGINAL_DRIVER_SESSION)
     results = note.get("schema") in RESULT_SESSIONS
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
@@ -70,7 +77,7 @@ def validate_note(note):
            (" terminal_source" if results else ""),
            "rename trace session")
     plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS,
-             RESULT_SESSION: DRIVER_FLAGS, OBJECT_SESSION: DRIVER_FLAGS}
+             RESULT_SESSION: DRIVER_FLAGS, OBJECT_SESSION: DRIVER_FLAGS, OBJECT_READY_SESSION: OBJECT_READY_FLAGS}
     check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
     if results:
         check(note["terminal_source"] in ("event", "port"), "invalid directory result source")
@@ -97,6 +104,8 @@ def validate_note(note):
     if with_stack and note["ready_stack_win32"] is not None:
         uint(note["ready_stack_win32"], 0xffffffff)
         check(not err, "stack collection configured without a session")
+    if note["schema"] == OBJECT_READY_SESSION:
+        check(note["ready_stack_win32"] == note["driver_stack_win32"], "combined stack setup results differ")
     if note["file_provider_win32"] is not None:
         uint(note["file_provider_win32"], 0xffffffff)
         check(not err, "file provider enabled without a session")

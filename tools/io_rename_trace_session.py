@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
+from io_rename_trace_evidence import (DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBJECT_READY_FLAGS,
+                                      OBJECT_READY_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf)
 from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
@@ -29,17 +30,19 @@ def enable_kernel_file(session):
     return enable(session.handle, ct.byref(provider), 1, 5, 0x860, 0, 5000, None)
 
 
-def enable_stack(session, provider, opcode):
+def enable_stacks(session, triggers):
     class ClassicEventId(ct.Structure):
         _fields_ = [("guid", ct.c_ubyte * 16), ("opcode", ct.c_ubyte), ("reserved", ct.c_ubyte * 7)]
 
-    event = ClassicEventId()
-    event.guid[:] = uuid.UUID(provider).bytes_le
-    event.opcode = opcode
+    events = (ClassicEventId * len(triggers))()
+    for event, (provider, opcode) in zip(events, triggers, strict=True):
+        event.guid[:] = uuid.UUID(provider).bytes_le
+        event.opcode = opcode
     configure = ct.WinDLL("advapi32").TraceSetInformation
     configure.restype = w.ULONG
     configure.argtypes = [ct.c_ulonglong, ct.c_int, ct.POINTER(ClassicEventId), w.ULONG]
-    return configure(session.handle, 3, ct.byref(event), ct.sizeof(event))  # TraceStackTracingInfo
+    # TraceStackTracingInfo replaces its previous list on every call.
+    return configure(session.handle, 3, events, ct.sizeof(events))
 
 
 def handle_names(files, handle):
@@ -88,10 +91,11 @@ def capture(args):
     with_objects = getattr(args, "wait_objects", False)
     with_driver = with_objects or getattr(args, "driver_notify", False)
     terminal = getattr(args, "terminal_source", None) or ("event" if with_objects else None)
-    check(not (with_driver and with_stack), "choose one additional capture plan")
+    joint = with_objects and with_stack
+    check(joint or not (with_driver and with_stack), "combined stacks require retained directory events")
     check(not terminal or (terminal in ("event", "port") and with_driver),
           "terminal results require a driver notification capture")
-    check(not with_stack or api == "basic", "ReadyThread stack comparison requires the basic notification API")
+    check(not with_stack or joint or api == "basic", "standalone ReadyThread stack comparison requires the basic notification API")
     check(api in ("basic", "extended"), "invalid notification API")
     check(1 <= args.wait_ms <= 30000 and args.slot in (1, 2), "invalid rename plan")
     files, clock = WindowsFiles(), Windows()
@@ -105,7 +109,8 @@ def capture(args):
         check(file_hash(image) == exe_pin, "collector SHA-256 mismatch")
         folder.mkdir()
         files.parents(stack, folder, parents)
-        session = Session(folder, uuid.uuid4(), DRIVER_FLAGS if with_driver else STACK_FLAGS if with_stack else FLAGS)
+        flags = OBJECT_READY_FLAGS if joint else DRIVER_FLAGS if with_driver else STACK_FLAGS if with_stack else FLAGS
+        session = Session(folder, uuid.uuid4(), flags)
         owner = save(folder/"owner.json", dict(schema=PREFIX+"_owner.v1", session_id=session.identity.hex))
         note = dict(schema=PREFIX+"_session.v1", session_id=session.identity.hex, owner_sha256=owner,
                     exe_sha256=exe_pin, enable_flags=session.enable_flags, actor_pid=os.getpid(), actor_tid=clock.tid(),
@@ -117,15 +122,20 @@ def capture(args):
             note.update(schema=DRIVER_SESSION, watched_directories=[], notification_api=api, driver_stack_win32=None)
         if terminal:
             note.update(schema=OBJECT_SESSION if with_objects else RESULT_SESSION, terminal_source=terminal)
+        if joint:
+            note["schema"] = OBJECT_READY_SESSION
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
                 note["file_provider_win32"] = enable_kernel_file(session)
+                triggers = {}
                 if with_stack:
-                    note["ready_stack_win32"] = enable_stack(session, "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 50)
+                    triggers["ready_stack_win32"] = ("3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 50)
                 if with_driver:
-                    note["driver_stack_win32"] = enable_stack(session, "3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c", 34)
+                    triggers["driver_stack_win32"] = ("3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c", 34)
+                if triggers:
+                    note.update(dict.fromkeys(triggers, enable_stacks(session, triggers.values())))
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
                                    notification_api=api, time_submission=with_driver, terminal_source=terminal,

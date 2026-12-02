@@ -4380,6 +4380,14 @@ successful copies, both of which closed. A 1 ms budget expired before the
 rename and produced a partial result. Swapping the observer sources between
 two genuine captures also withheld the selected object in both directions.
 
+### ReadyThread stacks for retained directory events
+
+On Windows 11 x64 build 28000, the combined capture ran both directory
+slots with both APIs and both terminal sources. All eight trials reproduced
+the selected event and the original terminal results. `StartTrace` returned
+Win32 5. Each replay returned 1 and withheld the scheduler link, stack and
+readying thread. [Combined capture test](../tools/test-directory-driver-notify.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

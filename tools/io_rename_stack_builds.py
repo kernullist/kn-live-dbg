@@ -17,27 +17,34 @@ def identity(image):
 
 def wait_sources(report):
     wait = report.get("wait_stack") or {}
-    packets = report.get("kernel_manifest_request") or {}
-    end = wait.get("manifest_completion") or {}
-    if (report.get("run_relation") != "same_run" or wait.get("status") != "matched_inline_stack" or
-            packets.get("status") != "completed_directory_notification" or
-            end.get("order") not in ("completion_before_ready", "completion_after_ready", "same_qpc")):
+    if report.get("run_relation") != "same_run" or wait.get("status") != "matched_inline_stack":
         return None
     records = wait["stack"]["stack_records"]
-    if len(records) != 1 or len(packets["requests"]) != 2:
+    if len(records) != 1:
         return None
     stack = records[0]
     digests = [stack["stack_payload_sha256"]]
     digests.extend(report["run_evidence"][k]["payload_sha256"] for k in ("open_record", "close_record"))
-    digests.extend(r[k]["payload_sha256"] for r in packets["requests"] for k in ("issue", "completion"))
+    if "event_ready_stack" in report:
+        from io_rename_event_stack import request_sources
+        requests = request_sources(report)
+        if requests is None:
+            return None
+    else:
+        packets = report.get("kernel_manifest_request") or {}
+        end = wait.get("manifest_completion") or {}
+        if (packets.get("status") != "completed_directory_notification" or len(packets["requests"]) != 2 or
+                end.get("order") not in ("completion_before_ready", "completion_after_ready", "same_qpc")):
+            return None
+        digests.extend(r[k]["payload_sha256"] for r in packets["requests"] for k in ("issue", "completion"))
+        requests = (packets["selected_generation"], tuple((r["generation"], fields(r["issue"], "issuing_tid raw_timestamp payload_sha256"),
+                    fields(r["completion"], "raw_timestamp payload_sha256 ntstatus")) for r in packets["requests"]))
     if (any(not isinstance(d, str) or not re.fullmatch("[0-9a-f]{64}", d) for d in digests)
             or not 0 < stack["frame_count"] == len(stack["frames"]) <= 192):
         return None
     span = report["kernel_wait"]["span"]
     markers = tuple(fields(report["run_evidence"][k], "issuing_tid raw_timestamp payload_sha256") for k in ("open_record", "close_record"))
-    requests = tuple((r["generation"], fields(r["issue"], "issuing_tid raw_timestamp payload_sha256"),
-                      fields(r["completion"], "raw_timestamp payload_sha256 ntstatus")) for r in packets["requests"])
-    key = (markers, packets["selected_generation"], requests, span["qpc"], span["dispatch_qpc"], span["wait_reason"],
+    key = (markers, requests, span["qpc"], span["dispatch_qpc"], span["wait_reason"],
            fields(wait["ready"], "payload_tid raw_timestamp cpu cpu_field adjust_reason adjust_increment ready_flags reserved_field"),
            fields(stack, "stack_payload_sha256 stack_payload_bytes original_event_qpc raw_timestamp stack_pid stack_tid cpu cpu_field pointer_bytes frame_count"))
     return key, stack

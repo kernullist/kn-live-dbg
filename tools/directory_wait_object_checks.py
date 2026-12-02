@@ -71,3 +71,63 @@ def check_link(ctx, report, slot):
                     dict(directory_results=dict(report["directory_results"], status="incomplete"))):
         check(selected_at_dispatch(ctx, dict(report, **changes)) is None, "unqualified scheduler link accepted")
     print("selected event, scheduler wait and original completion linked; 6 link rejection controls", flush=True)
+
+
+def check_event_stack(ctx, report, slot):
+    from io_rename_event_stack import recorded_wake
+    obj, wake, source = report["kernel_dispatcher_object"], report["wait_stack"], report["event_ready_stack"]
+    check(source and source == recorded_wake(report, ctx) and source["generation"] == slot and
+          source["ready_record"] == obj["ready"] == wake["ready"]["record_ordinal"] and
+          source["driver_completion_return"] == obj["completion_return"] and source["signal_event_argument"] is None,
+          "ReadyThread, retained event and driver result disagree")
+    frame, = wake["stack"]["stack_records"]
+    check(source["stack_payload_sha256"] == frame["stack_payload_sha256"] and source["stack_record"] == frame["record_ordinal"] and
+          source["frame_count"] == frame["frame_count"] and report["kernel_signaling_thread"] is None, "stack operand or frame conflict")
+    actor = ctx["actor"]
+    scheduled = wake["readying_context"]
+    eligible = (not wake["ready"]["ready_flags"] & 1 and scheduled["relation"] == "readying_thread_context" and
+                (actor["process"]["pid"], actor["tid"]) == (scheduled["readying_pid"], scheduled["readying_tid"]) ==
+                (frame["stack_pid"], frame["stack_tid"]))
+    actual = dict(process=actor["process"], tid=actor["tid"], thread_created=actor["thread_created"])
+    check(source["readying_actor"] == (actual if eligible else None), "unqualified readying actor")
+    for changed in (dict(kernel_dispatcher_object=None), dict(kernel_dispatcher_object=dict(obj, generation=3-slot)),
+                    dict(kernel_dispatcher_object=dict(obj, held_source_sha256="0"*64)),
+                    dict(wait_stack=dict(wake, ready=dict(wake["ready"], payload_tid=0))),
+                    dict(wait_stack=dict(wake, stack=dict(wake["stack"], same_tick_trigger_records=2))),
+                    dict(wait_stack=dict(wake, stack=dict(wake["stack"], unplaced_inline_records=1)))):
+        check(recorded_wake(dict(report, **changed), ctx) is None, "foreign event or other trigger accepted")
+    cpu = wake["source_cpu_context"]
+    for changed in (dict(ready=dict(wake["ready"], ready_flags=1)), dict(readying_context=dict(scheduled, relation="idle_context")),
+                    dict(readying_context=dict(scheduled, readying_tid=0)), dict(source_cpu_context=dict(cpu, switch_in=None)),
+                    dict(source_cpu_context=dict(cpu, header_binding="conflict"))):
+        check(recorded_wake(dict(report, wait_stack=dict(wake, **changed)), ctx)["readying_actor"] is None,
+              "interrupted or foreign thread credited with readying the issuer")
+    print("retained wake generation", slot, "actor qualified", eligible, "scheduler context", scheduled["relation"],
+          "stack matches actor", wake["stack_context_matches_rename_caller"], "completion position", source["ready_position"],
+          "inside rename for all offsets", source["ready_inside_rename_for_all_marker_offsets"], flush=True)
+
+
+def check_stack_setup():
+    import ctypes as ct
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+    import uuid
+    from io_rename_event_stack import ready_position
+    from io_rename_trace_session import enable_stacks
+
+    def event(ordinal, tick):
+        return dict(record_ordinal=ordinal, raw_timestamp=str(tick))
+    start, end = event(20, 1000), event(40, 2000)
+    for ordinal, tick, expected in ((10, 900, "before_driver_completion"), (25, 1100, "inside_driver_completion"),
+                                    (42, 2200, "after_driver_completion"), (38, 2000, "same_qpc_as_boundary"),
+                                    (41, 1000, "record_order_conflict"), (20, 1010, "record_order_conflict")):
+        check(ready_position(start, event(ordinal, tick), end) == expected, "incorrect completion and wake order")
+    planned = [("3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 50), ("3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c", 34)]
+    api = Mock(return_value=87)
+    with patch.object(ct, "WinDLL", return_value=SimpleNamespace(TraceSetInformation=api)):
+        check(enable_stacks(SimpleNamespace(handle=79), planned) == 87, "stack setup error discarded")
+    api.assert_called_once()
+    handle, kind, events, size = api.call_args.args
+    check((handle, kind, size) == (79, 3, 48) and
+          [(str(uuid.UUID(bytes_le=bytes(e.guid))), e.opcode) for e in events] == planned and
+          all(not any(e.reserved) for e in events), "combined stack list overwrote a trigger")
