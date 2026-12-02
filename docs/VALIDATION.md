@@ -4361,6 +4361,25 @@ the scheduler link empty. Each capture passed 24 rejection checks covering the
 original wait inputs, object comparisons, status, timing and cleanup.
 [Live checks](../tools/test-directory-driver-notify.py) · [Replay rejection cases](../tools/directory_wait_object_checks.py)
 
+On December 3, 2026 (KST), Windows Server 2025 ran the same eight cases at
+`b6139b2`. Each loss-free ETL contained the issuing thread's switch-out,
+ReadyThread and switch-in. Across all permitted clock offsets, both events
+were observed clear while the issuer was blocked. In every case the event
+selected by wait-any agreed with the original result and the driver's
+completion return for that request. This verified 16 event identities and
+eight selections. The four port cases also returned eight matching completion
+packets. The native and TraceEvent readers each counted 22,977 terminal records
+from each file provider across the eight cases. Zero matched the watched IRPs.
+The signal routine and the object argument to that call remain open.
+[Windows Server 2025 run](https://github.com/kernullist/kn-live-dbg/actions/runs/46952911851)
+
+The server rejected 192 altered identity, state, timing or cleanup inputs and 48 invalid
+scheduler links. Both terminal modes rejected another run's capture and a
+wrong ETL digest. Locally, forcing the third handle copy to fail left two
+successful copies, both of which closed. A 1 ms budget expired before the
+rename and produced a partial result. Swapping the observer sources between
+two genuine captures also withheld the selected object in both directions.
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

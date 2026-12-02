@@ -982,6 +982,8 @@ Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정�
 
 `--wait-objects` 실험에서는 이름을 바꾸는 프로세스가 대기 중인 두 원래 이벤트와 감시용 별칭을 읽기 전용으로 복제한다. Windows에 네 쌍을 비교해 요청마다 같은 이벤트를 가리키는 별칭이 하나인지 확인한다. 이름 변경 전에는 두 이벤트가 모두 비신호 상태여야 한다. 변경 직후에는 선택한 이벤트만, 나머지 요청을 취소하고 발행 프로세스가 끝난 뒤에는 둘 모두 신호 상태여야 한다. 같은 실행의 스케줄러 대기 구간에 첫 상태 관측이 들어가고, 원래 대기 슬롯·디스패치·종료 결과가 일치할 때 선택된 이벤트를 기록한다. 이 이벤트에 신호를 보낸 루틴과 그 호출 인자는 Gate 2의 남은 검증 항목이다. [대기 이벤트 실측](VALIDATION.md#retained-events-in-controlled-directory-waits)
 
+Windows Server 2025에서 두 API와 두 슬롯을 이벤트·완료 포트 모드로 각각 측정했다. 8회 모두 대기 중인 두 객체가 비신호 상태였고, 이름 변경 뒤 원래 대기가 선택한 이벤트가 같은 실행의 스케줄러 전환 및 해당 요청의 드라이버 완료 기록과 일치했다. 이벤트 16개의 동일성과 8번의 대기 선택을 확인했다. 신호를 보낸 루틴을 식별하려면 같은 객체에 대한 신호 호출 근거가 더 필요하다. [서버 검증 기록](https://github.com/kernullist/kn-live-dbg/actions/runs/46952911851)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
