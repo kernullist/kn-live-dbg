@@ -8,6 +8,7 @@ using System.Web.Script.Serialization;
 using Microsoft.Diagnostics.Symbols;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
+using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 
 internal static class ReadyStackEvidence
 {
@@ -17,6 +18,48 @@ internal static class ReadyStackEvidence
         public int Width, Cpu;
         public uint Pid, Tid;
         public string Sha256;
+    }
+
+    private static Stack ReadStack(StackWalkStackTraceData e, SHA256 hash)
+    {
+        byte[] bytes = e.EventData();
+        if (bytes.Length <= 16 || (e.PointerSize != 4 && e.PointerSize != 8) || e.FrameCount <= 0 || e.FrameCount > 192
+            || bytes.Length != 16 + e.PointerSize * e.FrameCount || BitConverter.ToInt64(bytes, 0) != e.EventTimeStampQPC)
+        { throw new InvalidDataException("Invalid inline stack"); }
+        var stack = new Stack { Addresses = new ulong[e.FrameCount], Width = e.PointerSize, Cpu = e.ProcessorNumber,
+            Pid = BitConverter.ToUInt32(bytes, 8), Tid = BitConverter.ToUInt32(bytes, 12),
+            Sha256 = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() };
+        for (int i = 0; i < e.FrameCount; ++i) { stack.Addresses[i] = e.InstructionPointer(i); }
+        return stack;
+    }
+
+    internal static int Records(string path, long tick, int issuer)
+    {
+        using (var source = new ETWTraceEventSource(path))
+        using (var hash = SHA256.Create())
+        {
+            var records = new List<object>();
+            int readyCount = 0;
+            int? cpu = null;
+#pragma warning disable 618
+            source.Kernel.DispatcherReadyThread += e =>
+            {
+                if (e.TimeStampQPC == tick && e.AwakenedThreadID == issuer) { ++readyCount; cpu = e.ProcessorNumber; }
+            };
+            source.Kernel.StackWalkStack += e =>
+            {
+                if (e.EventTimeStampQPC != tick) { return; }
+                if (records.Count == 16) { throw new InvalidDataException("Too many candidate stacks"); }
+                var stack = ReadStack(e, hash);
+                records.Add(new { qpc = e.TimeStampQPC.ToString(CultureInfo.InvariantCulture), cpu = stack.Cpu,
+                    width = stack.Width, pid = stack.Pid, tid = stack.Tid, frames = e.FrameCount,
+                    stack_payload_sha256 = stack.Sha256, stack_payload_bytes = e.EventDataLength });
+            };
+#pragma warning restore 618
+            if (!source.Process() || source.EventsLost != 0 || readyCount != 1) { return 1; }
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new { schema = "kn.traceevent_ready_stack_records.v1", cpu, records }));
+            return 0;
+        }
     }
 
     private static string PublicName(TraceModuleFile image, uint rva, string directory, SymbolReader reader,
@@ -63,14 +106,7 @@ internal static class ReadyStackEvidence
             {
                 long tick = e.EventTimeStampQPC;
                 if (!wanted.Contains(tick)) { return; }
-                byte[] bytes = e.EventData();
-                if (e.FrameCount <= 0 || e.FrameCount > 192 || bytes.Length != 16 + e.PointerSize * e.FrameCount
-                    || BitConverter.ToInt64(bytes, 0) != tick) { throw new InvalidDataException("Invalid inline stack"); }
-                var stack = new Stack { Addresses = new ulong[e.FrameCount], Width = e.PointerSize, Cpu = e.ProcessorNumber,
-                    Pid = BitConverter.ToUInt32(bytes, 8), Tid = BitConverter.ToUInt32(bytes, 12),
-                    Sha256 = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() };
-                for (int i = 0; i < e.FrameCount; ++i) { stack.Addresses[i] = e.InstructionPointer(i); }
-                stacks.Add(tick, stack);
+                stacks.Add(tick, ReadStack(e, hash));
             };
             if (!source.Process() || stacks.Count != wanted.Count) { return 1; }
         }

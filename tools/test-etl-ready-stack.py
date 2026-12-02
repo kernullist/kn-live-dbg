@@ -158,10 +158,22 @@ def main():
         wrong_pdb(args.oracle, etl, args.symbols.resolve(), reference)
 
     selection = str(READS[0][4])
-    split = json.loads(run([*command, "369897"]))["ready_stack"]
+    split_page = json.loads(run([*command, "369897"]))
+    split = split_page["ready_stack"]
     assert split["stack_relation"] == "multiple_inline_stacks" and split["matching_stack_records"] == 2
     assert [r["frame_count"] for r in split["stack_records"]] == [4, 24]
     assert all(f["image"] is None for r in split["stack_records"] for f in r["frames"])
+    for page in (json.loads(run([*command, selection])), split_page):
+        ready = page["selected_ready"]
+        args_typed = [args.oracle, etl, "--ready-stack-records", ready["raw_timestamp"]]
+        typed = json.loads(run([*args_typed, str(ready["payload_tid"])]))
+        original = page["ready_stack"]["stack_records"]
+        assert typed["cpu"] == ready["cpu"] and len(typed["records"]) == len(original)
+        for a, b in zip(typed["records"], original, strict=True):
+            assert a == dict(qpc=b["raw_timestamp"], cpu=b["cpu"], width=b["pointer_bytes"], pid=b["stack_pid"],
+                             tid=b["stack_tid"], frames=b["frame_count"], stack_payload_bytes=b["stack_payload_bytes"],
+                             stack_payload_sha256=b["stack_payload_sha256"])
+        assert not run([*args_typed, str(ready["payload_tid"] + 1)], 1)
     for n, status in ((1, "not_ready_thread"), (2000000, "ready_record_not_observed")):
         assert json.loads(run([*command, str(n)], 1))["status"] == status
     wrong = json.loads(run([*command, selection, "--check-page", "0" * 64], 1))

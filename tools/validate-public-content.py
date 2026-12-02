@@ -149,7 +149,7 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           "kn.etl_activity_waits.v6", "kn.etl_activity_waits_receipt.v6",
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
-                          "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1")
+                          "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
 LOADER_REPLAY_SCHEMA = "kn.image_loader_window_replay.v1"
 LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1", "kn.image_observation_pair.v2")
@@ -194,6 +194,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.etl_directory_threads.v1", "kn.io_rename_trace_owner.v1", "kn.io_rename_trace_started.v1",
                        "kn.io_rename_trace_cleanup.v1", "kn.io_rename_trace_receipt.v1", "kn.io_rename_trace_session.v1",
                        "kn.io_rename_trace_comparison.v1", "kn.io_rename_trace_replay.v1",
+                       "kn.io_rename_trace_ready_stack_session.v1", "kn.io_rename_trace_ready_stack_comparison.v1",
                        "kn.io_basic_change_wait_any.v1", "kn.io_basic_change_wait_all.v1", "kn.io_basic_change_wait_timing.v1",
                        "kn.io_basic_change_wait_assessment.v1", "kn.io_basic_change_thread_any_capture.v1", "kn.io_basic_change_thread_all_capture.v1",
                        "kn.io_basic_change_thread_study.v1", "kn.io_basic_change_thread_capture_receipt.v1", "kn.io_basic_change_thread_receipt.v1",
@@ -217,6 +218,7 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"file_path_sha256"', '"manifest_records"', '"kernel_rename"',
                      '"basic_submissions"', '"submit_begin_qpc"', '"submit_return_qpc"', '"native_outcomes"',
                      '"manifest_directory_packet"', '"kernel_manifest_request"',
+                     '"ready_stack_win32"', '"wait_stack_reader"', '"stack_context_matches_rename_caller"', '"ready_minus_completion_qpc"',
                      '"created_event"', '"operation_event"', '"checked_event"', '"witness_handle"', '"wait_input"', '"same_as_wait_inputs"',
                      '"comparison_win32"', '"event_witness"', '"interior_clear_probe"', '"sole_signaled_at_return"', '"waiting_with_in_call_signals"', '"wait_return_qpc"',
                      '"first_clear"', '"event_qpc_frequency"', '"wait_result"',
@@ -274,6 +276,7 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("file_path_sha256",), ("manifest_records",), ("kernel_rename",),
     ("basic_submissions",), ("submit_begin_qpc",), ("submit_return_qpc",), ("native_outcomes",),
     ("manifest_directory_packet",), ("kernel_manifest_request",),
+    ("ready_stack_win32",), ("wait_stack_reader",), ("stack_context_matches_rename_caller",), ("ready_minus_completion_qpc",),
     ("rename_actor_sha256",), ("rename_reference", "notify_information_class"),
     ("operation_event",), ("created_event",), ("checked_event",), ("witness_handle",), ("wait_input",),
     ("same_as_wait_inputs",), ("comparison_win32",), ("event_witness", "generations"), ("interior_clear_probe", "prior_signal_probe"),

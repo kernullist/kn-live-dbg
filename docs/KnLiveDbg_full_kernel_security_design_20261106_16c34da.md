@@ -926,6 +926,8 @@ Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두
 
 기본 통지의 제출 시각에는 두 파일 열기로 측정한 시계 오차 범위를 함께 적용한다. 그 범위에서 후보가 달라지면 시각만으로 요청 세대를 정할 수 없다. 이때는 두 디렉터리의 열기·닫기 구간과 실제 완료가 각각 확인되고, 보관한 경로의 성공 통지 및 반대편 요청의 명시적 취소가 응용 프로그램과 커널 양쪽에서 일치해야 귀속한다. 완료와 ReadyThread 당시의 CPU 문맥은 별도로 기록한다. [디렉터리 요청 재생](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
 
+기본 통지 대기에서 ReadyThread 스택을 수집할 때는 같은 ETL의 스위치 아웃, ReadyThread, 재배정 레코드를 발행 스레드의 대기 구간과 대조한다. 성공한 통지의 manifest 완료와 ReadyThread 사이의 순서는 양쪽 원본 레코드와 QPC 차이로 남긴다. 같은 시각에 스택 기록이 여러 건이면 각각의 원본을 보존하고 귀속을 보류한다. [ReadyThread 스택 판독](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
+
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
 
 서로 다른 시점의 A→B와 B→A를 합쳐 교착이라고 판정하지 않는다. cycle에 포함된 간선들의 유효 시간 교집합과 객체 수명 조건을 확인해야 한다. recursive lock, shared/exclusive lock, event·semaphore·completion port는 소유·대기 의미가 다르다.

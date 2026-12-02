@@ -12,7 +12,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import encoded, sha
-from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, manifest_packets, packet_match, source_names
+from io_rename_trace_evidence import (STACK_SESSION, anchor, basic_submissions, closing_leaf, context, kernel_wait,
+                                     manifest_packets, packet_match, source_names, stack_at_wait)
 from saved_etl_comparison import outputs_safe
 
 
@@ -46,6 +47,10 @@ def check_held_names(note):
     altered = copy.deepcopy(note)
     altered["open_marker"]["after_qpc"] = str(int(altered["open_marker"]["after_qpc"])+1)
     require(closing_leaf(altered) != leaf, "changed first open timing accepted")
+    if note["schema"] == STACK_SESSION:
+        for key in ("ready_stack_win32", "file_provider_win32", "enable_flags"):
+            require(closing_leaf(dict(note, **{key: 1})) != leaf, "changed stack plan accepted")
+        require(closing_leaf(dict(note, schema="kn.io_rename_trace_session.v1")) != leaf, "legacy marker accepted")
 
 
 def check_source_controls(note, ctx, index, report):
@@ -201,12 +206,48 @@ def check_typed(typed, etl, note, ctx, index, report):
     return len(decoded)
 
 
-def trial(base, slot, exe, typed, denied, check_coverage, api):
+def check_wait_stack(exe, typed, etl, note, ctx, report):
+    evidence = report["wait_stack"] or {}
+    stack = evidence.get("stack") or {}
+    rows = stack.get("stack_records", [])
+    print("ReadyThread stack Win32", note["ready_stack_win32"], "relation", evidence.get("status"),
+          "inline records", stack.get("inline_records"), "same-QPC triggers", stack.get("same_tick_trigger_records"),
+          "candidate frame counts", [r["frame_count"] for r in rows], flush=True)
+    require(note["ready_stack_win32"] == 0 and evidence.get("status") in ("matched_inline_stack", "multiple_inline_stacks"),
+            "no qualified stack or candidate records at the selected wait")
+    ready = evidence["ready"]
+    independent = json.loads(run([typed, etl, "--ready-stack-records", ready["raw_timestamp"], str(ctx["issuer"]["tid"])]))
+    expected = [dict(qpc=r["raw_timestamp"], cpu=r["cpu"], width=r["pointer_bytes"], pid=r["stack_pid"], tid=r["stack_tid"],
+                     frames=r["frame_count"], stack_payload_bytes=r["stack_payload_bytes"], stack_payload_sha256=r["stack_payload_sha256"])
+                for r in rows]
+    require(independent["cpu"] == ready["cpu"] and independent["records"] == expected and
+            len(rows) == stack["matching_stack_records"] and all(r["frame_count"] and not r["stack_issue"] for r in rows),
+            "independent StackWalk records differ")
+    span = report["kernel_wait"]["span"]
+    raw = run([exe, "--etl-switches", etl, "--sha256", note["etl_sha256"], "--ready-stack", str(span["ready"])])
+    page = json.loads(raw)
+    require(page["ready_stack"] == stack and page["selected_ready"] == ready, "standalone stack evidence differs")
+    packets = report["kernel_manifest_request"]
+    terminal = evidence["manifest_completion"]
+    require(terminal and terminal["generation"] == ctx["selected_generation"] and
+            terminal["order"] in ("completion_before_ready", "completion_after_ready", "same_qpc"),
+            "missing selected manifest completion or contradictory ordering")
+    print("independent stack payloads", len(rows), "mapped frames", sum(f["image"] is not None for r in rows for f in r["frames"]),
+          "stack context matches rename caller", evidence["stack_context_matches_rename_caller"],
+          "selected manifest end", terminal["order"], "ready minus end QPC", terminal["ready_minus_completion_qpc"], flush=True)
+    require(stack_at_wait(dict(page, status="partial"), span, ctx, packets)["stack"] is None, "partial source accepted")
+    for changed in (dict(span, logger=span["logger"]+1), dict(span, switch_in=span["switch_in"]+1),
+                    dict(span, qpc=[span["qpc"][0], span["qpc"][0]])):
+        require(stack_at_wait(page, changed, ctx, packets)["stack"] is None, "foreign dispatch interval accepted")
+
+
+def trial(base, slot, exe, typed, denied, check_coverage, api, record_stack=False):
     folder = base/("trace-"+str(slot))
     output = base/("report-"+str(slot)+".json")
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
-    receipt = json.loads(run([*cli, "capture", *shared, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
+    stack_args = ["--ready-stack"] if record_stack else []
+    receipt = json.loads(run([*cli, "capture", *shared, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000", *stack_args],
                              (1,) if denied else (0, 1)))
     note_path = folder/"session.json"
     note = json.loads(note_path.read_bytes())
@@ -224,8 +265,8 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     wrote = json.loads(run([*query, "--output", output], (0, 1)))
     report = json.loads(output.read_bytes())
-    require(report["schema"] == ("kn.io_basic_rename_trace_comparison.v1" if api == "basic" else "kn.io_rename_trace_comparison.v1"),
-            "unexpected trace comparison schema")
+    schema = "kn.io_basic_rename_trace_comparison.v1" if api == "basic" else "kn.io_rename_trace_comparison.v1"
+    require(report["schema"] == ("kn.io_rename_trace_ready_stack_comparison.v1" if record_stack else schema), "unexpected trace comparison schema")
     require(wrote["report_sha256"] == pin(output) and report["request_generation"] == slot, "wrong original report")
     checked = json.loads(run([*query, "--check-report", wrote["report_sha256"]], (0, 1)))
     require(checked["status"] == "matched" and report["kernel_signaling_thread"] is None and report["kernel_dispatcher_object"] is None,
@@ -242,6 +283,9 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
     if denied:
         require(note["start_win32"] == 5 and report["relation"] == "kernel_trace_unavailable" and not list(folder.glob("*.etl")),
                 "unqualified denied capture")
+        if record_stack:
+            require(note["ready_stack_win32"] is None and report["wait_stack"] is report["wait_stack_reader"] is None,
+                    "stack evidence after a denied start")
         return folder, report
     require(receipt["status"] == "captured", "kernel session or workload incomplete")
     etl = folder/("scheduler-"+note["session_id"]+".etl")
@@ -274,6 +318,8 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
     check_typed(typed, etl, note, ctx, index, report)
     require(report["run_relation"] == "same_run" and report["kernel_wait"]["status"] == "waiting_ready_dispatched", "same-run scheduler evidence")
     check_source_controls(note, ctx, index, report)
+    if record_stack:
+        check_wait_stack(exe, typed, etl, note, ctx, report)
     if api == "basic":
         proof = report["basic_submissions"]
         require(proof["status"] == "compared" and [r["generation"] for r in proof["calls"]] == [1, 2],
@@ -364,7 +410,8 @@ def cross_run(base, trials, exe):
     run(command, (1,))
     report = json.loads(report_path.read_bytes())
     require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
-            not report.get("kernel_manifest_request") and report["kernel_wait"] is None and report["kernel_rename"] is None,
+            not report.get("kernel_manifest_request") and report["kernel_wait"] is None and report["kernel_rename"] is None and
+            report.get("wait_stack") is None,
             "kernel evidence accepted from another run")
     note["etl_sha256"] = "0"*64
     data = encoded(note)
@@ -415,7 +462,9 @@ def main():
     p.add_argument("--expect-denied", action="store_true")
     p.add_argument("--check-provider-coverage", action="store_true",
                    help="also check a measured absence of issuer notifications against the original kernel rename path and both decoders")
-    p.add_argument("--compare-notification-apis", action="store_true", help="exercise both native directory APIs in each directory slot")
+    plans = p.add_mutually_exclusive_group()
+    plans.add_argument("--compare-notification-apis", action="store_true", help="exercise both native directory APIs in each directory slot")
+    plans.add_argument("--ready-stack", action="store_true", help="collect and independently compare ReadyThread stacks in both basic slots")
     p.add_argument("--reference-etl", type=Path)
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
@@ -431,14 +480,15 @@ def main():
     def suite(base):
         series = []
         failures = []
-        for api in (("extended", "basic") if args.compare_notification_apis else ("extended",)):
+        apis = ("extended", "basic") if args.compare_notification_apis else ("basic" if args.ready_stack else "extended",)
+        for api in apis:
             root = base/api if args.compare_notification_apis else base
             if root != base:
                 root.mkdir()
             trials = []
             for slot in (1, 2):
                 try:
-                    trials.append(trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api))
+                    trials.append(trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api, args.ready_stack))
                 except Failure as exc:
                     failures.append(f"{api} slot {slot}: {exc}")
                     print(failures[-1], flush=True)

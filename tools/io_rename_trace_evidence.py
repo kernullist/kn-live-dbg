@@ -9,11 +9,16 @@ from saved_etl_comparison import digest, original
 
 PREFIX = "kn.io_rename_trace"
 FLAGS = 0x06000813
+STACK_FLAGS = FLAGS | 0x4  # EVENT_TRACE_FLAG_IMAGE_LOAD
+STACK_SESSION = PREFIX + "_ready_stack_session.v1"
 
 
 def closing_leaf(note):
     # Bind the handle aliases and first clock sample as well as the application capture.
     data = [note[key] for key in ("session_id", "capture_sha256", "directory_names", "open_marker")]
+    if note.get("schema") == STACK_SESSION:
+        data.extend(note[key] for key in ("schema", "enable_flags", "ready_stack_win32", "file_provider_win32"))
+        return "end-" + sha(b"KnLiveDbg NTFS rename ready stack v1\0" + encoded(data))
     return "end-" + sha(b"KnLiveDbg NTFS rename trace v1\0" + encoded(data))
 
 
@@ -36,9 +41,13 @@ def source_names(names):
 
 
 def validate_note(note):
+    check(type(note) is dict, "invalid rename session")
+    with_stack = note.get("schema") == STACK_SESSION
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
-           "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names", "rename trace session")
-    check(note["schema"] == PREFIX+"_session.v1" and uint(note["enable_flags"]) == FLAGS, "unexpected trace plan")
+           "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else ""),
+           "rename trace session")
+    check((with_stack or note["schema"] == PREFIX+"_session.v1") and
+          uint(note["enable_flags"]) == (STACK_FLAGS if with_stack else FLAGS), "unexpected trace plan")
     uid = uuid.UUID(hex=note["session_id"])
     check(uid.int and uid.hex == note["session_id"], "invalid trace session identity")
     digest(note["owner_sha256"])
@@ -49,6 +58,9 @@ def validate_note(note):
     check(uint(note["actor_pid"], 0xffffffff) and uint(note["actor_tid"], 0xffffffff) and
           decimal(note["qpc_frequency"]), "invalid trace actor or clock")
     err = uint(note["start_win32"], 0xffffffff)
+    if with_stack and note["ready_stack_win32"] is not None:
+        uint(note["ready_stack_win32"], 0xffffffff)
+        check(not err, "stack collection configured without a session")
     if note["file_provider_win32"] is not None:
         uint(note["file_provider_win32"], 0xffffffff)
         check(not err, "file provider enabled without a session")
@@ -195,6 +207,44 @@ def kernel_wait(binding, ctx, view):
     conservative = (ctx["wait_begin"] < out+lo and out+hi < ctx["rename_begin"] < ready+lo and
                     int(span["dispatch_qpc"])+hi <= ctx["wait_return"])
     return dict(status="waiting_ready_dispatched", span=span, ordering_for_all_marker_offsets=conservative, gaps=[])
+
+
+def stack_at_wait(page, span, ctx, packets):
+    """Compare the two scheduler readers before using the selected StackWalk records."""
+    result = dict(status="scheduler_selection_unqualified", ready=None, stack=None, readying_context=None,
+                  stack_context_matches_rename_caller=None, manifest_completion=None)
+    ready = page.get("selected_ready") or {}
+    target = page.get("target_dispatch") or {}
+    out, incoming = (target.get(k) or {} for k in ("switch_out", "switch_in"))
+    tid = ctx["issuer"]["tid"]
+    if (page.get("status") != "read" or page.get("requested_ready_record") != span["ready"] or
+            target.get("relation") != "waiting_ready_switch_in" or
+            any((e.get("record_ordinal"), e.get("raw_timestamp"), e.get("logger_id"), e.get("payload_tid")) !=
+                (ordinal, tick, span["logger"], tid) for e, ordinal, tick in (
+                    (out, span["switch_out"], str(int(span["qpc"][0])-1)),
+                    (ready, span["ready"], str(int(span["qpc"][1])+1)), (incoming, span["switch_in"], span["dispatch_qpc"])))):
+        return result
+    stack = page["ready_stack"]
+    check(stack["trigger_record"] == span["ready"], "stack reader selected another trigger")
+    result.update(status=stack["stack_relation"], ready=ready, stack=stack, readying_context=page["relationship"])
+    if stack["stack_relation"] == "matched_inline_stack":
+        row, = stack["stack_records"]
+        result["stack_context_matches_rename_caller"] = (row["stack_pid"], row["stack_tid"]) == (
+            ctx["actor"]["process"]["pid"], ctx["actor"]["tid"])
+    if (packets or {}).get("status") == "completed_directory_notification":
+        row, = [r for r in packets["requests"] if r["generation"] == packets["selected_generation"]]
+        end = row["completion"]
+        check(end["logger_id"] == span["logger"], "completion logger differs")
+        delta = int(ready["raw_timestamp"]) - int(end["raw_timestamp"])
+        ordinal = end["record_ordinal"]
+        order = "same_qpc" if delta == 0 else "order_conflict"
+        if delta > 0 and ordinal < span["ready"]:
+            order = "completion_before_ready"
+        elif delta < 0 and ordinal > span["ready"]:
+            order = "completion_after_ready"
+        result["manifest_completion"] = dict(generation=row["generation"], record_ordinal=ordinal,
+            payload_sha256=end["payload_sha256"], raw_timestamp=end["raw_timestamp"], order=order, ready_minus_completion_qpc=str(delta))
+    return result
 
 
 def manifest_rename(note, ctx, binding, index):

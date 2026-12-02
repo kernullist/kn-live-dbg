@@ -38,8 +38,8 @@ def read_document(files, stack, path, pin, limit):
     return study.decode(raw)
 
 
-def read_page(exe, image, etl, pin, args, files, work):
-    attempt = run_reader(exe, ["--etl-file-lifetime", str(etl), "--sha256", pin, *args], work, 60000, 2*MIB, files, image)
+def read_page(exe, image, etl, pin, args, files, work, mode):
+    attempt = run_reader(exe, [mode, str(etl), "--sha256", pin, *args], work, 60000, 2*MIB, files, image)
     receipt = reader_receipt(attempt)
     data, intact = original(attempt["stdout"], 2*MIB)
     if (not intact or not data or receipt["stderr_bytes"] or receipt["image_binding"] != study.MATCHED or
@@ -109,6 +109,13 @@ def correlate(note, live, ctx, report, query, measure):
                 pairs.append((row, page))
     if submissions is not None:
         report["kernel_manifest_request"] = proof.manifest_packets(note, ctx, binding, pairs, submissions)
+    if note["schema"] == proof.STACK_SESSION and note["ready_stack_win32"] == 0 and wake["span"]:
+        ordinal = wake["span"]["ready"]
+        page, report["wait_stack_reader"] = query(["--ready-stack", str(ordinal)], mode="--etl-switches")
+        if page:
+            check(page["schema"] == "kn.etl_ready_stack.v1" and page["requested_ready_record"] == ordinal,
+                  "wrong ReadyThread stack page")
+            report["wait_stack"] = proof.stack_at_wait(page, wake["span"], ctx, report["kernel_manifest_request"])
     status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)
     if packet and wake["span"]:
@@ -150,13 +157,19 @@ def replay(args, folder):
                       run_relation=None, run_evidence=None, index_reader=None, index_coverage=None, scheduler_readers=[],
                       kernel_wait=None, directory_notifications=[], directory_readers=[], kernel_request=None,
                       completion_and_ready_context=None, kernel_dispatcher_object=None, kernel_signaling_thread=None)
+        if note["schema"] == proof.STACK_SESSION:
+            report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
+                          wait_stack_reader=None, wait_stack=None)
         reason = "rename_capture_missing"
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
             live, ctx = proof.context(package, note["capture_sha256"])
             if package["schema"] == "kn.io_basic_rename_capture.v1":
-                report.update(schema="kn.io_basic_rename_trace_comparison.v1", notification_api="ReadDirectoryChangesW",
-                              basic_submissions=None, kernel_manifest_request=None)
+                if note["schema"] != proof.STACK_SESSION:
+                    report["schema"] = "kn.io_basic_rename_trace_comparison.v1"
+                report.update(notification_api="ReadDirectoryChangesW", basic_submissions=None, kernel_manifest_request=None)
+            else:
+                check(note["schema"] != proof.STACK_SESSION, "stack plan requires a basic notification capture")
             report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
             reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
             if ctx is not None and note["etl_sha256"]:
@@ -169,8 +182,8 @@ def replay(args, folder):
                 check(outputs_safe(sys.argv[1:], trace) and 0 < size <= MAX_ETL and file_hash(trace) == pin, "trace extent, pin or alias invalid")
                 work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 measure_thread = runpy.run_path(str(HERE/"measure-scheduler-waits.py"))["measure_thread"]
-                def query(arguments):
-                    return read_page(exe, image, etl, pin, arguments, files, work)
+                def query(arguments, mode="--etl-file-lifetime"):
+                    return read_page(exe, image, etl, pin, arguments, files, work, mode)
                 def measure(root):
                     return measure_thread(exe, image, etl, pin, size, root, files, work, 64, 16, dispatch=True)
                 reason = correlate(note, live, ctx, report, query, measure)
@@ -178,6 +191,9 @@ def replay(args, folder):
         report["relation"] = reason
         data = encoded(report)
         matched = reason == "kernel_wait_and_request_observed"
+        if note["schema"] == proof.STACK_SESSION:
+            matched = ((report.get("kernel_manifest_request") or {}).get("status") == "completed_directory_notification" and
+                       (report["wait_stack"] or {}).get("status") == "matched_inline_stack")
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -212,6 +228,8 @@ def main():
         sub.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
     new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
+    new.add_argument("--ready-stack", action="store_true",
+                     help="record ReadyThread stacks for the controlled basic notification wait")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
     dest = saved.add_mutually_exclusive_group(required=True)

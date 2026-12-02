@@ -1234,6 +1234,17 @@ offset of every frame. If two inline records share the trigger QPC, both
 remain visible. The page retains at most four records and reports the total.
 It leaves split stacks, stack-key references and extended stack data unresolved.
 
+The basic directory-rename capture can record these stacks in the same
+session as the native wait. Its closing file marker binds the requested
+trace flags and both provider configuration results. Replay compares the
+logger, target TID, original ordinals and QPC of all three scheduler
+transitions before it attaches stack evidence to the wait. A qualified
+manifest completion contributes its own record, payload digest and signed
+tick distance from ReadyThread. The comparison preserves the stack context
+and the rename caller as separate observations.
+[Capture options](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+· [Windows stack collection](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-tracesetinformation)
+
 For each qualified frame, the reader checks image ranges on both sides of the
 trigger. A process-local range requires a matching thread lifetime. A high
 64-bit kernel address can use a PID-zero image range recorded on the same

@@ -41,6 +41,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_ready_thread_stacks(self):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
+                dict(schema="kn.traceevent_ready_stack_records.v1"),
                 dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),
                 dict(stack_payload_sha256="ab"*32, stack_payload_bytes=24), dict(stack_payload_sha256="ab"*32, frames=[]),
                 dict(frame_index=0, payload_offset=16), dict(image_before_record=3, image_after_record=12),
@@ -121,11 +122,13 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_ntfs_kernel_trace(self):
         schemas = ["kn.etl_directory_threads.v1"] + ["kn.io_rename_trace_"+s+".v1" for s in
-                    ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay")]
+                    ("owner", "started", "cleanup", "receipt", "session", "comparison", "replay", "ready_stack_session", "ready_stack_comparison")]
         rows = [dict(schema=s) for s in schemas] + [dict(open_marker={}, close_marker={}),
                 dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None),
                 dict(clock_offset_bounds=[0, 1]), dict(directory_notifications=[]), dict(scheduler_readers=[]),
                 dict(index_coverage={}, directory_readers=[]), dict(file_path_sha256="ab"*32),
+                dict(ready_stack_win32=0), dict(wait_stack_reader={}), dict(stack_context_matches_rename_caller=True),
+                dict(ready_minus_completion_qpc="1"),
                 dict(manifest_records=[]), dict(kernel_rename={})]
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

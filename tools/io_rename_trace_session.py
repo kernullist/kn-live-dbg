@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_trace_evidence import PREFIX, FLAGS, closing_leaf
+from io_rename_trace_evidence import PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
 from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
@@ -27,6 +27,19 @@ def enable_kernel_file(session):
     provider = (ct.c_ubyte * 16).from_buffer_copy(uuid.UUID("edd08927-9cc4-4e65-b970-c2560fb5c289").bytes_le)
     # File I/O, operation ends and rename/set-link paths on this owned session.
     return enable(session.handle, ct.byref(provider), 1, 5, 0x860, 0, 5000, None)
+
+
+def enable_ready_stack(session):
+    class ClassicEventId(ct.Structure):
+        _fields_ = [("guid", ct.c_ubyte * 16), ("opcode", ct.c_ubyte), ("reserved", ct.c_ubyte * 7)]
+
+    event = ClassicEventId()
+    event.guid[:] = uuid.UUID("3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c").bytes_le
+    event.opcode = 50  # Thread/ReadyThread
+    configure = ct.WinDLL("advapi32").TraceSetInformation
+    configure.restype = w.ULONG
+    configure.argtypes = [ct.c_ulonglong, ct.c_int, ct.POINTER(ClassicEventId), w.ULONG]
+    return configure(session.handle, 3, ct.byref(event), ct.sizeof(event))  # TraceStackTracingInfo
 
 
 def handle_names(files, handle):
@@ -58,6 +71,8 @@ def file_marker(files, clock, path):
 def capture(args):
     folder, exe = local_path(args.directory), local_path(args.exe)
     api = getattr(args, "notification_api", "extended")
+    with_stack = getattr(args, "ready_stack", False)
+    check(not with_stack or api == "basic", "ReadyThread stack comparison requires the basic notification API")
     check(api in ("basic", "extended"), "invalid notification API")
     check(1 <= args.wait_ms <= 30000 and args.slot in (1, 2), "invalid rename plan")
     files, clock = WindowsFiles(), Windows()
@@ -71,17 +86,21 @@ def capture(args):
         check(file_hash(image) == exe_pin, "collector SHA-256 mismatch")
         folder.mkdir()
         files.parents(stack, folder, parents)
-        session = Session(folder, uuid.uuid4(), FLAGS)
+        session = Session(folder, uuid.uuid4(), STACK_FLAGS if with_stack else FLAGS)
         owner = save(folder/"owner.json", dict(schema=PREFIX+"_owner.v1", session_id=session.identity.hex))
         note = dict(schema=PREFIX+"_session.v1", session_id=session.identity.hex, owner_sha256=owner,
-                    exe_sha256=exe_pin, enable_flags=FLAGS, actor_pid=os.getpid(), actor_tid=clock.tid(),
+                    exe_sha256=exe_pin, enable_flags=session.enable_flags, actor_pid=os.getpid(), actor_tid=clock.tid(),
                     qpc_frequency=clock.tick(hz=True), start_win32=None, file_provider_win32=None, cleanup=None, etl_sha256=None,
                     capture_sha256=None, open_marker=None, close_marker=None, directory_names=None)
+        if with_stack:
+            note.update(schema=STACK_SESSION, ready_stack_win32=None)
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
                 note["file_provider_win32"] = enable_kernel_file(session)
+                if with_stack:
+                    note["ready_stack_win32"] = enable_ready_stack(session)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
                                    notification_api=api, output=folder/"rename.json")
@@ -100,7 +119,8 @@ def capture(args):
             finally:
                 pin = save(folder/"session.json", note)
     cleanup = note["cleanup"] or {}
-    captured = (note["etl_sha256"] and not cleanup.get("stop_win32") and cleanup.get("buffers_written") and
+    captured = (note["etl_sha256"] and (not with_stack or note["ready_stack_win32"] == 0) and
+                not cleanup.get("stop_win32") and cleanup.get("buffers_written") and
                 not cleanup.get("events_lost") and not cleanup.get("file_buffers_lost") and
                 not note["open_marker"]["win32"] and not note["close_marker"]["win32"] and live["relation"] in MATCHED_RELATIONS)
     return dict(schema=PREFIX+"_receipt.v1", status="captured" if captured else "partial", session_sha256=pin,

@@ -19,6 +19,14 @@ internal static class TraceEventSwitchTest
         {
             if ((args.Length == 3 || args.Length == 4) && args[1] == "--ready-stack")
             { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
+            if (args.Length == 4 && args[1] == "--ready-stack-records")
+            {
+                long tick;
+                int issuer;
+                if (!long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out tick) || tick <= 0 ||
+                    !int.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out issuer) || issuer <= 0) { return 2; }
+                return ReadyStackEvidence.Records(args[0], tick, issuer);
+            }
             if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
             if (args.Length == 3 && args[1] == "--file-lifetime") { return FileLifetimeEvidence.Run(args[0], args[2]); }
             if (args.Length == 3 && args[1] == "--manifest-notification") { return FileLifetimeEvidence.ManifestNotification(args[0], args[2]); }
