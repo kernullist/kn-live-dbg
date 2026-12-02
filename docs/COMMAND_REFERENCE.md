@@ -1800,6 +1800,10 @@ and ReadyThread flags agree. A matching stack in DPC context leaves this thread
 field empty. Plain replay returns 1 if the event or stack cannot be linked.
 [ReadyThread fields](https://learn.microsoft.com/en-us/windows/win32/etw/readythread)
 
+On an input or I/O error, exit 2 can include a repository source filename,
+line number and numeric Windows error on stderr. The test log identifies
+the capture, replay or cleanup operation that failed.
+
 Use the image-ID merge and reference options below to name the sampled functions
 for that event. A merge must reproduce the original driver records for both
 request generations. The comparison reports any verified `KeSetEvent` frame

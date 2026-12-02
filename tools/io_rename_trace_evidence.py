@@ -24,6 +24,14 @@ RESULT_SESSIONS = (RESULT_SESSION, *OBJECT_SESSIONS)
 DRIVER_SESSIONS = (DRIVER_SESSION, *RESULT_SESSIONS)
 OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
 
+# Only these source filenames and line numbers may appear in a trace failure diagnostic.
+TRACE_FAILURE_FILES = frozenset((
+    "measure-directory-rename-trace.py", "io_rename_trace_session.py", "measure-directory-rename.py", "measure-io-waits.py",
+    "io_rename_trace_evidence.py", "io_rename_evidence.py", "io_rename_event_stack.py", "io_rename_driver.py",
+    "io_rename_terminals.py", "io_wait_object_capture.py", "io_wait_objects.py", "io_rename_actor.py",
+    "etl_reader_process.py", "mutex_scheduler_session.py",
+))
+
 
 def closing_leaf(note):
     # Bind the handle aliases and first clock sample as well as the application capture.

@@ -348,6 +348,21 @@ def replay(args, folder):
     return receipt, int(not matched or state == "mismatch")
 
 
+def failure_location(error):
+    frame = error.__traceback__
+    site = None
+    while frame:
+        path = Path(frame.tb_frame.f_code.co_filename)
+        if path.parent == HERE and path.name in proof.TRACE_FAILURE_FILES:
+            site = path.name, frame.tb_lineno
+        frame = frame.tb_next
+    if site is None:
+        return "Trace failure."
+    code = getattr(error, "winerror", None)
+    win32 = " Win32 " + str(code) if type(code) is int and 0 <= code <= 0xffffffff else ""
+    return f"Trace failure at {site[0]} line {site[1]}.{win32}"
+
+
 def main():
     if not outputs_safe(sys.argv[1:]):
         return 2
@@ -409,9 +424,10 @@ def main():
         else:
             from mutex_scheduler_session import recover_session
             receipt, code = recover_session(args, prefix=proof.PREFIX, enable_flags=proof.FLAGS)
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as error:
         if safe_sinks(folder):
             print("Invalid rename trace input or failed I/O.", file=sys.stderr)
+            print(failure_location(error), file=sys.stderr)
         return 2
     return (write_result(encoded(receipt)) or code) if safe_sinks(folder) else 2
 

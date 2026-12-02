@@ -4437,6 +4437,15 @@ tick there were two ReadyThread events and two candidate stacks. Both readers
 agreed on the counts and payloads. The native reader assigned no images to
 frames in either collision. [Saved trace regression](../tools/test-etl-ready-stack.py)
 
+The first hosted run with the independent timestamp counts verified five
+wakes. Each had exactly one ReadyThread record at its tick. A later child
+command exited 2, and the job stopped. The log did not record which command
+failed. The directory test now reports the API, terminal source, slot,
+attempt and failed operation. For rejected trace inputs and I/O errors the
+CLI can also report a repository source filename, line number and Windows
+error code. The regression exercises this path with an incorrect collector
+digest. [Stopped run](https://github.com/kernullist/kn-live-dbg/actions/runs/46966553725)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

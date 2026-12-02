@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from io_rename_trace_evidence import (DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBJECT_READY_FLAGS,
-                                      OBJECT_READY_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note)
+                                      OBJECT_READY_SESSION, OBSERVED_DRIVER_PACKETS, TRACE_FAILURE_FILES, context, validate_note)
 from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
@@ -28,10 +29,34 @@ def pin(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(arguments, codes=(0,)):
-    child = subprocess.run(arguments, capture_output=True, timeout=220)
-    require(child.returncode in codes, "unexpected child exit "+str(child.returncode))
+def run(operation, arguments, codes=(0,)):
+    try:
+        child = subprocess.run(arguments, capture_output=True, timeout=220)
+    except subprocess.TimeoutExpired:
+        raise ValueError(operation+" exceeded the child timeout") from None
+    if child.returncode not in codes:
+        detail = ""
+        lines = child.stderr.splitlines() if len(child.stderr) <= 384 else ()
+        for line in lines:
+            site = re.fullmatch(rb"Trace failure at ([a-z_-]+\.py) line ([1-9][0-9]{0,4})\.(?: Win32 ([0-9]{1,10}))?", line)
+            if site and site[1].decode("ascii") in TRACE_FAILURE_FILES:
+                detail = " " + line.decode("ascii")
+                break
+        raise ValueError(f"{operation} exited {child.returncode}.{detail}")
     return json.loads(child.stdout)
+
+
+def check_failure_diagnostic(folder, exe):
+    bad_pin = "0"*64
+    cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py", "capture",
+           "--directory", folder, "--exe", exe, "--exe-sha256", bad_pin, "--wait-objects", "--ready-stack"]
+    try:
+        run("capture", cli)
+    except ValueError as error:
+        require(re.fullmatch(r"capture exited 2\. Trace failure at io_rename_trace_session\.py line [1-9][0-9]*\.", str(error))
+                and not folder.exists(), "invalid pin diagnostic or unexpected session")
+    else:
+        raise ValueError("invalid collector digest accepted")
 
 
 def check_results(package, report, source, slot, api):
@@ -102,7 +127,7 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
     if ready_stack:
         options.append("--ready-stack")
     mode = "--wait-objects" if objects else "--driver-notify"
-    receipt = run([*cli, "capture", *shared, mode, *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
+    receipt = run("capture", [*cli, "capture", *shared, mode, *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
                   (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
@@ -128,11 +153,11 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     if terminals and not source_mode:
         query.append("--driver-terminals")
-    written = run([*query, "--output", output], (0, 1))
+    written = run("write comparison", [*query, "--output", output], (0, 1))
     report = json.loads(output.read_bytes())
     require(ctx and live["request_generation"] == slot and written["report_sha256"] == pin(output), "wrong notification or report")
-    require(run([*query, "--check-report", pin(output)], (0, 1))["status"] == "matched", "pinned replay differs")
-    clean = run([*cli, "cleanup", "--directory", folder, "--owner-sha256", receipt["owner_sha256"]])
+    require(run("replay comparison", [*query, "--check-report", pin(output)], (0, 1))["status"] == "matched", "pinned replay differs")
+    clean = run("clean up session", [*cli, "cleanup", "--directory", folder, "--owner-sha256", receipt["owner_sha256"]])
     require(clean["query_win32"] == 4201 and not list(folder.glob(".kn-rename-*")), "owned session or files remain")
     if source_mode:
         check_results(package, report, source_mode, slot, api)
@@ -149,7 +174,7 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
                     report.get("dispatch_result_pairs") is None, "denied ETW terminal evidence")
         if objects:
             require(report["kernel_dispatcher_object"] is None and report["kernel_signaling_thread"] is None, "denied scheduler link")
-            run([*query, "--check-report", pin(output)], (1,))
+            run("replay denied capture", [*query, "--check-report", pin(output)], (1,))
         if ready_stack:
             require(note["ready_stack_win32"] is note["driver_stack_win32"] is None and report["event_ready_stack"] is None and
                     report["wait_stack"] is None and written["event_ready_stack_observed"] is False, "denied trace supplied a stack")
@@ -164,7 +189,7 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
     source = folder/("scheduler-"+note["session_id"]+".etl")
     marks = report["run_evidence"]
     selector = "--notify-driver-terminals" if terminals else "--notify-driver-records"
-    page = run([typed_reader, source, selector, str(ctx["issuer"]["tid"]),
+    page = run("decode driver records", [typed_reader, source, selector, str(ctx["issuer"]["tid"]),
                 marks["open_record"]["raw_timestamp"], marks["close_record"]["raw_timestamp"]])
     schema = "kn.traceevent_directory_driver_terminals.v1" if terminals else "kn.traceevent_directory_driver.v2"
     require(page["schema"] == schema, "unexpected independent records")
@@ -316,11 +341,11 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
             if collision:
                 check_unlinked_collision(report)
                 require(written["event_ready_stack_observed"] is False, "ambiguous replay receipt credited the stack")
-                run([*query, "--check-report", pin(output)], (1,))
+                run("replay clock collision", [*query, "--check-report", pin(output)], (1,))
                 raise VerifiedReadyCollision()
             check_event_stack(ctx, report, slot)
             check_ready_cpu(stack_test["run"]([typed_reader, source]), report)
-        run([*query, "--check-report", pin(output)])
+        run("replay verified comparison", [*query, "--check-report", pin(output)])
         return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
 
@@ -329,6 +354,7 @@ def measure_cell(base, api, slot, exe, typed, denied, **options):
     name = api+"-"+str(slot)
     for attempt in range(1, 4):
         folder = base/(name if attempt == 1 else name+"-attempt-"+str(attempt))
+        print("collecting", base.name, api, "slot", slot, "attempt", attempt, flush=True)
         try:
             require(trial(folder, exe, typed, slot, api, denied, **options), "driver dispatch or requested terminal evidence unavailable for "+name)
         except VerifiedReadyCollision:
@@ -354,6 +380,8 @@ def main():
         check_stack_setup()
     exe, typed = (x.resolve(strict=True) for x in (args.exe, args.typed))
     with tempfile.TemporaryDirectory() as tmp:
+        if args.check_event_stacks:
+            check_failure_diagnostic(Path(tmp)/"invalid-pin", exe)
         objects = args.check_wait_objects or args.check_event_stacks
         results_mode = args.check_results or objects
         symbol_cache = None
