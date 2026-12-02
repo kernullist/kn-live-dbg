@@ -25,11 +25,15 @@ EVENT_ANY_CAPTURE = "kn.io_event_thread_any_capture.v1"
 EVENT_ALL_CAPTURE = "kn.io_event_thread_all_capture.v1"
 CHANGE_ANY_CAPTURE = "kn.io_change_thread_any_capture.v1"
 CHANGE_ALL_CAPTURE = "kn.io_change_thread_all_capture.v1"
-CHANGE_CAPTURES = (CHANGE_ANY_CAPTURE, CHANGE_ALL_CAPTURE)
+BASIC_ANY_CAPTURE = "kn.io_basic_change_thread_any_capture.v1"
+BASIC_ALL_CAPTURE = "kn.io_basic_change_thread_all_capture.v1"
+BASIC_CAPTURES = (BASIC_ANY_CAPTURE, BASIC_ALL_CAPTURE)
+CHANGE_CAPTURES = (CHANGE_ANY_CAPTURE, CHANGE_ALL_CAPTURE, *BASIC_CAPTURES)
 EVENT_CAPTURES = (EVENT_ANY_CAPTURE, EVENT_ALL_CAPTURE, *CHANGE_CAPTURES)
 JOURNALS = {ANY_CAPTURE: IO["SCHEMA"], ALL_CAPTURE: IO["ALL_SCHEMA"], PORT_CAPTURE: IO["PORT_SCHEMA"],
             EVENT_ANY_CAPTURE: IO["EVENT_ANY"], EVENT_ALL_CAPTURE: IO["EVENT_ALL"],
-            CHANGE_ANY_CAPTURE: IO["CHANGE_ANY"], CHANGE_ALL_CAPTURE: IO["CHANGE_ALL"]}
+            CHANGE_ANY_CAPTURE: IO["CHANGE_ANY"], CHANGE_ALL_CAPTURE: IO["CHANGE_ALL"],
+            BASIC_ANY_CAPTURE: IO["BASIC_ANY"], BASIC_ALL_CAPTURE: IO["BASIC_ALL"]}
 
 
 def decode(raw):
@@ -326,7 +330,7 @@ def assess(package, pin):
         complete = source_complete and waits and observed_calls == len(waits)
         schema = "kn.io_event_thread_study.v1" if event_study else "kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1"
         if package["schema"] in CHANGE_CAPTURES:
-            schema = "kn.io_change_thread_study.v1"
+            schema = "kn.io_basic_change_thread_study.v1" if package["schema"] in BASIC_CAPTURES else "kn.io_change_thread_study.v1"
     journal_key, calls_key = ("journal_evidence", "dequeues") if port_study else ("journal_timing", "wait_sets")
     report = dict(schema=schema,
                 status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",

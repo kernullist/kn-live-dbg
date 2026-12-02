@@ -77,17 +77,51 @@ def validate_note(note):
 
 def context(package, pin):
     live = rename.assess(package, pin)
-    if live["relation"] != "matched_rename":
+    if live["relation"] not in rename.MATCHED_RELATIONS:
         return live, None
     waits = study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])
     actor = study.decode(original(package["rename_actor"], rename.ACTOR_LIMIT)[0])
     raw, full = original(waits["producer"]["stdout"], study.IO["CHANGE_JOURNAL_LIMIT"])
     check(full, "incomplete native journal")
-    rows = [study.decode(line.removeprefix(b"\xef\xbb\xbf")) for line in raw.splitlines()]
+    lines = raw.splitlines(keepends=True)
+    rows = [study.decode(line.removeprefix(b"\xef\xbb\xbf")) for line in lines]
     w = rows[live["native_wait_line"]-1]["event_witness"]
-    return live, dict(issuer=rows[0], actor=actor, wait_begin=int(w["wait_begin_qpc"]), wait_return=int(w["wait_return_qpc"]),
+    ctx = dict(issuer=rows[0], actor=actor, wait_begin=int(w["wait_begin_qpc"]), wait_return=int(w["wait_return_qpc"]),
                       rename_begin=int(actor["call"]["begin_qpc"]), rename_end=int(actor["call"]["end_qpc"]),
                       returned=live["notification"]["returned_bytes"])
+    if waits["schema"] == study.BASIC_ANY_CAPTURE:
+        ctx["selected_generation"] = live["request_generation"]
+        ctx["submissions"] = [dict(generation=r["generation"], submit_line=i+1, line_sha256=sha(lines[i]),
+                                   begin_qpc=r["submit_begin_qpc"], return_qpc=r["submit_return_qpc"])
+                              for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
+    return live, ctx
+
+
+def basic_submissions(note, ctx, binding, index):
+    calls = ctx["submissions"]
+    result = dict(status="submission_clock_unqualified", calls=[])
+    if [r["generation"] for r in calls] != [1, 2] or any(not r["begin_qpc"] or not r["return_qpc"] for r in calls):
+        return result
+    first, last = binding["open_record"], binding["close_record"]
+    a, b, c, d = [int(r[k]) for r in calls for k in ("begin_qpc", "return_qpc")]
+    if not int(first["raw_timestamp"]) < a <= b < c <= d < ctx["wait_begin"]:
+        return result
+    manifest_ok = (note["file_provider_win32"] == 0 and not index["manifest_unplaced"] and
+                   index["manifest_matches"] == len(index["manifest_records"]))
+    classic = [r["event"] for r in index["records"] if r["event"]["opcode"] == 77]
+    manifest = [r for r in index["manifest_records"] if r["id"] == 25]
+    for call in calls:
+        comparison = dict(call)
+        for label, source in (("classic", classic), ("manifest", manifest)):
+            covered = index["source_status"] == "read" and (label == "classic" or manifest_ok)
+            hits = [r for r in source if first["record_ordinal"] < r["record_ordinal"] < last["record_ordinal"] and
+                    r["logger_id"] == first["logger_id"] and r["issuing_tid"] == ctx["issuer"]["tid"] and
+                    int(call["begin_qpc"]) <= int(r["raw_timestamp"]) <= int(call["return_qpc"])]
+            comparison[label+"_matches"] = len(hits) if covered else None
+            comparison[label+"_record"] = hits[0] if covered and len(hits) == 1 else None
+        result["calls"].append(comparison)
+    result["status"] = "compared"
+    return result
 
 
 def anchor(note, ctx, index):
@@ -178,7 +212,7 @@ def manifest_rename(note, ctx, binding, index):
     return result
 
 
-def packet_match(note, ctx, binding, pairs):
+def packet_match(note, ctx, binding, pairs, submissions=None):
     if not note["directory_names"]:
         return "directory_names_unavailable", None
     names = source_names(note["directory_names"])
@@ -202,6 +236,13 @@ def packet_match(note, ctx, binding, pairs):
         return "kernel_directory_path_missing_or_ambiguous", None
     page, = candidates
     start, end = page["file_start"], page["io_completion"]["candidate_end"]
+    if "submissions" in ctx:
+        calls = submissions["calls"] if submissions else []
+        if (len(calls) != 2 or not all(r["classic_record"] for r in calls) or
+                {r["classic_record"]["record_ordinal"] for r in calls} != {indexed["record_ordinal"] for indexed, _ in pairs} or
+                not any(r["generation"] == ctx["selected_generation"] and r["classic_record"]["record_ordinal"] == start["record_ordinal"]
+                        for r in calls)):
+            return "kernel_submission_unqualified", None
     if (not page["request_completion_observed"] or not end or end["ntstatus"] != 0 or
             not (binding["open_record"]["record_ordinal"] < start["record_ordinal"] < end["record_ordinal"] <
                  binding["close_record"]["record_ordinal"]) or

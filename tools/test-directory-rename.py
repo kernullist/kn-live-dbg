@@ -57,7 +57,7 @@ def sdk_rows(data):
             (line.split() for line in data.splitlines())]
 
 
-def observed(folder, exe, oracle, slot):
+def observed(folder, exe, oracle, slot, *, basic=False):
     processes = []
     init = io_rename_actor.RenameActor.__init__
 
@@ -67,7 +67,8 @@ def observed(folder, exe, oracle, slot):
         os.set_handle_inheritable(ref, True)
         try:
             info = subprocess.STARTUPINFO(lpAttributeList={"handle_list":[ref]})
-            child = subprocess.Popen([oracle, "--watch", directory, str(ref)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, startupinfo=info)
+            child = subprocess.Popen([oracle, "--watch-extended" if basic else "--watch", directory, str(ref)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, startupinfo=info)
         finally:
             os.set_handle_inheritable(ref, False)
         processes.append((child, []))
@@ -81,7 +82,8 @@ def observed(folder, exe, oracle, slot):
                 raise
 
     path = folder/f"slot-{slot}.json"
-    args = SimpleNamespace(output=path, exe=exe, exe_sha256=sha(exe.read_bytes()), wait_ms=1400, slot=slot)
+    args = SimpleNamespace(output=path, exe=exe, exe_sha256=sha(exe.read_bytes()), wait_ms=4000, slot=slot,
+                           notification_api="basic" if basic else "extended")
     try:
         with patch.object(io_rename_actor.RenameActor, "__init__", arm):
             report, pin, _ = runpy.run_path(str(CLI))["capture"](args)
@@ -97,7 +99,7 @@ def observed(folder, exe, oracle, slot):
             child.stderr.close()
     package = json.loads(path.read_bytes())
     assert sha(path.read_bytes()) == pin and comparison(package) == report
-    assert report["relation"] == "matched_rename" and report["request_generation"] == slot
+    assert report["relation"] == ("matched_rename_names" if basic else "matched_rename") and report["request_generation"] == slot
     assert report["kernel_signaling_thread"] is report["kernel_irp_generation"] is None
     a, w = parts(package)
     diagnostic, full = original(w["producer"]["stderr"], study.DIAGNOSTIC)
@@ -110,12 +112,16 @@ def observed(folder, exe, oracle, slot):
     rows = list(map(json.loads, lines))
     outcome = report["notification"]
     raw = bytes.fromhex(rows[outcome["result_line"]-1]["notification_buffer_hex"])
-    sdk = sdk_rows(run([oracle, "--decode"], data=raw))
-    classic = sdk_rows(stdout)
-    assert [x[1] for x in classic] == [4, 5] and [(x[1], x[4]) for x in classic] == [(x[1], x[4]) for x in sdk]
-    for row, (offset, action, f, p, name) in zip(outcome["entries"], sdk, strict=True):
+    sdk = sdk_rows(run([oracle, "--decode-basic" if basic else "--decode"], data=raw))
+    peer = sdk_rows(stdout)
+    assert [x[1] for x in peer] == [4, 5] and [(x[1], x[4]) for x in peer] == [(x[1], x[4]) for x in sdk]
+    for row, (offset, action, f, p, name), alt in zip(outcome["entries"], sdk, peer, strict=True):
         assert (row["buffer_offset"], row["action"], row["name_utf16le"]) == (offset, action, name)
-        assert indexes == [f, p] == [int.from_bytes(bytes.fromhex(row[k]), "little") for k in ("file_id_le", "parent_file_id_le")]
+        if basic:
+            assert indexes == list(alt[2:4]) and f == p == 0 and row["file_id_le"] is row["parent_file_id_le"] is None
+            assert report["file_identity_source"] == "held_handles"
+        else:
+            assert indexes == [f, p] == [int.from_bytes(bytes.fromhex(row[k]), "little") for k in ("file_id_le", "parent_file_id_le")]
         assert sha(raw[offset:offset+row["record_bytes"]]) == row["record_sha256"]
     assert report["actor"] == dict(**a["process"], tid=a["tid"], thread_created=a["thread_created"])
     assert sum(r["kind"]=="result" and r["error"]==995 and r["notification_buffer_hex"] is None for r in rows) == 1
@@ -299,14 +305,15 @@ def failed_renames(folder, exe):
     assert receipt["status"] == "matched" and receipt["relation"] == "rename_not_attempted"
 
 
-def generic_wait_all(folder, exe, oracle):
+def generic_wait_all(folder, exe, oracle, *, basic=False):
     roots = [folder/"left", folder/"right"]
     names = [("old-\u03b1", "\U0001f642-finished"), ("before-\u03b2-more", "\uac1c\uba85")]
     for root, (old, _) in zip(roots, names, strict=True):
         root.mkdir()
         (root/old).touch()
     # Unbuffered stdout makes the transition from reading the monitor to communicate lossless.
-    native = [exe, "--io-lifecycle", "--change-witness", "--wait-all", "2500", *roots]
+    flag = "--basic-change-witness" if basic else "--change-witness"
+    native = [exe, "--io-lifecycle", flag, "--wait-all", "2500", *roots]
     with subprocess.Popen(native, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as child:
         prefix = []
         for line in child.stdout:
@@ -322,7 +329,7 @@ def generic_wait_all(folder, exe, oracle):
     pin = sha(raw)
     records = study.IO["read_journal_stream"](io.BytesIO(raw), pin, event_lines=lines)
     report = study.IO["assess"](*records, pin, True, event_lines=lines)
-    assert report["journal_complete"] and report["schema"] == "kn.io_change_wait_timing.v1"
+    assert report["journal_complete"] and report["schema"] == ("kn.io_basic_change_wait_timing.v1" if basic else "kn.io_change_wait_timing.v1")
     rows = records[0]
     assert rows[0]["rename_reference"] is rows[-1]["rename_reference"] is None
     wait, = report["event_waits"]
@@ -330,15 +337,18 @@ def generic_wait_all(folder, exe, oracle):
     for change, root, (old, new) in zip(report["notification_results"], roots, names, strict=True):
         data = bytes.fromhex(rows[change["result_line"]-1]["notification_buffer_hex"])
         assert change["buffer_status"] == "decoded" and change["satisfied_wait_line"] == wait["wait_line"]
-        sdk = sdk_rows(run([oracle, "--decode"], data=data))
+        sdk = sdk_rows(run([oracle, "--decode-basic" if basic else "--decode"], data=data))
         assert [r[1] for r in sdk] == [4, 5]
         for row, (_, action, file_id, parent_id, name), leaf in zip(change["entries"], sdk, (old, new), strict=True):
             assert row["action"] == action and name == row["name_utf16le"] == leaf.encode("utf-16-le").hex()
-            assert file_id == (root/new).stat().st_ino and parent_id == root.stat().st_ino
+            if basic:
+                assert file_id == parent_id == 0 and row["file_id_le"] is row["parent_file_id_le"] is None
+            else:
+                assert file_id == (root/new).stat().st_ino and parent_id == root.stat().st_ino
 
     cli = [sys.executable, "-B", HERE/"measure-io-waits.py"]
     path = folder/"wait-all.json"
-    receipt = json.loads(run([*cli, "capture", "--change-witness", "--wait-all", "--exe", exe, "--exe-sha256", sha(exe.read_bytes()),
+    receipt = json.loads(run([*cli, "capture", flag, "--wait-all", "--exe", exe, "--exe-sha256", sha(exe.read_bytes()),
                               "--wait-ms", "500", "--output", path, *roots]))
     assert receipt["coverage"]["change_buffers"] == {"cancelled":2}
     query = [*cli, "replay", "--capture", path, "--sha256", receipt["capture_sha256"]]
@@ -358,6 +368,30 @@ def main():
         controls(one, two)
         failed_renames(folder, exe)
         generic_wait_all(folder, exe, oracle)
+        basic = folder/"basic"
+        basic.mkdir()
+        captures = [observed(basic, exe, oracle, slot, basic=True) for slot in (1, 2)]
+        a, w = parts(captures[0])
+        records = [json.loads(line) for line in journal(w)]
+        assert records[0]["notify_information_class"] is None and records[0]["notification_api"] == "ReadDirectoryChangesW"
+        starts = [int(r[k]) for r in records if r["kind"] == "submit" for k in ("submit_begin_qpc", "submit_return_qpc")]
+        assert len(starts) == 4 and 0 < starts[0] <= starts[1] < starts[2] <= starts[3] < int(a["call"]["begin_qpc"])
+        notification = next(r for r in records if r["kind"] == "result" and r["ok"])
+        data = bytes.fromhex(notification["notification_buffer_hex"])
+        following, = struct.unpack_from("<I", data)
+        for damaged in (data[:11], data[:following], data+b"x", struct.pack("<I", 0xfffffffc)+data[4:]):
+            assert io_directory_changes.decode_buffer(damaged, basic=True) == ("malformed_buffer", [])
+        aligned = struct.pack("<III", 0, 5, 8) + "four".encode("utf-16-le")
+        assert io_directory_changes.decode_buffer(aligned, basic=True)[0] == "decoded"
+        assert io_directory_changes.decode_buffer(aligned+b"ABCD", basic=True) == ("malformed_buffer", [])
+        assert comparison(dict(captures[0], rename_actor=captures[1]["rename_actor"]))["relation"] == "capture_identity_conflict"
+        try:
+            comparison(dict(captures[0], wait_capture=one["wait_capture"]))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("cross-layout source accepted")
+        generic_wait_all(basic, exe, oracle, basic=True)
         assert not list(folder.glob(".kn-rename-*"))
     if args.keep:
         folder = args.keep.resolve()

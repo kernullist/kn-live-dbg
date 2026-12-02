@@ -10,6 +10,7 @@ import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
 from io_rename_trace_evidence import PREFIX, FLAGS, closing_leaf
+from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
 from owned_module_benchmark import check
@@ -80,7 +81,8 @@ def capture(args):
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
                 note["file_provider_win32"] = enable_kernel_file(session)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
-            plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms, output=folder/"rename.json")
+            plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
+                                   notification_api=args.notification_api, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
             live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory)
@@ -98,6 +100,6 @@ def capture(args):
     cleanup = note["cleanup"] or {}
     captured = (note["etl_sha256"] and not cleanup.get("stop_win32") and cleanup.get("buffers_written") and
                 not cleanup.get("events_lost") and not cleanup.get("file_buffers_lost") and
-                not note["open_marker"]["win32"] and not note["close_marker"]["win32"] and live["relation"] == "matched_rename")
+                not note["open_marker"]["win32"] and not note["close_marker"]["win32"] and live["relation"] in MATCHED_RELATIONS)
     return dict(schema=PREFIX+"_receipt.v1", status="captured" if captured else "partial", session_sha256=pin,
                 owner_sha256=owner, rename_relation=live["relation"], start_win32=note["start_win32"]), int(not captured)

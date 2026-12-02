@@ -1611,6 +1611,14 @@ Its rename path can identify the file even when the trace contains no
 notification for the waiting thread.
 [Trace capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
 
+The basic notification collector preserves the actual `ReadDirectoryChangesW`
+buffer and measures each submission with the performance counter. A record
+from either ETW provider can be assigned to a submission when it names the
+issuing thread and falls inside exactly one non-overlapping call interval
+in the original trace. The classic packet comparison also checks the
+directory's open path and the terminal request generation. An unavailable
+provider, ambiguous submission or missing end remains visible on replay.
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

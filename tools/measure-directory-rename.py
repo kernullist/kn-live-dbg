@@ -11,7 +11,7 @@ import tempfile
 from types import SimpleNamespace
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_evidence import ACTOR_LIMIT, PACKAGE_LIMIT, assess
+from io_rename_evidence import ACTOR_LIMIT, PACKAGE_LIMIT, MATCHED_RELATIONS, assess
 import io_wait_study as study
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, record_bytes, write_result
@@ -24,7 +24,9 @@ def capture(args, *, observe_directory=None):
     output, exe = local_path(args.output), local_path(args.exe)
     files = WindowsFiles()
     collect = runpy.run_path(str(Path(__file__).with_name("measure-io-waits.py")))["acquire"]
-    plan = SimpleNamespace(change_witness=True, wait_all=False, completion_port=False, wait_ms=args.wait_ms,
+    api = getattr(args, "notification_api", "extended")
+    check(api in ("basic", "extended"), "invalid notification API")
+    plan = SimpleNamespace(change_witness=api == "extended", basic_change_witness=api == "basic", wait_all=False, completion_port=False, wait_ms=args.wait_ms,
                            samples=512, interval_ms=12, exe_sha256=digest(args.exe_sha256.lower()))
     with ExitStack() as held:
         parents = set()
@@ -45,7 +47,8 @@ def capture(args, *, observe_directory=None):
             evidence = actor.finish()
             if observe_directory is not None:
                 observe_directory(actor)
-        sources = dict(schema="kn.io_rename_capture.v1", wait_capture=record_bytes(io.BytesIO(encoded(waits)), study.PACKAGE_LIMIT),
+        sources = dict(schema="kn.io_basic_rename_capture.v1" if api == "basic" else "kn.io_rename_capture.v1",
+                       wait_capture=record_bytes(io.BytesIO(encoded(waits)), study.PACKAGE_LIMIT),
                        rename_actor=record_bytes(io.BytesIO(encoded(evidence)), ACTOR_LIMIT))
         data = encoded(sources)
         check(len(data) <= PACKAGE_LIMIT, "rename package exceeds byte limit")
@@ -85,6 +88,7 @@ def main():
     new.add_argument("--exe", required=True)
     new.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
+    new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
     new.add_argument("--wait-ms", type=int, default=1200)
     new.add_argument("--output", required=True)
     saved = modes.add_parser("replay", help="compare the retained actor, file and wait observations", allow_abbrev=False)
@@ -102,7 +106,7 @@ def main():
         return 2
     receipt = dict(schema="kn.io_rename_receipt.v1", status=status, relation=report["relation"],
                    capture_sha256=pin, report_sha256=sha(encoded(report)))
-    code = int(status == "mismatch" or report["relation"] != "matched_rename")
+    code = int(status == "mismatch" or report["relation"] not in MATCHED_RELATIONS)
     return (write_result(encoded(receipt)) or code) if outputs_safe(sys.argv[1:]) else 2
 
 

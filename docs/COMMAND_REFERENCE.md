@@ -1684,6 +1684,16 @@ interrupted recording can be retired
 with `cleanup --directory <case> --owner-sha256 <SHA-256 of owner.json>`.
 Recovery checks the original session GUID, file, flags and handle.
 
+Pass `--notification-api basic` to either rename capture command to issue
+`ReadDirectoryChangesW` on the two watched directory handles. The default
+`extended` uses `ReadDirectoryChangesExW`. Basic notifications retain the
+old and new UTF-16 names, actions and exact returned bytes. The file ID
+and parent ID come from retained handles. Basic replay reports
+`matched_rename_names` when these sources and the waited event agree.
+Its kernel comparison checks each provider's notifications against the
+issuing thread and the QPC interval of each individual submission.
+[Basic buffer layout](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information)
+
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime
 <trace.etl> --sha256 <digest> --directory-threads <issuer-tid> <actor-tid>`.
 File opens carry path digests. Pass a notification's record ordinal to

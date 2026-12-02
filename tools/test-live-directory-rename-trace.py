@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import encoded, sha
-from io_rename_trace_evidence import anchor, closing_leaf, context, kernel_wait, source_names
+from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, source_names
 from saved_etl_comparison import outputs_safe
 
 
@@ -115,17 +115,19 @@ def check_typed(typed, etl, note, ctx, index, report):
     return len(decoded)
 
 
-def trial(base, slot, exe, typed, denied, check_coverage):
+def trial(base, slot, exe, typed, denied, check_coverage, api):
     folder = base/("trace-"+str(slot))
     output = base/("report-"+str(slot)+".json")
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
-    receipt = json.loads(run([*cli, "capture", *shared, "--slot", str(slot), "--wait-ms", "1600"], (1,) if denied else (0, 1)))
+    receipt = json.loads(run([*cli, "capture", *shared, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
+                             (1,) if denied else (0, 1)))
     note_path = folder/"session.json"
     note = json.loads(note_path.read_bytes())
-    print("slot", slot, "start Win32", note["start_win32"], "final query Win32",
+    print("API", api, "slot", slot, "start Win32", note["start_win32"], "final query Win32",
           (note["cleanup"] or {}).get("final_query_win32"), "rename", receipt["rename_relation"], flush=True)
-    require(pin(note_path) == receipt["session_sha256"] and receipt["rename_relation"] == "matched_rename", "rename source incomplete")
+    expected = "matched_rename_names" if api == "basic" else "matched_rename"
+    require(pin(note_path) == receipt["session_sha256"] and receipt["rename_relation"] == expected, "rename source incomplete")
     check_held_names(note)
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     wrote = json.loads(run([*query, "--output", output], (0, 1)))
@@ -138,6 +140,11 @@ def trial(base, slot, exe, typed, denied, check_coverage):
     cleanup = json.loads(run([*cli, "cleanup", "--directory", folder, "--owner-sha256", receipt["owner_sha256"]]))
     require(cleanup["query_win32"] == 4201 and cleanup["cleanup"] is None, "live session remains")
     require(not list(folder.glob("begin-*")) and not list(folder.glob("end-*")) and not list(folder.glob(".kn-rename-*")), "fixture residue")
+    pkg = json.loads((folder/"rename.json").read_bytes())
+    live, ctx = context(pkg, note["capture_sha256"])
+    require(live["relation"] == expected and all((r["file_id_le"] is None) == (api == "basic") and
+            (r["parent_file_id_le"] is None) == (api == "basic") for r in live["notification"]["entries"]), "notification layout mismatch")
+    print("returned notification bytes", ctx["returned"], flush=True)
     if denied:
         require(note["start_win32"] == 5 and report["relation"] == "kernel_trace_unavailable" and not list(folder.glob("*.etl")),
                 "unqualified denied capture")
@@ -146,8 +153,6 @@ def trial(base, slot, exe, typed, denied, check_coverage):
     etl = folder/("scheduler-"+note["session_id"]+".etl")
     require(pin(etl) == note["etl_sha256"] and note["cleanup"]["events_lost"] == note["cleanup"]["file_buffers_lost"] == 0,
             "trace digest or loss")
-    pkg = json.loads((folder/"rename.json").read_bytes())
-    _, ctx = context(pkg, note["capture_sha256"])
     index = json.loads(run([exe, "--etl-file-lifetime", etl, "--sha256", note["etl_sha256"], "--directory-threads",
                             str(ctx["issuer"]["tid"]), str(note["actor_tid"])], (0, 1)))
     print("slot", slot, "buffers", note["cleanup"]["buffers_written"], "index", index["source_status"],
@@ -175,6 +180,25 @@ def trial(base, slot, exe, typed, denied, check_coverage):
     check_typed(typed, etl, note, ctx, index, report)
     require(report["run_relation"] == "same_run" and report["kernel_wait"]["status"] == "waiting_ready_dispatched", "same-run scheduler evidence")
     check_source_controls(note, ctx, index, report)
+    if api == "basic":
+        proof = report["basic_submissions"]
+        require(proof["status"] == "compared" and [r["generation"] for r in proof["calls"]] == [1, 2],
+                "original submission times unavailable")
+        for call in proof["calls"]:
+            print("basic submission", call["generation"], "classic", call["classic_matches"], "manifest", call["manifest_matches"], flush=True)
+            require(all(call[k+"_matches"] in (0, 1) for k in ("classic", "manifest")), "ambiguous provider event in submission")
+        overlapping = copy.deepcopy(ctx)
+        overlapping["submissions"][1]["begin_qpc"] = proof["calls"][0]["return_qpc"]
+        require(not basic_submissions(note, overlapping, report["run_evidence"], index)["calls"], "overlapping submissions accepted")
+        if report["kernel_request"]["packet"] is None:
+            for r in report["directory_notifications"][:2]:
+                page = json.loads(run([exe, "--etl-file-lifetime", etl, "--sha256", note["etl_sha256"],
+                                       "--directory-record", str(r["record_ordinal"])], (0, 1)))
+                end = page["io_completion"]["candidate_end"] or {}
+                print("directory requested bytes", (page["file_start"] or {}).get("requested_bytes"),
+                      "observed end", page["request_completion_observed"], "candidate status", end.get("ntstatus"),
+                      "open conflict", page["open_completion"]["first_conflict_record"] is not None,
+                      "request conflict", page["io_completion"]["first_conflict_record"] is not None, flush=True)
     if check_coverage and report["kernel_request"]["packet"] is None:
         require(note["file_provider_win32"] == 0 and index["manifest_unplaced"] == 0 and
                 len(manifest) == index["manifest_matches"] and report["kernel_rename"]["status"] == "rename_path_recorded",
@@ -248,6 +272,7 @@ def main():
     p.add_argument("--expect-denied", action="store_true")
     p.add_argument("--check-provider-coverage", action="store_true",
                    help="also check a measured absence of issuer notifications against the original kernel rename path and both decoders")
+    p.add_argument("--compare-notification-apis", action="store_true", help="exercise both native directory APIs in each directory slot")
     p.add_argument("--reference-etl", type=Path)
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
@@ -259,9 +284,17 @@ def main():
         return
     require(args.expect_denied or typed is not None, "independent ETW reader required")
     def suite(base):
-        trials = [trial(base, slot, exe, typed, args.expect_denied, args.check_provider_coverage) for slot in (1, 2)]
-        if not args.expect_denied:
-            cross_run(base, trials, exe)
+        series = []
+        for api in (("extended", "basic") if args.compare_notification_apis else ("extended",)):
+            root = base/api if args.compare_notification_apis else base
+            if root != base:
+                root.mkdir()
+            trials = [trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api) for slot in (1, 2)]
+            if not args.expect_denied:
+                cross_run(root, trials, exe)
+            series.append(trials)
+        if len(series) == 2 and not args.expect_denied:
+            cross_run(base, (series[1][0], series[0][0]), exe)
     if args.keep:
         args.keep.mkdir()
         suite(args.keep.resolve())

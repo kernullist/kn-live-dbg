@@ -4040,6 +4040,18 @@ notification IRP, the kernel dispatcher object and the code that signaled it
 remain unknown. The six classic notifications in the archived scheduler
 ETL belong to a different execution.
 
+### Basic and extended directory notification APIs
+
+On the local Windows 11 build 28000 host, both APIs captured the same
+controlled rename in each directory slot. A separate process subscribed to
+the same directory with the other API and independently queried file IDs
+through held handles. The SDK decoder and the offline reader agreed on
+the two action codes, UTF-16 names and byte offsets for each returned
+buffer. The basic buffer was 168 bytes and the extended buffer was 312
+bytes. Only the extended buffer contained file and parent IDs. Both
+layouts also passed the Unicode wait-all and pinned replay checks.
+[Capture options](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename) · [Independent observer](../tools/ntfs-rename-oracle.cpp)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

@@ -102,7 +102,12 @@ class PublicContentTests(unittest.TestCase):
         sensitive = ("notification_buffer_hex", "rename_info_hex", "file_id_info_hex", "final_name_utf16le", "changed_file_id_info_hex",
                      "parent_id_info_hex", "file_id_le", "parent_file_id_le", "normalized_name_sha256", "rename_actor_sha256", "wait_event_handle")
         rows = [dict(schema=s) for s in schemas] + [{key: "abcd"} for key in sensitive]
-        rows.extend((dict(rename_reference={}, notify_information_class=2), dict(thread_reference="12", file_reference="16")))
+        rows.extend(dict(schema="kn.io_basic_change_" + suffix + ".v1") for suffix in (
+            "wait_any", "wait_all", "wait_timing", "wait_assessment", "thread_any_capture", "thread_all_capture",
+            "thread_study", "thread_capture_receipt", "thread_receipt"))
+        rows.extend((dict(schema="kn.io_basic_rename_capture.v1"), dict(schema="kn.io_basic_rename_comparison.v1"),
+                     dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}),
+                     dict(rename_reference={}, notify_information_class=2), dict(thread_reference="12", file_reference="16")))
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 partial = ("extra\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)

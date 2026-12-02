@@ -28,7 +28,7 @@ def first_plan(stream, child, deadline):
                 schema = plan.get("schema") if isinstance(plan, dict) else None
                 study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"],
                                             wait_all=schema in study.IO["WAIT_ALL_SCHEMAS"], events=schema in study.IO["EVENT_SCHEMAS"],
-                                            changes=schema in study.IO["CHANGE_SCHEMAS"])
+                                            changes=schema in study.IO["CHANGE_SCHEMAS"], basic=schema in study.IO["BASIC_SCHEMAS"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -43,13 +43,17 @@ def first_plan(stream, child, deadline):
 def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, rename_handles=()):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
-    if getattr(args, "change_witness", False):
-        mode = ["--change-witness"]
+    basic = getattr(args, "basic_change_witness", False)
+    if basic or getattr(args, "change_witness", False):
+        mode = ["--basic-change-witness" if basic else "--change-witness"]
         if rename_handles:
             mode.extend(("--rename-handles", *map(str, rename_handles)))
         if args.wait_all:
             mode.append("--wait-all")
-        schema = study.CHANGE_ALL_CAPTURE if args.wait_all else study.CHANGE_ANY_CAPTURE
+        if basic:
+            schema = study.BASIC_ALL_CAPTURE if args.wait_all else study.BASIC_ANY_CAPTURE
+        else:
+            schema = study.CHANGE_ALL_CAPTURE if args.wait_all else study.CHANGE_ANY_CAPTURE
     elif getattr(args, "event_witness", False):
         mode = ["--event-witness", "--wait-all"] if args.wait_all else ["--event-witness"]
         schema = study.EVENT_ALL_CAPTURE if args.wait_all else study.EVENT_ANY_CAPTURE
@@ -113,7 +117,7 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
 
 def capture(args):
     check(os.name == "nt", "live acquisition requires Windows")
-    check(not ((getattr(args, "event_witness", False) or getattr(args, "change_witness", False)) and args.completion_port),
+    check(not (any(getattr(args, mode, False) for mode in ("event_witness", "change_witness", "basic_change_witness")) and args.completion_port),
           "event witnesses require an event wait")
     check(1 <= args.wait_ms <= 30000 and 1 <= args.interval_ms <= 1000 and 1 <= args.samples <= study.MAX_SAMPLES and
           1 <= len(args.directories) <= 8, "invalid acquisition bounds")
@@ -137,6 +141,8 @@ def capture(args):
         schema = "kn.io_event_thread_capture_receipt.v1"
     if getattr(args, "change_witness", False):
         schema = "kn.io_change_thread_capture_receipt.v1"
+    if getattr(args, "basic_change_witness", False):
+        schema = "kn.io_basic_change_thread_capture_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, status=report["status"], coverage=report["coverage"]), int(report["status"] != "complete")
 
 
@@ -166,6 +172,8 @@ def replay(args):
         schema = "kn.io_event_thread_receipt.v1"
     if report["schema"] == "kn.io_change_thread_study.v1":
         schema = "kn.io_change_thread_receipt.v1"
+    if report["schema"] == "kn.io_basic_change_thread_study.v1":
+        schema = "kn.io_basic_change_thread_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, report_sha256=sha(data), status=state,
                 study_status=report["status"], coverage=report["coverage"]), int(state == "mismatch" or report["status"] != "complete")
 
@@ -185,6 +193,7 @@ def main():
     witness = new.add_mutually_exclusive_group()
     witness.add_argument("--event-witness", action="store_true", help="observe the actual directory request events during wait-any or wait-all")
     witness.add_argument("--change-witness", action="store_true", help="retain NTFS extended change records and the actual waited events")
+    witness.add_argument("--basic-change-witness", action="store_true", help="record basic directory notifications, submission times and waited events")
     new.add_argument("--interval-ms", type=int, default=20)
     new.add_argument("--samples", type=int, default=256)
     new.add_argument("--output", required=True)

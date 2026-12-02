@@ -9,6 +9,7 @@ from saved_etl_comparison import digest, original
 
 ACTOR_LIMIT = 2 << 20
 PACKAGE_LIMIT = 6 << 20
+MATCHED_RELATIONS = ("matched_rename", "matched_rename_names")
 
 
 def octets(text, maximum, exact=None):
@@ -84,6 +85,7 @@ def validate_actor(actor):
 
 
 def match(actor, package, wait, rows, result):
+    basic = package["schema"] == study.BASIC_ANY_CAPTURE
     c = actor["call"]
     if c is None:
         return "rename_not_attempted"
@@ -136,8 +138,10 @@ def match(actor, package, wait, rows, result):
             return "notification_coverage_unqualified"
         if [e["action"] for e in entries] != [4, 5]:
             continue
-        if all(e["file_id_le"] == file_id[8:16].hex() and e["parent_file_id_le"] == parent[8:16].hex() and
-               e["name_utf16le"] == leaf.encode("utf-16-le", "surrogatepass").hex() for e, leaf in zip(entries, (old_leaf, new_leaf), strict=True)):
+        same_names = all(e["name_utf16le"] == leaf.encode("utf-16-le", "surrogatepass").hex()
+                         for e, leaf in zip(entries, (old_leaf, new_leaf), strict=True))
+        if same_names and (basic or all(e["file_id_le"] == file_id[8:16].hex() and e["parent_file_id_le"] == parent[8:16].hex()
+                                        for e in entries)):
             matches.append(change)
     if len(matches) != 1:
         return "notification_unmatched" if not matches else "notification_ambiguous"
@@ -187,17 +191,22 @@ def match(actor, package, wait, rows, result):
                   wait_event_handle=slot["wait_input"], native_wait_line=wait_line, rename_sample_slots=[first, trigger],
                   journal_records=[lines[i] for i in sorted({1, c["monitor_line"], member["admit_line"], member["submit_line"],
                     member["pending_probe_line"], wait_line, change["result_line"], len(rows)})], notification=change)
+    if basic:
+        result["file_identity_source"] = "held_handles"
+        return "matched_rename_names"
     return "matched_rename"
 
 
 def assess(package, pin):
     fields(package, "schema wait_capture rename_actor", "directory rename capture")
-    check(package["schema"] == "kn.io_rename_capture.v1", "unexpected rename package")
+    basic = package["schema"] == "kn.io_basic_rename_capture.v1"
+    check(basic or package["schema"] == "kn.io_rename_capture.v1", "unexpected rename package")
     wait_raw, full_wait = original(package["wait_capture"], study.PACKAGE_LIMIT)
     actor_raw, full_actor = original(package["rename_actor"], ACTOR_LIMIT)
     check(full_actor and full_wait, "incomplete original rename sources")
     waits, actor = study.decode(wait_raw), study.decode(actor_raw)
-    check(waits["schema"] == study.CHANGE_ANY_CAPTURE, "extended wait-any capture required")
+    check(waits["schema"] == (study.BASIC_ANY_CAPTURE if basic else study.CHANGE_ANY_CAPTURE),
+          "rename source and wait-any capture disagree")
     validate_actor(actor)
     report = study.assess(waits, sha(wait_raw))
     data, full = original(waits["producer"]["stdout"], study.IO["CHANGE_JOURNAL_LIMIT"])
@@ -206,5 +215,7 @@ def assess(package, pin):
                   rename_actor_sha256=sha(actor_raw), journal_sha256=report["journal_sha256"], actor=None,
                   request_generation=None, native_wait_line=None, notification=None, journal_records=[],
                   kernel_signaling_thread=None, kernel_irp_generation=None)
+    if basic:
+        result.update(schema="kn.io_basic_rename_comparison.v1", notification_api="ReadDirectoryChangesW", file_identity_source=None)
     result["relation"] = match(actor, waits, report, rows, result)
     return result

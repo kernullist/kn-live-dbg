@@ -21,9 +21,12 @@ EVENT_ANY = "kn.io_event_wait_any.v1"
 EVENT_ALL = "kn.io_event_wait_all.v1"
 CHANGE_ANY = "kn.io_change_wait_any.v1"
 CHANGE_ALL = "kn.io_change_wait_all.v1"
-CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL)
+BASIC_ANY = "kn.io_basic_change_wait_any.v1"
+BASIC_ALL = "kn.io_basic_change_wait_all.v1"
+BASIC_SCHEMAS = (BASIC_ANY, BASIC_ALL)
+CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL, *BASIC_SCHEMAS)
 EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL, *CHANGE_SCHEMAS)
-WAIT_ALL_SCHEMAS = (ALL_SCHEMA, EVENT_ALL, CHANGE_ALL)
+WAIT_ALL_SCHEMAS = (ALL_SCHEMA, EVENT_ALL, CHANGE_ALL, BASIC_ALL)
 CHANGE_JOURNAL_LIMIT = 256 * 1024
 COMMON = set("schema run seq tick kind generation".split())
 EXTRA = {
@@ -114,10 +117,12 @@ def validate_rename_reference(r):
           "invalid reference file identity")
 
 
-def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False):
+def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False, basic=False):
     fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
     schema = (EVENT_ALL if wait_all else EVENT_ANY) if events else (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA)
-    if changes:
+    if basic:
+        schema = BASIC_ALL if wait_all else BASIC_ANY
+    elif changes:
         schema = CHANGE_ALL if wait_all else CHANGE_ANY
     check(type(r) is dict and r.get("schema") == schema and
           type(r.get("kind")) is str and r["kind"] in fields,
@@ -126,7 +131,16 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False, events=Fals
     extra = set(EVENT_EXTRA.get(k, "").split()) if events else set()
     if changes and k == "plan":
         extra.add("notify_information_class")
-        check(uint(r.get("notify_information_class")) == 2, "extended notification class required")
+        if basic:
+            extra.add("notification_api")
+            check(r.get("notification_api") == "ReadDirectoryChangesW" and r.get("notify_information_class") is None,
+                  "basic notification API required")
+        else:
+            check(uint(r.get("notify_information_class")) == 2, "extended notification class required")
+    if basic and k == "submit":
+        extra.update(("submit_begin_qpc", "submit_return_qpc"))
+        lo, hi = (decimal(r[key]) if r.get(key) is not None else None for key in ("submit_begin_qpc", "submit_return_qpc"))
+        check(lo != 0 and hi != 0 and (lo is None or hi is None or lo <= hi), "invalid submission timestamps")
     if changes and k in ("plan", "end"):
         extra.add("rename_reference")
         validate_rename_reference(r.get("rename_reference"))
@@ -257,7 +271,7 @@ def read_journal_stream(stream, pin, *, port=False, event_lines=None):
             events = not port and schema in EVENT_SCHEMAS
             changes = not port and schema in CHANGE_SCHEMAS
             check(changes or len(raw) <= 128 * 1024, "capture size exceeds schema limit")
-        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes)
+        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS)
         if events and event_lines is not None:
             event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
                                     byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))
@@ -721,8 +735,12 @@ def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
         result["event_qpc_frequency"] = p["event_qpc_frequency"]
         result["schema"] = "kn.io_event_wait_timing.v1" if timing else "kn.io_event_wait_assessment.v1"
         if p["schema"] in CHANGE_SCHEMAS:
-            result["notification_results"] = change_reader()["results"](rows[:limit], proofs)
-            result["schema"] = "kn.io_change_wait_timing.v1" if timing else "kn.io_change_wait_assessment.v1"
+            basic = p["schema"] in BASIC_SCHEMAS
+            result["notification_results"] = change_reader()["results"](rows[:limit], proofs, basic=basic)
+            if basic:
+                result["schema"] = "kn.io_basic_change_wait_timing.v1" if timing else "kn.io_basic_change_wait_assessment.v1"
+            else:
+                result["schema"] = "kn.io_change_wait_timing.v1" if timing else "kn.io_change_wait_assessment.v1"
     return result
 
 

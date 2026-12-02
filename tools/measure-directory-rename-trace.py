@@ -69,6 +69,9 @@ def correlate(note, live, ctx, report, query, measure):
     report["run_relation"], report["run_evidence"] = relation, binding
     if binding is None:
         return relation
+    submissions = None
+    if "submissions" in ctx:
+        submissions = report["basic_submissions"] = proof.basic_submissions(note, ctx, binding, index)
     report["kernel_rename"] = proof.manifest_rename(note, ctx, binding, index)
     scheduling = measure((pid, tid))
     report["scheduler_readers"] = scheduling["pages"]
@@ -92,7 +95,7 @@ def correlate(note, live, ctx, report, query, measure):
                 opaque_records=page["opaque_file_records"] if page else None))
             if page:
                 pairs.append((row, page))
-    status, packet = proof.packet_match(note, ctx, binding, pairs)
+    status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)
     if packet and wake["span"]:
         dispatch = packet["dispatch"] or {}
@@ -133,6 +136,8 @@ def replay(args, folder):
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
             live, ctx = proof.context(package, note["capture_sha256"])
+            if package["schema"] == "kn.io_basic_rename_capture.v1":
+                report.update(notification_api="ReadDirectoryChangesW", basic_submissions=None)
             report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
             reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
             if ctx is not None and note["etl_sha256"]:
@@ -187,6 +192,7 @@ def main():
         sub.add_argument("--exe", required=True)
         sub.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
+    new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
     dest = saved.add_mutually_exclusive_group(required=True)
