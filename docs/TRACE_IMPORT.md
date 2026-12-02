@@ -1489,6 +1489,17 @@ reports unplaced records or matches beyond the 512-row limit. The same-run
 comparison uses these rows to find the two file opens around the live wait.
 [NTFS capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
 
+The same index lists version 1 events from `Microsoft-Windows-Kernel-File`
+for the actor's rename (19) and rename path (27), and the issuer's directory
+notification (25). It counts notifications from both providers across the
+trace. The index's `source_status` covers the trace and the classic
+selection. Manifest coverage also requires zero `manifest_unplaced` and a
+row for every `manifest_matches` entry, up to the 512-row limit. A path
+match requires the recorded UTF-16 bytes to agree with a name
+derived from the held directory and the observed file, inside the rename
+call on the issuing thread. The capture records Windows' provider-enable
+result separately from the session-start result.
+
 `--directory-record` selects a classic FileIo v3 directory enumeration (72)
 or change notification (77). Windows TDH reads the issuing TID, requested
 length, information class, file index and final FileName field. The private

@@ -136,6 +136,12 @@ matched the returned old and new names, file ID and parent ID against held
 handles. The kernel signaling thread, dispatcher address and IRP generation
 remain open in these runs. [NTFS rename validation](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
 
+In two Windows Server 2025 captures, P13 matched the kernel rename path
+to the held file and the issuing thread's Waiting, ReadyThread and dispatch
+to its native event wait. Both file providers recorded zero directory
+notifications in these runs. Gate 2 still needs the notification IRP and
+the kernel signal that satisfied the wait. [Same-run kernel measurements](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

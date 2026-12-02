@@ -914,6 +914,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 현재 main의 `--change-witness`는 로컬 NTFS 디렉터리 요청이 돌려준 확장 통지 바이트를 보존한다. 완료된 요청 세대마다 이름 변경 전후의 파일 ID, 부모 ID와 UTF-16 이름을 원본 버퍼 위치에서 확인할 수 있다. 버퍼가 비었거나 레코드가 잘리면 이름 변경 귀속은 미확정으로 남긴다. [통지 수집과 재생](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request)
 
+Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두 번 모두 커널 파일 공급자의 이름 변경 이벤트와 경로 이벤트가 실제 이름 변경 호출 안에 있었고, 기록된 경로는 열린 디렉터리와 파일에서 확인한 이름에 일치했다. 응용 프로그램은 확장 통지를 받았지만 두 ETL 모두 classic FileIo와 커널 파일 공급자의 디렉터리 통지는 0건이었다. 이 실행에서 통지 IRP의 제출과 완료는 미확정이다. [실측 범위](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
+
 ### 17.2. wait graph
 
 통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
@@ -953,6 +955,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 같은 ETL에서 완료가 확인된 변경 통지 1건은 `OpEnd` 이후 20 QPC 틱에 발행 TID의 `ReadyThread`가 기록됐고, 102틱 뒤 해당 TID가 CPU에 배정됐다. 완료와 준비 이벤트는 같은 CPU의 스레드 실행 구간에 들어간다. 발행 TID의 시작 경계와 신호 대상 객체는 원본에 없어 요청이 대기 스레드를 깨웠는지는 미확인이다. 앞의 수집기 이벤트 대기는 별도 실행이다. [스케줄러 근거 판독 절차](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion)
 
 로컬 NTFS 실측에서는 두 디렉터리에 변경 통지를 제출해 두고, 발행 스레드가 대기 중일 때 별도 프로세스에서 새 파일의 이름을 바꿨다. 두 디렉터리를 번갈아 시험해 매번 이름을 변경한 사용자 스레드, 원본 통지의 파일과 부모, 대기를 충족한 요청 이벤트를 같은 실행에서 확인했다. 커널에서 이벤트를 신호 상태로 바꾼 실행 주체와 IRP 세대, 앞서 분석한 ETL의 깨움 원인은 Gate 2에 남아 있다. [NTFS 이름 변경과 대기 검증](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
+
+Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레드가 Waiting으로 전환했고, 이름 변경 호출이 시작된 뒤 준비 상태를 거쳐 대기 반환 전에 다시 실행됐다. ETW와 Microsoft TraceEvent가 두 슬롯의 스케줄 전이에 일치했다. 신호된 커널 디스패처 객체와 신호를 발생시킨 실행 주체는 Gate 2에 남는다. [두 슬롯의 커널 기록 대조](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
 
 ### 17.3. critical path와 성능 회귀
 

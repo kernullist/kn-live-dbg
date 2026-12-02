@@ -116,7 +116,8 @@ class PublicContentTests(unittest.TestCase):
         rows = [dict(schema=s) for s in schemas] + [dict(open_marker={}, close_marker={}),
                 dict(directory_names={}, actor_tid=8), dict(completion_and_ready_context={}), dict(kernel_dispatcher_object=None),
                 dict(clock_offset_bounds=[0, 1]), dict(directory_notifications=[]), dict(scheduler_readers=[]),
-                dict(index_coverage={}, directory_readers=[])]
+                dict(index_coverage={}, directory_readers=[]), dict(file_path_sha256="ab"*32),
+                dict(manifest_records=[]), dict(kernel_rename={})]
         for row in rows:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)

@@ -1672,11 +1672,15 @@ $saved = python -I -B $tool @query --output "$case\comparison.json" | ConvertFro
 python -I -B $tool @query --check-report $saved.report_sha256
 ```
 
-The report records the evidence for the file opens that bracket the run,
-the scheduler transitions inside the native wait, and each candidate
-directory notification. Exit 1 retains a partial comparison or a report
-digest mismatch. A failed session start preserves the Win32 error and the
-independently collected rename. An interrupted recording can be retired
+The report includes the two file opens that bracket the run, the scheduler
+transitions inside the native wait and each candidate directory notification.
+`kernel_rename` records whether the kernel file provider reported a rename
+path matching the held file during the caller's rename. `kernel_request`
+records the evidence for the notification itself. Replay returns 0 when the
+request's terminal packet and the wait are both qualified. Exit 1 preserves
+a partial comparison or reports a digest mismatch. A failed session start
+preserves the Win32 error and the independently collected rename. An
+interrupted recording can be retired
 with `cleanup --directory <case> --owner-sha256 <SHA-256 of owner.json>`.
 Recovery checks the original session GUID, file, flags and handle.
 

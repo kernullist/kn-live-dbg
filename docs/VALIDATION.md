@@ -4007,6 +4007,39 @@ identified five directory notifications and two opens for the recorded
 issuer. The live comparison has a separate Windows Server workflow.
 [Trace commands](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename) · [Live comparison test](../tools/test-live-directory-rename-trace.py)
 
+On 2026-12-02 the first Windows Server 2025 run captured 28 buffers.
+Both file opens occurred inside the corresponding application calls. Native
+ETW and Microsoft TraceEvent matched all 440 selected classic file records.
+The issuing thread switched out in Waiting, became ready after the rename
+began and ran again before the event wait returned. Neither reader found
+a classic notification for that issuer. The strict packet check failed.
+[First hosted run](https://github.com/kernullist/kn-live-dbg/actions/runs/46892579206)
+
+The next Windows Server 2025 run captured each directory slot separately.
+Both captures retained a matching extended NTFS notification and event
+wait in the application journal. In each ETL, the kernel rename and its
+path event fell inside the modifying thread's rename call. The path matched
+a name derived from the held directory and file. A switch-out in Waiting,
+one ReadyThread and a switch-in fell inside the issuing thread's event wait.
+Native ETW and Microsoft TraceEvent agreed on the following counts and the
+payload and path digests. [Two-slot hosted run](https://github.com/kernullist/kn-live-dbg/actions/runs/46895770105)
+
+| Measured in each capture | Slot 1 | Slot 2 |
+| --- | ---: | ---: |
+| ETL buffers written | 79 | 45 |
+| Selected classic file records matched by both readers | 430 | 422 |
+| Selected kernel file manifest records matched by both readers | 4 | 4 |
+| Manifest rename records inside the actual rename call | 2 | 2 |
+| Directory notifications in the entire ETL, classic / manifest | 0 / 0 | 0 / 0 |
+
+Both sessions stopped with zero lost events or file buffers and a final
+session query of 4201. Replay produced the same report digest. Replacing
+the application capture with the other trial's capture prevented the
+same-run match. The live report retained `kernel_evidence_partial`. The
+notification IRP, the kernel dispatcher object and the code that signaled it
+remain unknown. The six classic notifications in the archived scheduler
+ETL belong to a different execution.
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
