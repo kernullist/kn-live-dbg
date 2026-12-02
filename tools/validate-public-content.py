@@ -129,7 +129,8 @@ def text_views(data: bytes) -> list[str]:
 
 DISK_IO_SCHEMA = "kn.etl_disk_io.v1"
 DISK_REQUEST_SCHEMA = "kn.traceprocessor_disk_requests.v1"
-FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1")
+FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1",
+                          "kn.etl_file_name_records.v1")
 FAULT_QUERY_SCHEMAS = ("kn.etl_hard_faults.v1", "kn.etl_hard_faults.v2", "kn.etl_hard_faults.v3", "kn.etl_activity_markers.v1",
                        "kn.etl_activity_comparison.v1", "kn.etl_activity_comparison_receipt.v1",
                        "kn.etl_activity_comparison.v2", "kn.etl_activity_comparison_receipt.v2", "kn.traceprocessor_activity_rows.v1")
@@ -142,6 +143,7 @@ HANDOFF_SCHEMAS = ("kn.owned_etl_handoff.v1", "kn.owned_etl_handoff.v2", "kn.own
 ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_receipt.v1", "kn.etl_activity_waits.v2",
                           "kn.etl_activity_waits_receipt.v2", "kn.etl_activity_waits.v3", "kn.etl_activity_waits_receipt.v3",
                           "kn.etl_activity_waits.v4", "kn.etl_activity_waits_receipt.v4", "kn.etl_activity_waits.v5", "kn.etl_activity_waits_receipt.v5",
+                          "kn.etl_activity_waits.v6", "kn.etl_activity_waits_receipt.v6",
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
@@ -338,6 +340,8 @@ DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS,
                    '"request_union_ticks"', '"switch_start_record"', '"gap_ticks"', '"matched_activities"', '"disk_requests_status"',
                    '"disk_scope"', '"native_pages"', '"packet_label"', '"begin_matches"', '"disk_table_row"', '"file_start_record"',
                    '"disk_rows_without_file_context"', '"matched_links"', '"file_operations_status"', '"file_record_reader_sha256"',
+                   '"file_names_status"', '"key_label"', '"name_records_seen"', '"name_record"', '"file_name_scope"', '"name_page"',
+                   '"name_key_index"', '"name_spelling_sha256"',
                    '"table_row"', '"packet"', '"fault_io_status"', '"fault_query"', '"fault_file_object_value"', '"fault_disk_object_value"',
                    '"disk_overlap_ticks"', '"matching_disk_ticks"', '"waiting_before_ready"', '"faulting_tid"', '"initial"')
 HARD_FAULT_FIELDS = tuple(frozenset(keys) for keys in (
@@ -404,6 +408,10 @@ DISK_IO_FIELDS = tuple(frozenset(fields) for fields in (
     ("begin_matches", "end_matches", "packet_conflict"), ("disk_table_row", "packet_value"),
     ("disk_rows_without_file_context", "contexts"), ("file_start_record", "disk_completion_record"),
     ("operation_ends", "matched_links"), ("file_operations_status", "report_sha256"),
+    ("file_names_status",), ("key_label", "record_ordinal"), ("key_label", "name_status"),
+    ("name_records_seen", "unresolved_keys"), ("name_record", "matches_file_key"), ("file_name_scope", "path_at_io"),
+    ("name_page", "key_relation"),
+    ("name_key_index", "operand_index"), ("name_spelling_sha256",),
     ("file_record_reader_sha256", "package_sha256"), ("table_row", "operation", "start_ns", "stop_ns"),
     ("record", "tick", "tid", "packet", "object"), ("record", "tick", "tid", "initial", "object"),
     ("fault_io_status", "report_sha256"), ("fault_query", "native_pages"), ("disk_overlap_ticks", "matching_disk_ticks"),
@@ -428,7 +436,7 @@ READY_ORIGIN_FIELDS = tuple(frozenset(keys) for keys in (
     ("reference_qpc", "reference_ns"), ("activity_table_rows", "matched_fragments"),
     ("initial_qpc", "stop_qpc", "record_ordinal"), ("interrupt_overlap_status", "report_sha256"),
 ))
-READY_ORIGIN_MARKERS = ('"requested_ready_record"', '"source_cpu_context"', '"readying_pid"', '"header_binding"',
+READY_ORIGIN_MARKERS = (*ACTIVITY_WAITS_SCHEMAS, '"requested_ready_record"', '"source_cpu_context"', '"readying_pid"', '"header_binding"',
                         '"off_cpu_relation"', '"ready_total"', '"source_tid"', '"switch_in_cpu"', '"requested_ready_records"',
                         '"thread_wait_ticks"', '"ready_position"', '"source_running_overlap_ticks"', '"source_lifetimes"',
                         '"ready_table_rows"', '"origins"', '"activity_waits_status"',

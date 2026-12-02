@@ -1,4 +1,4 @@
-#include "OperationRecords.h"
+#include "FileNameHistory.h"
 #include "../../user/ContentHash.h"
 #include "../../user/EtlCaptureSettings.h"
 #include <evntrace.h>
@@ -15,7 +15,8 @@ namespace
         std::vector<OperationRecord> rows;
         size_t next = 0;
         uint32_t records = 0, buffers = 0, losses = 0, faults = 0, unsupportedFaults = 0;
-        bool exceeded = false, includeFaults = false;
+        bool exceeded = false, includeFaults = false, namePass = false;
+        etl_profile::FileNameHistory* names = nullptr;
     };
 
     bool Parse(std::wstring_view list, Selection& s)
@@ -41,16 +42,32 @@ namespace
     void WINAPI Observe(PEVENT_RECORD e)
     {
         auto& s = *static_cast<Selection*>(e->UserContext);
+        if (s.exceeded) { return; }
         if (s.records == etl_profile::MaxEventRecords) { s.exceeded = true; return; }
         ++s.records;
         if (etl_profile::LossMarker(e->EventHeader)) { ++s.losses; }
+        if (s.namePass)
+        {
+            try { s.names->Observe(e, s.records); }
+            catch (const std::bad_alloc&) { s.exceeded = true; }
+            return;
+        }
         if (s.includeFaults)
         {
             const auto match = etl_profile::DecodeHardFault(*e, nullptr);
             if (match == etl_profile::Match::Decoded) { ++s.faults; }
             if (match == etl_profile::Match::Unsupported) { ++s.unsupportedFaults; }
         }
-        if (s.next < s.numbers.size() && s.records == s.numbers[s.next]) { s.rows[s.next++].Read(e, s.records, s.includeFaults); }
+        if (s.next < s.numbers.size() && s.records == s.numbers[s.next])
+        {
+            auto& row = s.rows[s.next++];
+            row.Read(e, s.records, s.includeFaults);
+            if (s.names)
+            {
+                try { s.names->Select(e, row); }
+                catch (const std::bad_alloc&) { s.exceeded = true; }
+            }
+        }
     }
 
     ULONG WINAPI Buffer(PEVENT_TRACE_LOGFILEW log)
@@ -58,6 +75,20 @@ namespace
         auto& s = *static_cast<Selection*>(log->Context);
         ++s.buffers;
         return !s.exceeded;
+    }
+
+    bool Scan(std::wstring& path, Selection& s, EVENT_TRACE_LOGFILEW& log)
+    {
+        log.LogFileName = path.data();
+        log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+        log.EventRecordCallback = Observe;
+        log.BufferCallback = Buffer;
+        log.Context = &s;
+        auto trace = OpenTraceW(&log);
+        if (trace == INVALID_PROCESSTRACE_HANDLE) { return false; }
+        const auto rc = ProcessTrace(&trace, 1, nullptr, nullptr);
+        CloseTrace(trace);
+        return rc == ERROR_SUCCESS && !s.exceeded;
     }
 
     std::wstring Label(const Selection& s, size_t i, uint64_t OperationRecord::* field)
@@ -114,8 +145,10 @@ namespace
     int Run(int argc, wchar_t** argv)
     {
         Selection s;
+        etl_profile::FileNameHistory names;
         s.includeFaults = argc == 5 && std::wstring_view(argv[4]) == L"--include-hard-faults";
-        if (argc != 4 && !s.includeFaults) { return 2; }
+        if (argc == 5 && std::wstring_view(argv[4]) == L"--file-names") { s.names = &names; }
+        if (argc != 4 && !s.includeFaults && !s.names) { return 2; }
         if (!(s.includeFaults && std::wstring_view(argv[3]) == L"-") && !Parse(argv[3], s)) { return 2; }
         const std::wstring pin = argv[2];
         if (pin.size() != 64 || pin.find_first_not_of(L"0123456789abcdef") != std::wstring::npos) { return 2; }
@@ -141,22 +174,30 @@ namespace
         } while (used);
         if (hash.Finish() != pin) { return 1; }
         EVENT_TRACE_LOGFILEW log{};
-        log.LogFileName = path.data();
-        log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
-        log.EventRecordCallback = Observe;
-        log.BufferCallback = Buffer;
-        log.Context = &s;
-        auto trace = OpenTraceW(&log);
-        if (trace == INVALID_PROCESSTRACE_HANDLE) { return 1; }
-        const auto rc = ProcessTrace(&trace, 1, nullptr, nullptr);
-        CloseTrace(trace);
-        if (rc != ERROR_SUCCESS || s.exceeded) { return 1; }
+        if (!Scan(path, s, log)) { return 1; }
         const auto& h = log.LogfileHeader;
         const auto coverage = etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, s.buffers);
-        const bool complete = coverage == etl_profile::BufferAccounting::Matched && !s.losses && !s.unsupportedFaults && !h.EventsLost && !h.BuffersLost &&
+        bool complete = coverage == etl_profile::BufferAccounting::Matched && !s.losses && !s.unsupportedFaults && !h.EventsLost && !h.BuffersLost &&
             h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0 && std::all_of(s.rows.begin(), s.rows.end(),
                 [](const auto& r) { return std::wcscmp(r.status, L"decoded") == 0; });
-        std::wcout << L"{\"schema\":\"" << (s.includeFaults ? L"kn.etl_fault_file_records.v1" : L"kn.etl_operation_records.v1")
+        Selection second;
+        bool scanMatched = false;
+        if (s.names)
+        {
+            second.namePass = true;
+            second.names = s.names;
+            EVENT_TRACE_LOGFILEW replay{};
+            const auto& other = replay.LogfileHeader;
+            scanMatched = Scan(path, second, replay) && second.records == s.records && second.buffers == s.buffers &&
+                second.losses == s.losses && other.LogFileMode == h.LogFileMode && other.BuffersWritten == h.BuffersWritten &&
+                other.EventsLost == h.EventsLost && other.BuffersLost == h.BuffersLost && other.ReservedFlags == h.ReservedFlags &&
+                other.PerfFreq.QuadPart == h.PerfFreq.QuadPart && other.StartTime.QuadPart == h.StartTime.QuadPart &&
+                other.EndTime.QuadPart == h.EndTime.QuadPart && other.PointerSize == h.PointerSize && other.NumberOfProcessors == h.NumberOfProcessors;
+            complete = complete && scanMatched && names.Complete(s.numbers);
+        }
+        const wchar_t* schema = s.names ? L"kn.etl_file_name_records.v1" :
+            s.includeFaults ? L"kn.etl_fault_file_records.v1" : L"kn.etl_operation_records.v1";
+        std::wcout << L"{\"schema\":\"" << schema
             << L"\",\"status\":\"" << (complete ? L"read" : L"partial")
             << L"\",\"source_sha256\":\"" << pin << L"\",\"source_bytes\":" << bytes.QuadPart
             << (s.includeFaults ? L",\"fault_provider_guid\":\"3d6fa8d3-fe05-11d0-9dda-00c04fd7ba7c\"" : L"")
@@ -174,7 +215,9 @@ namespace
         for (const auto n : s.numbers) { if (n != s.numbers.front()) { std::wcout << L','; } std::wcout << n; }
         std::wcout << L"],\"next_after\":null,\"operation_records\":[";
         WriteRows(s);
-        std::wcout << L"]}\n";
+        std::wcout << L']';
+        if (s.names) { names.Write(s.numbers, scanMatched, second.records, second.buffers, second.losses); }
+        std::wcout << L"}\n";
         return std::wcout.good() && complete ? 0 : 1;
     }
 }

@@ -2851,6 +2851,46 @@ The v4 file report reproduced its previous SHA-256 using its original
 adapter. With that older helper, requesting the new comparison preserved
 the independently measured disk and file results. [File operation validation](#file-operations-enclosing-disk-requests-on-2026-11-23) · [Fault and I/O query](TRACE_IMPORT.md#hard-faults-and-reads-during-a-thread-activity)
 
+## Recorded file names on 2026-12-02
+
+The public Windows SDK TaskbarLatency ETL contains 1,093,447 records in
+115 buffers. Its 158,749 classic file name records include 79 FileCreate,
+78 FileDelete and 158,592 FileRundown events. Six file reads enclosed
+disk reads in four marked thread activities. The original file-start
+`FileKey` equaled the corresponding disk completion's `FileObject` in
+each pair. All four distinct matching name events came after the file
+operations. [Source recording](#readythread-cpu-context-on-2026-11-22) · [File and disk endpoints](#file-operations-enclosing-disk-requests-on-2026-11-23)
+
+| Disk table rows | Original name record | Event | Recorded UTF-16LE bytes, excluding the terminator |
+| --- | ---: | --- | ---: |
+| 42, 46 | 937671 | FileRundown | 236 |
+| 52, 53 | 937889 | FileRundown | 156 |
+| 55 | 936292 | FileRundown | 138 |
+| 56 | 936264 | FileRundown | 156 |
+
+Windows TDH and an independent TraceEvent 3.2.6 reader agreed on the
+selected operands and name event times. They produced identical SHA-256
+digests for each spelling, covering 686 bytes in total. The same trace contains a
+write whose key appears in both an earlier FileCreate and a later
+FileRundown. A disk flush had no reported object. These observations
+leave the path at the instant of the six reads and their effect on the
+thread's wait unresolved. [Independent comparison and replay](../tools/test-etl-file-names.py)
+
+Controls covered time ties, conflicting record order, distinct keys
+with identical spellings, missing name records and an older reader that
+rejects the new option while preserving the original file comparison.
+Synthetic classic events exercised both pointer widths, a missing
+terminator, missing keys and the exact record and byte limits. The
+Release fixture passed. The AddressSanitizer run passed with
+`ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` after the default runtime
+stopped at a Windows interception failure. Two independent pages
+preserved a common name under different local labels
+and rejected conflicting bytes for the same original event. The first
+marked window reproduced the archived v5 report digest using the
+original adapter and reader pins.
+[Native TDH bounds tests](../tools/TraceProcessorDisk/FileNameHistoryTest.cpp) ·
+[Private report and command](COMMAND_REFERENCE.md#look-up-recorded-file-names)
+
 ## File operations enclosing disk requests on 2026-11-23
 
 The x64 Release reader (`2bda0417bff9`), TraceProcessor Disk 1.12.10

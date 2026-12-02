@@ -2847,6 +2847,32 @@ the reason for incomplete evidence or a replay mismatch. Exit 2 covers an
 invalid package pin, a package missing the native helper or an occupied
 output path. [Fields and limits](TRACE_IMPORT.md#file-operations-enclosing-disk-requests)
 
+### Look up recorded file names
+
+Use the activity wait query's `$query` and `$disk` arguments with the
+current disk adapter. `--file-names` includes the enclosing file operation
+comparison. It can also run alongside `--fault-io`.
+
+```powershell
+$nameReport = Join-Path $PWD 'private-activity-file-names.json'
+$receipt = python -B tools\measure-etl-activity-waits.py @query @disk --file-names --output $nameReport | ConvertFrom-Json
+$names = (Get-Content -Raw -LiteralPath $nameReport | ConvertFrom-Json).result.file_names
+$names.summary.contexts | Format-Table file_start_record, disk_completion_record, key_relation
+foreach ($pair in $names.summary.contexts) {
+    $pair.sightings | Select-Object @{Name='file_start'; Expression={$pair.file_start_record}}, name_record, kind, position
+}
+python -B tools\measure-etl-activity-waits.py @query @disk --file-names --check-report $receipt.report_sha256
+```
+
+`name_page` is the one-based index in `file_names.native_pages`. Within
+that page, use `sightings[].name_record` to find the original spelling
+in `page.name_history.records`. Keep the report private because the
+spelling can disclose paths. The v6 receipt gives `compared` for a
+completed comparison and `no_disk_requests` for a measured zero. An older
+TDH reader that rejects the option leaves its exit status in the private
+report and gives `name_records_unavailable`.
+[Field meanings and limits](TRACE_IMPORT.md#recorded-file-names-during-a-thread-activity)
+
 ### Compare hard faults with disk and file reads
 
 Use the same `$query` and `$disk` from the activity wait examples. Build

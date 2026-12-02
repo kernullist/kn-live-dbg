@@ -88,6 +88,13 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+For Gate 2, P13 now compares file and disk name keys in saved Windows
+traces and retains each matching name event with its time and original
+record number. In the SDK recording, four later rundowns provide names
+for keys observed during six reads. The path at the time of each read
+and its contribution to the wait remain open.
+[Recorded file names](VALIDATION.md#recorded-file-names-on-2026-12-02)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

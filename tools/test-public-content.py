@@ -19,6 +19,19 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_private_etl_file_name_history(self):
+        rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
+                dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),
+                dict(key_label=5, record_ordinal=17), dict(name_records_seen=4, unresolved_keys=0),
+                dict(name_record=3, matches_file_key=True), dict(name_page=1, key_relation="equal"),
+                dict(file_name_scope="sample", path_at_io=None), dict(name_key_index=3, operand_index=4), dict(name_spelling_sha256="ab"*32))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The name_utf16le field preserves the recorded spelling."))
+
     def test_archived_windows_signature_assessment(self):
         for field in (dict(schema="kn.timeline_windows_signature.v1"), dict(signature_verified_stream_edge=None),
                       dict(signature_scope="authenticode_pe_image"), dict(trust_evaluated_at="replay")):

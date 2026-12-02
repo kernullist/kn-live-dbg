@@ -1377,6 +1377,40 @@ measured zero in the selected window. The file query leaves the original
 disk and scheduler results available when its own evidence is incomplete.
 [Command and replay](COMMAND_REFERENCE.md#compare-enclosing-file-operations) · [Measured coverage](VALIDATION.md#file-operations-enclosing-disk-requests-on-2026-11-23)
 
+### Recorded file names during a thread activity
+
+`--file-names` starts with the file operations that enclose the marked
+thread's disk requests. For each pair, the reader compares the file
+operation's `FileKey` with the disk completion's `FileObject`. The
+existing `file_object_value` comparison uses the file operation's
+`FileObject`, which identifies an opened instance. Windows documents
+`FileKey` as the field to look up in file name events.
+[File reads and writes](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-readwrite) · [File flushes](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-simpleop) · [Disk completions](https://learn.microsoft.com/en-us/windows/win32/etw/diskio-typegroup1)
+
+The native helper holds the pinned ETL through two passes. It reads the
+selected operands, then searches the recording for classic FileIo v2
+Name, FileCreate, FileDelete and FileRundown records. A match uses the
+same logger, pointer width and nonzero value. A zero or absent operand
+gives `unreported`. Each sighting cites its original event ordinal, QPC
+and opcode. The private native page includes the recorded UTF-16LE bytes
+up to the terminator. Page-local labels refer to the first selected
+record with the value. [File name event fields](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-name)
+
+The context lists `before`, `inside` or `after` only when both ordinal
+and QPC strictly agree about position relative to the **file** operation.
+A tie or conflicting order gives `boundary_or_unordered`. Each sighting
+identifies which operand matched. An empty list means the completed scan
+found no matching name event. A later rundown records the spelling at
+rundown time. Inferring a path at the earlier read requires evidence of
+the key's lifetime and intervening name changes. `path_at_io` remains null.
+
+Each native query retains up to 128 matching name records, 8,192 spelling
+bytes per record and 65,536 bytes overall, excluding terminators.
+Missing properties, incomplete scans and exceeded bounds leave the
+comparison unavailable. The report preserves the native reply and the
+preceding scheduler, disk and file evidence.
+[Command and replay](COMMAND_REFERENCE.md#look-up-recorded-file-names) · [Measured coverage](VALIDATION.md#recorded-file-names-on-2026-12-02)
+
 ### Hard faults and reads during a thread activity
 
 `--fault-io` compares each timed hard fault with each pending disk read

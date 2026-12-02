@@ -906,6 +906,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 협력형 미니필터의 요청 기록은 연결별 캡처 ID와 요청 세대로 구분하며, 원본 페이지의 해시와 이벤트 바이트 위치로 재생한다. 오프라인 재생기는 출력이 원본과 같은 파일을 가리키면 쓰기 전에 종료한다. Windows 사용자 모드 fixture에서 하드링크와 파일을 여는 도중 대상이 달라진 경우를 검증했다. [원본 페이지 보존 검증](VALIDATION.md#preserving-kernel-io-pages-during-replay)
 
+저장 ETL에서는 파일 연산의 `FileKey`와 디스크 완료의 `FileObject`를 같은 로거·포인터 폭의 이름 이벤트와 대조한다. 각 이름에 원본 레코드 번호와 QPC를 보존하고, 두 좌표가 모두 일치할 때 파일 연산의 이전·도중·이후를 판정한다. 공개 TaskbarLatency ETL의 읽기 6건에 대응한 이름 기록은 모두 읽기 이후의 rundown이었다. 읽던 시점의 경로와 대기 원인을 확정하려면 그 사이의 키 수명과 이름 변경을 설명하는 근거가 더 필요하다. [파일 이름 근거 검증](VALIDATION.md#recorded-file-names-on-2026-12-02)
+
 ### 17.2. wait graph
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.

@@ -14,9 +14,11 @@ internal static class TraceEventSwitchTest
 
     private static int Main(string[] args)
     {
-        if (args.Length != 1 || GetFileType(GetStdHandle(-11)) != 3) { return 2; }
+        if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
+            if (args.Length != 1) { return 2; }
             using (var source = new ETWTraceEventSource(args[0]))
             using (var writer = new StreamWriter(Console.OpenStandardOutput()))
             {

@@ -5,6 +5,7 @@ from etl_traceprocessor import verify_modules
 from owned_module_benchmark import check, decimal, fields, uint
 
 LIMIT = 128
+CONTEXTS_PER_PAGE = LIMIT//4  # Four original endpoints per qualified file and disk pair.
 OPS = {"read": (67, 12, 10), "write": (68, 13, 11), "flush": (73, 15, 14)}
 # IORequestPacketFlags in the pinned Disk assembly defines bits 0 through 13.
 SDK_PACKET_FLAGS = 0x3fff
@@ -81,12 +82,16 @@ def locations(f, d):
     return f["begin_record"], d["init_record"], d["complete_record"], f["end_record"]
 
 
-def check_page(query, records, common, *, fault_page=None):
+def check_page(query, records, common, *, fault_page=None, name_history=False):
     extended = fault_page is not None
     p = query["page"]
     if p is None or query["reader"]["exit_code"] != 0 or p["status"] != "read":
+        if name_history:
+            raise Unavailable("name_records_unavailable")
         raise Unavailable("fault_io_records_unavailable" if extended else "file_native_records_unavailable")
     extra = " fault_provider_guid decoded_hard_faults unsupported_hard_fault_records" if extended else ""
+    if name_history:
+        extra = " name_history"
     fields(p, "schema status source_sha256 source_bytes file_provider_guid disk_provider_guid clock log_header records_seen buffers_processed "
            "buffer_comparison loss_marker_records requested_operation_records next_after operation_records" + extra, "Windows operation page")
     if extended:
@@ -94,6 +99,8 @@ def check_page(query, records, common, *, fault_page=None):
               uint(p["decoded_hard_faults"]) == fault_page["decoded_hard_faults"] and uint(p["unsupported_hard_fault_records"]) == 0,
               "TDH fault coverage differs from the activity reader")
     schema = "kn.etl_fault_file_records.v1" if extended else "kn.etl_operation_records.v1"
+    if name_history:
+        schema = "kn.etl_file_name_records.v1"
     check(p["schema"] == schema and p["requested_operation_records"] == records and
           p["file_provider_guid"] == "90cbdc39-4a3e-11d1-84f4-0000f80464e3" and
           p["disk_provider_guid"] == "3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c" and
@@ -194,8 +201,8 @@ def measure(sdk_query, native_query, common, disk_result, window):
     try:
         links = candidates(q["page"], common, disk_result)
         contexts = []
-        for i in range(0, len(links), LIMIT//4):
-            batch = links[i:i+LIMIT//4]
+        for i in range(0, len(links), CONTEXTS_PER_PAGE):
+            batch = links[i:i+CONTEXTS_PER_PAGE]
             records = sorted({n for file, disk, _ in batch for n in locations(file, disk)})
             query = native_query(records)
             result["native_pages"].append(query)
