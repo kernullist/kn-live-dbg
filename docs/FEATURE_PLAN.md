@@ -167,9 +167,12 @@ contained `IofCompleteRequest` and `NtfsCommonSetInformation`.
 Driver I/O tracing identified two distinct notification IRPs per run for
 both APIs. Each packet had nested dispatches and returns during its native
 submission, followed by a completion call, a completion routine and a return.
-Gate 2 still needs the kernel event that released the wait and the routine
-that signaled it. The extended request's terminal kernel status and transfer
-count also remain open. [Driver dispatch trials](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
+Both APIs now retain the system-written terminal status for each original
+operation and the successful transfer count. The private completion-port
+mode checks a second copy delivered by Windows. Gate 2 still needs the
+kernel dispatcher event that released the wait and the routine that signaled
+it. The evidence for a file-provider terminal is tracked separately.
+[Terminal result trials](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

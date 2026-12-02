@@ -4267,6 +4267,42 @@ matched file records. Replaying 84 older reports and four rejected inputs
 preserved their outcomes, and both original trace report digests matched.
 [Replay commands](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
 
+## Terminal results for controlled directory notifications
+
+On 2026-12-03 the Windows 11 x64 build 28000 host ran eight private
+directory renames. Each of the two directories won once for each API in
+both completion modes. The collector observed two pending operations,
+waited on their original events, and recorded the terminal result before
+closing each handle. Four runs used only these events. Four additional
+runs associated both watched directories with a private I/O completion
+port and read all eight kernel-issued packets on a second thread.
+[Capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
+| Request | Terminal NTSTATUS | Successful bytes | Completion packet information |
+| --- | --- | ---: | ---: |
+| Renamed directory, basic API | `STATUS_SUCCESS` | 168 | 168 |
+| Renamed directory, extended API | `STATUS_SUCCESS` | 312 | 312 |
+| Canceled sibling, either API | `STATUS_CANCELLED` (`0xc0000120`) | Unavailable | 0 |
+
+The successful byte counts also matched the notification buffers.
+`GetOverlappedResult` reported Win32 995 on cancellation. For a canceled
+operation replay preserves the observed information word and leaves
+transferred bytes unset. The completion-port trials checked the
+association key, original operation, status and information of each
+packet. The Windows 11 host returned Win32 5 when starting ETW. Its
+native results are available without a driver-record assignment.
+[Windows result words](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+[Native completion status block](https://learn.microsoft.com/en-us/windows/win32/devnotes/ntremoveiocompletion)
+
+In an earlier Windows Server 2025 run the native and Microsoft TraceEvent
+readers counted 2,701, 10,913, 1,614 and 1,558 operation ends per file
+provider in the four marker intervals. Neither reader found a file end
+with the original driver packet identity. The strict file-terminal check
+failed. One extended trial also left a nested dispatch unqualified.
+All four captures reported zero event and buffer loss. The archived
+scheduler ETL supplied five classic ends between its markers and zero
+watched driver packets. [File-provider trial](https://github.com/kernullist/kn-live-dbg/actions/runs/46939794782)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

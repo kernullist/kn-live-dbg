@@ -1529,6 +1529,18 @@ switches identifies the scheduled thread on that CPU. Replay distinguishes
 a packet with direct issuer evidence from one supported only by that interval.
 [Controlled driver dispatch validation](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
 
+`--directory-driver-terminals <begin-create-record> <end-create-record>`
+reads the same driver groups and counts classic FileIo v3 opcode 76 and
+manifest Kernel-File v0 event 24 between the two marker opens. For a
+matching packet it retains the original event ordinal, QPC, payload digest,
+NTSTATUS and information that fits the submitted 4 KiB buffer. Replay
+checks both logger and pointer width. An address seen again after a driver
+completion can belong to another operation. Qualifying an end requires
+its place inside the paired driver completion or a separately established
+manifest request history. The two providers can record thousands of ends
+in this interval even when neither records the watched IRP.
+[Terminal results for controlled directory notifications](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
+
 `--directory-threads <issuer-tid> <actor-tid>` searches one pinned ETL for
 the issuer's directory notifications and both threads' file opens. Each
 row includes the original record ordinal, issuing TID, QPC and payload

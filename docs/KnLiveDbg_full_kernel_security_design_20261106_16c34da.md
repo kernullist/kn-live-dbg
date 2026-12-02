@@ -924,6 +924,8 @@ Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두
 
 최종 네 실행에서는 디스패치 16건 모두 발행 스레드의 스택과 CPU 전환이 일치했다. 취소한 요청의 완료 호출은 허용되는 모든 시계 오차에서 대기 반환 뒤에 있었다. 이름이 바뀐 요청도 원래 IRP에서 완료 호출까지 추적했다. 두 파일 표식에서 구한 시계 오차로는 이 호출이 이름 변경 시작과 대기 반환 사이에 있었는지 확정하기 어려웠다. [최종 Windows Server 검증](https://github.com/kernullist/kn-live-dbg/actions/runs/46935272809)
 
+기본·확장 통지의 최종 결과는 Windows가 원래 `OVERLAPPED`에 기록한 두 필드에서 읽는다. 이름이 바뀐 요청은 기본 API에서 168바이트, 확장 API에서 312바이트를 받았다. 다른 디렉터리의 요청은 `STATUS_CANCELLED`로 끝났다. 완료 포트를 연결한 비교 실행에서는 디렉터리마다 다른 완료 키와 원래 `OVERLAPPED`를 대조해 커널이 전달한 상태 블록을 확인했다. 취소 시 읽은 `Information` 값은 성공 전송량과 구분한다. [원본 요청 종료 결과](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
+
 ### 17.2. wait graph
 
 통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)

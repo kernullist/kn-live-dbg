@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from io_rename_terminals import compare_terminals
+from io_rename_terminals import compare_terminals, dispatch_result_pairs
 
 
 def event(number, status=None):
@@ -81,6 +81,29 @@ class Terminals(unittest.TestCase):
         self.page["unplaced_file_ends"][1] = 0
         self.page["file_end_limit"] = True
         self.assertEqual(self.result(), "driver_packets_unqualified")
+
+    def test_dispatch_result_pair_requires_both_original_lines_and_agreeing_file_evidence(self):
+        requests = []
+        for watch in self.driver["watched_requests"]:
+            g = watch["generation"]
+            sub = watch["submission"] = dict(line=2*g, line_sha256=format(g, "064x"))
+            watch["returned_completion"]["routine_records"] = [watch["returned_completion"]["call_record"]+1]
+            final = next(r for r in self.ctx["outcomes"] if r["generation"] == g and r["kind"] == "result")
+            final.update(line=12*g, sha256=format(g+20, "064x"))
+            requests.append(dict(generation=g, submit=dict(line=sub["line"], sha256=sub["line_sha256"]),
+                                 result=dict(line=final["line"], sha256=final["sha256"]), ntstatus=0 if g == 1 else 0xc0000120,
+                                 information="312" if g == 1 else "0", completion_packet=None))
+        direct = dict(status="both_original_results_observed", requests=requests)
+        files = compare_terminals(self.note, self.ctx, self.driver, None)
+        def pair():
+            return dispatch_result_pairs(self.ctx, self.driver, direct, files)
+        self.assertEqual([p["generation"] for p in pair()], [1, 2])
+        self.page["matching_file_ends"][0]["bounded_information"] = 311
+        self.assertIsNone(pair())
+        files["requests"] = []
+        self.assertEqual(len(pair()), 2)
+        requests[0]["result"] = requests[1]["result"]
+        self.assertIsNone(pair())
 
 
 if __name__ == "__main__":

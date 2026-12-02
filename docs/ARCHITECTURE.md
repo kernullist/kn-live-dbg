@@ -1640,6 +1640,18 @@ CPU switches. Replay requires different IRPs for the two pending requests.
 It retains each packet's completion records alongside the application's own
 success or cancellation result. [Measured driver dispatches](VALIDATION.md#driver-dispatch-for-controlled-directory-notifications)
 
+The two-directory terminal capture preserves the status and information
+Windows wrote into each original `OVERLAPPED`. The same journal identifies
+the directory handle, operation, event and final result before release.
+An optional private completion port records a second source. A receiver
+thread removes each kernel-issued packet and captures its association
+key, operation context and I/O status block. Replay pairs by both key and
+operation, checks the status and information, and binds each result to
+its timed driver submission through the original journal line digests.
+The ETW file-provider terminal has its own evidence check. The specific
+dispatcher object and signaling routine still need direct evidence.
+[Terminal validation](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

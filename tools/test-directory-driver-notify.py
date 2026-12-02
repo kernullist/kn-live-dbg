@@ -58,16 +58,27 @@ def check_results(package, report, source, slot, api):
     results = [r for r in bad if r["kind"] == "result"]
     results[0]["terminal_block"], results[1]["terminal_block"] = results[1]["terminal_block"], results[0]["terminal_block"]
     require(compare(bad, lines, slot)["status"] != res["status"], "crossed result blocks accepted")
+    bad = deepcopy(rows)
+    next(r for r in bad if r["kind"] == "result")["terminal_block"]["qpc"] = str(int(rows[-1]["rename_reference"]["end_qpc"])+1)
+    require(compare(bad, lines, slot)["status"] != res["status"], "result sample outside request lifetime accepted")
     if source == "event":
         require(res["port_status"] is None and all(r["completion_packet"] is None for r in res["requests"]), "unexpected port evidence")
         return
     require(res["port_status"] == "both_kernel_completion_packets_observed" and all(r["completion_packet"] for r in res["requests"]),
             "kernel-issued completion packets unavailable")
+    reordered = deepcopy(rows)
+    packets = reordered[-1]["terminal_port"]["packets"]
+    packets.reverse()
+    for packet in packets:
+        packet["begin_qpc"] = packet["end_qpc"] = reordered[-1]["rename_reference"]["begin_qpc"]
+    require(compare(reordered, lines, slot)["port_status"] == res["port_status"], "dequeue order used as request identity")
     for field in ("key", "context", "status", "information"):
         bad = deepcopy(rows)
         packets = bad[-1]["terminal_port"]["packets"]
-        packets[0][field] = packets[1][field]
-        require(compare(bad, lines, slot)["port_status"] != res["port_status"], "crossed packet field accepted")
+        packets[1][field] = packets[0][field]
+        failed = compare(bad, lines, slot)
+        require(failed["port_status"] != res["port_status"] and all(r["completion_packet"] is None for r in failed["requests"]),
+                "crossed packet field published a completion receipt")
     for field, value in (("packets", []), ("overflow", True), ("last_remove_status", 0), ("receiver_tid", rows[0]["tid"])):
         bad = deepcopy(rows)
         bad[-1]["terminal_port"][field] = value

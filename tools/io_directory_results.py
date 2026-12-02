@@ -60,7 +60,8 @@ def compare(rows, lines, selected):
     plan, end = rows[0], rows[-1]
     source = plan["terminal_source"]
     report = dict(source=source, status="original_results_unqualified", requests=[], port_status=None)
-    if end["kind"] != "end" or plan["requests"] != 2 or selected not in (1, 2):
+    if (end["kind"] != "end" or plan["requests"] != 2 or selected not in (1, 2) or
+            len(rows) != len(lines) or any(r["seq"] != i or r["run"] != plan["run"] for i, r in enumerate(rows))):
         return report
     port = end["terminal_port"]
     wait = [r for r in rows if r["kind"] == "wait"]
@@ -68,7 +69,9 @@ def compare(rows, lines, selected):
             wait[1]["generations"] != [3-selected] or wait[1]["result"] != 258):
         return report
     wait_return = int(wait[0]["event_witness"]["wait_return_qpc"] or 0)
-    if not wait_return:
+    next_begin, next_return = (int(wait[1]["event_witness"][k] or 0) for k in ("wait_begin_qpc", "wait_return_qpc"))
+    cutoff = int((end["rename_reference"] or {}).get("begin_qpc") or 0)
+    if not 0 < wait_return <= next_begin <= next_return <= cutoff:
         return report
     if source == "port":
         report["port_status"] = "completion_packets_unqualified"
@@ -99,7 +102,9 @@ def compare(rows, lines, selected):
             return report
         tick = int(block["qpc"] or 0)
         begin, ret = (int(sub[k] or 0) for k in ("submit_begin_qpc", "submit_return_qpc"))
-        if not 0 < begin <= ret <= wait_return <= tick:
+        if (not 0 < begin <= ret <= wait_return or
+                (g == selected and (z >= wait[1]["seq"] or not wait_return <= tick <= next_begin)) or
+                (g != selected and not next_return <= tick <= cutoff)):
             return report
         raw = bytes.fromhex(block["words_hex"])
         width = plan["terminal_word_bytes"]
@@ -133,25 +138,23 @@ def compare(rows, lines, selected):
     if any(not a or a["win32"] or a["port"] != port["port"] or a["returned"] != port["port"] or a["key"] != str(g)
            for g, a in enumerate(associations, 1)):
         return report
-    seen = set()
+    receipts = {}
     previous = 0
-    cutoff = (end["rename_reference"] or {}).get("begin_qpc")
-    if not cutoff:
-        return report
     for i, packet in enumerate(port["packets"]):
         key = packet["key"]
-        if key not in ("1", "2") or key in seen:
+        if key not in ("1", "2") or key in receipts:
             return report
         g = int(key)
         observed = report["requests"][g-1]
         sub = rows[observed["submit"]["line"]-1]
         begin, finish = (int(packet[k] or 0) for k in ("begin_qpc", "end_qpc"))
         if (packet["context"] != operations[g-1] or packet["status"] != observed["ntstatus"] or
-                packet["information"] != observed["information"] or not 0 < begin <= finish <= int(cutoff) or
-                begin < previous or finish < int(sub["submit_begin_qpc"])):
+                packet["information"] != observed["information"] or not 0 < begin <= finish <= cutoff or
+                begin < previous or finish < int(sub["submit_begin_qpc"]) or (g != selected and finish < next_return)):
             return report
-        observed["completion_packet"] = dict(index=i, **reference(len(rows)-1))
-        seen.add(key)
+        receipts[key] = dict(index=i, **reference(len(rows)-1))
         previous = finish
+    for observed in report["requests"]:
+        observed["completion_packet"] = receipts[str(observed["generation"])]
     report["port_status"] = "both_kernel_completion_packets_observed"
     return report
