@@ -3807,6 +3807,57 @@ replayed to their original SHA-256. These runs cover the owned user-mode
 requests. Kernel IRP allocation and packet enqueue time remain open.
 [Capture example](COMMAND_REFERENCE.md#follow-requests-through-an-io-completion-port) · [Regression controls](../tools/test-io-completion-port.py)
 
+## Thread I/O during completion-port dequeues on 2026-12-02
+
+On Windows x64 build 28000, a non-elevated observer sampled the thread
+that issued directory notifications and waited on its private completion
+port. The harness waited for an actual Waiting sample before making each
+change. For the second change in the ordered case, it also waited for
+the collector to publish the first request release. The counts below are
+from one run. Each counted sample saw Waiting strictly inside the call and
+read a nonzero I/O pending flag before and after the state query.
+
+| Workload | Packets in recorded call order | Waiting samples with pending I/O per call |
+| --- | --- | --- |
+| Three directories, change the second then the first | Success for request 2, success for request 1, timeout without a packet, then a cancelled packet for request 3 in the drain | 13, 9, 174, 0 |
+| Two handles watching one directory, one change | Success for request 1, then success for request 2 on an immediate dequeue | 10, 0 |
+| One quiet directory | Timeout without a packet, then a cancelled packet for request 1 | 30, 0 |
+| A missing directory | Admission failed and no dequeue was issued. The report was partial. | No calls |
+
+A separate .NET process read the same thread generation with
+`ProcessThread.ThreadState` and queried `ThreadIsIoPending` before and after
+each reading. Twelve of its 15 readings fell strictly inside the three
+stimulated calls. All twelve reported Waiting and pending I/O at both
+ends. On a separate thread waiting on an event, the independent reader
+observed Waiting and a clear flag five times. The product sampler also
+returned four zero bytes at both endpoints on this control. These queries
+supply sampled thread state and pending I/O. Attribution to a kernel IRP
+or a dispatcher wait object remains open. [Windows thread queries](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationthread)
+
+Replay reproduced each original packet assessment from the separately
+pinned journal. Controls changed the key, final transfer size, sampler
+identity, flag result and error, and the position of a query at a call
+boundary. A journal cut after the dequeue kept the sampled wait and left
+the request's final result unconfirmed. Tests also covered limited thread
+access, partial sources, original CRLF byte ranges and output aliases.
+The nine completion-port regressions, 18 request lifecycle tests and six
+existing issuing-thread workloads passed. For 29 earlier wait-any and
+wait-all captures, the replay output was byte-identical to the preceding
+main revision (`974a481`).
+
+To run the live regression with a current Release collector, build the
+independent reader in a fresh private directory.
+
+```powershell
+$out = (New-Item -ItemType Directory -Path '.\.build\io-port-thread-test' -ErrorAction Stop).FullName
+$src = (Resolve-Path .\tools\io-wait-state-oracle.cs).Path
+$oracle = Join-Path $out 'witness.exe'
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror+ /optimize+ /platform:x64 "/out:$oracle" $src
+python -B tools/test-io-port-thread-waits.py --exe .\x64\Release\KnLiveDbg.exe --oracle $oracle
+```
+
+[Capture and replay commands](COMMAND_REFERENCE.md#observe-the-issuing-thread-during-a-completion-port-dequeue) · [Live regression and replay controls](../tools/test-io-port-thread-waits.py)
+
 ## Selected Windows event and semaphore waits
 
 On 2026-12-02 the x64 Release controller on Windows build 28000 observed

@@ -22,10 +22,11 @@ def first_plan(stream, child, deadline):
     while True:
         stream.seek(0)
         line = stream.readline(4097)
-        if line.endswith(b"\n") and len(line) <= 4096:
+        if line.endswith(b"\n"):
             try:
-                plan = study.decode(line)
-                study.IO["validate_record"](plan, 0, wait_all=isinstance(plan, dict) and plan.get("schema") == study.IO["ALL_SCHEMA"])
+                plan = study.decode(line.removeprefix(b"\xef\xbb\xbf"))
+                schema = plan.get("schema") if isinstance(plan, dict) else None
+                study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"], wait_all=schema == study.IO["ALL_SCHEMA"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -40,9 +41,15 @@ def first_plan(stream, child, deadline):
 def acquire(args, work, files, exe, pinned, directories):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
-    args_list = [str(exe), "--io-lifecycle", *(["--wait-all"] if args.wait_all else []), str(args.wait_ms), *map(str, directories)]
+    if args.completion_port:
+        mode, schema = ["--completion-port"], study.PORT_CAPTURE
+    elif args.wait_all:
+        mode, schema = ["--wait-all"], study.ALL_CAPTURE
+    else:
+        mode, schema = [], study.ANY_CAPTURE
+    args_list = [str(exe), "--io-lifecycle", *mode, str(args.wait_ms), *map(str, directories)]
     machine = platform.machine().lower()
-    prepared = prepare(machine)
+    prepared = prepare(machine, pending_io=args.completion_port)
     deadline = time.monotonic() + (args.wait_ms + 10000)/1000
     with (work/"journal.bin").open("x+b") as out, tempfile.TemporaryFile(dir=work) as err, ExitStack() as stack:
         try:
@@ -61,7 +68,7 @@ def acquire(args, work, files, exe, pinned, directories):
                 if plan:
                     if (attempt["image_binding"] == study.MATCHED and identity == dict(pid=plan["pid"], process_created=plan["process_created"]) and
                             plan["pid"] == child.pid and plan["requests"] == len(directories) and plan["wait_ms"] == args.wait_ms and
-                            (plan["schema"] == study.IO["ALL_SCHEMA"]) == args.wait_all):
+                            plan["schema"] == study.JOURNALS[schema]):
                         sampler.update(observe(child, stack, plan, args.interval_ms, args.samples, deadline, prepared))
                     else:
                         sampler["stopped"] = "producer_unbound"
@@ -76,7 +83,7 @@ def acquire(args, work, files, exe, pinned, directories):
     version = sys.getwindowsversion()
     host = dict(windows_version=[version.major, version.minor, version.build], pointer_bytes=struct.calcsize("P"),
                 machine=machine, information_class="SystemProcessInformation", clock="GetTickCount64_ms")
-    return dict(schema=study.ALL_CAPTURE if args.wait_all else study.ANY_CAPTURE, host=host,
+    return dict(schema=schema, host=host,
                 collector_sha256=args.exe_sha256.lower(), wait_ms=args.wait_ms, request_count=len(directories),
                 interval_ms=args.interval_ms, sample_limit=args.samples, producer=attempt, sampler=sampler)
 
@@ -100,7 +107,8 @@ def capture(args):
         check(len(data) <= study.PACKAGE_LIMIT, "capture exceeds byte limit")
         report = study.assess(package, sha(data))
         pin = publish_new(output, lambda stream: stream.write(data))
-    return dict(schema="kn.io_thread_wait_capture_receipt.v1", capture_sha256=pin, status=report["status"], coverage=report["coverage"]), int(report["status"] != "complete")
+    schema = "kn.io_thread_port_capture_receipt.v1" if args.completion_port else "kn.io_thread_wait_capture_receipt.v1"
+    return dict(schema=schema, capture_sha256=pin, status=report["status"], coverage=report["coverage"]), int(report["status"] != "complete")
 
 
 def replay(args):
@@ -124,7 +132,8 @@ def replay(args):
             check(not os.path.lexists(output), "choose a new report file")
             publish_new(output, lambda stream: stream.write(data))
         state = "written"
-    return dict(schema="kn.io_thread_waits_receipt.v1", capture_sha256=pin, report_sha256=sha(data), status=state,
+    schema = "kn.io_thread_port_receipt.v1" if report["schema"] == "kn.io_thread_port_study.v1" else "kn.io_thread_waits_receipt.v1"
+    return dict(schema=schema, capture_sha256=pin, report_sha256=sha(data), status=state,
                 study_status=report["status"], coverage=report["coverage"]), int(state == "mismatch" or report["status"] != "complete")
 
 
@@ -137,7 +146,9 @@ def main():
     new.add_argument("--exe", required=True)
     new.add_argument("--exe-sha256", required=True)
     new.add_argument("--wait-ms", required=True, type=int)
-    new.add_argument("--wait-all", action="store_true", help="wait for every admitted directory request event in one call")
+    modes = new.add_mutually_exclusive_group()
+    modes.add_argument("--wait-all", action="store_true", help="wait for every admitted directory request event in one call")
+    modes.add_argument("--completion-port", action="store_true", help="observe dequeue calls and query the issuing thread's pending I/O flag")
     new.add_argument("--interval-ms", type=int, default=20)
     new.add_argument("--samples", type=int, default=256)
     new.add_argument("--output", required=True)

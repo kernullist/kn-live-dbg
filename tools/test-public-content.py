@@ -19,6 +19,22 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_completion_port_thread_evidence(self):
+        rows = (dict(schema="kn.io_thread_port_capture.v1"), dict(schema="kn.io_thread_port_study.v1"),
+                dict(schema="kn.io_thread_port_capture_receipt.v1"), dict(schema="kn.io_thread_port_receipt.v1"),
+                dict(schema="kn.io_thread_port_witness.v1"), dict(pending_flag_le="01000000"),
+                dict(nt_pending_before=1, nt_pending_after=0), dict(pending_before=None, pending_after=None),
+                dict(dequeue_line=5, pending=True), dict(before_io_flag=None, after_io_flag=None),
+                dict(pending_flag_pair="clear_at_both", sample_slot=1), dict(paired_flag_samples=[], waiting_with_pending_samples=[]),
+                dict(waiting_then_returned_generation=3), dict(dequeues_with_flag_pair=1),
+                dict(line_sha256="ab"*32, generation=0, byte_offset=7),
+                dict(causing_request_generation=None, scheduler_wait_object=None))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clipped = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", clipped)})
+
     def test_private_etl_file_lifetime(self):
         rows = (dict(schema="kn.etl_file_lifetime.v1"), dict(schema="kn.etl_file_lifetime_replay.v1"),
                 dict(open_path_utf16le="6100"), dict(open_path_sha256="ab"*32), dict(lifetime_witness="io"),

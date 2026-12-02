@@ -1505,6 +1505,37 @@ that precedes a later record from the same issuer invalidates the join.
 Samples establish individual observations. Continuous off-CPU time and a
 kernel IRP identity remain open. [Capture and replay](COMMAND_REFERENCE.md#observe-the-issuing-thread-during-an-io-wait)
 
+#### Issuing thread observations during completion-port dequeues
+
+On current main, the directory collector can wait on its private completion
+port while a separate process observes the issuing thread. The observer
+verifies the pinned collector image, the original plan line and both process
+and thread creation times. On the retained thread handle it calls
+`GetThreadIOPendingFlag` before and after each scheduler query. Each flag
+observation keeps its clock interval and the four bytes Windows returned,
+or the Win32 error. If only limited thread query access is available, the
+scheduler observations remain usable. [Windows thread I/O pending flag](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadiopendingflag)
+
+Replay lists the request generations outstanding at each
+`GetQueuedCompletionStatus` call. The port, completion key and `OVERLAPPED`
+identify the returned request. A separate `GetOverlappedResult` call on the
+same directory handle corroborates the outcome. A failed dequeue with a
+null operation pointer returned no packet.
+A failed call with a matching operation pointer can identify a cancelled I/O.
+The report cites admission, association, submission, pending probe, dequeue,
+cancellation and result lines where available. Each original line in the
+accepted prefix has a byte offset, length and SHA-256. [Windows dequeue results](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getqueuedcompletionstatus)
+
+A thread-state observation and both I/O flag queries must lie strictly
+inside the same dequeue to qualify as a pair. An observation touching a
+boundary stays visible with its own interval. `waiting_then_returned_generation`
+identifies the packet returned after an observed Waiting state.
+`waiting_with_pending_samples` lists the Waiting samples for which Windows
+also reported pending I/O at both endpoints. With several requests in flight,
+the flag applies to the thread. The kernel wait object, IRP identity, request
+that caused a wake and continuous wait duration remain unknown.
+[Capture and replay](COMMAND_REFERENCE.md#observe-the-issuing-thread-during-a-completion-port-dequeue)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

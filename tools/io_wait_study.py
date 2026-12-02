@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import struct
 
+import io_port_waits
 from owned_module_benchmark import check, decimal, fields, sha, uint
 from saved_etl_comparison import DIAGNOSTIC, digest, original
 
@@ -19,6 +20,8 @@ TIMEOUT = 258
 MATCHED = dict(status="matched", win32_status=0)
 ANY_CAPTURE = "kn.io_thread_wait_capture.v1"
 ALL_CAPTURE = "kn.io_thread_wait_all_capture.v1"
+PORT_CAPTURE = "kn.io_thread_port_capture.v1"
+JOURNALS = {ANY_CAPTURE: IO["SCHEMA"], ALL_CAPTURE: IO["ALL_SCHEMA"], PORT_CAPTURE: IO["PORT_SCHEMA"]}
 
 
 def decode(raw):
@@ -55,11 +58,13 @@ def native_row(row, used, binding):
     check(values[:3] == (binding["owner_pid"], binding["owner_pid"], binding["thread_id"]), "foreign thread projection")
 
 
-def sample_status(sample, slot, binding, previous):
-    fields(sample, "slot start_tick_ms end_tick_ms before after native_calls lookup thread_row", "thread-state sample")
+def sample_status(sample, slot, binding, previous, port):
+    names = "slot start_tick_ms end_tick_ms before after native_calls lookup thread_row"
+    fields(sample, names + (" pending_before pending_after" if port else ""), "thread-state sample")
     lo, hi = decimal(sample["start_tick_ms"]), decimal(sample["end_tick_ms"])
     check(uint(sample["slot"]) == slot and previous <= lo <= hi, "sample outside capture order")
     before, after = (liveness(sample[k]) for k in ("before", "after"))
+    through = io_port_waits.sample_clock(sample, previous, lo, hi, before == TIMEOUT) if port else hi
     check(before != 0 or after != TIMEOUT, "retained thread became live again")
     calls, lookup, row = sample["native_calls"], sample["lookup"], sample["thread_row"]
     check(type(calls) is list and len(calls) <= 5 and bool(calls) == (before == TIMEOUT), "inconsistent native query count")
@@ -84,10 +89,10 @@ def sample_status(sample, slot, binding, previous):
     if row is not None:
         native_row(row, used, binding)
     if DWORD in (before, after):
-        return hi, "liveness_unavailable"
+        return through, "liveness_unavailable"
     if before != TIMEOUT or after != TIMEOUT:
-        return hi, "lifetime_unqualified"
-    return hi, "observed" if row is not None else lookup
+        return through, "lifetime_unqualified"
+    return through, "observed" if row is not None else lookup
 
 
 def sampler_evidence(package):
@@ -120,7 +125,7 @@ def sampler_evidence(package):
           (stopped != "sample_limit" or len(samples) == package["sample_limit"]), "invalid sampling stop")
     previous, result = 0, []
     for index, sample in enumerate(samples, 1):
-        previous, relation = sample_status(sample, index, binding, previous)
+        previous, relation = sample_status(sample, index, binding, previous, package["schema"] == PORT_CAPTURE)
         result.append(relation)
         check(index == len(samples) or liveness(sample["after"]) == TIMEOUT, "samples after a lifetime boundary")
     if terminal is not None:
@@ -133,6 +138,8 @@ def sampler_evidence(package):
               "final thread wait out of sequence")
     elif samples:
         check(liveness(samples[-1]["after"]) == TIMEOUT, "unreported final thread wait")
+    if package["schema"] == PORT_CAPTURE:
+        io_port_waits.validate_flag_source(samples)
     return result
 
 
@@ -161,15 +168,18 @@ def producer_records(package):
         check(not attempt["stdout"]["byte_count"] and not attempt["stderr"]["byte_count"] and package["sampler"]["stopped"] == "no_plan",
               "observations without a launched producer")
     if not complete:
-        return None, None, None, {}, None, "journal_truncated"
+        return None, None, None, {}, None, "journal_truncated", []
+    port = package["schema"] == PORT_CAPTURE
     try:
-        source = IO["read_journal_stream"](io.BytesIO(raw), sha(raw))
-        timing = IO["assess"](*source, sha(raw), True)
+        pin = sha(raw)
+        source = IO["read_journal_stream"](io.BytesIO(raw), pin, port=port)
+        timing = IO["assess_port"](*source, pin) if port else IO["assess"](*source, pin, True)
     except (ValueError, KeyError, TypeError, RecursionError):
-        return None, None, None, {}, None, "journal_unavailable"
+        return None, None, None, {}, None, "journal_unavailable", []
     prefix = source[0][:timing["qualified_prefix_lines"]]
     pending = {r["generation"]: n for n, r in enumerate(prefix, 1) if r["kind"] == "probe" and r["error"] == IO["INCOMPLETE"]}
-    return source[0][0], sha(raw.split(b"\n", 1)[0]+b"\n"), timing, pending, prefix[-1]["tick"], None
+    witnesses = io_port_waits.journal_lines(raw, prefix) if port else []
+    return source[0][0], sha(raw.split(b"\n", 1)[0]+b"\n"), timing, pending, prefix[-1]["tick"], None, witnesses
 
 
 def correspondence(package, plan, plan_hash, prefix_end):
@@ -179,7 +189,7 @@ def correspondence(package, plan, plan_hash, prefix_end):
     if plan is None:
         return "journal_unavailable"
     if (plan["requests"] != package["request_count"] or plan["wait_ms"] != package["wait_ms"] or
-            (plan["schema"] == IO["ALL_SCHEMA"]) != (package["schema"] == ALL_CAPTURE)):
+            plan["schema"] != JOURNALS[package["schema"]]):
         return "plan_mismatch"
     if producer["process_identity"] != dict(pid=plan["pid"], process_created=plan["process_created"]):
         return "process_generation_mismatch"
@@ -191,7 +201,8 @@ def correspondence(package, plan, plan_hash, prefix_end):
     if (bound["owner_pid"], bound["thread_id"], bound["thread_created"]) != (plan["pid"], plan["tid"], plan["thread_created"]):
         return "thread_generation_mismatch"
     samples, terminal = sampler["samples"], sampler["terminal_wait"]
-    if samples and int(samples[0]["start_tick_ms"]) < plan["tick"]:
+    first = (samples[0].get("pending_before") or samples[0]) if samples else None
+    if first and int(first["start_tick_ms"]) < plan["tick"]:
         return "sample_before_provider_plan"
     if sampler["stopped"] == "thread_ended" and int(terminal["tick_ms"]) < prefix_end:
         return "thread_exit_before_provider_record"
@@ -200,7 +211,7 @@ def correspondence(package, plan, plan_hash, prefix_end):
 
 def assess(package, pin):
     fields(package, "schema host collector_sha256 wait_ms request_count interval_ms sample_limit producer sampler", "I/O wait capture")
-    check(package["schema"] in (ANY_CAPTURE, ALL_CAPTURE) and uint(package["wait_ms"], 30000) and uint(package["request_count"], 8) and
+    check(package["schema"] in JOURNALS and uint(package["wait_ms"], 30000) and uint(package["request_count"], 8) and
           uint(package["interval_ms"], 1000) and uint(package["sample_limit"], MAX_SAMPLES), "invalid capture plan")
     digest(package["collector_sha256"])
     host = package["host"]
@@ -212,12 +223,15 @@ def assess(package, pin):
     supported = host["pointer_bytes"] == 8 and host["machine"] in ("amd64", "x86_64")
     check(supported or package["sampler"]["stopped"] in ("unsupported_layout", "no_plan", "producer_unbound"), "samples on an unsupported layout")
     check(not supported or package["sampler"]["stopped"] != "unsupported_layout", "inconsistent layout selection")
-    plan, header_hash, timing, pending, prefix_end, journal_issue = producer_records(package)
+    plan, header_hash, timing, pending, prefix_end, journal_issue, source_lines = producer_records(package)
     statuses = sampler_evidence(package)
     binding = correspondence(package, plan, header_hash, prefix_end)
     queries = package["sampler"]["samples"]
     waits = []
-    if timing:
+    port_study = package["schema"] == PORT_CAPTURE
+    if port_study:
+        waits = io_port_waits.dequeues(timing)
+    elif timing:
         requests = {r["generation"]: r for r in timing["requests"]}
         for wait in timing["monitor"]["waits"]:
             members = [dict(generation=g, admit_line=requests[g]["admission"]["evidence_line"], submit_line=requests[g]["submission"]["evidence_line"],
@@ -270,23 +284,39 @@ def assess(package, pin):
         wait["scheduler_evidence"] = ("waiting_observed" if wait["waiting_samples"] else "other_state_only" if wait["inside_samples"]
                                       else "no_interior_sample" if binding == "same_live_thread" else "thread_unbound")
     producer = package["producer"]
-    source_complete = (timing and timing["journal_complete"] and not timing["coverage"]["conflicts"] and
-                       not any(w.get("conflict_evidence_lines") for w in waits) and binding == "same_live_thread" and
+    if port_study:
+        full_flags, port_counts = io_port_waits.attach_flags(waits, queries, links, binding == "same_live_thread")
+        journal_ok = timing and timing["status"] == "complete" and full_flags
+    else:
+        journal_ok = (timing and timing["journal_complete"] and not timing["coverage"]["conflicts"] and
+                      not any(w.get("conflict_evidence_lines") for w in waits))
+    source_complete = (journal_ok and binding == "same_live_thread" and
                        producer["state"] == "exited" and producer["exit_code"] == 0 and package["sampler"]["stopped"] == "thread_ended" and
                        "observed" in statuses and all(s in ("observed", "lifetime_unqualified") for s in statuses))
     observed_calls = sum(bool(w["inside_samples"]) for w in waits)
-    complete = source_complete and waits and observed_calls == len(waits)
     all_study = package["schema"] == ALL_CAPTURE or (plan and plan["schema"] == IO["ALL_SCHEMA"])
-    return dict(schema="kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1",
+    if port_study:
+        opportunities = port_counts["dequeues_with_interior_clock_tick"]
+        complete = source_complete and opportunities and opportunities == port_counts["dequeues_with_flag_pair"]
+        schema = "kn.io_thread_port_study.v1"
+    else:
+        complete = source_complete and waits and observed_calls == len(waits)
+        schema = "kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1"
+    journal_key, calls_key = ("journal_evidence", "dequeues") if port_study else ("journal_timing", "wait_sets")
+    report = dict(schema=schema,
                 status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",
                 capture_sha256=pin, host=host,
                 collector_sha256=package["collector_sha256"], journal_sha256=producer["stdout"]["original_sha256"], journal_issue=journal_issue,
                 producer_status={k: producer[k] for k in ("state", "exit_code", "os_error", "image_binding", "process_identity")},
-                journal_timing=timing, qualified_prefix_end_ms=str(prefix_end) if prefix_end is not None else None,
-                thread_binding=binding, scheduler_source=package["sampler"], wait_sets=waits, sample_links=links,
+                **{journal_key: timing}, qualified_prefix_end_ms=str(prefix_end) if prefix_end is not None else None,
+                thread_binding=binding, scheduler_source=package["sampler"], **{calls_key: waits}, sample_links=links,
                 coverage=dict(recorded_wait_calls=len(waits), waits_with_inside_sample=observed_calls, attempted_samples=len(queries),
                               sample_relations=dict(sorted(Counter(link["relation"] for link in links).items())),
                               inside_call_samples=sum(len(w["inside_samples"]) for w in waits),
                               waiting_inside_call_samples=sum(len(w["waiting_samples"]) for w in waits),
                               waits_with_waiting_sample=sum(bool(w["waiting_samples"]) for w in waits)),
                 scheduler_duration_ms=None, kernel_request_identity=None)
+    if port_study:
+        report["coverage"].update(port_counts)
+        report.update(journal_lines=source_lines, scheduler_wait_object=None, causing_request_generation=None)
+    return report

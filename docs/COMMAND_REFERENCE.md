@@ -1540,6 +1540,43 @@ Exit 1 preserves partial evidence or signals a report digest mismatch.
 Exit 2 indicates an invalid input or output operation.
 [How the observations are joined](ARCHITECTURE.md#thread-state-evidence-during-directory-io)
 
+### Observe the issuing thread during a completion-port dequeue
+
+On Windows x64, use a fresh output directory and the Release collector.
+This example watches one quiet directory. The monitoring call can time out
+while Windows still reports pending I/O. The subsequent drain can return
+that request's cancellation packet.
+
+```powershell
+$out = '.\.build\io-port-thread-example'
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+$watched = (New-Item -ItemType Directory -Path "$out\watched").FullName
+$exe = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$pin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$tool = 'tools/measure-io-waits.py'
+$capture = python -B $tool capture --completion-port --exe $exe --exe-sha256 $pin --wait-ms 750 --interval-ms 12 --output "$out\capture.json" $watched | ConvertFrom-Json
+$query = @('replay', '--capture', "$out\capture.json", '--sha256', $capture.capture_sha256)
+$receipt = python -B $tool @query --output "$out\report.json" | ConvertFrom-Json
+$report = Get-Content -Raw -LiteralPath "$out\report.json" | ConvertFrom-Json
+$report.dequeues | Select-Object phase, dequeue_relation, corroborated_return_generation, @{Name='waiting_with_io';Expression={$_.waiting_with_pending_samples.Count}}
+python -B $tool @query --check-report $receipt.report_sha256
+```
+
+Pass 1–8 directories. A repeated directory opens a separate handle and
+submits a separate request. For each call, `members` lists the outstanding
+requests. `corroborated_return_generation` identifies a packet confirmed by
+the request's own result. `waiting_then_returned_generation` also requires a
+Waiting sample inside that call. Read `sample_links` and `journal_lines` to
+trace these observations back to the captured bytes.
+
+Calls that return on the same clock reading remain in the report. For
+`complete`, the sources must be complete and at least one call must leave
+room for an integer millisecond strictly between its recorded endpoints.
+Every call meeting that criterion needs an interior thread-state sample
+with both I/O flag readings. Exit 1 preserves a partial report or indicates
+a digest mismatch. Exit 2 indicates an invalid input or output operation.
+[Observation and packet matching](ARCHITECTURE.md#issuing-thread-observations-during-completion-port-dequeues)
+
 ## Capture a cooperative kernel I/O trace
 
 On an elevated Windows test host, build the Release fixture and run the

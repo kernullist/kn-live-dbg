@@ -186,6 +186,8 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_lifetime_port.v1", "kn.io_lifetime_port_assessment.v1",
                        "kn.io_lifetime_wait_all.v1", "kn.io_lifetime_wait_all_assessment.v1", "kn.io_lifetime_wait_all_timing.v1",
                        "kn.io_thread_wait_all_capture.v1", "kn.io_thread_wait_all_study.v1",
+                       "kn.io_thread_port_capture.v1", "kn.io_thread_port_study.v1", "kn.io_thread_port_witness.v1",
+                       "kn.io_thread_port_capture_receipt.v1", "kn.io_thread_port_receipt.v1",
                        "kn.io_thread_wait_capture.v1", "kn.io_thread_wait_capture_receipt.v1", "kn.io_thread_waits.v1", "kn.io_thread_waits_receipt.v1",
                        "kn.io_thread_wait_witness.v1")
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
@@ -193,6 +195,9 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"plan_line_sha256"', '"native_calls"', '"waiting_samples"', '"sample_slot"', '"waiting_inside_call_samples"',
                      '"pending_probe_line"', '"owner_pid"', '"ntstatus"', '"information_class"', '"completion_key"',
                      '"port_open_line"', '"port_handle"', '"returned_port"', '"directory_handle"', '"overlapped"', '"disputed_dequeue_lines"', '"joined_packets"',
+                     '"pending_flag_le"', '"nt_pending_before"', '"pending_before"', '"dequeue_line"', '"before_io_flag"',
+                     '"pending_flag_pair"', '"paired_flag_samples"', '"waiting_then_returned_generation"', '"dequeues_with_flag_pair"',
+                     '"line_sha256"', '"causing_request_generation"',
                      '"wait_all"', '"qualified_signaled_generations"', '"possible_unsignaled_generations"', '"post_wait_probe_line"', '"event_result"')
 INVENTORY_WORK_SCHEMAS = ("kn.evidence_inventory_work.v1", "kn.evidence_inventory_window.v1", "kn.evidence_inventory_verification.v1",
                           "kn.evidence_inventory_build.v1", "kn.evidence_inventory_build_resume.v1", "kn.evidence_inventory_closure.v1")
@@ -244,6 +249,10 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("completion_key", "overlapped"), ("directory_handle", "overlapped"), ("returned_port", "directory_handle"),
     ("port_handle", "start", "ok"), ("port_open_line", "phase_line"), ("disputed_dequeue_lines", "packet_outcome"),
     ("joined_packets", "corroborated_results"),
+    ("pending_flag_le",), ("nt_pending_before", "nt_pending_after"), ("pending_before", "pending_after"),
+    ("dequeue_line", "pending"), ("before_io_flag", "after_io_flag"), ("pending_flag_pair", "sample_slot"),
+    ("paired_flag_samples", "waiting_with_pending_samples"), ("waiting_then_returned_generation",), ("dequeues_with_flag_pair",),
+    ("line_sha256", "generation", "byte_offset"), ("causing_request_generation", "scheduler_wait_object"),
     ("wait_all", "generations"), ("native_signaled_generations", "qualified_signaled_generations"),
     ("possible_unsignaled_generations", "prior_signaled_probe_lines"), ("post_wait_probe_line", "pending_probe_line"),
     ("event_result", "event_error", "win32_error", "bytes"),

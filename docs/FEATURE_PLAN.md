@@ -102,6 +102,13 @@ completions and zero matching Create, Cleanup or Close records. Explaining
 their waits still requires evidence connecting an operation to the waiting
 thread. [Opened file object lifetimes](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+For directory requests submitted by KnLiveDbg, P13 now links a sampled
+Waiting state inside a completion-port dequeue to the packet the same call
+later returned. Windows pending-I/O flags on both sides of the sample give
+separate evidence about the issuing thread. The kernel wait object and the
+request responsible for waking it remain open, as does attribution of the
+six reads in the SDK trace. [Completion-port thread validation](VALIDATION.md#thread-io-during-completion-port-dequeues-on-2026-12-02)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

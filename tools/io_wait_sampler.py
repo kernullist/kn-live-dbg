@@ -44,7 +44,7 @@ def thread_row(data, length, pid, tid):
 
 
 class ThreadSampler:
-    def __init__(self):
+    def __init__(self, pending_io=False):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 
         def api(name, result, *args):
@@ -59,13 +59,26 @@ class ThreadSampler:
         self.close = api("CloseHandle", w.BOOL, w.HANDLE)
         self.wait = api("WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
         self.clock = api("GetTickCount64", ctypes.c_uint64)
+        self.track_pending = pending_io
+        self.pending_failure = None
+        if pending_io:
+            try:
+                self.pending = api("GetThreadIOPendingFlag", w.BOOL, w.HANDLE, ctypes.POINTER(w.BOOL))
+            except AttributeError:
+                self.pending_failure = ("api_unavailable", 127)
         self.query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
         self.query.argtypes = (w.ULONG, w.LPVOID, w.ULONG, ctypes.POINTER(w.ULONG))
         self.query.restype = w.LONG
         self.data = bytearray(1 << 20)
 
     def bind(self, stack, plan):
-        handle = self.open(0x100000 | 0x0800, False, plan["tid"])  # SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION
+        handle = None
+        if self.track_pending and not self.pending_failure:
+            handle = self.open(0x100000 | 0x0040, False, plan["tid"])  # SYNCHRONIZE | THREAD_QUERY_INFORMATION
+            if not handle:
+                self.pending_failure = ("access_unavailable", ctypes.get_last_error())
+        if not handle:
+            handle = self.open(0x100000 | 0x0800, False, plan["tid"])  # SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION
         if not handle:
             return None, dict(status="open_failed", win32_error=ctypes.get_last_error())
         stack.callback(self.close, handle)
@@ -83,8 +96,24 @@ class ThreadSampler:
         result = self.wait(handle, timeout)
         return dict(result=result, win32_error=ctypes.get_last_error() if result == FAILED else 0)
 
+    def pending_flag(self, handle):
+        begin = self.clock()
+        raw = None
+        if self.pending_failure:
+            status, error = self.pending_failure
+        else:
+            flag = w.BOOL()
+            if self.pending(handle, ctypes.byref(flag)):
+                status, error, raw = "read", 0, bytes(flag).hex()
+            else:
+                status, error = "query_failed", ctypes.get_last_error()
+        return dict(start_tick_ms=str(begin), end_tick_ms=str(self.clock()), status=status, win32_error=error,
+                    pending_flag_le=raw)
+
     def snapshot(self, handle, pid, tid, slot):
         before = self.live(handle)
+        read_flag = self.track_pending and before["result"] == TIMEOUT
+        first = self.pending_flag(handle) if read_flag else None
         attempts, row, lookup = [], None, "not_queried"
         begin = self.clock()
         if before["result"] == TIMEOUT:
@@ -105,15 +134,19 @@ class ThreadSampler:
                     break
                 self.data = bytearray(size)
         end = self.clock()
-        return dict(slot=slot, start_tick_ms=str(begin), end_tick_ms=str(end), before=before,
-                    after=self.live(handle), native_calls=attempts, lookup=lookup, thread_row=row)
+        last = self.pending_flag(handle) if read_flag else None
+        sample = dict(slot=slot, start_tick_ms=str(begin), end_tick_ms=str(end), before=before,
+                      after=self.live(handle), native_calls=attempts, lookup=lookup, thread_row=row)
+        if self.track_pending:
+            sample.update(pending_before=first, pending_after=last)
+        return sample
 
 
-def prepare(machine):
+def prepare(machine, pending_io=False):
     if ctypes.sizeof(ctypes.c_void_p) != 8 or machine not in ("amd64", "x86_64"):
         return None, None
     try:
-        return ThreadSampler(), None
+        return ThreadSampler(pending_io), None
     except (AttributeError, OSError) as exc:
         return None, getattr(exc, "winerror", None) or 127
 
