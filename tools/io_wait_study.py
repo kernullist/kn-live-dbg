@@ -17,6 +17,8 @@ MAX_SAMPLES = 512
 DWORD = 0xffffffff
 TIMEOUT = 258
 MATCHED = dict(status="matched", win32_status=0)
+ANY_CAPTURE = "kn.io_thread_wait_capture.v1"
+ALL_CAPTURE = "kn.io_thread_wait_all_capture.v1"
 
 
 def decode(raw):
@@ -176,7 +178,8 @@ def correspondence(package, plan, plan_hash, prefix_end):
         return "image_unbound"
     if plan is None:
         return "journal_unavailable"
-    if plan["requests"] != package["request_count"] or plan["wait_ms"] != package["wait_ms"]:
+    if (plan["requests"] != package["request_count"] or plan["wait_ms"] != package["wait_ms"] or
+            (plan["schema"] == IO["ALL_SCHEMA"]) != (package["schema"] == ALL_CAPTURE)):
         return "plan_mismatch"
     if producer["process_identity"] != dict(pid=plan["pid"], process_created=plan["process_created"]):
         return "process_generation_mismatch"
@@ -197,7 +200,7 @@ def correspondence(package, plan, plan_hash, prefix_end):
 
 def assess(package, pin):
     fields(package, "schema host collector_sha256 wait_ms request_count interval_ms sample_limit producer sampler", "I/O wait capture")
-    check(package["schema"] == "kn.io_thread_wait_capture.v1" and uint(package["wait_ms"], 30000) and uint(package["request_count"], 8) and
+    check(package["schema"] in (ANY_CAPTURE, ALL_CAPTURE) and uint(package["wait_ms"], 30000) and uint(package["request_count"], 8) and
           uint(package["interval_ms"], 1000) and uint(package["sample_limit"], MAX_SAMPLES), "invalid capture plan")
     digest(package["collector_sha256"])
     host = package["host"]
@@ -222,12 +225,21 @@ def assess(package, pin):
                             outcome=requests[g]["outcome"], result_line=(requests[g]["native_final_result"] or {}).get("evidence_line"))
                        for g in wait["generations"]]
             selected = wait["selected_generation"]
-            qualified = selected is not None and not wait["disputed_by_probe_lines"] and not requests[selected]["conflict_evidence_lines"]
-            waits.append(dict(wait_line=wait["evidence_line"], start_tick_ms=wait["start_tick_ms"], end_tick_ms=wait["end_tick_ms"],
-                              semantics="wait_any", members=members, wait_result=wait["wait_result"], win32_error=wait["win32_error"],
-                              native_selected_generation=selected, qualified_selected_generation=selected if qualified else None,
-                              disputed_by_probe_lines=wait["disputed_by_probe_lines"],
-                              inside_samples=[], waiting_samples=[]))
+            qualified = selected is not None and not wait.get("disputed_by_probe_lines") and not requests[selected]["conflict_evidence_lines"]
+            group = dict(wait_line=wait["evidence_line"], start_tick_ms=wait["start_tick_ms"], end_tick_ms=wait["end_tick_ms"],
+                         semantics=wait.get("semantics", "wait_any"), members=members, wait_result=wait["wait_result"], win32_error=wait["win32_error"],
+                         native_selected_generation=selected, qualified_selected_generation=selected if qualified else None)
+            if group["semantics"] == "wait_all":
+                for key in ("relation", "native_signaled_generations", "qualified_signaled_generations", "prior_signaled_probe_lines",
+                            "possible_unsignaled_generations", "conflict_evidence_lines"):
+                    group[key] = wait[key]
+                for member in members:
+                    probe = requests[member["generation"]]["post_wait_probe"]
+                    member["post_wait_probe_line"] = probe["evidence_line"] if probe else None
+            else:
+                group["disputed_by_probe_lines"] = wait["disputed_by_probe_lines"]
+            group.update(inside_samples=[], waiting_samples=[])
+            waits.append(group)
     links = []
     for row, status in zip(queries, statuses, strict=True):
         lo, hi = (int(row[k]) for k in ("start_tick_ms", "end_tick_ms"))
@@ -258,12 +270,15 @@ def assess(package, pin):
         wait["scheduler_evidence"] = ("waiting_observed" if wait["waiting_samples"] else "other_state_only" if wait["inside_samples"]
                                       else "no_interior_sample" if binding == "same_live_thread" else "thread_unbound")
     producer = package["producer"]
-    source_complete = (timing and timing["journal_complete"] and not timing["coverage"]["conflicts"] and binding == "same_live_thread" and
+    source_complete = (timing and timing["journal_complete"] and not timing["coverage"]["conflicts"] and
+                       not any(w.get("conflict_evidence_lines") for w in waits) and binding == "same_live_thread" and
                        producer["state"] == "exited" and producer["exit_code"] == 0 and package["sampler"]["stopped"] == "thread_ended" and
                        "observed" in statuses and all(s in ("observed", "lifetime_unqualified") for s in statuses))
     observed_calls = sum(bool(w["inside_samples"]) for w in waits)
     complete = source_complete and waits and observed_calls == len(waits)
-    return dict(schema="kn.io_thread_waits.v1", status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",
+    all_study = package["schema"] == ALL_CAPTURE or (plan and plan["schema"] == IO["ALL_SCHEMA"])
+    return dict(schema="kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1",
+                status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",
                 capture_sha256=pin, host=host,
                 collector_sha256=package["collector_sha256"], journal_sha256=producer["stdout"]["original_sha256"], journal_issue=journal_issue,
                 producer_status={k: producer[k] for k in ("state", "exit_code", "os_error", "image_binding", "process_identity")},

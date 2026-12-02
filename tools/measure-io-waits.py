@@ -25,7 +25,7 @@ def first_plan(stream, child, deadline):
         if line.endswith(b"\n") and len(line) <= 4096:
             try:
                 plan = study.decode(line)
-                study.IO["validate_record"](plan, 0)
+                study.IO["validate_record"](plan, 0, wait_all=isinstance(plan, dict) and plan.get("schema") == study.IO["ALL_SCHEMA"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -40,7 +40,7 @@ def first_plan(stream, child, deadline):
 def acquire(args, work, files, exe, pinned, directories):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
-    args_list = [str(exe), "--io-lifecycle", str(args.wait_ms), *map(str, directories)]
+    args_list = [str(exe), "--io-lifecycle", *(["--wait-all"] if args.wait_all else []), str(args.wait_ms), *map(str, directories)]
     machine = platform.machine().lower()
     prepared = prepare(machine)
     deadline = time.monotonic() + (args.wait_ms + 10000)/1000
@@ -60,7 +60,8 @@ def acquire(args, work, files, exe, pinned, directories):
                     plan, sampler["plan_line_sha256"] = first_plan(journal, child, deadline)
                 if plan:
                     if (attempt["image_binding"] == study.MATCHED and identity == dict(pid=plan["pid"], process_created=plan["process_created"]) and
-                            plan["pid"] == child.pid and plan["requests"] == len(directories) and plan["wait_ms"] == args.wait_ms):
+                            plan["pid"] == child.pid and plan["requests"] == len(directories) and plan["wait_ms"] == args.wait_ms and
+                            (plan["schema"] == study.IO["ALL_SCHEMA"]) == args.wait_all):
                         sampler.update(observe(child, stack, plan, args.interval_ms, args.samples, deadline, prepared))
                     else:
                         sampler["stopped"] = "producer_unbound"
@@ -75,7 +76,8 @@ def acquire(args, work, files, exe, pinned, directories):
     version = sys.getwindowsversion()
     host = dict(windows_version=[version.major, version.minor, version.build], pointer_bytes=struct.calcsize("P"),
                 machine=machine, information_class="SystemProcessInformation", clock="GetTickCount64_ms")
-    return dict(schema="kn.io_thread_wait_capture.v1", host=host, collector_sha256=args.exe_sha256.lower(), wait_ms=args.wait_ms, request_count=len(directories),
+    return dict(schema=study.ALL_CAPTURE if args.wait_all else study.ANY_CAPTURE, host=host,
+                collector_sha256=args.exe_sha256.lower(), wait_ms=args.wait_ms, request_count=len(directories),
                 interval_ms=args.interval_ms, sample_limit=args.samples, producer=attempt, sampler=sampler)
 
 
@@ -135,6 +137,7 @@ def main():
     new.add_argument("--exe", required=True)
     new.add_argument("--exe-sha256", required=True)
     new.add_argument("--wait-ms", required=True, type=int)
+    new.add_argument("--wait-all", action="store_true", help="wait for every admitted directory request event in one call")
     new.add_argument("--interval-ms", type=int, default=20)
     new.add_argument("--samples", type=int, default=256)
     new.add_argument("--output", required=True)

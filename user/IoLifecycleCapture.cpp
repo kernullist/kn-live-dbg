@@ -52,8 +52,7 @@ namespace
         const char* schema;
         unsigned seq = 0;
     public:
-        Journal(const GUID& id, bool port) : run(Hex(&id, sizeof(id))),
-            schema(port ? "kn.io_lifetime_port.v1" : "kn.io_lifetime.v1") {}
+        Journal(const GUID& id, const char* format) : run(Hex(&id, sizeof(id))), schema(format) {}
         void Begin(const char* kind, unsigned generation, ULONGLONG tick = GetTickCount64())
         {
             std::cout << "{\"schema\":\"" << schema << "\",\"run\":\"" << run << "\",\"seq\":" << seq++
@@ -172,8 +171,11 @@ namespace
         j.End();
     }
 
-    void GetResult(Request& r, Journal& j, bool final)
+    enum class ResultPoint { Submission, AfterWait, Final };
+
+    void GetResult(Request& r, Journal& j, ResultPoint point)
     {
+        const bool final = point == ResultPoint::Final;
         const HANDLE directory = r.directory;
         auto* operation = &r.native->operation;
         const auto start = GetTickCount64();
@@ -182,7 +184,7 @@ namespace
         const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
         const DWORD signal = WaitForSingleObject(r.event, 0);
         const DWORD signalError = signal == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
-        j.Begin(final ? "result" : "probe", r.generation);
+        j.Begin(final ? "result" : point == ResultPoint::AfterWait ? "wait_probe" : "probe", r.generation);
         std::cout << ",\"start\":" << start << ",\"ok\":" << (ok ? "true" : "false") << ",\"error\":";
         Number(ok ? std::optional<DWORD>{} : error);
         std::cout << ",\"bytes\":";
@@ -251,7 +253,7 @@ namespace
         Number(ok ? std::optional<DWORD>{} : error);
         if (r.usesPort) { OperationArguments(directory, operation); }
         j.End();
-        if (ok) { GetResult(r, j, false); }
+        if (ok) { GetResult(r, j, ResultPoint::Submission); }
         else { Release(r, j); }
     }
 
@@ -274,7 +276,7 @@ namespace
         }
     }
 
-    void Monitor(std::array<Request, Limit>& requests, DWORD budget, Journal& j)
+    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, Journal& j)
     {
         const auto epoch = GetTickCount64();
         j.Begin("monitor", 0, epoch);
@@ -292,19 +294,30 @@ namespace
             const auto start = GetTickCount64();
             const auto elapsed = start - epoch;
             const DWORD timeout = elapsed >= budget ? 0 : budget - static_cast<DWORD>(elapsed);
-            const DWORD status = WaitForMultipleObjects(count, events.data(), FALSE, timeout);
+            const DWORD status = WaitForMultipleObjects(count, events.data(), waitAll, timeout);
             const DWORD error = status == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
             j.Begin("wait", 0);
+            if (waitAll) { std::cout << ",\"wait_all\":true"; }
             std::cout << ",\"start\":" << start << ",\"timeout_ms\":" << timeout << ",\"generations\":[";
             for (DWORD i = 0; i < count; ++i) { if (i) { std::cout << ','; } std::cout << active[i]->generation; }
             std::cout << "],\"result\":" << status << ",\"error\":";
             Number(status == WAIT_FAILED ? std::optional<DWORD>(error) : std::nullopt);
             j.End();
+            if (waitAll)
+            {
+                // Check every original operation before cancellation can change its outcome.
+                for (DWORD i = 0; i < count; ++i) { GetResult(*active[i], j, ResultPoint::AfterWait); }
+                if (status < WAIT_OBJECT_0 + count)
+                {
+                    for (DWORD i = 0; i < count; ++i) { GetResult(*active[i], j, ResultPoint::Final); }
+                }
+                break;
+            }
             if (status >= WAIT_OBJECT_0 + count) { break; }
-            GetResult(*active[status - WAIT_OBJECT_0], j, true);
+            GetResult(*active[status - WAIT_OBJECT_0], j, ResultPoint::Final);
         }
         CancelRemaining(requests, j);
-        for (auto& r : requests) { if (r.outstanding) { GetResult(r, j, true); } }
+        for (auto& r : requests) { if (r.outstanding) { GetResult(r, j, ResultPoint::Final); } }
     }
 
     void ReadPort(HANDLE port, std::array<Request, Limit>& requests, const char* phase, DWORD budget, Journal& j)
@@ -342,7 +355,7 @@ namespace
             Number(found == requests.end() ? std::nullopt : std::optional<DWORD>(found->generation));
             j.End();
             if (found == requests.end()) { break; }
-            GetResult(*found, j, true);
+            GetResult(*found, j, ResultPoint::Final);
         }
     }
 
@@ -362,11 +375,12 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
 {
     uint64_t budget = 0;
     const bool usePort = !args.empty() && args.front() == L"--completion-port";
-    const size_t offset = usePort ? 1 : 0;
+    const bool waitAll = !args.empty() && args.front() == L"--wait-all";
+    const size_t offset = (usePort || waitAll) ? 1 : 0;
     if (args.size() < offset + 2 || args.size() > offset + Limit + 1 || !commandinput::ParseDigits(args[offset], 10, &budget) ||
         !budget || budget > 30000)
     {
-        std::cerr << "usage: --io-lifecycle [--completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
+        std::cerr << "usage: --io-lifecycle [--wait-all | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
         return 2;
     }
     GUID run{};
@@ -374,7 +388,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     if (FAILED(CoCreateGuid(&run)) || !GetProcessTimes(GetCurrentProcess(), &process, &end, &kernel, &user) ||
         !GetThreadTimes(GetCurrentThread(), &thread, &end, &kernel, &user) || !Birth(process) || !Birth(thread))
     { std::cerr << "I/O lifecycle collector identity unavailable\n"; return 1; }
-    Journal j(run, usePort);
+    Journal j(run, usePort ? "kn.io_lifetime_port.v1" : waitAll ? "kn.io_lifetime_wait_all.v1" : "kn.io_lifetime.v1");
     j.Begin("plan", 0);
     std::cout << ",\"source\":\"win32_directory_changes\",\"clock\":\"GetTickCount64_ms\",\"pid\":" << GetCurrentProcessId()
               << ",\"process_created\":\"" << Birth(process) << "\",\"tid\":" << GetCurrentThreadId()
@@ -412,7 +426,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         ReadPort(port.value, requests, "monitor", static_cast<DWORD>(budget), j);
         CancelRemaining(requests, j);
         ReadPort(port.value, requests, "drain", PortDrainMs, j);
-        for (auto& r : requests) { if (r.outstanding) { GetResult(r, j, true); } }
+        for (auto& r : requests) { if (r.outstanding) { GetResult(r, j, ResultPoint::Final); } }
         const auto start = GetTickCount64();
         const HANDLE original = port.value;
         const BOOL closed = CloseHandle(original);
@@ -424,7 +438,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         Number(closed ? std::optional<DWORD>{} : error);
         j.End();
     }
-    else { Monitor(requests, static_cast<DWORD>(budget), j); }
+    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, j); }
     j.Begin("end", 0);
     j.End();
     return std::cout ? 0 : 1;

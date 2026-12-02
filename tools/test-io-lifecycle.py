@@ -2,10 +2,13 @@
 import argparse
 import copy
 import hashlib
+import io
+from itertools import product
 import json
 import os
 from pathlib import Path
 import queue
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -397,7 +400,11 @@ class IoTests(unittest.TestCase):
         self.assertEqual(denied["coverage"]["submit_intents"], 0)
 
     def test_reader_disconnect_releases_owned_requests(self):
-        with subprocess.Popen([str(self.exe), "--io-lifecycle", "300", str(self.dirs[0])],
+        for mode in ([], ["--wait-all"]):
+            self.check_disconnect(mode)
+
+    def check_disconnect(self, mode):
+        with subprocess.Popen([str(self.exe), "--io-lifecycle", *mode, "300", str(self.dirs[0])],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             timer = threading.Timer(12, child.kill)
             timer.start()
@@ -414,6 +421,102 @@ class IoTests(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+
+    def test_wait_all_maximum_and_failed_admission(self):
+        def capture(dirs):
+            return self.replay(command([self.exe, "--io-lifecycle", "--wait-all", 30, *dirs]))
+        maximum = capture([self.dirs[2]] * 8)
+        self.assertTrue(maximum["journal_complete"])
+        self.assertEqual(maximum["wait_all"]["possible_unsignaled_generations"], list(range(1, 9)))
+        self.assertEqual(maximum["coverage"]["retired_with_known_outcome"], 8)
+        self.assertTrue(all(r["post_wait_probe"]["win32_error"] == INCOMPLETE for r in maximum["requests"]))
+        missing = self.folder / "absent"
+        sparse = capture([self.dirs[2], missing, self.dirs[2]])
+        self.assertEqual(sparse["wait_all"]["generations"], [1, 3])
+        self.assertIsNone(sparse["requests"][1]["post_wait_probe"])
+        self.assertIsNone(capture([missing])["wait_all"])
+        for args in (["--completion-port", "1", missing], ["0", missing], ["1", *([missing] * 9)]):
+            command([self.exe, "--io-lifecycle", "--wait-all", *args], 2)
+
+    def test_wait_all_possible_signals_against_truth_table(self):
+        # Enumerate every monotone assignment of three manual-reset events at the native return.
+        raw = command([self.exe, "--io-lifecycle", "--wait-all", 30, *([self.dirs[2]] * 3)])
+        rows = timed_control(raw)
+        stop = next(i for i, r in enumerate(rows) if r["kind"] == "wait")
+        prefix = rows[:stop+1]
+        probes = [r for r in prefix if r["kind"] == "probe"]
+        api = runpy.run_path(str(HERE / "replay-io-lifecycle.py"))
+        worlds = list(product((False, True), repeat=3))
+        for before in worlds:
+            for probe, signaled in zip(probes, before):
+                probe["event_result"] = 0 if signaled else TIMEOUT
+            for result in (0, 1, 2, TIMEOUT):
+                prefix[-1]["result"] = result
+                raw = encode(prefix)
+                pin = hashlib.sha256(raw).hexdigest()
+                original = api["read_journal_stream"](io.BytesIO(raw), pin)
+                timing = api["assess"](*original, pin, True)
+                group, = timing["monitor"]["waits"]
+                self.assertIsNone(group["selected_generation"])
+                feasible = [w for w in worlds if all(not b or s for b, s in zip(before, w)) and all(w) == (result != TIMEOUT)]
+                self.assertEqual(bool(group["conflict_evidence_lines"]), not feasible)
+                candidates = [i+1 for i in range(3) if any(not w[i] for w in feasible)]
+                self.assertEqual(group["possible_unsignaled_generations"], candidates if result == TIMEOUT and feasible else None)
+                self.assertEqual(group["qualified_signaled_generations"], [1, 2, 3] if result != TIMEOUT else [])
+                for i, request in enumerate(timing["requests"]):
+                    window = request["signal_window"]
+                    self.assertEqual(window["not_before"]["evidence_line"] == stop+1,
+                                     bool(feasible) and all(not w[i] for w in feasible))
+                    self.assertEqual(window["not_after"] is not None, before[i] or result != TIMEOUT)
+                    self.assertIsNone(request["post_wait_probe"])
+
+    def test_wait_all_failures_gaps_and_conflicting_probes(self):
+        raw = command([self.exe, "--io-lifecycle", "--wait-all", 30, self.dirs[2], self.dirs[2]])
+        rows = list(map(json.loads, raw.splitlines()))
+        wi = next(i for i, r in enumerate(rows) if r["kind"] == "wait")
+        for change in (dict(wait_all=False), dict(wait_all=1), dict(result=128), dict(generations=[1, 1]),
+                       dict(schema="kn.io_lifetime.v1"), dict(generations=[2])):
+            bad = copy.deepcopy(rows)
+            bad[wi].update(change)
+            self.replay(encode(bad), 2)
+        failed = copy.deepcopy(rows)
+        failed[wi].update(result=FAILED, error=6)
+        group = self.replay(encode(failed))["wait_all"]
+        self.assertEqual((group["relation"], group["win32_error"], group["native_signaled_generations"]), ("wait_failed", 6, []))
+        self.assertIsNone(group["possible_unsignaled_generations"])
+        gap = self.replay(encode(rows[:wi+1] + rows[wi+2:]))
+        self.assertFalse(gap["journal_complete"])
+        self.assertEqual(gap["qualified_prefix_lines"], wi+1)
+        self.assertTrue(all(r["post_wait_probe"] is None and r["native_final_result"] is None for r in gap["requests"]))
+        cut = self.replay(encode(rows[:wi+2]) + b'{"s')
+        self.assertIsNotNone(cut["requests"][0]["post_wait_probe"])
+        self.assertIsNone(cut["requests"][1]["post_wait_probe"])
+        # A successful group wait followed by a still-pending member disputes the set.
+        prefix = copy.deepcopy(rows[:wi+2])
+        prefix[wi]["result"] = 1
+        report = self.replay(encode(prefix))
+        self.assertEqual(report["wait_all"]["native_signaled_generations"], [1, 2])
+        self.assertEqual(report["wait_all"]["qualified_signaled_generations"], [])
+        self.assertEqual(report["wait_all"]["conflict_evidence_lines"], [wi+1, wi+2])
+        self.assertEqual(report["coverage"]["known_outcomes"], 0)
+        # A later terminal result cannot silently replace a different success observed before cancel.
+        late = copy.deepcopy(rows)
+        late[wi+1].update(ok=True, error=None, bytes=64, event_result=0)
+        report = self.replay(encode(late))
+        self.assertEqual(report["requests"][0]["outcome"], "UnknownOutcome")
+        self.assertEqual(report["requests"][0]["post_wait_probe"]["bytes"], 64)
+        self.assertEqual(report["requests"][0]["native_final_result"]["win32_error"], ABORTED)
+        self.assertEqual(report["requests"][1]["outcome"], "operation_aborted")
+        # A failed intermediate observation cannot erase an earlier manual-reset signal.
+        lost = copy.deepcopy(rows)
+        first = next(i for i, r in enumerate(lost) if r["kind"] == "probe" and r["generation"] == 1)
+        last = next(i for i, r in enumerate(lost) if r["kind"] == "result" and r["generation"] == 1)
+        lost[first]["event_result"] = 0
+        lost[wi+1].update(error=5, event_result=FAILED, event_error=6)
+        lost[last]["event_result"] = TIMEOUT
+        timing = self.replay(encode(lost), timing=True)
+        self.assertEqual(timing["requests"][0]["conflict_evidence_lines"], [[first+1, last+1]])
+        self.assertIsNone(timing["requests"][0]["signal_window"])
 
     def test_owned_signal_windows_and_shared_wait_cost(self):
         raw = self.raw["ordered"]

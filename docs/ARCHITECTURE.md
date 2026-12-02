@@ -1410,7 +1410,7 @@ Replay with `--timing` follows the private manual-reset event that the
 collector creates for each accepted request. The collector initializes the
 event clear and retains it until the operation ends. A direct event check,
 selection in a shared wait or a successful final wait can establish an upper
-bound on the signal time. A prior clear check or a shared timeout establishes
+bound on the signal time. A prior clear check or a wait-any timeout establishes
 a lower bound. Both bounds cite physical journal lines. A failed wait and a
 cancellation attempt supply no signal observation.
 [Overlapped I/O events](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
@@ -1428,9 +1428,9 @@ can share a tick. [GetTickCount64](https://learn.microsoft.com/en-us/windows/win
 One thread writes the journal. If it sees one event signaled before it
 submits another request or checks that the other event is still clear,
 those two lines establish precedence even at equal clock ticks. Overlapping
-windows can leave several candidates for the latest signal. A shared wait
-reports one selected generation. If it times out after an earlier private
-probe saw a member signaled, or selects a higher index than that member,
+windows can leave several candidates for the latest signal. A successful
+wait-any call reports one selected generation. If a wait-any call times out
+after an earlier private probe saw a member signaled, or selects a higher index than that member,
 replay records the conflicting lines and excludes the disputed call from
 every member's timing bounds. The native return stays in the report.
 [Windows shared wait semantics](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects)
@@ -1442,6 +1442,32 @@ closing handles and scheduling the observer. The journal supplies no device
 service time or worker scheduling breakdown. Terminal I/O status comes
 from the retained result for each generation.
 [Replay a timing report](COMMAND_REFERENCE.md#measure-directory-notification-timing)
+
+#### Waiting for all directory request events
+
+On current main, `--io-lifecycle --wait-all` passes the private manual-reset
+event for each outstanding directory notification to one
+`WaitForMultipleObjects` call with `bWaitAll=TRUE`. The journal records the
+ordered request generations, flag, call interval, timeout and native return.
+Each submission has its own event, including two submissions watching the same
+directory. A success anywhere in the documented return range witnesses the
+whole set signaled. The return gives no index for the last event to signal.
+[Windows multiple-object waits](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects)
+
+The collector never resets these events. At a timeout, replay can exclude
+members already observed signaled before the call. If one candidate remains,
+the wait start supplies a lower bound on that event's signal time. With
+several candidates, the timeout supplies only a constraint on the set.
+A timeout after every member was observed signaled leaves the set in dispute.
+The raw return and conflicting lines remain available.
+
+After the wait, the issuer calls `GetOverlappedResult` without blocking and
+checks each event before sending any cancellation. These checks run in order.
+A change can arrive between the wait return and an individual check. Replay
+keeps each check's own interval, byte count and errors alongside the final
+I/O result. A missing record ends the qualified prefix. A later failed query
+cannot erase an earlier signal or terminal result when checking for conflicts.
+[Windows overlapped I/O results](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult)
 
 #### Thread state evidence during directory I/O
 
@@ -1461,8 +1487,9 @@ counts, NTSTATUS for each attempt and liveness results on both sides.
 The rest of the system process buffer stays in the sampler.
 [Windows process and thread information](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation)
 
-The journal identifies the issuing thread's **wait-any** call, its ordered
-set of completion events and the index Windows returned. Each event belongs
+The journal identifies the issuing thread's wait call and its ordered set of
+completion events. Wait-any records the selected index on success. Wait-all
+records the group return and the per-request checks before cancellation. Each event belongs
 to a request generation in the same run, even when multiple requests
 watch the same directory. A sampled state of Waiting corroborates the
 thread's state during that call. The state row supplies a wait reason

@@ -3722,6 +3722,35 @@ replayed to their original SHA-256. These runs cover the owned user-mode
 requests. Kernel IRP allocation and packet enqueue time remain open.
 [Capture example](COMMAND_REFERENCE.md#follow-requests-through-an-io-completion-port) · [Regression controls](../tools/test-io-completion-port.py)
 
+## Directory I/O wait-all on Windows
+
+On 2026-12-02 the x64 Release collector on Windows build 28000 waited on two
+outstanding directory notifications in each run. The fixture first observed
+the issuing thread in Waiting state after the monitor started, then created
+one file. The table counts state queries strictly inside the native call.
+
+| Watched directories | Native wait return | Per-request probes before cancellation | Final I/O outcomes | Interior Waiting samples |
+| --- | --- | --- | --- | ---: |
+| Two directories, file created in the second | `WAIT_TIMEOUT` | First still pending with a clear event. Second complete with 42 bytes and a signaled event. | First aborted, second completed | 194 |
+| Two submissions to the same directory | `WAIT_OBJECT_0` | Both complete with 44 bytes and signaled events | Both completed | 6 |
+
+A separate .NET process observed the same issuing thread and its creation
+time. Five of its five queries in the first run and four of five in the
+second reported Waiting strictly inside the corresponding call. The second
+run establishes that both private events signaled. Their order remains
+unknown. These samples cover requests submitted by the collector.
+
+The lifecycle suite passed 18 tests. It exercised eight concurrent requests,
+an unavailable directory between valid requests, a disconnected reader and
+a journal cut between two post-wait probes. An independent truth table
+checked all eight initial signal patterns for three events against three
+success-range returns and a timeout, for 32 combinations. A contradictory final event check after a
+failed intermediate query kept both original lines and suppressed the
+invalid time bounds. All nine completion-port tests passed. Thirty archived
+inputs produced 48 byte-identical reports with this replay and the preceding
+main. The PowerShell example reproduced a two-request timeout.
+[Command example](COMMAND_REFERENCE.md#wait-for-all-directory-notifications) · [Lifecycle tests](../tools/test-io-lifecycle.py) · [Independent thread observations](../tools/test-io-thread-waits.py)
+
 ## Issuing thread state during directory I/O on 2026-11-23
 
 On Windows `10.0.28000` x64, the paired collector sampled the issuing

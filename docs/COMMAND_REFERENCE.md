@@ -1413,6 +1413,38 @@ ends the qualified prefix. Later records remain visible under
 a directory was unavailable or a request's final outcome is unknown.
 [Request identity and state transitions](ARCHITECTURE.md#directory-io-request-lifetimes)
 
+### Wait for all directory notifications
+
+Use `KnLiveDbg.exe --io-lifecycle --wait-all <wait-ms> <local-directory> [directories...]`
+on current main to wait for all successfully submitted requests. The default
+command waits for any one event. This PowerShell example watches the same
+directory twice. Each submission has a separate event and request generation.
+
+```powershell
+$directory = (Get-Item -LiteralPath .).FullName
+$records = & .\x64\Release\KnLiveDbg.exe --io-lifecycle --wait-all 250 $directory $directory
+if ($LASTEXITCODE -ne 0) { throw 'Wait-all capture failed' }
+$journal = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllLines($journal, [string[]]$records, [Text.Encoding]::ASCII)
+$pin = python -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $journal
+$json = python -I -B tools/replay-io-lifecycle.py $journal --sha256 $pin
+if ($LASTEXITCODE -ne 0) { throw 'Wait-all replay failed' }
+$report = $json | ConvertFrom-Json
+$report.wait_all | Select-Object relation, qualified_signaled_generations, possible_unsignaled_generations
+$report.requests | Select-Object generation, outcome, post_wait_probe
+```
+
+`all_signaled` records a successful group return. On `set_timed_out`,
+`possible_unsignaled_generations` lists the members the earlier event checks
+could not rule out. Inspect `post_wait_probe` for each request's result before
+cancellation and `native_final_result` for its final result. A null
+`post_wait_probe` means the qualified journal has no such check. An empty
+`qualified_signaled_generations` can accompany a disputed successful return.
+`--timing` replays the same journal. To sample the issuing thread as well,
+add `--wait-all` to the `capture` command in the thread-state example below.
+Keep the journal and both reports in the private case.
+[Wait evidence and signal bounds](ARCHITECTURE.md#waiting-for-all-directory-request-events)
+
 ### Follow requests through an I/O completion port
 
 Use the completion-port mode to determine which outstanding directory request

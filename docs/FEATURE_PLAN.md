@@ -109,6 +109,12 @@ sample starts a new generation and identifies the earlier source and observation
 time. Unobserved reuse between samples remains open.
 [Mapping generations](ARCHITECTURE.md#executable-region-mapping-generations)
 
+P13 now covers one issuing thread waiting for all of its submitted directory
+notifications. The journal and scheduler samples identify the same call and
+request generations. A timeout can coexist with a completed request. General
+application wait sets, semaphore counts and kernel request identity remain open.
+[Wait-all validation](VALIDATION.md#directory-io-wait-all-on-windows)
+
 In P13, comparing saved crash and reboot times can expose an event that
 precedes a dump even when the stop fields agree. An operator can inspect
 recorded clock steps preceding Event 41 in the same EVTX, including gaps

@@ -624,7 +624,9 @@ class PublicContentTests(unittest.TestCase):
 
     def test_io_lifecycle_journals_and_reports(self):
         for schema in ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
-                       "kn.io_lifetime_port.v1", "kn.io_lifetime_port_assessment.v1"):
+                       "kn.io_lifetime_port.v1", "kn.io_lifetime_port_assessment.v1",
+                       "kn.io_lifetime_wait_all.v1", "kn.io_lifetime_wait_all_assessment.v1", "kn.io_lifetime_wait_all_timing.v1",
+                       "kn.io_thread_wait_all_capture.v1", "kn.io_thread_wait_all_study.v1"):
             first = json.dumps({"schema": schema, "seq": 1, "kind": "result"})
             reordered = json.dumps({"kind": "result", "schema": schema, "seq": 1})
             for sample in (first, "log\n" + first[:-4], "log\n" + reordered + "\n" + reordered):
@@ -640,6 +642,11 @@ class PublicContentTests(unittest.TestCase):
                     dict(proven_precedences=[], possible_latest_generations=[1, 2]),
                     dict(accepted=2, right_censored=1, bounded_signals=1),
                     dict(signal_window=None, submission_to_signal_ms=None),
+                    dict(wait_all=True, generations=[1, 2]),
+                    dict(native_signaled_generations=[1, 2], qualified_signaled_generations=[]),
+                    dict(possible_unsignaled_generations=[2], prior_signaled_probe_lines=[5]),
+                    dict(post_wait_probe_line=12, pending_probe_line=6),
+                    dict(ok=False, event_result=258, event_error=None, win32_error=996, bytes=None),
                     dict(completion_key="9", overlapped="64"), dict(port_open_line=2, phase_line=15),
                     dict(overlapped="64", directory_handle="7"), dict(start=7, ok=False, port_handle="4"),
                     dict(returned_port="4", directory_handle="7"),

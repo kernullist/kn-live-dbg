@@ -926,6 +926,8 @@ Windows Server 2025에서 두 프로세스가 타임아웃 후 뮤텍스 대기�
 
 Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 소유자를 WCT 조회 전후에 따로 읽을 수 있다. 이름 있는 뮤텍스와 부모가 명시적으로 전달한 이름 없는 뮤텍스에서 소유 스레드 교체, 소유자의 종료, 다른 스레드의 재획득을 확인했다. 서로 다른 두 상태가 관찰된 경우에는 앞 표본의 시작부터 뒤 표본의 끝까지를 변화가 일어난 시간 범위로 기록한다. 두 표본 사이에서 해제와 재획득이 모두 끝나면 같은 소유자로 관찰될 수 있다. 이름 없는 WCT 노드와의 객체 동일성, 표본 사이의 연속 소유권과 영구 교착 판정은 여전히 미확인이다. [관찰 명령](COMMAND_REFERENCE.md#sample-mutex-owners-around-a-wait-query) · [소유권 변화 실측](VALIDATION.md#mutex-ownership-changes-on-windows)
 
+현재 main의 디렉터리 I/O 수집기는 한 스레드가 요청별 완료 이벤트 중 하나를 기다리는 경우와 모두를 기다리는 경우를 구분한다. 전체 대기가 성공하면 해당 호출에 포함된 모든 이벤트를 확인한 것이다. 타임아웃이면 취소를 보내기 전에 각 요청을 다시 조회해 이미 완료된 요청과 아직 대기 중인 요청을 구분한다. 조회 사이에도 완료가 발생할 수 있어, 각 결과에는 원본 행과 개별 조회 구간을 붙인다. 이 범위는 수집기가 직접 제출한 요청과 보관한 이벤트에 한정된다. [전체 대기 수집과 재생](COMMAND_REFERENCE.md#wait-for-all-directory-notifications)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

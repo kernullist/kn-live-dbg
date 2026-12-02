@@ -1,4 +1,4 @@
-"""Check live wait-any observations, independent managed thread views and offline evidence rejection."""
+"""Check live wait-any and wait-all I/O with independent managed thread views and pinned replay."""
 import argparse
 import base64
 from copy import deepcopy
@@ -40,14 +40,15 @@ def journal_lines(path):
 
 
 def await_record(folder, child, predicate):
-    until = time.monotonic() + 6
+    # Startup of both the Python witness and the pinned collector precedes the wait budget.
+    until = time.monotonic() + 45
     while child.poll() is None and time.monotonic() < until:
         for path in folder.glob(".kn-io-wait-*/journal.bin"):
             rows = journal_lines(path)
             if predicate(rows):
                 return rows
         time.sleep(0.004)
-    raise AssertionError("expected a committed producer record while the child was live")
+    raise AssertionError(f"expected a committed producer record while the child was live (exit={child.poll()})")
 
 
 def managed_samples(oracle, plan):
@@ -91,16 +92,18 @@ def capture(name, work, args, dirs, mode):
     folder = work/name
     folder.mkdir()
     dest = folder/"original.json"
-    wait = 3500 if mode == "ordered" else 2400 if mode == "shared" else 600
+    wait_all = mode in ("all_mixed", "all_shared")
+    stimulated = wait_all or mode in ("ordered", "shared")
+    wait = 6000 if wait_all else 3500 if mode == "ordered" else 2400 if mode == "shared" else 600
     limit = 1 if mode == "limited" else 256
-    command = ["capture", "--exe", args.exe, "--exe-sha256", pin(args.exe), "--wait-ms", str(wait), "--interval-ms", "12",
-               "--samples", str(limit), "--output", dest, *dirs]
+    command = ["capture", "--exe", args.exe, "--exe-sha256", pin(args.exe), "--wait-ms", str(wait), "--interval-ms", "20" if wait_all else "12",
+               "--samples", "512" if wait_all else str(limit), "--output", dest, *(["--wait-all"] if wait_all else []), *dirs]
     probe_log = folder/"observed-ticks.txt"
-    entry = [__file__, "--capture-fixture", probe_log] if mode in ("ordered", "shared") else [CLI]
+    entry = [__file__, "--capture-fixture", probe_log] if stimulated else [CLI]
     child = subprocess.Popen([sys.executable, "-B", *entry, *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     witnesses = []
     try:
-        if mode in ("ordered", "shared"):
+        if stimulated:
             rows = await_record(folder, child, lambda rs: any(r["kind"] == "monitor" for r in rs))
             await_waiting(probe_log, child, next(r["tick"] for r in rows if r["kind"] == "monitor"))
             witnesses.append(managed_samples(args.oracle, rows[0]))
@@ -113,8 +116,11 @@ def capture(name, work, args, dirs, mode):
         out, err = child.communicate(timeout=16)
     finally:
         if child.poll() is None:
-            child.kill()
-            child.wait()
+            try:
+                child.communicate(timeout=25)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
         probe_log.unlink(missing_ok=True)
     assert child.returncode in (0, 1), (child.returncode, out[-300:], err[-300:])
     saved = json.loads(out)
@@ -144,10 +150,17 @@ def independent(dest, report, witnesses):
     counts = [0, 0]
     for group in report["wait_sets"]:
         line = rows[group["wait_line"]-1]
-        assert line["kind"] == "wait" and group["semantics"] == "wait_any"
+        wait_all = line.get("wait_all") is True
+        assert line["kind"] == "wait" and group["semantics"] == ("wait_all" if wait_all else "wait_any")
         assert group["wait_result"] == line["result"] and group["win32_error"] == line["error"]
         roster = [m["generation"] for m in group["members"]]
-        assert roster == line["generations"] and group["native_selected_generation"] == (roster[line["result"]] if line["result"] < len(roster) else None)
+        assert roster == line["generations"]
+        index = line["result"]
+        assert group["native_selected_generation"] == (roster[index] if not wait_all and index < len(roster) else None)
+        if wait_all:
+            assert group["native_signaled_generations"] == (roster if index < len(roster) else [])
+            assert group["qualified_signaled_generations"] == group["native_signaled_generations"]
+            assert group["qualified_selected_generation"] is None
         for member in group["members"]:
             g = member["generation"]
             assert (rows[member["admit_line"]-1]["generation"], rows[member["admit_line"]-1]["stage"]) == (g, "ready")
@@ -157,6 +170,12 @@ def independent(dest, report, witnesses):
                 assert (probe["generation"], probe["kind"], probe["error"]) == (g, "probe", 996)
             final = rows[member["result_line"]-1]
             assert (final["generation"], final["kind"]) == (g, "result")
+            if wait_all:
+                probe_line = member["post_wait_probe_line"]
+                post = rows[probe_line-1]
+                assert (post["generation"], post["kind"]) == (g, "wait_probe")
+                assert group["wait_line"] < probe_line < member["result_line"]
+                assert all(probe_line < n for n, r in enumerate(rows, 1) if r["kind"] == "cancel")
         inside, waiting = [], []
         for s in samples:
             row = s["thread_row"]
@@ -298,12 +317,39 @@ def launch_controls(args, folder):
     assert not rejected.exists()
 
 
+def wait_all_controls(data, report):
+    group, = report["wait_sets"]
+    pin = report["capture_sha256"]
+    for fragment in (data, report, group, group["members"][0], report["journal_timing"]["requests"][0]["post_wait_probe"]):
+        PRIVATE(fragment)
+    mixed = study.assess(dict(data, schema=study.ANY_CAPTURE), pin)
+    assert mixed["thread_binding"] == "plan_mismatch" and mixed["status"] == "partial"
+    assert mixed["wait_sets"][0]["semantics"] == "wait_all" and not mixed["wait_sets"][0]["waiting_samples"]
+    lines = base64.b64decode(data["producer"]["stdout"]["base64"]).splitlines(keepends=True)
+    def replay(raw):
+        producer = dict(data["producer"], stdout=record_bytes(io.BytesIO(raw), study.JOURNAL_LIMIT))
+        return study.assess(dict(data, producer=producer), pin)
+    cut = replay(b"".join(lines[:group["wait_line"]]))
+    assert cut["status"] == "partial" and cut["wait_sets"][0]["qualified_signaled_generations"] == [1, 2]
+    assert all(m["post_wait_probe_line"] is None and m["result_line"] is None for m in cut["wait_sets"][0]["members"])
+    index = group["members"][0]["post_wait_probe_line"] - 1
+    row = json.loads(lines[index])
+    row.update(ok=False, error=996, bytes=None, event_result=258)
+    lines[index] = json.dumps(row).encode() + b"\n"
+    disputed = replay(b"".join(lines))
+    view, = disputed["wait_sets"]
+    assert disputed["sources_status"] == "partial" and view["native_signaled_generations"] == [1, 2]
+    assert not view["qualified_signaled_generations"] and view["conflict_evidence_lines"] == [group["wait_line"], index+1]
+    assert view["waiting_samples"] == group["waiting_samples"]
+
+
 def run(args, folder):
     dirs = [folder/name for name in ("a", "b", "c")]
     for d in dirs:
         d.mkdir()
     results = {}
-    for name, watched in (("ordered", dirs), ("shared", [dirs[0], dirs[0]]), ("quiet", dirs), ("limited", dirs)):
+    for name, watched in (("ordered", dirs), ("shared", [dirs[0], dirs[0]]), ("quiet", dirs), ("limited", dirs),
+                          ("all_mixed", dirs[:2]), ("all_shared", [dirs[0], dirs[0]])):
         dest, report, witnesses = capture(name, folder, args, watched, name)
         data = independent(dest, report, witnesses)
         actual = [w["qualified_selected_generation"] for w in report["wait_sets"]]
@@ -311,11 +357,26 @@ def run(args, folder):
             assert actual == [2, 1, None] and report["coverage"]["waits_with_waiting_sample"] == 3
         elif name == "shared":
             assert sorted(actual) == [1, 2]
+        elif name in ("all_mixed", "all_shared"):
+            group, = report["wait_sets"]
+            assert group["semantics"] == "wait_all" and group["waiting_samples"] and report["sources_status"] == "complete"
+            states = report["journal_timing"]["requests"]
+            probes = [r["post_wait_probe"] for r in states]
+            assert all(r["resources_released"] and not r["conflict_evidence_lines"] for r in states)
+            if name == "all_mixed":
+                assert group["relation"] == "set_timed_out" and group["possible_unsignaled_generations"] == [1, 2]
+                assert [(p["win32_error"], p["event_result"]) for p in probes] == [(996, 258), (None, 0)]
+                assert [r["outcome"] for r in states] == ["operation_aborted", "completed"]
+            else:
+                assert group["relation"] == "all_signaled" and group["qualified_signaled_generations"] == [1, 2]
+                assert all(p["ok"] and p["event_result"] == 0 and p["bytes"] > 0 for p in probes)
+                assert all(r["outcome"] == "completed" and r["cancellation"] is None for r in states)
         else:
             assert actual == [None] and report["wait_sets"][0]["wait_result"] == 258
         results[name] = data, report
         print(name, report["status"], report["coverage"])
     controls(*results["ordered"], results["quiet"][0], folder)
+    wait_all_controls(*results["all_shared"])
     launch_controls(args, folder)
 
 

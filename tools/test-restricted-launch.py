@@ -93,6 +93,7 @@ def main():
                     ["--wer-reports", str(trace), "--sha256", digest, "--system-record", "2", "--application-log", str(trace),
                      "--application-sha256", digest, "--application-record", "3", "--restart-record", "1"],
                     ["--io-lifecycle", "50", str(root)],
+                    ["--io-lifecycle", "--wait-all", "50", str(root), str(root)],
                     ["--wait-chain", "1", "1", "1", "1", "--corroborate", "2", "2", "2", "10"],
                     ["--wait-chain", "1", "1", "1", "1", "--corroborate-process", "2", "2", "3", "3", "2", "10"],
                     ["--wait-chain", "1", "1", "1", "1", "--corroborate-process", "2", "2", "3", "3", "2", "10",

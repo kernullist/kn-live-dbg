@@ -13,6 +13,7 @@ DWORD = (1 << 32) - 1
 U64 = (1 << 64) - 1
 ABORTED, INCOMPLETE, ENUM_DIR, TIMEOUT, FAILED = 995, 996, 1022, 258, DWORD
 SCHEMA = "kn.io_lifetime.v1"
+ALL_SCHEMA = "kn.io_lifetime_wait_all.v1"
 PORT_SCHEMA = "kn.io_lifetime_port.v1"
 COMMON = set("schema run seq tick kind generation".split())
 EXTRA = {
@@ -23,6 +24,7 @@ EXTRA = {
     "result": "start ok error bytes event_result event_error", "release": "quiesce_result quiesce_error close_attempted directory_error event_error", "end": "",
 }
 PORT_EXTRA = {k: v for k, v in EXTRA.items() if k != "wait"}
+ALL_EXTRA = dict(EXTRA, wait=EXTRA["wait"] + " wait_all", wait_probe=EXTRA["probe"])
 PORT_EXTRA.update(port_open="start ok error port_handle", associate="start ok error port_handle returned_port directory_handle completion_key",
                   dequeue="start timeout_ms ok error port_handle bytes completion_key overlapped selected_generation",
                   drain="", port_close="start ok error port_handle")
@@ -63,9 +65,9 @@ def native_error(ok, error):
         uint(error)
 
 
-def validate_record(r, previous_tick, port=False):
-    fields = PORT_EXTRA if port else EXTRA
-    check(type(r) is dict and r.get("schema") == (PORT_SCHEMA if port else SCHEMA) and
+def validate_record(r, previous_tick, port=False, *, wait_all=False):
+    fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
+    check(type(r) is dict and r.get("schema") == (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA) and
           type(r.get("kind")) is str and r["kind"] in fields,
           "unsupported journal record")
     k = r["kind"]
@@ -123,9 +125,9 @@ def validate_record(r, previous_tick, port=False):
                 check(r["completion_key"] is None and r["bytes"] is None, "indeterminate dequeue outputs")
             if r["selected_generation"] is not None:
                 check(uint(r["selected_generation"], 8) > 0, "invalid collector selection")
-    elif k in ("submit", "cancel", "probe", "result"):
+    elif k in ("submit", "cancel", "probe", "wait_probe", "result"):
         native_error(r["ok"], r["error"])
-        if k in ("probe", "result"):
+        if k in ("probe", "wait_probe", "result"):
             if r["ok"]:
                 uint(r["bytes"], 4096)
             else:
@@ -134,6 +136,8 @@ def validate_record(r, previous_tick, port=False):
             check(sig in (0, TIMEOUT, FAILED), "invalid manual-reset event result")
             native_error(sig != FAILED, r["event_error"])
     elif k == "wait":
+        if wait_all:
+            check(r["wait_all"] is True, "wait arguments differ from the wait-all plan")
         status = uint(r["result"])
         native_error(status != FAILED, r["error"])
         uint(r["timeout_ms"], 30000)
@@ -160,14 +164,16 @@ def read_journal_stream(stream, pin, *, port=False):
     *lines, tail = raw.split(b"\n")
     check(1 <= len(lines) <= 128 and len(tail) <= 4096, "missing plan or oversized journal")
     rows, gaps, seen = [], [], set()
-    order = {name: i for i, name in enumerate(("admit", "associate", "issue", "submit", "probe", "cancel", "result", "release"))}
+    order = {name: i for i, name in enumerate(("admit", "associate", "issue", "submit", "probe", "wait_probe", "cancel", "result", "release"))}
     phases, unavailable, rejected, selected = {}, set(), set(), set()
     draining = False
     previous_seq, previous_tick = -1, 0
     for index, line in enumerate(lines):
         check(0 < len(line) <= 4096, "empty or oversized record")
         r = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"), object_pairs_hook=unique)
-        validate_record(r, previous_tick, port)
+        if index == 0:
+            wait_all = not port and type(r) is dict and r.get("schema") == ALL_SCHEMA
+        validate_record(r, previous_tick, port, wait_all=wait_all)
         if not rows:
             check(r["kind"] == "plan" and r["seq"] == 0, "first complete record must be the plan")
         else:
@@ -194,10 +200,10 @@ def read_journal_stream(stream, pin, *, port=False):
             check(not draining and all(i <= rows[0]["requests"] and phases.get(i, -1) < order["result"] and
                                       i not in unavailable | rejected | selected for i in gens), "invalid or retired wait member")
             if r["result"] < len(gens):
-                selected.add(gens[r["result"]])
+                selected.update(gens if wait_all else [gens[r["result"]]])
             else:
                 draining = True
-        if k not in ("wait", "dequeue"):
+        if k != "dequeue" and (k != "wait" or wait_all):
             key = (r["generation"], r["kind"])
             check(key not in seen, "duplicate phase for a retained generation")
             seen.add(key)
@@ -232,12 +238,14 @@ class Transcript:
 
 
 class Operation:
-    def __init__(self, generation):
+    def __init__(self, generation, *, wait_all=False):
         self.gen = generation
         self.lines = {}
         self.states = []
         self.known = None
         self.probe = None
+        self.wait_all = wait_all
+        self.wait_probe = None
         self.selected = None
         self.conflict = False
         self.admitted = False
@@ -284,24 +292,30 @@ class Operation:
             if row["error"] == INCOMPLETE:
                 self.state("PendingObserved", line)
         else:
-            self.native_result = dict(ok=row["ok"], win32_error=row["error"], bytes=row["bytes"], evidence_line=line)
+            if kind == "result":
+                self.native_result = dict(ok=row["ok"], win32_error=row["error"], bytes=row["bytes"], evidence_line=line)
             if self.port_submission:
                 self.native_result.update(directory_handle=row["directory_handle"], overlapped=row["overlapped"])
                 if not self.same_operation(row):
                     self.invalidate(self.lines["submit"], line)
                     return
-            p = self.probe
-            prior_result = p["ok"] or p["error"] in (ABORTED, ENUM_DIR)
-            changed = prior_result and value != (p["ok"], p["error"], p["bytes"])
-            signaled_then_timeout = (self.selected or p["event_result"] == 0) and row["event_result"] == TIMEOUT
-            if changed or signaled_then_timeout:
-                sources = [self.lines["probe"]] if changed or p["event_result"] == 0 else []
-                if signaled_then_timeout and self.selected:
-                    sources.append(self.selected)
-                self.invalidate(*sources, line)
+            clear = row["event_result"] == TIMEOUT or (self.wait_all and row["error"] == INCOMPLETE)
+            conflicts = []
+            for name, prior in (("probe", self.probe), ("wait_probe", self.wait_probe)):
+                if prior is None:
+                    continue
+                terminal = prior["ok"] or prior["error"] in (ABORTED, ENUM_DIR)
+                if (terminal and value != (prior["ok"], prior["error"], prior["bytes"])) or (clear and prior["event_result"] == 0):
+                    conflicts.append(self.lines[name])
+            if clear and self.selected:
+                conflicts.append(self.selected)
+            if conflicts:
+                self.invalidate(*sorted(conflicts), line)
                 return
         if self.conflict:
             return
+        if kind == "wait_probe" and row["error"] == INCOMPLETE:
+            self.state("PendingObserved", line)
         if row["event_result"] == 0 and (row["ok"] or row["error"] in (ABORTED, ENUM_DIR)):
             if row["ok"]:
                 outcome = "completed_without_change_details" if row["bytes"] == 0 else "completed"
@@ -347,9 +361,15 @@ class Operation:
         self.release(source)
 
     def report(self):
-        return dict(generation=self.gen, admission=self.admission, observation_lines=self.lines, states=self.states,
+        data = dict(generation=self.gen, admission=self.admission, observation_lines=self.lines, states=self.states,
                     observed_completion=self.known, native_final_result=self.native_result, resources_released=self.retired if "release" in self.lines else None,
                     outcome=self.known["outcome"] if self.known else "UnknownOutcome")
+        if self.wait_all:
+            row = self.wait_probe
+            data["post_wait_probe"] = (dict(**call_window(row, self.lines["wait_probe"]), ok=row["ok"],
+                                            win32_error=row["error"], bytes=row["bytes"], event_result=row["event_result"],
+                                            event_error=row["event_error"]) if row is not None else None)
+        return data
 
 
 def call_window(row, line):
@@ -357,7 +377,7 @@ def call_window(row, line):
                 elapsed_ms=str(row["tick"] - row["start"]))
 
 
-def monitor_timing(rows, disputed):
+def monitor_timing(rows, disputed, wait_all):
     monitor_line = next((n for n, r in enumerate(rows, 1) if r["kind"] == "monitor"), None)
     waits = []
     wait_ticks = 0
@@ -366,9 +386,14 @@ def monitor_timing(rows, disputed):
             continue
         generations = row["generations"]
         result = row["result"]
-        waits.append(dict(**call_window(row, n), generations=generations, requested_ms=row["timeout_ms"],
-                          wait_result=result, win32_error=row["error"], disputed_by_probe_lines=disputed.get(n, []),
-                          selected_generation=generations[result] if result < len(generations) else None))
+        observation = dict(**call_window(row, n), generations=generations, requested_ms=row["timeout_ms"],
+                           wait_result=result, win32_error=row["error"])
+        if wait_all is None:
+            observation.update(disputed_by_probe_lines=disputed.get(n, []),
+                               selected_generation=generations[result] if result < len(generations) else None)
+        else:
+            observation.update(selected_generation=None, **wait_all)
+        waits.append(observation)
         wait_ticks += row["tick"] - row["start"]
     total = rows[-1]["tick"] - rows[monitor_line - 1]["tick"] if monitor_line else None
     return dict(monitor_line=monitor_line, through_line=len(rows) if monitor_line else None,
@@ -380,7 +405,7 @@ def endpoint(row, line, field, observation):
     return dict(evidence_line=line, tick_field=field, tick_ms=str(row[field]), observation=observation)
 
 
-def request_timing(rows, request, disputed):
+def request_timing(rows, request, disputed, wait_all):
     lines, generation = request["observation_lines"], request["generation"]
     submit_line = lines.get("submit")
     submit = rows[submit_line - 1] if submit_line else None
@@ -393,6 +418,8 @@ def request_timing(rows, request, disputed):
                   outcome=request["outcome"], native_final_result=request["native_final_result"],
                   resources_released=request["resources_released"], conflict_evidence_lines=conflicts,
                   signal_window=None, submission_to_signal_ms=None)
+    if "post_wait_probe" in request:
+        report["post_wait_probe"] = request["post_wait_probe"]
     if not submit:
         admission = request["admission"]
         status = ("admission_unobserved" if admission is None else
@@ -409,12 +436,17 @@ def request_timing(rows, request, disputed):
         row = rows[n - 1]
         kind = row["kind"]
         if kind == "wait" and generation in row["generations"] and n not in disputed:
-            if row["result"] == TIMEOUT:
+            if wait_all is not None:
+                if generation in wait_all["qualified_signaled_generations"] and upper is None:
+                    upper = endpoint(row, n, "tick", "wait_all_satisfied")
+                elif wait_all["possible_unsignaled_generations"] == [generation]:
+                    lower = endpoint(row, n, "start", "wait_all_only_possible_unsignaled")
+            elif row["result"] == TIMEOUT:
                 lower = endpoint(row, n, "start", "wait_any_timeout")
             elif row["result"] < len(row["generations"]) and row["generations"][row["result"]] == generation and upper is None:
                 upper = endpoint(row, n, "tick", "wait_any_selected")
         elif row["generation"] == generation:
-            if kind in ("probe", "result"):
+            if kind in ("probe", "wait_probe", "result"):
                 if row["event_result"] == TIMEOUT:
                     lower = endpoint(row, n, "start", "private_event_clear")
                 elif row["event_result"] == 0 and upper is None:
@@ -453,24 +485,43 @@ def signal_order(requests, complete):
 
 
 def timing_report(rows, assessment, disputed):
-    requests = [request_timing(rows, r, disputed) for r in assessment["requests"]]
+    wait_all = assessment.get("wait_all")
+    requests = [request_timing(rows, r, disputed, wait_all) for r in assessment["requests"]]
     coverage = assessment["coverage"]
-    return dict(schema="kn.io_lifetime_timing.v1", receipt_sha256=assessment["receipt_sha256"], source=assessment["source"],
+    return dict(schema="kn.io_lifetime_wait_all_timing.v1" if "wait_all" in assessment else "kn.io_lifetime_timing.v1",
+                receipt_sha256=assessment["receipt_sha256"], source=assessment["source"],
                 provider=assessment["provider"], clock=assessment["clock"], measured_event="private_manual_reset_completion_event",
                 journal_complete=assessment["journal_complete"], committed_lines=assessment["committed_lines"],
                 qualified_prefix_lines=len(rows), trailing_bytes=assessment["trailing_bytes"], missing_sequences=assessment["missing_sequences"],
                 unjoined_records=assessment["unjoined_records"], coverage=dict(planned=coverage["planned"], accepted=coverage["queued"],
                     known_outcomes=coverage["known_outcomes"], bounded_signals=sum(r["status"] == "signal_bounded" for r in requests),
                     right_censored=sum(r["status"] == "right_censored" for r in requests), conflicts=sum(bool(r["conflict_evidence_lines"]) for r in requests)),
-                monitor=monitor_timing(rows, disputed), requests=requests, signal_order=signal_order(requests, assessment["journal_complete"]),
+                monitor=monitor_timing(rows, disputed, wait_all), requests=requests,
+                signal_order=signal_order(requests, assessment["journal_complete"] and not (wait_all and wait_all["conflict_evidence_lines"])),
                 kernel_service_time_observed=False, cross_capture_joins=False, provider_authenticated=False)
+
+
+def observe_wait_all(wait, line, active):
+    roster = wait["generations"]
+    success = wait["result"] < len(roster)
+    clear_candidates = [op.gen for op in active if op.probe["event_result"] != 0]
+    prior_signals = [op.lines["probe"] for op in active if op.probe["event_result"] == 0]
+    timed_out = wait["result"] == TIMEOUT
+    conflicts = sorted([*prior_signals, line]) if timed_out and not clear_candidates else []
+    return dict(evidence_line=line, semantics="wait_all", generations=roster, wait_result=wait["result"],
+                win32_error=wait["error"], relation="all_signaled" if success else "set_timed_out" if timed_out else "wait_failed",
+                native_signaled_generations=roster if success else [], qualified_signaled_generations=roster if success else [],
+                prior_signaled_probe_lines=prior_signals, possible_unsignaled_generations=clear_candidates if timed_out and not conflicts else None,
+                conflict_evidence_lines=conflicts)
 
 
 def assess(rows, gaps, tail, pin, timing):
     p = rows[0]
+    wait_all = p["schema"] == ALL_SCHEMA
     limit = gaps[0]["next_line"] - 1 if gaps else len(rows)
     source = Transcript(rows, limit)
-    slots = [Operation(i) for i in range(1, p["requests"] + 1)]
+    slots = [Operation(i, wait_all=wait_all) for i in range(1, p["requests"] + 1)]
+    group = None
     disputed = {}
     complete = False
     try:
@@ -482,9 +533,22 @@ def assess(rows, gaps, tail, pin, timing):
             wait, wait_line = source.take("wait")
             check(wait["generations"] == [op.gen for op in active], "wait roster differs from outstanding generations")
             check(wait["timeout_ms"] == max(0, p["wait_ms"] - (wait["start"] - monitor["tick"])), "wait budget differs from plan")
-            # A private manual-reset event already seen signaled cannot time out or
-            # lose selection to a higher-index handle. WAIT_FAILED observes no state.
-            if wait["result"] != FAILED:
+            if wait_all:
+                group = observe_wait_all(wait, wait_line, active)
+                if group["native_signaled_generations"]:
+                    for op in active:
+                        op.selected = wait_line
+                        op.state("WaitAllReturnedSignaled", wait_line)
+                for op in active:
+                    probe = op.take(source, "wait_probe")
+                    op.observe_result(probe, "wait_probe")
+                    op.wait_probe = probe
+                if group["native_signaled_generations"]:
+                    for op in active:
+                        op.finish(source)
+                    break
+            elif wait["result"] != FAILED:
+                # Wait-any cannot skip a lower-index event already observed signaled.
                 for earlier in active[:wait["result"]]:
                     if earlier.probe["event_result"] == 0:
                         earlier.invalidate(earlier.lines["probe"], wait_line)
@@ -513,7 +577,20 @@ def assess(rows, gaps, tail, pin, timing):
         for op in slots:
             if not op.retired and not (op.lines.get("admit") and not op.admitted):
                 op.state("ObservationGap", 1, *([max(op.lines.values())] if op.lines else []))
-    assessment = dict(schema="kn.io_lifetime_assessment.v1", receipt_sha256=pin, source=p["source"],
+    if group:
+        # Keep the native return even when the member observations dispute the set.
+        conflicts = set(group["conflict_evidence_lines"])
+        for op in slots:
+            for state in op.states:
+                if state["state"] == "IdentityConflict" and op.gen in group["generations"]:
+                    conflicts.update(state["evidence_lines"])
+        if conflicts:
+            line = group["evidence_line"]
+            group.update(conflict_evidence_lines=sorted(conflicts | {line}), qualified_signaled_generations=[],
+                         possible_unsignaled_generations=None)
+            disputed[line] = sorted(conflicts - {line})
+    assessment = dict(schema="kn.io_lifetime_wait_all_assessment.v1" if wait_all else "kn.io_lifetime_assessment.v1",
+                receipt_sha256=pin, source=p["source"],
                 provider=dict(run=p["run"], pid=p["pid"], process_created=p["process_created"], tid=p["tid"],
                               thread_created=p["thread_created"]), clock=p["clock"],
                 journal_complete=complete, committed_lines=len(rows), qualified_prefix_lines=limit, trailing_bytes=tail,
@@ -529,6 +606,8 @@ def assess(rows, gaps, tail, pin, timing):
                               unknown_outcomes=sum(op.known is None for op in slots)),
                 requests=[op.report() for op in slots], kernel_dispatch_observed=False, kernel_irp_generation_bound=False,
                 cross_capture_joins=False, provider_authenticated=False)
+    if wait_all:
+        assessment["wait_all"] = group
     return timing_report(rows[:limit], assessment, disputed) if timing else assessment
 
 
