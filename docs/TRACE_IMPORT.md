@@ -1266,6 +1266,14 @@ byte must belong to the same range. A name on the readying stack
 identifies sampled code. The signaled object needs its own witness.
 [Directory wait symbol replay](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack) · [Windows x64 function tables](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)
 
+The original report retains its loader and stack records. The supplementary
+report gives both recordings' loader ordinals and the merge's image and
+CodeView record ordinals. Those build IDs describe the image available at
+merge time. Merge on the capture host before its image files change.
+The two file digests and matching events let a later reader repeat the
+comparison. Verifying the identity of the host that produced the merge
+requires separate provenance.
+
 ### Waits across one activity
 
 The activity-wait report follows all switch intervals between two original

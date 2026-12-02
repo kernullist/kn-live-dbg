@@ -4163,6 +4163,52 @@ kernel-session start with Win32 5 in both directory slots. Both application
 notifications completed and the private reports contained no stack.
 [Stack acquisition and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
 
+### Function names on the controlled directory wait stack
+
+For each basic notification, the comparison starts from the original
+ReadyThread and StackWalk. Its supplementary ETL was produced on the
+capture host by merging that one recording with image identification
+enabled. The replay checks both file markers, both request completions,
+the scheduler interval and the stack bytes before using the supplementary
+image records. The export or public symbol must begin at the start of the
+containing x64 runtime function. The symbol check uses a pinned local PDB.
+[Replay procedure](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack)
+
+In an initial Windows Server run the replay named 17 frames in the first
+wait. Its independent comparison exited early. A separate check of the
+revised reader on the archived TaskbarLatency recording compared six
+ReadyThread stacks with the TraceEvent ETLX call stacks. All 78 kernel
+and NTFS frames agreed on the module's PDB identity, the RVA and the
+function name. The stacks contained 132 frames in total.
+[Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46928182779) · [Archived read stacks](#storage-completion-stacks-at-six-readythread-events)
+
+On 2026-12-03 KST the revised comparison passed for both directories on
+Windows Server 2025. Each original ReadyThread had one stack with the
+rename caller's PID and TID. The original stack had 17 kernel frames and
+five NTFS frames, with zero paired build IDs. In each merge, the native
+reader and Microsoft TraceEvent independently matched the kernel and NTFS
+builds at both image boundaries. DbgHelp and DIA agreed on the names of
+the same 17 frames in each trial.
+[Windows Server comparison at 79c64b0](https://github.com/kernullist/kn-live-dbg/actions/runs/46930313811)
+
+| Renamed directory | Original frames | Named kernel frames | Named NTFS frames | QPC ticks from successful OperationEnd to ReadyThread | Lost events / file buffers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 24 | 13 | 4 | 17 | 0 / 0 |
+| Second | 24 | 13 | 4 | 19 | 0 / 0 |
+
+Both stacks included `IofCompleteRequest`, `NtfsCommonSetInformation`,
+`NtfsFsdSetInformation` and `NtSetInformationFile`. Five kernel or NTFS
+frames in each stack lacked a qualifying symbol at the function start.
+The remaining two frames belonged to other images. In each trial the
+selected notification completed with 168 bytes and the other was canceled.
+Both private reports reproduced by digest. The test rejected a merge from
+the other trial, the original ETL supplied as its own merge, a wrong merge
+digest and a PDB from the other image. Both sessions stopped cleanly.
+The recorded call stacks establish the completion and rename path. The
+identity of the kernel event and the routine that signaled that particular
+event remain open.
+[Stack replay and interpretation](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

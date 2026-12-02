@@ -970,6 +970,8 @@ Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레
 
 함수명을 검증할 때는 수집 PC에서 이미지 식별 기록을 보강한 ETL 사본을 사용한다. 원본과 사본에서 두 파일 마커, 요청 세대별 시작·완료, 대기 전이 및 스택 페이로드가 일치해야 한다. 프레임의 모듈과 RVA를 다시 확인하고, 두 이미지 경계의 빌드 식별자와 보관한 PE의 CodeView 식별자를 대조한다. x64 함수 표의 범위와 시작점을 확인한 이름에 원본 스택과 사본의 레코드 번호를 남긴다. [함수 판독 절차](COMMAND_REFERENCE.md#identify-functions-on-the-recorded-directory-wait-stack)
 
+Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정했다. 원본 ReadyThread 스택은 각각 24프레임이었고, 두 판독기에서 커널 13프레임과 NTFS 4프레임의 함수명이 일치했다. 두 실행 모두 `IofCompleteRequest`, `NtfsCommonSetInformation`, `NtfsFsdSetInformation`, `NtSetInformationFile`이 기록됐다. 선택한 통지의 완료는 ReadyThread보다 각각 17·19 QPC 틱 앞섰다. 이로써 요청 완료와 이름 변경 중 실행된 함수들을 확인했다. 대기 중인 특정 커널 이벤트와 그 이벤트에 신호를 보낸 루틴의 연결, 확장 API의 통지 IRP는 Gate 2의 남은 항목이다. [실측과 대조 결과](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

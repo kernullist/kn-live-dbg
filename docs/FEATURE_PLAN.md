@@ -157,8 +157,15 @@ ReadyThread. Each had 24 mapped frames and the rename caller's PID and TID.
 The successful notification completed 16 and 14 QPC ticks before the
 respective ReadyThread events. A repeat measured 21 and 16 ticks. In
 each repeat stack, 17 frames mapped to the kernel image and five to NTFS.
-Verifying the signaling routine still requires matching build and symbol
-evidence. [Controlled wait stacks](VALIDATION.md#readythread-stacks-in-controlled-directory-waits)
+[Controlled wait stacks](VALIDATION.md#readythread-stacks-in-controlled-directory-waits)
+
+Current `main` can compare the original directory wait with a same-host
+image-ID merge and pinned Windows symbols. In two Windows Server 2025 trials,
+13 kernel frames and four NTFS frames in each 24-frame stack had verified names. Both
+contained `IofCompleteRequest` and `NtfsCommonSetInformation`. Binding
+the signal to the specific kernel event and observing the extended API's
+notification packet remain open in Gate 2.
+[Function names on the controlled wait](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

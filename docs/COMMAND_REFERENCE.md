@@ -1721,9 +1721,10 @@ record order and QPC remain in the private comparison with exit 1.
 
 On the capture computer, collect the basic notification with ReadyThread
 stacks in a fresh directory. The commands below use the reader and tool
-variables from the previous example. Merge the ETL into a separate file
-with Windows Performance Toolkit. Keep the original recording and session
-receipt. [Windows trace merge](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/merge)
+variables from the previous example and the built TraceEvent test reader
+used by the Windows comparison. The reader merges just this ETL and adds
+image IDs. Keep the original recording and session receipt.
+[Windows trace merge](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/merge)
 
 ```powershell
 $case = '.\.build\rename-stack-example'
@@ -1731,7 +1732,9 @@ $common = @('--directory', $case, '--exe', $exe, '--exe-sha256', $pin)
 $session = python -I -B $tool capture @common --notification-api basic --ready-stack --slot 2 --wait-ms 1600 | ConvertFrom-Json
 $query = @('replay') + $common + @('--session-sha256', $session.session_sha256)
 $source = Get-Item "$case/scheduler-*.etl"
-xperf -merge $source.FullName "$case/image-ids.etl"
+$traceEvent = '.\.build\traceevent-switch-test\bin\TraceEventSwitchTest.exe'
+& $traceEvent $source.FullName --merge-image-ids "$case/image-ids.etl" | Out-Null
+if ($LASTEXITCODE) { throw 'Could not write the merged ETL' }
 ```
 
 Place the capture host's kernel image and matching public PDB under
