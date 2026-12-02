@@ -137,7 +137,7 @@ def replay(args, folder):
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
             live, ctx = proof.context(package, note["capture_sha256"])
             if package["schema"] == "kn.io_basic_rename_capture.v1":
-                report.update(notification_api="ReadDirectoryChangesW", basic_submissions=None)
+                report.update(schema="kn.io_basic_rename_trace_comparison.v1", notification_api="ReadDirectoryChangesW", basic_submissions=None)
             report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
             reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
             if ctx is not None and note["etl_sha256"]:

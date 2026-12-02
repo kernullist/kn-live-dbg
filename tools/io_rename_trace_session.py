@@ -57,6 +57,8 @@ def file_marker(files, clock, path):
 
 def capture(args):
     folder, exe = local_path(args.directory), local_path(args.exe)
+    api = getattr(args, "notification_api", "extended")
+    check(api in ("basic", "extended"), "invalid notification API")
     check(1 <= args.wait_ms <= 30000 and args.slot in (1, 2), "invalid rename plan")
     files, clock = WindowsFiles(), Windows()
     record = runpy.run_path(str(Path(__file__).with_name("measure-directory-rename.py")))["capture"]
@@ -75,14 +77,14 @@ def capture(args):
                     exe_sha256=exe_pin, enable_flags=FLAGS, actor_pid=os.getpid(), actor_tid=clock.tid(),
                     qpc_frequency=clock.tick(hz=True), start_win32=None, file_provider_win32=None, cleanup=None, etl_sha256=None,
                     capture_sha256=None, open_marker=None, close_marker=None, directory_names=None)
-        note["start_win32"] = session.start()
+        note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
                 note["file_provider_win32"] = enable_kernel_file(session)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
-                                   notification_api=args.notification_api, output=folder/"rename.json")
+                                   notification_api=api, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
             live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory)

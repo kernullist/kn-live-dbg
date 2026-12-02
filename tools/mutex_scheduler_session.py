@@ -88,7 +88,7 @@ class Session:
         )
         self.handle = ct.c_ulonglong()
 
-    def start(self):
+    def start(self, *, min_buffers=0, max_buffers=0):
         check(
             not os.path.lexists(self.path) and len(str(self.path)) < 1024, "a new local scheduler ETL path is required"
         )
@@ -96,6 +96,7 @@ class Session:
         buf.p.node.clock, buf.p.node.flags = 1, 0x20000  # QPC, WNODE_FLAG_TRACED_GUID
         buf.p.mode, buf.p.enable = SYSTEM_SEQUENTIAL, self.enable_flags
         buf.p.buffer_kb, buf.p.file_mb, buf.p.flush = 64, 64, 1
+        buf.p.min_buffers, buf.p.max_buffers = min_buffers, max_buffers
         buf.file = str(self.path)
         return self.start_api(ct.byref(self.handle), self.name, ct.byref(buf.p))
 

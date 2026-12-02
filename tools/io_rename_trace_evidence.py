@@ -106,19 +106,28 @@ def basic_submissions(note, ctx, binding, index):
     a, b, c, d = [int(r[k]) for r in calls for k in ("begin_qpc", "return_qpc")]
     if not int(first["raw_timestamp"]) < a <= b < c <= d < ctx["wait_begin"]:
         return result
+    lo, hi = binding["clock_offset_bounds"]
     manifest_ok = (note["file_provider_win32"] == 0 and not index["manifest_unplaced"] and
                    index["manifest_matches"] == len(index["manifest_records"]))
     classic = [r["event"] for r in index["records"] if r["event"]["opcode"] == 77]
     manifest = [r for r in index["manifest_records"] if r["id"] == 25]
     for call in calls:
         comparison = dict(call)
+        begin, end = int(call["begin_qpc"]), int(call["return_qpc"])
         for label, source in (("classic", classic), ("manifest", manifest)):
             covered = index["source_status"] == "read" and (label == "classic" or manifest_ok)
-            hits = [r for r in source if first["record_ordinal"] < r["record_ordinal"] < last["record_ordinal"] and
-                    r["logger_id"] == first["logger_id"] and r["issuing_tid"] == ctx["issuer"]["tid"] and
-                    int(call["begin_qpc"]) <= int(r["raw_timestamp"]) <= int(call["return_qpc"])]
+            eligible = [r for r in source if first["record_ordinal"] < r["record_ordinal"] < last["record_ordinal"] and
+                        r["logger_id"] == first["logger_id"] and r["issuing_tid"] == ctx["issuer"]["tid"]]
+            hits = [r for r in eligible if begin <= int(r["raw_timestamp"]) <= end]
             comparison[label+"_matches"] = len(hits) if covered else None
-            comparison[label+"_record"] = hits[0] if covered and len(hits) == 1 else None
+            record = hits[0] if covered and len(hits) == 1 else None
+            comparison[label+"_record"] = record
+            stable = None
+            if record:
+                tick = int(record["raw_timestamp"])
+                possible = sum(begin-hi <= int(r["raw_timestamp"]) <= end-lo for r in eligible)
+                stable = begin <= tick+lo and tick+hi <= end and possible == 1
+            comparison[label+"_unique_for_all_marker_offsets"] = stable
         result["calls"].append(comparison)
     result["status"] = "compared"
     return result
@@ -238,7 +247,7 @@ def packet_match(note, ctx, binding, pairs, submissions=None):
     start, end = page["file_start"], page["io_completion"]["candidate_end"]
     if "submissions" in ctx:
         calls = submissions["calls"] if submissions else []
-        if (len(calls) != 2 or not all(r["classic_record"] for r in calls) or
+        if (len(calls) != 2 or not all(r["classic_unique_for_all_marker_offsets"] is True for r in calls) or
                 {r["classic_record"]["record_ordinal"] for r in calls} != {indexed["record_ordinal"] for indexed, _ in pairs} or
                 not any(r["generation"] == ctx["selected_generation"] and r["classic_record"]["record_ordinal"] == start["record_ordinal"]
                         for r in calls)):

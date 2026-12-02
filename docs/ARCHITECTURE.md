@@ -1612,12 +1612,13 @@ notification for the waiting thread.
 [Trace capture and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
 
 The basic notification collector preserves the actual `ReadDirectoryChangesW`
-buffer and measures each submission with the performance counter. A record
-from either ETW provider can be assigned to a submission when it names the
-issuing thread and falls inside exactly one non-overlapping call interval
-in the original trace. The classic packet comparison also checks the
-directory's open path and the terminal request generation. An unavailable
-provider, ambiguous submission or missing end remains visible on replay.
+buffer and measures each submission with the performance counter. For each
+provider, replay counts records on the issuing thread inside each original
+call. It also checks whether the same single record stays inside the call
+for every clock offset allowed by the two file-open markers. A competing
+record that could enter the interval rules out that assignment. The
+classic packet comparison requires this check for both submissions, the
+directory's open path and the terminal request generation.
 
 ### Cooperative kernel I/O request lifetimes
 

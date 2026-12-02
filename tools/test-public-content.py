@@ -106,6 +106,7 @@ class PublicContentTests(unittest.TestCase):
             "wait_any", "wait_all", "wait_timing", "wait_assessment", "thread_any_capture", "thread_all_capture",
             "thread_study", "thread_capture_receipt", "thread_receipt"))
         rows.extend((dict(schema="kn.io_basic_rename_capture.v1"), dict(schema="kn.io_basic_rename_comparison.v1"),
+                     dict(schema="kn.io_basic_rename_trace_comparison.v1"),
                      dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}),
                      dict(rename_reference={}, notify_information_class=2), dict(thread_reference="12", file_reference="16")))
         for row in rows:

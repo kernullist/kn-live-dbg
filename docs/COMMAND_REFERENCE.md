@@ -1691,7 +1691,10 @@ old and new UTF-16 names, actions and exact returned bytes. The file ID
 and parent ID come from retained handles. Basic replay reports
 `matched_rename_names` when these sources and the waited event agree.
 Its kernel comparison checks each provider's notifications against the
-issuing thread and the QPC interval of each individual submission.
+issuing thread and the QPC interval of each individual submission. It
+reports the raw count, the unique matching record when available, and
+whether that record stays unique across the clock uncertainty measured by
+the two file opens. An unavailable provider has a null count.
 [Basic buffer layout](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information)
 
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime

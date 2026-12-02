@@ -65,6 +65,39 @@ def check_source_controls(note, ctx, index, report):
         require(kernel_wait(binding, ctx, view)["span"] is None, "non-unique scheduler transition accepted")
 
 
+def check_submission_boundaries():
+    def row(ordinal, tick, tid=11, logger=7):
+        return dict(record_ordinal=ordinal, raw_timestamp=str(tick), issuing_tid=tid, logger_id=logger)
+
+    note = dict(file_provider_win32=0)
+    ctx = dict(issuer=dict(tid=11), wait_begin=61, submissions=[
+        dict(generation=1, begin_qpc="20", return_qpc="30"), dict(generation=2, begin_qpc="40", return_qpc="50")])
+    binding = dict(open_record=row(3, 10), close_record=row(17, 70), clock_offset_bounds=[-2, 2])
+    events = [row(6, 25), row(12, 45), row(8, 27, tid=12), row(15, 46, logger=8), row(2, 25), row(18, 45)]
+    index = dict(source_status="read", manifest_matches=len(events), manifest_unplaced=0,
+                 records=[dict(event=dict(r, opcode=77)) for r in events], manifest_records=[dict(r, id=25) for r in events])
+    def compare():
+        return basic_submissions(note, ctx, binding, index)["calls"]
+    for label in ("classic", "manifest"):
+        calls = compare()
+        require([r[label+"_record"]["record_ordinal"] for r in calls] == [6, 12] and
+                all(r[label+"_unique_for_all_marker_offsets"] is True for r in calls), "qualified submissions missing")
+    index["records"].extend([dict(event=dict(row(5, 19), opcode=77)), dict(event=dict(row(14, 45), opcode=77))])
+    index["manifest_records"][1]["raw_timestamp"] = "40"
+    first, second = compare()
+    require(first["classic_matches"] == 1 and first["classic_unique_for_all_marker_offsets"] is False and
+            second["classic_matches"] == 2 and second["classic_record"] is None and
+            second["manifest_unique_for_all_marker_offsets"] is False, "clock boundary or competing record accepted")
+    index["records"].clear()
+    note["file_provider_win32"] = 5
+    require(all(r["classic_matches"] == 0 and r["manifest_matches"] is None for r in compare()), "provider failure counted as zero")
+    note["file_provider_win32"] = 0
+    index["manifest_unplaced"] = 1
+    require(all(r["manifest_matches"] is None for r in compare()), "incomplete manifest counted as covered")
+    index["source_status"] = "partial"
+    require(all(r["classic_matches"] is None for r in compare()), "incomplete index counted as covered")
+
+
 def check_output_controls(cli, folder, query, output, receipt):
     note = folder/"session.json"
     saved = pin(note)
@@ -124,14 +157,22 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
                              (1,) if denied else (0, 1)))
     note_path = folder/"session.json"
     note = json.loads(note_path.read_bytes())
+    counters = note["cleanup"] or {}
     print("API", api, "slot", slot, "start Win32", note["start_win32"], "final query Win32",
-          (note["cleanup"] or {}).get("final_query_win32"), "rename", receipt["rename_relation"], flush=True)
+          counters.get("final_query_win32"), "rename", receipt["rename_relation"], flush=True)
+    print("capture status", receipt["status"], "ETL retained", note["etl_sha256"] is not None,
+          "marker errors", *((note[key] or {}).get("win32") for key in ("open_marker", "close_marker")),
+          "stop", counters.get("stop_win32"), "retry", counters.get("retry_stop_win32"),
+          "buffers", counters.get("buffers_written"), "events lost", counters.get("events_lost"),
+          "file buffers lost", counters.get("file_buffers_lost"), flush=True)
     expected = "matched_rename_names" if api == "basic" else "matched_rename"
     require(pin(note_path) == receipt["session_sha256"] and receipt["rename_relation"] == expected, "rename source incomplete")
     check_held_names(note)
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     wrote = json.loads(run([*query, "--output", output], (0, 1)))
     report = json.loads(output.read_bytes())
+    require(report["schema"] == ("kn.io_basic_rename_trace_comparison.v1" if api == "basic" else "kn.io_rename_trace_comparison.v1"),
+            "unexpected trace comparison schema")
     require(wrote["report_sha256"] == pin(output) and report["request_generation"] == slot, "wrong original report")
     checked = json.loads(run([*query, "--check-report", wrote["report_sha256"]], (0, 1)))
     require(checked["status"] == "matched" and report["kernel_signaling_thread"] is None and report["kernel_dispatcher_object"] is None,
@@ -276,6 +317,7 @@ def main():
     p.add_argument("--reference-etl", type=Path)
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
+    check_submission_boundaries()
     exe = args.exe.resolve(strict=True)
     typed = args.typed.resolve(strict=True) if args.typed else None
     if args.reference_etl:
@@ -285,14 +327,22 @@ def main():
     require(args.expect_denied or typed is not None, "independent ETW reader required")
     def suite(base):
         series = []
+        failures = []
         for api in (("extended", "basic") if args.compare_notification_apis else ("extended",)):
             root = base/api if args.compare_notification_apis else base
             if root != base:
                 root.mkdir()
-            trials = [trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api) for slot in (1, 2)]
-            if not args.expect_denied:
-                cross_run(root, trials, exe)
+            trials = []
+            for slot in (1, 2):
+                try:
+                    trials.append(trial(root, slot, exe, typed, args.expect_denied, args.check_provider_coverage, api))
+                except Failure as exc:
+                    failures.append(f"{api} slot {slot}: {exc}")
+                    print(failures[-1], flush=True)
             series.append(trials)
+            if len(trials) == 2 and not args.expect_denied:
+                cross_run(root, trials, exe)
+        require(not failures, ", ".join(failures))
         if len(series) == 2 and not args.expect_denied:
             cross_run(base, (series[1][0], series[0][0]), exe)
     if args.keep:

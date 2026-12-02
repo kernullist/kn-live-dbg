@@ -195,7 +195,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_basic_change_wait_any.v1", "kn.io_basic_change_wait_all.v1", "kn.io_basic_change_wait_timing.v1",
                        "kn.io_basic_change_wait_assessment.v1", "kn.io_basic_change_thread_any_capture.v1", "kn.io_basic_change_thread_all_capture.v1",
                        "kn.io_basic_change_thread_study.v1", "kn.io_basic_change_thread_capture_receipt.v1", "kn.io_basic_change_thread_receipt.v1",
-                       "kn.io_basic_rename_capture.v1", "kn.io_basic_rename_comparison.v1",
+                       "kn.io_basic_rename_capture.v1", "kn.io_basic_rename_comparison.v1", "kn.io_basic_rename_trace_comparison.v1",
                        "kn.io_event_wait_any.v1", "kn.io_event_wait_all.v1", "kn.io_event_wait_timing.v1", "kn.io_event_wait_assessment.v1",
                        "kn.io_event_thread_any_capture.v1", "kn.io_event_thread_all_capture.v1", "kn.io_event_thread_study.v1",
                        "kn.io_event_thread_capture_receipt.v1", "kn.io_event_thread_receipt.v1",
