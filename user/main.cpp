@@ -54115,6 +54115,7 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
                 if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
                     _wcsicmp(argv[i], L"--etl-switches") == 0 ||
                     _wcsicmp(argv[i], L"--etl-disk-io") == 0 || _wcsicmp(argv[i], L"--etl-hard-faults") == 0 ||
+                    _wcsicmp(argv[i], L"--etl-file-lifetime") == 0 ||
                     _wcsicmp(argv[i], L"--etl-rotation-set") == 0 || _wcsicmp(argv[i], L"--etl-image-lifetime") == 0 ||
                     _wcsicmp(argv[i], L"--verify-process-image") == 0) { return code; }
                 if (i + 1 < argc && (_wcsicmp(argv[i], capability_probes::SavedEtl.Selector) == 0 ||
@@ -54236,6 +54237,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit N] [--thread-evidence] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved CPU samples\n";
         std::wcout << L"  KnLiveDbg.exe --etl-rotation-set <inventory.jws> --sha256 <digest> --authority <capture_controller|archive_witness> <trusted-p256-point> [--member <ordinal> <local.etl>]...   verify ordered ETL files\n";
         std::wcout << L"  KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit N] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved disk I/O timings\n";
+        std::wcout << L"  KnLiveDbg.exe --etl-file-lifetime <local.etl> --sha256 <digest> --record <file-start> [--check-page <page-sha256>]   check the opened file object and I/O completion\n";
         std::wcout << L"  KnLiveDbg.exe --etl-hard-faults <local.etl> --sha256 <digest> [[--activity-markers|--handoff-markers [--thread-id TID]] [--after N] [--limit N] | --schedule-of <fault-ordinal> | --activity-window <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read fault timings, scheduling, or fault time within an activity\n";
         std::wcout << L"  KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [[--after N] [--limit N] [[--intervals] [--thread-id N] [--capture-settings] | --thread-id N --wait-process PID | --schedule-activity <start-record> <stop-record>] | --ready-origin <record> | --ready-origins <record,...>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved context switches\n";
         std::wcout << L"  KnLiveDbg.exe --wer-reports <system.evtx> --sha256 <digest> --system-record <id> --application-log <application.evtx> --application-sha256 <digest> --application-record <id> [--restart-record <id>]   compare saved Windows bugcheck reports\n";
@@ -54306,6 +54308,10 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-disk-io")
     {
         return RunEtlDiskIo(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--etl-file-lifetime")
+    {
+        return RunEtlFileLifetime(std::vector<std::wstring>(argv + 2, argv + argc));
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-switches")
     {

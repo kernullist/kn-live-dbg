@@ -160,6 +160,9 @@
     <ClCompile Include="EtlProfile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlFileLifetime.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlCanary.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -646,6 +649,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlWaitLifetimes.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlFileIoFields.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlFileLifetime.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlScheduleIntervals.h">

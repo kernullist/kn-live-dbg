@@ -2851,6 +2851,51 @@ The v4 file report reproduced its previous SHA-256 using its original
 adapter. With that older helper, requesting the new comparison preserved
 the independently measured disk and file results. [File operation validation](#file-operations-enclosing-disk-requests-on-2026-11-23) · [Fault and I/O query](TRACE_IMPORT.md#hard-faults-and-reads-during-a-thread-activity)
 
+## Opened file object lifetimes on 2026-12-02
+
+On the public TaskbarLatency ETL, each native pass visited 1,093,447
+records and all 115 sequential buffers at 10 MHz with zero reported losses.
+For three selected reads, Windows TDH and a separate TraceEvent 3.2.6
+reader agreed on the boundary events, both completion payloads, transfer
+sizes and original Create spelling bytes. The six event columns below give
+the one-based ordinals in the native source. Both completion statuses were
+zero for each row. [Source recording](#readythread-cpu-context-on-2026-11-22) · [Independent comparison](../tools/test-etl-file-lifetime.py)
+
+| Create | Create end | Read | Read end | Cleanup | Close | Bytes read | OpenPath bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 127290 | 127291 | 127317 | 127318 | 127321 | 217547 | 934 | 230 |
+| 239882 | 239883 | 239923 | 239924 | 257817 | 257819 | 512 | 282 |
+| 321695 | 321696 | 321728 | 321729 | 337465 | 337467 | 512 | 282 |
+
+The six file reads enclosing disk I/O in the marked thread activities all
+had an independently reproduced OpEnd and zero matching object boundaries.
+Read 176104 had two candidate creates between close events. Read 590633
+had 194 matching boundaries, exceeding the 128-record retention limit.
+Write 86029 had an observed Create and write completion with no closing
+event for that generation. Flush 87737 had an OpEnd and no object
+boundaries. None of these queries established a path at I/O or a cause
+for the thread's wait. [Six marked reads](#file-operations-enclosing-disk-requests-on-2026-11-23) · [Name records](#recorded-file-names-on-2026-12-02)
+
+The x64 Release command reproduced the exact output digest for a successful
+bracket and for a read with missing boundaries. A modified input declaring
+one lost event retained the original candidates and qualified neither
+completion. Separate controls checked wrong source and page digests, a closed
+output pipe and direct and hard-linked output aliases. Synthetic 32-bit and
+64-bit classic events exercised pointer reuse, concurrent packets, failed
+and pending results, malformed payloads, equal or reversed clocks and the
+exact record and spelling limits. [Native controls](../tools/test-etl-file-lifetime.cpp) · [Private report and replay](COMMAND_REFERENCE.md#check-the-lifetime-of-an-opened-file-object)
+
+The native controls passed in Release and with AddressSanitizer. The ASan
+run used `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` on this host and
+reported two Windows interception warnings. The pinned ETL exercised x64
+records. Both pointer widths were exercised with synthetic records. To
+repeat the source comparison, build the x64 Release application and the
+TraceEvent test reader, then run the following command from the repository.
+
+```powershell
+python -B tools\test-etl-file-lifetime.py --exe x64\Release\KnLiveDbg.exe --etl .\TaskbarLatency.etl --traceevent .build\traceevent-switch-test\bin\TraceEventSwitchTest.exe
+```
+
 ## Recorded file names on 2026-12-02
 
 The public Windows SDK TaskbarLatency ETL contains 1,093,447 records in

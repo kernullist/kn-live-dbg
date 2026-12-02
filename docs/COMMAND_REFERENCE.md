@@ -2873,6 +2873,33 @@ TDH reader that rejects the option leaves its exit status in the private
 report and gives `name_records_unavailable`.
 [Field meanings and limits](TRACE_IMPORT.md#recorded-file-names-during-a-thread-activity)
 
+### Check the lifetime of an opened file object
+
+Use `--etl-file-lifetime` on a saved ETL. Choose the original, one-based
+`file_start_record` from a file operation comparison, or the original
+record number of a classic FileIo read, write or flush. In the public
+TaskbarLatency recording, read 127317 has a successful open and a later
+close. Read 373168 has an I/O completion and no matching object boundaries.
+
+```powershell
+$exe = (Resolve-Path '.\x64\Release\KnLiveDbg.exe').Path
+$etl = (Resolve-Path '.\TaskbarLatency.etl').Path
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $etl).Hash
+$query = @('--etl-file-lifetime', $etl, '--sha256', $sha, '--record', '127317')
+$page = & $exe @query | ConvertFrom-Json
+$page | Select-Object lifetime_status, create_record, cleanup_record, close_record
+$page.io_completion.candidate_end | Select-Object record_ordinal, ntstatus, transferred_bytes
+$pageSha = python -c "import hashlib,subprocess,sys; print(hashlib.sha256(subprocess.run(sys.argv[1:],stdout=subprocess.PIPE).stdout).hexdigest())" $exe @query
+& $exe @query --check-page $pageSha
+```
+
+The page includes the original spelling supplied to Create and belongs in
+private evidence. The replay command hashes the exact UTF-8 output including
+its final newline. Exit 0 means the operation was bracketed and any supplied
+page digest matched. Exit 1 retains incomplete evidence, an input digest
+mismatch or a replay mismatch. Exit 2 covers invalid arguments or an output
+failure. [Field meanings and limits](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace) · [Measured record numbers](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
 ### Compare hard faults with disk and file reads
 
 Use the same `$query` and `$disk` from the activity wait examples. Build

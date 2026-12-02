@@ -1,0 +1,339 @@
+#include "EtlFileLifetime.h"
+#include "EtlFileIoFields.h"
+#include "ContentHash.h"
+#include "McpJson.h"
+#include <algorithm>
+
+namespace etl_file_lifetime
+{
+    using etl_profile::FileIoField;
+    using mcpjson::Quote;
+
+    namespace
+    {
+        bool Body(const EVENT_RECORD& e)
+        {
+            return e.UserData && e.UserDataLength && (!e.ExtendedDataCount || e.ExtendedData);
+        }
+
+        std::wstring PayloadDigest(const EVENT_RECORD& e)
+        {
+            ContentHash hash;
+            return Body(e) && hash.Add(static_cast<const uint8_t*>(e.UserData), e.UserDataLength) ? hash.Finish() : std::wstring{};
+        }
+
+        bool Before(const Record& a, const Record& b) { return a.number && b.number && a.number < b.number && a.tick < b.tick; }
+        bool Transfer(uint8_t op) { return op == 67 || op == 68; }
+        std::wstring Ordinal(const Record* r) { return r && r->number ? std::to_wstring(r->number) : L"null"; }
+        std::wstring Number(std::optional<uint32_t> n) { return n ? std::to_wstring(*n) : L"null"; }
+        std::wstring Count(std::optional<uint64_t> n) { return n ? Quote(std::to_wstring(*n)) : L"null"; }
+    }
+
+    void Record::Capture(PEVENT_RECORD e, uint32_t ordinal)
+    {
+        const auto& h = e->EventHeader;
+        number = ordinal;
+        tick = h.TimeStamp.QuadPart;
+        logger = e->BufferContext.LoggerId;
+        bytes = e->UserDataLength;
+        version = h.EventDescriptor.Version;
+        width = etl_profile::ClassicPointerWidth(h, version);
+        opcode = h.EventDescriptor.Opcode;
+        digest = PayloadDigest(*e);
+    }
+
+    bool Record::SameEvent(PEVENT_RECORD e, uint32_t ordinal) const
+    {
+        const auto& h = e->EventHeader;
+        return ordinal == number && h.EventDescriptor.Opcode == opcode && h.TimeStamp.QuadPart == tick &&
+            e->BufferContext.LoggerId == logger && etl_profile::ClassicPointerWidth(h, version) == width &&
+            e->UserDataLength == bytes && !digest.empty() && digest == PayloadDigest(*e);
+    }
+
+    std::wstring Record::Json() const
+    {
+        if (!number) { return L"null"; }
+        return L"{\"record_ordinal\":" + std::to_wstring(number) + L",\"raw_timestamp\":" + Quote(std::to_wstring(tick)) +
+            L",\"opcode\":" + std::to_wstring(opcode) + L",\"version\":" + std::to_wstring(version) +
+            L",\"logger_id\":" + std::to_wstring(logger) + L",\"pointer_bytes\":" + std::to_wstring(width) +
+            L",\"payload_bytes\":" + std::to_wstring(bytes) + L",\"payload_sha256\":" + (digest.empty() ? L"null" : Quote(digest)) +
+            L",\"issuing_tid\":" + Number(tid) + L",\"file_offset\":" + Count(offset) + L",\"requested_bytes\":" + Number(requested) +
+            L",\"ntstatus\":" + Number(ntstatus) + L",\"transferred_bytes\":" + Count(transferred) + L"}";
+    }
+
+    void PacketHistory::Conflict(uint32_t n) { if (!conflict) { conflict = n; } }
+
+    void PacketHistory::ObserveClock(int64_t tick, uint32_t n)
+    {
+        if ((n < start->number && tick >= start->tick) ||
+            (candidateEnd.number && n > candidateEnd.number && tick <= candidateEnd.tick))
+        { clockConflict = true; }
+    }
+
+    void PacketHistory::Opaque(PEVENT_RECORD e, uint32_t n)
+    {
+        if (!start || !start->packet) { return; }
+        if (awaitingEnd) { Conflict(n); }
+        if (!Body(*e)) { Conflict(n); return; }
+        const auto* data = static_cast<const uint8_t*>(e->UserData);
+        const auto* key = reinterpret_cast<const uint8_t*>(&start->packet);
+        // Opaque bytes can veto a generation. They never establish a begin or end.
+        if (std::search(data, data + e->UserDataLength, key, key + start->width) != data + e->UserDataLength)
+        {
+            ObserveClock(e->EventHeader.TimeStamp.QuadPart, n);
+            if (!pending) { firstPending = n; }
+            ++pending;
+        }
+    }
+
+    void PacketHistory::Observe(PEVENT_RECORD e, uint32_t n, uint64_t packet)
+    {
+        if (!start || !packet || packet != start->packet) { return; }
+        ObserveClock(e->EventHeader.TimeStamp.QuadPart, n);
+        if (e->EventHeader.EventDescriptor.Opcode != 76)
+        {
+            if (awaitingEnd) { Conflict(n); }
+            checkExtraEnd = false;
+            if (n == start->number)
+            {
+                seenStart = start->SameEvent(e, n);
+                if (pending) { Conflict(firstPending); }
+                awaitingEnd = true;
+            }
+            if (!pending) { firstPending = n; }
+            ++pending;
+            return;
+        }
+        if (awaitingEnd)
+        {
+            if (pending != 1) { Conflict(n); }
+            candidateEnd.Capture(e, n);
+            uint32_t status = 0;
+            if (candidateEnd.bytes >= 2 * start->width + 4 && FileIoField(e, L"NtStatus", 4, &status))
+            { candidateEnd.ntstatus = status; }
+            uint64_t actual = 0;
+            if (Transfer(start->opcode) && candidateEnd.bytes >= 2 * start->width &&
+                FileIoField(e, L"ExtraInfo", start->width, &actual) && actual <= UINT32_MAX)
+            { candidateEnd.transferred = actual; }
+            awaitingEnd = false;
+            checkExtraEnd = true;
+        }
+        else if (checkExtraEnd) { Conflict(n); }
+        if (pending) { --pending; }
+    }
+
+    const wchar_t* PacketHistory::Status() const
+    {
+        if (!start) { return L"not_selected"; }
+        if (!start->packet) { return L"packet_unreported"; }
+        if (!seenStart) { return L"start_not_reproduced"; }
+        if (conflict) { return L"packet_conflict"; }
+        if (!candidateEnd.number) { return L"end_not_observed"; }
+        if (clockConflict || !Before(*start, candidateEnd)) { return L"clock_order_unconfirmed"; }
+        if (!candidateEnd.ntstatus || candidateEnd.digest.empty()) { return L"end_unreadable"; }
+        if (*candidateEnd.ntstatus == 0x103) { return L"status_pending"; }
+        if (Transfer(start->opcode) && (!candidateEnd.transferred || !start->requested || *candidateEnd.transferred > *start->requested))
+        { return L"transfer_size_unconfirmed"; }
+        return L"completed";
+    }
+
+    std::wstring PacketHistory::Json(bool covered, uint32_t unplaced) const
+    {
+        const auto status = !start ? L"not_selected" : !covered ? L"source_incomplete" : unplaced ? L"packet_unplaced" : Status();
+        return L"{\"packet_status\":" + Quote(status) + L",\"start_record\":" + Ordinal(start) +
+            L",\"first_conflict_record\":" + (conflict ? std::to_wstring(conflict) : L"null") +
+            L",\"candidate_end\":" + candidateEnd.Json() + L"}";
+    }
+
+    void Study::Select(PEVENT_RECORD e, uint32_t n)
+    {
+        if (n != requested) { return; }
+        selection = L"other_event";
+        const auto& h = e->EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || !(Transfer(op) || op == 73)) { return; }
+        selection = L"unsupported_file_start";
+        operation.Capture(e, n);
+        if (!etl_profile::ClassicPointerWidth(h, 3) || !Body(*e) || operation.digest.empty()) { return; }
+        const size_t minimum = 3 * operation.width + (Transfer(op) ? 16u : 4u);
+        if (operation.bytes < minimum) { return; }
+        uint32_t tid = 0, wanted = 0;
+        uint64_t offset = 0;
+        if (!FileIoField(e, L"FileObject", operation.width, &operation.object) ||
+            !FileIoField(e, L"IrpPtr", operation.width, &operation.packet) || !FileIoField(e, L"TTID", 4, &tid)) { return; }
+        operation.tid = tid;
+        if (Transfer(op))
+        {
+            if (!FileIoField(e, L"Offset", 8, &offset) || !FileIoField(e, L"IoSize", 4, &wanted)) { return; }
+            operation.offset = offset;
+            operation.requested = wanted;
+        }
+        ioPacket.start = &operation;
+        decoded = true;
+        selection = L"selected";
+    }
+
+    void Study::Boundary(PEVENT_RECORD e, uint32_t n)
+    {
+        const auto& h = e->EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        if (op != 64 && op != 65 && op != 66) { return; }
+        uint64_t object = 0;
+        if (!etl_profile::ClassicPointerWidth(h, 3) || !Body(*e) || e->UserDataLength < 2 * operation.width ||
+            !FileIoField(e, L"FileObject", operation.width, &object) || !object)
+        { ++unplacedBoundaries; return; }
+        if (object != operation.object) { return; }
+        if (++matches > etl_profile::MaxPageRows) { return; }
+        auto& row = history.emplace_back();
+        row.Capture(e, n);
+        uint32_t tid = 0;
+        if (row.bytes < (op == 64 ? 2 : 3) * row.width + 4 || !FileIoField(e, L"TTID", 4, &tid) ||
+            !FileIoField(e, L"IrpPtr", row.width, &row.packet) || row.digest.empty())
+        { ++unplacedBoundaries; return; }
+        row.tid = tid;
+    }
+
+    void Study::ChooseBoundaries()
+    {
+        if (!operation.object) { boundaries = L"object_unreported"; return; }
+        if (unplacedBoundaries) { boundaries = L"boundary_unplaced"; return; }
+        if (matches > history.size()) { boundaries = L"boundary_limit"; return; }
+        if (history.empty()) { boundaries = L"boundaries_unobserved"; return; }
+        size_t first = 0, last = history.size();
+        const Record *nextClose = nullptr, *generationOpen = nullptr, *generationCleanup = nullptr;
+        for (size_t i = 0; i < history.size(); ++i)
+        {
+            const auto& r = history[i];
+            if ((i && !Before(history[i-1], r)) || !(r.number < requested ? Before(r, operation) : Before(operation, r)))
+            { boundaries = L"boundary_order_unconfirmed"; return; }
+            if (r.opcode != 66) { continue; }
+            if (r.number < requested) { first = i+1; }
+            else if (!nextClose) { nextClose = &r; last = i; }
+        }
+        for (size_t i = first; i < last; ++i)
+        {
+            const auto& r = history[i];
+            if (r.opcode == 64)
+            {
+                if (generationOpen || generationCleanup) { boundaries = L"conflicting_boundaries"; return; }
+                generationOpen = &r;
+            }
+            else if (generationCleanup) { boundaries = L"conflicting_boundaries"; return; }
+            else { generationCleanup = &r; }
+        }
+        if (generationOpen && !Before(*generationOpen, operation)) { boundaries = L"outside_recorded_open"; return; }
+        open = generationOpen;
+        cleanup = generationCleanup;
+        close = nextClose;
+        if (!open) { boundaries = L"create_not_observed"; return; }
+        openPacket.start = open;
+        boundaries = close ? L"candidate_interval" : L"close_not_observed";
+    }
+
+    void Study::ReadOpenPath(PEVENT_RECORD e)
+    {
+        spelling = L"unavailable";
+        if (!open->SameEvent(e, open->number)) { return; }
+        PROPERTY_DATA_DESCRIPTOR field{};
+        field.PropertyName = reinterpret_cast<ULONGLONG>(L"OpenPath");
+        field.ArrayIndex = ULONG_MAX;
+        // Classic v3 Create has two pointer fields and four ULONG fields before OpenPath.
+        const ULONG prefix = 2 * open->width + 16;
+        const auto* raw = static_cast<const uint8_t*>(e->UserData);
+        ULONG end = prefix;
+        while (end + 1 < e->UserDataLength && (raw[end] || raw[end+1])) { end += 2; }
+        if (end + 1 >= e->UserDataLength) { return; }
+        // OpenPath is the last v3 property. Do not discard another spelling after a terminator.
+        if (std::any_of(raw + end + 2, raw + e->UserDataLength, [](uint8_t byte) { return byte != 0; })) { return; }
+        if (end-prefix > 8192) { spelling = L"byte_limit"; return; }
+        ULONG size = 0;
+        if (TdhGetPropertySize(e, 0, nullptr, 1, &field, &size) != ERROR_SUCCESS || size != end-prefix+2) { return; }
+        std::vector<uint8_t> bytes(size);
+        if (TdhGetProperty(e, 0, nullptr, 1, &field, size, bytes.data()) != ERROR_SUCCESS ||
+            std::memcmp(raw + prefix, bytes.data(), size) || bytes[size-2] || bytes[size-1]) { return; }
+        static constexpr wchar_t hex[] = L"0123456789abcdef";
+        std::wstring value;
+        value.reserve((size-2)*2);
+        for (size_t i = 0; i < size-2; i += 2)
+        {
+            for (size_t j = i; j < i+2; ++j) { value.push_back(hex[bytes[j] >> 4]); value.push_back(hex[bytes[j] & 15]); }
+        }
+        pathHex = std::move(value);
+        spelling = L"observed";
+    }
+
+    void Study::Packets(PEVENT_RECORD e, uint32_t n)
+    {
+        const auto& h = e->EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        if ((op == 0 || op == 32 || op == 35 || op == 36) && etl_profile::ClassicPointerWidth(h, 2)) { return; }
+        if (openPacket.start && n == open->number) { ReadOpenPath(e); }
+        if (!etl_profile::ClassicPointerWidth(h, 3) || op < 64 || op > 77)
+        {
+            ++opaquePackets;
+            ioPacket.Opaque(e, n);
+            openPacket.Opaque(e, n);
+            return;
+        }
+        uint64_t packet = 0;
+        if (!Body(*e) || e->UserDataLength < (Transfer(op) ? 8 : 0) + operation.width ||
+            !FileIoField(e, L"IrpPtr", operation.width, &packet) || !packet)
+        { ++unplacedPackets; return; }
+        ioPacket.Observe(e, n, packet);
+        openPacket.Observe(e, n, packet);
+    }
+
+    void Study::Observe(Pass pass, PEVENT_RECORD e, uint32_t n)
+    {
+        if (pass == Pass::Select) { Select(e, n); return; }
+        const auto& h = e->EventHeader;
+        if (!IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) || e->BufferContext.LoggerId != operation.logger) { return; }
+        const auto width = etl_profile::ClassicPointerWidth(h, h.EventDescriptor.Version);
+        if (width && width != operation.width) { return; }
+        if (pass == Pass::Boundaries) { Boundary(e, n); }
+        else { Packets(e, n); }
+    }
+
+    const wchar_t* Study::CleanupPosition(bool covered) const
+    {
+        if (!cleanup) { return L"unobserved"; }
+        if (!covered || !open || !close || unplacedPackets) { return L"unconfirmed"; }
+        if (Before(*cleanup, operation)) { return L"before_io"; }
+        if (std::wcscmp(ioPacket.Status(), L"completed") == 0)
+        {
+            if (Before(operation, *cleanup) && Before(*cleanup, ioPacket.candidateEnd)) { return L"during_io"; }
+            if (Before(ioPacket.candidateEnd, *cleanup)) { return L"after_io"; }
+        }
+        return L"unconfirmed";
+    }
+
+    const wchar_t* Study::Result(bool sourceCovered) const
+    {
+        if (!sourceCovered) { return L"source_incomplete"; }
+        if (!decoded) { return selection; }
+        if (std::wcscmp(boundaries, L"candidate_interval")) { return boundaries; }
+        if (unplacedPackets) { return L"packet_unplaced"; }
+        if (std::wcscmp(openPacket.Status(), L"completed")) { return L"open_completion_unconfirmed"; }
+        if (*openPacket.candidateEnd.ntstatus != 0) { return L"open_success_unconfirmed"; }
+        if (std::wcscmp(ioPacket.Status(), L"completed")) { return L"io_completion_unconfirmed"; }
+        if (!Before(openPacket.candidateEnd, operation) || !Before(ioPacket.candidateEnd, *close) ||
+            (cleanup && !Before(openPacket.candidateEnd, *cleanup))) { return L"lifetime_order_unconfirmed"; }
+        return L"bracketed";
+    }
+
+    std::wstring Study::Json(bool sourceCovered) const
+    {
+        std::wstring list = L"[";
+        for (const auto& r : history) { if (list.size() > 1) { list += L','; } list += r.Json(); }
+        return L",\"lifetime_status\":" + Quote(Result(sourceCovered)) + L",\"selection_status\":" + Quote(selection) +
+            L",\"file_start\":" + operation.Json() + L",\"boundary_status\":" + Quote(boundaries) +
+            L",\"matching_boundaries\":" + std::to_wstring(matches) + L",\"unplaced_boundaries\":" + std::to_wstring(unplacedBoundaries) +
+            L",\"unplaced_packet_records\":" + std::to_wstring(unplacedPackets) + L",\"opaque_file_records\":" + std::to_wstring(opaquePackets) +
+            L",\"boundary_records\":" + list + L"],\"create_record\":" + Ordinal(open) + L",\"cleanup_record\":" + Ordinal(cleanup) +
+            L",\"close_record\":" + Ordinal(close) + L",\"cleanup_position\":" + Quote(CleanupPosition(sourceCovered)) +
+            L",\"open_completion\":" + openPacket.Json(sourceCovered, unplacedPackets) +
+            L",\"io_completion\":" + ioPacket.Json(sourceCovered, unplacedPackets) +
+            L",\"open_path_status\":" + Quote(spelling) + L",\"open_path_utf16le\":" +
+            (std::wcscmp(spelling, L"observed") == 0 ? Quote(pathHex) : L"null") + L",\"path_at_io\":null,\"wait_cause\":null";
+    }
+}

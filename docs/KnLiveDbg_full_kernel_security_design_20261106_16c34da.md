@@ -908,6 +908,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 저장 ETL에서는 파일 연산의 `FileKey`와 디스크 완료의 `FileObject`를 같은 로거·포인터 폭의 이름 이벤트와 대조한다. 각 이름에 원본 레코드 번호와 QPC를 보존하고, 두 좌표가 모두 일치할 때 파일 연산의 이전·도중·이후를 판정한다. 공개 TaskbarLatency ETL의 읽기 6건에 대응한 이름 기록은 모두 읽기 이후의 rundown이었다. 읽던 시점의 경로와 대기 원인을 확정하려면 그 사이의 키 수명과 이름 변경을 설명하는 근거가 더 필요하다. [파일 이름 근거 검증](VALIDATION.md#recorded-file-names-on-2026-12-02)
 
+저장 ETL에서 개별 읽기·쓰기·플러시의 `FileObject` 수명을 조회할 수 있다. 원본 레코드 번호와 QPC 순서가 모두 맞고, Create와 I/O 양쪽에서 요청 패킷의 완료가 확인되며, 성공한 열기부터 닫기까지 구간이 하나로 정해지면 `bracketed`로 기록한다. Create의 경로 바이트는 열기 시점의 근거로 보존한다. 공개 ETL에서 별도로 선택한 읽기 3건은 이 조건을 충족했다. 앞서 표시한 읽기 6건은 각각 I/O 완료가 확인됐지만 해당 객체의 열기·정리·닫기 기록은 없었다. 이 6건과 스레드 대기를 연결하는 인과 관계는 미확정이다. [파일 객체 수명 검증](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
 ### 17.2. wait graph
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.

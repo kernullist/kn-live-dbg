@@ -19,6 +19,19 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_private_etl_file_lifetime(self):
+        rows = (dict(schema="kn.etl_file_lifetime.v1"), dict(schema="kn.etl_file_lifetime_replay.v1"),
+                dict(open_path_utf16le="6100"), dict(open_path_sha256="ab"*32), dict(lifetime_witness="io"),
+                dict(packet_status="completed", candidate_end=None), dict(matching_boundaries=2, boundary_records=[]),
+                dict(lifetime_passes=[], requested_file_start=4), dict(record_ordinal=3, payload_sha256="ab"*32),
+                dict(create_record=5, close_record=10), dict(lifetime_status="bracketed", page_sha256="ab"*32))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The open_path_utf16le field preserves bytes at Create."))
+
     def test_private_etl_file_name_history(self):
         rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
                 dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),

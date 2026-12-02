@@ -95,6 +95,13 @@ for keys observed during six reads. The path at the time of each read
 and its contribution to the wait remain open.
 [Recorded file names](VALIDATION.md#recorded-file-names-on-2026-12-02)
 
+P13 also follows an individual file object's recorded Create and Close and
+checks the open and I/O completion packets. Three selected reads in the SDK
+trace had complete intervals. The six marked reads above had traceable I/O
+completions and zero matching Create, Cleanup or Close records. Explaining
+their waits still requires evidence connecting an operation to the waiting
+thread. [Opened file object lifetimes](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

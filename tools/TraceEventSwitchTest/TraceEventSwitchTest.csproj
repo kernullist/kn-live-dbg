@@ -17,6 +17,7 @@
   <ItemGroup>
     <Compile Include="TraceEventSwitchTest.cs" />
     <Compile Include="FileNameEvidence.cs" />
+    <Compile Include="FileLifetimeEvidence.cs" />
     <Reference Include="System" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="[1.0.3]" PrivateAssets="All" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="[3.2.6]" />

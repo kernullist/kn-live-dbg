@@ -1825,6 +1825,16 @@ within its traversal. The report preserves both sides when evidence is incomplet
 The checker takes its operations from the built-in policy and emits the hash of
 the exact submitted proposal bytes. [Command and proposal example](COMMAND_REFERENCE.md#check-a-proposed-wait-claim)
 
+## Opened file objects in saved ETLs
+
+For one original FileIo transfer or flush, the offline reader holds the ETL
+through three passes. The first locates the operation, the second searches
+for uses of its file-object value, and the third checks the Create and I/O
+completion packets. Only records from the same logger and pointer width can
+establish the interval. Each retained event has an original ordinal, QPC and
+payload digest. The page keeps the spelling supplied at Create separate from
+any later path or scheduler wait claim. [Saved trace evidence](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace)
+
 ## CPU samples from saved ETLs
 
 The standalone `--etl-profile` route opens a pinned ETL through the Windows

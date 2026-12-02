@@ -1411,6 +1411,45 @@ comparison unavailable. The report preserves the native reply and the
 preceding scheduler, disk and file evidence.
 [Command and replay](COMMAND_REFERENCE.md#look-up-recorded-file-names) · [Measured coverage](VALIDATION.md#recorded-file-names-on-2026-12-02)
 
+### Opened file objects in a saved trace
+
+The `--etl-file-lifetime` reader selects one classic FileIo v3 read, write
+or flush by its original record number. It holds the SHA-256-pinned ETL for
+the query. A second pass finds Create (64), Cleanup (65) and Close (66)
+records with the selected start's `FileObject`, logger and pointer width.
+Cleanup marks the last handle closing. Close marks the file object being
+freed. The boundary list includes earlier and later uses of the same
+recorded value. [Create](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-create) · [Cleanup and Close](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-simpleop)
+
+Between the preceding and following Close, a single Create must precede the
+selected I/O. The third pass follows the two operations' `IrpPtr` values to
+their OpEnd records. A prior outstanding packet, overlapping starts, duplicate
+ends or ambiguous ordering can prevent attribution. An unknown FileIo event
+inside an outstanding operation can also prevent pairing. The reader checks
+each start against its original ordinal, timestamp and payload digest. The
+end contributes its recorded NTSTATUS and, for transfers, the reported byte
+count. [Read and write fields](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-readwrite) · [Operation end fields](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-opend)
+
+`bracketed` requires strict ordinal and QPC order from Create through its
+successful completion, the I/O start and completion, and Close. The I/O
+completion retains its own outcome, including failure. A Cleanup can fall
+before, during or after the I/O, or be absent. When no bracket qualifies,
+the private page still reports each independently observed endpoint and its
+packet status. `open_path_utf16le` preserves the bytes in Create's OpenPath
+up to its terminator. A rename, link or reparse can affect the spelling seen
+by another operation. `path_at_io` and `wait_cause` remain null.
+
+The query reads a maximum of 512 MiB and two million records per pass.
+Qualification requires matching sequential buffer accounting, a QPC clock
+and zero recorded losses. The result describes the events preserved by the
+recording. Operations during a gap in provider enablement can be invisible.
+The reader retains up to 128 matching object boundaries
+and counts excess matches. A missing or unplaceable boundary, competing
+creates or an exceeded boundary limit leaves the lifetime unresolved.
+The open spelling has a separate 8,192-byte limit. A missing, malformed or
+oversized spelling leaves the other object and I/O evidence available.
+[Command and replay](COMMAND_REFERENCE.md#check-the-lifetime-of-an-opened-file-object) · [Validation](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
+
 ### Hard faults and reads during a thread activity
 
 `--fault-io` compares each timed hard fault with each pending disk read

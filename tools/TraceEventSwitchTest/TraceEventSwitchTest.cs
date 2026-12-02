@@ -18,6 +18,7 @@ internal static class TraceEventSwitchTest
         try
         {
             if (args.Length == 3 && args[1] == "--file-names") { return FileNameEvidence.Run(args[0], args[2]); }
+            if (args.Length == 3 && args[1] == "--file-lifetime") { return FileLifetimeEvidence.Run(args[0], args[2]); }
             if (args.Length != 1) { return 2; }
             using (var source = new ETWTraceEventSource(args[0]))
             using (var writer = new StreamWriter(Console.OpenStandardOutput()))

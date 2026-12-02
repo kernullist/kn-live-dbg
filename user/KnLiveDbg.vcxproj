@@ -279,6 +279,7 @@
     <ClCompile Include="RebootEvent.cpp" />
     <ClCompile Include="WerReports.cpp" />
     <ClCompile Include="EtlProfile.cpp" />
+    <ClCompile Include="EtlFileLifetime.cpp" />
     <ClCompile Include="EtlCanary.cpp" />
     <ClCompile Include="EtlImageLifetime.cpp" />
     <ClCompile Include="WheaRecord.cpp" />
@@ -544,6 +545,8 @@
     <ClInclude Include="EtlReferenceImage.h" />
     <ClInclude Include="EtlSwitchRecord.h" />
     <ClInclude Include="EtlWaitLifetimes.h" />
+    <ClInclude Include="EtlFileIoFields.h" />
+    <ClInclude Include="EtlFileLifetime.h" />
     <ClInclude Include="EtlScheduleIntervals.h" />
     <ClInclude Include="WheaRecord.h" />
     <ClInclude Include="WheaEvent.h" />

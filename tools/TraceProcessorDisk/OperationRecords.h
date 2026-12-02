@@ -1,15 +1,12 @@
 #pragma once
 
 #include "../../user/EtlDiskIo.h"
+#include "../../user/EtlFileIoFields.h"
 #include "../../user/EtlHardFault.h"
-#include <tdh.h>
 #include <vector>
-#pragma comment(lib, "tdh.lib")
 
 namespace etl_profile
 {
-    inline constexpr GUID FileIoProvider = {0x90cbdc39, 0x4a3e, 0x11d1, {0x84, 0xf4, 0x00, 0x00, 0xf8, 0x04, 0x64, 0xe3}};
-
     // Windows TDH decodes the named fields of selected original records only.
     // Packet and file-object values stay in memory for comparisons within this query.
     struct OperationRecord
@@ -24,12 +21,7 @@ namespace etl_profile
 
         static bool Property(PEVENT_RECORD e, PCWSTR name, ULONG bytes, void* out)
         {
-            PROPERTY_DATA_DESCRIPTOR field{};
-            field.PropertyName = reinterpret_cast<ULONGLONG>(name);
-            field.ArrayIndex = ULONG_MAX;
-            ULONG size = 0;
-            return TdhGetPropertySize(e, 0, nullptr, 1, &field, &size) == ERROR_SUCCESS && size == bytes &&
-                TdhGetProperty(e, 0, nullptr, 1, &field, bytes, static_cast<PBYTE>(out)) == ERROR_SUCCESS;
+            return FileIoField(e, name, bytes, out);
         }
 
         void Read(PEVENT_RECORD e, uint32_t record, bool includeFaults)

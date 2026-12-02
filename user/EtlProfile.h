@@ -10,5 +10,6 @@ bool EtlCanaryReceiptSelfTest();
 int RunEtlImageLifetime(const std::vector<std::wstring>& args);
 int RunEtlRotationSet(const std::vector<std::wstring>& args);
 int RunEtlDiskIo(const std::vector<std::wstring>& args);
+int RunEtlFileLifetime(const std::vector<std::wstring>& args);
 int RunEtlHardFaults(const std::vector<std::wstring>& args);
 int RunEtlSwitches(const std::vector<std::wstring>& args);

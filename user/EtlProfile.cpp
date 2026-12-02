@@ -4,6 +4,7 @@
 #include "ContentHash.h"
 #include "EtlCaptureSettings.h"
 #include "EtlDiskIo.h"
+#include "EtlFileLifetime.h"
 #include "EtlFaultSchedule.h"
 #include "EtlActivitySchedule.h"
 #include "EtlWaitLifetimes.h"
@@ -254,6 +255,20 @@ namespace
         uint64_t processedBuffers = 0;
         bool budgetExceeded = false;
     };
+
+    struct FileLifetimeScan : TraceCounts
+    {
+        etl_file_lifetime::Study& study;
+        etl_file_lifetime::Pass pass;
+        bool allocationFailed = false;
+    };
+
+    void ObserveRecord(FileLifetimeScan& scan, PEVENT_RECORD event)
+    {
+        if (scan.budgetExceeded) { return; }
+        try { scan.study.Observe(scan.pass, event, scan.records); }
+        catch (const std::bad_alloc&) { scan.budgetExceeded = true; scan.allocationFailed = true; }
+    }
 
     std::wstring PayloadHex(const unsigned char* bytes, size_t length)
     {
@@ -2019,4 +2034,92 @@ int RunEtlDiskIo(const std::vector<std::wstring>& args)
 int RunEtlHardFaults(const std::vector<std::wstring>& args)
 {
     return ReadSavedEtl(args, Family::HardFaults);
+}
+
+namespace
+{
+    std::wstring FileLifetimeCoverage(const TRACE_LOGFILE_HEADER& h, const FileLifetimeScan& scan)
+    {
+        const auto accounting = etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, scan.processedBuffers);
+        return L"{\"records_seen\":" + std::to_wstring(scan.records) + L",\"buffers_processed\":" + std::to_wstring(scan.processedBuffers) +
+            L",\"buffers_written\":" + std::to_wstring(h.BuffersWritten) + L",\"buffer_comparison\":" + Quote(etl_profile::BufferComparisonName(accounting)) +
+            L",\"log_mode\":" + std::to_wstring(h.LogFileMode) + L",\"loss_marker_records\":" + std::to_wstring(scan.lossMarkers) +
+            L",\"events_lost\":" + std::to_wstring(h.EventsLost) + L",\"buffers_lost\":" + std::to_wstring(h.BuffersLost) +
+            L",\"clock_type\":" + std::to_wstring(h.ReservedFlags) + L",\"header_perf_frequency\":" + Quote(std::to_wstring(h.PerfFreq.QuadPart)) +
+            L",\"start_filetime\":" + Quote(std::to_wstring(h.StartTime.QuadPart)) + L",\"end_filetime\":" + Quote(std::to_wstring(h.EndTime.QuadPart)) +
+            L",\"boot_filetime\":" + Quote(std::to_wstring(h.BootTime.QuadPart)) + L",\"processors\":" + std::to_wstring(h.NumberOfProcessors) +
+            L",\"pointer_bytes\":" + std::to_wstring(h.PointerSize) + L"}";
+    }
+
+    int ReadFileLifetime(const std::wstring& path, const std::wstring& pin, uint32_t selected, const std::wstring& expected)
+    {
+        using etl_file_lifetime::Pass;
+        etl_file_lifetime::Study study(selected);
+        etl_profile::SavedEtlInput input;
+        DWORD error = ERROR_SUCCESS;
+        const bool opened = input.Open(path, MaxBytes, &error);
+        std::wstring sourceStatus = !opened ? L"source_unavailable" : input.File.Sha256 != pin ? L"digest_mismatch" : L"read";
+        std::wstring passes = L"[", first;
+        if (sourceStatus == L"read")
+        {
+            auto volumePath = input.PinnedVolumePath();
+            for (const auto pass : {Pass::Select, Pass::Boundaries, Pass::Packets})
+            {
+                FileLifetimeScan scan{{}, study, pass};
+                auto log = ConfigureLog(volumePath, scan);
+                Trace trace;
+                auto result = trace.OpenSingle(log);
+                if (!result.failure) { result = trace.ProcessPinned(input.File, volumePath, scan); }
+                const auto coverage = FileLifetimeCoverage(log.LogfileHeader, scan);
+                if (passes.size() > 1) { passes += L','; }
+                const auto phase = pass == Pass::Select ? L"operation" : pass == Pass::Boundaries ? L"boundaries" : L"packets";
+                passes += L"{\"pass\":" + Quote(phase) + L",\"coverage\":" + coverage + L"}";
+                if (result.failure)
+                {
+                    sourceStatus = scan.allocationFailed ? L"allocation_failed" : result.failure;
+                    error = result.win32;
+                    break;
+                }
+                if (first.empty()) { first = coverage; }
+                else if (coverage != first) { sourceStatus = L"scan_mismatch"; break; }
+                const auto& h = log.LogfileHeader;
+                if (h.ReservedFlags != 1 || h.PerfFreq.QuadPart <= 0 || h.EventsLost || h.BuffersLost || scan.lossMarkers ||
+                    !scan.processedBuffers || etl_profile::AccountBuffers(h.LogFileMode, h.BuffersWritten, scan.processedBuffers) != BufferAccounting::Matched ||
+                    (h.LogFileMode & EVENT_TRACE_FILE_MODE_NEWFILE)) { sourceStatus = L"partial"; }
+                if (!study.HasOperation()) { break; }
+                if (pass == Pass::Boundaries) { study.ChooseBoundaries(); }
+            }
+        }
+        const bool covered = sourceStatus == L"read";
+        const auto status = study.Result(covered);
+        std::wstring report = L"{\"schema\":\"kn.etl_file_lifetime.v1\",\"source_status\":" + Quote(sourceStatus) +
+            L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"expected_source_sha256\":" + Quote(pin) +
+            L",\"source_bytes\":" + (opened ? std::to_wstring(input.File.Bytes()) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
+            L",\"requested_file_start\":" + std::to_wstring(selected) + L",\"file_provider_guid\":\"90cbdc39-4a3e-11d1-84f4-0000f80464e3\"" +
+            L",\"lifetime_passes\":" + passes + L"]" + study.Json(covered) + L"}";
+        bool matched = true;
+        if (!expected.empty())
+        {
+            const auto hash = etl_profile::ReportFileSha256(report);
+            matched = !hash.empty() && hash == expected;
+            report = L"{\"schema\":\"kn.etl_file_lifetime_replay.v1\",\"status\":" + Quote(matched ? L"matched" : L"mismatch") +
+                L",\"source_status\":" + Quote(sourceStatus) + L",\"lifetime_status\":" + Quote(status) +
+                L",\"expected_page_sha256\":" + Quote(expected) + L",\"page_sha256\":" + (hash.empty() ? L"null" : Quote(hash)) + L"}";
+        }
+        return WriteCapabilityJson(report) ? (matched && std::wcscmp(status, L"bracketed") == 0 ? 0 : 1) : 2;
+    }
+}
+
+int RunEtlFileLifetime(const std::vector<std::wstring>& args)
+{
+    uint32_t selected = 0;
+    std::wstring pin, expected;
+    if ((args.size() != 5 && args.size() != 7) || args[0].empty() || args[1] != L"--sha256" ||
+        !etl_profile::NormalizeDigest(args[2], pin) || args[3] != L"--record" || !Decimal(args[4], MaxRecords, selected) || !selected ||
+        (args.size() == 7 && (args[5] != L"--check-page" || !etl_profile::NormalizeDigest(args[6], expected)))) { return 2; }
+    try
+    {
+        return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] { return ReadFileLifetime(args[0], pin, selected, expected); }, true);
+    }
+    catch (const std::bad_alloc&) { return 2; }
 }
