@@ -4503,6 +4503,17 @@ directions for ready time. The comparison measures variation within each
 run's recorded conditions. A product regression across builds remains
 unverified. [Final Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46992202909)
 
+### Controlled delay before a directory rename
+
+The test varies the pause between sampling the two retained events and
+renaming the file. It reads the original QPC samples, decodes the four
+file opens with Microsoft TraceEvent and locates them against the issuer's
+blocked interval in Microsoft TraceProcessor CPU. Each run's clock frequency
+is used to check the paired differences and the remaining blocked time.
+Controls include a changed delay declaration, mixed workload settings and
+an owned wait that expires before the rename.
+[Usage](COMMAND_REFERENCE.md#measure-a-controlled-delay-before-a-directory-rename)
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory

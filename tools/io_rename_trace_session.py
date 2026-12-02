@@ -10,7 +10,7 @@ import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
 from io_rename_trace_evidence import (DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBJECT_READY_FLAGS,
-                                      OBJECT_READY_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf)
+                                      OBJECT_READY_SESSION, DELAY_SESSION, DELAY_READY_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf)
 from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
@@ -98,6 +98,11 @@ def capture(args):
     check(not with_stack or joint or api == "basic", "standalone ReadyThread stack comparison requires the basic notification API")
     check(api in ("basic", "extended"), "invalid notification API")
     check(1 <= args.wait_ms <= 30000 and args.slot in (1, 2), "invalid rename plan")
+    delay_ms = getattr(args, "rename_delay_ms", None)
+    if delay_ms is not None:
+        from io_rename_delay import record as record_delay, source as delay_source
+        check(with_objects, "a controlled rename delay requires retained directory events")
+        pause = delay_source(delay_ms)
     files, clock = WindowsFiles(), Windows()
     record = runpy.run_path(str(Path(__file__).with_name("measure-directory-rename.py")))["capture"]
     with ExitStack() as stack:
@@ -124,6 +129,11 @@ def capture(args):
             note.update(schema=OBJECT_SESSION if with_objects else RESULT_SESSION, terminal_source=terminal)
         if joint:
             note["schema"] = OBJECT_READY_SESSION
+        before_rename = None
+        if delay_ms is not None:
+            note.update(schema=DELAY_READY_SESSION if joint else DELAY_SESSION, rename_delay=pause)
+            def before_rename():
+                record_delay(pause, note["session_id"], clock.tick, lambda leaf: file_marker(files, clock, folder/leaf))
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
@@ -145,7 +155,7 @@ def capture(args):
             def sample_watches(folders):
                 note["watched_directories"] = [watched_directory(files, path) for path in folders]
             live, note["capture_sha256"], _ = record(plan, observe_directory=sample_directory,
-                                                     observe_watches=sample_watches if with_driver else None)
+                                                     observe_watches=sample_watches if with_driver else None, before_rename=before_rename)
             # The actual last Create in the ETL can attest to these exact original capture bytes.
             note["close_marker"] = file_marker(files, clock, folder/closing_leaf(note))
         finally:
@@ -164,5 +174,7 @@ def capture(args):
                 not note["open_marker"]["win32"] and not note["close_marker"]["win32"] and live["relation"] in MATCHED_RELATIONS)
     if with_objects:
         captured = captured and live["held_wait_objects"]["status"] == "both_dispatcher_events_observed"
+    if delay_ms is not None:
+        captured = captured and all(pause[k] and not pause[k]["win32"] for k in ("before_marker", "after_marker"))
     return dict(schema=PREFIX+"_receipt.v1", status="captured" if captured else "partial", session_sha256=pin,
                 owner_sha256=owner, rename_relation=live["relation"], start_win32=note["start_win32"]), int(not captured)

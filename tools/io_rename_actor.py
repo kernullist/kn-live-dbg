@@ -21,9 +21,10 @@ def snapshot(files, handle):
 
 
 class RenameActor:
-    def __init__(self, files, stack, directory, journal):
+    def __init__(self, files, stack, directory, journal, *, before_rename=None):
         self.files, self.journal = files, journal
         self.wait_objects = None
+        self.before_rename = before_rename
         token = uuid.uuid4().hex
         self.prior_slot = None
         self.new_name = "new-" + token
@@ -116,6 +117,8 @@ class RenameActor:
                     tid=self.tid(), handle=str(self.file), info_class=3, rename_info_hex=argument.raw.hex())
         if self.wait_objects is not None:
             self.wait_objects.before(plan, [line+b"\n" for line in complete])
+        if self.before_rename is not None:
+            self.before_rename()
         call["begin_ms"] = str(self.clock())
         call["begin_qpc"] = self.tick()
         try:

@@ -1897,6 +1897,40 @@ the session and owner, the command checks any declared ETL even when the
 native capture is missing. Exit 2 reports invalid inputs such as a bad
 source pin. [Validation](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
 
+#### Measure a controlled delay before a directory rename
+
+With `capture --wait-objects`, add `--rename-delay-ms MS` to mark a pause
+on the thread that will rename the file. The range is 0–30000 ms. The
+zero setting records the same two file markers and clock reads. The recorder
+opens both markers outside the watched directories, after sampling the
+retained events and before renaming the file. Its user-mode sampling loop
+pauses during the call. The independent kernel trace continues recording.
+
+Use the reader, workload settings and pinned CPU adapter from the preceding
+example. Choose fresh case directories and a new private report.
+
+```powershell
+$baseDir = '.\.build\rename-delay-baseline'
+$candidateDir = '.\.build\rename-delay-candidate'
+$b = python -I -B $tool capture @readerArgs @settings --directory $baseDir --rename-delay-ms 0 | ConvertFrom-Json
+$c = python -I -B $tool capture @readerArgs @settings --directory $candidateDir --rename-delay-ms 200 | ConvertFrom-Json
+$pair = @('--pair', $baseDir, $b.session_sha256, $candidateDir, $c.session_sha256)
+$treatment = @('--rename-delay-pair', '0', '200')
+$diff = python -I -B $tool compare @readerArgs @latency @pair @treatment --output .\.build\rename-delay-difference.json | ConvertFrom-Json
+python -I -B $tool compare @readerArgs @latency @pair @treatment --check-report $diff.report_sha256
+```
+
+`replay --wait-latency` also checks a single marked capture. Its result
+preserves the requested delay, the two observed call timestamps and both
+file-open records. A measured delay must fit between the issuer's switch-out
+and ReadyThread at every clock offset allowed by all four file markers.
+The comparison reports changes in the actual delay, the time between the
+marker opens and the blocked time outside the delay. Scheduling can extend
+the observed pause. If the issuer times out first, its wait cannot supply
+this attribution. Ordinary comparisons require equal delay settings. The
+explicit pair requires both recorded settings in the stated role order.
+[Validation](VALIDATION.md#controlled-delay-before-a-directory-rename)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

@@ -17,9 +17,13 @@ DRIVER_SESSION = PREFIX + "_driver_session.v2"
 RESULT_SESSION = PREFIX + "_directory_results_session.v1"
 OBJECT_SESSION = PREFIX + "_held_objects_session.v1"
 OBJECT_READY_SESSION = PREFIX + "_held_ready_session.v1"
+DELAY_SESSION = PREFIX + "_rename_delay_session.v1"
+DELAY_READY_SESSION = PREFIX + "_rename_delay_ready_session.v1"
+DELAY_SESSIONS = (DELAY_SESSION, DELAY_READY_SESSION)
+OBJECT_READY_SESSIONS = (OBJECT_READY_SESSION, DELAY_READY_SESSION)
 OBJECT_READY_FLAGS = DRIVER_FLAGS | STACK_FLAGS
-OBJECT_SESSIONS = (OBJECT_SESSION, OBJECT_READY_SESSION)
-READY_SESSIONS = (STACK_SESSION, OBJECT_READY_SESSION)
+OBJECT_SESSIONS = (OBJECT_SESSION, OBJECT_READY_SESSION, *DELAY_SESSIONS)
+READY_SESSIONS = (STACK_SESSION, *OBJECT_READY_SESSIONS)
 RESULT_SESSIONS = (RESULT_SESSION, *OBJECT_SESSIONS)
 DRIVER_SESSIONS = (DRIVER_SESSION, *RESULT_SESSIONS)
 OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
@@ -29,7 +33,7 @@ TRACE_FAILURE_FILES = frozenset((
     "measure-directory-rename-trace.py", "io_rename_trace_session.py", "measure-directory-rename.py", "measure-io-waits.py",
     "io_rename_trace_evidence.py", "io_rename_evidence.py", "io_rename_event_stack.py", "io_rename_driver.py",
     "io_rename_terminals.py", "io_wait_object_capture.py", "io_wait_objects.py", "io_rename_actor.py",
-    "etl_reader_process.py", "mutex_scheduler_session.py", "io_rename_wait_latency.py", "io_rename_wait_comparison.py",
+    "etl_reader_process.py", "mutex_scheduler_session.py", "io_rename_wait_latency.py", "io_rename_wait_comparison.py", "io_rename_delay.py",
 ))
 
 
@@ -42,6 +46,9 @@ def closing_leaf(note):
             data.append(note["driver_stack_win32"])
             if note["schema"] in RESULT_SESSIONS:
                 data.append(note["terminal_source"])
+                if note["schema"] in DELAY_SESSIONS:
+                    data.extend((note.get("ready_stack_win32"), note["rename_delay"]))
+                    return "end-" + sha(b"KnLiveDbg NTFS rename delay v1\0" + encoded(data))
                 if note["schema"] == OBJECT_READY_SESSION:
                     data.append(note["ready_stack_win32"])
                     return "end-" + sha(b"KnLiveDbg NTFS retained event ready stack v1\0" + encoded(data))
@@ -82,10 +89,11 @@ def validate_note(note):
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
            "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else "") +
            (" watched_directories notification_api" if with_driver else "") + (" driver_stack_win32" if note.get("schema") in DRIVER_SESSIONS else "") +
-           (" terminal_source" if results else ""),
+           (" terminal_source" if results else "") + (" rename_delay" if note.get("schema") in DELAY_SESSIONS else ""),
            "rename trace session")
     plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS,
-             RESULT_SESSION: DRIVER_FLAGS, OBJECT_SESSION: DRIVER_FLAGS, OBJECT_READY_SESSION: OBJECT_READY_FLAGS}
+             RESULT_SESSION: DRIVER_FLAGS, OBJECT_SESSION: DRIVER_FLAGS, OBJECT_READY_SESSION: OBJECT_READY_FLAGS,
+             DELAY_SESSION: DRIVER_FLAGS, DELAY_READY_SESSION: OBJECT_READY_FLAGS}
     check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
     if results:
         check(note["terminal_source"] in ("event", "port"), "invalid directory result source")
@@ -112,7 +120,7 @@ def validate_note(note):
     if with_stack and note["ready_stack_win32"] is not None:
         uint(note["ready_stack_win32"], 0xffffffff)
         check(not err, "stack collection configured without a session")
-    if note["schema"] == OBJECT_READY_SESSION:
+    if note["schema"] in OBJECT_READY_SESSIONS:
         check(note["ready_stack_win32"] == note["driver_stack_win32"], "combined stack setup results differ")
     if note["file_provider_win32"] is not None:
         uint(note["file_provider_win32"], 0xffffffff)
@@ -127,17 +135,23 @@ def validate_note(note):
                 uint(value, 0xffffffff)
     if note["directory_names"] is not None:
         source_names(note["directory_names"])
-    for key in ("open_marker", "close_marker"):
-        m = note[key]
-        if m is None:
-            continue
-        fields(m, "before_qpc after_qpc win32 names", "file open marker")
-        check(0 < decimal(m["before_qpc"]) <= decimal(m["after_qpc"]), "invalid marker time")
-        if uint(m["win32"], 0xffffffff):
-            check(m["names"] is None, "names after failed marker")
-        else:
-            source_names(m["names"])
+    for m in (note["open_marker"], note["close_marker"]):
+        validate_marker(m)
+    if note["schema"] in DELAY_SESSIONS:
+        from io_rename_delay import validate
+        validate(note["rename_delay"])
     return uid
+
+
+def validate_marker(marker):
+    if marker is None:
+        return
+    fields(marker, "before_qpc after_qpc win32 names", "file open marker")
+    check(0 < decimal(marker["before_qpc"]) <= decimal(marker["after_qpc"]), "invalid marker time")
+    if uint(marker["win32"], 0xffffffff):
+        check(marker["names"] is None, "names after failed marker")
+    else:
+        source_names(marker["names"])
 
 
 def context(package, pin, *, driver=False):
@@ -214,6 +228,28 @@ def basic_submissions(note, ctx, binding, index):
     return result
 
 
+def match_marker(note, index, marker, leaf):
+    if not marker or marker["win32"]:
+        return "file_marker_unavailable", None
+    names = source_names(marker["names"])
+    if not names or any(name.rpartition("\\")[2] != leaf for name, _ in names.values()):
+        return "file_marker_identity_conflict", None
+    directories = {form: path.rpartition("\\")[0] for form, (path, _) in names.items()}
+    hashes = {pair[1] for pair in names.values()}
+    matching = [r for r in index["records"] if r["event"]["opcode"] == 64 and
+                r["event"]["issuing_tid"] == note["actor_tid"] and r["open_path_sha256"] in hashes]
+    if len(matching) != 1:
+        return "file_marker_missing_or_ambiguous", None
+    row, = matching
+    if row["header_pid"] not in (note["actor_pid"], 0xffffffff) or row["header_tid"] not in (note["actor_tid"], 0xffffffff):
+        return "file_marker_emitter_conflict", None
+    tick = int(row["event"]["raw_timestamp"])
+    lo, hi = (int(marker[k]) for k in ("before_qpc", "after_qpc"))
+    if not lo <= tick <= hi:
+        return "file_marker_clock_conflict", None
+    return "matched", (row, directories, lo-tick, hi-tick)
+
+
 def anchor(note, ctx, index):
     if index["source_status"] != "read":
         return "directory_index_incomplete", None
@@ -225,27 +261,13 @@ def anchor(note, ctx, index):
     low, high = [], []
     directories = []
     for key, leaf in (("open_marker", "begin-"+note["session_id"]), ("close_marker", closing_leaf(note))):
-        marker = note[key]
-        if not marker or marker["win32"]:
-            return "file_marker_unavailable", None
-        names = source_names(marker["names"])
-        if not names or any(name.rpartition("\\")[2] != leaf for name, _ in names.values()):
-            return "file_marker_identity_conflict", None
-        directories.append({form: path.rpartition("\\")[0] for form, (path, _) in names.items()})
-        hashes = {pair[1] for pair in names.values()}
-        matching = [r for r in index["records"] if r["event"]["opcode"] == 64 and
-                    r["event"]["issuing_tid"] == note["actor_tid"] and r["open_path_sha256"] in hashes]
-        if len(matching) != 1:
-            return "file_marker_missing_or_ambiguous", None
-        row, = matching
-        if row["header_pid"] not in (note["actor_pid"], 0xffffffff) or row["header_tid"] not in (note["actor_tid"], 0xffffffff):
-            return "file_marker_emitter_conflict", None
-        tick = int(row["event"]["raw_timestamp"])
-        lo, hi = (int(marker[k]) for k in ("before_qpc", "after_qpc"))
-        if not lo <= tick <= hi:
-            return "file_marker_clock_conflict", None
-        low.append(lo-tick)
-        high.append(hi-tick)
+        reason, matched = match_marker(note, index, note[key], leaf)
+        if matched is None:
+            return reason, None
+        row, parents, lo, hi = matched
+        directories.append(parents)
+        low.append(lo)
+        high.append(hi)
         selected.append(row)
     start, end = (r["event"] for r in selected)
     if (directories[0] != directories[1] or start["logger_id"] != end["logger_id"] or start["record_ordinal"] >= end["record_ordinal"] or

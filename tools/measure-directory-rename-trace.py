@@ -131,6 +131,9 @@ def correlate(note, live, ctx, report, query, measure):
     report["run_relation"], report["run_evidence"] = relation, binding
     if binding is None:
         return relation
+    if "rename_delay" in report:
+        from io_rename_delay import match_markers
+        match_markers(note, index, binding, report["rename_delay"])
     if note["schema"] in proof.DRIVER_SESSIONS:
         from io_rename_driver import compare
         report["driver_notifications"] = compare(note, ctx, binding, index, query, terminals="driver_terminals" in report)
@@ -181,7 +184,7 @@ def correlate(note, live, ctx, report, query, measure):
             check(page["schema"] == "kn.etl_ready_stack.v1" and page["requested_ready_record"] == ordinal,
                   "wrong ReadyThread stack page")
             report["wait_stack"] = proof.stack_at_wait(page, wake["span"], ctx, report.get("kernel_manifest_request"))
-            if note["schema"] == proof.OBJECT_READY_SESSION:
+            if note["schema"] in proof.OBJECT_READY_SESSIONS:
                 report["wait_stack"]["source_cpu_context"] = page["source_cpu_context"]
     status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)
@@ -233,7 +236,7 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                       run_relation=None, run_evidence=None, index_reader=None, index_coverage=None, scheduler_readers=[],
                       kernel_wait=None, directory_notifications=[], directory_readers=[], kernel_request=None,
                       completion_and_ready_context=None, kernel_dispatcher_object=None, kernel_signaling_thread=None)
-        joint = note["schema"] == proof.OBJECT_READY_SESSION
+        joint = note["schema"] in proof.OBJECT_READY_SESSIONS
         if note["schema"] in proof.READY_SESSIONS:
             report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
                           wait_stack_reader=None, wait_stack=None)
@@ -270,6 +273,10 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                 runtime = etl_traceprocessor.admit(args.wait_latency, runtime_dir, files, stack, parents, cpu=True)
             report.update(schema=proof.PREFIX+"_held_wait_latency.v1", latency_adapter=runtime[2],
                           wait_latency=dict(status="original_capture_unavailable", native_reader=None, native_page=None, sdk_query=None, interval=None))
+        delayed = note["schema"] in proof.DELAY_SESSIONS
+        if delayed:
+            from io_rename_delay import observation as delay_observation
+            report.update(schema=proof.PREFIX+"_rename_delay.v1", rename_delay=delay_observation(note["rename_delay"]))
         reason = "rename_capture_missing"
         ctx = None
         admitted_trace = missing_trace = None
@@ -335,6 +342,9 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                     if args.wait_latency and target is report:
                         from io_rename_wait_latency import measure as measure_latency
                         target["wait_latency"] = measure_latency(ctx, target, runtime, path, source_pin, length, query, work, files)
+                        if delayed:
+                            from io_rename_delay import locate
+                            locate(note, ctx, target)
                     return relation
                 reason = compare(etl, pin, size, report)
                 if args.stack_build_etl and report["wait_stack"]:
@@ -381,6 +391,9 @@ def observation(args, folder, file_pin, *, latency_runtime=None, source_stack=No
                 matched = matched and report["event_ready_functions"] is not None
         if args.wait_latency:
             matched = matched and report["wait_latency"]["status"] == "measured"
+        if delayed:
+            expected_delay = "verified_in_blocked_interval" if args.wait_latency else "markers_matched"
+            matched = matched and report["rename_delay"]["status"] == expected_delay
         yield report, matched, note, ctx
 
 
@@ -414,8 +427,10 @@ def replay(args, folder):
         receipt["completion_port_status"] = (report["directory_results"] or {}).get("port_status")
     if note["schema"] in proof.OBJECT_SESSIONS:
         receipt["held_wait_object_status"] = (report["held_wait_objects"] or {}).get("status")
-    if note["schema"] == proof.OBJECT_READY_SESSION:
+    if note["schema"] in proof.OBJECT_READY_SESSIONS:
         receipt["event_ready_stack_observed"] = report["event_ready_stack"] is not None
+    if "rename_delay" in report:
+        receipt["rename_delay_status"] = report["rename_delay"]["status"]
     if args.wait_latency:
         receipt["wait_latency_status"] = report["wait_latency"]["status"]
     return receipt, int(not matched or state == "mismatch")
@@ -425,6 +440,10 @@ def compare_runs(args):
     import etl_traceprocessor
     import io_rename_wait_comparison as comparison
     check(1 <= len(args.pair) <= comparison.MAX_PAIRS, "invalid number of directory wait pairs")
+    delay_plan = getattr(args, "rename_delay_pair", None)
+    if delay_plan is not None:
+        from io_rename_delay import MAX_MS
+        check(all(0 <= ms <= MAX_MS for ms in delay_plan), "invalid rename delay pair")
     check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
     selections = [(local_path(b), digest(bp.lower()), local_path(c), digest(cp.lower())) for b, bp, c, cp in args.pair]
     exe, exe_pin = local_path(args.exe), digest(args.exe_sha256.lower())
@@ -459,15 +478,24 @@ def compare_runs(args):
                     unavailable = dict(status="original_unavailable", missing_original=error.role, session_sha256=pin)
                     if error.note is not None:
                         unavailable.update({k: error.note[k] for k in ("owner_sha256", "etl_sha256", "capture_sha256", "start_win32")})
+                        if error.note["schema"] in proof.DELAY_SESSIONS:
+                            from io_rename_delay import observation as delay_observation
+                            unavailable["rename_delay"] = delay_observation(error.note["rename_delay"])
+                            unavailable["rename_delay"]["status"] = "original_unavailable"
                     unavailable.update(error.source_pins)
                     sides[selection] = unavailable
             return sides[selection]
 
         pairs = [(read(b, bp), read(c, cp)) for b, bp, c, cp in selections]
-        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2], **comparison.summarize(pairs))
+        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2], **comparison.summarize(pairs, delay_plan))
+        marked = delay_plan is not None or any("rename_delay" in arm for pair in pairs for arm in pair)
+        if marked:
+            report.update(schema=proof.PREFIX+"_rename_delay_comparison.v1", rename_delay_pair_ms=delay_plan)
         state, pin = write_comparison(args, report)
     receipt = dict(schema=proof.PREFIX+"_wait_comparison_receipt.v1", status=state, report_sha256=pin,
                    planned_pairs=report["planned_pairs"], compared_pairs=report["compared_pairs"])
+    if marked:
+        receipt.update(schema=proof.PREFIX+"_rename_delay_comparison_receipt.v1", rename_delay_pair_ms=delay_plan)
     return receipt, int(state == "mismatch" or report["compared_pairs"] != report["planned_pairs"])
 
 
@@ -529,8 +557,12 @@ def main():
     new.add_argument("--terminal-source", choices=("event", "port"),
                      help="retain the two terminal OVERLAPPED results, optionally checking a private completion port")
     new.add_argument("--wait-ms", type=int, default=1200)
+    new.add_argument("--rename-delay-ms", type=int, metavar="MS",
+                     help="mark and time a controlled 0..30000 ms pause before the owned rename with --wait-objects")
     saved.add_argument("--session-sha256", required=True)
     paired.add_argument("--pair", nargs=4, action="append", required=True, metavar=("BASE_DIR", "BASE_SESSION_SHA", "CAND_DIR", "CAND_SESSION_SHA"))
+    paired.add_argument("--rename-delay-pair", nargs=2, type=int, metavar=("BASE_MS", "CAND_MS"),
+                        help="compare two explicitly marked delay settings with all other recorded controls matched")
     paired.set_defaults(driver_terminals=False, stack_image=(), stack_pdb=(), stack_build_etl=None)
     for sub in (saved, paired):
         sub.add_argument("--wait-latency", nargs=2, required=sub is paired, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
