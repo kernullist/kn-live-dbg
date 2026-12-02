@@ -1575,6 +1575,12 @@ and pending intervals in QPC ticks. A hash mismatch, mixed capture or broken
 page cursor fails the command. The user-mode protocol and replay tests run
 through `tools/validate-pending-io-trace.ps1`. [Evidence and identity rules](ARCHITECTURE.md#cooperative-kernel-io-request-lifetimes)
 
+Use a separate file for redirected reports and diagnostics. When a named
+input and either output stream refer to the same file, the replayer exits
+2 silently. This also covers hard links, help and argument errors. A shell
+can truncate a destination with `>` before Python starts. A disconnected
+report pipe returns exit 1.
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`

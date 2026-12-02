@@ -1552,6 +1552,11 @@ the lower layer has a result. Host and boot provenance, IRP allocation
 history, user completion and joins to other providers require independent
 evidence. [Capture and replay the fixture](COMMAND_REFERENCE.md#capture-a-cooperative-kernel-io-trace)
 
+The replay CLI compares the file identities of its input and redirected
+output streams. It checks again on the opened input handle and holds that
+handle while emitting the report. Help and usage also check their operands
+before writing. [Replay validation](VALIDATION.md#preserving-kernel-io-pages-during-replay)
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a

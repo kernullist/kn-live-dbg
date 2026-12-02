@@ -1,10 +1,14 @@
 """Decode retained pages from one opted-in cooperative pending-I/O connection."""
 import argparse
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import struct
+import sys
 import uuid
 
 MAGIC, VERSION, CAPACITY, PAGE_ROWS = 0x54494E4B, 1, 128, 8
@@ -231,18 +235,82 @@ def replay(raw, expected_hash):
                 for request, rows in requests.items()])
 
 
+def outputs_safe(operands, opened=None):
+    try:
+        sinks = [os.fstat(stream.fileno()) for stream in (sys.stdout, sys.stderr)
+                 if stream is not None and type(stream) is not io.StringIO]
+        regular = [sink for sink in sinks if stat.S_ISREG(sink.st_mode)]
+        if not regular:
+            return True
+        if opened is not None:
+            current = os.fstat(opened.fileno())
+            if any(os.path.samestat(current, sink) for sink in regular):
+                return False
+        for operand in operands:
+            try:
+                info = os.stat(operand)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if any(os.path.samestat(info, sink) for sink in regular):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def write_text(value, stream):
+    if stream is None:
+        raise ValueError('output stream is unavailable')
+    try:
+        if stream.write(value) != len(value):
+            raise OSError('incomplete replay output')
+        stream.flush()
+    except OSError:
+        # The interpreter flushes standard streams again at shutdown.
+        with open(os.devnull, 'wb') as discard:
+            os.dup2(discard.fileno(), stream.fileno())
+        raise
+
+
+class ReplayArguments(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        # Help and usage can be emitted before argparse identifies the pages.
+        if not outputs_safe(sys.argv[1:]):
+            self.exit(2)
+        if message:
+            try:
+                write_text(message, file if file is not None else sys.stderr)
+            except (OSError, ValueError):
+                self.exit(1)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReplayArguments(description=__doc__)
     parser.add_argument('pages', type=Path)
     parser.add_argument('--sha256', required=True)
     args = parser.parse_args()
+    source = (args.pages,)
+    if not outputs_safe(source):
+        return 2
     try:
         with args.pages.open('rb') as stream:
+            if not outputs_safe(source, stream):
+                return 2
             data = stream.read(MAX_PAGES * PAGE_BYTES + 1)
-        print(json.dumps(replay(data, args.sha256), indent=2))
+            report = json.dumps(replay(data, args.sha256), indent=2)
+            if not outputs_safe(source, stream):
+                return 2
+            write_text(report + '\n', sys.stdout)
     except (OSError, ValueError) as error:
-        parser.exit(1, f'{parser.prog}: {error}\n')
+        if not outputs_safe(source):
+            return 2
+        try:
+            write_text(f'{parser.prog}: {error}\n', sys.stderr)
+        except (OSError, ValueError):
+            pass
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

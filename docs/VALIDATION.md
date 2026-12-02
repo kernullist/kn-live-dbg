@@ -4108,6 +4108,27 @@ fixture service was absent. Actual callback delivery, upper detach during
 the lower pending interval, and the trace allocation and message ledgers
 after unload still require an elevated test host. [Live acceptance checks](MANUAL_TEST_CHECKLIST.md#pending-io-and-runner-failure-validation)
 
+### Preserving kernel I/O pages during replay
+
+On 2026-12-02 the previous CLI appended 258 bytes of help text and 54 bytes
+of digest-error text to separate disposable controls through a hard link.
+The updated CLI preserved the original bytes in all 20 combinations of
+source name or hard link, stdout or stderr, and five argument forms.
+A separate test changed which file the open returned after the pathname
+check. Another changed the resolution of a relative operand after decoding.
+The opened-handle and pre-output checks caught both collisions.
+
+The MSVC host fixture produced 1,944 bytes for two request generations.
+Its 8,506-byte report matched the previous CLI output exactly. Help output,
+usage errors and pin errors also matched when sent to separate destinations.
+When the output pipe closed, both report sizes returned exit 1. Help and
+usage on a closed pipe returned the same write failure. All 17 tests passed
+with the Release and AddressSanitizer user-mode fixtures. The sanitizer run
+used `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`. The live Filter Manager
+runner exited 2 at its elevation check before creating its output directory.
+Callback delivery and unload remain pending on an elevated test host.
+[Replay procedure](COMMAND_REFERENCE.md#capture-a-cooperative-kernel-io-trace)
+
 ## WHEA event XML comparison, 2026-11-22
 
 The x64 Release controller had SHA-256

@@ -1,8 +1,11 @@
 """Independent wire and lifecycle expectations for the fixture ring and retained page decoder."""
 import argparse
+from contextlib import chdir
 import ctypes
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -143,6 +146,108 @@ class Trace(unittest.TestCase):
             path.write_bytes(self.native[:-1])
             fail = subprocess.run(cmd + [digest(self.native)], capture_output=True, timeout=10)
             self.assertIn(b'SHA-256 mismatch', fail.stderr)
+
+    def test_cli_refuses_output_to_the_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, link = root / '--original pages', root / 'output alias'
+            source.write_bytes(self.native)
+            os.link(source, link)
+            pin = digest(self.native)
+            command = [sys.executable, '-I', '-B', REPLAY.resolve()]
+            cases = (['--sha256', pin, '--', source.name], ['--help', source.name],
+                     [source, '--help'], [source, '--sha256'], [source, '--sha256', '0'*64])
+            for target in (source, link):
+                for channel in ('stdout', 'stderr'):
+                    for args in cases:
+                        with self.subTest(target=target.name, channel=channel, args=args[:1]), target.open('ab') as sink:
+                            streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            streams[channel] = sink
+                            run = subprocess.run(command+args, cwd=root, timeout=10, **streams)
+                            self.assertEqual(run.returncode, 2)
+                            self.assertFalse(run.stdout or run.stderr)
+                        self.assertEqual(source.read_bytes(), self.native)
+
+    def test_cli_accepts_distinct_output_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'pending pages'
+            source.write_bytes(self.native)
+            pin = digest(self.native)
+            command = [sys.executable, '-I', '-B', REPLAY.resolve(), source, '--sha256', pin]
+            expected = subprocess.check_output(command, cwd=root, timeout=10)
+            self.assertEqual(json.loads(expected), decode(self.native))
+            # The digest operand can also be the name of an independent report.
+            report = root / pin
+            with report.open('wb') as out:
+                run = subprocess.run(command, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=10)
+            self.assertEqual(run.returncode, 0)
+            self.assertEqual(report.read_bytes(), expected)
+            self.assertEqual(source.read_bytes(), self.native)
+            buffer = io.StringIO()
+            with (patch.object(sys, 'stdout', buffer), patch.object(sys, 'stderr', io.StringIO()),
+                  patch.object(sys, 'argv', [str(REPLAY), str(source), '--sha256', pin])):
+                self.assertEqual(T['main'](), 0)
+            self.assertEqual(json.loads(buffer.getvalue()), decode(self.native))
+
+    def test_cli_reports_a_disconnected_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'pending pages'
+            for raw in (page(0, 0, []), self.native):
+                source.write_bytes(raw)
+                command = [sys.executable, '-I', '-B', REPLAY.resolve(), source, '--sha256', digest(raw)]
+                for shared in (False, True):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    with os.fdopen(writer, 'wb') as sink:
+                        run = subprocess.run(command, stdout=sink, stderr=subprocess.STDOUT if shared else subprocess.PIPE, timeout=10)
+                    self.assertEqual(run.returncode, 1)
+                    if not shared:
+                        self.assertTrue(run.stderr)
+                        self.assertNotIn(b'Exception ignored', run.stderr)
+                        self.assertNotIn(b'Traceback', run.stderr)
+                    self.assertEqual(source.read_bytes(), raw)
+            for args, channel in ((['--help'], 'stdout'), ([], 'stderr')):
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, 'wb') as sink:
+                    streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    streams[channel] = sink
+                    run = subprocess.run([sys.executable, '-I', '-B', REPLAY.resolve(), *args], timeout=10, **streams)
+                self.assertEqual(run.returncode, 1)
+                self.assertFalse(run.stdout or run.stderr)
+
+    def test_cli_rechecks_its_opened_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, replacement = [Path(folder) / name for name in ('operand', 'replacement')]
+            source.write_bytes(self.native)
+            replacement.write_bytes(self.native)
+            # The pathname lookup and the subsequent open see different files.
+            with replacement.open('ab') as sink, replacement.open('rb') as actual:
+                with (patch.object(sys, 'stdout', sink), patch.object(Path, 'open', return_value=actual),
+                      patch.object(sys, 'argv', [str(REPLAY), str(source), '--sha256', digest(self.native)])):
+                    self.assertEqual(T['main'](), 2)
+            self.assertEqual(replacement.read_bytes(), self.native)
+
+    def test_cli_rechecks_the_operand_before_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = [Path(folder) / name for name in ('first', 'second')]
+            first.mkdir()
+            second.mkdir()
+            for location in (first, second):
+                (location / 'pages').write_bytes(self.native)
+            original_replay = T['replay']
+
+            def change_directory(raw, pin):
+                report = original_replay(raw, pin)
+                os.chdir(second)
+                return report
+
+            with chdir(first), (second / 'pages').open('a', encoding='utf-8') as sink:
+                with (patch.object(sys, 'stdout', sink), patch.dict(T['main'].__globals__, replay=change_directory),
+                      patch.object(sys, 'argv', [str(REPLAY), 'pages', '--sha256', digest(self.native)])):
+                    self.assertEqual(T['main'](), 2)
+            self.assertEqual((second / 'pages').read_bytes(), self.native)
 
     def test_explicit_status_and_retirement(self):
         for kinds in ([1, 2], [1, 2, 11], [1, 3, 5], [1, 3, 8, 9], [1, 2, 4], [1, 3, 5, 6, 11]):

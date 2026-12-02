@@ -904,6 +904,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 공개 이벤트가 충분하지 않은 세부 경로는 소유 fixture·정식 필터 또는 승인된 lab backend로 확장한다. raw dispatch pointer 교체를 일반 센서의 필수 경로로 삼지 않는다.
 
+협력형 미니필터의 요청 기록은 연결별 캡처 ID와 요청 세대로 구분하며, 원본 페이지의 해시와 이벤트 바이트 위치로 재생한다. 오프라인 재생기는 출력이 원본과 같은 파일을 가리키면 쓰기 전에 종료한다. Windows 사용자 모드 fixture에서 하드링크와 파일을 여는 도중 대상이 달라진 경우를 검증했다. [원본 페이지 보존 검증](VALIDATION.md#preserving-kernel-io-pages-during-replay)
+
 ### 17.2. wait graph
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
