@@ -1709,11 +1709,12 @@ ReadyThread events on the owned session. Replay selects the issuing
 thread's switch-out, ready event and switch-in inside the recorded wait.
 `wait_stack` gives the matching StackWalk records and the selected
 manifest completion's order relative to ReadyThread. A positive
-`ready_minus_completion_qpc` places completion first. Check
+`ready_minus_completion_qpc` means the completion has an earlier QPC. Check
 `ready_stack_win32` for the collection result and `wait_stack_reader`
 for the reader receipt. In this mode exit 0 requires both a qualified
-manifest request and one attributed inline stack. Multiple candidates
-remain in the private comparison with exit 1.
+manifest request and one attributed inline stack. A QPC tie leaves their
+order undetermined. Multiple stack candidates or a conflict between
+record order and QPC remain in the private comparison with exit 1.
 [ReadyThread stack fields](TRACE_IMPORT.md#recorded-stack-at-a-readythread-event)
 
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime

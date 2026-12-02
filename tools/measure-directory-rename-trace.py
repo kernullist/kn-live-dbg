@@ -192,8 +192,10 @@ def replay(args, folder):
         data = encoded(report)
         matched = reason == "kernel_wait_and_request_observed"
         if note["schema"] == proof.STACK_SESSION:
-            matched = ((report.get("kernel_manifest_request") or {}).get("status") == "completed_directory_notification" and
-                       (report["wait_stack"] or {}).get("status") == "matched_inline_stack")
+            witness = report["wait_stack"] or {}
+            completion = witness.get("manifest_completion") or {}
+            matched = (witness.get("status") == "matched_inline_stack" and
+                       completion.get("order") in ("completion_before_ready", "completion_after_ready", "same_qpc"))
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:

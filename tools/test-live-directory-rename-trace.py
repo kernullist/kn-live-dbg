@@ -174,6 +174,23 @@ def check_terminal_assignment():
     require(not matched(), "different manifest issue payload accepted")
 
 
+def check_completion_order():
+    span = dict(switch_out=10, ready=20, switch_in=30, logger=2, qpc=["101", "199"], dispatch_qpc="300")
+    def edge(key, tick):
+        return dict(record_ordinal=span[key], raw_timestamp=str(tick), logger_id=2, payload_tid=7)
+    ready = edge("ready", 200)
+    page = dict(status="read", selected_ready=ready, requested_ready_record=20, relationship={},
+                target_dispatch=dict(relation="waiting_ready_switch_in", switch_out=edge("switch_out", 100), switch_in=edge("switch_in", 300)),
+                ready_stack=dict(trigger_record=20, stack_relation="no_matching_inline_stack"))
+    for ordinal, tick, order, delta in ((18, 190, "completion_before_ready", "10"), (21, 203, "completion_after_ready", "-3"),
+                                        (19, 200, "same_qpc", "0"), (22, 195, "order_conflict", "5")):
+        end = dict(record_ordinal=ordinal, logger_id=2, raw_timestamp=str(tick), payload_sha256="ab"*32)
+        packets = dict(status="completed_directory_notification", selected_generation=2, requests=[dict(generation=2, completion=end)])
+        observed = stack_at_wait(page, span, dict(issuer=dict(tid=7)), packets)["manifest_completion"]
+        require((observed["order"], observed["ready_minus_completion_qpc"], observed["record_ordinal"]) == (order, delta, ordinal),
+                "manifest completion ordering or signed distance changed")
+
+
 def check_typed(typed, etl, note, ctx, index, report):
     raw = run([typed, etl, "--rename-threads", str(ctx["issuer"]["tid"]), str(note["actor_tid"])])
     rows = [json.loads(line) for line in raw.splitlines()]
@@ -229,12 +246,20 @@ def check_wait_stack(exe, typed, etl, note, ctx, report):
     require(page["ready_stack"] == stack and page["selected_ready"] == ready, "standalone stack evidence differs")
     packets = report["kernel_manifest_request"]
     terminal = evidence["manifest_completion"]
-    require(terminal and terminal["generation"] == ctx["selected_generation"] and
+    require(packets["status"] == "completed_directory_notification" and terminal and terminal["generation"] == ctx["selected_generation"],
+            "missing selected manifest completion")
+    end, = [r["completion"] for r in packets["requests"] if r["generation"] == ctx["selected_generation"]]
+    require(all(terminal[k] == end[k] for k in ("payload_sha256", "record_ordinal", "raw_timestamp")) and
+            int(terminal["ready_minus_completion_qpc"]) == int(ready["raw_timestamp"])-int(end["raw_timestamp"]) and
             terminal["order"] in ("completion_before_ready", "completion_after_ready", "same_qpc"),
             "missing selected manifest completion or contradictory ordering")
-    print("independent stack payloads", len(rows), "mapped frames", sum(f["image"] is not None for r in rows for f in r["frames"]),
+    images = [f["image"] for r in rows for f in r["frames"] if f["image"]]
+    leaves = [(image["leaf"] or "").lower() for image in images]
+    print("independent stack payloads", len(rows), "mapped frames", len(images),
           "stack context matches rename caller", evidence["stack_context_matches_rename_caller"],
           "selected manifest end", terminal["order"], "ready minus end QPC", terminal["ready_minus_completion_qpc"], flush=True)
+    print("mapped ntoskrnl frames", leaves.count("ntoskrnl.exe"), "ntfs frames", leaves.count("ntfs.sys"),
+          "frames with paired build records", sum(image["build_relation"] == "paired_merge_build" for image in images), flush=True)
     require(stack_at_wait(dict(page, status="partial"), span, ctx, packets)["stack"] is None, "partial source accepted")
     for changed in (dict(span, logger=span["logger"]+1), dict(span, switch_in=span["switch_in"]+1),
                     dict(span, qpc=[span["qpc"][0], span["qpc"][0]])):
@@ -252,6 +277,8 @@ def trial(base, slot, exe, typed, denied, check_coverage, api, record_stack=Fals
     note_path = folder/"session.json"
     note = json.loads(note_path.read_bytes())
     counters = note["cleanup"] or {}
+    if record_stack:
+        print("ReadyThread stack configuration Win32", note["ready_stack_win32"], flush=True)
     print("API", api, "slot", slot, "start Win32", note["start_win32"], "final query Win32",
           counters.get("final_query_win32"), "rename", receipt["rename_relation"], flush=True)
     print("capture status", receipt["status"], "ETL retained", note["etl_sha256"] is not None,
@@ -268,7 +295,13 @@ def trial(base, slot, exe, typed, denied, check_coverage, api, record_stack=Fals
     schema = "kn.io_basic_rename_trace_comparison.v1" if api == "basic" else "kn.io_rename_trace_comparison.v1"
     require(report["schema"] == ("kn.io_rename_trace_ready_stack_comparison.v1" if record_stack else schema), "unexpected trace comparison schema")
     require(wrote["report_sha256"] == pin(output) and report["request_generation"] == slot, "wrong original report")
-    checked = json.loads(run([*query, "--check-report", wrote["report_sha256"]], (0, 1)))
+    codes = (0, 1)
+    if record_stack:
+        witness = report["wait_stack"] or {}
+        end = witness.get("manifest_completion") or {}
+        codes = (0,) if witness.get("status") == "matched_inline_stack" and end.get("order") in (
+            "completion_before_ready", "completion_after_ready", "same_qpc") else (1,)
+    checked = json.loads(run([*query, "--check-report", wrote["report_sha256"]], codes))
     require(checked["status"] == "matched" and report["kernel_signaling_thread"] is None and report["kernel_dispatcher_object"] is None,
             "replay or unsupported kernel identity")
     check_output_controls(cli, folder, query, output, wrote)
@@ -470,6 +503,7 @@ def main():
     args = p.parse_args()
     check_submission_boundaries()
     check_terminal_assignment()
+    check_completion_order()
     exe = args.exe.resolve(strict=True)
     typed = args.typed.resolve(strict=True) if args.typed else None
     if args.reference_etl:

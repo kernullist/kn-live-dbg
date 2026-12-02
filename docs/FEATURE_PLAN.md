@@ -152,6 +152,11 @@ with 168 bytes and the other was canceled. Gate 2 still needs the kernel
 dispatcher object, the signaling routine and an observed extended-API
 notification packet. [API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
+Two further basic-API traces captured the stack at the issuing thread's
+ReadyThread. Each had 24 mapped frames and the rename caller's PID and TID.
+The successful notification completed 16 and 14 QPC ticks before the
+respective ReadyThread events. [Controlled wait stacks](VALIDATION.md#readythread-stacks-in-controlled-directory-waits)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

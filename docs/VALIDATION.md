@@ -4122,6 +4122,37 @@ Fifteen native reader replies, including errors and exit codes, also
 matched the previous binary. The local Windows 11 token returned Win32 5
 at session start.
 
+### ReadyThread stacks in controlled directory waits
+
+On Windows Server 2025, two basic directory-notification trials selected
+opposite directories. In each trial the renamed directory's request
+completed with 168 bytes, the other request was canceled, and the issuing
+thread switched from Waiting to ready and then ran again. The selected
+ReadyThread was the only trigger at its QPC on the logger. Microsoft
+TraceEvent independently reproduced the stack payload digest, CPU,
+PID, TID, timestamp, byte length and frame count. The native reader
+mapped all 24 frames in each trial to recorded image ranges.
+[Windows Server run on 2026-12-02 UTC](https://github.com/kernullist/kn-live-dbg/actions/runs/46920663213)
+
+| Renamed directory | Inline stacks in the trace | Stacks at selected ReadyThread | Frames | QPC ticks from successful manifest OperationEnd to ReadyThread | ETL buffers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 5,180 | 1 | 24 | 16 | 101 |
+| Second | 3,805 | 1 | 24 | 14 | 140 |
+
+Both stacks carried the rename caller's PID and TID. Both sessions stopped
+with zero lost events and file buffers, and the final queries returned
+4201. Pinned replay reproduced the reports. Combining the ETL and capture
+from different trials withheld the stack. These runs identify the
+execution context at ReadyThread. The kernel event object and the exact
+routine that signaled it remain open.
+
+The archived TaskbarLatency comparison also reproduced a single stack
+and two candidates of four and 24 frames at one trigger time. A different
+target TID yielded no independent result. Locally, Windows denied the
+kernel-session start with Win32 5 in both directory slots. Both application
+notifications completed and the private reports contained no stack.
+[Stack acquisition and replay](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

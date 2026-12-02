@@ -966,6 +966,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 
 Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레드가 Waiting으로 전환했고, 이름 변경 호출이 시작된 뒤 준비 상태를 거쳐 대기 반환 전에 다시 실행됐다. ETW와 Microsoft TraceEvent가 두 슬롯의 스케줄 전이에 일치했다. 신호된 커널 디스패처 객체와 신호를 발생시킨 실행 주체는 Gate 2에 남는다. [두 슬롯의 커널 기록 대조](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
 
+기본 통지 대기 두 건에서 ReadyThread의 스택이 하나씩 기록됐다. 각각 24프레임이 이미지 범위에 매핑됐고, 스택에 기록된 PID·TID는 이름을 바꾼 스레드와 일치했다. 선택된 요청의 manifest 완료가 ReadyThread보다 각각 16·14 QPC 틱 앞섰다. 두 실행에서 신호된 커널 객체와 신호 루틴의 이름은 미확인이다. [원본 스택 대조 결과](VALIDATION.md#readythread-stacks-in-controlled-directory-waits)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
