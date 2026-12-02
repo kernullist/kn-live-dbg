@@ -1082,6 +1082,8 @@ processor, and the incoming wait-time field. They also retain all 28 bytes in
 `raw_payload_hex`. The remaining named payload fields are null. Pages list v5
 in `versions` or `switch_versions` when the file contains a decoded v5 record.
 Other payload lengths and a 32-bit v5 header count as unsupported.
+The live comparison uses Microsoft's typed CSwitch accessors to check the
+named fields against the original callback coordinates. [TraceEvent CSwitch parser](https://github.com/microsoft/perfview/blob/v3.2.6/src/TraceEvent/Parsers/KernelTraceEventParser.cs#L4188-L4209) · [Windows validation](VALIDATION.md#named-mutex-waits-in-a-live-kernel-trace)
 
 `decoded_switches` and `unsupported_switch_records` count the supported
 and unsupported records for this provider and opcode. A valid trace with

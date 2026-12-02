@@ -28,17 +28,29 @@ intact after checking its mode. The previous reader and the new reader
 returned byte-identical results for 18 existing native ETL pages and 20
 mutex journal comparisons.
 Data-only tests exercised matching and conflicting launch evidence, reused
-TIDs, retried calls and uncertain clock offsets. An end-to-end positive
-comparison for the same live mutex run still requires a host that can
-record those kernel events. [Collector and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
+TIDs, retried calls and uncertain clock offsets. [Collector and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
+
+### Named mutex waits in a live kernel trace
+
+On 2026-12-02, two fresh Windows Server 2025 build 26100 jobs ran commit
+`20dd429`. Each captured a timed mutex retry between two owned processes.
+A named intersection required both WCT queries to identify the expected mutex and owner within
+the respective thread's Waiting-to-Ready interval. In each capture the two
+witnessed pairs of wait calls belonged to separate attempts.
+
+| Windows run | ETL buffers | CSwitch v5 records | Scheduler intersections | Intersections with both mutexes witnessed | Foreign matches |
+|---|---:|---:|---:|---:|---:|
+| [First capture](https://github.com/kernullist/kn-live-dbg/actions/runs/46781201496) | 36 | 8,454 | 11 | 2 | 0 |
+| [Repeat capture](https://github.com/kernullist/kn-live-dbg/actions/runs/46782233553) | 35 | 7,301 | 11 | 2 | 0 |
 
 The manually dispatched **Live Windows mutex comparison** builds the x64
 Release reader, a TDH test reader and a locked Microsoft TraceEvent test
-reader. It captures a fresh mutex retry on a Windows runner. The test rechecks both launches, lifetime
-boundaries, clock offsets, scheduler events and WCT names against their
-original records. A second mutex workload tests whether a different run
-can be attributed to the first trace. The test requires a positive match
-in the first run, an empty comparison for the second, and a closed logger.
+reader. It captures a fresh mutex retry on a Windows runner. The test
+rechecks both launches, lifetime boundaries, clock offsets, scheduler events
+and WCT names against their original records. A second mutex workload tests whether a different run
+can be attributed to the first trace. The test also checks zero lost events
+and buffers, retirement of the six participant and collector processes from
+the two workloads, and a final session query of 4201 (instance absent).
 Only counts and test status go to the job log. The ETL and journals stay
 in the temporary test directory through replay.
 [Workflow](../.github/workflows/live-mutex-scheduler.yml) · [Live comparison test](../tools/test-live-mutex-scheduler.py)
@@ -48,8 +60,11 @@ two runs found 6,542 and 8,034 unsupported switches. The second capture containe
 only CSwitch v5 with 28-byte payloads. TDH returned none of the twelve named
 properties for its eight samples. The v5 check joins typed TraceEvent rows to
 original callbacks by QPC, CPU and descriptor version, compares the first 64
-native switch rows, and verifies their complete payload bytes. ReadyThread and
-lifetime properties still come from TDH. [Observed v5 descriptors](https://github.com/kernullist/kn-live-dbg/actions/runs/46777365284)
+native switch rows, and verifies their complete payload bytes. TDH supplies
+ReadyThread and lifetime properties. Across two archived v4 ETLs the typed
+reader and TDH independently agreed on 62,025 and 168,474 switches, including
+the outgoing state and wait reason. Twenty earlier native ETL pages replayed
+byte-for-byte. [Observed v5 descriptors](https://github.com/kernullist/kn-live-dbg/actions/runs/46777365284)
 
 ## Cooperative mutex waits on Windows
 

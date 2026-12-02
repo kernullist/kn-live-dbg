@@ -918,7 +918,9 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 소유자가 뮤텍스를 해제한 뒤 제3의 스레드가 넘겨받아 종료하는 경우도 검증했다. 이때 대기자의 `WAIT_ABANDONED` 반환값만으로 마지막 소유자를 특정할 수 없다. [Windows 실측 결과](VALIDATION.md#cooperative-mutex-waits-on-windows)
 
-커널 ETL에서는 Waiting 상태로 CPU에서 내려간 시각부터 ReadyThread 이벤트까지를 계산하고, 두 스레드 세대의 구간을 대조한다. 보관된 실제 ETL에서 동시에 차단된 10개 구간의 양 끝과 원본 레코드를 Windows TDH로 검증했다. 같은 실행의 뮤텍스로 귀속할 때는 두 프로세스의 시작 명령 해시, 스레드 수명, 시계 오차 범위와 각 구간 안의 WCT 관측을 추가로 요구한다. 현재 호스트에서는 시스템 추적 시작이 접근 거부로 끝났다. 같은 뮤텍스 실행에서의 양성 실측, 계측되지 않은 커널 자원의 수명, 영구 교착 여부는 Gate 2에 남아 있다. [스케줄러 대기 실측과 검증 범위](VALIDATION.md#simultaneous-waiting-in-a-recorded-kernel-trace)
+커널 ETL에서는 Waiting 상태로 CPU에서 내려간 시각부터 ReadyThread 이벤트까지를 계산하고, 두 스레드 세대의 구간을 대조한다. 보관된 실제 ETL에서 동시에 차단된 10개 구간의 양 끝과 원본 레코드를 Windows TDH로 검증했다. 같은 실행의 뮤텍스로 귀속할 때는 두 프로세스의 시작 명령 해시, 스레드 수명, 시계 오차 범위와 각 구간 안의 WCT 관측을 추가로 요구한다. [스케줄러 대기 실측](VALIDATION.md#simultaneous-waiting-in-a-recorded-kernel-trace)
+
+Windows Server 2025에서 두 프로세스가 타임아웃 후 뮤텍스 대기를 재시도하는 동안 커널 ETL과 WCT를 함께 수집했다. 별도 러너에서 두 번 실행했고, 매번 두 스레드가 동시에 대기한 11개 구간 중 2개에서 양쪽 뮤텍스의 이름과 소유자를 원본으로 확인했다. 다른 실행의 기록을 대입했을 때 일치 건수는 모두 0이었다. 계측되지 않은 커널 자원의 수명과 영구 교착 여부는 Gate 2에 남아 있다. [같은 실행의 뮤텍스 검증 기록](VALIDATION.md#named-mutex-waits-in-a-live-kernel-trace)
 
 ### 17.3. critical path와 성능 회귀
 
