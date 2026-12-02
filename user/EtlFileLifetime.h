@@ -56,7 +56,8 @@ namespace etl_file_lifetime
     class Study
     {
     public:
-        explicit Study(uint32_t selected, bool directory = false) : requested(selected), directoryMode(directory) {}
+        explicit Study(uint32_t selected, bool directory = false, bool typed = false) :
+            requested(selected), directoryMode(directory), typedDirectory(typed) {}
         Study(const Study&) = delete;
         Study& operator=(const Study&) = delete;
         void Observe(Pass pass, PEVENT_RECORD e, uint32_t n);
@@ -69,7 +70,9 @@ namespace etl_file_lifetime
         std::wstring Json(bool sourceCovered) const;
     private:
         uint32_t requested, matches = 0, unplacedBoundaries = 0, unplacedPackets = 0, opaquePackets = 0;
-        bool directoryMode;
+        bool directoryMode, typedDirectory;
+        uint32_t typedNames = 0, typedPaths = 0, typedMaps = 0;
+        std::optional<uint32_t> unresolvedOpcode, unresolvedVersion, competingOpcode;
         std::optional<uint32_t> infoClass, fileIndex;
         const wchar_t* patternStatus = L"not_observed";
         std::wstring patternHex;
@@ -86,6 +89,7 @@ namespace etl_file_lifetime
         void Select(PEVENT_RECORD e, uint32_t n);
         void Boundary(PEVENT_RECORD e, uint32_t n);
         void Packets(PEVENT_RECORD e, uint32_t n);
+        bool ReadOtherFileRecord(PEVENT_RECORD e, uint32_t n);
         void ReadOpenPath(PEVENT_RECORD e);
         const wchar_t* CleanupPosition(bool covered) const;
     };

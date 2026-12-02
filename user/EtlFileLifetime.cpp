@@ -354,15 +354,53 @@ namespace etl_file_lifetime
         spelling = open->SameEvent(e, open->number) ? ReadSpelling(e, L"OpenPath", 2 * open->width + 16, pathHex) : L"unavailable";
     }
 
+    bool Study::ReadOtherFileRecord(PEVENT_RECORD e, uint32_t n)
+    {
+        const auto& h = e->EventHeader;
+        const auto version = h.EventDescriptor.Version, op = h.EventDescriptor.Opcode;
+        const auto width = operation.width;
+        if (etl_profile::ClassicPointerWidth(h, version) != width || !Body(*e)) { return false; }
+        const auto* raw = static_cast<const BYTE*>(e->UserData);
+        auto fieldAt = [&](PCWSTR name, ULONG size, ULONG at) {
+            uint64_t value = 0;
+            return size <= sizeof(value) && at + size <= e->UserDataLength &&
+                FileIoField(e, name, size, &value) && !std::memcmp(raw + at, &value, size);
+        };
+        std::wstring spellingHash;
+        const bool nameEvent = version <= 3 && (op == 0 || (op == 32 && version >= 1) || ((op == 35 || op == 36) && version >= 2));
+        if (nameEvent && fieldAt(L"FileObject", width, 0) &&
+            std::wcscmp(ReadSpelling(e, L"FileName", width, spellingHash, true), L"observed") == 0)
+        { ++typedNames; return true; }
+        if (version == 2 && op >= 37 && op <= 40 && e->UserDataLength == 3*width+12 &&
+            fieldAt(L"ViewBase", width, 0) && fieldAt(L"FileObject", width, width) && fieldAt(L"MiscInfo", 8, 2*width) &&
+            fieldAt(L"ViewSize", width, 2*width+8) && fieldAt(L"ProcessId", 4, 3*width+8))
+        { ++typedMaps; return true; }
+        if (version != 3 || op < 79 || op > 81 || !fieldAt(L"IrpPtr", width, 0) || !fieldAt(L"FileObject", width, width) ||
+            !fieldAt(L"FileKey", width, 2*width) || !fieldAt(L"ExtraInfo", width, 3*width) ||
+            !fieldAt(L"TTID", 4, 4*width) || !fieldAt(L"InfoClass", 4, 4*width+4) ||
+            std::wcscmp(ReadSpelling(e, L"FileName", 4*width+8, spellingHash, true), L"observed") != 0) { return false; }
+        uint64_t packet = 0;
+        std::memcpy(&packet, raw, width);
+        if (!packet) { return false; }
+        ++typedPaths;
+        if (ioPacket.awaitingEnd && packet == operation.packet && !competingOpcode) { competingOpcode = op; }
+        ioPacket.Observe(e, n, packet);
+        openPacket.Observe(e, n, packet);
+        return true;
+    }
+
     void Study::Packets(PEVENT_RECORD e, uint32_t n)
     {
         const auto& h = e->EventHeader;
         const auto op = h.EventDescriptor.Opcode;
-        if ((op == 0 || op == 32 || op == 35 || op == 36) && etl_profile::ClassicPointerWidth(h, 2)) { return; }
+        if (!typedDirectory && (op == 0 || op == 32 || op == 35 || op == 36) && etl_profile::ClassicPointerWidth(h, 2)) { return; }
         if (openPacket.start && n == open->number) { ReadOpenPath(e); }
         if (!etl_profile::ClassicPointerWidth(h, 3) || op < 64 || op > 77)
         {
+            if (typedDirectory && ReadOtherFileRecord(e, n)) { return; }
             ++opaquePackets;
+            if (typedDirectory && ioPacket.awaitingEnd && !unresolvedOpcode)
+            { unresolvedOpcode = op; unresolvedVersion = h.EventDescriptor.Version; }
             ioPacket.Opaque(e, n);
             openPacket.Opaque(e, n);
             return;
@@ -371,6 +409,7 @@ namespace etl_file_lifetime
         if (!Body(*e) || e->UserDataLength < (Transfer(op) ? 8 : 0) + operation.width ||
             !FileIoField(e, L"IrpPtr", operation.width, &packet) || !packet)
         { ++unplacedPackets; return; }
+        if (typedDirectory && op != 76 && ioPacket.awaitingEnd && packet == operation.packet && !competingOpcode) { competingOpcode = op; }
         ioPacket.Observe(e, n, packet);
         openPacket.Observe(e, n, packet);
     }
@@ -435,6 +474,12 @@ namespace etl_file_lifetime
                 L",\"completion_extra_info\":" + (confirmed ? Count(end.directoryExtra) : L"null") +
                 L",\"request_elapsed_qpc\":" + (confirmed ? Quote(std::to_wstring(static_cast<uint64_t>(end.tick) -
                     static_cast<uint64_t>(operation.tick))) : L"null");
+        }
+        if (typedDirectory)
+        {
+            details += L",\"file_record_types\":{\"names\":" + std::to_wstring(typedNames) + L",\"paths\":" + std::to_wstring(typedPaths) +
+                L",\"maps\":" + std::to_wstring(typedMaps) + L",\"unresolved_opcode\":" + Number(unresolvedOpcode) +
+                L",\"unresolved_version\":" + Number(unresolvedVersion) + L",\"competing_opcode\":" + Number(competingOpcode) + L"}";
         }
         return details + L",\"lifetime_status\":" + Quote(Result(sourceCovered)) + L",\"selection_status\":" + Quote(selection) +
             L",\"file_start\":" + operation.Json() + L",\"boundary_status\":" + Quote(boundaries) +

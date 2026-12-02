@@ -1695,6 +1695,9 @@ issuing thread and the QPC interval of each individual submission. It
 reports the raw count, the unique matching record when available, and
 whether that record stays unique across the clock uncertainty measured by
 the two file opens. An unavailable provider has a null count.
+When both kernel lifetimes are available, the comparison also checks the
+opened directory and the original success or cancellation for each
+generation. The private report identifies the basis of the assignment.
 [Basic buffer layout](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information)
 
 To find original records directly, use `KnLiveDbg.exe --etl-file-lifetime

@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import encoded, sha
-from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, source_names
+from io_rename_trace_evidence import anchor, basic_submissions, closing_leaf, context, kernel_wait, packet_match, source_names
 from saved_etl_comparison import outputs_safe
 
 
@@ -114,6 +114,38 @@ def check_output_controls(cli, folder, query, output, receipt):
     require(pin(output) == receipt["report_sha256"], "existing report changed")
     mismatch = json.loads(run([*query, "--check-report", "0"*64], (1,)))
     require(mismatch["status"] == "mismatch", "wrong replay digest accepted")
+
+
+def check_terminal_assignment():
+    name, second = (p.encode("utf-16-le").hex() for p in ("\\first", "\\second"))
+    note = dict(directory_names={k:dict(win32=0, utf16le=name) for k in ("dos", "nt", "volume_relative")})
+    binding = dict(open_record=dict(record_ordinal=1, logger_id=8), close_record=dict(record_ordinal=90))
+    outcomes = [dict(generation=1, kind="result", ok=True, error=None, returned=168),
+                dict(generation=2, kind="cancel", ok=True, error=None, returned=None),
+                dict(generation=2, kind="result", ok=False, error=995, returned=None)]
+    ctx = dict(actor=dict(parent_final=dict(final_name_utf16le=name)), issuer=dict(tid=13), selected_generation=1,
+               wait_begin=30, rename_begin=40, wait_return=60, returned=168, submissions=[], outcomes=outcomes)
+    pairs, calls = [], []
+    for g, path, status in ((1, name, 0), (2, second, 0xc0000120)):
+        start = dict(record_ordinal=g+2, payload_sha256=str(g)*64, logger_id=8, raw_timestamp=str(g+20), issuing_tid=13)
+        end = dict(record_ordinal=g+60, raw_timestamp=str(g+43), ntstatus=status)
+        page = dict(source_status="read", directory_request_kind="directory_notification", file_start=start,
+                    open_path_status="observed", lifetime_status="bracketed", open_path_utf16le=path,
+                    io_completion=dict(candidate_end=end), request_completion_observed=True, create_record=2, cleanup_record=70,
+                    close_record=72, issuer_dispatch=None, completion_extra_info="168")
+        pairs.append((start, page))
+        calls.append(dict(generation=g, classic_record=start, classic_unique_for_all_marker_offsets=False))
+    def get():
+        return packet_match(note, ctx, binding, pairs, dict(calls=calls))[1]
+    require(get()["generation_basis"] == "held_path_and_distinct_outcomes", "two distinct outcomes could not identify the request")
+    outcomes[2]["error"] = 5
+    require(get() is None, "different application failure accepted as cancellation")
+    outcomes[2]["error"] = 995
+    pairs[1][1]["io_completion"]["candidate_end"]["ntstatus"] = 0
+    require(get() is None, "two successes accepted as opposite outcomes")
+    pairs[1][1]["io_completion"]["candidate_end"]["ntstatus"] = 0xc0000120
+    pairs[1][1]["open_path_utf16le"] = name
+    require(get() is None, "duplicate watched directory accepted")
 
 
 def check_typed(typed, etl, note, ctx, index, report):
@@ -226,20 +258,27 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
         require(proof["status"] == "compared" and [r["generation"] for r in proof["calls"]] == [1, 2],
                 "original submission times unavailable")
         for call in proof["calls"]:
-            print("basic submission", call["generation"], "classic", call["classic_matches"], "manifest", call["manifest_matches"], flush=True)
+            print("basic submission", call["generation"], "classic", call["classic_matches"], "manifest", call["manifest_matches"],
+                  "unique across marker offsets", call["classic_unique_for_all_marker_offsets"],
+                  call["manifest_unique_for_all_marker_offsets"], flush=True)
             require(all(call[k+"_matches"] in (0, 1) for k in ("classic", "manifest")), "ambiguous provider event in submission")
         overlapping = copy.deepcopy(ctx)
         overlapping["submissions"][1]["begin_qpc"] = proof["calls"][0]["return_qpc"]
         require(not basic_submissions(note, overlapping, report["run_evidence"], index)["calls"], "overlapping submissions accepted")
-        if report["kernel_request"]["packet"] is None:
-            for r in report["directory_notifications"][:2]:
-                page = json.loads(run([exe, "--etl-file-lifetime", etl, "--sha256", note["etl_sha256"],
-                                       "--directory-record", str(r["record_ordinal"])], (0, 1)))
-                end = page["io_completion"]["candidate_end"] or {}
-                print("directory requested bytes", (page["file_start"] or {}).get("requested_bytes"),
-                      "observed end", page["request_completion_observed"], "candidate status", end.get("ntstatus"),
-                      "open conflict", page["open_completion"]["first_conflict_record"] is not None,
-                      "request conflict", page["io_completion"]["first_conflict_record"] is not None, flush=True)
+        for r in report["directory_notifications"][:2]:
+            page = json.loads(run([exe, "--etl-file-lifetime", etl, "--sha256", note["etl_sha256"],
+                                   "--typed-directory-record", str(r["record_ordinal"])], (0, 1)))
+            end = page["io_completion"]["candidate_end"] or {}
+            print("directory requested bytes", (page["file_start"] or {}).get("requested_bytes"),
+                  "observed end", page["request_completion_observed"], "candidate status", end.get("ntstatus"),
+                  "open conflict", page["open_completion"]["first_conflict_record"] is not None,
+                  "request conflict", page["io_completion"]["first_conflict_record"] is not None,
+                  "file types", page["file_record_types"], flush=True)
+            if end:
+                independent = [json.loads(row) for row in run([typed, etl, "--file-lifetime", "77@"+r["raw_timestamp"]]).splitlines()]
+                require(any(row.get("opcode") == 76 and row.get("raw_timestamp") == end["raw_timestamp"] and
+                            row.get("ntstatus") == end["ntstatus"] and row.get("payload_sha256") == end["payload_sha256"]
+                            for row in independent), "independent notification end differs")
     if check_coverage and report["kernel_request"]["packet"] is None:
         require(note["file_provider_win32"] == 0 and index["manifest_unplaced"] == 0 and
                 len(manifest) == index["manifest_matches"] and report["kernel_rename"]["status"] == "rename_path_recorded",
@@ -251,6 +290,9 @@ def trial(base, slot, exe, typed, denied, check_coverage, api):
         print("Verified the kernel rename path and scheduler wait; neither provider recorded an issuer notification.", flush=True)
         return folder, report
     require(report["kernel_request"]["status"] == "completed_directory_notification", "same-run packet evidence")
+    packet = report["kernel_request"]["packet"]
+    print("selected packet basis", packet.get("generation_basis"), "extra matches returned bytes", packet["extra_matches_returned_bytes"],
+          "completion and ReadyThread same context", report["completion_and_ready_context"] is not None, flush=True)
     end = report["kernel_request"]["packet"]["completion"]
     typed_life = [json.loads(row) for row in run([typed, etl, "--file-lifetime",
                   "77@"+report["kernel_request"]["packet"]["issue"]["raw_timestamp"]]).splitlines()]
@@ -298,6 +340,15 @@ def historical(exe, typed, path):
     require(len(events) == 5 and any(r["record_ordinal"] == 549878 for r in events), "historical notifications")
     n = check_typed(typed, path, {"actor_tid":15808}, {"issuer":{"tid":15808}}, index, {"kernel_wait":None})
     require(n == 7, "historical file records")
+    for ordinal, expected_status in ((2371, "completed"), (549878, "completed"), (550117, "packet_conflict")):
+        args = [*command[:5], "--typed-directory-record", str(ordinal)]
+        raw = run(args, (0, 1))
+        page = json.loads(raw)
+        require(page["source_status"] == "read" and page["io_completion"]["packet_status"] == expected_status and
+                page["file_record_types"]["paths"] == 7 and page["opaque_file_records"] > 0, "typed file packet coverage")
+        if expected_status == "packet_conflict":
+            require(page["file_record_types"]["unresolved_opcode"] == 84 and not page["request_completion_observed"], "unknown record accepted")
+        require(json.loads(run([*args, "--check-page", sha(raw)], (0, 1)))["status"] == "matched", "typed page replay mismatch")
     wrong = list(command)
     wrong[4] = "0"*64
     require(json.loads(run(wrong, (1,)))["source_status"] == "digest_mismatch", "wrong ETL digest")
@@ -318,6 +369,7 @@ def main():
     p.add_argument("--keep", type=Path)
     args = p.parse_args()
     check_submission_boundaries()
+    check_terminal_assignment()
     exe = args.exe.resolve(strict=True)
     typed = args.typed.resolve(strict=True) if args.typed else None
     if args.reference_etl:

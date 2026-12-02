@@ -1500,6 +1500,14 @@ derived from the held directory and the observed file, inside the rename
 call on the issuing thread. The capture records Windows' provider-enable
 result separately from the session-start result.
 
+`--typed-directory-record` checks additional classic FileIo layouts while
+following a directory packet. Windows TDH must agree with the raw fields
+of a file name, mapped view or path operation. The reader compares the IRP
+in a path operation with the selected request. It records the first
+unresolved opcode and version seen while waiting for the end. Such an
+event prevents a confirmed completion. The original directory reader and
+its saved page format remain available. [Controlled rename validation](VALIDATION.md#basic-and-extended-directory-notification-apis)
+
 `--directory-record` selects a classic FileIo v3 directory enumeration (72)
 or change notification (77). Windows TDH reads the issuing TID, requested
 length, information class, file index and final FileName field. The private

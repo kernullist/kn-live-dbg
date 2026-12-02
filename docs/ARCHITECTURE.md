@@ -1616,9 +1616,12 @@ buffer and measures each submission with the performance counter. For each
 provider, replay counts records on the issuing thread inside each original
 call. It also checks whether the same single record stays inside the call
 for every clock offset allowed by the two file-open markers. A competing
-record that could enter the interval rules out that assignment. The
-classic packet comparison requires this check for both submissions, the
-directory's open path and the terminal request generation.
+record that could enter the interval prevents a clock-only assignment.
+The classic comparison checks both directory lifetimes and the held path.
+When the clock leaves an alternative, the two original calls can also
+be distinguished by their terminal results. This requires one successful
+notification on the held path and an explicitly canceled request with a
+canceled kernel completion on the other path.
 
 ### Cooperative kernel I/O request lifetimes
 

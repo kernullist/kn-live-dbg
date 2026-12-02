@@ -400,7 +400,7 @@ def main():
     else:
         with tempfile.TemporaryDirectory() as temp:
             suite(Path(temp))
-    print("Both slots matched classic notifications, SDK fields and independent file IDs.")
+    print("Both slots matched basic and extended Win32 notifications, SDK fields and independently queried file IDs.")
     print("Conflicting and interrupted sources, no-replace collision, timeout, Unicode wait-all and pinned replay passed.")
 
 

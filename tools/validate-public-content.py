@@ -131,7 +131,8 @@ DISK_IO_SCHEMA = "kn.etl_disk_io.v1"
 DISK_REQUEST_SCHEMA = "kn.traceprocessor_disk_requests.v1"
 FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1",
                           "kn.etl_file_name_records.v1", "kn.etl_file_lifetime.v1", "kn.etl_file_lifetime_replay.v1",
-                          "kn.etl_directory_request.v1", "kn.etl_directory_request_replay.v1")
+                          "kn.etl_directory_request.v1", "kn.etl_directory_request_replay.v1",
+                          "kn.etl_typed_directory_request.v1", "kn.etl_typed_directory_request_replay.v1")
 FAULT_QUERY_SCHEMAS = ("kn.etl_hard_faults.v1", "kn.etl_hard_faults.v2", "kn.etl_hard_faults.v3", "kn.etl_activity_markers.v1",
                        "kn.etl_activity_comparison.v1", "kn.etl_activity_comparison_receipt.v1",
                        "kn.etl_activity_comparison.v2", "kn.etl_activity_comparison_receipt.v2", "kn.traceprocessor_activity_rows.v1")

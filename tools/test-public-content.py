@@ -83,6 +83,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_etl_directory_request(self):
         rows = (dict(schema="kn.etl_directory_request.v1"), dict(schema="kn.etl_directory_request_replay.v1"),
+                dict(schema="kn.etl_typed_directory_request.v1"), dict(schema="kn.etl_typed_directory_request_replay.v1"),
                 dict(pattern_utf16le="6100"), dict(pattern_sha256="ab"*32),
                 dict(completion_header_tid=7, completion_header_pid=8), dict(issuer_dispatch={}, request_completion_observed=True),
                 dict(completion_extra_info="1", request_elapsed_qpc="10"), dict(ready_header_tid=7, ready_header_pid=8),

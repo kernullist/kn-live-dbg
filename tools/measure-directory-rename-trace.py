@@ -84,8 +84,10 @@ def correlate(note, live, ctx, report, query, measure):
     if len(starts) == 2:
         for row in starts:
             n = row["record_ordinal"]
-            page, receipt = query(["--directory-record", str(n)])
-            check(not page or (page["schema"] == "kn.etl_directory_request.v1" and page["requested_file_start"] == n),
+            typed = "submissions" in ctx
+            page, receipt = query(["--typed-directory-record" if typed else "--directory-record", str(n)])
+            schema = "kn.etl_typed_directory_request.v1" if typed else "kn.etl_directory_request.v1"
+            check(not page or (page["schema"] == schema and page["requested_file_start"] == n),
                   "directory reader selected a different record")
             report["directory_readers"].append(dict(record=n, reader=receipt,
                 lifetime=page["lifetime_status"] if page else None, packet=page["io_completion"]["packet_status"] if page else None,
@@ -94,6 +96,8 @@ def correlate(note, live, ctx, report, query, measure):
                 unplaced_packets=page["unplaced_packet_records"] if page else None,
                 opaque_records=page["opaque_file_records"] if page else None))
             if page:
+                if typed:
+                    report["directory_readers"][-1]["file_record_types"] = page["file_record_types"]
                 pairs.append((row, page))
     status, packet = proof.packet_match(note, ctx, binding, pairs, submissions)
     report["kernel_request"] = dict(status=status, packet=packet)

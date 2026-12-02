@@ -94,6 +94,9 @@ def context(package, pin):
         ctx["submissions"] = [dict(generation=r["generation"], submit_line=i+1, line_sha256=sha(lines[i]),
                                    begin_qpc=r["submit_begin_qpc"], return_qpc=r["submit_return_qpc"])
                               for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
+        ctx["outcomes"] = [dict(kind=r["kind"], generation=r["generation"], ok=r["ok"], error=r["error"],
+                                returned=r.get("bytes"), line=i+1, sha256=sha(lines[i]))
+                           for i, r in enumerate(rows) if r["kind"] in ("result", "cancel")]
     return live, ctx
 
 
@@ -245,18 +248,40 @@ def packet_match(note, ctx, binding, pairs, submissions=None):
         return "kernel_directory_path_missing_or_ambiguous", None
     page, = candidates
     start, end = page["file_start"], page["io_completion"]["candidate_end"]
+    basis = None
     if "submissions" in ctx:
         calls = submissions["calls"] if submissions else []
-        if (len(calls) != 2 or not all(r["classic_unique_for_all_marker_offsets"] is True for r in calls) or
-                {r["classic_record"]["record_ordinal"] for r in calls} != {indexed["record_ordinal"] for indexed, _ in pairs} or
+        if (len(calls) != 2 or not all(r["classic_record"] for r in calls) or
+                [r["classic_record"]["record_ordinal"] for r in calls] != [indexed["record_ordinal"] for indexed, _ in pairs] or
                 not any(r["generation"] == ctx["selected_generation"] and r["classic_record"]["record_ordinal"] == start["record_ordinal"]
                         for r in calls)):
             return "kernel_submission_unqualified", None
+        if all(r["classic_unique_for_all_marker_offsets"] is True for r in calls):
+            basis = "submission_clock"
+        else:
+            # Both successful opens bracket their operations. The held path identifies exactly one;
+            # separate, opposite terminal results provide a second assignment independent of the clock.
+            winner, other = ctx["selected_generation"], 3-ctx["selected_generation"]
+            samples = ctx["outcomes"]
+            results = [(r["generation"], r["ok"], r["error"], r["returned"]) for r in samples if r["kind"] == "result"]
+            cancels = [(r["generation"], r["ok"]) for r in samples if r["kind"] == "cancel"]
+            cancel_first = [r["kind"] for r in samples if r["generation"] == other] == ["cancel", "result"]
+            codes = [(r["generation"], (p["io_completion"]["candidate_end"] or {}).get("ntstatus"))
+                     for r, (_, p) in zip(calls, pairs) if p["request_completion_observed"]]
+            if (not cancel_first or len(results) != 2 or (winner, True, None, ctx["returned"]) not in results or
+                    (other, False, 995, None) not in results or
+                    cancels != [(other, True)] or sorted(codes) != sorted([(winner, 0), (other, 0xc0000120)])):
+                return "kernel_submission_unqualified", None
+            basis = "held_path_and_distinct_outcomes"
     if (not page["request_completion_observed"] or not end or end["ntstatus"] != 0 or
             not (binding["open_record"]["record_ordinal"] < start["record_ordinal"] < end["record_ordinal"] <
                  binding["close_record"]["record_ordinal"]) or
-            not (int(start["raw_timestamp"]) < ctx["wait_begin"] < ctx["rename_begin"] <= int(end["raw_timestamp"]))):
+            not (int(start["raw_timestamp"]) < ctx["wait_begin"] < ctx["rename_begin"] <= int(end["raw_timestamp"])) or
+            (basis and int(end["raw_timestamp"]) > ctx["wait_return"])):
         return "kernel_completion_unqualified", None
-    return "completed_directory_notification", dict(issue=start, completion=end, create_record=page["create_record"],
+    packet = dict(issue=start, completion=end, create_record=page["create_record"],
                 cleanup_record=page["cleanup_record"], close_record=page["close_record"], dispatch=page["issuer_dispatch"],
                 extra_matches_returned_bytes=page["completion_extra_info"] == str(ctx["returned"]))
+    if basis:
+        packet.update(generation_basis=basis, native_outcomes=ctx["outcomes"])
+    return "completed_directory_notification", packet
