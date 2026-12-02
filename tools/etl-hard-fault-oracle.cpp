@@ -10,7 +10,9 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <map>
 #include <new>
+#include <tuple>
 #include <unordered_map>
 
 #pragma comment(lib, "advapi32.lib")
@@ -32,7 +34,9 @@ namespace
         unsigned records = 0, faults = 0, diskRows = 0;
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
-        bool commands = false, processLifetimes = false;
+        bool commands = false, processLifetimes = false, switchFormats = false;
+        struct Layout { unsigned count = 0, sampled = 0, readable = 0xfff, prefix = 0xfff; };
+        std::map<std::tuple<USHORT, UCHAR, USHORT, USHORT>, Layout> formats;
         unsigned first = 0, last = 0;
         std::unordered_map<uint64_t, unsigned> firstPacket, firstObject;
     };
@@ -209,12 +213,45 @@ namespace
         std::puts("\"}");
     }
 
+    // Describe the format without retaining thread IDs, payloads or timestamps.
+    void ObserveSwitchFormat(PEVENT_RECORD e, Counts& counts)
+    {
+        const auto& h = e->EventHeader;
+        if (counts.error || !IsEqualGUID(h.ProviderId, Thread) || h.EventDescriptor.Opcode != 36) { return; }
+        auto& format = counts.formats[{h.EventDescriptor.Id, h.EventDescriptor.Version, e->UserDataLength, h.Flags}];
+        if (counts.formats.size() > 32) { counts.error = ERROR_INVALID_DATA; return; }
+        ++format.count;
+        if (format.sampled >= 8) { return; }
+        ++format.sampled;
+        PCWSTR names[]{L"NewThreadId", L"OldThreadId", L"NewThreadPriority", L"OldThreadPriority", L"PreviousCState",
+            L"SpareByte", L"OldThreadWaitReason", h.EventDescriptor.Version == 2 ? L"OldThreadWaitMode" : L"ThreadFlags",
+            L"OldThreadState", L"OldThreadWaitIdealProcessor", L"NewThreadWaitTime", L"Reserved"};
+        constexpr ULONG sizes[]{4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4};
+        ULONG offset = 0;
+        for (unsigned i = 0; i < std::size(names); ++i)
+        {
+            PROPERTY_DATA_DESCRIPTOR prop{};
+            prop.PropertyName = reinterpret_cast<ULONGLONG>(names[i]);
+            prop.ArrayIndex = ULONG_MAX;
+            ULONG length = 0;
+            BYTE bytes[4]{};
+            const bool read = TdhGetPropertySize(e, 0, nullptr, 1, &prop, &length) == ERROR_SUCCESS &&
+                length == sizes[i] && TdhGetProperty(e, 0, nullptr, 1, &prop, length, bytes) == ERROR_SUCCESS;
+            if (!read) { format.readable &= ~(1u << i); }
+            if (!read || !e->UserData || e->UserDataLength < offset + length ||
+                std::memcmp(static_cast<const BYTE*>(e->UserData) + offset, bytes, length))
+            { format.prefix &= ~(1u << i); }
+            offset += sizes[i];
+        }
+    }
+
     void WINAPI Observe(PEVENT_RECORD event)
     {
         auto& counts = *static_cast<Counts*>(event->UserContext);
         ++counts.records;
         const auto& h = event->EventHeader;
         const auto& d = h.EventDescriptor;
+        if (counts.switchFormats) { ObserveSwitchFormat(event, counts); return; }
         if (counts.processLifetimes)
         {
             if (!counts.error && IsEqualGUID(h.ProviderId, Process) && d.Id == 0 && (d.Opcode == 1 || d.Opcode == 2))
@@ -324,13 +361,15 @@ int wmain(int argc, wchar_t** argv)
     const bool disk = argc == 3 && std::wcscmp(argv[2], L"--disk-requests") == 0;
     const bool commands = argc == 3 && std::wcscmp(argv[2], L"--process-commands") == 0;
     const bool processLifetimes = argc == 3 && std::wcscmp(argv[2], L"--process-lifetimes") == 0;
+    const bool switchFormats = argc == 3 && std::wcscmp(argv[2], L"--switch-formats") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
     const bool files = faultIo || (argc == 5 && std::wcscmp(argv[2], L"--file-window") == 0);
-    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
+    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !switchFormats && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
         GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) { return 2; }
     Counts counts;
     counts.commands = commands;
     counts.processLifetimes = processLifetimes;
+    counts.switchFormats = switchFormats;
     counts.faultIo = faultIo;
     if (files)
     {
@@ -358,6 +397,14 @@ int wmain(int argc, wchar_t** argv)
     CloseTrace(trace);
     if (rc != ERROR_SUCCESS || counts.error)
     { std::fprintf(stderr, "Windows ETW status %lu, TDH status %lu\n", rc, counts.error); return 1; }
+    for (const auto& entry : counts.formats)
+    {
+        const auto [id, version, length, flags] = entry.first;
+        const auto& format = entry.second;
+        std::printf("{\"id\":%u,\"version\":%u,\"bytes\":%u,\"flags\":%u,\"count\":%u,\"sampled\":%u,\"readable_mask\":%u,\"prefix_mask\":%u}\n",
+            static_cast<unsigned>(id), static_cast<unsigned>(version), static_cast<unsigned>(length), static_cast<unsigned>(flags),
+            format.count, format.sampled, format.readable, format.prefix);
+    }
     std::printf("{\"records_seen\":%u,\"decoded_hard_faults\":%u,\"clock_type\":%lu,\"frequency\":%lld}\n",
         counts.records, counts.faults, log.LogfileHeader.ReservedFlags, log.LogfileHeader.PerfFreq.QuadPart);
     return std::ferror(stdout) ? 1 : 0;

@@ -285,6 +285,10 @@ def run(exe, oracle, directory):
         )
         etl = folder / session["etl_file"]
         require(pin(etl) == receipt["etl_sha256"], "original ETL digest mismatch")
+        for row in tdh_rows(oracle, etl, "--switch-formats"):
+            keys = ("id", "version", "bytes", "flags", "count", "sampled", "readable_mask", "prefix_mask")
+            require(all(type(row.get(key)) is int and 0 <= row[key] < 2**32 for key in keys), "invalid TDH format summary")
+            print("CSwitch format", ", ".join(f"{key}={row[key]}" for key in keys), flush=True)
         trace = [*program, "--etl", etl, "--etl-sha256", receipt["etl_sha256"]]
         comparisons = "measure-scheduler-waits.py"
         waits = folder / "waits.json"
