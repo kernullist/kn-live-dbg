@@ -1623,6 +1623,15 @@ be distinguished by their terminal results. This requires one successful
 notification on the held path and an explicitly canceled request with a
 canceled kernel completion on the other path.
 
+The manifest comparison starts at the original DirNotify record from the
+same submission. It checks the IRP, file object, issuing thread and request
+parameters against the classic record, then follows the manifest provider
+to its OperationEnd. Each request keeps its own packet result and the
+status of the classic file-open check. This lets replay report a measured
+completion when the classic trace contains a record with an unknown
+layout. The dispatcher object and the code that signaled it require
+separate evidence. [Directory request replay](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

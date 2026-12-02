@@ -4087,13 +4087,40 @@ allowed clock offsets under which the notification could fall outside its
 submission. The classic packet and clock-only checks remained unqualified.
 [Typed classic comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46909822950)
 
+The final Windows Server 2025 run followed each basic request through
+manifest DirNotify (25) and OperationEnd (24). At issue, the two providers
+agreed on the IRP, file object, issuing thread, requested length and
+information class. The manifest history had a single terminal record for
+the selected generation. Microsoft TraceEvent independently reproduced
+the original issue and end payload hashes, the terminal QPC and NTSTATUS
+in all four cases. The successful end's extra information matched the
+168 bytes returned by Windows in each trial.
+[Passing four-capture comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46913244212)
+
+| Basic API trial | First directory IRP | Second directory IRP | ETL buffers |
+| --- | --- | --- | ---: |
+| Rename in first directory | Success, 168 bytes | Canceled, `0xC0000120` | 42 |
+| Rename in second directory | Canceled, `0xC0000120` | Success, 168 bytes | 43 |
+
+The held path and the opposite application results distinguished the two
+generations. Both classic histories still encountered opcode 84. The
+extended trials returned 312 bytes each and recorded zero directory
+notifications in 51 and 94 buffers. All four trials retained the kernel
+rename path and a Waiting, ReadyThread and dispatch sequence inside the
+native wait. They stopped with zero lost events or file buffers, reproduced
+their pinned reports and returned 4201 on the final session query. Mixing
+captures from different trials prevented a same-run match. The kernel
+dispatcher object and the code that signaled it remain unknown.
+
 The separate typed reader checked 27,307 file-name records and seven path
 operations in the archived scheduler trace. The previously confirmed
 directory requests at records 2371 and 549878 still reproduced. Record
 550117 still had an unresolved opcode 84, version 3 between the request
 and its candidate end. The saved application regression set reproduced
 84 reports byte for byte, four rejected inputs and two pinned trace reports.
-The local Windows 11 token returned Win32 5 at session start.
+Fifteen native reader replies, including errors and exit codes, also
+matched the previous binary. The local Windows 11 token returned Win32 5
+at session start.
 
 ## Directory requests and scheduler records on 2026-12-02
 

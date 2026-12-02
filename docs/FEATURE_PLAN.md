@@ -139,15 +139,18 @@ remain open in these runs. [NTFS rename validation](VALIDATION.md#directory-rena
 In two Windows Server 2025 captures, P13 matched the kernel rename path
 to the held file and the issuing thread's Waiting, ReadyThread and dispatch
 to its native event wait. Both file providers recorded zero directory
-notifications in these runs. Gate 2 still needs the notification IRP and
-the kernel signal that satisfied the wait. [Same-run kernel measurements](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
+notifications in these extended-API runs. [Same-run kernel measurements](VALIDATION.md#kernel-traces-of-controlled-directory-renames)
 
 In the follow-up API comparison, both providers recorded the two basic
 directory submissions in each Windows Server 2025 trace. Each record named
 the issuing thread and fell inside the corresponding native call. The two
 extended traces recorded zero notifications. Basic notification buffers
 contained the names and actions. The retained handles supplied the file
-and parent IDs. [API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
+and parent IDs. The final comparison followed all four basic requests to
+their manifest OperationEnd. In each trial, the selected packet completed
+with 168 bytes and the other was canceled. Gate 2 still needs the kernel
+dispatcher object, the signaling routine and an observed extended-API
+notification packet. [API comparison](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

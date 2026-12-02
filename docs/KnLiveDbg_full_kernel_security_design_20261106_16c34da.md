@@ -918,6 +918,8 @@ Windows Server 2025에서 두 감시 디렉터리를 번갈아 시험했다. 두
 
 기본 통지 API인 `ReadDirectoryChangesW`는 파일 이름과 동작을 반환한다. 파일 ID와 부모 ID는 수집기가 보관한 핸들에서 따로 읽는다. Windows Server 2025에서 같은 이름 변경을 반복했을 때, 기본 API의 제출 4건 모두에서 발행 스레드와 호출 시각이 일치하는 classic FileIo 통지와 manifest 통지를 한 건씩 찾았다. 확장 API로 수집한 두 ETL에서는 두 공급자 모두 통지가 0건이었다. [두 API의 실측 결과](VALIDATION.md#basic-and-extended-directory-notification-apis)
 
+기본 API로 제출한 각 요청은 두 공급자가 기록한 IRP·파일 객체·발행 스레드·요청 길이·정보 클래스를 대조한 뒤 manifest의 OperationEnd까지 추적한다. 두 디렉터리를 번갈아 시험해 네 요청의 종료를 확인했다. 이름이 바뀐 쪽은 두 번 모두 성공했고 완료 정보가 반환된 168바이트와 일치했다. 반대쪽은 두 번 모두 `STATUS_CANCELLED`였다. classic FileIo 기록에서는 스키마가 확인되지 않은 opcode 84가 중간에 있어 같은 완료를 단독으로 확정할 수 없었다. [완료 검증 기록](VALIDATION.md#basic-and-extended-directory-notification-apis)
+
 ### 17.2. wait graph
 
 통제된 NTFS 이름 변경에서는 응용 프로그램 기록과 커널 ETL이 같은 실행에서 나왔는지 먼저 확인한다. 이름을 변경한 스레드가 작업 전후에 파일을 한 번씩 열고, 두 번째 파일명에 원본 통지 기록과 디렉터리 핸들 이름, 첫 번째 열기 시각을 묶은 해시를 넣는다. 판독기는 실제 파일 열기 레코드 두 건을 찾은 뒤 발행 스레드의 통지 요청과 대기 중 스케줄 전이를 조사한다. [수집과 대조 절차](COMMAND_REFERENCE.md#capture-a-kernel-trace-of-an-ntfs-rename)
