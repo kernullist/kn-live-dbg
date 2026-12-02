@@ -4454,6 +4454,29 @@ pairs. Reusing the ETL, owner, rename capture, native journal or event source
 separately excludes both affected pairs. Changed workload settings and
 terminal results are also checked. [Comparison checks](../tools/test-directory-wait-comparison.py)
 
+On 2026-12-03 KST, Windows 11 x64 build 28000 returned Win32 5 from
+`StartTrace` for six independent captures. The report retained all three
+planned pairs in their two workload groups, with zero measured differences.
+An earlier local run stopped at the denial check before logging the start
+code and file count. Its exact cause is unknown. The harness now records both.
+
+The documented PowerShell example reproduced its report digest. At the CLI
+limit, 32 pairs using the same recordings stayed in the denominator and
+contributed zero measurements. The 33-pair request was rejected. A missing
+ETL or native capture preserved the available peer. A damaged, declared ETL
+returned exit 2 even when the native capture was absent. Four saved
+single-session selections reproduced the prior report and both receipts
+byte for byte.
+
+The first Windows Server comparison measured two original waits. The third
+capture returned a partial receipt and the test stopped before reading its
+reason. The test now reads that receipt, checks ETL loss and cleanup, and
+records the single-session replay status. It retains the original 17 pairs
+and may acquire one fresh pair per first-pass gap within the 32-pair limit.
+Every attempted pair enters the same digest-checked report. The test still
+requires a measured comparison in all 16 settings and two in the repeated
+setting. [Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46990208472)
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory

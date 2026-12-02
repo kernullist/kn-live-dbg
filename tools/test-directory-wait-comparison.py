@@ -1,6 +1,7 @@
 """Cross-check paired directory reports against both original journals and Microsoft CPU table rows."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
 import json
@@ -14,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from io_rename_trace_evidence import context, validate_note
-from io_rename_wait_comparison import summarize
+from io_rename_wait_comparison import MAX_PAIRS, summarize
 from owned_module_benchmark import check
 from saved_etl_comparison import outputs_safe
 
@@ -48,12 +49,30 @@ def recorded_values(page, note, ctx):
     return {k: tuple(Fraction(t*1_000_000_000, hz) for t in pair) for k, pair in ticks.items()}
 
 
+@dataclass
+class Recording:
+    selection: tuple
+    replay_pin: str
+    status: str
+    has_workload: bool
+    terminal_results: tuple
+    values: dict | None
+
+
+def terminal_results(rows):
+    return tuple((r["generation"], r["ntstatus"], r["transferred"]) for r in rows)
+
+
+def comparable(before, after):
+    return before.values is not None and after.values is not None and before.terminal_results == after.terminal_results
+
+
 def capture(folder, common, cell, denied):
     api, terminal, slot, stack = cell
     settings = ["--wait-objects", "--notification-api", api, "--terminal-source", terminal, "--slot", str(slot), "--wait-ms", "4000"]
     if stack:
         settings.append("--ready-stack")
-    receipt = run("capture directory wait", [*CLI, "capture", *common[:4], "--directory", folder, *settings], (1,) if denied else (0,))
+    receipt = run("capture directory wait", [*CLI, "capture", *common[:4], "--directory", folder, *settings], (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
     check(pin(folder/"session.json") == receipt["session_sha256"], "capture receipt differs")
@@ -63,24 +82,40 @@ def capture(folder, common, cell, denied):
     single = run("replay one directory wait", [*CLI, "replay", *common, "--directory", folder,
                  "--session-sha256", receipt["session_sha256"], "--output", out], (0, 1))
     page = json.loads(out.read_bytes())
-    expected = "original_capture_unavailable" if denied else "measured"
+    status = single["wait_latency_status"]
+    timing = page["wait_latency"]
+    trace_files = list(folder.glob("*.etl"))
+    cleanup = note["cleanup"] or {}
     print("independent capture", api, terminal, "slot", slot, "stack", stack, "start", note["start_win32"],
-          "ETL files", len(list(folder.glob("*.etl"))), "timing", single["wait_latency_status"], flush=True)
-    if single["wait_latency_status"] != expected:
-        timing = page["wait_latency"]
-        print("run", page["run_relation"], "scheduler", (page["kernel_wait"] or {}).get("status"),
-              "native", (timing["native_page"] or {}).get("status"), "SDK", (timing["sdk_query"] or {}).get("status"), flush=True)
-    check(single["report_sha256"] == pin(out) and single["wait_latency_status"] == expected, "single wait could not supply the expected evidence")
+          "ETL files", len(trace_files), "timing", status, flush=True)
+    if not denied and (receipt["status"] != "captured" or status != "measured"):
+        print("partial evidence", receipt["status"], receipt["rename_relation"], "event", (page["held_wait_objects"] or {}).get("status"),
+              "run", page["run_relation"], "scheduler", (page["kernel_wait"] or {}).get("status"), "native", (timing["native_page"] or {}).get("status"),
+              "SDK", (timing["sdk_query"] or {}).get("status"), "lost", cleanup.get("events_lost"), cleanup.get("file_buffers_lost"), flush=True)
+    check(single["report_sha256"] == pin(out) and status == timing["status"], "single wait replay receipt differs")
+    original = json.loads((folder/"rename.json").read_bytes())
+    check(pin(folder/"rename.json") == note["capture_sha256"], "native capture digest differs")
+    _, ctx = context(original, note["capture_sha256"], driver=True)
+    terminal_rows = terminal_results((page["directory_results"] or {}).get("requests", []))
     values = None
     if denied:
-        check(note["start_win32"] == 5 and not list(folder.glob("*.etl")), "expected an actual ETW start denial")
+        check(note["start_win32"] == 5 and not trace_files and status == "original_capture_unavailable" and ctx is not None,
+              "expected an actual ETW start denial with native observations")
     else:
-        check(note["cleanup"]["events_lost"] == note["cleanup"]["file_buffers_lost"] == 0 and note["cleanup"]["buffers_written"],
-              "capture lost events or file buffers")
-        original = json.loads((folder/"rename.json").read_bytes())
-        _, ctx = context(original, pin(folder/"rename.json"), driver=True)
-        values = recorded_values(page, note, ctx)
-    return (folder, receipt["session_sha256"]), single["report_sha256"], values
+        check(note["start_win32"] == note["file_provider_win32"] == note["driver_stack_win32"] == 0 and
+              (not stack or note["ready_stack_win32"] == 0) and len(trace_files) == 1 and pin(trace_files[0]) == note["etl_sha256"] and
+              cleanup["stop_win32"] == cleanup["events_lost"] == cleanup["file_buffers_lost"] == 0 and
+              cleanup["buffers_written"] and cleanup["final_query_win32"] == 4201, "ETL configuration, loss, digest or cleanup differs")
+        if status == "measured":
+            check(receipt["status"] == "captured" and len(terminal_rows) == 2, "incomplete acquisition supplied timing")
+            values = recorded_values(page, note, ctx)
+        else:
+            observed_gap = ((status == "original_capture_unavailable" and ctx is None) or
+                            (status == "selected_event_unavailable" and page["kernel_dispatcher_object"] is None) or
+                            (status == "native_dispatch_unqualified" and timing["native_page"] and timing["native_reader"]["exit_code"] == 0))
+            check(observed_gap and timing["interval"] is None and timing["sdk_query"] is None,
+                  "missing timing did not have a recorded native evidence gap")
+    return Recording((folder, receipt["session_sha256"]), single["report_sha256"], status, ctx is not None, terminal_rows, values)
 
 
 def fraction(value):
@@ -123,37 +158,46 @@ def check_arithmetic():
           {"different_completion_results": 1}, "different terminal results counted")
 
 
-def verify(report, cells, arms, denied):
+def verify(report, cells, arms):
     groups = defaultdict(lambda: defaultdict(list))
-    for pair, cell, (before, after) in zip(report["pairs"], cells, arms, strict=True):
+    members = defaultdict(list)
+    for number, (pair, cell, (before, after)) in enumerate(zip(report["pairs"], cells, arms, strict=True), 1):
+        check(pair["pair"] == number, "pair order differs")
         for role, original in (("baseline", before), ("candidate", after)):
             arm = pair[role]
             plan = arm["condition"]
-            check(arm["replay_report_sha256"] == original[1] and
-                  (plan["notification_api"], plan["terminal_source"], plan["selected_generation"], plan["ready_stack"]) == cell and
-                  plan["wait_ms"] == 4000 and plan["request_count"] == 2, "paired selection differs from individual replay")
+            check(arm["replay_report_sha256"] == original.replay_pin and arm["status"] == original.status and
+                  terminal_results(arm["terminal_results"]) == original.terminal_results and (plan is not None) == original.has_workload,
+                  "paired selection differs from individual replay")
+            if plan:
+                check((plan["notification_api"], plan["terminal_source"], plan["selected_generation"], plan["ready_stack"]) == cell and
+                      plan["wait_ms"] == 4000 and plan["request_count"] == 2, "workload does not match the requested cell")
+        key = cell, before.terminal_results
+        if before.has_workload and after.has_workload and before.terminal_results and before.terminal_results == after.terminal_results:
+            members[key].append(number)
         changes = pair["candidate_minus_baseline_ns"]
-        if denied:
-            check(pair["status"] == "measurement_unavailable" and changes is None, "a denied run contributed a delta")
+        if not comparable(before, after):
+            expected = "measurement_unavailable" if before.values is None or after.values is None else "different_completion_results"
+            check(pair["status"] == expected and changes is None, "an incomplete or mismatched pair contributed a delta")
             continue
         check(pair["status"] == "compared", "a qualified pair was dropped")
         for metric, value in changes.items():
-            if metric not in before[2] or metric not in after[2]:
+            if metric not in before.values or metric not in after.values:
                 check(value is None, "uncertain rename split produced a delta")
                 continue
             # Evaluate all four endpoint combinations independently of the comparison.
-            outcomes = [c-b for c in after[2][metric] for b in before[2][metric]]
+            outcomes = [c-b for c in after.values[metric] for b in before.values[metric]]
             actual = (fraction(value["lower"]), fraction(value["upper"]))
             check(actual == (min(outcomes), max(outcomes)), "pair difference contradicts the original CPU rows")
-            groups[cell][metric].append(actual)
-    check(len(set(cells)) == len(report["condition_groups"]), "unlike workload conditions were pooled or missing pairs were hidden")
+            groups[key][metric].append(actual)
     for group in report["condition_groups"]:
         plan = group["condition"]["workload"]
         cell = (plan["notification_api"], plan["terminal_source"], plan["selected_generation"], plan["ready_stack"])
-        members = [i for i, v in enumerate(cells, 1) if v == cell]
-        check(group["pair_numbers"] == members and group["compared_pairs"] == (0 if denied else len(members)), "wrong pair membership")
+        key = cell, terminal_results(group["condition"]["terminal_results"])
+        check(key in members and group["pair_numbers"] == members.pop(key) and
+              group["compared_pairs"] == len(groups[key]["blocked"]), "wrong pair membership")
         for metric, summary in group["changes"].items():
-            samples = groups[cell][metric]
+            samples = groups[key][metric]
             n = len(samples)
             check(summary["pairs"] == n and summary["longer"] == sum(l > 0 for l, h in samples) and
                   summary["shorter"] == sum(h < 0 for l, h in samples) and summary["equal"] == samples.count((0, 0)),
@@ -165,19 +209,28 @@ def verify(report, cells, arms, denied):
                     check(fraction(summary[field]) == (ordered[(n-1)//2]+ordered[n//2])/2, "median bound differs")
             else:
                 check(summary["median_lower_ns"] is None and summary["median_upper_ns"] is None, "empty group has a median")
+    check(not members, "a known condition group was omitted")
 
 
 def exercise(folder, common, denied):
-    cells = list(product(("basic", "extended"), ("event", "port"), (1, 2), (False, True)))
+    scheduled = list(product(("basic", "extended"), ("event", "port"), (1, 2), (False, True)))
     if denied:
-        cells = [cells[0], cells[-1]]
-    cells.append(cells[0])
-    arms = []
-    for i, cell in enumerate(cells):
-        # The repeated condition is also collected with the opposite role first.
-        roles = ("candidate", "baseline") if i%2 or i == len(cells)-1 else ("baseline", "candidate")
-        completed = {role: capture(folder/(role+"-"+str(i+1)), common, cell, denied) for role in roles}
+        scheduled = [scheduled[0], scheduled[-1]]
+    scheduled.append(scheduled[0])
+    cells, arms = [], []
+    def acquire(cell, candidate_first):
+        cells.append(cell)
+        roles = ("candidate", "baseline") if candidate_first else ("baseline", "candidate")
+        completed = {role: capture(folder/(role+"-"+str(len(cells))), common, cell, denied) for role in roles}
         arms.append((completed["baseline"], completed["candidate"]))
+    for i, cell in enumerate(scheduled):
+        acquire(cell, i%2 or i == len(scheduled)-1)
+    first_gaps = [i for i, pair in enumerate(arms) if not comparable(*pair)]
+    print("first acquisition pass", len(scheduled)-len(first_gaps), "of", len(scheduled), "comparable pairs", flush=True)
+    if not denied:
+        # One new independent pair for a first-pass gap. The original pair stays in the report.
+        for i in first_gaps[:MAX_PAIRS-len(scheduled)]:
+            acquire(scheduled[i], not (i%2 or i == len(scheduled)-1))
     compare = [*CLI, "compare", *common]
     def write(label, selections, expected):
         path = folder/(label+".json")
@@ -187,25 +240,31 @@ def exercise(folder, common, denied):
         receipt = run(label, [*cmd, "--output", path], (expected,), timeout=900)
         check(receipt["report_sha256"] == pin(path), "comparison receipt digest differs")
         return cmd, path, json.loads(path.read_bytes())
-    pairs = [(a[0], b[0]) for a, b in arms]
-    cmd, path, result = write("all-pairs", pairs, int(denied))
+    pairs = [(a.selection, b.selection) for a, b in arms]
+    measured = [i for i, pair in enumerate(arms) if comparable(*pair)]
+    expected_exit = int(len(measured) != len(cells))
+    cmd, path, result = write("all-pairs", pairs, expected_exit)
     print("pair statuses", result["pair_status_counts"], flush=True)
-    check(result["planned_pairs"] == len(cells) and result["compared_pairs"] == (0 if denied else len(cells)), "comparison denominator differs")
-    verify(result, cells, arms, denied)
-    replay = run("replay paired report", [*cmd, "--check-report", pin(path)], (int(denied),), timeout=900)
+    check(result["planned_pairs"] == len(cells) and result["compared_pairs"] == len(measured), "comparison denominator differs")
+    verify(result, cells, arms)
+    replay = run("replay paired report", [*cmd, "--check-report", pin(path)], (expected_exit,), timeout=900)
     check(replay["status"] == "matched" and replay["compared_pairs"] == result["compared_pairs"], "paired report did not reproduce")
     print("verified pairs", result["compared_pairs"], "planned", len(cells), "condition groups", len(result["condition_groups"]),
           "independent originals", 2*len(cells), flush=True)
     if not denied:
-        repeated, = [group for group in result["condition_groups"] if len(group["pair_numbers"]) == 2]
+        check(Counter(cells[i] for i in measured) == Counter(scheduled), "a requested condition still lacks its positive comparison")
+        repeated, = [group for group in result["condition_groups"] if group["compared_pairs"] == 2]
         for metric in ("blocked", "ready_queue", "outside_selected_span"):
             summary = repeated["changes"][metric]
             print("two-pair basic event slot 1 stack off", metric, "median ns",
                   str(fraction(summary["median_lower_ns"])), str(fraction(summary["median_upper_ns"])),
                   "longer", summary["longer"], "shorter", summary["shorter"], "unresolved", summary["unresolved"], flush=True)
 
-    a, b = pairs[0]
-    c, d = pairs[1]
+    usable = list(range(len(cells))) if denied else measured
+    first = usable[0]
+    second = next(i for i in usable if cells[i] != cells[first])
+    a, b = pairs[first]
+    c, d = pairs[second]
     _, _, mixed = write("mismatched-conditions", [(a, d)], 1)
     check(mixed["pair_status_counts"] == {"different_conditions": 1}, "different capture settings supplied a delta")
     _, _, reused = write("reused-original", [(a, b), (c, a)], 1)
@@ -214,7 +273,7 @@ def exercise(folder, common, denied):
     absent = (folder/"missing-case", "f"*64)
     _, _, partial = write("partially-available", [(a, b), (c, absent)], 1)
     check(partial["planned_pairs"] == 2 and partial["compared_pairs"] == int(not denied) and
-          partial["pairs"][1]["candidate"]["missing_original"] == "session" and partial["pairs"][1]["baseline"]["replay_report_sha256"] == arms[1][0][1],
+          partial["pairs"][1]["candidate"]["missing_original"] == "session" and partial["pairs"][1]["baseline"]["replay_report_sha256"] == arms[second][0].replay_pin,
           "absent original hid its peer or altered the denominator")
     clone = folder/"incomplete-original"
     clone.mkdir()
@@ -226,7 +285,7 @@ def exercise(folder, common, denied):
           missing["capture_sha256"] == pin(b[0]/"rename.json") and incomplete["compared_pairs"] == 0,
           "missing source member or its pin was lost")
     if not denied:
-        complete = result["pairs"][0]["candidate"]
+        complete = result["pairs"][first]["candidate"]
         check(all(missing[k] and missing[k] == complete[k] for k in ("journal_sha256", "held_source_sha256")),
               "missing ETL hid an already verified original")
     collision = folder/"must-not-publish.json"
