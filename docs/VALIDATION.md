@@ -4420,6 +4420,26 @@ check used controlled application timestamps to exercise the rename split.
 Changed source digests, lifetime bounds, ready flags and SDK row identities
 could not supply a measured interval. [Archived CPU comparison](#storage-completion-stacks-at-six-readythread-events)
 
+On December 3, 2026 (KST), Windows Server 2025 ran both eight-case matrices at
+`2179c1c`. Each combination succeeded on its first capture, with zero reported
+ETW event or file-buffer loss. Microsoft TraceProcessor and the native reader
+agreed on the issuer's ready event, previous switch-out and following switch-in
+in all 16 original traces. Both matrices exercised an actual short directory
+alias. [Windows Server timing run](https://github.com/kernullist/kn-live-dbg/actions/runs/46983303833)
+
+| Capture | Original waits | Blocked time (ms) | Ready to switch-in (µs) |
+| --- | ---: | ---: | ---: |
+| Retained events | 8 | 37.5006–70.6144 | 11.3–26.9 |
+| Retained events with ReadyThread stacks | 8 | 25.2078–51.3525 | 25.4–34.9 |
+
+The 10 MHz traces supported a split at the rename start at every allowed
+clock offset. In all 16 cases the call-boundary uncertainty required a range
+for elapsed time outside the selected scheduler interval. Each of the eight
+symbolized replays reproduced the original intervals and both reader-output hashes.
+The independent symbol reader verified 16 kernel and four NTFS names per
+stack. The signaling routine and its event argument remain unobserved.
+Both matrices rejected mixed captures and incorrect ETL digests.
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory

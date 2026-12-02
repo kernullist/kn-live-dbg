@@ -994,6 +994,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 보존한 NTFS 디렉터리 알림 이벤트에서는 원본 ETL의 스레드 전환 세 건으로 두 시간을 구한다. 발행 스레드가 Waiting 상태로 CPU를 떠나 ReadyThread에 이르기까지가 차단 시간이고, 그 뒤 다시 CPU를 배정받기까지가 준비 상태 시간이다. `replay --wait-latency`는 선택된 이벤트가 비신호 상태였던 관측이 두 대기 구간에 모두 속하고, Microsoft TraceProcessor의 준비 이벤트와 스레드 활동 행이 같은 스레드 수명과 원본 QPC에 대응할 때 값을 기록한다. 시계 마커 오차로 호출 경계가 겹치면 호출의 잔여 시간은 범위로 제시한다. 이름 변경 시점이 가능한 모든 시계 오차에서 차단 중일 때만 차단 시간을 그 시점 전후로 나눈다. [대기 시간 측정 명령](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event) · [검증 기록](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)
 
+2026-12-03(KST) Windows Server 2025의 두 알림 API·두 완료 방식·두 슬롯을 스택 수집 여부에 따라 각각 실측했다. 16건 모두 손실 없이 두 판독기가 같은 원본 레코드에 합의했다. 이 표본에서 차단 시간은 25.2078–70.6144 ms, 준비 상태에서 CPU 배정까지는 11.3–34.9 µs였다. 16건 모두 이름 변경 전후의 차단 시간을 나눌 수 있었고, 호출의 잔여 시간은 범위로만 확인됐다. [Windows Server 실측](https://github.com/kernullist/kn-live-dbg/actions/runs/46983303833)
+
 Microsoft ETW MCP는 2026-07-21 초기 preview로 구조화된 ETL 질의·집계·비교·critical-path 분석을 제시했고, WPA MCP는 2026-07-30 초기 preview를 발표했다. 이 계층을 모두 자체 재구현하기보다, 버전 고정 ETL/TraceProcessor 결과를 KnLiveDbg의 대상·시간·증거 모델에 수용하는 선택적 adapter가 합리적이다. [E02] [E03]
 
 provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 자료다. 같은 ETL에 대한 독립 query와 table/row identity를 보존하고, LLM의 자연어 요약만 저장하지 않는다. source processing의 손실·symbol 상태·query filter도 함께 남긴다.
