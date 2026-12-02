@@ -303,10 +303,11 @@ def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mo
             from directory_wait_object_checks import check_link
             check_link(ctx, report, slot)
         if ready_stack:
-            from directory_wait_object_checks import check_event_stack
-            check_stack = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["check_wait_stack"]
-            check_stack(exe, typed_reader, source, note, ctx, report, require_manifest=False)
+            from directory_wait_object_checks import check_event_stack, check_ready_cpu
+            stack_test = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))
+            stack_test["check_wait_stack"](exe, typed_reader, source, note, ctx, report, require_manifest=False)
             check_event_stack(ctx, report, slot)
+            check_ready_cpu(stack_test["run"]([typed_reader, source]), report)
         run([*query, "--check-report", pin(output)])
         return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"

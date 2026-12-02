@@ -1,5 +1,7 @@
 """Adversarial replay checks for captured directory event references."""
 from copy import deepcopy
+import io
+import json
 
 import io_rename_evidence as rename
 import io_wait_study as study
@@ -131,3 +133,38 @@ def check_stack_setup():
     check((handle, kind, size) == (79, 3, 48) and
           [(str(uuid.UUID(bytes_le=bytes(e.guid))), e.opcode) for e in events] == planned and
           all(not any(e.reserved) for e in events), "combined stack list overwrote a trigger")
+
+
+def check_ready_cpu(raw_switches, report):
+    """Locate the neighboring switches in the independent TraceEvent decoder's stream."""
+    wait = report["wait_stack"]
+    ready, source = wait["ready"], wait["source_cpu_context"]
+    tick = int(ready["raw_timestamp"])
+    neighbors = [None, None]
+    counts = [0, 0]
+    simultaneous = 0
+    for line in io.BytesIO(raw_switches):
+        row = json.loads(line)
+        if row["cpu"] != ready["cpu"]:
+            continue
+        stamp = int(row["raw_timestamp"])
+        if stamp == tick:
+            simultaneous += 1
+            continue
+        side = int(stamp > tick)
+        distance = abs(stamp-tick)
+        prior = neighbors[side]
+        if prior is None or distance < prior[0]:
+            neighbors[side] = (distance, row)
+            counts[side] = 1
+        elif distance == prior[0]:
+            counts[side] += 1
+    if source["relation"] == "running_on_cpu":
+        check(not simultaneous and counts == [1, 1], "independent CPU switch interval ambiguous")
+        for (_, row), edge, tid in zip(neighbors, (source["switch_in"], source["switch_out"]),
+                                        ("new_thread_id", "old_thread_id"), strict=True):
+            check((row["raw_timestamp"], row["cpu"], row["version"], row[tid]) ==
+                  (edge["raw_timestamp"], edge["cpu"], edge["version"], edge["payload_tid"]), "independent readying CPU context differs")
+        print("independent readying CPU switches verified", len(neighbors), flush=True)
+    else:
+        check(report["event_ready_stack"]["readying_actor"] is None, "source thread assigned outside a measured CPU interval")

@@ -4388,6 +4388,14 @@ the selected event and the original terminal results. `StartTrace` returned
 Win32 5. Each replay returned 1 and withheld the scheduler link, stack and
 readying thread. [Combined capture test](../tools/test-directory-driver-notify.py)
 
+Local boundary checks confirmed that a single ETW configuration contains
+both event IDs and preserves a setup failure. Six ordering cases covered
+ReadyThread before, during and after driver completion, a tied clock, and
+contradictions between ticks and record order. The independent CPU-switch
+check rejected an intervening switch, two kinds of clock ambiguity and a
+missing switch. The public-content tests also reject detached frame names
+and driver-completion coordinates. [Attribution checks](../tools/directory_wait_object_checks.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

@@ -124,6 +124,8 @@ class PublicContentTests(unittest.TestCase):
                      dict(schema="kn.io_rename_trace_held_ready_functions.v1"), dict(event_ready_stack={}), dict(event_ready_functions={}),
                      dict(event_ready_stack_observed=True), dict(ke_set_event_frames=[]), dict(readying_actor=None), dict(signal_event_argument=None),
                      dict(ready_minus_entry_qpc="2"), dict(ready_inside_rename_for_all_marker_offsets=False),
+                     dict(ready_minus_return_qpc="12"), dict(driver_completion_entry=3), dict(driver_completion_return=9),
+                     dict(kernel_frames_named=2), dict(named_frames=[]), dict(frame_index=5, image="ntoskrnl.exe", name="KeSetEvent"),
                      dict(schema="kn.io_live_wait_inputs.v1"), dict(schema="kn.io_held_wait_objects.v1"), dict(schema="kn.io_directory_object_comparison.v1"),
                      dict(schema="kn.io_basic_object_rename_capture.v1"), dict(schema="kn.io_extended_object_rename_capture.v1"),
                      dict(held_wait_objects={}), dict(held_source_sha256="a"*64), dict(roster_line_sha256="a"*64), dict(event_name_hex=None),
