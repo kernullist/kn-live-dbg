@@ -7,27 +7,17 @@
 namespace etl_file_lifetime
 {
     using etl_profile::FileIoField;
+    using etl_profile::KernelFile;
+    using etl_profile::ManifestWidth;
     using mcpjson::Quote;
 
     static const wchar_t* ReadSpelling(PEVENT_RECORD e, const wchar_t* name, ULONG prefix, std::wstring& text, bool hashOnly = false);
 
     namespace
     {
-        constexpr GUID KernelFile = {0xedd08927,0x9cc4,0x4e65,{0xb9,0x70,0xc2,0x56,0x0f,0xb5,0xc2,0x89}};
         bool Body(const EVENT_RECORD& e)
         {
             return e.UserData && e.UserDataLength && (!e.ExtendedDataCount || e.ExtendedData);
-        }
-
-        uint8_t ManifestWidth(const EVENT_HEADER& h)
-        {
-            if (h.Flags & EVENT_HEADER_FLAG_CLASSIC_HEADER) { return 0; }
-            switch (h.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER))
-            {
-            case EVENT_HEADER_FLAG_32_BIT_HEADER: return 4;
-            case EVENT_HEADER_FLAG_64_BIT_HEADER: return 8;
-            default: return 0;
-            }
         }
 
         bool ManifestField(PEVENT_RECORD e, PCWSTR name, ULONG offset, ULONG size, void* field)

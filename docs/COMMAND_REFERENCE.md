@@ -1732,6 +1732,13 @@ call has only scheduler evidence, its entry in the report says so. Driver
 completion events carry no terminal status or byte count.
 [Driver records in a saved trace](TRACE_IMPORT.md#directory-requests-in-a-saved-trace)
 
+Add `--driver-terminals` to `replay` on a driver notification capture to
+look for classic FileIo OpEnd and manifest OperationEnd on those same IRPs.
+The comparison retains candidates and checks their position in the driver
+completion call. A matching basic manifest request history supplies a second
+way to identify its OperationEnd. The replay reports an incomplete result
+if the evidence cannot identify both terminal states.
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

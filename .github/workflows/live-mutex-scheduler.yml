@@ -10,6 +10,7 @@ on:
           - mutex
           - directory-rename
           - directory-driver
+          - directory-terminals
 
 permissions:
   contents: read
@@ -76,4 +77,11 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-directory-driver-notify.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          exit $LASTEXITCODE
+
+      - name: Match file operation ends to the original directory notification IRPs
+        if: inputs.workload == 'directory-terminals'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-driver-notify.py --check-terminals --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

@@ -22,7 +22,7 @@ internal static class DirectoryDriverEvidence
         internal string Digest, Stack;
     }
 
-    internal static int Run(string path, int issuer, long begin, long end)
+    internal static int Run(string path, int issuer, long begin, long end, bool terminals)
     {
         if (issuer <= 0 || begin <= 0 || end <= begin) { return 2; }
         using (File.OpenRead(path))
@@ -36,6 +36,8 @@ internal static class DirectoryDriverEvidence
             var calls = new List<Call>();
             var counts = new int[5];
             var notifications = new int[2];
+            var endCounts = new int[2];
+            var fileEnds = new List<object>();
             int issuerCalls = 0, objectCalls = 0, next = 0, zeroPackets = 0;
             Func<TraceEvent, string> digest = e => BitConverter.ToString(hash.ComputeHash(e.EventData())).Replace("-", "").ToLowerInvariant();
 #pragma warning disable 618
@@ -101,6 +103,38 @@ internal static class DirectoryDriverEvidence
 
             using (var second = new ETWTraceEventSource(path))
             {
+                if (terminals)
+                {
+                    Action<TraceEvent, int, ulong, uint, ulong> endRecord = (e, kind, irp, status, info) =>
+                    {
+                        int identity;
+                        if (!identities.TryGetValue(irp, out identity)) { return; }
+                        if (fileEnds.Count >= 256) { throw new InvalidDataException("File end limit"); }
+                        fileEnds.Add(new { provider = kind == 0 ? "classic" : "manifest", identity,
+                            tick = e.TimeStampQPC.ToString(CultureInfo.InvariantCulture), version = e.Version, width = e.PointerSize,
+                            bytes = e.EventDataLength, digest = digest(e), status, information = info <= 4096 ? (uint?)info : null });
+                    };
+                    second.Kernel.FileIOOperationEnd += e =>
+                    {
+                        if (!inside(e)) { return; }
+                        ++endCounts[0];
+                        if (e.Version != 3 || e.EventDataLength != 2*e.PointerSize+4) { throw new InvalidDataException("Classic end layout"); }
+                        endRecord(e, 0, e.IrpPtr, unchecked((uint)e.NtStatus), e.ExtraInfo);
+                    };
+                    var provider = new Guid("edd08927-9cc4-4e65-b970-c2560fb5c289");
+                    second.AllEvents += e =>
+                    {
+                        if (e.ProviderGuid != provider || (int)e.ID != 24 || !inside(e)) { return; }
+                        ++endCounts[1];
+                        int w = e.PointerSize;
+                        byte[] bytes = e.EventData();
+                        if (e.Version != 0 || (int)e.Opcode != 0 || (w != 4 && w != 8) || bytes.Length != 2*w+4)
+                        { throw new InvalidDataException("Manifest end layout"); }
+                        ulong irp = w == 8 ? BitConverter.ToUInt64(bytes, 0) : BitConverter.ToUInt32(bytes, 0);
+                        ulong info = w == 8 ? BitConverter.ToUInt64(bytes, w) : BitConverter.ToUInt32(bytes, w);
+                        endRecord(e, 1, irp, BitConverter.ToUInt32(bytes, 2*w), info);
+                    };
+                }
                 second.Kernel.StackWalkStack += e =>
                 {
                     foreach (var c in calls)
@@ -133,8 +167,17 @@ internal static class DirectoryDriverEvidence
 #pragma warning restore 618
             var contexts = calls.ConvertAll(c => new { tick = c.Tick.ToString(CultureInfo.InvariantCulture), c.Cpu, c.Digest,
                 c.Stacks, c.Stack, c.Frames, c.Pid, c.Tid, c.In, c.Out, c.Before, c.After });
-            Console.WriteLine(new JavaScriptSerializer().Serialize(new { schema = "kn.traceevent_directory_driver.v2",
-                counts, notifications, issuerCalls, objectCalls, zeroPackets, rows, contexts }));
+            var json = new JavaScriptSerializer();
+            if (terminals)
+            {
+                Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_directory_driver_terminals.v1",
+                    counts, notifications, issuerCalls, objectCalls, zeroPackets, rows, contexts, endCounts, fileEnds }));
+            }
+            else
+            {
+                Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_directory_driver.v2",
+                    counts, notifications, issuerCalls, objectCalls, zeroPackets, rows, contexts }));
+            }
             return 0;
         }
     }

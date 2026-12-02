@@ -33,7 +33,7 @@ def run(arguments, codes=(0,)):
     return json.loads(child.stdout)
 
 
-def trial(base, exe, typed, slot, api, denied):
+def trial(base, exe, typed, slot, api, denied, terminals=False):
     folder = base/(api+"-"+str(slot))
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
@@ -51,6 +51,8 @@ def trial(base, exe, typed, slot, api, denied):
             all(0 < int(s["begin_qpc"]) < int(s["return_qpc"]) for s in ctx["driver_submissions"]), "native admission or clock unavailable")
     output = folder/"comparison.json"
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
+    if terminals:
+        query.append("--driver-terminals")
     written = run([*query, "--output", output], (0, 1))
     report = json.loads(output.read_bytes())
     require(ctx and live["request_generation"] == slot and written["report_sha256"] == pin(output), "wrong notification or report")
@@ -59,6 +61,8 @@ def trial(base, exe, typed, slot, api, denied):
     require(clean["query_win32"] == 4201 and not list(folder.glob(".kn-rename-*")), "owned session or files remain")
     if denied:
         require(note["start_win32"] == 5 and report["run_evidence"] is None and not list(folder.glob("*.etl")), "denied capture has kernel evidence")
+        if terminals:
+            require(report["driver_terminals"] is None and written["driver_terminal_status"] is None, "denied terminal evidence")
         print(api, "slot", slot, "StartTrace Win32 5, retained notification bytes", ctx["returned"], flush=True)
         return True
     counters = note["cleanup"] or {}
@@ -68,9 +72,11 @@ def trial(base, exe, typed, slot, api, denied):
             "same-run loss-free capture unavailable")
     source = folder/("scheduler-"+note["session_id"]+".etl")
     marks = report["run_evidence"]
-    page = run([typed, source, "--notify-driver-records", str(ctx["issuer"]["tid"]),
+    selector = "--notify-driver-terminals" if terminals else "--notify-driver-records"
+    page = run([typed, source, selector, str(ctx["issuer"]["tid"]),
                 marks["open_record"]["raw_timestamp"], marks["close_record"]["raw_timestamp"]])
-    require(page["schema"] == "kn.traceevent_directory_driver.v2", "unexpected independent records")
+    schema = "kn.traceevent_directory_driver_terminals.v1" if terminals else "kn.traceevent_directory_driver.v2"
+    require(page["schema"] == schema, "unexpected independent records")
     rows = page["rows"]
     wanted = 2 if api == "basic" else 3
     calls = [r for r in rows if r["op"] == 34 and r["minor"] == wanted]
@@ -94,6 +100,14 @@ def trial(base, exe, typed, slot, api, denied):
         print("direct caller records per packet", [sum(c["issuer_context"] != "between_issuer_switches" for c in w["calls"])
               for w in driver["watched_requests"]], "completion entry within outcome for all marker offsets",
               [(w["returned_completion"] or {}).get("entry_in_native_outcome_for_all_marker_offsets") for w in driver["watched_requests"]], flush=True)
+    if terminals:
+        final = report["driver_terminals"] or {}
+        print("file-end totals classic/manifest", page["endCounts"], "same packet records", dict(Counter(r["provider"] for r in page["fileEnds"])),
+              "native counts", native.get("file_end_counts"), "unplaced", native.get("unplaced_file_ends"), "terminal result", final.get("status"), flush=True)
+        for req in final.get("requests", []):
+            print("request", req["generation"], req["status"], "matching/inside/lifetime",
+                  [(name, p["matching_records"], len(p["within_completion"]), len(p["matched_manifest_history"]))
+                   for name, p in req["providers"].items()], flush=True)
     for group in sorted({r["group"] for r in calls}):
         members = [r for r in rows if r["group"] == group]
         match_order = list(dict.fromkeys(r["match"] for r in members))
@@ -118,6 +132,16 @@ def trial(base, exe, typed, slot, api, denied):
             return False
     if len(set(groups.values())) != len(groups) or len(set(identities.values())) != len(identities) or len(calls) < 2:
         return False
+    if terminals:
+        if native["file_end_counts"] != page["endCounts"] or len(native["matching_file_ends"]) != len(page["fileEnds"]):
+            return False
+        for row, peer in zip(native["matching_file_ends"], page["fileEnds"], strict=True):
+            event = row["event"]
+            if ((row["provider"], identities[row["packet_identity_record"]], event["raw_timestamp"], event["payload_sha256"], event["version"],
+                 event["pointer_bytes"], event["payload_bytes"], event["ntstatus"], row["bounded_information"]) !=
+                    (peer["provider"], peer["identity"], peer["tick"], peer["digest"], peer["version"], peer["width"], peer["bytes"],
+                     peer["status"], peer["information"])):
+                return False
     contexts = {(r["tick"], r["Cpu"], r["Digest"]): r for r in typed_ctx}
     for row in data:
         c = row["dispatch_context"]
@@ -169,7 +193,7 @@ def trial(base, exe, typed, slot, api, denied):
     require(not accepted(ctx, altered), "foreign CPU accepted")
     missing = next(r for r in data if r["event"]["opcode"] == 35)
     require(not accepted(ctx, dict(native, driver_records=[r for r in data if r is not missing])), "missing return accepted")
-    return True
+    return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
 
 
 def main():
@@ -177,10 +201,11 @@ def main():
     p.add_argument("--exe", type=Path, required=True)
     p.add_argument("--typed", type=Path, required=True)
     p.add_argument("--expect-denied", action="store_true")
+    p.add_argument("--check-terminals", action="store_true")
     args = p.parse_args()
     exe, typed = (x.resolve(strict=True) for x in (args.exe, args.typed))
     with tempfile.TemporaryDirectory() as tmp:
-        results = [trial(Path(tmp), exe, typed, slot, api, args.expect_denied) for api in ("extended", "basic") for slot in (1, 2)]
+        results = [trial(Path(tmp), exe, typed, slot, api, args.expect_denied, args.check_terminals) for api in ("extended", "basic") for slot in (1, 2)]
         require(all(results), "driver dispatch unavailable for one or more watched directories")
         if not args.expect_denied:
             cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]

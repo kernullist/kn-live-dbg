@@ -86,9 +86,42 @@ namespace etl_file_lifetime
         if (p.source.digest.empty()) { ++unplaced; }
     }
 
+    void DirectoryDriver::ObserveFileEnd(PEVENT_RECORD e, uint32_t n)
+    {
+        const auto& h = e->EventHeader;
+        const auto& d = h.EventDescriptor;
+        const bool manifest = IsEqualGUID(h.ProviderId, etl_profile::KernelFile) && d.Id == 24;
+        if (!manifest && !(IsEqualGUID(h.ProviderId, etl_profile::FileIoProvider) && d.Opcode == 76)) { return; }
+        const size_t kind = manifest ? 1 : 0;
+        ++endCounts[kind];
+        const auto width = manifest ? etl_profile::ManifestWidth(h) : etl_profile::ClassicPointerWidth(h, 3);
+        uint64_t irp = 0;
+        if (!width || (manifest && (d.Version != 0 || d.Opcode != 0)) || e->UserDataLength != 2*width+4 ||
+            !Raw(e, 0, width, irp)) { ++unplacedEnds[kind]; return; }
+        const auto identity = std::find_if(identities.begin(), identities.end(), [irp](const auto& p) { return p.first == irp; });
+        if (identity == identities.end()) { return; }
+        uint64_t info = 0, status = 0;
+        if (width != opening.width || !Raw(e, width, width, info) || !Raw(e, 2*width, 4, status) ||
+            !Typed(e, manifest ? L"Irp" : L"IrpPtr", width, irp) ||
+            !Typed(e, manifest ? L"ExtraInformation" : L"ExtraInfo", width, info) ||
+            !Typed(e, manifest ? L"Status" : L"NtStatus", 4, status)) { ++unplacedEnds[kind]; return; }
+        if (ends.size() >= 256) { endLimit = true; return; }
+        FileEnd end{{}, identity->second, manifest, {}};
+        end.source.Capture(e, n);
+        end.source.width = width;
+        end.source.ntstatus = static_cast<uint32_t>(status);
+        if (end.source.digest.empty()) { ++unplacedEnds[kind]; return; }
+        // An address can be reused by an unrelated I/O. Only report information
+        // values that fit this fixture's submitted 4 KiB notification buffer.
+        if (info <= 4096) { end.information = static_cast<uint32_t>(info); }
+        ends.push_back(std::move(end));
+    }
+
     void DirectoryDriver::ObserveContext(PEVENT_RECORD e, uint32_t n)
     {
         if (n < selected || n > marker || !opening.number || e->BufferContext.LoggerId != opening.logger || overflow) { return; }
+        if (fileTerminals && opening.tick < e->EventHeader.TimeStamp.QuadPart && e->EventHeader.TimeStamp.QuadPart < closing.tick)
+        { ObserveFileEnd(e, n); }
         const auto& h = e->EventHeader;
         const uint32_t cpu = GetEventProcessorIndex(e);
         const bool stack = IsEqualGUID(h.ProviderId, etl_profile::StackWalkProvider);
@@ -133,7 +166,8 @@ namespace etl_file_lifetime
     bool DirectoryDriver::Complete() const
     {
         return opening.number && closing.number && !opening.digest.empty() && !closing.digest.empty() &&
-            opening.logger == closing.logger && opening.width == closing.width && opening.tick < closing.tick && !unplaced && !overflow;
+            opening.logger == closing.logger && opening.width == closing.width && opening.tick < closing.tick && !unplaced && !overflow &&
+            !endLimit && !unplacedEnds[0] && !unplacedEnds[1];
     }
 
     std::wstring DirectoryDriver::Edge::Json() const
@@ -166,7 +200,22 @@ namespace etl_file_lifetime
                 L",\"minor\":" + (p.source.opcode == 34 ? N(p.minor) : L"null") +
                 L",\"dispatch_context\":" + (p.major == 12 && (p.minor == 2 || p.minor == 3) ? p.context.Json() : L"null") + L"}";
         }
-        return L",\"driver_event_counts\":[" + totals + L"],\"begin_marker\":" + opening.Json() + L",\"end_marker\":" + closing.Json() +
+        std::wstring fields;
+        if (fileTerminals)
+        {
+            std::wstring records;
+            for (const auto& end : ends)
+            {
+                if (!records.empty()) { records += L','; }
+                records += L"{\"event\":" + end.source.Json() + L",\"provider\":" + (end.manifest ? L"\"manifest\"" : L"\"classic\"") +
+                    L",\"packet_identity_record\":" + N(end.token) + L",\"bounded_information\":" +
+                    (end.information ? N(*end.information) : L"null") + L"}";
+            }
+            fields = L",\"file_end_counts\":[" + N(endCounts[0]) + L"," + N(endCounts[1]) + L"],\"unplaced_file_ends\":[" +
+                N(unplacedEnds[0]) + L"," + N(unplacedEnds[1]) + L"],\"file_end_limit\":" + Bool(endLimit) +
+                L",\"matching_file_ends\":[" + records + L"]";
+        }
+        return fields + L",\"driver_event_counts\":[" + totals + L"],\"begin_marker\":" + opening.Json() + L",\"end_marker\":" + closing.Json() +
             L",\"unplaced_driver_records\":" + N(unplaced) + L",\"driver_limit\":" + Bool(overflow) + L",\"driver_records\":[" + rows + L"]";
     }
 }

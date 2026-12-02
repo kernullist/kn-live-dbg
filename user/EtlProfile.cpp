@@ -2166,13 +2166,14 @@ namespace
                 auto again = reader.OpenSingle(second);
                 if (!again.failure) { again = reader.ProcessPinned(input.File, volumePath, context); }
                 if (again.failure) { status = context.allocationFailed ? L"allocation_failed" : again.failure; error = again.win32; }
-                else if (!CompleteFileCoverage(second.LogfileHeader, context) || context.records != scan.records)
+                else if (!CompleteFileCoverage(second.LogfileHeader, context) || context.records != scan.records || !driver->Complete())
                 { status = L"partial"; }
             }
         }
         if (driver)
         {
-            const auto report = L"{\"schema\":\"kn.etl_directory_driver.v1\",\"source_status\":" + Quote(status) +
+            const auto schema = driver->fileTerminals ? L"kn.etl_directory_driver_terminals.v1" : L"kn.etl_directory_driver.v1";
+            const auto report = L"{\"schema\":" + Quote(schema) + L",\"source_status\":" + Quote(status) +
                 L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
                 L",\"coverage\":" + coverage + driver->Json() + L"}";
             return WriteCapabilityJson(report) ? (status == L"read" ? 0 : 1) : 2;
@@ -2281,7 +2282,7 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
 {
     uint32_t selected = 0;
     std::wstring pin, expected;
-    if (args.size() == 6 && args[3] == L"--directory-driver-records")
+    if (args.size() == 6 && (args[3] == L"--directory-driver-records" || args[3] == L"--directory-driver-terminals"))
     {
         uint32_t last = 0;
         if (args[0].empty() || args[1] != L"--sha256" || !etl_profile::NormalizeDigest(args[2], pin) ||
@@ -2289,7 +2290,7 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
         try
         {
             return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] {
-                etl_file_lifetime::DirectoryDriver driver(selected, last);
+                etl_file_lifetime::DirectoryDriver driver(selected, last, args[3] == L"--directory-driver-terminals");
                 return ReadDirectoryIndex(args[0], pin, 0, 0, &driver);
             }, true);
         }

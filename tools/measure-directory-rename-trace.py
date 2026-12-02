@@ -103,7 +103,7 @@ def correlate(note, live, ctx, report, query, measure):
         return relation
     if note["schema"] == proof.DRIVER_SESSION:
         from io_rename_driver import compare
-        report["driver_notifications"] = compare(note, ctx, binding, index, query)
+        report["driver_notifications"] = compare(note, ctx, binding, index, query, terminals="driver_terminals" in report)
     submissions = None
     if "submissions" in ctx:
         submissions = report["basic_submissions"] = proof.basic_submissions(note, ctx, binding, index)
@@ -163,6 +163,9 @@ def correlate(note, live, ctx, report, query, measure):
                     processor=source["processor"], ready_record=ready["record_ordinal"],
                     also_rename_caller=(source["completion_header_pid"], source["completion_header_tid"]) ==
                                        (live["actor"]["pid"], live["actor"]["tid"]))
+    if "driver_terminals" in report:
+        from io_rename_terminals import compare_terminals
+        report["driver_terminals"] = compare_terminals(note, ctx, report["driver_notifications"], report.get("kernel_manifest_request"))
     if (report.get("driver_notifications") or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS:
         return "kernel_wait_and_driver_dispatch_observed" if wake["span"] else "driver_dispatch_observed"
     if packet and wake["span"]:
@@ -200,6 +203,9 @@ def replay(args, folder):
         with_driver = note["schema"] == proof.DRIVER_SESSION
         if with_driver:
             report.update(schema=proof.PREFIX+"_driver_comparison.v1", notification_api=note["notification_api"], driver_notifications=None)
+        if args.driver_terminals:
+            check(with_driver, "driver terminal comparison requires a driver notification session")
+            report.update(schema=proof.PREFIX+"_driver_terminals.v1", driver_terminals=None)
         check(args.stack_build_etl or not (args.stack_image or args.stack_pdb), "wait references require a build ETL")
         if args.stack_build_etl:
             check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
@@ -260,6 +266,8 @@ def replay(args, folder):
             matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
         if with_driver:
             matched = (report["driver_notifications"] or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS
+        if args.driver_terminals:
+            matched = (report["driver_terminals"] or {}).get("status") == "both_file_terminals_observed"
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -272,6 +280,8 @@ def replay(args, folder):
         receipt["stack_function_status"] = (report["stack_functions"] or {}).get("status")
     if with_driver:
         receipt["driver_notification_status"] = (report["driver_notifications"] or {}).get("status")
+    if args.driver_terminals:
+        receipt["driver_terminal_status"] = (report["driver_terminals"] or {}).get("status")
     return receipt, int(not matched or state == "mismatch")
 
 
@@ -306,6 +316,8 @@ def main():
                               help="record driver dispatch and completion events for the two watched directories")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
+    saved.add_argument("--driver-terminals", action="store_true",
+                       help="check file-provider terminal status against the two recorded notification IRPs")
     saved.add_argument("--stack-build-etl", nargs=2, metavar=("ETL", "SHA256"), help="compare a same-host image-ID merge to the original wait")
     saved.add_argument("--stack-image", nargs=2, action="append", default=[], metavar=("PE", "SHA256"),
                        help="identify sampled functions in a pinned ntoskrnl.exe or ntfs.sys")

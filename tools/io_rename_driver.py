@@ -172,10 +172,12 @@ def compare_page(note, ctx, binding, index, page):
     return result
 
 
-def compare(note, ctx, binding, index, query):
+def compare(note, ctx, binding, index, query, *, terminals=False):
     first, last = (binding[key]["record_ordinal"] for key in ("open_record", "close_record"))
-    page, reader = query(["--directory-driver-records", str(first), str(last)])
-    check(not page or page["schema"] == "kn.etl_directory_driver.v1", "unexpected directory driver page")
+    selector = "--directory-driver-terminals" if terminals else "--directory-driver-records"
+    schema = "kn.etl_directory_driver_terminals.v1" if terminals else "kn.etl_directory_driver.v1"
+    page, reader = query([selector, str(first), str(last)])
+    check(not page or page["schema"] == schema, "unexpected directory driver page")
     result = compare_page(note, ctx, binding, index, page)
     result.update(reader=reader, driver_page=page)
     return result

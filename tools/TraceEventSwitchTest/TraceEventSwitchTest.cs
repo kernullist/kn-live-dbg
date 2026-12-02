@@ -17,14 +17,14 @@ internal static class TraceEventSwitchTest
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
-            if (args.Length == 5 && args[1] == "--notify-driver-records")
+            if (args.Length == 5 && (args[1] == "--notify-driver-records" || args[1] == "--notify-driver-terminals"))
             {
                 int issuer;
                 long begin, end;
                 if (!int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out issuer) ||
                     !long.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out begin) ||
                     !long.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out end)) { return 2; }
-                return DirectoryDriverEvidence.Run(args[0], issuer, begin, end);
+                return DirectoryDriverEvidence.Run(args[0], issuer, begin, end, args[1] == "--notify-driver-terminals");
             }
             if (args.Length == 3 && args[1] == "--merge-image-ids")
             { return ReadyStackEvidence.MergeImageIds(args[0], args[2]); }
