@@ -109,6 +109,32 @@ def check_event_stack(ctx, report, slot):
           "inside rename for all offsets", source["ready_inside_rename_for_all_marker_offsets"], flush=True)
 
 
+def check_tick_census(stack, independent):
+    """Compare all non-StackWalk records at this tick, including events on other CPUs."""
+    total, ready, calls = (independent[k] for k in ("same_tick_nonstack", "same_tick_ready", "same_tick_driver_calls"))
+    check(independent["schema"] == "kn.traceevent_directory_ready_records.v1" and total == stack["same_tick_trigger_records"] and
+          1 <= ready <= total and 0 <= calls <= total-ready, "independent same-tick records differ")
+    collision = stack["stack_relation"] == "trigger_time_ambiguous"
+    check((total > 1) == collision and
+          ((collision and stack["first_other_trigger"] and stack["first_other_trigger"] != stack["trigger_record"]) or
+           (not collision and stack["first_other_trigger"] is None)), "competing record and stack verdict disagree")
+    return ready, calls, total-ready-calls
+
+
+def check_unlinked_collision(report):
+    wake = report["wait_stack"]
+    stack = wake["stack"]
+    rows = stack["stack_records"]
+    check(report["relation"] == "kernel_wait_and_retained_event_observed" and report["event_ready_stack"] is None and
+          report.get("event_ready_functions") is None and report["kernel_signaling_thread"] is None and
+          wake["status"] == stack["stack_relation"] == "trigger_time_ambiguous" and wake["stack_context_matches_rename_caller"] is None and
+          stack["same_tick_trigger_records"] > 1 and not stack["unplaced_inline_records"] and
+          len(rows) == stack["matching_stack_records"] and any(not r["stack_issue"] for r in rows) and
+          all(len(r["frames"]) == r["frame_count"] and r["frame_count"] > 0 and
+              all(f["image"] is None and f["image_relation"] == "frame_unqualified" for f in r["frames"]) for r in rows),
+          "ambiguous trigger supplied an attribution or lacks candidate bytes")
+
+
 def check_stack_setup():
     import ctypes as ct
     from types import SimpleNamespace

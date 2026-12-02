@@ -34,18 +34,29 @@ internal static partial class ReadyStackEvidence
         return stack;
     }
 
-    internal static int Records(string path, long tick, int issuer)
+    internal static int Records(string path, long tick, int issuer, bool directory)
     {
         using (var source = new ETWTraceEventSource(path))
         using (var hash = SHA256.Create())
         {
             var records = new List<object>();
-            int readyCount = 0;
+            int selected = 0, ready = 0, driverCalls = 0, nonStack = 0;
             int? cpu = null;
 #pragma warning disable 618
+            if (directory)
+            {
+                var stackWalk = new Guid("def2fe46-7bd6-4b80-bd94-f57fe20d0ce3");
+                source.AllEvents += e =>
+                {
+                    if (e.TimeStampQPC == tick && e.TaskGuid != stackWalk && e.ProviderGuid != stackWalk) { ++nonStack; }
+                };
+                source.Kernel.DiskIODriverMajorFunctionCall += e => { if (e.TimeStampQPC == tick) { ++driverCalls; } };
+            }
             source.Kernel.DispatcherReadyThread += e =>
             {
-                if (e.TimeStampQPC == tick && e.AwakenedThreadID == issuer) { ++readyCount; cpu = e.ProcessorNumber; }
+                if (e.TimeStampQPC != tick) { return; }
+                ++ready;
+                if (e.AwakenedThreadID == issuer) { ++selected; cpu = e.ProcessorNumber; }
             };
             source.Kernel.StackWalkStack += e =>
             {
@@ -57,8 +68,14 @@ internal static partial class ReadyStackEvidence
                     stack_payload_sha256 = stack.Sha256, stack_payload_bytes = e.EventDataLength });
             };
 #pragma warning restore 618
-            if (!source.Process() || source.EventsLost != 0 || readyCount != 1) { return 1; }
-            Console.WriteLine(new JavaScriptSerializer().Serialize(new { schema = "kn.traceevent_ready_stack_records.v1", cpu, records }));
+            if (!source.Process() || source.EventsLost != 0 || selected != 1) { return 1; }
+            var json = new JavaScriptSerializer();
+            if (directory)
+            {
+                Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_directory_ready_records.v1", cpu, records,
+                    same_tick_nonstack = nonStack, same_tick_ready = ready, same_tick_driver_calls = driverCalls }));
+            }
+            else { Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_stack_records.v1", cpu, records })); }
             return 0;
         }
     }

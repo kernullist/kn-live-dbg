@@ -163,10 +163,24 @@ def main():
     assert split["stack_relation"] == "multiple_inline_stacks" and split["matching_stack_records"] == 2
     assert [r["frame_count"] for r in split["stack_records"]] == [4, 24]
     assert all(f["image"] is None for r in split["stack_records"] for f in r["frames"])
-    for page in (json.loads(run([*command, selection])), split_page):
+    # The pinned trace contains both a ReadyThread tied with another event class
+    # and two ReadyThread events at one tick. Neither admits a frame attribution.
+    other_event = json.loads(run([*command, "47408"]))
+    two_ready = json.loads(run([*command, "87049"]))
+    for item, candidates in ((other_event, 3), (two_ready, 2)):
+        stack = item["ready_stack"]
+        assert stack["stack_relation"] == "trigger_time_ambiguous" and stack["matching_stack_records"] == candidates
+        assert stack["first_other_trigger"] and all(f["image_relation"] == "frame_unqualified" and f["image"] is None
+                                                  for row in stack["stack_records"] for f in row["frames"])
+    for page, counts in ((json.loads(run([*command, selection])), (1, 0, 1)), (split_page, (1, 0, 1)),
+                         (other_event, (1, 0, 2)), (two_ready, (2, 0, 2))):
         ready = page["selected_ready"]
         args_typed = [args.oracle, etl, "--ready-stack-records", ready["raw_timestamp"]]
         typed = json.loads(run([*args_typed, str(ready["payload_tid"])]))
+        census = json.loads(run([args.oracle, etl, "--directory-ready-stack-records", ready["raw_timestamp"], str(ready["payload_tid"])]))
+        assert census["schema"] == "kn.traceevent_directory_ready_records.v1" and (census["cpu"], census["records"]) == (typed["cpu"], typed["records"])
+        assert (census["same_tick_ready"], census["same_tick_driver_calls"], census["same_tick_nonstack"]) == counts
+        assert census["same_tick_nonstack"] == page["ready_stack"]["same_tick_trigger_records"]
         original = page["ready_stack"]["stack_records"]
         assert typed["cpu"] == ready["cpu"] and len(typed["records"]) == len(original)
         for a, b in zip(typed["records"], original, strict=True):

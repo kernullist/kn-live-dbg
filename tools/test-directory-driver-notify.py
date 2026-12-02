@@ -89,8 +89,11 @@ def check_results(package, report, source, slot, api):
     require(compare(bad, lines, slot)["port_status"] != res["port_status"], "failed port association accepted")
 
 
-def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mode=None, objects=False, ready_stack=False):
-    folder = base/(api+"-"+str(slot))
+class VerifiedReadyCollision(Exception):
+    """Independent readers confirmed that this one retained wait cannot be assigned a stack."""
+
+
+def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_mode=None, objects=False, ready_stack=False):
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
     options = ["--terminal-source", source_mode] if source_mode else []
@@ -155,7 +158,8 @@ def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mo
     counters = note["cleanup"] or {}
     print(api, "slot", slot, "start", note["start_win32"], "run", report["run_relation"], "buffers", counters.get("buffers_written"),
           "events lost", counters.get("events_lost"), "file buffers lost", counters.get("file_buffers_lost"), flush=True)
-    require(receipt["status"] == "captured" and report["run_relation"] == "same_run" and counters["final_query_win32"] == 4201,
+    require(receipt["status"] == "captured" and report["run_relation"] == "same_run" and counters["final_query_win32"] == 4201 and
+            counters["stop_win32"] == counters["events_lost"] == counters["file_buffers_lost"] == 0,
             "same-run loss-free capture unavailable")
     source = folder/("scheduler-"+note["session_id"]+".etl")
     marks = report["run_evidence"]
@@ -250,11 +254,14 @@ def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mo
         if ((int(right["raw_timestamp"]), right["outgoing_tid"]) if right else (0, 0)) != (t["After"], t["Out"]):
             return False
     expected = "kernel_wait_and_retained_event_observed" if objects else "kernel_wait_and_driver_dispatch_observed"
+    collision = False
     if ready_stack:
+        status = (report.get("wait_stack") or {}).get("status")
+        collision = status == "trigger_time_ambiguous" and written["relation"] == "kernel_wait_and_retained_event_observed"
         expected = "retained_event_and_ready_stack_observed"
-        print("joint wake", (report.get("wait_stack") or {}).get("status"), "retained selection", bool(report.get("kernel_dispatcher_object")),
+        print("joint wake", status, "retained selection", bool(report.get("kernel_dispatcher_object")),
               "driver status", driver["status"], "ready stack linked", written["event_ready_stack_observed"], flush=True)
-    if (driver["status"] not in OBSERVED_DRIVER_PACKETS or written["relation"] != expected or
+    if (driver["status"] not in OBSERVED_DRIVER_PACKETS or (written["relation"] != expected and not collision) or
             not all(any(c["issuer_context"] != "between_issuer_switches" for c in w["calls"]) and
                     w["returned_completion"] and w["returned_completion"]["routine_records"] for w in driver["watched_requests"])):
         return False
@@ -303,14 +310,32 @@ def trial(base, exe, typed_reader, slot, api, denied, terminals=False, source_mo
             from directory_wait_object_checks import check_link
             check_link(ctx, report, slot)
         if ready_stack:
-            from directory_wait_object_checks import check_event_stack, check_ready_cpu
+            from directory_wait_object_checks import check_event_stack, check_ready_cpu, check_unlinked_collision
             stack_test = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))
-            stack_test["check_wait_stack"](exe, typed_reader, source, note, ctx, report, require_manifest=False)
+            stack_test["check_wait_stack"](exe, typed_reader, source, note, ctx, report, require_manifest=False, directory_census=True)
+            if collision:
+                check_unlinked_collision(report)
+                require(written["event_ready_stack_observed"] is False, "ambiguous replay receipt credited the stack")
+                run([*query, "--check-report", pin(output)], (1,))
+                raise VerifiedReadyCollision()
             check_event_stack(ctx, report, slot)
             check_ready_cpu(stack_test["run"]([typed_reader, source]), report)
         run([*query, "--check-report", pin(output)])
         return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
+
+
+def measure_cell(base, api, slot, exe, typed, denied, **options):
+    name = api+"-"+str(slot)
+    for attempt in range(1, 4):
+        folder = base/(name if attempt == 1 else name+"-attempt-"+str(attempt))
+        try:
+            require(trial(folder, exe, typed, slot, api, denied, **options), "driver dispatch or requested terminal evidence unavailable for "+name)
+        except VerifiedReadyCollision:
+            print(base.name, api, "slot", slot, "attempt", attempt, "verified same-QPC collision, attribution withheld", flush=True)
+            continue
+        return folder
+    raise ValueError("three independently verified same-QPC collisions for "+base.name+" "+name)
 
 
 def main():
@@ -335,18 +360,18 @@ def main():
         for source in (("event", "port") if results_mode else (None,)):
             base = Path(tmp)/(source or "driver")
             base.mkdir()
-            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or results_mode, source, objects, args.check_event_stacks)
-                       for api in ("extended", "basic") for slot in (1, 2)]
-            require(all(results), "driver dispatch or requested terminal evidence unavailable for one or more watched directories")
+            completed = {(api, slot): measure_cell(base, api, slot, exe, typed, args.expect_denied,
+                         terminals=args.check_terminals or results_mode, source_mode=source, objects=objects, ready_stack=args.check_event_stacks)
+                         for api in ("extended", "basic") for slot in (1, 2)}
             if not args.expect_denied:
                 cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
-                cross(base, [(base/("extended-"+str(slot)), None) for slot in (1, 2)], exe)
+                cross(base, [(completed["extended", slot], None) for slot in (1, 2)], exe)
                 print("Foreign capture and wrong ETL digest controls passed.", flush=True)
                 if args.check_event_stacks:
                     from io_rename_stack_test import validate
                     raw_run = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["run"]
                     for api in ("basic", "extended"):
-                        folders = [base/(api+"-"+str(slot)) for slot in (1, 2)]
+                        folders = [completed[api, slot] for slot in (1, 2)]
                         trials = [(f, json.loads((f/"comparison.json").read_bytes())) for f in folders]
                         work = base/(api+"-functions")
                         work.mkdir()

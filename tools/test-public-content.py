@@ -43,7 +43,7 @@ class PublicContentTests(unittest.TestCase):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
                 dict(schema="kn.traceevent_ready_stack_records.v1"), dict(schema="kn.traceevent_directory_stack.v1"),
                 dict(schema="kn.traceevent_directory_driver.v1"), dict(schema="kn.traceevent_directory_driver.v2"),
-                dict(schema="kn.traceevent_directory_driver_terminals.v1"),
+                dict(schema="kn.traceevent_directory_driver_terminals.v1"), dict(schema="kn.traceevent_directory_ready_records.v1"),
                 dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),
                 dict(stack_payload_sha256="ab"*32, stack_payload_bytes=24), dict(stack_payload_sha256="ab"*32, frames=[]),
                 dict(frame_index=0, payload_offset=16), dict(image_before_record=3, image_after_record=12),

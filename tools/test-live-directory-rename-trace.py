@@ -229,22 +229,29 @@ def check_typed(typed, etl, note, ctx, index, report):
     return len(decoded)
 
 
-def check_wait_stack(exe, typed, etl, note, ctx, report, *, require_manifest=True):
+def check_wait_stack(exe, typed, etl, note, ctx, report, *, require_manifest=True, directory_census=False):
     evidence = report["wait_stack"] or {}
     stack = evidence.get("stack") or {}
     rows = stack.get("stack_records", [])
     print("ReadyThread stack Win32", note["ready_stack_win32"], "relation", evidence.get("status"),
           "inline records", stack.get("inline_records"), "same-QPC triggers", stack.get("same_tick_trigger_records"),
           "candidate frame counts", [r["frame_count"] for r in rows], flush=True)
-    require(note["ready_stack_win32"] == 0 and evidence.get("status") in ("matched_inline_stack", "multiple_inline_stacks"),
+    collision = directory_census and evidence.get("status") == "trigger_time_ambiguous"
+    require(note["ready_stack_win32"] == 0 and (collision or evidence.get("status") in ("matched_inline_stack", "multiple_inline_stacks")),
             "no qualified stack or candidate records at the selected wait")
     ready = evidence["ready"]
-    independent = json.loads(run([typed, etl, "--ready-stack-records", ready["raw_timestamp"], str(ctx["issuer"]["tid"])]))
+    selector = "--directory-ready-stack-records" if directory_census else "--ready-stack-records"
+    independent = json.loads(run([typed, etl, selector, ready["raw_timestamp"], str(ctx["issuer"]["tid"])]))
+    if directory_census:
+        from directory_wait_object_checks import check_tick_census
+        counts = check_tick_census(stack, independent)
+        print("same-QPC records, ReadyThread/driver call/other", *counts, flush=True)
     expected = [dict(qpc=r["raw_timestamp"], cpu=r["cpu"], width=r["pointer_bytes"], pid=r["stack_pid"], tid=r["stack_tid"],
                      frames=r["frame_count"], stack_payload_bytes=r["stack_payload_bytes"], stack_payload_sha256=r["stack_payload_sha256"])
                 for r in rows]
+    issues = (None, "stack_cpu_disagrees", "stack_context_disagrees", "stack_precedes_trigger") if collision else (None,)
     require(independent["cpu"] == ready["cpu"] and independent["records"] == expected and
-            len(rows) == stack["matching_stack_records"] and all(r["frame_count"] and not r["stack_issue"] for r in rows),
+            len(rows) == stack["matching_stack_records"] and all(r["frame_count"] and r["stack_issue"] in issues for r in rows),
             "independent StackWalk records differ")
     span = report["kernel_wait"]["span"]
     raw = run([exe, "--etl-switches", etl, "--sha256", note["etl_sha256"], "--ready-stack", str(span["ready"])])

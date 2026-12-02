@@ -4396,6 +4396,47 @@ check rejected an intervening switch, two kinds of clock ambiguity and a
 missing switch. The public-content tests also reject detached frame names
 and driver-completion coordinates. [Attribution checks](../tools/directory_wait_object_checks.py)
 
+On December 3, 2026 (KST), Windows Server 2025 ran the eight combinations
+at `90bfca8`. All eight ETLs had zero reported loss. The stack, thread
+lifetime and scheduler identified the rename caller as the thread that
+readied the issuer in every trial. The ReadyThread record fell between the
+completion call and its return on the selected request, and inside the
+caller's rename interval for every offset permitted by the two clock markers.
+[First combined run](https://github.com/kernullist/kn-live-dbg/actions/runs/46959756036)
+
+Each selected stack contained 27 frames. The original stack bytes and both
+driver packet histories reproduced in the image-ID merge. The native symbol
+comparison and independent DIA reader agreed on 16 kernel names and four NTFS
+names per stack, including `IofCompleteRequest`, `NtfsCommonSetInformation`,
+`NtfsFsdSetInformation` and `NtSetInformationFile`. None of these verified
+frame names was `KeSetEvent`. StackWalk records contain frame locations and
+thread identity. The event argument of the signaling call remains unobserved.
+The separate basic ReadyThread regression reproduced both 24-frame stacks
+with 13 kernel names and four NTFS names apiece.
+[Existing capture regression](https://github.com/kernullist/kn-live-dbg/actions/runs/46959763603)
+
+In a second Windows Server run, the independent decoder confirmed the CPU
+switches around seven wakes. For extended notifications on completion-port
+slot 2, the dispatcher event and both driver results reproduced, but the
+native reader found another record at the ReadyThread timestamp. It withheld
+the stack, and the eight-case job failed. The log did not identify the other
+record's event class. [Run with the ambiguous timestamp](https://github.com/kernullist/kn-live-dbg/actions/runs/46961658440)
+
+The combined test now counts all non-StackWalk records at the selected
+timestamp with Microsoft TraceEvent and reports how many were ReadyThread,
+driver major-function calls or other events. When both readers confirm a
+collision, the test checks the candidate bytes, the withheld attribution,
+the partial replay exit code and session cleanup. It can then collect up to
+two fresh traces for that combination. Each attempt has its own private
+files. Other failures stop the test, and each of the eight combinations must
+still produce a unique stack. [Combined test](../tools/test-directory-driver-notify.py)
+
+In the pinned TaskbarLatency reference trace, one ReadyThread shared its
+tick with a different event class and had three candidate stacks. At another
+tick there were two ReadyThread events and two candidate stacks. Both readers
+agreed on the counts and payloads. The native reader assigned no images to
+frames in either collision. [Saved trace regression](../tools/test-etl-ready-stack.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

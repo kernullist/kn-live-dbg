@@ -986,6 +986,8 @@ Windows Server 2025에서 두 API와 두 슬롯을 이벤트·완료 포트 모�
 
 `--ready-stack --wait-objects`는 같은 실행에서 선택된 이벤트를 발행 스레드의 ReadyThread 스택과 연결한다. 이름을 바꾼 스레드가 실제로 해당 CPU에서 실행 중이었는지 앞뒤 문맥 전환, 스레드 수명, 스택의 PID·TID와 DPC 플래그로 검증한다. 커널 스택의 이름을 판독할 때에는 원본과 이미지 식별 정보를 추가한 사본에서 두 요청의 드라이버 레코드도 대조한다. 스택에서 관측한 함수와 해당 함수에 실제로 전달된 이벤트 인자는 별도 근거로 기록한다. [같은 실행의 대기 이벤트와 호출 스택](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
 
+Windows Server 2025의 첫 결합 실측 8회 모두에서 이름을 바꾼 스레드가 발행 스레드를 준비 상태로 전환했다. 이 전환은 선택된 요청에 대한 드라이버 완료 진입과 반환 사이에 기록됐다. 각 스택은 27프레임이었고, 두 판독기가 커널 16프레임과 NTFS 4프레임의 함수명에 일치했다. 그중 `IofCompleteRequest`와 `NtfsCommonSetInformation`이 매번 관측됐다. 신호를 보낸 함수에 어떤 이벤트가 전달됐는지는 아직 확인되지 않았다. [선택된 이벤트와 호출 스택의 검증](VALIDATION.md#readythread-stacks-for-retained-directory-events)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
