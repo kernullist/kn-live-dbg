@@ -1,0 +1,87 @@
+"""Reject plausible file terminals that do not belong to the observed notification."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from io_rename_terminals import compare_terminals
+
+
+def event(number, status=None):
+    return dict(record_ordinal=number, raw_timestamp=str(10*number), pointer_bytes=8, logger_id=1,
+                payload_sha256=format(number, "064x"), ntstatus=status)
+
+
+def example():
+    note = dict(file_provider_win32=0)
+    outcomes = [dict(kind="result", generation=1, ok=True, error=None, returned=312),
+                dict(kind="cancel", generation=2, ok=True, error=None, returned=None),
+                dict(kind="result", generation=2, ok=False, error=995, returned=None)]
+    ctx = dict(selected_generation=1, returned=312, outcomes=outcomes)
+    rows, ends, watches = [], [], []
+    for generation, root, call, leave, status, info in ((1, 10, 40, 50, 0, 312), (2, 20, 60, 70, 0xc0000120, 0)):
+        for n in (root, call, leave):
+            rows.append(dict(event=event(n), dispatch_group_record=root, packet_identity_record=root))
+        for i, provider in enumerate(("classic", "manifest"), 1):
+            ends.append(dict(event=event(call+i, status), provider=provider, packet_identity_record=root, bounded_information=info))
+        watches.append(dict(generation=generation, dispatch_group_record=root, returned_completion=dict(call_record=call, return_record=leave)))
+    page = dict(source_status="read", unplaced_file_ends=[0, 0], file_end_limit=False, driver_records=rows,
+                matching_file_ends=ends, end_marker=event(100))
+    return note, ctx, dict(status="both_notifications_dispatched", driver_page=page, watched_requests=watches)
+
+
+class Terminals(unittest.TestCase):
+    def setUp(self):
+        self.note, self.ctx, self.driver = example()
+        self.page = self.driver["driver_page"]
+
+    def result(self, history=None):
+        return compare_terminals(self.note, self.ctx, self.driver, history)["status"]
+
+    def test_both_providers_and_one_provider(self):
+        self.assertEqual(self.result(), "both_file_terminals_observed")
+        self.page["matching_file_ends"] = [r for r in self.page["matching_file_ends"] if r["provider"] == "classic"]
+        self.assertEqual(self.result(), "both_file_terminals_observed")
+
+    def test_reused_address_after_completion(self):
+        for row in self.page["matching_file_ends"][:2]:
+            row["event"] = event(80, 0)
+        self.assertEqual(self.result(), "file_terminals_partial")
+        terminal = self.page["matching_file_ends"][1]["event"]
+        history = dict(status="completed_directory_notification", requests=[dict(generation=1, completion=terminal)])
+        self.assertEqual(self.result(history), "both_file_terminals_observed")
+
+    def test_conflicting_verified_manifest_history(self):
+        history = dict(status="completed_directory_notification", requests=[dict(generation=1, completion=event(80, 0))])
+        self.assertEqual(self.result(history), "file_terminals_partial")
+
+    def test_pending_disagreement_and_wrong_generation(self):
+        for key, value in (("status", 0x103), ("info", 124), ("token", 20)):
+            with self.subTest(key=key):
+                page = deepcopy(self.page)
+                for row in page["matching_file_ends"][:2]:
+                    if key == "status":
+                        row["event"]["ntstatus"] = value
+                    elif key == "info":
+                        row["bounded_information"] = value
+                    else:
+                        row["packet_identity_record"] = value
+                item = dict(self.driver, driver_page=page)
+                self.assertEqual(compare_terminals(self.note, self.ctx, item, None)["status"], "file_terminals_partial")
+        self.page["matching_file_ends"][0]["bounded_information"] = 313
+        self.assertEqual(self.result(), "file_terminals_partial")
+
+    def test_duplicate_and_partial_data(self):
+        self.page["matching_file_ends"].append(deepcopy(self.page["matching_file_ends"][0]))
+        self.assertEqual(self.result(), "file_terminals_partial")
+        self.page["matching_file_ends"].pop()
+        self.page["unplaced_file_ends"][1] = 1
+        self.assertEqual(self.result(), "driver_packets_unqualified")
+        self.page["unplaced_file_ends"][1] = 0
+        self.page["file_end_limit"] = True
+        self.assertEqual(self.result(), "driver_packets_unqualified")
+
+
+if __name__ == "__main__":
+    unittest.main()

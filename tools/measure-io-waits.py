@@ -29,7 +29,7 @@ def first_plan(stream, child, deadline):
                 study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"],
                                             wait_all=schema in study.IO["WAIT_ALL_SCHEMAS"], events=schema in study.IO["EVENT_SCHEMAS"],
                                             changes=schema in study.IO["CHANGE_SCHEMAS"], basic=schema in study.IO["BASIC_SCHEMAS"],
-                                            timed=schema == study.IO["TIMED_ANY"])
+                                            timed=schema in study.IO["TIMED_SCHEMAS"], results=schema in study.IO["RESULT_SCHEMAS"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -51,11 +51,18 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
         if timed:
             check(not basic and not args.wait_all, "timed extended notifications require wait-any")
             mode = ["--timed-change-witness"]
+        terminal = getattr(args, "terminal_source", None)
+        if terminal:
+            check(terminal in ("event", "port") and (basic or timed) and not args.wait_all and len(directories) == 2,
+                  "terminal evidence requires two timed directory notifications and wait-any")
+            mode.append("--terminal-" + terminal)
         if rename_handles:
             mode.extend(("--rename-handles", *map(str, rename_handles)))
         if args.wait_all:
             mode.append("--wait-all")
-        if basic:
+        if terminal:
+            schema = study.BASIC_RESULT_CAPTURE if basic else study.EXTENDED_RESULT_CAPTURE
+        elif basic:
             schema = study.BASIC_ALL_CAPTURE if args.wait_all else study.BASIC_ANY_CAPTURE
         elif timed:
             schema = study.TIMED_ANY_CAPTURE

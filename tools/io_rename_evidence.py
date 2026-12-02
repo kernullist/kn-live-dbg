@@ -85,7 +85,7 @@ def validate_actor(actor):
 
 
 def match(actor, package, wait, rows, result):
-    basic = package["schema"] == study.BASIC_ANY_CAPTURE
+    basic = package["schema"] in study.BASIC_CAPTURES
     c = actor["call"]
     if c is None:
         return "rename_not_attempted"
@@ -199,14 +199,17 @@ def match(actor, package, wait, rows, result):
 
 def assess(package, pin):
     fields(package, "schema wait_capture rename_actor", "directory rename capture")
-    basic = package["schema"] == "kn.io_basic_rename_capture.v1"
+    basic = package["schema"] in ("kn.io_basic_rename_capture.v1", "kn.io_basic_result_rename_capture.v1")
+    result_mode = package["schema"] in ("kn.io_basic_result_rename_capture.v1", "kn.io_extended_result_rename_capture.v1")
     timed = package["schema"] == "kn.io_timed_rename_capture.v1"
-    check(basic or timed or package["schema"] == "kn.io_rename_capture.v1", "unexpected rename package")
+    check(basic or timed or result_mode or package["schema"] == "kn.io_rename_capture.v1", "unexpected rename package")
     wait_raw, full_wait = original(package["wait_capture"], study.PACKAGE_LIMIT)
     actor_raw, full_actor = original(package["rename_actor"], ACTOR_LIMIT)
     check(full_actor and full_wait, "incomplete original rename sources")
     waits, actor = study.decode(wait_raw), study.decode(actor_raw)
     expected = study.TIMED_ANY_CAPTURE if timed else study.BASIC_ANY_CAPTURE if basic else study.CHANGE_ANY_CAPTURE
+    if result_mode:
+        expected = study.BASIC_RESULT_CAPTURE if basic else study.EXTENDED_RESULT_CAPTURE
     check(waits["schema"] == expected,
           "rename source and wait-any capture disagree")
     validate_actor(actor)

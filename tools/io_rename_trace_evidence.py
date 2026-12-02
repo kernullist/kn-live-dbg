@@ -14,16 +14,21 @@ STACK_SESSION = PREFIX + "_ready_stack_session.v1"
 DRIVER_FLAGS = FLAGS | 0x00800100  # EVENT_TRACE_FLAG_DRIVER and EVENT_TRACE_FLAG_DISK_IO.
 ORIGINAL_DRIVER_SESSION = PREFIX + "_driver_session.v1"
 DRIVER_SESSION = PREFIX + "_driver_session.v2"
+RESULT_SESSION = PREFIX + "_directory_results_session.v1"
+DRIVER_SESSIONS = (DRIVER_SESSION, RESULT_SESSION)
 OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
 
 
 def closing_leaf(note):
     # Bind the handle aliases and first clock sample as well as the application capture.
     data = [note[key] for key in ("session_id", "capture_sha256", "directory_names", "open_marker")]
-    if note.get("schema") in (DRIVER_SESSION, ORIGINAL_DRIVER_SESSION):
+    if note.get("schema") in (*DRIVER_SESSIONS, ORIGINAL_DRIVER_SESSION):
         data.extend(note[key] for key in ("schema", "enable_flags", "file_provider_win32", "watched_directories", "notification_api"))
-        if note["schema"] == DRIVER_SESSION:
+        if note["schema"] in DRIVER_SESSIONS:
             data.append(note["driver_stack_win32"])
+            if note["schema"] == RESULT_SESSION:
+                data.append(note["terminal_source"])
+                return "end-" + sha(b"KnLiveDbg NTFS directory results v1\0" + encoded(data))
             return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v2\0" + encoded(data))
         return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v1\0" + encoded(data))
     if note.get("schema") == STACK_SESSION:
@@ -53,13 +58,18 @@ def source_names(names):
 def validate_note(note):
     check(type(note) is dict, "invalid rename session")
     with_stack = note.get("schema") == STACK_SESSION
-    with_driver = note.get("schema") in (DRIVER_SESSION, ORIGINAL_DRIVER_SESSION)
+    with_driver = note.get("schema") in (*DRIVER_SESSIONS, ORIGINAL_DRIVER_SESSION)
+    results = note.get("schema") == RESULT_SESSION
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
            "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else "") +
-           (" watched_directories notification_api" if with_driver else "") + (" driver_stack_win32" if note.get("schema") == DRIVER_SESSION else ""),
+           (" watched_directories notification_api" if with_driver else "") + (" driver_stack_win32" if note.get("schema") in DRIVER_SESSIONS else "") +
+           (" terminal_source" if results else ""),
            "rename trace session")
-    plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS}
+    plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS,
+             RESULT_SESSION: DRIVER_FLAGS}
     check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
+    if results:
+        check(note["terminal_source"] in ("event", "port"), "invalid directory result source")
     if with_driver:
         watches = note["watched_directories"]
         check(note["notification_api"] in ("basic", "extended") and type(watches) is list and len(watches) in (0, 2), "invalid driver capture plan")
@@ -123,7 +133,10 @@ def context(package, pin, *, driver=False):
     ctx = dict(issuer=rows[0], actor=actor, wait_begin=int(w["wait_begin_qpc"]), wait_return=int(w["wait_return_qpc"]),
                       rename_begin=int(actor["call"]["begin_qpc"]), rename_end=int(actor["call"]["end_qpc"]),
                       returned=live["notification"]["returned_bytes"])
-    basic = waits["schema"] == study.BASIC_ANY_CAPTURE
+    basic = waits["schema"] in study.BASIC_CAPTURES
+    if waits["schema"] in (study.BASIC_RESULT_CAPTURE, study.EXTENDED_RESULT_CAPTURE):
+        from io_directory_results import compare
+        ctx["directory_results"] = compare(rows, lines, live["request_generation"])
     if basic or driver:
         ctx["selected_generation"] = live["request_generation"]
         ctx["outcomes"] = [dict(kind=r["kind"], generation=r["generation"], ok=r["ok"], error=r["error"],

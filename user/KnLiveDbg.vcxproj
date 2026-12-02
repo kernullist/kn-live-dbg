@@ -556,6 +556,7 @@
     <ClInclude Include="WheaRecord.h" />
     <ClInclude Include="WheaEvent.h" />
     <ClInclude Include="IoLifecycleCapture.h" />
+    <ClInclude Include="IoDirectoryResults.h" />
     <ClInclude Include="IoEventWitness.h" />
     <ClInclude Include="WaitChainCapture.h" />
     <ClInclude Include="WaitMutexObservation.h" />

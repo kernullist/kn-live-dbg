@@ -101,7 +101,7 @@ def correlate(note, live, ctx, report, query, measure):
     report["run_relation"], report["run_evidence"] = relation, binding
     if binding is None:
         return relation
-    if note["schema"] == proof.DRIVER_SESSION:
+    if note["schema"] in proof.DRIVER_SESSIONS:
         from io_rename_driver import compare
         report["driver_notifications"] = compare(note, ctx, binding, index, query, terminals="driver_terminals" in report)
     submissions = None
@@ -200,12 +200,16 @@ def replay(args, folder):
         if note["schema"] == proof.STACK_SESSION:
             report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
                           wait_stack_reader=None, wait_stack=None)
-        with_driver = note["schema"] == proof.DRIVER_SESSION
+        with_driver = note["schema"] in proof.DRIVER_SESSIONS
+        with_results = note["schema"] == proof.RESULT_SESSION
         if with_driver:
             report.update(schema=proof.PREFIX+"_driver_comparison.v1", notification_api=note["notification_api"], driver_notifications=None)
         if args.driver_terminals:
             check(with_driver, "driver terminal comparison requires a driver notification session")
             report.update(schema=proof.PREFIX+"_driver_terminals.v1", driver_terminals=None)
+        if with_results:
+            report.update(schema=proof.PREFIX+"_directory_results.v1", directory_results=None, terminal_source=note["terminal_source"],
+                          driver_terminals=None, dispatch_result_pairs=None)
         check(args.stack_build_etl or not (args.stack_image or args.stack_pdb), "wait references require a build ETL")
         if args.stack_build_etl:
             check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
@@ -217,10 +221,17 @@ def replay(args, folder):
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
             live, ctx = proof.context(package, note["capture_sha256"], driver=with_driver)
+            basic_capture = package["schema"] in ("kn.io_basic_rename_capture.v1", "kn.io_basic_result_rename_capture.v1")
             if with_driver:
-                check((package["schema"] == "kn.io_basic_rename_capture.v1") == (note["notification_api"] == "basic"),
+                check(basic_capture == (note["notification_api"] == "basic") and with_results ==
+                      (package["schema"] in ("kn.io_basic_result_rename_capture.v1", "kn.io_extended_result_rename_capture.v1")),
                       "notification API differs from driver capture plan")
-            if package["schema"] == "kn.io_basic_rename_capture.v1":
+            if with_results and ctx:
+                check(ctx["directory_results"]["source"] == note["terminal_source"] and
+                      note["exe_sha256"] == study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])["collector_sha256"],
+                      "terminal result source differs from the capture plan")
+                report["directory_results"] = ctx["directory_results"]
+            if basic_capture:
                 if note["schema"] != proof.STACK_SESSION and not with_driver:
                     report["schema"] = "kn.io_basic_rename_trace_comparison.v1"
                 report.update(notification_api="ReadDirectoryChangesW", basic_submissions=None, kernel_manifest_request=None)
@@ -247,6 +258,10 @@ def replay(args, folder):
                         return measure_thread(exe, image, path, source_pin, length, root, files, work, 64, 16, dispatch=True)
                     return correlate(note, live, ctx, target, query, measure)
                 reason = compare(etl, pin, size, report)
+                if with_results:
+                    from io_rename_terminals import dispatch_result_pairs
+                    report["dispatch_result_pairs"] = dispatch_result_pairs(ctx, report["driver_notifications"], report["directory_results"],
+                                                                         report["driver_terminals"])
                 if args.stack_build_etl and report["wait_stack"]:
                     path, merge_pin, merged_file, length = supplemental
                     other = dict(directory_readers=[], wait_stack=None, kernel_manifest_request=None)
@@ -266,8 +281,12 @@ def replay(args, folder):
             matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
         if with_driver:
             matched = (report["driver_notifications"] or {}).get("status") in proof.OBSERVED_DRIVER_PACKETS
+        if with_results:
+            results = report["directory_results"] or {}
+            matched = (matched and bool(report["dispatch_result_pairs"]) and results.get("status") == "both_original_results_observed" and
+                       (note["terminal_source"] == "event" or results.get("port_status") == "both_kernel_completion_packets_observed"))
         if args.driver_terminals:
-            matched = (report["driver_terminals"] or {}).get("status") == "both_file_terminals_observed"
+            matched = matched and (report["driver_terminals"] or {}).get("status") == "both_file_terminals_observed"
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -282,6 +301,9 @@ def replay(args, folder):
         receipt["driver_notification_status"] = (report["driver_notifications"] or {}).get("status")
     if args.driver_terminals:
         receipt["driver_terminal_status"] = (report["driver_terminals"] or {}).get("status")
+    if with_results:
+        receipt["directory_result_status"] = (report["directory_results"] or {}).get("status")
+        receipt["completion_port_status"] = (report["directory_results"] or {}).get("port_status")
     return receipt, int(not matched or state == "mismatch")
 
 
@@ -314,6 +336,8 @@ def main():
                      help="record ReadyThread stacks for the controlled basic notification wait")
     capture_plan.add_argument("--driver-notify", action="store_true",
                               help="record driver dispatch and completion events for the two watched directories")
+    new.add_argument("--terminal-source", choices=("event", "port"),
+                     help="retain the two terminal OVERLAPPED results, optionally checking a private completion port")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
     saved.add_argument("--driver-terminals", action="store_true",

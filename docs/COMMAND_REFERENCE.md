@@ -1739,6 +1739,25 @@ completion call. A matching basic manifest request history supplies a second
 way to identify its OperationEnd. The replay reports an incomplete result
 if the evidence cannot identify both terminal states.
 
+For a new two-directory capture, add `--terminal-source event` to
+`capture --driver-notify` to retain the two system-written result words
+from each original `OVERLAPPED`. The collector reads them after
+`GetOverlappedResult` and a signaled event, before releasing the request.
+With `--terminal-source port`, it also associates both watched directories
+with a private I/O completion port. A second thread removes packets while
+the issuer waits on its original events. Replay checks the association
+key, submitted operation, result status and information for each directory.
+The port changes the completion setup, so the mode is recorded in the
+closing ETL marker.
+
+In either mode plain `replay` requires both terminal result blocks, both
+corresponding driver completion returns, and any requested port receipts.
+Adding `--driver-terminals` also requires both ETW file-provider terminals.
+The report retains the native results even when a kernel session could
+not start. Only a successful request has a confirmed transferred byte count.
+[Windows OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
+[Native completion packet fields](https://learn.microsoft.com/en-us/windows/win32/devnotes/ntremoveiocompletion)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

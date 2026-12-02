@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import uuid
 
 from etl_reader_process import WindowsFiles, file_hash
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
+from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, PREFIX, FLAGS, STACK_FLAGS, STACK_SESSION, closing_leaf
 from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
@@ -85,6 +85,9 @@ def capture(args):
     folder, exe = local_path(args.directory), local_path(args.exe)
     api = getattr(args, "notification_api", "extended")
     with_stack = getattr(args, "ready_stack", False)
+    terminal = getattr(args, "terminal_source", None)
+    check(not terminal or (terminal in ("event", "port") and getattr(args, "driver_notify", False)),
+          "terminal results require a driver notification capture")
     check(not with_stack or api == "basic", "ReadyThread stack comparison requires the basic notification API")
     check(api in ("basic", "extended"), "invalid notification API")
     check(1 <= args.wait_ms <= 30000 and args.slot in (1, 2), "invalid rename plan")
@@ -111,6 +114,8 @@ def capture(args):
             note.update(schema=STACK_SESSION, ready_stack_win32=None)
         if with_driver:
             note.update(schema=DRIVER_SESSION, watched_directories=[], notification_api=api, driver_stack_win32=None)
+        if terminal:
+            note.update(schema=RESULT_SESSION, terminal_source=terminal)
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
@@ -122,7 +127,7 @@ def capture(args):
                     note["driver_stack_win32"] = enable_stack(session, "3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c", 34)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
-                                   notification_api=api, time_submission=with_driver, output=folder/"rename.json")
+                                   notification_api=api, time_submission=with_driver, terminal_source=terminal, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
             def sample_watches(folders):

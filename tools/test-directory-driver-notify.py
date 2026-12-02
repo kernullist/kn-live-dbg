@@ -12,7 +12,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
+from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
 from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
@@ -33,25 +33,72 @@ def run(arguments, codes=(0,)):
     return json.loads(child.stdout)
 
 
-def trial(base, exe, typed, slot, api, denied, terminals=False):
+def check_results(package, report, source, slot, api):
+    import io_wait_study as study
+    from io_directory_results import compare
+    from saved_etl_comparison import original
+    waits = study.decode(original(package["wait_capture"], study.PACKAGE_LIMIT)[0])
+    raw, entire = original(waits["producer"]["stdout"], study.IO["CHANGE_JOURNAL_LIMIT"])
+    lines = raw.splitlines(keepends=True)
+    rows = [study.decode(line.removeprefix(b"\xef\xbb\xbf")) for line in lines]
+    res = report["directory_results"]
+    require(entire and res == compare(rows, lines, slot) and res["status"] == "both_original_results_observed" and res["source"] == source,
+            "original directory result blocks unavailable")
+    expected = 168 if api == "basic" else 312
+    for r in res["requests"]:
+        win = r["generation"] == slot
+        require((r["ntstatus"], r["information"], r["transferred"]) ==
+                ((0, str(expected), expected) if win else (0xc0000120, "0", None)), "terminal result differs from original notification")
+    print("source", source, "original results", [(hex(r["ntstatus"]), r["information"], r["transferred"]) for r in res["requests"]],
+          "kernel packets", res["port_status"], flush=True)
+    bad = deepcopy(rows)
+    next(r for r in bad if r["kind"] == "result")["terminal_block"]["words_hex"] = "03010000" + "00"*(2*rows[0]["terminal_word_bytes"]-4)
+    require(compare(bad, lines, slot)["status"] != res["status"], "pending result accepted as terminal")
+    bad = deepcopy(rows)
+    results = [r for r in bad if r["kind"] == "result"]
+    results[0]["terminal_block"], results[1]["terminal_block"] = results[1]["terminal_block"], results[0]["terminal_block"]
+    require(compare(bad, lines, slot)["status"] != res["status"], "crossed result blocks accepted")
+    if source == "event":
+        require(res["port_status"] is None and all(r["completion_packet"] is None for r in res["requests"]), "unexpected port evidence")
+        return
+    require(res["port_status"] == "both_kernel_completion_packets_observed" and all(r["completion_packet"] for r in res["requests"]),
+            "kernel-issued completion packets unavailable")
+    for field in ("key", "context", "status", "information"):
+        bad = deepcopy(rows)
+        packets = bad[-1]["terminal_port"]["packets"]
+        packets[0][field] = packets[1][field]
+        require(compare(bad, lines, slot)["port_status"] != res["port_status"], "crossed packet field accepted")
+    for field, value in (("packets", []), ("overflow", True), ("last_remove_status", 0), ("receiver_tid", rows[0]["tid"])):
+        bad = deepcopy(rows)
+        bad[-1]["terminal_port"][field] = value
+        require(compare(bad, lines, slot)["port_status"] != res["port_status"], "incomplete or foreign queue accepted")
+    bad = deepcopy(rows)
+    next(r for r in bad if r["kind"] == "submit")["terminal_association"]["returned"] = None
+    require(compare(bad, lines, slot)["port_status"] != res["port_status"], "failed port association accepted")
+
+
+def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None):
     folder = base/(api+"-"+str(slot))
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
-    receipt = run([*cli, "capture", *shared, "--driver-notify", "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
+    options = ["--terminal-source", source_mode] if source_mode else []
+    receipt = run([*cli, "capture", *shared, "--driver-notify", *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
                   (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
-    require(pin(folder/"session.json") == receipt["session_sha256"] and note["schema"] == DRIVER_SESSION and
+    require(pin(folder/"session.json") == receipt["session_sha256"] and note["schema"] == (RESULT_SESSION if source_mode else DRIVER_SESSION) and
+            note.get("terminal_source") == source_mode and
             note["enable_flags"] == DRIVER_FLAGS and note["notification_api"] == api, "capture plan mismatch")
     cases = note["watched_directories"]
     require(len(cases) == 2 and all(d["identity"]["id_win32"] == d["identity"]["name_win32"] == 0 for d in cases) and
             cases[0]["identity"]["file_id_info_hex"] != cases[1]["identity"]["file_id_info_hex"], "directory identity missing")
-    live, ctx = context(json.loads((folder/"rename.json").read_bytes()), note["capture_sha256"], driver=True)
+    package = json.loads((folder/"rename.json").read_bytes())
+    live, ctx = context(package, note["capture_sha256"], driver=True)
     require(ctx and open_aliases(note, ctx) and [s["generation"] for s in ctx["driver_submissions"]] == [1, 2] and
             all(0 < int(s["begin_qpc"]) < int(s["return_qpc"]) for s in ctx["driver_submissions"]), "native admission or clock unavailable")
     output = folder/"comparison.json"
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
-    if terminals:
+    if terminals and not source_mode:
         query.append("--driver-terminals")
     written = run([*query, "--output", output], (0, 1))
     report = json.loads(output.read_bytes())
@@ -59,10 +106,13 @@ def trial(base, exe, typed, slot, api, denied, terminals=False):
     require(run([*query, "--check-report", pin(output)], (0, 1))["status"] == "matched", "pinned replay differs")
     clean = run([*cli, "cleanup", "--directory", folder, "--owner-sha256", receipt["owner_sha256"]])
     require(clean["query_win32"] == 4201 and not list(folder.glob(".kn-rename-*")), "owned session or files remain")
+    if source_mode:
+        check_results(package, report, source_mode, slot, api)
     if denied:
         require(note["start_win32"] == 5 and report["run_evidence"] is None and not list(folder.glob("*.etl")), "denied capture has kernel evidence")
         if terminals:
-            require(report["driver_terminals"] is None and written["driver_terminal_status"] is None, "denied terminal evidence")
+            require(report["driver_terminals"] is None and written.get("driver_terminal_status") is None and
+                    report.get("dispatch_result_pairs") is None, "denied ETW terminal evidence")
         print(api, "slot", slot, "StartTrace Win32 5, retained notification bytes", ctx["returned"], flush=True)
         return True
     counters = note["cleanup"] or {}
@@ -111,7 +161,8 @@ def trial(base, exe, typed, slot, api, denied, terminals=False):
     for group in sorted({r["group"] for r in calls}):
         members = [r for r in rows if r["group"] == group]
         match_order = list(dict.fromkeys(r["match"] for r in members))
-        print("packet", group, "driver opcode/match index", [(r["op"], match_order.index(r["match"])) for r in members][:24], flush=True)
+        print("packet", group, "driver opcode/match index", [(r["op"], match_order.index(r["match"])) for r in members][:24],
+              "adjacent tied timestamps", [i for i in range(1,len(members)) if members[i]["tick"] == members[i-1]["tick"]], flush=True)
     if not native or native["source_status"] != "read" or native["driver_event_counts"] != page["counts"]:
         return False
     # Independent readers visit the same buffer payloads in order. Relative packet IDs are local to each reader.
@@ -193,6 +244,19 @@ def trial(base, exe, typed, slot, api, denied, terminals=False):
     require(not accepted(ctx, altered), "foreign CPU accepted")
     missing = next(r for r in data if r["event"]["opcode"] == 35)
     require(not accepted(ctx, dict(native, driver_records=[r for r in data if r is not missing])), "missing return accepted")
+    if source_mode:
+        final = report["driver_terminals"]
+        require(native["file_end_counts"] == page["endCounts"] and all(n > 0 for n in page["endCounts"]) and
+                not any(native["unplaced_file_ends"]) and not native["file_end_limit"], "unqualified file provider comparison")
+        if not page["fileEnds"]:
+            require(final["status"] == "file_terminals_partial" and
+                    all(p["terminal"] is None for req in final["requests"] for p in req["providers"].values()),
+                    "file terminal asserted without an original record")
+        pairs = report["dispatch_result_pairs"]
+        require(pairs and [r["generation"] for r in pairs] == [1, 2] and pairs[0]["dispatch_record"] != pairs[1]["dispatch_record"],
+                "completed driver submissions differ from native result generations")
+        run([*query, "--check-report", pin(output)])
+        return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
 
 
@@ -201,16 +265,22 @@ def main():
     p.add_argument("--exe", type=Path, required=True)
     p.add_argument("--typed", type=Path, required=True)
     p.add_argument("--expect-denied", action="store_true")
-    p.add_argument("--check-terminals", action="store_true")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--check-terminals", action="store_true")
+    modes.add_argument("--check-results", action="store_true")
     args = p.parse_args()
     exe, typed = (x.resolve(strict=True) for x in (args.exe, args.typed))
     with tempfile.TemporaryDirectory() as tmp:
-        results = [trial(Path(tmp), exe, typed, slot, api, args.expect_denied, args.check_terminals) for api in ("extended", "basic") for slot in (1, 2)]
-        require(all(results), "driver dispatch unavailable for one or more watched directories")
-        if not args.expect_denied:
-            cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
-            cross(Path(tmp), [(Path(tmp)/("extended-"+str(slot)), None) for slot in (1, 2)], exe)
-            print("Foreign capture and wrong ETL digest controls passed.", flush=True)
+        for source in (("event", "port") if args.check_results else (None,)):
+            base = Path(tmp)/(source or "driver")
+            base.mkdir()
+            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or args.check_results, source)
+                       for api in ("extended", "basic") for slot in (1, 2)]
+            require(all(results), "driver dispatch or requested terminal evidence unavailable for one or more watched directories")
+            if not args.expect_denied:
+                cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
+                cross(base, [(base/("extended-"+str(slot)), None) for slot in (1, 2)], exe)
+                print("Foreign capture and wrong ETL digest controls passed.", flush=True)
 
 
 if __name__ == "__main__":

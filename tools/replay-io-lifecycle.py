@@ -23,9 +23,13 @@ CHANGE_ANY = "kn.io_change_wait_any.v1"
 CHANGE_ALL = "kn.io_change_wait_all.v1"
 BASIC_ANY = "kn.io_basic_change_wait_any.v1"
 BASIC_ALL = "kn.io_basic_change_wait_all.v1"
-BASIC_SCHEMAS = (BASIC_ANY, BASIC_ALL)
+BASIC_RESULT = "kn.io_basic_result_wait_any.v1"
+EXTENDED_RESULT = "kn.io_extended_result_wait_any.v1"
+RESULT_SCHEMAS = (BASIC_RESULT, EXTENDED_RESULT)
+BASIC_SCHEMAS = (BASIC_ANY, BASIC_ALL, BASIC_RESULT)
 TIMED_ANY = "kn.io_timed_change_wait_any.v1"
-CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL, TIMED_ANY, *BASIC_SCHEMAS)
+TIMED_SCHEMAS = (TIMED_ANY, EXTENDED_RESULT)
+CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL, *TIMED_SCHEMAS, *BASIC_SCHEMAS)
 EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL, *CHANGE_SCHEMAS)
 WAIT_ALL_SCHEMAS = (ALL_SCHEMA, EVENT_ALL, CHANGE_ALL, BASIC_ALL)
 CHANGE_JOURNAL_LIMIT = 256 * 1024
@@ -61,6 +65,11 @@ def event_reader():
 @lru_cache(maxsize=1)
 def change_reader():
     return runpy.run_path(str(Path(__file__).with_name("io_directory_changes.py")))
+
+
+@lru_cache(maxsize=1)
+def result_reader():
+    return runpy.run_path(str(Path(__file__).with_name("io_directory_results.py")))
 
 
 def check(test, reason):
@@ -118,10 +127,12 @@ def validate_rename_reference(r):
           "invalid reference file identity")
 
 
-def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False, basic=False, timed=False):
+def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False, basic=False, timed=False, results=False):
     fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
     schema = (EVENT_ALL if wait_all else EVENT_ANY) if events else (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA)
-    if basic:
+    if results:
+        schema = BASIC_RESULT if basic else EXTENDED_RESULT
+    elif basic:
         schema = BASIC_ALL if wait_all else BASIC_ANY
     elif timed:
         schema = TIMED_ANY
@@ -132,6 +143,8 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False, events=Fals
           "unsupported journal record")
     k = r["kind"]
     extra = set(EVENT_EXTRA.get(k, "").split()) if events else set()
+    if results:
+        extra.update(result_reader()["validate"](r, check, uint, decimal))
     if changes and k == "plan":
         extra.add("notify_information_class")
         if basic:
@@ -274,7 +287,8 @@ def read_journal_stream(stream, pin, *, port=False, event_lines=None):
             events = not port and schema in EVENT_SCHEMAS
             changes = not port and schema in CHANGE_SCHEMAS
             check(changes or len(raw) <= 128 * 1024, "capture size exceeds schema limit")
-        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS, timed=schema == TIMED_ANY)
+        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS,
+                        timed=schema in TIMED_SCHEMAS, results=schema in RESULT_SCHEMAS)
         if events and event_lines is not None:
             event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
                                     byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))

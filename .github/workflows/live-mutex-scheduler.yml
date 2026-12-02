@@ -79,9 +79,11 @@ jobs:
           python -I -B tools/test-directory-driver-notify.py --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
-      - name: Match file operation ends to the original directory notification IRPs
+      - name: Compare original notification results with file events and native completion packets
         if: inputs.workload == 'directory-terminals'
         shell: pwsh
         run: |
-          python -I -B tools/test-directory-driver-notify.py --check-terminals --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          python -I -B tools/test-directory-driver-terminals.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -B tools/test-directory-driver-notify.py --check-results --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE

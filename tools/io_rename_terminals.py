@@ -3,6 +3,34 @@ from io_rename_driver import source_order
 from io_rename_trace_evidence import OBSERVED_DRIVER_PACKETS, distinct_native_outcomes
 
 
+def dispatch_result_pairs(ctx, driver, results, file_results):
+    if (not driver or driver["status"] not in OBSERVED_DRIVER_PACKETS or not distinct_native_outcomes(ctx) or
+            not results or results["status"] != "both_original_results_observed"):
+        return None
+    requests = results["requests"]
+    watches = driver["watched_requests"]
+    if [r["generation"] for r in requests] != [1, 2] or [w["generation"] for w in watches] != [1, 2]:
+        return None
+    pairs = []
+    for r, w in zip(requests, watches, strict=True):
+        end = w["returned_completion"]
+        sub = w["submission"]
+        original = next(o for o in ctx["outcomes"] if o["kind"] == "result" and o["generation"] == r["generation"])
+        if (not end or not end["routine_records"] or not w["dispatch_group_record"] or
+                r["submit"] != {"line": sub["line"], "sha256": sub["line_sha256"]} or
+                r["result"] != {"line": original["line"], "sha256": original["sha256"]}):
+            return None
+        for req in (file_results or {}).get("requests", []):
+            if req["generation"] == r["generation"]:
+                for provider in req["providers"].values():
+                    terminal = provider["terminal"]
+                    if terminal and (terminal["event"]["ntstatus"] != r["ntstatus"] or terminal["bounded_information"] != int(r["information"])):
+                        return None
+        pairs.append(dict(generation=r["generation"], dispatch_record=w["dispatch_group_record"], completion_return=end["return_record"],
+                          submit=r["submit"], result=r["result"], completion_packet=r["completion_packet"]))
+    return pairs if pairs[0]["dispatch_record"] != pairs[1]["dispatch_record"] else None
+
+
 def compare_terminals(note, ctx, driver, manifest):
     result = dict(status="driver_packets_unqualified", requests=[])
     if not driver or driver["status"] not in OBSERVED_DRIVER_PACKETS or not distinct_native_outcomes(ctx):
@@ -46,6 +74,9 @@ def compare_terminals(note, ctx, driver, manifest):
             if name == "manifest" and note["file_provider_win32"] != 0:
                 conflict |= bool(candidates)
                 continue
+            if history and len(witnessed) != 1:
+                conflict = True
+                continue
             if len(qualified) != 1:
                 conflict |= len(qualified) > 1 or bool(history)
                 continue
@@ -62,7 +93,7 @@ def compare_terminals(note, ctx, driver, manifest):
         elif selected:
             status, info = selected[0]
             winner = generation == ctx["selected_generation"]
-            if status == (0 if winner else 0xc0000120) and (not winner or info == ctx["returned"]):
+            if status == (0 if winner else 0xc0000120) and info is not None and (not winner or info == ctx["returned"]):
                 entry["status"] = "terminal_matches_native_result"
             else:
                 entry["status"] = "file_terminal_conflict"

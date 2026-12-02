@@ -684,6 +684,9 @@
     <ClInclude Include="IoLifecycleCapture.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="IoDirectoryResults.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="IoEventWitness.h">
       <Filter>Header Files</Filter>
     </ClInclude>
