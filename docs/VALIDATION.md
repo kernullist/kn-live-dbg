@@ -4445,7 +4445,8 @@ Both matrices rejected mixed captures and incorrect ETL digests.
 The paired replay independently reopens both session receipts, source
 captures and ETLs. It retains each single-session replay digest, the native
 and SDK output hashes, the SDK row selection and the original timing bounds.
-A shared acquisition anywhere in the pair list excludes every affected pair.
+The comparison checks the original hashes available from each arm. Reuse
+of an identified acquisition anywhere in the list excludes every affected pair.
 [Usage](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings)
 
 The arithmetic checks cover different QPC frequencies, reversing the arms,
@@ -4466,16 +4467,41 @@ contributed zero measurements. The 33-pair request was rejected. A missing
 ETL or native capture preserved the available peer. A damaged, declared ETL
 returned exit 2 even when the native capture was absent. Four saved
 single-session selections reproduced the prior report and both receipts
-byte for byte.
+byte for byte. At report publication, a separate Win32 write-open check
+returned sharing violation 32 for six input files copied from two denied
+captures. All six reopened for writing after publication with unchanged hashes.
 
 The first Windows Server comparison measured two original waits. The third
 capture returned a partial receipt and the test stopped before reading its
 reason. The test now reads that receipt, checks ETL loss and cleanup, and
 records the single-session replay status. It retains the original 17 pairs
 and may acquire one fresh pair per first-pass gap within the 32-pair limit.
-Every attempted pair enters the same digest-checked report. The test still
-requires a measured comparison in all 16 settings and two in the repeated
-setting. [Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46990208472)
+The original and additional pairs share one digest-checked report. Reader,
+ETL configuration, loss or cleanup failures stop the test. It requires a
+measured comparison in all 16 settings and two in the repeated setting.
+[Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46990208472)
+
+The next Windows Server 2025 run measured 17 of 17 pairs from 34 independent,
+loss-free captures across 16 conditions. The comparison at `82d1a13`
+reproduced the two single-session reports per pair. The test independently
+computed the differences from the native wait markers and the Microsoft
+TraceProcessor 1.12.10 ReadyThreadEvents and ThreadActivity rows. For basic
+event completion, slot 1, without ReadyThread stacks, both candidate waits
+had shorter blocked and ready times. Their paired medians were −8.0035 ms
+and −3.1 µs respectively. The median change outside the selected scheduler
+span ranged from −296.10 to +195.05 µs. The range for each individual pair
+also included zero. [Windows Server measurements](https://github.com/kernullist/kn-live-dbg/actions/runs/46991078542)
+
+The final Windows Server 2025 run at `50832a6` measured all 17 pairs on
+the first pass. It replayed 34 new, loss-free originals in 16 settings.
+The full comparison digest matched on replay. Mixed settings, reused
+acquisitions, missing members, wrong digests and output aliases all gave
+their expected results. In the same repeated setting, the median candidate
+change was −6.4127 ms blocked and +3.0 µs ready. The median outside-span
+change ranged from −360.50 to +356.65 µs. The two server runs gave opposite
+directions for ready time. The comparison measures variation within each
+run's recorded conditions. A product regression across builds remains
+unverified. [Final Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46992202909)
 
 ### ReadyThread stacks for retained directory events
 

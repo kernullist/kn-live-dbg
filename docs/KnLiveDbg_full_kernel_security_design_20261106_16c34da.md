@@ -1298,6 +1298,8 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으로 비교한다. live 도구는 완전히 같은 순간을 읽을 수 없으므로 재현 가능한 소유 workload나 고정 VM checkpoint·시나리오를 반복하고 그 비동시성 한계를 기록한다.
 
+2026-12-03(KST) Windows Server 2025에서 §17.3의 NTFS 디렉터리 작업을 검증했다. 첫 시험은 세 번째 캡처에서 중단됐고, 이후 두 시험은 각각 16개 조건의 기준·후보 17쌍을 원본 34건으로 비교했다. 최종 시험에서 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건을 두 번 반복했을 때, 후보의 차단 시간은 중앙값 6.4127 ms 줄고 CPU 배정 대기는 3.0 µs 늘었다. 직전 시험의 같은 조건에서는 CPU 배정 대기가 3.1 µs 줄었다. 이 표본으로 제품 빌드 간 회귀 여부는 판정할 수 없다. [시험별 측정값과 누락 처리](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
+
 각 도구의 기본 모드와 튜닝 모드를 따로 기록한다. KnLiveDbg만 exact game manifest를 가진 경우 비교 조건에 명시하고, generic mode와 game-assisted mode를 나누어 평가한다. 외부 도구가 다른 정의의 경고를 출력하면 그대로 FP/FN으로 변환하지 말고 task별 adjudication을 수행한다.
 
 ### 23.4. 최고 수준을 주장하기 전 필요한 증거
