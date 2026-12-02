@@ -32,6 +32,17 @@ TIDs, retried calls and uncertain clock offsets. An end-to-end positive
 comparison for the same live mutex run still requires a host that can
 record those kernel events. [Collector and replay](COMMAND_REFERENCE.md#measure-simultaneous-scheduler-waits)
 
+The manually dispatched **Live Windows mutex comparison** builds the x64
+Release reader and a separate TDH test reader. It captures a fresh mutex
+retry on a Windows runner. The test rechecks both launches, lifetime
+boundaries, clock offsets, scheduler events and WCT names against their
+original records. A second mutex workload tests whether a different run
+can be attributed to the first trace. The test requires a positive match
+in the first run, an empty comparison for the second, and a closed logger.
+Only counts and test status go to the job log. The ETL and journals stay
+in the temporary test directory through replay.
+[Workflow](../.github/workflows/live-mutex-scheduler.yml) · [Live comparison test](../tools/test-live-mutex-scheduler.py)
+
 ## Cooperative mutex waits on Windows
 
 On 2026-12-02 the x64 Release controller and two owned Windows processes

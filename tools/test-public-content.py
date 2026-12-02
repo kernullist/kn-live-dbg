@@ -934,6 +934,8 @@ class PublicContentTests(unittest.TestCase):
                    dict(schema="kn.scheduler_wait_overlap.v1"), dict(schema="kn.etl_switches.v7"), dict(schema="kn.mutex_scheduler_owner.v1"),
                    dict(before_qpc="10", command_utf16le_sha256="1" * 64, retired_by_qpc="40"),
                    dict(payload_pid=10, key_record=1, command_utf16le_sha256="2" * 64),
+                   dict(record_ordinal=12, payload_pid=10, command_utf16le_sha256="2" * 64),
+                   dict(record_ordinal=12, payload_pid=10, opcode=1, logger_id=2, raw_timestamp="45"),
                    dict(thread_records=[2, 14], switch_out=4, ready=9),
                    dict(span_indices=[0, 0], lower_bound_ticks="2", qpc=["4", "6"]),
                    dict(stop_win32=0, retry_stop_win32=None, final_query_win32=4201),

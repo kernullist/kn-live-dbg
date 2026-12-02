@@ -256,7 +256,7 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"event"', '"utf16le"', '"wait_lines"', '"held_from_qpc"', '"witness_id"', '"command_utf16le_sha256"',
                      '"selected_tid"', '"omitted_boundaries"', '"thread_records"', '"span_indices"', '"process_records"', '"actor_launches"',
                      '"owner_sha256"', '"start_win32"', '"stop_win32"', '"retry_stop_win32"', '"process_bindings"', '"wait_lifetimes"',
-                     '"unqualified_switch_ins"', '"waiting_overlaps"')
+                     '"unqualified_switch_ins"', '"waiting_overlaps"', '"payload_pid"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("id", "kind", "round", "evidence"), ("claim", "verdict", "evidence_ids"),
     ("claim", "verdict", "required_evidence_groups"), ("claim", "verdict", "supporting_facts"),
@@ -275,6 +275,7 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("round", "actor", "receipt", "reason"),
     ("witness_id", "boot_id", "qpc_hz"), ("witness_id", "journal_sha256", "wct_sha256"),
     ("command_utf16le_sha256", "before_qpc", "retired_by_qpc"), ("command_utf16le_sha256", "key_record", "payload_pid"),
+    ("record_ordinal", "payload_pid", "command_utf16le_sha256"), ("record_ordinal", "payload_pid", "opcode", "logger_id", "raw_timestamp"),
     ("selected_tid", "selected_pid", "omitted_boundaries"), ("thread_records", "switch_out", "ready"),
     ("span_indices", "qpc", "lower_bound_ticks"), ("process_records", "offset_ticks", "logger"),
     ("owner_sha256", "session_sha256", "start_win32"), ("stop_win32", "retry_stop_win32", "final_query_win32"),

@@ -1,0 +1,41 @@
+name: Live Windows mutex comparison
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build the x64 Release reader
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual C++ tools unavailable' }
+          "KN_TEST_VS=$installation" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $msbuild = Join-Path $installation 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          $env:CL = '/MP4'
+          & $msbuild user/KnLiveDbg.vcxproj /nologo /v:quiet /clp:ErrorsOnly /m:4 /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$($PWD.Path)/"
+          exit $LASTEXITCODE
+
+      - name: Build the independent Windows TDH reader
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /O2 /W4 /WX /std:c++17 /DUNICODE /D_UNICODE tools\etl-hard-fault-oracle.cpp /Fo"%RUNNER_TEMP%\wait-tdh.obj" /Fe"%RUNNER_TEMP%\wait-tdh.exe"
+          exit /b %errorlevel%
+
+      - name: Measure the live wait and compare its original records
+        shell: pwsh
+        run: |
+          python -I -B tools/test-live-mutex-scheduler.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe"
+          exit $LASTEXITCODE

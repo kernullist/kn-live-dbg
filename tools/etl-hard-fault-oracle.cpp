@@ -32,7 +32,7 @@ namespace
         unsigned records = 0, faults = 0, diskRows = 0;
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
-        bool commands = false;
+        bool commands = false, processLifetimes = false;
         unsigned first = 0, last = 0;
         std::unordered_map<uint64_t, unsigned> firstPacket, firstObject;
     };
@@ -215,6 +215,20 @@ namespace
         ++counts.records;
         const auto& h = event->EventHeader;
         const auto& d = h.EventDescriptor;
+        if (counts.processLifetimes)
+        {
+            if (!counts.error && IsEqualGUID(h.ProviderId, Process) && d.Id == 0 && (d.Opcode == 1 || d.Opcode == 2))
+            {
+                ULONG pid = 0;
+                if (Property(event, counts, L"ProcessId", pid))
+                {
+                    std::printf("{\"record_ordinal\":%u,\"payload_pid\":%lu,\"opcode\":%u,\"logger_id\":%u,\"raw_timestamp\":\"%lld\"}\n",
+                        counts.records, pid, static_cast<unsigned>(d.Opcode), static_cast<unsigned>(event->BufferContext.LoggerId),
+                        h.TimeStamp.QuadPart);
+                }
+            }
+            return;
+        }
         if (counts.commands) { ProcessCommand(event, counts); return; }
         if (counts.first) { OperationWindow(event, counts); return; }
         if (counts.disk) { DiskRecord(event, counts); return; }
@@ -309,12 +323,14 @@ int wmain(int argc, wchar_t** argv)
     const bool interrupts = argc == 3 && std::wcscmp(argv[2], L"--interrupts") == 0;
     const bool disk = argc == 3 && std::wcscmp(argv[2], L"--disk-requests") == 0;
     const bool commands = argc == 3 && std::wcscmp(argv[2], L"--process-commands") == 0;
+    const bool processLifetimes = argc == 3 && std::wcscmp(argv[2], L"--process-lifetimes") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
     const bool files = faultIo || (argc == 5 && std::wcscmp(argv[2], L"--file-window") == 0);
-    if ((!files && argc != 2 && (argc != 3 || (!commands && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
+    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
         GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) { return 2; }
     Counts counts;
     counts.commands = commands;
+    counts.processLifetimes = processLifetimes;
     counts.faultIo = faultIo;
     if (files)
     {
