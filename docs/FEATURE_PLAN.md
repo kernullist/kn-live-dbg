@@ -114,6 +114,13 @@ separate evidence about the issuing thread. The kernel wait object and the
 request responsible for waking it remain open in those live runs.
 [Completion-port thread validation](VALIDATION.md#thread-io-during-completion-port-dequeues-on-2026-12-02)
 
+For the collector's own event waits, the original directory request now stays
+linked to the actual waited event. The live wait-any test identified the sole
+signaled request at two returns. The ordered wait-all test identified the last
+signal while a second process independently observed the other event already
+signaled. Attribution to the signaling actor, kernel dispatcher object and IRP
+remains open. [Directory event validation](VALIDATION.md#identifying-completion-events-in-directory-waits)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

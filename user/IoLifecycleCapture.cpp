@@ -1,4 +1,5 @@
 #include "IoLifecycleCapture.h"
+#include "IoEventWitness.h"
 #include "CommandInput.h"
 #include "SymbolArtifactCache.h"
 
@@ -11,7 +12,7 @@
 
 namespace
 {
-    constexpr size_t Limit = 8;
+    constexpr size_t Limit = io_event::MaxEvents;
     constexpr DWORD BufferSize = 4096;
     constexpr DWORD Filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
     constexpr DWORD PortDrainMs = 1000;
@@ -32,11 +33,7 @@ namespace
         else { std::cout << "null"; }
     }
 
-    void Pointer(const void* value)
-    {
-        if (value) { std::cout << '"' << reinterpret_cast<ULONG_PTR>(value) << '"'; }
-        else { std::cout << "null"; }
-    }
+    using io_event::Pointer;
 
     void OperationArguments(HANDLE directory, const OVERLAPPED* operation)
     {
@@ -76,6 +73,7 @@ namespace
         unsigned generation = 0;
         bool outstanding = false;
         bool usesPort = false;
+        bool witnessEvents = false;
 
         Request() = default;
         Request(const Request&) = delete;
@@ -150,6 +148,8 @@ namespace
             if (*quiesce == WAIT_FAILED) { quiesceError = GetLastError(); }
         }
         const bool close = !quiesce || *quiesce == WAIT_OBJECT_0;
+        const HANDLE originalDirectory = r.directory, originalEvent = r.event;
+        const auto* originalOperation = &r.native->operation;
         if (close)
         {
             r.outstanding = false;
@@ -168,6 +168,11 @@ namespace
         Number(dirError);
         std::cout << ",\"event_error\":";
         Number(eventError);
+        if (r.witnessEvents)
+        {
+            OperationArguments(originalDirectory, originalOperation);
+            std::cout << ",\"checked_event\":"; Pointer(originalEvent);
+        }
         j.End();
     }
 
@@ -191,7 +196,12 @@ namespace
         Number(ok ? std::optional<DWORD>(bytes) : std::nullopt);
         std::cout << ",\"event_result\":" << signal << ",\"event_error\":";
         Number(signal == WAIT_FAILED ? std::optional<DWORD>(signalError) : std::nullopt);
-        if (r.usesPort) { OperationArguments(directory, operation); }
+        if (r.usesPort || r.witnessEvents) { OperationArguments(directory, operation); }
+        if (r.witnessEvents)
+        {
+            std::cout << ",\"operation_event\":"; Pointer(operation->hEvent);
+            std::cout << ",\"checked_event\":"; Pointer(r.event);
+        }
         j.End();
         if (final)
         {
@@ -220,6 +230,7 @@ namespace
         std::cout << ",\"file_id\":";
         if (ready) { std::cout << '"' << Hex(r.identity.FileId.Identifier, sizeof(r.identity.FileId.Identifier)) << '"'; }
         else { std::cout << "null"; }
+        if (r.witnessEvents) { std::cout << ",\"created_event\":"; Pointer(r.event); }
         j.End();
         if (!ready) { return; }
 
@@ -251,7 +262,8 @@ namespace
         j.Begin("submit", r.generation);
         std::cout << ",\"start\":" << start << ",\"ok\":" << (ok ? "true" : "false") << ",\"error\":";
         Number(ok ? std::optional<DWORD>{} : error);
-        if (r.usesPort) { OperationArguments(directory, operation); }
+        if (r.usesPort || r.witnessEvents) { OperationArguments(directory, operation); }
+        if (r.witnessEvents) { std::cout << ",\"operation_event\":"; Pointer(operation->hEvent); }
         j.End();
         if (ok) { GetResult(r, j, ResultPoint::Submission); }
         else { Release(r, j); }
@@ -271,12 +283,13 @@ namespace
             j.Begin("cancel", r.generation);
             std::cout << ",\"start\":" << start << ",\"ok\":" << (ok ? "true" : "false") << ",\"error\":";
             Number(ok ? std::optional<DWORD>{} : error);
-            if (r.usesPort) { OperationArguments(directory, operation); }
+            if (r.usesPort || r.witnessEvents) { OperationArguments(directory, operation); }
+            if (r.witnessEvents) { std::cout << ",\"operation_event\":"; Pointer(operation->hEvent); }
             j.End();
         }
     }
 
-    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, Journal& j)
+    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, bool witnessEvents, Journal& j)
     {
         const auto epoch = GetTickCount64();
         j.Begin("monitor", 0, epoch);
@@ -291,17 +304,29 @@ namespace
                 if (r.outstanding) { events[count] = r.event; active[count++] = &r; }
             }
             if (!count) { break; }
+            std::optional<io_event::Witness> witness;
+            if (witnessEvents)
+            {
+                std::array<HANDLE, Limit> submitted{};
+                for (DWORD i = 0; i < count; ++i) { submitted[i] = active[i]->native->operation.hEvent; }
+                witness.emplace(events.data(), submitted.data(), count);
+            }
             const auto start = GetTickCount64();
             const auto elapsed = start - epoch;
             const DWORD timeout = elapsed >= budget ? 0 : budget - static_cast<DWORD>(elapsed);
+            if (witness) { witness->begin = wait_mutex::Counter(); }
             const DWORD status = WaitForMultipleObjects(count, events.data(), waitAll, timeout);
             const DWORD error = status == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
-            j.Begin("wait", 0);
+            if (witness) { witness->end = wait_mutex::Counter(); }
+            const auto returned = GetTickCount64();
+            if (witness) { witness->Finish(); }
+            j.Begin("wait", 0, returned);
             if (waitAll) { std::cout << ",\"wait_all\":true"; }
             std::cout << ",\"start\":" << start << ",\"timeout_ms\":" << timeout << ",\"generations\":[";
             for (DWORD i = 0; i < count; ++i) { if (i) { std::cout << ','; } std::cout << active[i]->generation; }
             std::cout << "],\"result\":" << status << ",\"error\":";
             Number(status == WAIT_FAILED ? std::optional<DWORD>(error) : std::nullopt);
+            if (witness) { witness->Write(); }
             j.End();
             if (waitAll)
             {
@@ -374,13 +399,15 @@ namespace
 int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
 {
     uint64_t budget = 0;
-    const bool usePort = !args.empty() && args.front() == L"--completion-port";
-    const bool waitAll = !args.empty() && args.front() == L"--wait-all";
-    const size_t offset = (usePort || waitAll) ? 1 : 0;
+    const bool witnessEvents = !args.empty() && args.front() == L"--event-witness";
+    const size_t mode = witnessEvents ? 1 : 0;
+    const bool usePort = !witnessEvents && !args.empty() && args.front() == L"--completion-port";
+    const bool waitAll = args.size() > mode && args[mode] == L"--wait-all";
+    const size_t offset = mode + (usePort || waitAll ? 1 : 0);
     if (args.size() < offset + 2 || args.size() > offset + Limit + 1 || !commandinput::ParseDigits(args[offset], 10, &budget) ||
         !budget || budget > 30000)
     {
-        std::cerr << "usage: --io-lifecycle [--wait-all | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
+        std::cerr << "usage: --io-lifecycle [[--event-witness] [--wait-all] | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
         return 2;
     }
     GUID run{};
@@ -388,13 +415,22 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     if (FAILED(CoCreateGuid(&run)) || !GetProcessTimes(GetCurrentProcess(), &process, &end, &kernel, &user) ||
         !GetThreadTimes(GetCurrentThread(), &thread, &end, &kernel, &user) || !Birth(process) || !Birth(thread))
     { std::cerr << "I/O lifecycle collector identity unavailable\n"; return 1; }
-    Journal j(run, usePort ? "kn.io_lifetime_port.v1" : waitAll ? "kn.io_lifetime_wait_all.v1" : "kn.io_lifetime.v1");
+    const char* schema = usePort ? "kn.io_lifetime_port.v1" : waitAll ? "kn.io_lifetime_wait_all.v1" : "kn.io_lifetime.v1";
+    if (witnessEvents) { schema = waitAll ? "kn.io_event_wait_all.v1" : "kn.io_event_wait_any.v1"; }
+    Journal j(run, schema);
     j.Begin("plan", 0);
     std::cout << ",\"source\":\"win32_directory_changes\",\"clock\":\"GetTickCount64_ms\",\"pid\":" << GetCurrentProcessId()
               << ",\"process_created\":\"" << Birth(process) << "\",\"tid\":" << GetCurrentThreadId()
               << ",\"thread_created\":\"" << Birth(thread) << "\",\"requests\":" << args.size() - offset - 1
               << ",\"wait_ms\":" << budget << ",\"buffer_bytes\":" << BufferSize << ",\"notify_filter\":" << Filter
               << ",\"subtree\":false";
+    if (witnessEvents)
+    {
+        LARGE_INTEGER hz{};
+        const bool available = QueryPerformanceFrequency(&hz) && hz.QuadPart > 0;
+        std::cout << ",\"event_qpc_frequency\":";
+        if (available) { std::cout << '"' << hz.QuadPart << '"'; } else { std::cout << "null"; }
+    }
     j.End();
     OwnedPort port;
     if (usePort)
@@ -419,6 +455,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     {
         auto& r = requests[i - offset - 1];
         r.generation = static_cast<unsigned>(i - offset);
+        r.witnessEvents = witnessEvents;
         Submit(r, args[i], port.value, j);
     }
     if (port.value)
@@ -438,7 +475,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         Number(closed ? std::optional<DWORD>{} : error);
         j.End();
     }
-    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, j); }
+    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, witnessEvents, j); }
     j.Begin("end", 0);
     j.End();
     return std::cout ? 0 : 1;

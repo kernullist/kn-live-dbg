@@ -19,6 +19,26 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_directory_event_witness(self):
+        schemas = ("wait_any", "wait_all", "wait_assessment", "wait_timing", "thread_any_capture", "thread_all_capture",
+                   "thread_capture_receipt", "thread_study", "thread_receipt")
+        examples = [dict(schema="kn.io_event_"+name+".v1") for name in schemas]
+        examples.extend([dict(same_as_wait_inputs=[True, False]), dict(comparison_win32=[0, 1656]), dict(wait_begin_qpc="1", wait_return_qpc="2"),
+                         dict(first_clear=None, last_clear=None), dict(begin_qpc="1", end_qpc="2", wait_result=258, win32=0),
+                         dict(interior_clear_probe="last_clear", prior_signal_probe=None),
+                         dict(sole_signaled_at_return=1, signaled_during_wait=[1]),
+                         dict(waiting_with_in_call_signals=[], waiting_with_last_signal_generation=None)])
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for row in examples:
+                excerpt = ("excerpt\n"+json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("copy.txt", excerpt)})
+            for name in ("operation_event", "created_event", "checked_event", "wait_input", "witness_handle"):
+                clipped = ('excerpt\n  "'+name+'": "123').encode(encoding)
+                with self.subTest(name=name, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("copy.txt", clipped)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The wait_input field identifies the original handle."))
+
     def test_private_ready_thread_stacks(self):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
                 dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),

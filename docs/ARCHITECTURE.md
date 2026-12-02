@@ -1536,6 +1536,36 @@ the flag applies to the thread. The kernel wait object, IRP identity, request
 that caused a wake and continuous wait duration remain unknown.
 [Capture and replay](COMMAND_REFERENCE.md#observe-the-issuing-thread-during-a-completion-port-dequeue)
 
+#### Completion events in directory waits
+
+On current main, `--io-lifecycle --event-witness` identifies which of the
+collector's own directory requests satisfied a Windows wait. Each submission has
+a fresh unnamed manual-reset event. The issuer records the original directory
+handle, `OVERLAPPED` address and event through the final result and release.
+Before each wait it duplicates every submitted `hEvent` with synchronize access
+and compares each duplicate with every actual wait input. Replay checks both
+the Boolean result and Win32 status for every pair. An invalid handle at an
+off-diagonal position leaves the comparison unresolved.
+[Windows handle comparison](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-compareobjecthandles)
+
+The issuer reads the events before starting a worker and again after joining it.
+The worker checks the same events without resetting them and retains the first
+and last clear observations, the first positive observation and the first failure.
+Each observation and the native wait have performance-counter brackets. A
+successful wait bounds a transition for a member that the worker saw clear
+strictly inside the brackets. In wait-any, a selected request was the only
+signaled member at return if every other event was still clear afterward.
+In wait-all, an individual last signal requires an interior clear observation
+after every other member had already been observed signaled. A timeout preserves
+the member observations and subsequent cancellation outcomes.
+[Windows wait return semantics](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects)
+
+The paired study can place an independently sampled Waiting state within the
+same call. The scheduler sample and the event probes have separate intervals.
+An absent comparison, a missing result or contradictory handle or signal
+evidence withholds the attribution. The kernel dispatcher object, signaling
+thread and IRP remain unknown. [Capture and replay](COMMAND_REFERENCE.md#identify-the-request-events-in-a-directory-wait)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

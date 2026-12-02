@@ -21,7 +21,11 @@ MATCHED = dict(status="matched", win32_status=0)
 ANY_CAPTURE = "kn.io_thread_wait_capture.v1"
 ALL_CAPTURE = "kn.io_thread_wait_all_capture.v1"
 PORT_CAPTURE = "kn.io_thread_port_capture.v1"
-JOURNALS = {ANY_CAPTURE: IO["SCHEMA"], ALL_CAPTURE: IO["ALL_SCHEMA"], PORT_CAPTURE: IO["PORT_SCHEMA"]}
+EVENT_ANY_CAPTURE = "kn.io_event_thread_any_capture.v1"
+EVENT_ALL_CAPTURE = "kn.io_event_thread_all_capture.v1"
+EVENT_CAPTURES = (EVENT_ANY_CAPTURE, EVENT_ALL_CAPTURE)
+JOURNALS = {ANY_CAPTURE: IO["SCHEMA"], ALL_CAPTURE: IO["ALL_SCHEMA"], PORT_CAPTURE: IO["PORT_SCHEMA"],
+            EVENT_ANY_CAPTURE: IO["EVENT_ANY"], EVENT_ALL_CAPTURE: IO["EVENT_ALL"]}
 
 
 def decode(raw):
@@ -172,8 +176,9 @@ def producer_records(package):
     port = package["schema"] == PORT_CAPTURE
     try:
         pin = sha(raw)
-        source = IO["read_journal_stream"](io.BytesIO(raw), pin, port=port)
-        timing = IO["assess_port"](*source, pin) if port else IO["assess"](*source, pin, True)
+        event_lines = []
+        source = IO["read_journal_stream"](io.BytesIO(raw), pin, port=port, event_lines=event_lines)
+        timing = IO["assess_port"](*source, pin) if port else IO["assess"](*source, pin, True, event_lines=event_lines)
     except (ValueError, KeyError, TypeError, RecursionError):
         return None, None, None, {}, None, "journal_unavailable", []
     prefix = source[0][:timing["qualified_prefix_lines"]]
@@ -229,6 +234,7 @@ def assess(package, pin):
     queries = package["sampler"]["samples"]
     waits = []
     port_study = package["schema"] == PORT_CAPTURE
+    event_study = package["schema"] in EVENT_CAPTURES
     if port_study:
         waits = io_port_waits.dequeues(timing)
     elif timing:
@@ -290,6 +296,19 @@ def assess(package, pin):
     else:
         journal_ok = (timing and timing["journal_complete"] and not timing["coverage"]["conflicts"] and
                       not any(w.get("conflict_evidence_lines") for w in waits))
+    if event_study:
+        evidence = {e["wait_line"]: e for e in (timing or {}).get("event_waits", [])}
+        journal_ok = journal_ok and len(evidence) == len(waits) and all(not e["issues"] for e in evidence.values())
+        for wait in waits:
+            proof = evidence.get(wait["wait_line"])
+            if not proof or proof["issues"]:
+                wait["qualified_selected_generation"] = None
+                if wait["semantics"] == "wait_all":
+                    wait.update(qualified_signaled_generations=[], possible_unsignaled_generations=None)
+            observed = binding == "same_live_thread" and wait["waiting_samples"] and proof and not proof["issues"]
+            wait["waiting_with_in_call_signals"] = proof["signaled_during_wait"] if observed else []
+            wait["waiting_with_sole_signaled_generation"] = proof["sole_signaled_at_return"] if observed else None
+            wait["waiting_with_last_signal_generation"] = proof["last_signal_generation"] if observed else None
     source_complete = (journal_ok and binding == "same_live_thread" and
                        producer["state"] == "exited" and producer["exit_code"] == 0 and package["sampler"]["stopped"] == "thread_ended" and
                        "observed" in statuses and all(s in ("observed", "lifetime_unqualified") for s in statuses))
@@ -301,7 +320,7 @@ def assess(package, pin):
         schema = "kn.io_thread_port_study.v1"
     else:
         complete = source_complete and waits and observed_calls == len(waits)
-        schema = "kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1"
+        schema = "kn.io_event_thread_study.v1" if event_study else "kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1"
     journal_key, calls_key = ("journal_evidence", "dequeues") if port_study else ("journal_timing", "wait_sets")
     report = dict(schema=schema,
                 status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",
@@ -318,5 +337,7 @@ def assess(package, pin):
                 scheduler_duration_ms=None, kernel_request_identity=None)
     if port_study:
         report["coverage"].update(port_counts)
-        report.update(journal_lines=source_lines, scheduler_wait_object=None, causing_request_generation=None)
+        report["journal_lines"] = source_lines
+    if port_study or event_study:
+        report.update(scheduler_wait_object=None, causing_request_generation=None)
     return report

@@ -26,7 +26,9 @@ def first_plan(stream, child, deadline):
             try:
                 plan = study.decode(line.removeprefix(b"\xef\xbb\xbf"))
                 schema = plan.get("schema") if isinstance(plan, dict) else None
-                study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"], wait_all=schema == study.IO["ALL_SCHEMA"])
+                study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"],
+                                            wait_all=schema in (study.IO["ALL_SCHEMA"], study.IO["EVENT_ALL"]),
+                                            events=schema in study.IO["EVENT_SCHEMAS"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -41,7 +43,10 @@ def first_plan(stream, child, deadline):
 def acquire(args, work, files, exe, pinned, directories):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
-    if args.completion_port:
+    if getattr(args, "event_witness", False):
+        mode = ["--event-witness", "--wait-all"] if args.wait_all else ["--event-witness"]
+        schema = study.EVENT_ALL_CAPTURE if args.wait_all else study.EVENT_ANY_CAPTURE
+    elif args.completion_port:
         mode, schema = ["--completion-port"], study.PORT_CAPTURE
     elif args.wait_all:
         mode, schema = ["--wait-all"], study.ALL_CAPTURE
@@ -90,6 +95,7 @@ def acquire(args, work, files, exe, pinned, directories):
 
 def capture(args):
     check(os.name == "nt", "live acquisition requires Windows")
+    check(not (getattr(args, "event_witness", False) and args.completion_port), "event witnesses require an event wait")
     check(1 <= args.wait_ms <= 30000 and 1 <= args.interval_ms <= 1000 and 1 <= args.samples <= study.MAX_SAMPLES and
           1 <= len(args.directories) <= 8, "invalid acquisition bounds")
     directories = [local_path(value) for value in args.directories]
@@ -108,6 +114,8 @@ def capture(args):
         report = study.assess(package, sha(data))
         pin = publish_new(output, lambda stream: stream.write(data))
     schema = "kn.io_thread_port_capture_receipt.v1" if args.completion_port else "kn.io_thread_wait_capture_receipt.v1"
+    if getattr(args, "event_witness", False):
+        schema = "kn.io_event_thread_capture_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, status=report["status"], coverage=report["coverage"]), int(report["status"] != "complete")
 
 
@@ -133,6 +141,8 @@ def replay(args):
             publish_new(output, lambda stream: stream.write(data))
         state = "written"
     schema = "kn.io_thread_port_receipt.v1" if report["schema"] == "kn.io_thread_port_study.v1" else "kn.io_thread_waits_receipt.v1"
+    if report["schema"] == "kn.io_event_thread_study.v1":
+        schema = "kn.io_event_thread_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, report_sha256=sha(data), status=state,
                 study_status=report["status"], coverage=report["coverage"]), int(state == "mismatch" or report["status"] != "complete")
 
@@ -149,6 +159,7 @@ def main():
     modes = new.add_mutually_exclusive_group()
     modes.add_argument("--wait-all", action="store_true", help="wait for every admitted directory request event in one call")
     modes.add_argument("--completion-port", action="store_true", help="observe dequeue calls and query the issuing thread's pending I/O flag")
+    new.add_argument("--event-witness", action="store_true", help="observe the actual directory request events during wait-any or wait-all")
     new.add_argument("--interval-ms", type=int, default=20)
     new.add_argument("--samples", type=int, default=256)
     new.add_argument("--output", required=True)

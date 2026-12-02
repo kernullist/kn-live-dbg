@@ -1577,6 +1577,42 @@ with both I/O flag readings. Exit 1 preserves a partial report or indicates
 a digest mismatch. Exit 2 indicates an invalid input or output operation.
 [Observation and packet matching](ARCHITECTURE.md#issuing-thread-observations-during-completion-port-dequeues)
 
+### Identify the request events in a directory wait
+
+Use the x64 Release collector and a new local output directory. This example
+waits on a quiet directory and replays the saved bytes. To observe a completion,
+create or rename a file in the watched directory from a second process while
+the collector is waiting.
+
+```powershell
+$out = '.\.build\io-event-witness-example'
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+$watched = (New-Item -ItemType Directory -Path "$out\watched").FullName
+$exe = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$pin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$tool = 'tools/measure-io-waits.py'
+$capture = python -B $tool capture --event-witness --exe $exe --exe-sha256 $pin --wait-ms 1500 --interval-ms 15 --output "$out\capture.json" $watched | ConvertFrom-Json
+$query = @('replay', '--capture', "$out\capture.json", '--sha256', $capture.capture_sha256)
+$receipt = python -B $tool @query --output "$out\report.json" | ConvertFrom-Json
+$report = Get-Content -Raw -LiteralPath "$out\report.json" | ConvertFrom-Json
+$report.wait_sets | Select-Object wait_result, waiting_with_sole_signaled_generation, waiting_with_last_signal_generation
+python -B $tool @query --check-report $receipt.report_sha256
+```
+
+Pass one to eight directories. Add `--wait-all` to wait for every submitted
+event. Each generation has its own event even when two arguments name the same
+directory. For the native journal alone, use
+`KnLiveDbg.exe --io-lifecycle --event-witness [--wait-all] <wait-ms> <directories...>`.
+`replay-io-lifecycle.py --timing` reads that journal with its SHA-256.
+
+`journal_timing.event_waits` retains each native return, slot comparison and
+timed probe. Its `members` cite the request lines and `event_lines` gives
+their original byte offsets, lengths and hashes. A null exclusive or last
+generation leaves that ordering unresolved. Check
+`issues` for incomplete or conflicting evidence. A value in a
+`waiting_with_*` field also requires a Waiting sample from the issuing thread
+strictly inside the same call's millisecond brackets. [Event identity and ordering](ARCHITECTURE.md#completion-events-in-directory-waits)
+
 ## Capture a cooperative kernel I/O trace
 
 On an elevated Windows test host, build the Release fixture and run the

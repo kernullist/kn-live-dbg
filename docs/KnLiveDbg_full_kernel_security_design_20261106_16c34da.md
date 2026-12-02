@@ -938,6 +938,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 
 저장된 ETL에서는 `--ready-stack`으로 디스크 읽기 완료와 스레드 재실행 사이에 기록된 호출 경로를 확인한다. 공개 TaskbarLatency 기록에서 읽기 6건 모두 DPC가 대상 스레드를 준비 상태로 바꿨고, 각 22프레임 스택에서 NTFS 완료 루틴과 `KeSetEvent`를 확인했다. 원본 로더 기록의 모듈·RVA·PDB 식별자를 별도 판독 결과와 대조했다. 스택에는 신호를 받은 객체나 IRP 인자가 없어 요청별 인과 귀속은 Gate 2에 남는다. [원본 이벤트와 검증 결과](VALIDATION.md#storage-completion-stacks-at-six-readythread-events)
 
+수집기가 직접 제출한 디렉터리 I/O는 `--event-witness`로 요청과 실제 대기 이벤트를 연결한다. 요청마다 제출한 `OVERLAPPED.hEvent`의 복제 핸들을 대기 배열 전체와 비교한다. 순차 wait-any 실측에서는 2번과 1번 요청이 각각 반환 시점의 유일한 신호였고, 순차 wait-all에서는 1번이 이미 신호된 뒤에도 2번이 비신호 상태였음을 확인했다. 같은 디렉터리의 두 요청이 함께 완료된 실험에서는 마지막 신호의 순서를 확정할 수 없었다. 별도 프로세스가 같은 호출 구간에서 발행 스레드의 Waiting 상태를 관측했다. 신호를 발생시킨 커널 실행 주체와 IRP 식별은 Gate 2에 남는다. [요청별 이벤트와 검증 범위](VALIDATION.md#identifying-completion-events-in-directory-waits)
+
 현재 main에서는 지정한 이벤트의 리셋 방식과 신호 상태, 세마포어의 현재·최대 카운트를 상태 변경 없이 읽는다. 수집기 자신이 해당 핸들 배열로 대기한 경우에는 호출 스레드, 전체 대기 조건, 실제 반환값 및 충족된 슬롯을 원본 행과 함께 재생한다. 같은 객체의 별칭은 핸들 비교로 확인한다. 세마포어 카운트가 바뀌어도 이 자료만으로 다른 스레드를 소유자나 해제자로 특정할 수 없다. [이벤트·세마포어 수집과 재생](COMMAND_REFERENCE.md#observe-events-and-semaphore-counts)
 
 각 슬롯의 보고서는 원본 행의 바이트 위치와 길이, SHA-256, 해당 행 안의 JSON Pointer를 제공한다. 수집 프로세스가 종료된 뒤에도 같은 원본에서 보고서를 재현하고 저장본의 해시와 대조할 수 있다. 전체 대기가 타임아웃이면 어느 슬롯이 준비됐는지는 미확인으로 남긴다. [슬롯별 근거 검증](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)

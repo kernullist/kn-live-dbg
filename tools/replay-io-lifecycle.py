@@ -1,10 +1,12 @@
 """Replay a pinned Windows directory I/O journal into per-request lifecycle evidence."""
 import argparse
+from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import sys
 
@@ -15,6 +17,9 @@ ABORTED, INCOMPLETE, ENUM_DIR, TIMEOUT, FAILED = 995, 996, 1022, 258, DWORD
 SCHEMA = "kn.io_lifetime.v1"
 ALL_SCHEMA = "kn.io_lifetime_wait_all.v1"
 PORT_SCHEMA = "kn.io_lifetime_port.v1"
+EVENT_ANY = "kn.io_event_wait_any.v1"
+EVENT_ALL = "kn.io_event_wait_all.v1"
+EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL)
 COMMON = set("schema run seq tick kind generation".split())
 EXTRA = {
     "plan": "source clock pid process_created tid thread_created requests wait_ms buffer_bytes notify_filter subtree",
@@ -30,6 +35,18 @@ PORT_EXTRA.update(port_open="start ok error port_handle", associate="start ok er
                   drain="", port_close="start ok error port_handle")
 for kind in ("submit", "probe", "result", "cancel"):
     PORT_EXTRA[kind] += " directory_handle overlapped"
+
+EVENT_EXTRA = dict(plan="event_qpc_frequency", admit="created_event", wait="event_witness",
+                   release="directory_handle overlapped checked_event")
+for kind in ("submit", "probe", "wait_probe", "result", "cancel"):
+    EVENT_EXTRA[kind] = "directory_handle overlapped operation_event"
+for kind in ("probe", "wait_probe", "result"):
+    EVENT_EXTRA[kind] += " checked_event"
+
+
+@lru_cache(maxsize=1)
+def event_reader():
+    return runpy.run_path(str(Path(__file__).with_name("io_event_witness.py")))
 
 
 def check(test, reason):
@@ -65,13 +82,15 @@ def native_error(ok, error):
         uint(error)
 
 
-def validate_record(r, previous_tick, port=False, *, wait_all=False):
+def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False):
     fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
-    check(type(r) is dict and r.get("schema") == (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA) and
+    schema = (EVENT_ALL if wait_all else EVENT_ANY) if events else (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA)
+    check(type(r) is dict and r.get("schema") == schema and
           type(r.get("kind")) is str and r["kind"] in fields,
           "unsupported journal record")
     k = r["kind"]
-    check(r.keys() == COMMON | set(fields[k].split()), "unexpected record fields")
+    extra = set(EVENT_EXTRA.get(k, "").split()) if events else set()
+    check(r.keys() == COMMON | set(fields[k].split()) | extra, "unexpected record fields")
     check(hexadecimal(r["run"]) and int(r["run"], 16) != 0, "invalid provider run")
     uint(r["seq"], 127)
     t = uint(r["tick"], U64)
@@ -83,8 +102,17 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False):
         check(previous_tick <= uint(r["start"], U64) <= t, "call outside observer order")
     if "directory_handle" in r:
         check(decimal(r["directory_handle"]) != 0, "invalid directory handle")
-    if port and k in ("submit", "probe", "result", "cancel"):
+    if "overlapped" in extra or (port and k in ("submit", "probe", "result", "cancel")):
         check(decimal(r["overlapped"]) != 0, "missing operation argument")
+    if events:
+        for name in ("operation_event", "checked_event"):
+            if name in extra:
+                check(decimal(r[name]) > 0, "missing request event handle")
+        if k == "admit":
+            check(decimal(r["created_event"]) > 0 if r["stage"] == "ready" else r["created_event"] is None,
+                  "event conflicts with admission")
+        if k == "plan" and r["event_qpc_frequency"] is not None:
+            check(decimal(r["event_qpc_frequency"]) > 0, "invalid QPC frequency")
     if k == "plan":
         check(r["source"] == "win32_directory_changes" and r["clock"] == "GetTickCount64_ms" and
               uint(r["pid"]) and decimal(r["process_created"]) and uint(r["tid"]) and decimal(r["thread_created"]),
@@ -145,6 +173,8 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False):
         check(type(gens) is list and 1 <= len(gens) <= 8 and all(uint(i, 8) for i in gens) and
               gens == sorted(set(gens)), "invalid active operation list")
         check(status < len(gens) or status in (TIMEOUT, FAILED), "invalid event selection")
+        if events:
+            event_reader()["validate"](r["event_witness"], len(gens))
     elif k == "release":
         quiesce = r["quiesce_result"]
         if quiesce is not None:
@@ -157,23 +187,30 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False):
                 uint(error)
 
 
-def read_journal_stream(stream, pin, *, port=False):
+def read_journal_stream(stream, pin, *, port=False, event_lines=None):
     check(type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin), "invalid SHA-256")
     raw = stream.read(128 * 1024 + 1)
     check(len(raw) <= 128 * 1024 and hashlib.sha256(raw).hexdigest() == pin, "capture size or SHA-256 mismatch")
     *lines, tail = raw.split(b"\n")
-    check(1 <= len(lines) <= 128 and len(tail) <= 4096, "missing plan or oversized journal")
+    check(1 <= len(lines) <= 128, "missing plan or oversized journal")
     rows, gaps, seen = [], [], set()
     order = {name: i for i, name in enumerate(("admit", "associate", "issue", "submit", "probe", "wait_probe", "cancel", "result", "release"))}
     phases, unavailable, rejected, selected = {}, set(), set(), set()
     draining = False
     previous_seq, previous_tick = -1, 0
+    events, offset = False, 0
     for index, line in enumerate(lines):
-        check(0 < len(line) <= 4096, "empty or oversized record")
+        check(0 < len(line) <= (16384 if events else 4096), "empty or oversized record")
         r = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"), object_pairs_hook=unique)
         if index == 0:
-            wait_all = not port and type(r) is dict and r.get("schema") == ALL_SCHEMA
-        validate_record(r, previous_tick, port, wait_all=wait_all)
+            schema = r.get("schema") if type(r) is dict else None
+            wait_all = not port and schema in (ALL_SCHEMA, EVENT_ALL)
+            events = not port and schema in EVENT_SCHEMAS
+        validate_record(r, previous_tick, port, wait_all=wait_all, events=events)
+        if events and event_lines is not None:
+            event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
+                                    byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))
+        offset += len(line)+1
         if not rows:
             check(r["kind"] == "plan" and r["seq"] == 0, "first complete record must be the plan")
         else:
@@ -209,6 +246,7 @@ def read_journal_stream(stream, pin, *, port=False):
             seen.add(key)
         previous_seq, previous_tick = r["seq"], r["tick"]
         rows.append(r)
+    check(len(tail) <= (16384 if events else 4096), "oversized trailing record")
     check(not tail or rows[-1]["kind"] != "end", "data after committed end")
     return rows, gaps, len(tail)
 
@@ -262,6 +300,10 @@ class Operation:
     def take(self, source, kind):
         row, line = source.take(kind, self.gen)
         self.lines[kind] = line
+        if "operation_event" in row or "checked_event" in row:
+            conflicts = event_reader()["argument_conflicts"](row, line, source.rows, self.lines)
+            if conflicts:
+                self.invalidate(*conflicts)
         return row
 
     def state(self, name, *lines):
@@ -276,6 +318,8 @@ class Operation:
         r = self.take(source, "release")
         check((r["quiesce_result"] is not None) == self.queued, "final event wait differs from admitted I/O")
         self.retired = r["close_attempted"] and r["directory_error"] is None and r["event_error"] is None
+        if "checked_event" in r and self.conflict:
+            self.retired = False
         if self.retired and self.known and not self.conflict and "result" in self.lines:
             self.state("RetiredWithKnownOutcome", self.lines["result"], self.lines["release"])
         elif not self.retired:
@@ -515,9 +559,9 @@ def observe_wait_all(wait, line, active):
                 conflict_evidence_lines=conflicts)
 
 
-def assess(rows, gaps, tail, pin, timing):
+def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
     p = rows[0]
-    wait_all = p["schema"] == ALL_SCHEMA
+    wait_all = p["schema"] in (ALL_SCHEMA, EVENT_ALL)
     limit = gaps[0]["next_line"] - 1 if gaps else len(rows)
     source = Transcript(rows, limit)
     slots = [Operation(i, wait_all=wait_all) for i in range(1, p["requests"] + 1)]
@@ -561,7 +605,7 @@ def assess(rows, gaps, tail, pin, timing):
                     op.finish(source)
                 break
             op = active.pop(wait["result"])
-            if wait_line in disputed:
+            if wait_line in disputed or (p["schema"] in EVENT_SCHEMAS and op.conflict):
                 op.state("ObservationGap", wait_line)
             else:
                 op.selected = wait_line
@@ -577,6 +621,7 @@ def assess(rows, gaps, tail, pin, timing):
         for op in slots:
             if not op.retired and not (op.lines.get("admit") and not op.admitted):
                 op.state("ObservationGap", 1, *([max(op.lines.values())] if op.lines else []))
+    events = p["schema"] in EVENT_SCHEMAS
     if group:
         # Keep the native return even when the member observations dispute the set.
         conflicts = set(group["conflict_evidence_lines"])
@@ -608,7 +653,23 @@ def assess(rows, gaps, tail, pin, timing):
                 cross_capture_joins=False, provider_authenticated=False)
     if wait_all:
         assessment["wait_all"] = group
-    return timing_report(rows[:limit], assessment, disputed) if timing else assessment
+    if events:
+        proofs = event_reader()["relate"](rows[:limit], assessment, disputed, wait_all)
+        for proof in proofs:
+            if not proof["issues"]:
+                continue
+            line = proof["wait_line"]
+            # Omit this return from signal timing. Keep the native probe lines truthful.
+            disputed.setdefault(line, [])
+            if group:
+                group.update(qualified_signaled_generations=[], possible_unsignaled_generations=None)
+    result = timing_report(rows[:limit], assessment, disputed) if timing else assessment
+    if events:
+        result["event_waits"] = proofs
+        result["event_lines"] = (event_lines or [])[:limit]
+        result["event_qpc_frequency"] = p["event_qpc_frequency"]
+        result["schema"] = "kn.io_event_wait_timing.v1" if timing else "kn.io_event_wait_assessment.v1"
+    return result
 
 
 def dequeue_observation(row, line, phase, phase_line, active, associations, opened, open_line):
@@ -757,7 +818,9 @@ def assess_port(rows, gaps, tail, pin):
 
 
 def replay(path, pin, *, timing=False):
-    return assess(*read_journal(path, pin), pin, timing)
+    with path.open("rb") as stream:
+        lines = []
+        return assess(*read_journal_stream(stream, pin, event_lines=lines), pin, timing, event_lines=lines)
 
 
 def outputs_distinct(arguments, opened=None):
@@ -804,9 +867,10 @@ def main():
             check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "a regular I/O journal is required")
             if not outputs_distinct(sys.argv[1:], stream):
                 return 2
-            records = read_journal_stream(stream, args.sha256, port=args.completion_port)
+            lines = []
+            records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines)
             report = (assess_port(*records, args.sha256) if args.completion_port else
-                      assess(*records, args.sha256, args.timing))
+                      assess(*records, args.sha256, args.timing, event_lines=lines))
             if not outputs_distinct(sys.argv[1:], stream):
                 return 2
             print(json.dumps(report, separators=(",", ":"), allow_nan=False), flush=True)

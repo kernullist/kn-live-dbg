@@ -3907,6 +3907,46 @@ python -B tools/test-io-port-thread-waits.py --exe .\x64\Release\KnLiveDbg.exe -
 
 [Capture and replay commands](COMMAND_REFERENCE.md#observe-the-issuing-thread-during-a-completion-port-dequeue) · [Live regression and replay controls](../tools/test-io-port-thread-waits.py)
 
+## Identifying completion events in directory waits
+
+On 2026-12-02 the Windows build 28000 x64 Release collector recorded seven
+native waits across six workloads. Before each stimulus, a separate process
+observed the submitting thread in Waiting state and read synchronize-only
+copies of the collector's actual event handles. In the ordered wait-all run it
+observed request 1 signaled and request 2 clear before triggering request 2.
+The collector independently sampled its own copies during the wait.
+
+| Workload | Result in the captured call |
+| --- | --- |
+| Three directories, changes to 2 then 1 | The first two waits returned generations 2 and 1. Each was the sole signaled event at its return. The third wait timed out. |
+| Two directories, wait-all, changes to 1 then 2 | Both requests satisfied the wait. A positive reading for 1 preceded an interior clear reading for 2, establishing 2 as the last signal. |
+| Two directories, wait-all, change to 1 only | The call timed out. Post-wait probes found 1 signaled and 2 clear before cancellation. |
+| Two requests on one directory, wait-all | Both events satisfied the wait. The retained intervals left the last signal unresolved in the recorded run. |
+| Eight quiet directories | All eight events had distinct object matches. The call timed out and the requests were cancelled and released. |
+| Missing directory | The collector recorded the failed admission and issued zero waits. The paired study reported partial coverage. |
+
+Replay retained the native return when a comparison was unavailable, a handle
+or `OVERLAPPED` changed, QPC order conflicted, or an incomplete journal cut off
+the final result. The affected reports withheld the qualified selection or
+ordering. Another control retained the selected request and dropped exclusivity
+when a second event was already signaled at the post-wait probe. An independent
+read of the original lines verified their byte offsets, lengths and hashes,
+including a BOM, CRLF and a partial final row.
+
+The existing request-lifetime and completion-port suites passed 18 and 9
+tests. The existing thread-state and port-dequeue workloads also passed.
+Replay of 43 saved wait-any, wait-all and completion-port captures produced
+byte-identical reports with this reader and its predecessor. Four malformed
+inputs produced the same rejections. The event study covers the collector's
+own requests. The scheduler sample and the event probes do not identify the
+kernel signaling actor or IRP in these runs or in the six historical SDK reads.
+
+```powershell
+python -B tools/test-io-event-witness.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
+[Commands and report fields](COMMAND_REFERENCE.md#identify-the-request-events-in-a-directory-wait) · [Live regression and replay controls](../tools/test-io-event-witness.py)
+
 ## Selected Windows event and semaphore waits
 
 On 2026-12-02 the x64 Release controller on Windows build 28000 observed
