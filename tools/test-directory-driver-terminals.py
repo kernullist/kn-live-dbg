@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from io_rename_terminals import compare_terminals, dispatch_result_pairs
+from io_rename_driver import nested_return_order
 
 
 def event(number, status=None):
@@ -39,6 +40,21 @@ class Terminals(unittest.TestCase):
     def result(self, history=None):
         return compare_terminals(self.note, self.ctx, self.driver, history)["status"]
 
+    def test_nested_returns_with_one_clock_tick(self):
+        rows = [dict(event=event(n), cpu=1, driver_match_id=m) for n, m in ((5, 1), (6, 2), (7, 2), (8, 1))]
+        self.assertEqual(nested_return_order(*rows, allow_tied=False), "distinct_qpc")
+        rows[3]["event"]["raw_timestamp"] = rows[2]["event"]["raw_timestamp"]
+        self.assertEqual(nested_return_order(*rows, allow_tied=True), "same_cpu_returns_at_one_qpc")
+        self.assertIsNone(nested_return_order(*rows, allow_tied=False))
+        for k, v in (("cpu", 2), ("driver_match_id", 2)):
+            changed = deepcopy(rows)
+            changed[3][k] = v
+            self.assertIsNone(nested_return_order(*changed, allow_tied=True))
+        for k, v in (("logger_id", 3), ("record_ordinal", 6), ("raw_timestamp", "69")):
+            changed = deepcopy(rows)
+            changed[3]["event"][k] = v
+            self.assertIsNone(nested_return_order(*changed, allow_tied=True))
+
     def test_both_providers_and_one_provider(self):
         self.assertEqual(self.result(), "both_file_terminals_observed")
         self.page["matching_file_ends"] = [r for r in self.page["matching_file_ends"] if r["provider"] == "classic"]
@@ -55,6 +71,10 @@ class Terminals(unittest.TestCase):
     def test_conflicting_verified_manifest_history(self):
         history = dict(status="completed_directory_notification", requests=[dict(generation=1, completion=event(80, 0))])
         self.assertEqual(self.result(history), "file_terminals_partial")
+        self.page["matching_file_ends"] = []
+        result = compare_terminals(self.note, self.ctx, self.driver, history)
+        self.assertEqual(result["requests"][0]["status"], "manifest_terminal_not_on_driver_packet")
+        self.assertEqual(result["requests"][1]["status"], "terminal_not_identified")
 
     def test_pending_disagreement_and_wrong_generation(self):
         for key, value in (("status", 0x103), ("info", 124), ("token", 20)):

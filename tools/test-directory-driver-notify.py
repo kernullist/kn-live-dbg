@@ -161,6 +161,8 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
         print("direct caller records per packet", [sum(c["issuer_context"] != "between_issuer_switches" for c in w["calls"])
               for w in driver["watched_requests"]], "completion entry within outcome for all marker offsets",
               [(w["returned_completion"] or {}).get("entry_in_native_outcome_for_all_marker_offsets") for w in driver["watched_requests"]], flush=True)
+        if source_mode:
+            print("paired dispatch return clock order", [w.get("dispatch_return_order") for w in driver["watched_requests"]], flush=True)
     if terminals:
         final = report["driver_terminals"] or {}
         print("file-end totals classic/manifest", page["endCounts"], "same packet records", dict(Counter(r["provider"] for r in page["fileEnds"])),

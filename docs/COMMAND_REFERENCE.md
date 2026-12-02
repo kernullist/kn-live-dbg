@@ -1752,6 +1752,10 @@ closing ETL marker.
 
 In either mode plain `replay` requires both terminal result blocks, both
 corresponding driver completion returns, and any requested port receipts.
+Two dispatch returns can share one QPC tick. For this capture mode, replay
+can still pair them when the two calls have different match IDs and
+their returns appear in order on the same CPU and logger. The report
+identifies the tie and assigns no elapsed time between those returns.
 Adding `--driver-terminals` also requires both ETW file-provider terminals.
 The report retains the native results even when a kernel session could
 not start. Only a successful request has a confirmed transferred byte count.

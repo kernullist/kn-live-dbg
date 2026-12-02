@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 import io_rename_evidence as rename
-from io_rename_trace_evidence import distinct_native_outcomes, source_names
+from io_rename_trace_evidence import RESULT_SESSION, distinct_native_outcomes, source_names
 from owned_module_benchmark import check
 
 
@@ -65,6 +65,19 @@ def returned(rows, entry, start, finish):
     pair = [r for r in rows if r["driver_match_id"] == entry["driver_match_id"] and r["event"]["opcode"] in (start, finish)]
     if len(pair) == 2 and pair[0] is entry and pair[1]["event"]["opcode"] == finish and source_order(entry["event"], pair[1]["event"]):
         return pair[1]
+    return None
+
+
+def nested_return_order(outer_call, inner_call, inner_return, outer_return, *, allow_tied):
+    before, inner, leave, after = (r["event"] for r in (outer_call, inner_call, inner_return, outer_return))
+    if source_order(before, inner, leave, after):
+        return "distinct_qpc"
+    # Both call/return pairs have already been checked independently by match ID.
+    # Keep the order of two same-CPU source records without claiming elapsed time.
+    if (allow_tied and source_order(before, inner, leave) and leave["record_ordinal"] < after["record_ordinal"] and
+            leave["raw_timestamp"] == after["raw_timestamp"] and leave["logger_id"] == after["logger_id"] and
+            inner_return["cpu"] == outer_return["cpu"] and inner_return["driver_match_id"] != outer_return["driver_match_id"]):
+        return "same_cpu_returns_at_one_qpc"
     return None
 
 
@@ -140,9 +153,16 @@ def compare_page(note, ctx, binding, index, page):
                                        issuer_context=context, within_all_marker_offsets=begin <= first+lo and last+hi <= end))
         if len(watch["calls"]) != len(calls):
             continue
-        outer = returned(rows, calls[0], 34, 35)["event"]
-        if any(not source_order(calls[0]["event"], inner["event"], returned(rows, inner, 34, 35)["event"], outer) for inner in calls[1:]):
+        outer_return = returned(rows, calls[0], 34, 35)
+        outer = outer_return["event"]
+        result_mode = note.get("schema") == RESULT_SESSION
+        orders = [nested_return_order(calls[0], inner, returned(rows, inner, 34, 35), outer_return, allow_tied=result_mode)
+                  for inner in calls[1:]]
+        if None in orders:
             continue
+        if result_mode:
+            watch["dispatch_return_order"] = ("same_cpu_returns_at_one_qpc" if "same_cpu_returns_at_one_qpc" in orders
+                                              else "distinct_qpc" if orders else "single_call")
         tokens = {r["packet_identity_record"] for r in rows}
         if len(tokens) != 1:
             continue

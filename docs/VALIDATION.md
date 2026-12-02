@@ -4303,6 +4303,17 @@ All four captures reported zero event and buffer loss. The archived
 scheduler ETL supplied five classic ends between its markers and zero
 watched driver packets. [File-provider trial](https://github.com/kernullist/kn-live-dbg/actions/runs/46939794782)
 
+A subsequent Server 2025 comparison obtained all 16 original result
+blocks and all eight requested completion-port packets. Seven of its
+eight traces also qualified both driver requests under the strict QPC
+ordering check. In the remaining basic port trial, the two nested
+dispatch returns on each packet had distinct match IDs and the same
+QPC tick. The terminal-result replay now records a tie when it can pair
+both calls independently and observe both returns in order on the
+same CPU and logger. Reversed source order, a different CPU or logger,
+or a repeated match ID leaves the tied pair unqualified.
+[Comparison that exposed the clock tie](https://github.com/kernullist/kn-live-dbg/actions/runs/46943580807)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

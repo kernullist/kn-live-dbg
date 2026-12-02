@@ -62,6 +62,7 @@ def compare_terminals(note, ctx, driver, manifest):
         ends = [r for r in page["matching_file_ends"] if r["packet_identity_record"] == root["packet_identity_record"]]
         selected = []
         conflict = False
+        other_history = False
         for name in ("classic", "manifest"):
             candidates = [r for r in ends if r["provider"] == name]
             bracketed = [r for r in candidates if source_order(call["event"], r["event"], leave["event"])]
@@ -75,7 +76,10 @@ def compare_terminals(note, ctx, driver, manifest):
                 conflict |= bool(candidates)
                 continue
             if history and len(witnessed) != 1:
-                conflict = True
+                if candidates:
+                    conflict = True
+                else:
+                    other_history = True
                 continue
             if len(qualified) != 1:
                 conflict |= len(qualified) > 1 or bool(history)
@@ -90,6 +94,8 @@ def compare_terminals(note, ctx, driver, manifest):
             selected.append((event["ntstatus"], row["bounded_information"]))
         if conflict or len(set(selected)) > 1:
             entry["status"] = "file_terminal_conflict"
+        elif other_history:
+            entry["status"] = "manifest_terminal_not_on_driver_packet"
         elif selected:
             status, info = selected[0]
             winner = generation == ctx["selected_generation"]
