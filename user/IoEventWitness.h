@@ -2,6 +2,7 @@
 
 #include "WaitMutexObservation.h"
 #include <atomic>
+#include <cstdio>
 
 namespace io_event
 {
@@ -56,8 +57,27 @@ namespace io_event
         wait_mutex::Handle stop, worker;
         std::atomic<bool> stopping{false};
         std::atomic<bool> waitStarted{false};
-        void (*onClearSweep)();
+        bool notifyActor;
+        const std::string* publishedRun;
+        DWORD issuer = GetCurrentThreadId();
         DWORD workerId = 0, setupError = 0, sweeps = 0, workerError = 0;
+
+        void ReportClear() const
+        {
+            if (publishedRun && count == 2 && begin)
+            {
+                char message[512]{};
+                const auto handle = [](HANDLE h) { return static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(h)); };
+                const int n = std::snprintf(message, sizeof(message),
+                    "kn-io-clear-sweep\n{\"schema\":\"kn.io_live_wait_inputs.v1\",\"run\":\"%s\",\"pid\":%lu,\"issuer_tid\":%lu,"
+                    "\"observer_tid\":%lu,\"wait_begin_qpc\":\"%llu\",\"slots\":[{\"wait_input\":\"%llu\",\"witness_handle\":\"%llu\"},"
+                    "{\"wait_input\":\"%llu\",\"witness_handle\":\"%llu\"}]}\n",
+                    publishedRun->c_str(), GetCurrentProcessId(), issuer, GetCurrentThreadId(), *begin,
+                    handle(slots[0].waitInput), handle(slots[0].aliasValue), handle(slots[1].waitInput), handle(slots[1].aliasValue));
+                if (n > 0 && static_cast<size_t>(n) < sizeof(message)) { std::cerr.write(message, n).flush(); return; }
+            }
+            std::cerr << "kn-io-clear-sweep" << std::endl;
+        }
 
         static DWORD WINAPI Run(void* context)
         {
@@ -68,9 +88,9 @@ namespace io_event
                 const DWORD status = WaitForSingleObject(w.stop.get(), 5);
                 if (status == WAIT_OBJECT_0 || w.stopping.load()) { break; }
                 if (status != WAIT_TIMEOUT) { w.workerError = GetLastError(); break; }
-                if (w.onClearSweep && !w.waitStarted.load()) { continue; }
+                if (w.notifyActor && !w.waitStarted.load()) { continue; }
                 ++w.sweeps;
-                bool allClear = w.onClearSweep && !reportedClear;
+                bool allClear = w.notifyActor && !reportedClear;
                 for (size_t i = 0; i < w.count; ++i)
                 {
                     auto& s = w.slots[i];
@@ -86,7 +106,7 @@ namespace io_event
                     else if (p.result == WAIT_OBJECT_0) { if (!s.firstSignal) { s.firstSignal = p; } }
                     else if (!s.failed) { s.failed = p; }
                 }
-                if (allClear) { w.onClearSweep(); reportedClear = true; }
+                if (allClear) { w.ReportClear(); reportedClear = true; }
             }
             return 0;
         }
@@ -103,8 +123,8 @@ namespace io_event
     public:
         std::optional<ULONGLONG> begin, end;
 
-        Witness(const HANDLE* waitInputs, const HANDLE* operations, size_t length, void (*onClear)() = nullptr)
-            : count(length), onClearSweep(onClear)
+        Witness(const HANDLE* waitInputs, const HANDLE* operations, size_t length, bool notify, const std::string* run)
+            : count(length), notifyActor(notify), publishedRun(run)
         {
             if (!count || count > slots.size()) { count = 0; setupError = ERROR_INVALID_PARAMETER; return; }
             for (size_t i = 0; i < count; ++i)
@@ -132,7 +152,7 @@ namespace io_event
         void Begin()
         {
             begin = wait_mutex::Counter();
-            if (onClearSweep) { waitStarted.store(true); }
+            if (notifyActor) { waitStarted.store(true); }
         }
 
         void Finish()

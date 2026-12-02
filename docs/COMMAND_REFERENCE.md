@@ -1762,6 +1762,29 @@ not start. Only a successful request has a confirmed transferred byte count.
 [Windows OVERLAPPED](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-overlapped)
 [Native completion packet fields](https://learn.microsoft.com/en-us/windows/win32/devnotes/ntremoveiocompletion)
 
+#### Identify the event selected by a directory wait
+
+In the capture example above, add `--wait-objects` to the `capture` command
+and choose a new case directory. Either notification API and either slot are
+supported. The default reads the original event results. Add
+`--terminal-source port` to also verify delivery to the private completion port.
+Use the same `replay` and `--check-report` commands.
+
+While the issuer is waiting, the rename process retains read-only copies
+of its two original wait handles and the observer's two aliases. Windows
+compares all four alias-to-original pairs. The observer checks both manual-reset
+events before the rename, after the rename and after issuer exit. The middle
+sample must observe only the selected event signaled, before the sibling times out.
+[Windows handle comparison](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-compareobjecthandles)
+
+Plain replay returns 0 when the selected object, original result and driver
+dispatch agree with one scheduler wait in the same loss-free ETL. If Windows
+denies the system session, replay retains the direct state observations, leaves
+`kernel_dispatcher_object` empty and returns 1. The signal routine and its
+arguments require a separate observation. For just the two-process measurement,
+use `tools/measure-directory-rename.py capture --wait-objects` with `--exe`,
+`--exe-sha256` and a new `--output` file. [Validation](VALIDATION.md#retained-events-in-controlled-directory-waits)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

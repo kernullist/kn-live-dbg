@@ -980,6 +980,8 @@ Windows Server 2025의 같은 실행에서는 이벤트 대기 중 발행 스레
 
 Windows Server 2025에서 두 디렉터리를 번갈아 선택해 다시 측정했다. 원본 ReadyThread 스택은 각각 24프레임이었고, 두 판독기에서 커널 13프레임과 NTFS 4프레임의 함수명이 일치했다. 두 실행 모두 `IofCompleteRequest`, `NtfsCommonSetInformation`, `NtfsFsdSetInformation`, `NtSetInformationFile`이 기록됐다. 선택한 통지의 완료는 ReadyThread보다 각각 17·19 QPC 틱 앞섰다. 이로써 요청 완료와 이름 변경 중 실행된 함수들을 확인했다. 대기 중인 특정 커널 이벤트와 그 이벤트에 신호를 보낸 루틴을 연결하는 증거는 Gate 2의 남은 항목이다. [실측과 대조 결과](VALIDATION.md#function-names-on-the-controlled-directory-wait-stack)
 
+`--wait-objects` 실험에서는 이름을 바꾸는 프로세스가 대기 중인 두 원래 이벤트와 감시용 별칭을 읽기 전용으로 복제한다. Windows에 네 쌍을 비교해 요청마다 같은 이벤트를 가리키는 별칭이 하나인지 확인한다. 이름 변경 전에는 두 이벤트가 모두 비신호 상태여야 한다. 변경 직후에는 선택한 이벤트만, 나머지 요청을 취소하고 발행 프로세스가 끝난 뒤에는 둘 모두 신호 상태여야 한다. 같은 실행의 스케줄러 대기 구간에 첫 상태 관측이 들어가고, 원래 대기 슬롯·디스패치·종료 결과가 일치할 때 선택된 이벤트를 기록한다. 이 이벤트에 신호를 보낸 루틴과 그 호출 인자는 Gate 2의 남은 검증 항목이다. [대기 이벤트 실측](VALIDATION.md#retained-events-in-controlled-directory-waits)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

@@ -4346,6 +4346,21 @@ The older 84 saved reports, four rejected inputs and two trace report
 digests retained their recorded results.
 [Terminal attribution tests](../tools/test-directory-driver-terminals.py)
 
+## Retained events in controlled directory waits
+
+On Windows 11 x64 build 28000, eight trials alternated the selected directory
+across the basic and extended notification APIs and the event and port modes.
+Windows identified two distinct manual-reset events per trial. Both were clear
+before the rename. Only the chosen directory's event was signaled immediately
+afterwards. Both were signaled after the sibling was canceled and the issuer
+exited. All four retained handles closed successfully in each trial. The basic
+and extended notifications returned 168 and 312 bytes respectively. The four
+port trials also verified eight completion packets. This host returned Win32 5
+from `StartTrace`. All eight reports preserved the direct observations and left
+the scheduler link empty. Each capture passed 24 rejection checks covering the
+original wait inputs, object comparisons, status, timing and cleanup.
+[Live checks](../tools/test-directory-driver-notify.py) · [Replay rejection cases](../tools/directory_wait_object_checks.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

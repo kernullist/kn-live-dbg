@@ -41,7 +41,7 @@ def first_plan(stream, child, deadline):
     return None, None
 
 
-def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, rename_handles=()):
+def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, rename_handles=(), wait_objects=None):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
     basic = getattr(args, "basic_change_witness", False)
@@ -56,6 +56,8 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
             check(terminal in ("event", "port") and (basic or timed) and not args.wait_all and len(directories) == 2,
                   "terminal evidence requires two timed directory notifications and wait-any")
             mode.append("--terminal-" + terminal)
+            if wait_objects is not None:
+                mode.append("--wait-objects")
         if rename_handles:
             mode.extend(("--rename-handles", *map(str, rename_handles)))
         if args.wait_all:
@@ -108,6 +110,8 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
                     if (attempt["image_binding"] == study.MATCHED and identity == dict(pid=plan["pid"], process_created=plan["process_created"]) and
                             plan["pid"] == child.pid and plan["requests"] == len(directories) and plan["wait_ms"] == args.wait_ms and
                             plan["schema"] == study.JOURNALS[schema]):
+                        if wait_objects is not None:
+                            wait_objects.bind(child, identity, sampler["plan_line_sha256"])
                         hooks = {"sample_hook": sample_hook} if sample_hook is not None else {}
                         sampler.update(observe(child, stack, plan, args.interval_ms, args.samples, deadline, prepared, **hooks))
                     else:
@@ -119,6 +123,8 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+                if wait_objects is not None:
+                    wait_objects.after_exit(child)
         limit = study.IO["CHANGE_JOURNAL_LIMIT"] if schema in study.CHANGE_CAPTURES else study.JOURNAL_LIMIT
         attempt.update(stdout=record_bytes(out, limit), stderr=record_bytes(err, DIAGNOSTIC))
     version = sys.getwindowsversion()

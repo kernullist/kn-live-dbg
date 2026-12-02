@@ -10,6 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import WindowsFiles, file_hash
 from io_rename_evidence import ACTOR_LIMIT, PACKAGE_LIMIT, MATCHED_RELATIONS, assess
 import io_wait_study as study
@@ -27,6 +28,9 @@ def capture(args, *, observe_directory=None, observe_watches=None):
     api = getattr(args, "notification_api", "extended")
     check(api in ("basic", "extended"), "invalid notification API")
     terminal = getattr(args, "terminal_source", None)
+    object_mode = getattr(args, "wait_objects", False)
+    if object_mode and terminal is None:
+        terminal = "event"
     timed = api == "extended" and (getattr(args, "time_submission", False) or bool(terminal))
     plan = SimpleNamespace(change_witness=api == "extended", basic_change_witness=api == "basic", wait_all=False, completion_port=False, wait_ms=args.wait_ms,
                            timed_change_witness=timed, terminal_source=terminal, samples=512, interval_ms=12, exe_sha256=digest(args.exe_sha256.lower()))
@@ -47,7 +51,12 @@ def capture(args, *, observe_directory=None, observe_watches=None):
             if observe_watches is not None:
                 observe_watches(folders)
             actor = RenameActor(files, handles, folders[args.slot-1], work/"journal.bin")
-            waits = collect(plan, work, files, exe, pinned, folders, sample_hook=actor.sample, rename_handles=actor.references)
+            if object_mode:
+                from io_wait_object_capture import HeldWaitObjects
+                actor.wait_objects = HeldWaitObjects(actor)
+                handles.callback(actor.wait_objects.close)
+            waits = collect(plan, work, files, exe, pinned, folders, sample_hook=actor.sample, rename_handles=actor.references,
+                            wait_objects=actor.wait_objects)
             evidence = actor.finish()
             if observe_directory is not None:
                 observe_directory(actor)
@@ -58,6 +67,10 @@ def capture(args, *, observe_directory=None, observe_watches=None):
             sources["schema"] = "kn.io_timed_rename_capture.v1"
         if terminal:
             sources["schema"] = "kn.io_" + api + "_result_rename_capture.v1"
+        if object_mode:
+            from io_wait_objects import SOURCE_LIMIT
+            sources["schema"] = "kn.io_" + api + "_object_rename_capture.v1"
+            sources["wait_objects"] = record_bytes(io.BytesIO(encoded(actor.wait_objects.evidence)), SOURCE_LIMIT)
         data = encoded(sources)
         check(len(data) <= PACKAGE_LIMIT, "rename package exceeds byte limit")
         report = assess(sources, sha(data))
@@ -97,6 +110,7 @@ def main():
     new.add_argument("--exe-sha256", required=True)
     new.add_argument("--slot", type=int, choices=(1, 2), default=2)
     new.add_argument("--notification-api", choices=("basic", "extended"), default="extended")
+    new.add_argument("--wait-objects", action="store_true", help="query both original event objects through retained read-only references")
     new.add_argument("--wait-ms", type=int, default=1200)
     new.add_argument("--output", required=True)
     saved = modes.add_parser("replay", help="compare the retained actor, file and wait observations", allow_abbrev=False)
@@ -115,6 +129,9 @@ def main():
     receipt = dict(schema="kn.io_rename_receipt.v1", status=status, relation=report["relation"],
                    capture_sha256=pin, report_sha256=sha(encoded(report)))
     code = int(status == "mismatch" or report["relation"] not in MATCHED_RELATIONS)
+    if "held_wait_objects" in report:
+        receipt["held_wait_object_status"] = report["held_wait_objects"]["status"]
+        code |= int(receipt["held_wait_object_status"] != "both_dispatcher_events_observed")
     return (write_result(encoded(receipt)) or code) if outputs_safe(sys.argv[1:]) else 2
 
 

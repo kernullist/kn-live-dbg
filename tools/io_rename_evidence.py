@@ -198,9 +198,11 @@ def match(actor, package, wait, rows, result):
 
 
 def assess(package, pin):
-    fields(package, "schema wait_capture rename_actor", "directory rename capture")
-    basic = package["schema"] in ("kn.io_basic_rename_capture.v1", "kn.io_basic_result_rename_capture.v1")
-    result_mode = package["schema"] in ("kn.io_basic_result_rename_capture.v1", "kn.io_extended_result_rename_capture.v1")
+    from io_wait_objects import CAPTURES, SOURCE_LIMIT, compare
+    object_mode = isinstance(package, dict) and package.get("schema") in CAPTURES
+    fields(package, "schema wait_capture rename_actor" + (" wait_objects" if object_mode else ""), "directory rename capture")
+    basic = package["schema"] in ("kn.io_basic_rename_capture.v1", "kn.io_basic_result_rename_capture.v1", CAPTURES[0])
+    result_mode = object_mode or package["schema"] in ("kn.io_basic_result_rename_capture.v1", "kn.io_extended_result_rename_capture.v1")
     timed = package["schema"] == "kn.io_timed_rename_capture.v1"
     check(basic or timed or result_mode or package["schema"] == "kn.io_rename_capture.v1", "unexpected rename package")
     wait_raw, full_wait = original(package["wait_capture"], study.PACKAGE_LIMIT)
@@ -223,4 +225,9 @@ def assess(package, pin):
     if basic:
         result.update(schema="kn.io_basic_rename_comparison.v1", notification_api="ReadDirectoryChangesW", file_identity_source=None)
     result["relation"] = match(actor, waits, report, rows, result)
+    if object_mode:
+        raw, full_source = original(package["wait_objects"], SOURCE_LIMIT)
+        check(full_source, "incomplete retained event source")
+        result.update(schema="kn.io_directory_object_comparison.v1",
+                      held_wait_objects=compare(study.decode(raw), sha(raw), waits, actor, result, rows, data.splitlines(keepends=True)))
     return result

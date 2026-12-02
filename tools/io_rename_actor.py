@@ -23,6 +23,7 @@ def snapshot(files, handle):
 class RenameActor:
     def __init__(self, files, stack, directory, journal):
         self.files, self.journal = files, journal
+        self.wait_objects = None
         token = uuid.uuid4().hex
         self.prior_slot = None
         self.new_name = "new-" + token
@@ -113,6 +114,8 @@ class RenameActor:
         call = dict(run=plan["run"], plan_line_sha256=sha(complete[0]+b"\n"), monitor_line=len(complete),
                     monitor_line_sha256=sha(complete[-1]+b"\n"), sample_slots=[previous, row["slot"]],
                     tid=self.tid(), handle=str(self.file), info_class=3, rename_info_hex=argument.raw.hex())
+        if self.wait_objects is not None:
+            self.wait_objects.before(plan, [line+b"\n" for line in complete])
         call["begin_ms"] = str(self.clock())
         call["begin_qpc"] = self.tick()
         try:
@@ -123,6 +126,8 @@ class RenameActor:
         call.update(end_qpc=self.tick(), end_ms=str(self.clock()), win32=error,
                     file_after=snapshot(self.files, self.file))
         self.evidence["call"] = call
+        if self.wait_objects is not None:
+            self.wait_objects.after()
 
     def finish(self):
         self.evidence["file_final"] = snapshot(self.files, self.file)

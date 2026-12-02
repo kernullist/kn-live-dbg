@@ -15,7 +15,9 @@ DRIVER_FLAGS = FLAGS | 0x00800100  # EVENT_TRACE_FLAG_DRIVER and EVENT_TRACE_FLA
 ORIGINAL_DRIVER_SESSION = PREFIX + "_driver_session.v1"
 DRIVER_SESSION = PREFIX + "_driver_session.v2"
 RESULT_SESSION = PREFIX + "_directory_results_session.v1"
-DRIVER_SESSIONS = (DRIVER_SESSION, RESULT_SESSION)
+OBJECT_SESSION = PREFIX + "_held_objects_session.v1"
+RESULT_SESSIONS = (RESULT_SESSION, OBJECT_SESSION)
+DRIVER_SESSIONS = (DRIVER_SESSION, *RESULT_SESSIONS)
 OBSERVED_DRIVER_PACKETS = ("both_notifications_dispatched", "both_packets_have_issuer_context")
 
 
@@ -26,8 +28,10 @@ def closing_leaf(note):
         data.extend(note[key] for key in ("schema", "enable_flags", "file_provider_win32", "watched_directories", "notification_api"))
         if note["schema"] in DRIVER_SESSIONS:
             data.append(note["driver_stack_win32"])
-            if note["schema"] == RESULT_SESSION:
+            if note["schema"] in RESULT_SESSIONS:
                 data.append(note["terminal_source"])
+                if note["schema"] == OBJECT_SESSION:
+                    return "end-" + sha(b"KnLiveDbg NTFS retained events v1\0" + encoded(data))
                 return "end-" + sha(b"KnLiveDbg NTFS directory results v1\0" + encoded(data))
             return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v2\0" + encoded(data))
         return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v1\0" + encoded(data))
@@ -59,14 +63,14 @@ def validate_note(note):
     check(type(note) is dict, "invalid rename session")
     with_stack = note.get("schema") == STACK_SESSION
     with_driver = note.get("schema") in (*DRIVER_SESSIONS, ORIGINAL_DRIVER_SESSION)
-    results = note.get("schema") == RESULT_SESSION
+    results = note.get("schema") in RESULT_SESSIONS
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
            "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else "") +
            (" watched_directories notification_api" if with_driver else "") + (" driver_stack_win32" if note.get("schema") in DRIVER_SESSIONS else "") +
            (" terminal_source" if results else ""),
            "rename trace session")
     plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS,
-             RESULT_SESSION: DRIVER_FLAGS}
+             RESULT_SESSION: DRIVER_FLAGS, OBJECT_SESSION: DRIVER_FLAGS}
     check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
     if results:
         check(note["terminal_source"] in ("event", "port"), "invalid directory result source")

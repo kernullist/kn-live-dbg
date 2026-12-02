@@ -52,6 +52,7 @@ namespace
         unsigned seq = 0;
     public:
         Journal(const GUID& id, const char* format) : run(Hex(&id, sizeof(id))), schema(format) {}
+        const std::string& Run() const { return run; }
         void Begin(const char* kind, unsigned generation, ULONGLONG tick = GetTickCount64())
         {
             std::cout << "{\"schema\":\"" << schema << "\",\"run\":\"" << run << "\",\"seq\":" << seq++
@@ -348,12 +349,8 @@ namespace
         }
     }
 
-    void ReportClearSweep()
-    {
-        std::cerr << "kn-io-clear-sweep" << std::endl;
-    }
-
-    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, bool witnessEvents, bool notifyActor, Journal& j)
+    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, bool witnessEvents, bool notifyActor,
+                 bool publishInputs, Journal& j)
     {
         const auto epoch = GetTickCount64();
         j.Begin("monitor", 0, epoch);
@@ -373,7 +370,7 @@ namespace
             {
                 std::array<HANDLE, Limit> submitted{};
                 for (DWORD i = 0; i < count; ++i) { submitted[i] = active[i]->native->operation.hEvent; }
-                witness.emplace(events.data(), submitted.data(), count, notifyActor ? ReportClearSweep : nullptr);
+                witness.emplace(events.data(), submitted.data(), count, notifyActor, publishInputs ? &j.Run() : nullptr);
                 notifyActor = false;
             }
             const auto start = GetTickCount64();
@@ -527,6 +524,8 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     const bool resultPort = (basic || timed) && args.size() > mode && args[mode] == L"--terminal-port";
     const bool recordResult = resultPort || ((basic || timed) && args.size() > mode && args[mode] == L"--terminal-event");
     if (recordResult) { ++mode; }
+    const bool publishInputs = recordResult && args.size() > mode && args[mode] == L"--wait-objects";
+    if (publishInputs) { ++mode; }
     HANDLE actorThread = nullptr, actorFile = nullptr;
     if (changes && args.size() > mode && args[mode] == L"--rename-handles")
     {
@@ -542,7 +541,8 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     const bool waitAll = args.size() > mode && args[mode] == L"--wait-all";
     const size_t offset = mode + (usePort || waitAll ? 1 : 0);
     if (args.size() < offset + 2 || args.size() > offset + Limit + 1 || !commandinput::ParseDigits(args[offset], 10, &budget) ||
-        !budget || budget > 30000 || (timed && waitAll) || (recordResult && (waitAll || args.size() != offset + 3)))
+        !budget || budget > 30000 || (timed && waitAll) || (recordResult && (waitAll || args.size() != offset + 3)) ||
+        (publishInputs && !actorThread))
     {
         std::cerr << "usage: --io-lifecycle [[--event-witness|--change-witness|--basic-change-witness] [--wait-all] | --timed-change-witness | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n"
                      "  --basic-change-witness and --timed-change-witness accept --terminal-event or --terminal-port for two directories with wait-any\n";
@@ -632,7 +632,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         Number(closed ? std::optional<DWORD>{} : error);
         j.End();
     }
-    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, witnessEvents, actorThread != nullptr, j); }
+    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, witnessEvents, actorThread != nullptr, publishInputs, j); }
     if (resultPort)
     {
         const auto submitted = std::count_if(requests.begin(), requests.end(), [](const Request& r) { return r.submitted; });

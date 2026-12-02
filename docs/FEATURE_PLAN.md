@@ -169,10 +169,16 @@ both APIs. Each packet had nested dispatches and returns during its native
 submission, followed by a completion call, a completion routine and a return.
 Both APIs now retain the system-written terminal status for each original
 operation and the successful transfer count. The private completion-port
-mode checks a second copy delivered by Windows. Gate 2 still needs the
-kernel dispatcher event that released the wait and the routine that signaled
-it. The evidence for a file-provider terminal is tracked separately.
+mode checks a second copy delivered by Windows. The evidence for a
+file-provider terminal is tracked separately.
 [Terminal result trials](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
+
+For two owned directory watches, current `main` can retain both wait events
+in the rename process and query each through issuer exit. Replay can identify
+the selected event and link it to the same-run scheduler interval and request
+completion. Gate 2 still needs the routine that signaled that event and an
+observation tying its signal call to the selected object.
+[Retained-event trials](VALIDATION.md#retained-events-in-controlled-directory-waits)
 
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping

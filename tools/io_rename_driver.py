@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 import io_rename_evidence as rename
-from io_rename_trace_evidence import RESULT_SESSION, distinct_native_outcomes, source_names
+from io_rename_trace_evidence import RESULT_SESSIONS, distinct_native_outcomes, source_names
 from owned_module_benchmark import check
 
 
@@ -155,7 +155,7 @@ def compare_page(note, ctx, binding, index, page):
             continue
         outer_return = returned(rows, calls[0], 34, 35)
         outer = outer_return["event"]
-        result_mode = note.get("schema") == RESULT_SESSION
+        result_mode = note.get("schema") in RESULT_SESSIONS
         orders = [nested_return_order(calls[0], inner, returned(rows, inner, 34, 35), outer_return, allow_tied=result_mode)
                   for inner in calls[1:]]
         if None in orders:

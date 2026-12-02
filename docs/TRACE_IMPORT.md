@@ -1611,6 +1611,13 @@ IDs. A conflicting header, a DPC-ready flag or a different CPU withholds
 this association. Identifying the code or dispatcher object that caused
 the wake requires further evidence. [Command example](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion) · [Recorded cases](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
 
+A controlled `--wait-objects` recording also retains the original directory
+wait inputs. Its closing file marker binds the application and observer bytes
+to the ETL. The combined report links the selected event's admission and
+wait-line digests to the scheduler record ordinals and the matching driver
+completion. Importing the ETL alone supplies only the recorded kernel events.
+[Retained wait inputs](COMMAND_REFERENCE.md#identify-the-event-selected-by-a-directory-wait)
+
 ### Hard faults and reads during a thread activity
 
 `--fault-io` compares each timed hard fault with each pending disk read

@@ -1648,9 +1648,21 @@ thread removes each kernel-issued packet and captures its association
 key, operation context and I/O status block. Replay pairs by both key and
 operation, checks the status and information, and binds each result to
 its timed driver submission through the original journal line digests.
-The ETW file-provider terminal has its own evidence check. The specific
-dispatcher object and signaling routine still need direct evidence.
+The ETW file-provider terminal has its own evidence check.
 [Terminal validation](VALIDATION.md#terminal-results-for-controlled-directory-notifications)
+
+The optional retained-event capture keeps four handles in the rename process.
+Two are read-only copies of the actual wait inputs. The other two come from
+the issuer's event observer. Windows identifies one matching alias per input.
+Native queries verify the Event type, manual-reset class and signal state.
+Wait-any and individual Win32 waits independently check those states. Holding
+the references across issuer exit preserves their identities through cancellation
+and handle closure. Replay joins the selected slot to its admission, wait and
+result, and to the issuer's switch-out, ready and switch-in records. The first
+clear sample must fit within the blocked interval at every permitted marker offset.
+The scheduler records identify the thread transition. Determining which routine
+signaled the event still requires evidence of the signal call.
+[Retained-event capture](COMMAND_REFERENCE.md#identify-the-event-selected-by-a-directory-wait)
 
 ### Cooperative kernel I/O request lifetimes
 

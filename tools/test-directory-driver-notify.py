@@ -12,7 +12,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
+from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, RESULT_SESSION, OBJECT_SESSION, OBSERVED_DRIVER_PACKETS, context, validate_note
 from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
@@ -88,16 +88,20 @@ def check_results(package, report, source, slot, api):
     require(compare(bad, lines, slot)["port_status"] != res["port_status"], "failed port association accepted")
 
 
-def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None):
+def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None, objects=False):
     folder = base/(api+"-"+str(slot))
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
     options = ["--terminal-source", source_mode] if source_mode else []
-    receipt = run([*cli, "capture", *shared, "--driver-notify", *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
+    if objects and source_mode == "event":
+        options = []  # The held-object plan defaults to the original event result.
+    mode = "--wait-objects" if objects else "--driver-notify"
+    receipt = run([*cli, "capture", *shared, mode, *options, "--notification-api", api, "--slot", str(slot), "--wait-ms", "4000"],
                   (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
-    require(pin(folder/"session.json") == receipt["session_sha256"] and note["schema"] == (RESULT_SESSION if source_mode else DRIVER_SESSION) and
+    schema = OBJECT_SESSION if objects else RESULT_SESSION if source_mode else DRIVER_SESSION
+    require(pin(folder/"session.json") == receipt["session_sha256"] and note["schema"] == schema and
             note.get("terminal_source") == source_mode and
             note["enable_flags"] == DRIVER_FLAGS and note["notification_api"] == api, "capture plan mismatch")
     cases = note["watched_directories"]
@@ -119,11 +123,19 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
     require(clean["query_win32"] == 4201 and not list(folder.glob(".kn-rename-*")), "owned session or files remain")
     if source_mode:
         check_results(package, report, source_mode, slot, api)
+    if objects:
+        from directory_wait_object_checks import check_objects
+        require(written["held_wait_object_status"] == "both_dispatcher_events_observed" and
+                report["schema"] == "kn.io_rename_trace_held_objects.v1", "wrong retained event comparison")
+        check_objects(package, report, live, slot)
     if denied:
         require(note["start_win32"] == 5 and report["run_evidence"] is None and not list(folder.glob("*.etl")), "denied capture has kernel evidence")
         if terminals:
             require(report["driver_terminals"] is None and written.get("driver_terminal_status") is None and
                     report.get("dispatch_result_pairs") is None, "denied ETW terminal evidence")
+        if objects:
+            require(report["kernel_dispatcher_object"] is None and report["kernel_signaling_thread"] is None, "denied scheduler link")
+            run([*query, "--check-report", pin(output)], (1,))
         print(api, "slot", slot, "StartTrace Win32 5, retained notification bytes", ctx["returned"], flush=True)
         return True
     counters = note["cleanup"] or {}
@@ -223,7 +235,8 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
             return False
         if ((int(right["raw_timestamp"]), right["outgoing_tid"]) if right else (0, 0)) != (t["After"], t["Out"]):
             return False
-    if (driver["status"] not in OBSERVED_DRIVER_PACKETS or written["relation"] != "kernel_wait_and_driver_dispatch_observed" or
+    expected = "kernel_wait_and_retained_event_observed" if objects else "kernel_wait_and_driver_dispatch_observed"
+    if (driver["status"] not in OBSERVED_DRIVER_PACKETS or written["relation"] != expected or
             not all(any(c["issuer_context"] != "between_issuer_switches" for c in w["calls"]) and
                     w["returned_completion"] and w["returned_completion"]["routine_records"] for w in driver["watched_requests"])):
         return False
@@ -268,6 +281,9 @@ def trial(base, exe, typed, slot, api, denied, terminals=False, source_mode=None
         pairs = report["dispatch_result_pairs"]
         require(pairs and [r["generation"] for r in pairs] == [1, 2] and pairs[0]["dispatch_record"] != pairs[1]["dispatch_record"],
                 "completed driver submissions differ from native result generations")
+        if objects:
+            from directory_wait_object_checks import check_link
+            check_link(ctx, report, slot)
         run([*query, "--check-report", pin(output)])
         return True
     return not terminals or report["driver_terminals"]["status"] == "both_file_terminals_observed"
@@ -281,13 +297,15 @@ def main():
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--check-terminals", action="store_true")
     modes.add_argument("--check-results", action="store_true")
+    modes.add_argument("--check-wait-objects", action="store_true")
     args = p.parse_args()
     exe, typed = (x.resolve(strict=True) for x in (args.exe, args.typed))
     with tempfile.TemporaryDirectory() as tmp:
-        for source in (("event", "port") if args.check_results else (None,)):
+        results_mode = args.check_results or args.check_wait_objects
+        for source in (("event", "port") if results_mode else (None,)):
             base = Path(tmp)/(source or "driver")
             base.mkdir()
-            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or args.check_results, source)
+            results = [trial(base, exe, typed, slot, api, args.expect_denied, args.check_terminals or results_mode, source, args.check_wait_objects)
                        for api in ("extended", "basic") for slot in (1, 2)]
             require(all(results), "driver dispatch or requested terminal evidence unavailable for one or more watched directories")
             if not args.expect_denied:

@@ -11,6 +11,7 @@ on:
           - directory-rename
           - directory-driver
           - directory-terminals
+          - directory-wait-objects
 
 permissions:
   contents: read
@@ -86,4 +87,11 @@ jobs:
           python -I -B tools/test-directory-driver-terminals.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -I -B tools/test-directory-driver-notify.py --check-results --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
+          exit $LASTEXITCODE
+
+      - name: Match retained directory events to the original kernel wait
+        if: inputs.workload == 'directory-wait-objects'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-driver-notify.py --check-wait-objects --exe x64/Release/KnLiveDbg.exe --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
