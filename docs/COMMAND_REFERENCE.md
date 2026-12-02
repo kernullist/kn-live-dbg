@@ -1613,6 +1613,46 @@ generation leaves that ordering unresolved. Check
 `waiting_with_*` field also requires a Waiting sample from the issuing thread
 strictly inside the same call's millisecond brackets. [Event identity and ordering](ARCHITECTURE.md#completion-events-in-directory-waits)
 
+### Identify an NTFS rename in a waiting request
+
+Use a new local NTFS output directory on Windows x64. The capture creates
+two temporary watched directories. After the observer finds both request
+events clear and the sampler observes the collector's thread Waiting
+twice, the launcher renames its own new file in the selected
+directory. Slot 1 selects the first directory and slot 2 the second. The
+private capture includes normalized names, original notification bytes and
+process-local handle values.
+
+```powershell
+$out = '.\.build\io-rename-example'
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+$exe = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$pin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$tool = 'tools/measure-directory-rename.py'
+$capture = python -B $tool capture --exe $exe --exe-sha256 $pin --slot 2 --wait-ms 1200 --output "$out\capture.json" | ConvertFrom-Json
+$query = @('replay', '--capture', "$out\capture.json", '--sha256', $capture.capture_sha256)
+$receipt = python -B $tool @query --output "$out\report.json" | ConvertFrom-Json
+$report = Get-Content -Raw -LiteralPath "$out\report.json" | ConvertFrom-Json
+$report | Select-Object relation, request_generation, native_wait_line
+python -B $tool @query --check-report $receipt.report_sha256
+```
+
+`matched_rename` identifies the changing thread and the request. The report
+gives the byte locations and SHA-256 values of the supporting journal
+records and the two entries in the returned buffer. Exit 0 means the
+comparison qualified, exit 1 means incomplete evidence or a report mismatch
+and exit 2 means invalid input or an I/O error. Replay can verify the exact
+report of an incomplete capture and still return 1.
+
+For observations of existing directories, use `measure-io-waits.py capture
+--change-witness` with the same executable, digest, output and directory
+arguments as the event study above. Add `--wait-all` to wait for all request
+events. Inspect `journal_timing.notification_results` for the action, IDs
+and name bytes returned to each request. The generic capture observes external
+changes without collecting the modifying thread. The extended Windows API
+supports NTFS on Windows 10 version 1709 and later, and Windows Server 2019
+and later. [Windows API requirements](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesexw)
+
 ## Capture a cooperative kernel I/O trace
 
 On an elevated Windows test host, build the Release fixture and run the

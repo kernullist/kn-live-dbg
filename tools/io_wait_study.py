@@ -23,9 +23,13 @@ ALL_CAPTURE = "kn.io_thread_wait_all_capture.v1"
 PORT_CAPTURE = "kn.io_thread_port_capture.v1"
 EVENT_ANY_CAPTURE = "kn.io_event_thread_any_capture.v1"
 EVENT_ALL_CAPTURE = "kn.io_event_thread_all_capture.v1"
-EVENT_CAPTURES = (EVENT_ANY_CAPTURE, EVENT_ALL_CAPTURE)
+CHANGE_ANY_CAPTURE = "kn.io_change_thread_any_capture.v1"
+CHANGE_ALL_CAPTURE = "kn.io_change_thread_all_capture.v1"
+CHANGE_CAPTURES = (CHANGE_ANY_CAPTURE, CHANGE_ALL_CAPTURE)
+EVENT_CAPTURES = (EVENT_ANY_CAPTURE, EVENT_ALL_CAPTURE, *CHANGE_CAPTURES)
 JOURNALS = {ANY_CAPTURE: IO["SCHEMA"], ALL_CAPTURE: IO["ALL_SCHEMA"], PORT_CAPTURE: IO["PORT_SCHEMA"],
-            EVENT_ANY_CAPTURE: IO["EVENT_ANY"], EVENT_ALL_CAPTURE: IO["EVENT_ALL"]}
+            EVENT_ANY_CAPTURE: IO["EVENT_ANY"], EVENT_ALL_CAPTURE: IO["EVENT_ALL"],
+            CHANGE_ANY_CAPTURE: IO["CHANGE_ANY"], CHANGE_ALL_CAPTURE: IO["CHANGE_ALL"]}
 
 
 def decode(raw):
@@ -166,7 +170,7 @@ def producer_records(package):
         if identity is not None:
             fields(identity, "pid process_created", "retained process identity")
             check(uint(identity["pid"], DWORD) and decimal(identity["process_created"]), "invalid process generation")
-    raw, complete = original(attempt["stdout"], JOURNAL_LIMIT)
+    raw, complete = original(attempt["stdout"], IO["CHANGE_JOURNAL_LIMIT"] if package["schema"] in CHANGE_CAPTURES else JOURNAL_LIMIT)
     original(attempt["stderr"], DIAGNOSTIC)
     if state == "launch_error":
         check(not attempt["stdout"]["byte_count"] and not attempt["stderr"]["byte_count"] and package["sampler"]["stopped"] == "no_plan",
@@ -321,6 +325,8 @@ def assess(package, pin):
     else:
         complete = source_complete and waits and observed_calls == len(waits)
         schema = "kn.io_event_thread_study.v1" if event_study else "kn.io_thread_wait_all_study.v1" if all_study else "kn.io_thread_waits.v1"
+        if package["schema"] in CHANGE_CAPTURES:
+            schema = "kn.io_change_thread_study.v1"
     journal_key, calls_key = ("journal_evidence", "dequeues") if port_study else ("journal_timing", "wait_sets")
     report = dict(schema=schema,
                 status="complete" if complete else "partial", sources_status="complete" if source_complete else "partial",
@@ -340,4 +346,9 @@ def assess(package, pin):
         report["journal_lines"] = source_lines
     if port_study or event_study:
         report.update(scheduler_wait_object=None, causing_request_generation=None)
+    if package["schema"] in CHANGE_CAPTURES:
+        changes = (timing or {}).get("notification_results", [])
+        report["coverage"]["change_buffers"] = dict(sorted(Counter(r["buffer_status"] for r in changes).items()))
+        if any(r["buffer_status"] not in ("decoded", "cancelled") for r in changes):
+            report["status"] = "partial"
     return report

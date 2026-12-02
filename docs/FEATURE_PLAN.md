@@ -129,6 +129,13 @@ boundary for the requester. Gate 2 still needs the same-run evidence that
 identifies the signaled object and which request woke the waiting thread.
 [Directory packet and scheduler validation](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
 
+On local NTFS, P13 can identify the user thread that renamed a newly created
+file and the directory request whose event satisfied the wait. Two live trials
+selected opposite members of the same two-directory workload. Each result
+matched the returned old and new names, file ID and parent ID against held
+handles. The kernel signaling thread, dispatcher address and IRP generation
+remain open in these runs. [NTFS rename validation](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

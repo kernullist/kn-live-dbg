@@ -27,8 +27,8 @@ def first_plan(stream, child, deadline):
                 plan = study.decode(line.removeprefix(b"\xef\xbb\xbf"))
                 schema = plan.get("schema") if isinstance(plan, dict) else None
                 study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"],
-                                            wait_all=schema in (study.IO["ALL_SCHEMA"], study.IO["EVENT_ALL"]),
-                                            events=schema in study.IO["EVENT_SCHEMAS"])
+                                            wait_all=schema in study.IO["WAIT_ALL_SCHEMAS"], events=schema in study.IO["EVENT_SCHEMAS"],
+                                            changes=schema in study.IO["CHANGE_SCHEMAS"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -40,10 +40,17 @@ def first_plan(stream, child, deadline):
     return None, None
 
 
-def acquire(args, work, files, exe, pinned, directories):
+def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, rename_handles=()):
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
-    if getattr(args, "event_witness", False):
+    if getattr(args, "change_witness", False):
+        mode = ["--change-witness"]
+        if rename_handles:
+            mode.extend(("--rename-handles", *map(str, rename_handles)))
+        if args.wait_all:
+            mode.append("--wait-all")
+        schema = study.CHANGE_ALL_CAPTURE if args.wait_all else study.CHANGE_ANY_CAPTURE
+    elif getattr(args, "event_witness", False):
         mode = ["--event-witness", "--wait-all"] if args.wait_all else ["--event-witness"]
         schema = study.EVENT_ALL_CAPTURE if args.wait_all else study.EVENT_ANY_CAPTURE
     elif args.completion_port:
@@ -56,10 +63,19 @@ def acquire(args, work, files, exe, pinned, directories):
     machine = platform.machine().lower()
     prepared = prepare(machine, pending_io=args.completion_port)
     deadline = time.monotonic() + (args.wait_ms + 10000)/1000
-    with (work/"journal.bin").open("x+b") as out, tempfile.TemporaryFile(dir=work) as err, ExitStack() as stack:
+    with ExitStack() as stack:
+        out = stack.enter_context((work/"journal.bin").open("x+b"))
+        err = stack.enter_context((work/"observer.bin").open("x+b") if rename_handles else tempfile.TemporaryFile(dir=work))
         try:
-            child = subprocess.Popen(args_list, executable=exe, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                     cwd=work, creationflags=subprocess.CREATE_NO_WINDOW)
+            with ExitStack() as inheritance:
+                startup = None
+                if rename_handles:
+                    startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": list(rename_handles)})
+                    for handle in rename_handles:
+                        os.set_handle_inheritable(handle, True)
+                        inheritance.callback(os.set_handle_inheritable, handle, False)
+                child = subprocess.Popen(args_list, executable=exe, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                         cwd=work, creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=startup, close_fds=True)
         except OSError as exc:
             attempt["os_error"] = getattr(exc, "winerror", None) or exc.errno
         else:
@@ -74,7 +90,8 @@ def acquire(args, work, files, exe, pinned, directories):
                     if (attempt["image_binding"] == study.MATCHED and identity == dict(pid=plan["pid"], process_created=plan["process_created"]) and
                             plan["pid"] == child.pid and plan["requests"] == len(directories) and plan["wait_ms"] == args.wait_ms and
                             plan["schema"] == study.JOURNALS[schema]):
-                        sampler.update(observe(child, stack, plan, args.interval_ms, args.samples, deadline, prepared))
+                        hooks = {"sample_hook": sample_hook} if sample_hook is not None else {}
+                        sampler.update(observe(child, stack, plan, args.interval_ms, args.samples, deadline, prepared, **hooks))
                     else:
                         sampler["stopped"] = "producer_unbound"
                 attempt.update(state="exited", exit_code=child.wait(timeout=max(0, deadline-time.monotonic())))
@@ -84,7 +101,8 @@ def acquire(args, work, files, exe, pinned, directories):
                 if child.poll() is None:
                     child.kill()
                     child.wait()
-        attempt.update(stdout=record_bytes(out, study.JOURNAL_LIMIT), stderr=record_bytes(err, DIAGNOSTIC))
+        limit = study.IO["CHANGE_JOURNAL_LIMIT"] if schema in study.CHANGE_CAPTURES else study.JOURNAL_LIMIT
+        attempt.update(stdout=record_bytes(out, limit), stderr=record_bytes(err, DIAGNOSTIC))
     version = sys.getwindowsversion()
     host = dict(windows_version=[version.major, version.minor, version.build], pointer_bytes=struct.calcsize("P"),
                 machine=machine, information_class="SystemProcessInformation", clock="GetTickCount64_ms")
@@ -95,7 +113,8 @@ def acquire(args, work, files, exe, pinned, directories):
 
 def capture(args):
     check(os.name == "nt", "live acquisition requires Windows")
-    check(not (getattr(args, "event_witness", False) and args.completion_port), "event witnesses require an event wait")
+    check(not ((getattr(args, "event_witness", False) or getattr(args, "change_witness", False)) and args.completion_port),
+          "event witnesses require an event wait")
     check(1 <= args.wait_ms <= 30000 and 1 <= args.interval_ms <= 1000 and 1 <= args.samples <= study.MAX_SAMPLES and
           1 <= len(args.directories) <= 8, "invalid acquisition bounds")
     directories = [local_path(value) for value in args.directories]
@@ -116,6 +135,8 @@ def capture(args):
     schema = "kn.io_thread_port_capture_receipt.v1" if args.completion_port else "kn.io_thread_wait_capture_receipt.v1"
     if getattr(args, "event_witness", False):
         schema = "kn.io_event_thread_capture_receipt.v1"
+    if getattr(args, "change_witness", False):
+        schema = "kn.io_change_thread_capture_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, status=report["status"], coverage=report["coverage"]), int(report["status"] != "complete")
 
 
@@ -143,6 +164,8 @@ def replay(args):
     schema = "kn.io_thread_port_receipt.v1" if report["schema"] == "kn.io_thread_port_study.v1" else "kn.io_thread_waits_receipt.v1"
     if report["schema"] == "kn.io_event_thread_study.v1":
         schema = "kn.io_event_thread_receipt.v1"
+    if report["schema"] == "kn.io_change_thread_study.v1":
+        schema = "kn.io_change_thread_receipt.v1"
     return dict(schema=schema, capture_sha256=pin, report_sha256=sha(data), status=state,
                 study_status=report["status"], coverage=report["coverage"]), int(state == "mismatch" or report["status"] != "complete")
 
@@ -159,7 +182,9 @@ def main():
     modes = new.add_mutually_exclusive_group()
     modes.add_argument("--wait-all", action="store_true", help="wait for every admitted directory request event in one call")
     modes.add_argument("--completion-port", action="store_true", help="observe dequeue calls and query the issuing thread's pending I/O flag")
-    new.add_argument("--event-witness", action="store_true", help="observe the actual directory request events during wait-any or wait-all")
+    witness = new.add_mutually_exclusive_group()
+    witness.add_argument("--event-witness", action="store_true", help="observe the actual directory request events during wait-any or wait-all")
+    witness.add_argument("--change-witness", action="store_true", help="retain NTFS extended change records and the actual waited events")
     new.add_argument("--interval-ms", type=int, default=20)
     new.add_argument("--samples", type=int, default=256)
     new.add_argument("--output", required=True)

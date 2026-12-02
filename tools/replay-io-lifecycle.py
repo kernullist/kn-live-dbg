@@ -19,7 +19,12 @@ ALL_SCHEMA = "kn.io_lifetime_wait_all.v1"
 PORT_SCHEMA = "kn.io_lifetime_port.v1"
 EVENT_ANY = "kn.io_event_wait_any.v1"
 EVENT_ALL = "kn.io_event_wait_all.v1"
-EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL)
+CHANGE_ANY = "kn.io_change_wait_any.v1"
+CHANGE_ALL = "kn.io_change_wait_all.v1"
+CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL)
+EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL, *CHANGE_SCHEMAS)
+WAIT_ALL_SCHEMAS = (ALL_SCHEMA, EVENT_ALL, CHANGE_ALL)
+CHANGE_JOURNAL_LIMIT = 256 * 1024
 COMMON = set("schema run seq tick kind generation".split())
 EXTRA = {
     "plan": "source clock pid process_created tid thread_created requests wait_ms buffer_bytes notify_filter subtree",
@@ -47,6 +52,11 @@ for kind in ("probe", "wait_probe", "result"):
 @lru_cache(maxsize=1)
 def event_reader():
     return runpy.run_path(str(Path(__file__).with_name("io_event_witness.py")))
+
+
+@lru_cache(maxsize=1)
+def change_reader():
+    return runpy.run_path(str(Path(__file__).with_name("io_directory_changes.py")))
 
 
 def check(test, reason):
@@ -82,14 +92,53 @@ def native_error(ok, error):
         uint(error)
 
 
-def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False):
+def validate_rename_reference(r):
+    if r is None:
+        return
+    check(type(r) is dict and r.keys() == set("thread_handle file_handle begin_qpc end_qpc win32 identity".split()),
+          "invalid inherited rename references")
+    check(decimal(r["thread_handle"]) and decimal(r["file_handle"]) and r["thread_handle"] != r["file_handle"], "invalid reference handles")
+    for name in ("begin_qpc", "end_qpc"):
+        if r[name] is not None:
+            decimal(r[name])
+    ident = r["identity"]
+    if uint(r["win32"]):
+        check(ident is None, "unavailable reference has an identity")
+        return
+    check(type(ident) is dict and ident.keys() == set("pid tid process_created thread_created thread_wait file_id_info_hex normalized_name_sha256".split()),
+          "invalid observed actor identity")
+    check(uint(ident["pid"]) and uint(ident["tid"]) and decimal(ident["process_created"]) and
+          decimal(ident["thread_created"]) and uint(ident["thread_wait"]) in (0,TIMEOUT), "invalid actor generation")
+    check(type(ident["file_id_info_hex"]) is str and re.fullmatch(r"[0-9a-f]{48}", ident["file_id_info_hex"]) and
+          type(ident["normalized_name_sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", ident["normalized_name_sha256"]),
+          "invalid reference file identity")
+
+
+def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False):
     fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
     schema = (EVENT_ALL if wait_all else EVENT_ANY) if events else (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA)
+    if changes:
+        schema = CHANGE_ALL if wait_all else CHANGE_ANY
     check(type(r) is dict and r.get("schema") == schema and
           type(r.get("kind")) is str and r["kind"] in fields,
           "unsupported journal record")
     k = r["kind"]
     extra = set(EVENT_EXTRA.get(k, "").split()) if events else set()
+    if changes and k == "plan":
+        extra.add("notify_information_class")
+        check(uint(r.get("notify_information_class")) == 2, "extended notification class required")
+    if changes and k in ("plan", "end"):
+        extra.add("rename_reference")
+        validate_rename_reference(r.get("rename_reference"))
+    if changes and k == "result":
+        extra.add("notification_buffer_hex")
+        value = r.get("notification_buffer_hex")
+        if r.get("ok") is True:
+            size = uint(r.get("bytes"), 4096)
+            check(type(value) is str and len(value) == 2*size and re.fullmatch(r"[0-9a-f]*", value) is not None,
+                  "notification extent differs from completed bytes")
+        else:
+            check(value is None, "buffer on unsuccessful completion")
     check(r.keys() == COMMON | set(fields[k].split()) | extra, "unexpected record fields")
     check(hexadecimal(r["run"]) and int(r["run"], 16) != 0, "invalid provider run")
     uint(r["seq"], 127)
@@ -189,8 +238,8 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False, events=Fals
 
 def read_journal_stream(stream, pin, *, port=False, event_lines=None):
     check(type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin), "invalid SHA-256")
-    raw = stream.read(128 * 1024 + 1)
-    check(len(raw) <= 128 * 1024 and hashlib.sha256(raw).hexdigest() == pin, "capture size or SHA-256 mismatch")
+    raw = stream.read(CHANGE_JOURNAL_LIMIT + 1)
+    check(len(raw) <= CHANGE_JOURNAL_LIMIT and hashlib.sha256(raw).hexdigest() == pin, "capture size or SHA-256 mismatch")
     *lines, tail = raw.split(b"\n")
     check(1 <= len(lines) <= 128, "missing plan or oversized journal")
     rows, gaps, seen = [], [], set()
@@ -204,9 +253,11 @@ def read_journal_stream(stream, pin, *, port=False, event_lines=None):
         r = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"), object_pairs_hook=unique)
         if index == 0:
             schema = r.get("schema") if type(r) is dict else None
-            wait_all = not port and schema in (ALL_SCHEMA, EVENT_ALL)
+            wait_all = not port and schema in WAIT_ALL_SCHEMAS
             events = not port and schema in EVENT_SCHEMAS
-        validate_record(r, previous_tick, port, wait_all=wait_all, events=events)
+            changes = not port and schema in CHANGE_SCHEMAS
+            check(changes or len(raw) <= 128 * 1024, "capture size exceeds schema limit")
+        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes)
         if events and event_lines is not None:
             event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
                                     byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))
@@ -561,7 +612,7 @@ def observe_wait_all(wait, line, active):
 
 def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
     p = rows[0]
-    wait_all = p["schema"] in (ALL_SCHEMA, EVENT_ALL)
+    wait_all = p["schema"] in WAIT_ALL_SCHEMAS
     limit = gaps[0]["next_line"] - 1 if gaps else len(rows)
     source = Transcript(rows, limit)
     slots = [Operation(i, wait_all=wait_all) for i in range(1, p["requests"] + 1)]
@@ -669,6 +720,9 @@ def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
         result["event_lines"] = (event_lines or [])[:limit]
         result["event_qpc_frequency"] = p["event_qpc_frequency"]
         result["schema"] = "kn.io_event_wait_timing.v1" if timing else "kn.io_event_wait_assessment.v1"
+        if p["schema"] in CHANGE_SCHEMAS:
+            result["notification_results"] = change_reader()["results"](rows[:limit], proofs)
+            result["schema"] = "kn.io_change_wait_timing.v1" if timing else "kn.io_change_wait_assessment.v1"
     return result
 
 

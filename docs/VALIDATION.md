@@ -3947,6 +3947,55 @@ python -B tools/test-io-event-witness.py --exe .\x64\Release\KnLiveDbg.exe
 
 [Commands and report fields](COMMAND_REFERENCE.md#identify-the-request-events-in-a-directory-wait) · [Live regression and replay controls](../tools/test-io-event-witness.py)
 
+## Directory renames observed in a waiting request
+
+On 2026-12-02, Windows 11 Pro x64 build 28000 and local NTFS returned the
+rename to request 1 in the first trial and request 2 in the second. In each
+trial the issuing thread was sampled in Waiting inside the native wait.
+The selected event had been clear before the rename and was the sole
+signaled event at return. The subsequent wait on the other request timed
+out. Its final I/O result reported cancellation (Win32 995).
+
+Each selected request returned 312 bytes. Two 156-byte entries contained
+the old and new names of the same file in the same parent. A separately
+armed classic directory subscription reported the same actions and names.
+Its process also obtained the matching file and parent indexes through
+`GetFileInformationByHandle`. A C++ reader using the Windows SDK structures
+independently decoded the offsets, IDs and name bytes in the original
+extended buffer.
+
+An existing destination caused the rename to fail and retained its original
+contents. The source kept its original name and identity. A one-millisecond
+run ended before the actor attempted a rename. Replay withheld attribution
+for interrupted journals, malformed entries, a signal that preceded the
+rename, a mismatched file or thread, and an actor from a different run.
+Wait-all also returned both notifications when the test renamed a file in
+each of two directories using distinct Unicode names.
+
+During a concurrent workload the event observer initially missed the clear
+state before a successful rename. Replay returned an unqualified selection.
+Acquisition now waits for an acknowledgement from a complete clear sweep.
+Withholding its final newline in a live control kept the actor idle even
+though the observer had run and the sampler had collected thread states.
+
+The Release collector passed the directory lifecycle, event-wait,
+thread-state and completion-port regressions. Across 56 saved captures
+from the earlier modes, the previous and current readers produced
+byte-identical reports. Four additional saved inputs produced the same
+rejections. This trial identifies the modifying user thread and the waited
+request event. The kernel signaling context and IRP were unobserved.
+[Commands and report](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request) · [Live test](../tools/test-directory-rename.py) · [Independent Windows observer](../tools/ntfs-rename-oracle.cpp)
+
+To repeat the live test with the current Release binary, run the following
+from an x64 Visual Studio developer shell on a local NTFS volume.
+
+```powershell
+$out = '.\.build\ntfs-rename-test'
+New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+cl /nologo /EHsc /O2 /W4 /WX /std:c++17 /DUNICODE /D_UNICODE tools\ntfs-rename-oracle.cpp "/Fo$out\observer.obj" "/Fe$out\observer.exe"
+python -B tools/test-directory-rename.py --exe .\x64\Release\KnLiveDbg.exe --oracle "$out\observer.exe"
+```
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent

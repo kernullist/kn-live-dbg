@@ -94,6 +94,22 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
         self.assertFalse(AUDIT.inspect("guide.md", b"The pattern_utf16le field holds the query pattern."))
 
+    def test_private_directory_change_evidence(self):
+        schemas = ("kn.io_change_wait_any.v1", "kn.io_change_wait_all.v1", "kn.io_change_wait_timing.v1",
+                   "kn.io_change_wait_assessment.v1", "kn.io_change_thread_any_capture.v1", "kn.io_change_thread_all_capture.v1",
+                   "kn.io_change_thread_study.v1", "kn.io_change_thread_capture_receipt.v1", "kn.io_change_thread_receipt.v1",
+                   "kn.io_rename_actor.v1", "kn.io_rename_capture.v1", "kn.io_rename_comparison.v1", "kn.io_rename_receipt.v1")
+        sensitive = ("notification_buffer_hex", "rename_info_hex", "file_id_info_hex", "final_name_utf16le", "changed_file_id_info_hex",
+                     "parent_id_info_hex", "file_id_le", "parent_file_id_le", "normalized_name_sha256", "rename_actor_sha256", "wait_event_handle")
+        rows = [dict(schema=s) for s in schemas] + [{key: "abcd"} for key in sensitive]
+        rows.extend((dict(rename_reference={}, notify_information_class=2), dict(thread_reference="12", file_reference="16")))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("extra\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("excerpt.txt", partial)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read the notification_buffer_hex field in a private report."))
+
     def test_private_etl_file_name_history(self):
         rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
                 dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),

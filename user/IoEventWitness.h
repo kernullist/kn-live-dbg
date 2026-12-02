@@ -55,22 +55,28 @@ namespace io_event
         size_t count = 0;
         wait_mutex::Handle stop, worker;
         std::atomic<bool> stopping{false};
+        std::atomic<bool> waitStarted{false};
+        void (*onClearSweep)();
         DWORD workerId = 0, setupError = 0, sweeps = 0, workerError = 0;
 
         static DWORD WINAPI Run(void* context)
         {
             auto& w = *static_cast<Witness*>(context);
+            bool reportedClear = false;
             while (!w.stopping.load() && w.sweeps < 8192)
             {
                 const DWORD status = WaitForSingleObject(w.stop.get(), 5);
                 if (status == WAIT_OBJECT_0 || w.stopping.load()) { break; }
                 if (status != WAIT_TIMEOUT) { w.workerError = GetLastError(); break; }
+                if (w.onClearSweep && !w.waitStarted.load()) { continue; }
                 ++w.sweeps;
+                bool allClear = w.onClearSweep && !reportedClear;
                 for (size_t i = 0; i < w.count; ++i)
                 {
                     auto& s = w.slots[i];
-                    if (!s.alias) { continue; }
+                    if (!s.alias) { allClear = false; continue; }
                     const auto p = Read(s.alias.get());
+                    if (p.result != WAIT_TIMEOUT || !p.begin || !p.end) { allClear = false; }
                     if (p.result == WAIT_TIMEOUT)
                     {
                         s.regressed |= s.firstSignal.has_value();
@@ -80,6 +86,7 @@ namespace io_event
                     else if (p.result == WAIT_OBJECT_0) { if (!s.firstSignal) { s.firstSignal = p; } }
                     else if (!s.failed) { s.failed = p; }
                 }
+                if (allClear) { w.onClearSweep(); reportedClear = true; }
             }
             return 0;
         }
@@ -96,7 +103,8 @@ namespace io_event
     public:
         std::optional<ULONGLONG> begin, end;
 
-        Witness(const HANDLE* waitInputs, const HANDLE* operations, size_t length) : count(length)
+        Witness(const HANDLE* waitInputs, const HANDLE* operations, size_t length, void (*onClear)() = nullptr)
+            : count(length), onClearSweep(onClear)
         {
             if (!count || count > slots.size()) { count = 0; setupError = ERROR_INVALID_PARAMETER; return; }
             for (size_t i = 0; i < count; ++i)
@@ -120,6 +128,12 @@ namespace io_event
             if (!worker) { setupError = GetLastError(); workerId = 0; }
         }
         ~Witness() { Join(); }
+
+        void Begin()
+        {
+            begin = wait_mutex::Counter();
+            if (onClearSweep) { waitStarted.store(true); }
+        }
 
         void Finish()
         {

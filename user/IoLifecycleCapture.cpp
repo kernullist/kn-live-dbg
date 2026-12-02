@@ -1,6 +1,7 @@
 #include "IoLifecycleCapture.h"
 #include "IoEventWitness.h"
 #include "CommandInput.h"
+#include "ContentHash.h"
 #include "SymbolArtifactCache.h"
 
 #include <Windows.h>
@@ -74,6 +75,7 @@ namespace
         bool outstanding = false;
         bool usesPort = false;
         bool witnessEvents = false;
+        bool extendedChanges = false;
 
         Request() = default;
         Request(const Request&) = delete;
@@ -202,6 +204,12 @@ namespace
             std::cout << ",\"operation_event\":"; Pointer(operation->hEvent);
             std::cout << ",\"checked_event\":"; Pointer(r.event);
         }
+        if (r.extendedChanges && final)
+        {
+            std::cout << ",\"notification_buffer_hex\":";
+            if (ok && bytes <= r.native->buffer.size()) { std::cout << '"' << Hex(r.native->buffer.data(), bytes) << '"'; }
+            else { std::cout << "null"; }
+        }
         j.End();
         if (final)
         {
@@ -255,8 +263,17 @@ namespace
         const HANDLE directory = r.directory;
         auto* operation = &r.native->operation;
         const auto start = GetTickCount64();
-        const BOOL ok = ReadDirectoryChangesW(directory, r.native->buffer.data(), BufferSize, FALSE, Filter,
-            nullptr, operation, nullptr);
+        BOOL ok;
+        if (r.extendedChanges)
+        {
+            // Resolve the optional export only for recordings that request the extended NTFS layout.
+            using Reader = decltype(&ReadDirectoryChangesExW);
+            static const auto read = reinterpret_cast<Reader>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ReadDirectoryChangesExW"));
+            if (read) { ok = read(directory, r.native->buffer.data(), BufferSize, FALSE, Filter, nullptr,
+                operation, nullptr, ReadDirectoryNotifyExtendedInformation); }
+            else { SetLastError(ERROR_PROC_NOT_FOUND); ok = FALSE; }
+        }
+        else { ok = ReadDirectoryChangesW(directory, r.native->buffer.data(), BufferSize, FALSE, Filter, nullptr, operation, nullptr); }
         const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
         r.outstanding = ok != FALSE;
         j.Begin("submit", r.generation);
@@ -289,7 +306,12 @@ namespace
         }
     }
 
-    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, bool witnessEvents, Journal& j)
+    void ReportClearSweep()
+    {
+        std::cerr << "kn-io-clear-sweep" << std::endl;
+    }
+
+    void Monitor(std::array<Request, Limit>& requests, DWORD budget, BOOL waitAll, bool witnessEvents, bool notifyActor, Journal& j)
     {
         const auto epoch = GetTickCount64();
         j.Begin("monitor", 0, epoch);
@@ -309,12 +331,13 @@ namespace
             {
                 std::array<HANDLE, Limit> submitted{};
                 for (DWORD i = 0; i < count; ++i) { submitted[i] = active[i]->native->operation.hEvent; }
-                witness.emplace(events.data(), submitted.data(), count);
+                witness.emplace(events.data(), submitted.data(), count, notifyActor ? ReportClearSweep : nullptr);
+                notifyActor = false;
             }
             const auto start = GetTickCount64();
             const auto elapsed = start - epoch;
             const DWORD timeout = elapsed >= budget ? 0 : budget - static_cast<DWORD>(elapsed);
-            if (witness) { witness->begin = wait_mutex::Counter(); }
+            if (witness) { witness->Begin(); }
             const DWORD status = WaitForMultipleObjects(count, events.data(), waitAll, timeout);
             const DWORD error = status == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
             if (witness) { witness->end = wait_mutex::Counter(); }
@@ -394,20 +417,87 @@ namespace
     {
         return (static_cast<ULONGLONG>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     }
+
+    // Both inputs are query-only copies owned by the launcher and inherited by this process.
+    void RenameReference(HANDLE thread, HANDLE file)
+    {
+        std::cout << ",\"rename_reference\":";
+        if (!thread) { std::cout << "null"; return; }
+        const auto begin = wait_mutex::Counter();
+        DWORD error = ERROR_SUCCESS;
+        for (HANDLE h : {thread, file})
+        {
+            DWORD flags = 0;
+            if (!GetHandleInformation(h, &flags)) { error = GetLastError(); break; }
+            if (!(flags & HANDLE_FLAG_INHERIT) || h == GetStdHandle(STD_INPUT_HANDLE) ||
+                h == GetStdHandle(STD_OUTPUT_HANDLE) || h == GetStdHandle(STD_ERROR_HANDLE))
+            { error = ERROR_INVALID_HANDLE; break; }
+        }
+        DWORD pid = 0, tid = 0, liveness = WAIT_FAILED;
+        FILETIME tb{}, pb{}, exited{}, kernel{}, user{};
+        FILE_ID_INFO id{};
+        std::wstring digest;
+        if (!error && !(tid = GetThreadId(thread))) { error = GetLastError(); }
+        if (!error && !(pid = GetProcessIdOfThread(thread))) { error = GetLastError(); }
+        if (!error && !GetThreadTimes(thread, &tb, &exited, &kernel, &user)) { error = GetLastError(); }
+        if (!error)
+        {
+            wait_mutex::Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            if (!process || !GetProcessTimes(process.get(), &pb, &exited, &kernel, &user)) { error = GetLastError(); }
+        }
+        if (!error && (liveness = WaitForSingleObject(thread, 0)) == WAIT_FAILED) { error = GetLastError(); }
+        if (!error && GetFileType(file) != FILE_TYPE_DISK) { error = ERROR_INVALID_HANDLE; }
+        if (!error && !GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id))) { error = GetLastError(); }
+        if (!error)
+        {
+            std::wstring name(32768, L'\0');
+            const DWORD n = GetFinalPathNameByHandleW(file, name.data(), static_cast<DWORD>(name.size()), 0);
+            if (!n || n >= name.size()) { error = n ? ERROR_INSUFFICIENT_BUFFER : GetLastError(); }
+            else
+            {
+                ContentHash hash;
+                if (hash.Add(reinterpret_cast<const BYTE*>(name.data()), n * sizeof(WCHAR))) { digest = hash.Finish(); }
+                if (digest.empty()) { error = ERROR_INVALID_DATA; }
+            }
+        }
+        const auto end = wait_mutex::Counter();
+        std::cout << "{\"thread_handle\":"; Pointer(thread);
+        std::cout << ",\"file_handle\":"; Pointer(file);
+        std::cout << ",\"begin_qpc\":"; wait_mutex::WriteTick(begin);
+        std::cout << ",\"end_qpc\":"; wait_mutex::WriteTick(end);
+        std::cout << ",\"win32\":" << error << ",\"identity\":";
+        if (error) { std::cout << "null}"; return; }
+        std::cout << "{\"pid\":" << pid << ",\"tid\":" << tid << ",\"process_created\":\"" << Birth(pb)
+            << "\",\"thread_created\":\"" << Birth(tb) << "\",\"thread_wait\":" << liveness
+            << ",\"file_id_info_hex\":\"" << Hex(&id, sizeof(id)) << "\",\"normalized_name_sha256\":\""
+            << std::string(digest.begin(), digest.end()) << "\"}}";
+    }
 }
 
 int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
 {
     uint64_t budget = 0;
-    const bool witnessEvents = !args.empty() && args.front() == L"--event-witness";
-    const size_t mode = witnessEvents ? 1 : 0;
+    const bool changes = !args.empty() && args.front() == L"--change-witness";
+    const bool witnessEvents = changes || (!args.empty() && args.front() == L"--event-witness");
+    size_t mode = witnessEvents ? 1 : 0;
+    HANDLE actorThread = nullptr, actorFile = nullptr;
+    if (changes && args.size() > mode && args[mode] == L"--rename-handles")
+    {
+        uint64_t thread = 0, file = 0;
+        if (args.size() < mode+3 || !commandinput::ParseDigits(args[mode+1], 10, &thread) ||
+            !commandinput::ParseDigits(args[mode+2], 10, &file) || !thread || !file || thread == file ||
+            thread > INTPTR_MAX || file > INTPTR_MAX) { return 2; }
+        actorThread = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(thread));
+        actorFile = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(file));
+        mode += 3;
+    }
     const bool usePort = !witnessEvents && !args.empty() && args.front() == L"--completion-port";
     const bool waitAll = args.size() > mode && args[mode] == L"--wait-all";
     const size_t offset = mode + (usePort || waitAll ? 1 : 0);
     if (args.size() < offset + 2 || args.size() > offset + Limit + 1 || !commandinput::ParseDigits(args[offset], 10, &budget) ||
         !budget || budget > 30000)
     {
-        std::cerr << "usage: --io-lifecycle [[--event-witness] [--wait-all] | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
+        std::cerr << "usage: --io-lifecycle [[--event-witness|--change-witness] [--wait-all] | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
         return 2;
     }
     GUID run{};
@@ -416,7 +506,8 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         !GetThreadTimes(GetCurrentThread(), &thread, &end, &kernel, &user) || !Birth(process) || !Birth(thread))
     { std::cerr << "I/O lifecycle collector identity unavailable\n"; return 1; }
     const char* schema = usePort ? "kn.io_lifetime_port.v1" : waitAll ? "kn.io_lifetime_wait_all.v1" : "kn.io_lifetime.v1";
-    if (witnessEvents) { schema = waitAll ? "kn.io_event_wait_all.v1" : "kn.io_event_wait_any.v1"; }
+    if (changes) { schema = waitAll ? "kn.io_change_wait_all.v1" : "kn.io_change_wait_any.v1"; }
+    else if (witnessEvents) { schema = waitAll ? "kn.io_event_wait_all.v1" : "kn.io_event_wait_any.v1"; }
     Journal j(run, schema);
     j.Begin("plan", 0);
     std::cout << ",\"source\":\"win32_directory_changes\",\"clock\":\"GetTickCount64_ms\",\"pid\":" << GetCurrentProcessId()
@@ -424,6 +515,11 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
               << ",\"thread_created\":\"" << Birth(thread) << "\",\"requests\":" << args.size() - offset - 1
               << ",\"wait_ms\":" << budget << ",\"buffer_bytes\":" << BufferSize << ",\"notify_filter\":" << Filter
               << ",\"subtree\":false";
+    if (changes)
+    {
+        std::cout << ",\"notify_information_class\":" << ReadDirectoryNotifyExtendedInformation;
+        RenameReference(actorThread, actorFile);
+    }
     if (witnessEvents)
     {
         LARGE_INTEGER hz{};
@@ -456,6 +552,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         auto& r = requests[i - offset - 1];
         r.generation = static_cast<unsigned>(i - offset);
         r.witnessEvents = witnessEvents;
+        r.extendedChanges = changes;
         Submit(r, args[i], port.value, j);
     }
     if (port.value)
@@ -475,8 +572,9 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         Number(closed ? std::optional<DWORD>{} : error);
         j.End();
     }
-    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, witnessEvents, j); }
+    else { Monitor(requests, static_cast<DWORD>(budget), waitAll, witnessEvents, actorThread != nullptr, j); }
     j.Begin("end", 0);
+    if (changes) { RenameReference(actorThread, actorFile); }
     j.End();
     return std::cout ? 0 : 1;
 }

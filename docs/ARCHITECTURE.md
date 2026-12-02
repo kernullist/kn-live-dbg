@@ -1566,6 +1566,35 @@ An absent comparison, a missing result or contradictory handle or signal
 evidence withholds the attribution. The kernel dispatcher object, signaling
 thread and IRP remain unknown. [Capture and replay](COMMAND_REFERENCE.md#identify-the-request-events-in-a-directory-wait)
 
+#### NTFS rename notifications and the waiting request
+
+`--io-lifecycle --change-witness` issues `ReadDirectoryChangesExW` with
+extended information. The request retains its buffer and event through the
+final overlapped result. Replay reads the returned byte count, follows the
+entry offsets and retains each action, file and parent ID, UTF-16 name and
+source extent. A failed result retains its Win32 error. A zero-byte
+completion or an invalid entry leaves the entire change list unresolved.
+[Windows extended directory notifications](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesexw) · [Extended record layout](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_extended_information)
+
+In the controlled experiment, the launcher holds the new file exclusively.
+The collector inherits query-only handles to that file and the launcher's
+thread. It reads the thread generation, file identity and normalized name
+before subscription and again at shutdown. The launcher also reads the
+parent and file identities and retains the actual non-replacing rename call.
+Both processes keep their handles open across the operation.
+[Windows file identity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info) · [Rename arguments](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info)
+
+The native observer acknowledges a full sweep of clear events after the
+issuer starts timing its wait. The launcher requires that acknowledgement
+and two consecutive Waiting samples before issuing the rename. Replay checks
+the original timed probes. It requires both requests to have been pending, a Waiting
+sample inside the native call, a clear observation on the selected event
+before the rename, and that event alone signaled at return. The same
+request must return the old and new names for the held file and parent.
+This identifies the namespace change and the waited user-mode event in the
+experiment. The kernel signaling thread and IRP generation remain unknown.
+[Command and report](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request)
+
 ### Cooperative kernel I/O request lifetimes
 
 The pending-I/O fixture can record the CREATE and READ requests that its owner

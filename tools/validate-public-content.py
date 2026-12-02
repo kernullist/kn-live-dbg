@@ -185,6 +185,10 @@ def capture_jws_offset(text: str) -> int | None:
 
 
 IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
+                       "kn.io_change_wait_any.v1", "kn.io_change_wait_all.v1", "kn.io_change_wait_assessment.v1", "kn.io_change_wait_timing.v1",
+                       "kn.io_change_thread_any_capture.v1", "kn.io_change_thread_all_capture.v1", "kn.io_change_thread_study.v1",
+                       "kn.io_change_thread_capture_receipt.v1", "kn.io_change_thread_receipt.v1", "kn.io_rename_actor.v1",
+                       "kn.io_rename_capture.v1", "kn.io_rename_comparison.v1", "kn.io_rename_receipt.v1",
                        "kn.io_event_wait_any.v1", "kn.io_event_wait_all.v1", "kn.io_event_wait_timing.v1", "kn.io_event_wait_assessment.v1",
                        "kn.io_event_thread_any_capture.v1", "kn.io_event_thread_all_capture.v1", "kn.io_event_thread_study.v1",
                        "kn.io_event_thread_capture_receipt.v1", "kn.io_event_thread_receipt.v1",
@@ -196,6 +200,9 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_thread_wait_capture.v1", "kn.io_thread_wait_capture_receipt.v1", "kn.io_thread_waits.v1", "kn.io_thread_waits_receipt.v1",
                        "kn.io_thread_wait_witness.v1")
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
+                     '"notification_buffer_hex"', '"rename_reference"', '"rename_info_hex"', '"file_id_info_hex"', '"final_name_utf16le"',
+                     '"changed_file_id_info_hex"', '"parent_id_info_hex"', '"file_id_le"', '"parent_file_id_le"', '"normalized_name_sha256"', '"rename_actor_sha256"',
+                     '"wait_event_handle"', '"thread_reference"', '"file_reference"',
                      '"created_event"', '"operation_event"', '"checked_event"', '"witness_handle"', '"wait_input"', '"same_as_wait_inputs"',
                      '"comparison_win32"', '"event_witness"', '"interior_clear_probe"', '"sole_signaled_at_return"', '"waiting_with_in_call_signals"', '"wait_return_qpc"',
                      '"first_clear"', '"event_qpc_frequency"', '"wait_result"',
@@ -245,6 +252,10 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
 IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handle|directory_handle|returned_port|created_event|operation_event|checked_event|witness_handle|wait_input)"'
                            r'[ \t]*:[ \t]*"[1-9][0-9]{0,19}(?:"|$)')
 IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
+    ("notification_buffer_hex",), ("rename_info_hex",), ("file_id_info_hex",), ("final_name_utf16le",),
+    ("changed_file_id_info_hex",), ("parent_id_info_hex",), ("file_id_le",), ("parent_file_id_le",), ("normalized_name_sha256",),
+    ("wait_event_handle",), ("thread_reference", "file_reference"),
+    ("rename_actor_sha256",), ("rename_reference", "notify_information_class"),
     ("operation_event",), ("created_event",), ("checked_event",), ("witness_handle",), ("wait_input",),
     ("same_as_wait_inputs",), ("comparison_win32",), ("event_witness", "generations"), ("interior_clear_probe", "prior_signal_probe"),
     ("sole_signaled_at_return", "signaled_during_wait"), ("waiting_with_in_call_signals", "waiting_with_last_signal_generation"),

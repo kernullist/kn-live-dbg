@@ -912,6 +912,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 디렉터리 변경 통지와 열거도 원본 레코드 번호로 선택한다. 같은 로거에서 요청부터 종료까지 IRP 값의 중복 사용과 순서를 검사한다. ETWAnalyzer 원본의 변경 통지 6건 중 4건에서 같은 IRP 값의 종료 레코드를 찾았다. 그중 1건은 요청의 완료가 확인됐고, 나머지 3건은 중간에 해석할 수 없는 파일 이벤트가 있어 후보로 남았다. 별도의 열거 요청에서는 열기부터 닫기까지의 수명과 실패 NTSTATUS를 함께 확인했다. [디렉터리 요청 검증](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
 
+현재 main의 `--change-witness`는 로컬 NTFS 디렉터리 요청이 돌려준 확장 통지 바이트를 보존한다. 완료된 요청 세대마다 이름 변경 전후의 파일 ID, 부모 ID와 UTF-16 이름을 원본 버퍼 위치에서 확인할 수 있다. 버퍼가 비었거나 레코드가 잘리면 이름 변경 귀속은 미확정으로 남긴다. [통지 수집과 재생](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request)
+
 ### 17.2. wait graph
 
 노드는 thread, wait object, lock, request, device, worker queue다. 간선은 `waits_for`, `owned_by`, `requires_completion`, `scheduled_on`, `blocked_by_policy`처럼 의미를 갖는다. 각 간선은 관측 구간, owner semantics, cancellation/timeout 가능성, evidence ID를 포함한다.
@@ -947,6 +949,8 @@ Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 �
 각 슬롯의 보고서는 원본 행의 바이트 위치와 길이, SHA-256, 해당 행 안의 JSON Pointer를 제공한다. 수집 프로세스가 종료된 뒤에도 같은 원본에서 보고서를 재현하고 저장본의 해시와 대조할 수 있다. 전체 대기가 타임아웃이면 어느 슬롯이 준비됐는지는 미확인으로 남긴다. [슬롯별 근거 검증](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
 
 같은 ETL에서 완료가 확인된 변경 통지 1건은 `OpEnd` 이후 20 QPC 틱에 발행 TID의 `ReadyThread`가 기록됐고, 102틱 뒤 해당 TID가 CPU에 배정됐다. 완료와 준비 이벤트는 같은 CPU의 스레드 실행 구간에 들어간다. 발행 TID의 시작 경계와 신호 대상 객체는 원본에 없어 요청이 대기 스레드를 깨웠는지는 미확인이다. 앞의 수집기 이벤트 대기는 별도 실행이다. [스케줄러 근거 판독 절차](COMMAND_REFERENCE.md#follow-a-directory-request-to-completion)
+
+로컬 NTFS 실측에서는 두 디렉터리에 변경 통지를 제출해 두고, 발행 스레드가 대기 중일 때 별도 프로세스에서 새 파일의 이름을 바꿨다. 두 디렉터리를 번갈아 시험해 매번 이름을 변경한 사용자 스레드, 원본 통지의 파일과 부모, 대기를 충족한 요청 이벤트를 같은 실행에서 확인했다. 커널에서 이벤트를 신호 상태로 바꾼 실행 주체와 IRP 세대, 앞서 분석한 ETL의 깨움 원인은 Gate 2에 남아 있다. [NTFS 이름 변경과 대기 검증](VALIDATION.md#directory-renames-observed-in-a-waiting-request)
 
 ### 17.3. critical path와 성능 회귀
 

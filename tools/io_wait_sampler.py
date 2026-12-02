@@ -151,7 +151,7 @@ def prepare(machine, pending_io=False):
         return None, getattr(exc, "winerror", None) or 127
 
 
-def observe(child, stack, plan, interval_ms, limit, deadline, prepared):
+def observe(child, stack, plan, interval_ms, limit, deadline, prepared, *, sample_hook=None):
     result = dict(binding=None, samples=[], stopped="unsupported_layout", terminal_wait=None)
     api, error = prepared
     if api is None:
@@ -168,6 +168,8 @@ def observe(child, stack, plan, interval_ms, limit, deadline, prepared):
             return result
         row = api.snapshot(handle, child.pid, plan["tid"], len(result["samples"])+1)
         result["samples"].append(row)
+        if sample_hook is not None:
+            sample_hook(plan, row)
         terminal, phase = row["after"], "after_sample"
         if terminal["result"] == TIMEOUT and len(result["samples"]) < limit:
             # Wait on this retained thread, so a short capture does not sleep past its exit.
