@@ -12,14 +12,18 @@ FLAGS = 0x06000813
 STACK_FLAGS = FLAGS | 0x4  # EVENT_TRACE_FLAG_IMAGE_LOAD
 STACK_SESSION = PREFIX + "_ready_stack_session.v1"
 DRIVER_FLAGS = FLAGS | 0x00800100  # EVENT_TRACE_FLAG_DRIVER and EVENT_TRACE_FLAG_DISK_IO.
-DRIVER_SESSION = PREFIX + "_driver_session.v1"
+ORIGINAL_DRIVER_SESSION = PREFIX + "_driver_session.v1"
+DRIVER_SESSION = PREFIX + "_driver_session.v2"
 
 
 def closing_leaf(note):
     # Bind the handle aliases and first clock sample as well as the application capture.
     data = [note[key] for key in ("session_id", "capture_sha256", "directory_names", "open_marker")]
-    if note.get("schema") == DRIVER_SESSION:
+    if note.get("schema") in (DRIVER_SESSION, ORIGINAL_DRIVER_SESSION):
         data.extend(note[key] for key in ("schema", "enable_flags", "file_provider_win32", "watched_directories", "notification_api"))
+        if note["schema"] == DRIVER_SESSION:
+            data.append(note["driver_stack_win32"])
+            return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v2\0" + encoded(data))
         return "end-" + sha(b"KnLiveDbg NTFS notification dispatch v1\0" + encoded(data))
     if note.get("schema") == STACK_SESSION:
         data.extend(note[key] for key in ("schema", "enable_flags", "ready_stack_win32", "file_provider_win32"))
@@ -48,12 +52,12 @@ def source_names(names):
 def validate_note(note):
     check(type(note) is dict, "invalid rename session")
     with_stack = note.get("schema") == STACK_SESSION
-    with_driver = note.get("schema") == DRIVER_SESSION
+    with_driver = note.get("schema") in (DRIVER_SESSION, ORIGINAL_DRIVER_SESSION)
     fields(note, "schema session_id owner_sha256 exe_sha256 enable_flags actor_pid actor_tid qpc_frequency start_win32 file_provider_win32 "
            "cleanup etl_sha256 capture_sha256 open_marker close_marker directory_names" + (" ready_stack_win32" if with_stack else "") +
-           (" watched_directories notification_api" if with_driver else ""),
+           (" watched_directories notification_api" if with_driver else "") + (" driver_stack_win32" if note.get("schema") == DRIVER_SESSION else ""),
            "rename trace session")
-    plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS}
+    plans = {PREFIX+"_session.v1": FLAGS, STACK_SESSION: STACK_FLAGS, DRIVER_SESSION: DRIVER_FLAGS, ORIGINAL_DRIVER_SESSION: DRIVER_FLAGS}
     check(uint(note["enable_flags"]) == plans.get(note["schema"]), "unexpected trace plan")
     if with_driver:
         watches = note["watched_directories"]
@@ -72,6 +76,9 @@ def validate_note(note):
     check(uint(note["actor_pid"], 0xffffffff) and uint(note["actor_tid"], 0xffffffff) and
           decimal(note["qpc_frequency"]), "invalid trace actor or clock")
     err = uint(note["start_win32"], 0xffffffff)
+    if note.get("driver_stack_win32") is not None:
+        uint(note["driver_stack_win32"], 0xffffffff)
+        check(not err, "dispatch stacks configured without a session")
     if with_stack and note["ready_stack_win32"] is not None:
         uint(note["ready_stack_win32"], 0xffffffff)
         check(not err, "stack collection configured without a session")
@@ -101,7 +108,7 @@ def validate_note(note):
     return uid
 
 
-def context(package, pin):
+def context(package, pin, *, driver=False):
     live = rename.assess(package, pin)
     if live["relation"] not in rename.MATCHED_RELATIONS:
         return live, None
@@ -115,14 +122,22 @@ def context(package, pin):
     ctx = dict(issuer=rows[0], actor=actor, wait_begin=int(w["wait_begin_qpc"]), wait_return=int(w["wait_return_qpc"]),
                       rename_begin=int(actor["call"]["begin_qpc"]), rename_end=int(actor["call"]["end_qpc"]),
                       returned=live["notification"]["returned_bytes"])
-    if waits["schema"] == study.BASIC_ANY_CAPTURE:
+    basic = waits["schema"] == study.BASIC_ANY_CAPTURE
+    if basic or driver:
         ctx["selected_generation"] = live["request_generation"]
-        ctx["submissions"] = [dict(generation=r["generation"], submit_line=i+1, line_sha256=sha(lines[i]),
-                                   begin_qpc=r["submit_begin_qpc"], return_qpc=r["submit_return_qpc"])
-                              for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
         ctx["outcomes"] = [dict(kind=r["kind"], generation=r["generation"], ok=r["ok"], error=r["error"],
                                 returned=r.get("bytes"), line=i+1, sha256=sha(lines[i]))
                            for i, r in enumerate(rows) if r["kind"] in ("result", "cancel")]
+    if basic:
+        ctx["submissions"] = [dict(generation=r["generation"], submit_line=i+1, line_sha256=sha(lines[i]),
+                                   begin_qpc=r["submit_begin_qpc"], return_qpc=r["submit_return_qpc"])
+                              for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
+    if driver:
+        ctx["driver_submissions"] = [dict(generation=r["generation"], line=i+1, line_sha256=sha(lines[i]),
+                                          begin_qpc=r.get("submit_begin_qpc"), return_qpc=r.get("submit_return_qpc"))
+                                     for i, r in enumerate(rows) if r["kind"] == "submit" and r["ok"]]
+        ctx["driver_admissions"] = [dict(generation=r["generation"], volume=r["volume"], file_id=r["file_id"],
+                                         line=i+1, line_sha256=sha(lines[i])) for i, r in enumerate(rows) if r["kind"] == "admit"]
     return live, ctx
 
 

@@ -29,13 +29,13 @@ def enable_kernel_file(session):
     return enable(session.handle, ct.byref(provider), 1, 5, 0x860, 0, 5000, None)
 
 
-def enable_ready_stack(session):
+def enable_stack(session, provider, opcode):
     class ClassicEventId(ct.Structure):
         _fields_ = [("guid", ct.c_ubyte * 16), ("opcode", ct.c_ubyte), ("reserved", ct.c_ubyte * 7)]
 
     event = ClassicEventId()
-    event.guid[:] = uuid.UUID("3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c").bytes_le
-    event.opcode = 50  # Thread/ReadyThread
+    event.guid[:] = uuid.UUID(provider).bytes_le
+    event.opcode = opcode
     configure = ct.WinDLL("advapi32").TraceSetInformation
     configure.restype = w.ULONG
     configure.argtypes = [ct.c_ulonglong, ct.c_int, ct.POINTER(ClassicEventId), w.ULONG]
@@ -110,17 +110,19 @@ def capture(args):
         if with_stack:
             note.update(schema=STACK_SESSION, ready_stack_win32=None)
         if with_driver:
-            note.update(schema=DRIVER_SESSION, watched_directories=[], notification_api=api)
+            note.update(schema=DRIVER_SESSION, watched_directories=[], notification_api=api, driver_stack_win32=None)
         note["start_win32"] = session.start(min_buffers=64, max_buffers=256)
         try:
             if note["start_win32"] == 0:
                 save(folder/"started.json", dict(schema=PREFIX+"_started.v1", owner_sha256=owner, session_handle=str(session.handle.value)))
                 note["file_provider_win32"] = enable_kernel_file(session)
                 if with_stack:
-                    note["ready_stack_win32"] = enable_ready_stack(session)
+                    note["ready_stack_win32"] = enable_stack(session, "3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c", 50)
+                if with_driver:
+                    note["driver_stack_win32"] = enable_stack(session, "3d6fa8d4-fe05-11d0-9dda-00c04fd7ba7c", 34)
             note["open_marker"] = file_marker(files, clock, folder/("begin-"+session.identity.hex))
             plan = SimpleNamespace(exe=exe, exe_sha256=exe_pin, slot=args.slot, wait_ms=args.wait_ms,
-                                   notification_api=api, output=folder/"rename.json")
+                                   notification_api=api, time_submission=with_driver, output=folder/"rename.json")
             def sample_directory(actor):
                 note["directory_names"] = handle_names(files, actor.parent)
             def sample_watches(folders):

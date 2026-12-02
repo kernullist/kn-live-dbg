@@ -101,6 +101,9 @@ def correlate(note, live, ctx, report, query, measure):
     report["run_relation"], report["run_evidence"] = relation, binding
     if binding is None:
         return relation
+    if note["schema"] == proof.DRIVER_SESSION:
+        from io_rename_driver import compare
+        report["driver_notifications"] = compare(note, ctx, binding, index, query)
     submissions = None
     if "submissions" in ctx:
         submissions = report["basic_submissions"] = proof.basic_submissions(note, ctx, binding, index)
@@ -192,6 +195,9 @@ def replay(args, folder):
         if note["schema"] == proof.STACK_SESSION:
             report.update(schema=proof.PREFIX+"_ready_stack_comparison.v1", ready_stack_win32=note["ready_stack_win32"],
                           wait_stack_reader=None, wait_stack=None)
+        with_driver = note["schema"] == proof.DRIVER_SESSION
+        if with_driver:
+            report.update(schema=proof.PREFIX+"_driver_comparison.v1", notification_api=note["notification_api"], driver_notifications=None)
         check(args.stack_build_etl or not (args.stack_image or args.stack_pdb), "wait references require a build ETL")
         if args.stack_build_etl:
             check(note["schema"] == proof.STACK_SESSION, "build ETL requires a ReadyThread stack capture")
@@ -202,13 +208,18 @@ def replay(args, folder):
         reason = "rename_capture_missing"
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
-            live, ctx = proof.context(package, note["capture_sha256"])
+            live, ctx = proof.context(package, note["capture_sha256"], driver=with_driver)
+            if with_driver:
+                check((package["schema"] == "kn.io_basic_rename_capture.v1") == (note["notification_api"] == "basic"),
+                      "notification API differs from driver capture plan")
             if package["schema"] == "kn.io_basic_rename_capture.v1":
-                if note["schema"] != proof.STACK_SESSION:
+                if note["schema"] != proof.STACK_SESSION and not with_driver:
                     report["schema"] = "kn.io_basic_rename_trace_comparison.v1"
                 report.update(notification_api="ReadDirectoryChangesW", basic_submissions=None, kernel_manifest_request=None)
             else:
                 check(note["schema"] != proof.STACK_SESSION, "stack plan requires a basic notification capture")
+                if with_driver:
+                    report["notification_api"] = "ReadDirectoryChangesExW"
             report.update(rename_relation=live["relation"], request_generation=live["request_generation"], native_wait_line=live["native_wait_line"])
             reason = "rename_unqualified" if ctx is None else "kernel_trace_unavailable"
             if ctx is not None and note["etl_sha256"]:
@@ -245,6 +256,8 @@ def replay(args, folder):
                        completion.get("order") in ("completion_before_ready", "completion_after_ready", "same_qpc"))
         if args.stack_build_etl:
             matched = (report["stack_functions"] or {}).get("status") in ("bounded_function_names", "paired_image_builds")
+        if with_driver:
+            matched = (report["driver_notifications"] or {}).get("status") == "both_notifications_dispatched"
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -255,6 +268,8 @@ def replay(args, folder):
     receipt = dict(schema=proof.PREFIX+"_replay.v1", status=state, relation=reason, report_sha256=sha(data))
     if args.stack_build_etl:
         receipt["stack_function_status"] = (report["stack_functions"] or {}).get("status")
+    if with_driver:
+        receipt["driver_notification_status"] = (report["driver_notifications"] or {}).get("status")
     return receipt, int(not matched or state == "mismatch")
 
 

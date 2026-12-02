@@ -150,7 +150,7 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
                           "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1",
-                          "kn.traceevent_directory_stack.v1", "kn.traceevent_directory_driver.v1")
+                          "kn.traceevent_directory_stack.v1", "kn.traceevent_directory_driver.v1", "kn.traceevent_directory_driver.v2")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
 LOADER_REPLAY_SCHEMA = "kn.image_loader_window_replay.v1"
 LOADER_SCHEMAS = (LOADER_WINDOW_SCHEMA, LOADER_REPLAY_SCHEMA, "kn.image_observation_pair.v1", "kn.image_observation_pair.v2")
@@ -197,6 +197,8 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_rename_trace_comparison.v1", "kn.io_rename_trace_replay.v1",
                        "kn.io_rename_trace_ready_stack_session.v1", "kn.io_rename_trace_ready_stack_comparison.v1",
                        "kn.io_rename_trace_stack_functions.v1", "kn.io_rename_trace_driver_session.v1",
+                       "kn.io_rename_trace_driver_session.v2", "kn.io_rename_trace_driver_comparison.v1", "kn.etl_directory_driver.v1",
+                       "kn.io_timed_change_wait_any.v1", "kn.io_timed_change_thread_any_capture.v1", "kn.io_timed_rename_capture.v1",
                        "kn.io_basic_change_wait_any.v1", "kn.io_basic_change_wait_all.v1", "kn.io_basic_change_wait_timing.v1",
                        "kn.io_basic_change_wait_assessment.v1", "kn.io_basic_change_thread_any_capture.v1", "kn.io_basic_change_thread_all_capture.v1",
                        "kn.io_basic_change_thread_study.v1", "kn.io_basic_change_thread_capture_receipt.v1", "kn.io_basic_change_thread_receipt.v1",
@@ -224,6 +226,8 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"merged_etl_sha256"', '"stack_functions"', '"runtime_begin_rva"', '"merged_rsds"', '"stack_references"',
                      '"stack_function_status"', '"merged_image_ids"', '"merged_image"',
                      '"watched_directories"', '"issuerCalls"',
+                     '"driver_records"', '"dispatch_group_record"', '"driver_stack_win32"', '"driver_notifications"',
+                     '"driver_event_counts"', '"driver_match_id"', '"common_submission_offset_bounds"', '"dispatch_context"',
                      '"created_event"', '"operation_event"', '"checked_event"', '"witness_handle"', '"wait_input"', '"same_as_wait_inputs"',
                      '"comparison_win32"', '"event_witness"', '"interior_clear_probe"', '"sole_signaled_at_return"', '"waiting_with_in_call_signals"', '"wait_return_qpc"',
                      '"first_clear"', '"event_qpc_frequency"', '"wait_result"',
@@ -285,6 +289,8 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("merged_etl_sha256",), ("stack_functions",), ("runtime_begin_rva",), ("merged_rsds",), ("stack_references",),
     ("stack_function_status",), ("merged_image_ids",), ("original_image", "merged_image"),
     ("watched_directories",), ("issuerCalls",), ("digest", "opening", "match"),
+    ("driver_records",), ("dispatch_group_record",), ("driver_stack_win32",), ("driver_notifications",),
+    ("driver_event_counts",), ("driver_match_id",), ("common_submission_offset_bounds",), ("dispatch_context",),
     ("rename_actor_sha256",), ("rename_reference", "notify_information_class"),
     ("operation_event",), ("created_event",), ("checked_event",), ("witness_handle",), ("wait_input",),
     ("same_as_wait_inputs",), ("comparison_win32",), ("event_witness", "generations"), ("interior_clear_probe", "prior_signal_probe"),

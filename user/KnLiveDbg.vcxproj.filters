@@ -163,6 +163,9 @@
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlDirectoryDriver.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlReadyStack.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -664,6 +667,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlDirectoryDispatch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlDirectoryDriver.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlScheduleIntervals.h">

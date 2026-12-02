@@ -1,5 +1,6 @@
 """Check driver I/O events for an owned NTFS notification in both directory slots."""
 from collections import Counter
+from copy import deepcopy
 import argparse
 import hashlib
 import json
@@ -11,6 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from io_rename_trace_evidence import DRIVER_FLAGS, DRIVER_SESSION, context, validate_note
+from io_rename_driver import compare_page, open_aliases
 from saved_etl_comparison import outputs_safe
 
 
@@ -43,7 +45,9 @@ def trial(base, exe, typed, slot, api, denied):
     cases = note["watched_directories"]
     require(len(cases) == 2 and all(d["identity"]["id_win32"] == d["identity"]["name_win32"] == 0 for d in cases) and
             cases[0]["identity"]["file_id_info_hex"] != cases[1]["identity"]["file_id_info_hex"], "directory identity missing")
-    live, ctx = context(json.loads((folder/"rename.json").read_bytes()), note["capture_sha256"])
+    live, ctx = context(json.loads((folder/"rename.json").read_bytes()), note["capture_sha256"], driver=True)
+    require(ctx and open_aliases(note, ctx) and [s["generation"] for s in ctx["driver_submissions"]] == [1, 2] and
+            all(0 < int(s["begin_qpc"]) < int(s["return_qpc"]) for s in ctx["driver_submissions"]), "native admission or clock unavailable")
     output = folder/"comparison.json"
     query = [*cli, "replay", *shared, "--session-sha256", receipt["session_sha256"]]
     written = run([*query, "--output", output], (0, 1))
@@ -65,16 +69,85 @@ def trial(base, exe, typed, slot, api, denied):
     marks = report["run_evidence"]
     page = run([typed, source, "--notify-driver-records", str(ctx["issuer"]["tid"]),
                 marks["open_record"]["raw_timestamp"], marks["close_record"]["raw_timestamp"]])
-    require(page["schema"] == "kn.traceevent_directory_driver.v1", "unexpected independent records")
+    require(page["schema"] == "kn.traceevent_directory_driver.v2", "unexpected independent records")
     rows = page["rows"]
     wanted = 2 if api == "basic" else 3
     calls = [r for r in rows if r["op"] == 34 and r["minor"] == wanted]
-    print("typed driver event counts for 34/35/37/52/53", page["counts"], "interval notifications basic/extended", page["notifications"],
-          "issuer calls", page["issuerCalls"], "owned object events", dict(Counter(r["op"] for r in rows)), flush=True)
-    print("opened directory objects", len({r["opening"] for r in calls}), "packet groups", len({r["group"] for r in calls}),
-          "issuer PID and TID calls", sum((r["pid"], r["tid"]) == (ctx["issuer"]["pid"], ctx["issuer"]["tid"]) for r in calls),
-          "dispatch versions and sizes", sorted({(r["version"], r["bytes"]) for r in calls}), flush=True)
-    return len({r["opening"] for r in calls}) == 2
+    driver = report["driver_notifications"]
+    native = (driver or {}).get("driver_page") or {}
+    data = native.get("driver_records", [])
+    typed_ctx = page["contexts"]
+    windows = [(int(s["begin_qpc"]), int(s["return_qpc"])) for s in ctx["driver_submissions"]]
+    print("typed 34/35/37/52/53", page["counts"], "interval basic/extended", page["notifications"], "header/file/zero packet",
+          page["issuerCalls"], page["objectCalls"], page["zeroPackets"], "groups", len({r["group"] for r in calls}),
+          "opcodes", dict(Counter(r["op"] for r in rows)), "versions/sizes", sorted({(r["version"], r["bytes"]) for r in calls}), flush=True)
+    print("stack setup", note["driver_stack_win32"], "typed inline stacks", [c["Stacks"] for c in typed_ctx],
+          "issuer stack", sum((c["Pid"], c["Tid"]) == (ctx["issuer"]["pid"], ctx["issuer"]["tid"]) for c in typed_ctx),
+          "issuer CPU bracket", sum(c["In"] == c["Out"] == ctx["issuer"]["tid"] for c in typed_ctx),
+          "calls in native windows", [sum(a <= int(r["tick"]) <= b for r in calls) for a, b in windows], flush=True)
+    print("native source", native.get("source_status"), "unplaced", native.get("unplaced_driver_records"), "limit", native.get("driver_limit"),
+          "driver rows", dict(Counter(r["event"]["opcode"] for r in data)), "binding", (driver or {}).get("status"),
+          "opens/calls/returns", [(len(w["open_records"]), len(w["calls"]), bool(w["returned_completion"])) for w in (driver or {}).get("watched_requests", [])],
+          "output bytes", ctx["returned"], flush=True)
+    for group in sorted({r["group"] for r in calls}):
+        members = [r for r in rows if r["group"] == group]
+        match_order = list(dict.fromkeys(r["match"] for r in members))
+        print("packet", group, "driver opcode/match index", [(r["op"], match_order.index(r["match"])) for r in members][:24], flush=True)
+    if not native or native["source_status"] != "read" or native["driver_event_counts"] != page["counts"]:
+        return False
+    # Independent readers visit the same buffer payloads in order. Relative packet IDs are local to each reader.
+    if len(data) != len(rows):
+        return False
+    groups = {}
+    for source_row, typed in zip(data, rows):
+        event = source_row["event"]
+        key = source_row["dispatch_group_record"]
+        other = groups.setdefault(key, typed["group"])
+        if ((event["opcode"], event["raw_timestamp"], event["payload_sha256"], event["version"], event["pointer_bytes"], event["payload_bytes"],
+             source_row["cpu"], source_row["driver_match_id"], source_row["major"], source_row["minor"], other) !=
+                (typed["op"], typed["tick"], typed["digest"], typed["version"], typed["width"], typed["bytes"], typed["cpu"], typed["match"],
+                 None if typed["major"] == -1 else typed["major"], None if typed["minor"] == -1 else typed["minor"], typed["group"])):
+            return False
+    if len(set(groups.values())) != len(groups) or len(calls) < 2:
+        return False
+    contexts = {(r["tick"], r["Cpu"], r["Digest"]): r for r in typed_ctx}
+    for row in data:
+        c = row["dispatch_context"]
+        if not c:
+            continue
+        event = row["event"]
+        t = contexts.get((event["raw_timestamp"], row["cpu"], event["payload_sha256"]))
+        if not t or not c["verified"] or t["Stacks"] != c["matching_stacks"]:
+            return False
+        if t["Stacks"] and (not c["stack"] or (t["Stack"], t["Pid"], t["Tid"], t["Frames"]) !=
+                            (c["stack"]["payload_sha256"], c["stack_pid"], c["stack_tid"], c["frame_count"])):
+            return False
+        left, right = c["previous_switch"], c["next_switch"]
+        if ((int(left["raw_timestamp"]), left["incoming_tid"]) if left else (0, 0)) != (t["Before"], t["In"]):
+            return False
+        if ((int(right["raw_timestamp"]), right["outgoing_tid"]) if right else (0, 0)) != (t["After"], t["Out"]):
+            return False
+    if driver["status"] not in ("both_notifications_dispatched", "both_submissions_in_issuer_slices"):
+        return False
+    # Replay must withdraw both generations for a crossed clock, a different issuer, an incomplete source or a competing packet.
+    index = dict(records=[dict(event=e, open_path_sha256=next(iter(names))) for w, names in
+                          zip(driver["watched_requests"], open_aliases(note, ctx), strict=True) for e in w["open_records"]])
+    def accepted(context, page):
+        return compare_page(note, context, marks, index, page)["status"] in ("both_notifications_dispatched", "both_submissions_in_issuer_slices")
+    require(accepted(ctx, native), "standalone driver replay disagrees")
+    other = deepcopy(ctx)
+    other["driver_submissions"][1]["begin_qpc"] = other["driver_submissions"][0]["begin_qpc"]
+    require(not accepted(other, native), "overlapping submissions accepted")
+    other = deepcopy(ctx)
+    other["issuer"]["tid"] += 1
+    require(not accepted(other, native), "foreign thread accepted")
+    other = deepcopy(native)
+    other["unplaced_driver_records"] += 1
+    require(not accepted(ctx, other), "incomplete driver records accepted")
+    competing = deepcopy(next(r for r in data if r["minor"] == wanted))
+    competing["dispatch_group_record"] = 0
+    require(not accepted(ctx, dict(native, driver_records=[*data, competing])), "competing packet accepted")
+    return True
 
 
 def main():

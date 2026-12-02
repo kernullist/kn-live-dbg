@@ -26,8 +26,9 @@ def capture(args, *, observe_directory=None, observe_watches=None):
     collect = runpy.run_path(str(Path(__file__).with_name("measure-io-waits.py")))["acquire"]
     api = getattr(args, "notification_api", "extended")
     check(api in ("basic", "extended"), "invalid notification API")
+    timed = api == "extended" and getattr(args, "time_submission", False)
     plan = SimpleNamespace(change_witness=api == "extended", basic_change_witness=api == "basic", wait_all=False, completion_port=False, wait_ms=args.wait_ms,
-                           samples=512, interval_ms=12, exe_sha256=digest(args.exe_sha256.lower()))
+                           timed_change_witness=timed, samples=512, interval_ms=12, exe_sha256=digest(args.exe_sha256.lower()))
     with ExitStack() as held:
         parents = set()
         files.parents(held, output.parent, parents)
@@ -52,6 +53,8 @@ def capture(args, *, observe_directory=None, observe_watches=None):
         sources = dict(schema="kn.io_basic_rename_capture.v1" if api == "basic" else "kn.io_rename_capture.v1",
                        wait_capture=record_bytes(io.BytesIO(encoded(waits)), study.PACKAGE_LIMIT),
                        rename_actor=record_bytes(io.BytesIO(encoded(evidence)), ACTOR_LIMIT))
+        if timed:
+            sources["schema"] = "kn.io_timed_rename_capture.v1"
         data = encoded(sources)
         check(len(data) <= PACKAGE_LIMIT, "rename package exceeds byte limit")
         report = assess(sources, sha(data))

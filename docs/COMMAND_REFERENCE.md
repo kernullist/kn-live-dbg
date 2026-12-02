@@ -1720,8 +1720,13 @@ record order and QPC remain in the private comparison with exit 1.
 Use `capture --driver-notify` with either notification API to enable the
 Windows driver I/O and disk I/O flags during this workload. The session
 records the two watched directories' file identities and path forms before
-the requests are issued. The closing marker binds these observations and
-the chosen API to the application capture.
+the requests are issued. The collector times each call and requests a
+StackWalk for driver dispatch. The closing marker binds the directory
+identities, the chosen API, the stack setup result and the application journal.
+Replay compares the original call and return on each packet with the two
+submission intervals. It reports the stack or header identity and the
+adjacent CPU switches when available. Driver completion events carry no
+terminal status or byte count.
 [Driver I/O events](https://learn.microsoft.com/en-us/windows/win32/etw/drivermajorfunctioncall)
 
 #### Identify functions on the recorded directory wait stack

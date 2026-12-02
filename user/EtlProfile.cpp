@@ -5,6 +5,7 @@
 #include "EtlCaptureSettings.h"
 #include "EtlDiskIo.h"
 #include "EtlFileLifetime.h"
+#include "EtlDirectoryDriver.h"
 #include "EtlDirectoryDispatch.h"
 #include "EtlFaultSchedule.h"
 #include "EtlActivitySchedule.h"
@@ -283,13 +284,20 @@ namespace
     struct DirectoryIndexScan : TraceCounts
     {
         etl_file_lifetime::DirectoryIndex index;
+        etl_file_lifetime::DirectoryDriver* driver = nullptr;
         bool allocationFailed = false;
+        bool contextPass = false;
     };
 
     void ObserveRecord(DirectoryIndexScan& scan, PEVENT_RECORD event)
     {
         if (scan.budgetExceeded) { return; }
-        try { scan.index.Observe(event, scan.records); }
+        try
+        {
+            if (scan.contextPass) { scan.driver->ObserveContext(event, scan.records); }
+            else if (scan.driver) { scan.driver->Observe(event, scan.records); }
+            else { scan.index.Observe(event, scan.records); }
+        }
         catch (const std::bad_alloc&) { scan.budgetExceeded = true; scan.allocationFailed = true; }
     }
 
@@ -2129,9 +2137,10 @@ namespace
             L",\"same_scheduled_thread_context\":" + (same ? L"true" : L"null") + ThreadPairJson(emitting, true) + L"}}";
     }
 
-    int ReadDirectoryIndex(const std::wstring& path, const std::wstring& pin, uint32_t issuer, uint32_t actor)
+    int ReadDirectoryIndex(const std::wstring& path, const std::wstring& pin, uint32_t issuer, uint32_t actor,
+        etl_file_lifetime::DirectoryDriver* driver = nullptr)
     {
-        DirectoryIndexScan scan{{}, {issuer, actor}};
+        DirectoryIndexScan scan{{}, {issuer, actor}, driver};
         etl_profile::SavedEtlInput input;
         DWORD error = ERROR_SUCCESS;
         const bool opened = input.Open(path, MaxBytes, &error);
@@ -2146,8 +2155,27 @@ namespace
             if (!result.failure) { result = trace.ProcessPinned(input.File, volumePath, scan); }
             coverage = FileLifetimeCoverage(log.LogfileHeader, scan);
             if (result.failure) { status = scan.allocationFailed ? L"allocation_failed" : result.failure; error = result.win32; }
-            else if (!CompleteFileCoverage(log.LogfileHeader, scan) || scan.index.unplaced || scan.index.matches != scan.index.rows.size())
+            else if (!CompleteFileCoverage(log.LogfileHeader, scan) ||
+                (driver ? !driver->Complete() : (scan.index.unplaced || scan.index.matches != scan.index.rows.size())))
             { status = L"partial"; }
+            if (driver && status == L"read")
+            {
+                DirectoryIndexScan context{{}, {}, driver, false, true};
+                auto second = ConfigureLog(volumePath, context);
+                Trace reader;
+                auto again = reader.OpenSingle(second);
+                if (!again.failure) { again = reader.ProcessPinned(input.File, volumePath, context); }
+                if (again.failure) { status = context.allocationFailed ? L"allocation_failed" : again.failure; error = again.win32; }
+                else if (!CompleteFileCoverage(second.LogfileHeader, context) || context.records != scan.records)
+                { status = L"partial"; }
+            }
+        }
+        if (driver)
+        {
+            const auto report = L"{\"schema\":\"kn.etl_directory_driver.v1\",\"source_status\":" + Quote(status) +
+                L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
+                L",\"coverage\":" + coverage + driver->Json() + L"}";
+            return WriteCapabilityJson(report) ? (status == L"read" ? 0 : 1) : 2;
         }
         std::wstring rows;
         for (const auto& row : scan.index.rows) { if (!rows.empty()) { rows += L','; } rows += row; }
@@ -2253,6 +2281,20 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
 {
     uint32_t selected = 0;
     std::wstring pin, expected;
+    if (args.size() == 6 && args[3] == L"--directory-driver-records")
+    {
+        uint32_t last = 0;
+        if (args[0].empty() || args[1] != L"--sha256" || !etl_profile::NormalizeDigest(args[2], pin) ||
+            !Decimal(args[4], MaxRecords, selected) || !selected || !Decimal(args[5], MaxRecords, last) || last <= selected) { return 2; }
+        try
+        {
+            return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] {
+                etl_file_lifetime::DirectoryDriver driver(selected, last);
+                return ReadDirectoryIndex(args[0], pin, 0, 0, &driver);
+            }, true);
+        }
+        catch (const std::bad_alloc&) { return 2; }
+    }
     if (args.size() == 6 && args[3] == L"--directory-threads")
     {
         uint32_t actor = 0;

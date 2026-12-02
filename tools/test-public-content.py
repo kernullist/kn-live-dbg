@@ -42,7 +42,7 @@ class PublicContentTests(unittest.TestCase):
     def test_private_ready_thread_stacks(self):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
                 dict(schema="kn.traceevent_ready_stack_records.v1"), dict(schema="kn.traceevent_directory_stack.v1"),
-                dict(schema="kn.traceevent_directory_driver.v1"),
+                dict(schema="kn.traceevent_directory_driver.v1"), dict(schema="kn.traceevent_directory_driver.v2"),
                 dict(trigger_record=8, same_tick_trigger_records=1), dict(matching_stack_records=1, unplaced_inline_records=0),
                 dict(stack_payload_sha256="ab"*32, stack_payload_bytes=24), dict(stack_payload_sha256="ab"*32, frames=[]),
                 dict(frame_index=0, payload_offset=16), dict(image_before_record=3, image_after_record=12),
@@ -110,6 +110,11 @@ class PublicContentTests(unittest.TestCase):
             "wait_any", "wait_all", "wait_timing", "wait_assessment", "thread_any_capture", "thread_all_capture",
             "thread_study", "thread_capture_receipt", "thread_receipt"))
         rows.extend((dict(schema="kn.io_basic_rename_capture.v1"), dict(schema="kn.io_basic_rename_comparison.v1"),
+                     dict(schema="kn.io_rename_trace_driver_session.v2"), dict(schema="kn.io_rename_trace_driver_comparison.v1"),
+                     dict(schema="kn.etl_directory_driver.v1"), dict(schema="kn.io_timed_change_wait_any.v1"),
+                     dict(schema="kn.io_timed_change_thread_any_capture.v1"), dict(schema="kn.io_timed_rename_capture.v1"),
+                     dict(driver_records=[]), dict(driver_stack_win32=0), dict(dispatch_group_record=1), dict(driver_notifications={}),
+                     dict(driver_event_counts=[]), dict(driver_match_id=1), dict(common_submission_offset_bounds=[]), dict(dispatch_context={}),
                      dict(schema="kn.io_basic_rename_trace_comparison.v1"),
                      dict(submit_begin_qpc="11"), dict(submit_return_qpc="19"), dict(basic_submissions={}), dict(native_outcomes=[]),
                      dict(manifest_directory_packet={}), dict(kernel_manifest_request={}),

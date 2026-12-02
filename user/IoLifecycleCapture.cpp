@@ -77,6 +77,7 @@ namespace
         bool outstanding = false;
         bool usesPort = false;
         bool witnessEvents = false;
+        bool timeSubmission = false;
         ChangeBuffer changeBuffer = ChangeBuffer::None;
 
         Request() = default;
@@ -265,28 +266,31 @@ namespace
         const HANDLE directory = r.directory;
         auto* operation = &r.native->operation;
         const auto start = GetTickCount64();
-        const bool basic = r.changeBuffer == ChangeBuffer::Basic;
-        const auto begin = basic ? wait_mutex::Counter() : std::nullopt;
+        using Reader = decltype(&ReadDirectoryChangesExW);
+        Reader read = nullptr;
+        if (r.changeBuffer == ChangeBuffer::Extended)
+        {
+            static const auto extended = reinterpret_cast<Reader>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ReadDirectoryChangesExW"));
+            read = extended;
+        }
+        const auto begin = r.timeSubmission ? wait_mutex::Counter() : std::nullopt;
         BOOL ok;
         if (r.changeBuffer == ChangeBuffer::Extended)
         {
-            // Resolve the optional export only for recordings that request the extended NTFS layout.
-            using Reader = decltype(&ReadDirectoryChangesExW);
-            static const auto read = reinterpret_cast<Reader>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ReadDirectoryChangesExW"));
             if (read) { ok = read(directory, r.native->buffer.data(), BufferSize, FALSE, Filter, nullptr,
                 operation, nullptr, ReadDirectoryNotifyExtendedInformation); }
             else { SetLastError(ERROR_PROC_NOT_FOUND); ok = FALSE; }
         }
         else { ok = ReadDirectoryChangesW(directory, r.native->buffer.data(), BufferSize, FALSE, Filter, nullptr, operation, nullptr); }
         const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
-        const auto end = basic ? wait_mutex::Counter() : std::nullopt;
+        const auto end = r.timeSubmission ? wait_mutex::Counter() : std::nullopt;
         r.outstanding = ok != FALSE;
         j.Begin("submit", r.generation);
         std::cout << ",\"start\":" << start << ",\"ok\":" << (ok ? "true" : "false") << ",\"error\":";
         Number(ok ? std::optional<DWORD>{} : error);
         if (r.usesPort || r.witnessEvents) { OperationArguments(directory, operation); }
         if (r.witnessEvents) { std::cout << ",\"operation_event\":"; Pointer(operation->hEvent); }
-        if (basic)
+        if (r.timeSubmission)
         {
             std::cout << ",\"submit_begin_qpc\":"; wait_mutex::WriteTick(begin);
             std::cout << ",\"submit_return_qpc\":"; wait_mutex::WriteTick(end);
@@ -488,7 +492,8 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
 {
     uint64_t budget = 0;
     const bool basic = !args.empty() && args.front() == L"--basic-change-witness";
-    const bool changes = basic || (!args.empty() && args.front() == L"--change-witness");
+    const bool timed = !args.empty() && args.front() == L"--timed-change-witness";
+    const bool changes = basic || timed || (!args.empty() && args.front() == L"--change-witness");
     const bool witnessEvents = changes || (!args.empty() && args.front() == L"--event-witness");
     size_t mode = witnessEvents ? 1 : 0;
     HANDLE actorThread = nullptr, actorFile = nullptr;
@@ -506,9 +511,9 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     const bool waitAll = args.size() > mode && args[mode] == L"--wait-all";
     const size_t offset = mode + (usePort || waitAll ? 1 : 0);
     if (args.size() < offset + 2 || args.size() > offset + Limit + 1 || !commandinput::ParseDigits(args[offset], 10, &budget) ||
-        !budget || budget > 30000)
+        !budget || budget > 30000 || (timed && waitAll))
     {
-        std::cerr << "usage: --io-lifecycle [[--event-witness|--change-witness|--basic-change-witness] [--wait-all] | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
+        std::cerr << "usage: --io-lifecycle [[--event-witness|--change-witness|--basic-change-witness] [--wait-all] | --timed-change-witness | --completion-port] <wait-ms 1..30000> <local-directory> [up to 8 directories]\n";
         return 2;
     }
     GUID run{};
@@ -518,6 +523,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
     { std::cerr << "I/O lifecycle collector identity unavailable\n"; return 1; }
     const char* schema = usePort ? "kn.io_lifetime_port.v1" : waitAll ? "kn.io_lifetime_wait_all.v1" : "kn.io_lifetime.v1";
     if (basic) { schema = waitAll ? "kn.io_basic_change_wait_all.v1" : "kn.io_basic_change_wait_any.v1"; }
+    else if (timed) { schema = "kn.io_timed_change_wait_any.v1"; }
     else if (changes) { schema = waitAll ? "kn.io_change_wait_all.v1" : "kn.io_change_wait_any.v1"; }
     else if (witnessEvents) { schema = waitAll ? "kn.io_event_wait_all.v1" : "kn.io_event_wait_any.v1"; }
     Journal j(run, schema);
@@ -565,6 +571,7 @@ int RunIoLifecycleCapture(const std::vector<std::wstring>& args)
         auto& r = requests[i - offset - 1];
         r.generation = static_cast<unsigned>(i - offset);
         r.witnessEvents = witnessEvents;
+        r.timeSubmission = basic || timed;
         r.changeBuffer = basic ? ChangeBuffer::Basic : changes ? ChangeBuffer::Extended : ChangeBuffer::None;
         Submit(r, args[i], port.value, j);
     }

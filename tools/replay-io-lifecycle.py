@@ -24,7 +24,8 @@ CHANGE_ALL = "kn.io_change_wait_all.v1"
 BASIC_ANY = "kn.io_basic_change_wait_any.v1"
 BASIC_ALL = "kn.io_basic_change_wait_all.v1"
 BASIC_SCHEMAS = (BASIC_ANY, BASIC_ALL)
-CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL, *BASIC_SCHEMAS)
+TIMED_ANY = "kn.io_timed_change_wait_any.v1"
+CHANGE_SCHEMAS = (CHANGE_ANY, CHANGE_ALL, TIMED_ANY, *BASIC_SCHEMAS)
 EVENT_SCHEMAS = (EVENT_ANY, EVENT_ALL, *CHANGE_SCHEMAS)
 WAIT_ALL_SCHEMAS = (ALL_SCHEMA, EVENT_ALL, CHANGE_ALL, BASIC_ALL)
 CHANGE_JOURNAL_LIMIT = 256 * 1024
@@ -117,11 +118,13 @@ def validate_rename_reference(r):
           "invalid reference file identity")
 
 
-def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False, basic=False):
+def validate_record(r, previous_tick, port=False, *, wait_all=False, events=False, changes=False, basic=False, timed=False):
     fields = PORT_EXTRA if port else ALL_EXTRA if wait_all else EXTRA
     schema = (EVENT_ALL if wait_all else EVENT_ANY) if events else (PORT_SCHEMA if port else ALL_SCHEMA if wait_all else SCHEMA)
     if basic:
         schema = BASIC_ALL if wait_all else BASIC_ANY
+    elif timed:
+        schema = TIMED_ANY
     elif changes:
         schema = CHANGE_ALL if wait_all else CHANGE_ANY
     check(type(r) is dict and r.get("schema") == schema and
@@ -137,7 +140,7 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False, events=Fals
                   "basic notification API required")
         else:
             check(uint(r.get("notify_information_class")) == 2, "extended notification class required")
-    if basic and k == "submit":
+    if (basic or timed) and k == "submit":
         extra.update(("submit_begin_qpc", "submit_return_qpc"))
         lo, hi = (decimal(r[key]) if r.get(key) is not None else None for key in ("submit_begin_qpc", "submit_return_qpc"))
         check(lo != 0 and hi != 0 and (lo is None or hi is None or lo <= hi), "invalid submission timestamps")
@@ -271,7 +274,7 @@ def read_journal_stream(stream, pin, *, port=False, event_lines=None):
             events = not port and schema in EVENT_SCHEMAS
             changes = not port and schema in CHANGE_SCHEMAS
             check(changes or len(raw) <= 128 * 1024, "capture size exceeds schema limit")
-        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS)
+        validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS, timed=schema == TIMED_ANY)
         if events and event_lines is not None:
             event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
                                     byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))

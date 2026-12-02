@@ -28,7 +28,8 @@ def first_plan(stream, child, deadline):
                 schema = plan.get("schema") if isinstance(plan, dict) else None
                 study.IO["validate_record"](plan, 0, port=schema == study.IO["PORT_SCHEMA"],
                                             wait_all=schema in study.IO["WAIT_ALL_SCHEMAS"], events=schema in study.IO["EVENT_SCHEMAS"],
-                                            changes=schema in study.IO["CHANGE_SCHEMAS"], basic=schema in study.IO["BASIC_SCHEMAS"])
+                                            changes=schema in study.IO["CHANGE_SCHEMAS"], basic=schema in study.IO["BASIC_SCHEMAS"],
+                                            timed=schema == study.IO["TIMED_ANY"])
                 if plan["kind"] == "plan" and plan["seq"] == 0:
                     return plan, sha(line)
             except (ValueError, KeyError, TypeError, RecursionError):
@@ -44,14 +45,20 @@ def acquire(args, work, files, exe, pinned, directories, *, sample_hook=None, re
     attempt = dict(state="launch_error", exit_code=None, os_error=None, image_binding=None, process_identity=None)
     sampler = dict(plan_line_sha256=None, binding=None, samples=[], stopped="no_plan", terminal_wait=None)
     basic = getattr(args, "basic_change_witness", False)
-    if basic or getattr(args, "change_witness", False):
+    timed = getattr(args, "timed_change_witness", False)
+    if basic or timed or getattr(args, "change_witness", False):
         mode = ["--basic-change-witness" if basic else "--change-witness"]
+        if timed:
+            check(not basic and not args.wait_all, "timed extended notifications require wait-any")
+            mode = ["--timed-change-witness"]
         if rename_handles:
             mode.extend(("--rename-handles", *map(str, rename_handles)))
         if args.wait_all:
             mode.append("--wait-all")
         if basic:
             schema = study.BASIC_ALL_CAPTURE if args.wait_all else study.BASIC_ANY_CAPTURE
+        elif timed:
+            schema = study.TIMED_ANY_CAPTURE
         else:
             schema = study.CHANGE_ALL_CAPTURE if args.wait_all else study.CHANGE_ANY_CAPTURE
     elif getattr(args, "event_witness", False):
