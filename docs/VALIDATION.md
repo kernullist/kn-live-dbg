@@ -4146,6 +4146,16 @@ from different trials withheld the stack. These runs identify the
 execution context at ReadyThread. The kernel event object and the exact
 routine that signaled it remain open.
 
+The final repeat captured one 24-frame stack in each slot. The successful
+manifest completions preceded ReadyThread by 21 and 16 QPC ticks. In each
+stack, 17 frames mapped to `ntoskrnl.exe` and five to `ntfs.sys`. All
+24 frames had image mappings. None had a PDB identity verified against
+build records at both image boundaries. The two traces wrote 97 and 141
+buffers with zero loss and reproduced the rename caller's PID and TID at
+ReadyThread. The ordering controls also exercised equal QPCs, a completion
+after ReadyThread and a conflict between QPC and record order.
+[Final Windows comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46922431625)
+
 The archived TaskbarLatency comparison also reproduced a single stack
 and two candidates of four and 24 frames at one trigger time. A different
 target TID yielded no independent result. Locally, Windows denied the
