@@ -549,6 +549,8 @@
     <ClInclude Include="IoLifecycleCapture.h" />
     <ClInclude Include="WaitChainCapture.h" />
     <ClInclude Include="WaitMutexObservation.h" />
+    <ClInclude Include="WaitMutexOwners.h" />
+    <ClInclude Include="WaitEvidencePin.h" />
     <ClInclude Include="ImageProof.h" />
     <ClInclude Include="ImageClaimPublication.h" />
     <ClInclude Include="ImageCaptureCollection.h" />

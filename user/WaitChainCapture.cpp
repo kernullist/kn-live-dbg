@@ -2,6 +2,7 @@
 #include "CommandInput.h"
 #include "SnapshotModel.h"
 #include "WaitMutexObservation.h"
+#include "WaitMutexOwners.h"
 
 #include <Windows.h>
 #include <wct.h>
@@ -15,60 +16,25 @@
 
 namespace
 {
-    struct CloseObject { void operator()(void* h) const { CloseHandle(h); } };
     struct CloseSession { void operator()(void* h) const { CloseThreadWaitChainSession(h); } };
-    using Handle = std::unique_ptr<void, CloseObject>;
     using Session = std::unique_ptr<void, CloseSession>;
 
-    struct Signal { DWORD result, error; ULONGLONG tick; };
-    struct Pin
-    {
-        Handle handle;
-        DWORD requested = 0, id = 0, pid = 0, error = 0;
-        ULONGLONG created = 0;
-        const char* failure = nullptr;
-        std::optional<Signal> initial, before, after;
-    };
-
-    std::optional<Signal> Sample(const Pin& pin)
-    {
-        if (pin.failure || !pin.handle) { return {}; }
-        const DWORD result = WaitForSingleObject(pin.handle.get(), 0);
-        const DWORD error = result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
-        return Signal{result, error, GetTickCount64()};
-    }
-
-    Pin OpenPin(DWORD id, bool thread)
-    {
-        Pin p;
-        p.requested = id;
-        p.handle.reset(thread ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id) :
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, id));
-        FILETIME created{}, exited{}, kernel{}, user{};
-        if (!p.handle) { p.failure = "open"; }
-        else if (!(p.id = thread ? GetThreadId(p.handle.get()) : GetProcessId(p.handle.get()))) { p.failure = "id"; }
-        else if (!(p.pid = thread ? GetProcessIdOfThread(p.handle.get()) : p.id)) { p.failure = "owner"; }
-        else if (!(thread ? GetThreadTimes(p.handle.get(), &created, &exited, &kernel, &user) :
-                            GetProcessTimes(p.handle.get(), &created, &exited, &kernel, &user))) { p.failure = "times"; }
-        if (p.failure) { p.error = GetLastError(); }
-        else { p.created = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime; }
-        p.initial = Sample(p);
-        return p;
-    }
-
-    bool Bound(const Pin& p, DWORD pid, uint64_t created, const std::optional<Signal>& signal)
-    {
-        return !p.failure && p.id == p.requested && p.pid == pid && p.created == created &&
-            signal && signal->result == WAIT_TIMEOUT;
-    }
+    using wait_source::Signal;
+    using wait_source::Pin;
+    using wait_source::OpenPin;
+    using wait_source::Bound;
+    using wait_source::Sample;
+    using wait_source::WritePin;
+    using wait_source::WriteSignal;
 
     using wait_mutex::Counter;
     using wait_mutex::WriteTick;
 
-    void WriteSchema(const char* source, const wait_mutex::Capture* observation)
+    void WriteSchema(const char* source, const wait_mutex::Capture* observation, const wait_owners::History* owners)
     {
         std::cout << "{\"schema\":\"";
-        if (observation) { std::cout << "kn.retained_mutex_waits.v1\",\"wct_schema\":\""; }
+        if (owners) { std::cout << "kn.mutex_owner_waits.v1\",\"wct_schema\":\""; }
+        else if (observation) { std::cout << "kn.retained_mutex_waits.v1\",\"wct_schema\":\""; }
         std::cout << source << '"';
     }
 
@@ -97,28 +63,6 @@ namespace
             q.retained = (std::min)(q.count, static_cast<DWORD>(q.nodes.size()));
         }
         return q;
-    }
-
-    void WriteSignal(const std::optional<Signal>& s)
-    {
-        if (!s) { std::cout << "null"; return; }
-        std::cout << "{\"tick\":" << s->tick << ",\"result\":" << s->result << ",\"error\":"
-                  << (s->result == WAIT_FAILED ? std::to_string(s->error) : "null") << '}';
-    }
-
-    void WritePin(const Pin& p)
-    {
-        std::cout << "{\"requested\":" << p.requested << ",\"id\":" << p.id << ",\"pid\":" << p.pid
-                  << ",\"created\":\"" << p.created << "\",\"failure\":";
-        if (p.failure) { std::cout << '"' << p.failure << '"'; }
-        else { std::cout << "null"; }
-        std::cout << ",\"error\":" << (p.failure ? std::to_string(p.error) : "null") << ",\"initial\":";
-        WriteSignal(p.initial);
-        std::cout << ",\"before\":";
-        WriteSignal(p.before);
-        std::cout << ",\"after\":";
-        WriteSignal(p.after);
-        std::cout << '}';
     }
 
     void WriteQuery(const std::optional<Query>& query)
@@ -188,9 +132,10 @@ namespace
             return session && Bound(process, pid, pc, process.before) && Bound(threads.front(), pid, tc, threads.front().before);
         }
 
-        void Write(const std::optional<Query>& query, wait_mutex::Capture* observation = nullptr) const
+        void Write(const std::optional<Query>& query, wait_mutex::Capture* observation = nullptr,
+            wait_owners::History* owners = nullptr) const
         {
-            WriteSchema("kn.wait_chain.v1", observation);
+            WriteSchema("kn.wait_chain.v1", observation, owners);
             std::cout << ",\"source\":\"windows_wct\",\"clock\":\"GetTickCount64_ms\",\"flags\":0"
                       << ",\"node_limit\":" << WCT_MAX_NODE_COUNT << ",\"requested\":{\"pid\":" << pid << ",\"process_created\":\"" << pc
                       << "\",\"tid\":" << tid << ",\"thread_created\":\"" << tc << "\"},\"process\":";
@@ -205,6 +150,7 @@ namespace
             std::cout << ",\"query\":";
             WriteQuery(query);
             if (observation) { observation->Observe(query); observation->WriteAndClose(); }
+            if (owners) { owners->WriteAndClose(); }
             std::cout << '}';
         }
     };
@@ -308,14 +254,14 @@ namespace
     }
 
     int WriteSeries(std::array<Source, 2>& sources, DWORD count, DWORD pauseMs, const std::wstring& witnessId,
-        const wait_mutex::Collector& collector, wait_mutex::Capture* observation)
+        const wait_mutex::Collector& collector, wait_mutex::Capture* observation, wait_owners::History* owners)
     {
         std::optional<DWORD> session;
         if (!witnessId.empty())
         {
             DWORD id = 0;
             if (ProcessIdToSessionId(collector.pid, &id)) { session = id; }
-            WriteSchema("kn.wait_process_series.v2", observation);
+            WriteSchema("kn.wait_process_series.v2", observation, owners);
             std::cout << ",\"witness_id\":\"";
             WriteAscii(witnessId);
             std::cout << "\",\"session_id\":" << (session ? std::to_string(*session) : "null") << ",\"boot_id\":";
@@ -324,7 +270,7 @@ namespace
         else
         {
             const char* schema = sources[0].pid == sources[1].pid ? "kn.wait_series.v1" : "kn.wait_process_series.v1";
-            WriteSchema(schema, observation);
+            WriteSchema(schema, observation, owners);
         }
         std::cout << ",\"planned_rounds\":" << count << ",\"pause_ms\":" << pauseMs
                   << ",\"collector\":{\"pid\":" << collector.pid << ",\"created\":";
@@ -349,12 +295,14 @@ namespace
             }
             else { std::cout << "null"; }
 
+            if (owners) { owners->Before(); }
             for (auto& source : sources) { source.Fence(&Pin::before); }
             std::array<std::optional<Query>, 2> results;
             const auto begin = Counter();
             const Dispatch dispatch = ReadPair(sources, results);
             const auto end = Counter();
             for (auto& source : sources) { source.Fence(&Pin::after); }
+            if (owners) { owners->After(begin, end); }
 
             std::cout << ",\"begin_qpc\":";
             WriteTick(begin);
@@ -395,6 +343,7 @@ namespace
         }
         std::cout << ']';
         if (observation) { observation->WriteAndClose(); }
+        if (owners) { owners->WriteAndClose(); }
         std::cout << "}\n" << std::flush;
         return std::cout ? 0 : 1;
     }
@@ -407,18 +356,30 @@ namespace
 
 int RunWaitChainCapture(const std::vector<std::wstring>& input)
 {
-    const auto extra = std::find(input.begin(), input.end(), L"--retain-mutex");
+    const auto extra = std::find_if(input.begin(), input.end(), [](const std::wstring& arg) {
+        return arg == L"--retain-mutex" || arg == L"--sample-mutex-owners" || arg == L"--inherited-mutex";
+    });
     const std::vector<std::wstring> args(input.begin(), extra);
     std::vector<std::wstring> names;
-    for (auto it = extra; it != input.end();)
+    std::vector<wait_owners::Selection> selections;
+    const bool sampleOwners = extra != input.end() && *extra == L"--sample-mutex-owners";
+    auto it = extra;
+    if (sampleOwners && ++it == input.end()) { std::cerr << "select at least one mutex to sample\n"; return 2; }
+    while (it != input.end())
     {
-        if (*it++ != L"--retain-mutex" || it == input.end() || it->empty() || it->size() > MAX_PATH ||
-            names.size() == WCT_MAX_NODE_COUNT)
+        const auto& option = *it++;
+        if (it == input.end() || selections.size() >= WCT_MAX_NODE_COUNT)
+        { std::cerr << "expected up to 16 mutex selections with operands\n"; return 2; }
+        if (option == L"--retain-mutex" && !it->empty() && it->size() <= MAX_PATH)
         {
-            std::cerr << "expected --retain-mutex <existing Win32 mutex name> for each selection\n";
-            return 2;
+            selections.push_back({names.size(), nullptr});
+            names.push_back(*it++);
+            continue;
         }
-        names.push_back(*it++);
+        uint64_t value = 0;
+        if (sampleOwners && option == L"--inherited-mutex" && Decimal(*it++, INTPTR_MAX, &value))
+        { selections.push_back({std::nullopt, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(value))}); continue; }
+        std::cerr << "invalid mutex selection\n"; return 2;
     }
     const bool witnessed = args.size() == 13 && args[11] == L"--witness-id";
     const bool otherProcess = (args.size() == 11 || witnessed) && args[4] == L"--corroborate-process";
@@ -438,26 +399,32 @@ int RunWaitChainCapture(const std::vector<std::wstring>& input)
                      " <peer-tid> <peer-thread-creation-filetime> <rounds 2..8> <pause-ms 1..5000>"
                      " [--witness-id <nonzero 32-digit lowercase hex ID>]\n"
                      "       append --retain-mutex <existing Win32 name> to any form (up to 16 names)\n";
+        std::cerr << "       or append --sample-mutex-owners with --retain-mutex <name> or --inherited-mutex <decimal child handle>\n";
         return 2;
     }
     std::optional<wait_mutex::Collector> collector;
-    if (series || !names.empty()) { collector.emplace(witnessed || !names.empty()); }
+    if (series || !selections.empty()) { collector.emplace(witnessed || !selections.empty()); }
     std::optional<wait_mutex::Capture> observer;
     if (!names.empty()) { observer.emplace(*collector, names); }
     auto* observation = observer ? &*observer : nullptr;
+    std::optional<wait_owners::History> history;
+    if (sampleOwners) { history.emplace(*collector, selections, observation); }
+    auto* owners = history ? &*history : nullptr;
     Source first(static_cast<DWORD>(pid), pc, static_cast<DWORD>(tid), tc);
     if (series)
     {
         std::array<Source, 2> sources{std::move(first), Source(static_cast<DWORD>(otherProcess ? peerPid : pid),
             otherProcess ? peerPc : pc, static_cast<DWORD>(peer), peerTime)};
         return WriteSeries(sources, static_cast<DWORD>(count), static_cast<DWORD>(pause),
-            witnessed ? args[12] : L"", *collector, observation);
+            witnessed ? args[12] : L"", *collector, observation, owners);
     }
+    if (owners) { owners->Before(); }
     first.Fence(&Pin::before);
     std::optional<Query> query;
-    if (first.Eligible()) { query = ReadChain(first.session.get(), first.tid, observation != nullptr); }
+    if (first.Eligible()) { query = ReadChain(first.session.get(), first.tid, observation || owners); }
     first.Fence(&Pin::after);
-    first.Write(query, observation);
+    if (owners) { owners->After(query ? query->beginQpc : std::nullopt, query ? query->endQpc : std::nullopt); }
+    first.Write(query, observation, owners);
     std::cout << '\n' << std::flush;
     return std::cout ? 0 : 1;
 }

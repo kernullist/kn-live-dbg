@@ -53,11 +53,14 @@ def child(participants):
     ids, outcomes = [None] * participants, [None] * participants
     ready = threading.Barrier(participants + 1, timeout=10)
     phase = threading.Event()
+    retire = threading.Event()
     command = []
 
     def control():
         command.append(sys.stdin.readline().strip())
         phase.set()
+        if sys.stdin.readline().strip() in ("finish", ""):
+            retire.set()
 
     def work(i):
         ids[i] = [threading.get_native_id(), creation(True)]
@@ -66,10 +69,18 @@ def child(participants):
         try:
             ready.wait()
             last = i == participants - 1
-            if last and (not phase.wait(35) or command != ["cycle"]):
+            if last and (not phase.wait(90) or command != ["cycle"]):
                 return
             following = locks[(i + 1) % participants]
-            outcomes[i] = wait(following, 6000 if last else 50000)
+            if last:
+                # Keep owning our original mutex across finite waits until the collector has observed the ring.
+                deadline = time.monotonic() + 90
+                while True:
+                    outcomes[i] = wait(following, 2000)
+                    if outcomes[i] != WAIT_TIMEOUT or retire.is_set() or time.monotonic() >= deadline:
+                        break
+            else:
+                outcomes[i] = wait(following, 180000)
             if outcomes[i] == 0 and not release(following):
                 raise c.WinError(c.get_last_error())
         finally:
@@ -127,23 +138,40 @@ def series_args(exe, target, count, delay, *, peer_generation=None):
                              "--corroborate", right[0], peer_generation or right[1], count, delay)]
 
 
-def observed_transition(exe, target, fixture):
-    # Change the target only after the collector flushes its first complete round.
-    with subprocess.Popen(series_args(exe, target, 4, 150), stdout=subprocess.PIPE, stderr=subprocess.PIPE) as collector:
+def observed_transition(exe, target, fixture, *, retiring=False):
+    count, delay = (8, 1100) if retiring else (4, 150)
+    with subprocess.Popen(series_args(exe, target, count, delay), stdout=subprocess.PIPE, stderr=subprocess.PIPE) as collector:
         try:
             lines = queue.Queue()
             def read_prefix():
-                lines.put((collector.stdout.readline(), collector.stdout.readline()))
+                prefix = [collector.stdout.readline()]
+                try:
+                    for _ in range(count):
+                        chunk = collector.stdout.readline()
+                        row = json.loads(chunk.lstrip(b","))
+                        prefix.append(chunk)
+                        queries = [v["receipt"]["query"] for v in row["views"]]
+                        if retiring:
+                            if all(q and q["ok"] and q["cycle"] for q in queries):
+                                break
+                        else:
+                            assert all(q and q["ok"] and not q["cycle"] for q in queries)
+                            break
+                    else:
+                        raise AssertionError("no live mutex cycle observed before fixture retirement")
+                    lines.put(b"".join(prefix))
+                except (ValueError, KeyError, AssertionError) as error:
+                    lines.put(error)
             threading.Thread(target=read_prefix, daemon=True).start()
-            header, first = lines.get(timeout=10)
-            initial = json.loads(header + first + b"]}")
-            assert not any(v["receipt"]["query"]["cycle"] for v in initial["rounds"][0]["views"])
-            fixture.stdin.write(b"cycle\n")
+            prefix = lines.get(timeout=30)
+            if isinstance(prefix, Exception):
+                raise prefix
+            fixture.stdin.write(b"finish\n" if retiring else b"cycle\n")
             fixture.stdin.flush()
             tail, err = collector.communicate(timeout=12)
             if collector.returncode:
                 raise AssertionError(f"transition capture failed: {err[-300:]!r}")
-            return header + first + tail
+            return prefix + tail
         finally:
             if collector.poll() is None:
                 collector.kill()
@@ -169,7 +197,10 @@ def acquire(exe, participants):
             if participants == 2:
                 wrong_peer = str(int(target["threads"][1][1]) + 1)
                 raw["single_series"] = run(series_args(exe, target, 2, 25, peer_generation=wrong_peer))
-                raw["exit_series"] = run(series_args(exe, target, 8, 1100))
+                raw["exit_series"] = observed_transition(exe, target, p, retiring=True)
+            else:
+                p.stdin.write(b"finish\n")
+                p.stdin.flush()
             out, err = p.communicate(timeout=12)
             if p.returncode or json.loads(out) != [0] * (participants - 1) + [WAIT_TIMEOUT]:
                 raise AssertionError(f"fixture outcomes differ: {p.returncode}, {out[:100]!r}, {err[-300:]!r}")

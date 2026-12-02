@@ -1610,6 +1610,37 @@ the observation within this capture. The name may refer to a new object
 in a later capture. Time between queries, application wait results and
 continuous ownership remain open. [Capture and replay](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex)
 
+### Mutex owner observations around WCT
+
+`--sample-mutex-owners` takes Windows Process Snapshotting (PSS) handle
+snapshots of the collector itself before and after each WCT round. The
+collector retains only the selected entries. A named selection opens a
+second handle with `SYNCHRONIZE | MUTEX_MODIFY_STATE` and compares it
+with the original retained handle. An inherited selection duplicates
+an explicitly supplied, inheritable handle within the collector, with
+the same access, and compares the two handles. The snapshot reader uses
+the mutex type and type-specific flags before reading the owner IDs or
+abandonment flag. Holding a mutex handle extends its lifetime. The
+collector never acquires it. [PSS handle fields](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ns-processsnapshot-pss_handle_entry) · [PSS capture flags](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags)
+
+Each sample starts with a discovery snapshot. The controller opens
+limited-query process and thread handles for the reported owners, then
+checks their generations and liveness around a second snapshot. Replay
+checks the original handle signals against the snapshot's millisecond
+bracket and orders the snapshots and WCT queries by performance counter.
+Missing type data, a partial handle walk, a failed close or an owner
+whose generation could not be bound remains visible in the report.
+An inherited slot identifies the selected local object during this
+receipt. The parent application's provenance requires separate evidence.
+
+Two different qualified states for the same slot establish at least one
+change. Its outer interval starts at the beginning of the earlier
+sample and ends at the end of the later sample. Intermediate owners,
+the exact change time and uninterrupted ownership remain unknown.
+A retained name can connect a WCT sighting to the PSS samples around
+it. Even if two objects have the same owner, an unnamed WCT node
+provides no object identity for that comparison. [Command and output](COMMAND_REFERENCE.md#sample-mutex-owners-around-a-wait-query)
+
 ### Cooperative mutex lifetimes
 
 A cooperative acquisition retains two newly created local mutexes until

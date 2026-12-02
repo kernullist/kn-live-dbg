@@ -7,6 +7,42 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Mutex ownership changes on Windows
+
+On Windows build 28000 the x64 Release controller observed one named
+mutex and one inherited unnamed mutex across five WCT rounds. A parent
+and a separate child exercised the following sequence. The test changed
+state only after receiving a complete round from the collector.
+
+| Round | Owner or state reported for both objects | Independent application evidence |
+| --- | --- | --- |
+| 1 | Parent thread | Parent created both mutexes with initial ownership |
+| 2 | Same parent thread | Between rounds the child acquired and released both objects and the parent reacquired both |
+| 3 | Child thread | Both child wait calls returned success |
+| 4 | Abandoned, no current owner | The child exited while holding both mutexes |
+| 5 | Parent thread | Both parent waits returned `WAIT_ABANDONED` |
+
+The ten before/after samples produced 20 slot observations. Sixteen
+identified an owner generation. The six reported state changes each
+have an outer time interval bounded by original samples. The handoff
+between rounds 1 and 2 was visible only to the applications.
+
+In a separate two-process wait, the WCT owner agreed with the PSS
+samples on both sides of each of three queries. A single-root capture
+preserved the unknown WCT owner alongside the independently observed
+PSS owner. A shared owner did not associate an inherited unnamed mutex
+with the named wait. A synchronization-only inherited handle, an event
+and a missing handle exercised unavailable type and identity evidence.
+When the test allowed only synchronization access on a live named mutex,
+the PSS open returned Win32 error 5. Both ordinary and augmented WCT
+returned just the waiting thread. Before the access change the ordinary
+capture identified the mutex. At the command limit, 16 threads held
+16 inherited mutexes across eight rounds. Replay verified all 256 owner
+observations. Closing the output pipe after the first complete round
+released the collector's named handles. The previous and current readers
+produced 123 byte-identical reports for 41 archived receipts across five schemas.
+[Windows regression](../tools/test-mutex-owner-history.py) · [Capture and replay](COMMAND_REFERENCE.md#sample-mutex-owners-around-a-wait-query)
+
 ## Observing an existing named mutex on Windows
 
 On 2026-12-02 the x64 Release controller ran on Windows build 28000.

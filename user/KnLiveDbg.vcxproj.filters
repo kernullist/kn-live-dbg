@@ -663,6 +663,12 @@
     <ClInclude Include="WaitMutexObservation.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WaitMutexOwners.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="WaitEvidencePin.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DumpAnalyzer.h">
       <Filter>Header Files</Filter>
     </ClInclude>

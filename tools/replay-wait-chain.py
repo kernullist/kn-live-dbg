@@ -22,6 +22,7 @@ WITNESSED_SERIES = "kn.wait_process_series.v2"
 PROCESS_SCHEMAS = (PROCESS_SERIES, WITNESSED_SERIES)
 SERIES_SCHEMAS = ("kn.wait_series.v1", *PROCESS_SCHEMAS)
 RETAINED_MUTEX = "kn.retained_mutex_waits.v1"
+MUTEX_OWNERS = "kn.mutex_owner_waits.v1"
 
 
 def check(ok, reason):
@@ -939,6 +940,7 @@ PROCESS_HYPOTHESES = (
 )
 SINGLE_CAPTURE_LIMIT = 64 * 1024
 CAPTURE_LIMIT = 512 * 1024
+OWNER_CAPTURE_LIMIT = 1024 * 1024
 PROPOSAL_LIMIT = 32 * 1024
 MAX_VIEWS = 16
 MAX_CITATIONS = 32
@@ -1054,11 +1056,15 @@ def recorded_view_count(capture):
 
 
 def mutex_source(capture):
-    check(capture.get("wct_schema") in ("kn.wait_chain.v1", *SERIES_SCHEMAS) and "mutex_observation" in capture,
-          "missing retained mutex source")
+    check(capture.get("wct_schema") in ("kn.wait_chain.v1", *SERIES_SCHEMAS), "missing underlying WCT source")
     base = capture.copy()
     base["schema"] = base.pop("wct_schema")
-    del base["mutex_observation"]
+    if capture["schema"] == MUTEX_OWNERS:
+        check("owner_observation" in base, "missing mutex owner samples")
+        del base["owner_observation"]
+    else:
+        check("mutex_observation" in base, "missing retained mutex source")
+    base.pop("mutex_observation", None)
     return base
 
 
@@ -1230,9 +1236,260 @@ def retained_mutex_assessment(capture, base, wct, digest):
                 continuous_ownership_established=False, deadlock_established=False)
 
 
+def owner_selections(history, capture, named):
+    rows = history["selections"]
+    check(type(rows) is list and 1 <= len(rows) <= LIMIT, "invalid owner selection count")
+    name_slots = []
+    valid = []
+    for row in rows:
+        fields(row, "source name_slot input input_win32 open_win32 compare_win32 same_object close_win32")
+        kind, state = row["source"], row["input"]
+        opened, compared, same, closed = (row[k] for k in ("open_win32", "compare_win32", "same_object", "close_win32"))
+        if kind == "win32_name":
+            slot = uint(row["name_slot"])
+            check(named and slot == len(name_slots) and slot < len(named["objects"]), "incorrect owner name slot")
+            name_slots.append(slot)
+            available = capture["mutex_observation"]["objects"][slot]["open_win32"] == 0
+            check(row["input_win32"] is None and state == ("ready" if available else "name_unavailable"), "wrong name admission")
+        else:
+            check(kind == "inherited" and row["name_slot"] is None, "unknown owner handle source")
+            error = row["input_win32"]
+            if state == "standard_handle":
+                check(error is None, "standard input handle was queried")
+            else:
+                uint(error)
+                check((error > 0 and state == "input_query_failed") or
+                      (error == 0 and state in ("ready", "not_inheritable")), "wrong inherited handle admission")
+        if state != "ready":
+            check(all(x is None for x in (opened, compared, same, closed)), "unadmitted owner handle was used")
+        elif uint(opened) != 0:
+            check(all(x is None for x in (compared, same, closed)), "unopened owner handle was used")
+        else:
+            uint(compared)
+            uint(closed)
+            check(type(same) is bool or (same is None and compared == 127), "invalid owner handle comparison")
+            check(same is not True or compared == 0, "equal owner handle has an error")
+        usable = same is True and closed == 0
+        if kind == "win32_name":
+            usable &= named["objects"][slot]["state"] in ("retained", "outside_wct_name_bound", "name_unavailable")
+        valid.append(usable)
+    check(len(name_slots) == (len(named["objects"]) if named else 0), "incomplete owner name roster")
+    return valid
+
+
+def pss_snapshot(row, selections):
+    fields(row, "begin_qpc end_qpc start_ms end_ms capture_win32 marker_win32 walk_win32 marker_free_win32 snapshot_free_win32 entries")
+    check(uint(row["start_ms"], U64) <= uint(row["end_ms"], U64), "reversed PSS millisecond bracket")
+    capture, marker, walk, mfree, sfree = (row[k] for k in (
+        "capture_win32", "marker_win32", "walk_win32", "marker_free_win32", "snapshot_free_win32"))
+    if uint(capture):
+        check(all(x is None for x in (marker, walk, mfree, sfree)), "PSS used a failed snapshot")
+    else:
+        uint(sfree)
+        if uint(marker):
+            check(walk is None and mfree is None, "PSS walked without a marker")
+        else:
+            uint(walk)
+            uint(mfree)
+    entries = row["entries"]
+    check(type(entries) is list and len(entries) == len(selections), "PSS selected handle roster differs")
+    for selection, entry in zip(selections, entries):
+        if entry is None:
+            continue
+        check(selection["same_object"] is True and walk is not None, "PSS entry without the selected handle")
+        fields(entry, "pss_flags pss_type capture_filetime mutant")
+        flags, kind = uint(entry["pss_flags"]), uint(entry["pss_type"])
+        creation(entry["capture_filetime"])
+        m = entry["mutant"]
+        if kind == 3 and flags & 9 == 9:  # PSS_OBJECT_TYPE_MUTANT, HAVE_TYPE and HAVE_TYPE_SPECIFIC_INFORMATION
+            fields(m, "owner_pid owner_tid abandoned")
+            uint(m["owner_pid"])
+            uint(m["owner_tid"])
+            check(type(m["abandoned"]) is bool, "invalid PSS abandoned flag")
+        else:
+            check(m is None, "PSS owner without type-specific mutex data")
+    return walk == 259 and mfree == 0 and sfree == 0  # ERROR_NO_MORE_ITEMS ends a complete walk.
+
+
+def pss_owner_sample(raw, selections, valid, clock_ok, pointer):
+    fields(raw, "discovery actors observation")
+    discovery, observed = raw["discovery"], raw["observation"]
+    discovered = pss_snapshot(discovery, selections)
+    complete = pss_snapshot(observed, selections)
+    check(discovery["end_ms"] <= observed["start_ms"], "PSS owner discovery followed its observation")
+    expected = []
+    for entry in discovery["entries"]:
+        m = entry and entry["mutant"]
+        if m and m["owner_pid"] and m["owner_tid"]:
+            expected.append((m["owner_pid"], m["owner_tid"]))
+    expected = list(dict.fromkeys(expected))
+    actors = raw["actors"]
+    check(type(actors) is list and len(actors) == len(expected), "PSS discovery and owner pins differ")
+    bindings = {}
+    for i, (actor, key) in enumerate(zip(actors, expected)):
+        fields(actor, "process thread")
+        p, t = actor["process"], actor["thread"]
+        pin(p)
+        pin(t)
+        check((p["requested"], t["requested"]) == key, "PSS owner pin targets another ID")
+        for h in (p, t):
+            if h["failure"] is None:
+                check(discovery["end_ms"] <= h["initial"]["tick"] <= h["before"]["tick"] <= observed["start_ms"] and
+                      observed["end_ms"] <= h["after"]["tick"], "owner generation checks do not bracket its PSS snapshot")
+        if all(bound(h, key[0], h["created"], e) for h in (p, t) for e in ("initial", "before", "after")):
+            bindings[key] = dict(pid=key[0], process_created=p["created"], tid=key[1], thread_created=t["created"]), i
+    ticks = [qpc(s[k]) for s in (discovery, observed) for k in ("begin_qpc", "end_qpc")]
+    rows = []
+    for slot, entry in enumerate(observed["entries"]):
+        m = entry and entry["mutant"]
+        owner = None
+        evidence = [f"/owner_observation/selections/{slot}", f"{pointer}/discovery",
+                    f"{pointer}/observation", f"{pointer}/observation/entries/{slot}",
+                    "/owner_observation/held_from_qpc", "/owner_observation/held_through_qpc",
+                    "/owner_observation/boot_id", "/owner_observation/collector_pid",
+                    "/owner_observation/collector_created", "/owner_observation/qpc_hz"]
+        name_slot = selections[slot]["name_slot"]
+        if name_slot is not None:
+            evidence.append(f"/mutex_observation/objects/{name_slot}")
+        if not valid[slot]:
+            state = "object_binding_unavailable"
+        elif not clock_ok or None in ticks:
+            state = "observer_identity_or_clock_unavailable"
+        elif not (discovered and complete):
+            state = "snapshot_incomplete"
+        elif m is None:
+            state = "mutex_type_data_unavailable"
+        elif m["owner_pid"] == 0 and m["owner_tid"] == 0:
+            state = "abandoned_reported" if m["abandoned"] else "no_owner_reported"
+        elif m["abandoned"] or not (m["owner_pid"] and m["owner_tid"]):
+            state = "inconsistent_owner_fields"
+        elif (m["owner_pid"], m["owner_tid"]) not in bindings:
+            state = "owner_generation_unavailable"
+        else:
+            state = "owned"
+            owner, i = bindings[m["owner_pid"], m["owner_tid"]]
+            evidence.append(f"{pointer}/actors/{i}")
+        rows.append(dict(slot=slot, state=state, owner=owner, evidence=evidence))
+    return dict(sample_qpc=[observed["begin_qpc"], observed["end_qpc"]], slots=rows), ticks
+
+
+def mutex_owner_history(capture, base, named):
+    h = capture["owner_observation"]
+    fields(h, "boot_id collector_pid collector_created qpc_hz held_from_qpc held_through_qpc selections rounds")
+    boot, pid, created, hz = (h[k] for k in ("boot_id", "collector_pid", "collector_created", "qpc_hz"))
+    check(boot is None or (type(boot) is str and re.fullmatch(r"[0-9a-f]{32}", boot) and boot != "0" * 32),
+          "invalid PSS observer boot")
+    check(uint(pid) and (created is None or creation(created)) and (hz is None or qpc(hz) > 0), "invalid PSS observer")
+    single = base["schema"] == "kn.wait_chain.v1"
+    if not single:
+        check((pid, created, hz) == (base["collector"]["pid"], base["collector"]["created"], base["qpc_hz"]),
+              "different PSS and WCT observers")
+        check("boot_id" not in base or boot == base["boot_id"], "different PSS and WCT boots")
+    if named:
+        same = capture["mutex_observation"]
+        check(all(same[k] == h[k] for k in ("boot_id", "collector_pid", "collector_created", "qpc_hz")),
+              "different PSS and retained mutex observers")
+    valid = owner_selections(h, capture, named)
+    rounds, selections = h["rounds"], h["selections"]
+    check(type(rounds) is list and len(rounds) == (1 if single else len(base["rounds"])), "wrong PSS round count")
+    start, end = qpc(h["held_from_qpc"]), qpc(h["held_through_qpc"])
+    clock_ok = None not in (boot, created, hz, start, end)
+    clock = [qpc(capture["mutex_observation"]["held_from_qpc"])] if named else []
+    clock.append(start)
+    samples, changes = [], []
+    prior = {}
+    last_ms = 0
+    for i, r in enumerate(rounds):
+        fields(r, "before wct_begin_qpc wct_end_qpc after")
+        wct_clock = (r["wct_begin_qpc"], r["wct_end_qpc"])
+        if not single:
+            wct_round = base["rounds"][i]
+            check(wct_clock == (wct_round["begin_qpc"], wct_round["end_qpc"]), "PSS brackets a different WCT round")
+        elif base["query"] is None:
+            check(wct_clock == (None, None), "PSS brackets an unissued single query")
+        elif named:
+            q = capture["mutex_observation"]["queries"][0]
+            check(wct_clock == (q["begin_qpc"], q["end_qpc"]), "inconsistent single WCT timing")
+        for phase in ("before", "after"):
+            if phase == "after":
+                clock.extend(qpc(t) for t in wct_clock)
+            where = f"/owner_observation/rounds/{i}/{phase}"
+            sample, ticks = pss_owner_sample(r[phase], selections, valid, clock_ok, where)
+            part = r[phase]
+            check(last_ms <= part["discovery"]["start_ms"], "PSS owner samples out of chronological order")
+            last_ms = max([part["observation"]["end_ms"]] + [h["after"]["tick"] for actor in part["actors"]
+                          for h in (actor["process"], actor["thread"]) if h["after"] is not None])
+            if phase == "before":
+                before_fenced_ms = last_ms
+            clock.extend(ticks)
+            sample.update(round=i, phase=phase)
+            for row in sample["slots"]:
+                key, state = row["slot"], row["state"]
+                if state not in ("owned", "no_owner_reported", "abandoned_reported"):
+                    continue
+                previous = prior.get(key)
+                if previous is not None:
+                    a = samples[previous]
+                    old = a["slots"][key]
+                    if ((old["state"], old["owner"]) != (state, row["owner"]) and
+                            int(a["sample_qpc"][1]) < int(sample["sample_qpc"][0])):
+                        changes.append(dict(slot=key, earlier_sample=previous, later_sample=len(samples),
+                                            outer_qpc=[a["sample_qpc"][0], sample["sample_qpc"][1]],
+                                            evidence=list(dict.fromkeys(old["evidence"] + row["evidence"]))))
+                prior[key] = len(samples)
+            samples.append(sample)
+        receipts = [base] if single else [v["receipt"] for v in base["rounds"][i]["views"]]
+        for receipt in receipts:
+            q = receipt["query"]
+            if q is not None:
+                check(before_fenced_ms <= q["start"] <= q["end"] <= r["after"]["discovery"]["start_ms"],
+                      "PSS millisecond observations do not bracket the WCT query")
+    if named:
+        clock.append(qpc(capture["mutex_observation"]["held_through_qpc"]))
+    clock.append(end)
+    known = [x for x in clock if x is not None]
+    check(known == sorted(known), "PSS snapshots are outside the held or WCT interval")
+    comparisons = []
+    for sight in named["sightings"] if named else ():
+        ri = 0 if single else sight["query_index"] // 2
+        for slot, obj in enumerate(selections):
+            if obj["name_slot"] not in sight["retained_slots"]:
+                continue
+            left, right = [s["slots"][slot] for s in samples[2 * ri:2 * ri + 2]]
+            bracket = [samples[2 * ri]["sample_qpc"][1], *sight["query_qpc"], samples[2 * ri + 1]["sample_qpc"][0]]
+            ordered = [qpc(t) for t in bracket if t is not None]
+            check(ordered == sorted(ordered), "PSS samples do not bracket the actual WCT query")
+            relation = "owner_sample_unavailable"
+            if left["state"] == right["state"] == "owned":
+                if left["owner"] != right["owner"]:
+                    relation = "different_owners_around_query"
+                elif sight["observed_owner"] is None:
+                    relation = "same_sampled_owner_wct_owner_unbound"
+                elif left["owner"] == sight["observed_owner"]:
+                    relation = "same_owner_at_three_observations"
+                else:
+                    relation = "wct_owner_differs_from_both_samples"
+            comparisons.append(dict(slot=slot, query_index=sight["query_index"], mutex_node=sight["mutex_node"], relation=relation,
+                                    evidence=list(dict.fromkeys(left["evidence"] + sight["evidence"] + right["evidence"]))))
+    owned = sum(item["state"] == "owned" for sample in samples for item in sample["slots"])
+    return dict(samples=samples, changes=changes, wct_comparisons=comparisons,
+                coverage=dict(selections=len(selections), samples=len(samples), slot_samples=len(samples) * len(selections),
+                              generation_bound_owners=owned, observed_state_changes=len(changes), named_wct_comparisons=len(comparisons)),
+                continuous_ownership_established=False, direct_transfer_established=False, exact_change_time_established=False)
+
+
+def mutex_assessment(capture, base, wct, digest):
+    named = retained_mutex_assessment(capture, base, wct, digest) if "mutex_observation" in capture else None
+    if capture["schema"] == RETAINED_MUTEX:
+        return named
+    result = dict(named) if named else dict(wct=wct, receipt_sha256=digest, deadlock_established=False, collector_authenticated=False)
+    result.update(schema="kn.mutex_owner_assessment.v1", owner_history=mutex_owner_history(capture, base, named))
+    return result
+
+
 def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None):
     original = capture
-    retained = type(capture) is dict and capture.get("schema") == RETAINED_MUTEX
+    retained = type(capture) is dict and capture.get("schema") in (RETAINED_MUTEX, MUTEX_OWNERS)
     if retained:
         capture = mutex_source(capture)
     required = recorded_view_count(capture)
@@ -1250,6 +1507,8 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
     if proposal is not None:
         check(proposal["target"] == target, "proposal targets another process or thread generation")
     limit = SINGLE_CAPTURE_LIMIT if not retained and capture["schema"] == "kn.wait_chain.v1" else CAPTURE_LIMIT
+    if original["schema"] == MUTEX_OWNERS:
+        limit = OWNER_CAPTURE_LIMIT
     plan = dict(goal="check_competing_wait_explanations_for_the_primary_thread", allowed_source=original["schema"],
                 operation="replay_retained_wct", hypotheses=claim_names,
                 stop_conditions=["view_budget_exceeded", "pinned_source_exhausted", "proposal_not_verified"], max_capture_bytes=limit,
@@ -1263,7 +1522,11 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
         return report
     assessment = assessment_for(capture, digest, message_waits=policy != INVESTIGATION_POLICY)
     if retained:
-        report["retained_mutex_coverage"] = retained_mutex_assessment(original, capture, assessment, digest)["coverage"]
+        augmented = mutex_assessment(original, capture, assessment, digest)
+        if "sightings" in augmented:
+            report["retained_mutex_coverage"] = augmented["coverage"]
+        if "owner_history" in augmented:
+            report["owner_coverage"] = augmented["owner_history"]["coverage"]
     diagnosis = diagnose(capture, assessment)
     check(target == diagnosis["primary"], "unresolved primary identity")
     facts = bound_facts(original, diagnosis)
@@ -1287,10 +1550,12 @@ def unique_object(pairs):
 
 def read_capture(stream, digest):
     check(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid SHA-256")
-    raw = stream.read(CAPTURE_LIMIT + 1)
-    check(len(raw) <= CAPTURE_LIMIT and hashlib.sha256(raw).hexdigest() == digest, "capture size or SHA-256 mismatch")
+    raw = stream.read(OWNER_CAPTURE_LIMIT + 1)
+    check(len(raw) <= OWNER_CAPTURE_LIMIT and hashlib.sha256(raw).hexdigest() == digest, "capture size or SHA-256 mismatch")
     capture = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
-    check((type(capture) is dict and capture.get("schema") in (*SERIES_SCHEMAS, RETAINED_MUTEX)) or len(raw) <= SINGLE_CAPTURE_LIMIT,
+    tagged = capture.get("schema") if type(capture) is dict else None
+    check(tagged == MUTEX_OWNERS or len(raw) <= CAPTURE_LIMIT, "capture size limit exceeded")
+    check(tagged in (*SERIES_SCHEMAS, RETAINED_MUTEX, MUTEX_OWNERS) or len(raw) <= SINGLE_CAPTURE_LIMIT,
           "single capture size limit exceeded")
     return capture, len(raw)
 
@@ -1302,10 +1567,10 @@ def assessment_for(capture, digest, *, message_waits=True):
 
 def replay_stream(stream, digest, explain):
     capture, _ = read_capture(stream, digest)
-    if type(capture) is dict and capture.get("schema") == RETAINED_MUTEX:
+    if type(capture) is dict and capture.get("schema") in (RETAINED_MUTEX, MUTEX_OWNERS):
         base = mutex_source(capture)
         wct = assessment_for(base, digest)
-        report = retained_mutex_assessment(capture, base, wct, digest)
+        report = mutex_assessment(capture, base, wct, digest)
         if explain:
             report["wct_diagnosis"] = diagnose(base, wct)
         return report

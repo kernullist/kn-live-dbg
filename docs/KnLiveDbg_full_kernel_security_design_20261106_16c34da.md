@@ -924,6 +924,8 @@ Windows Server 2025에서 두 프로세스가 타임아웃 후 뮤텍스 대기�
 
 프로그램이 자체 대기 기록을 남기지 않아도, 이름을 아는 Windows 뮤텍스는 수집기가 핸들을 보관한 구간의 수명을 확인할 수 있다. `--retain-mutex`는 WCT 노드의 전체 이름을 핸들에서 읽은 이름과 대조하고, 수집이 끝날 때 같은 이름으로 다시 열어 두 핸들이 같은 객체를 가리키는지 검사한다. 프로세스 두 개의 상호 대기를 3회 조회해 대기자와 소유자 세대를 양방향에서 확인했다. 마지막 응용 프로그램 핸들을 닫은 경우와 수집 종료 후 같은 이름으로 새 객체를 만든 경우도 검증했다. 이름 없는 자원의 수명, 조회 사이의 소유권과 영구 교착 판정은 Gate 2의 남은 과제다. [외부 관찰 명령](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex) · [수명 검증 결과](VALIDATION.md#observing-an-existing-named-mutex-on-windows)
 
+Windows의 Process Snapshotting(PSS)으로 수집기가 보관한 뮤텍스의 소유자를 WCT 조회 전후에 따로 읽을 수 있다. 이름 있는 뮤텍스와 부모가 명시적으로 전달한 이름 없는 뮤텍스에서 소유 스레드 교체, 소유자의 종료, 다른 스레드의 재획득을 확인했다. 서로 다른 두 상태가 관찰된 경우에는 앞 표본의 시작부터 뒤 표본의 끝까지를 변화가 일어난 시간 범위로 기록한다. 두 표본 사이에서 해제와 재획득이 모두 끝나면 같은 소유자로 관찰될 수 있다. 이름 없는 WCT 노드와의 객체 동일성, 표본 사이의 연속 소유권과 영구 교착 판정은 여전히 미확인이다. [관찰 명령](COMMAND_REFERENCE.md#sample-mutex-owners-around-a-wait-query) · [소유권 변화 실측](VALIDATION.md#mutex-ownership-changes-on-windows)
+
 ### 17.3. critical path와 성능 회귀
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.

@@ -1720,6 +1720,40 @@ nodes, including those without a complete selected name. Use
 the original wait claims. A repeat sighting cannot determine who owned
 the mutex between queries. [Windows validation](VALIDATION.md#observing-an-existing-named-mutex-on-windows)
 
+### Sample mutex owners around a wait query
+
+Use `--sample-mutex-owners` before the selections to record ownership
+before and after each WCT query or paired round. For a named mutex, use
+the Win32 name and the two root arrays defined above. This example keeps
+the original receipt and prints the replayed ownership coverage.
+
+```powershell
+$receipt = & .\x64\Release\KnLiveDbg.exe --wait-chain @firstRoot --corroborate-process @peerRoot 3 100 --sample-mutex-owners --retain-mutex $mutexName
+if ($LASTEXITCODE -ne 0) { throw 'Mutex owner sampling failed' }
+$file = [IO.Path]::GetTempFileName()
+[IO.File]::WriteAllLines($file, [string[]]$receipt, [Text.Encoding]::ASCII)
+$pin = python -I -B -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" $file
+$result = python -I -B tools/replay-wait-chain.py $file --sha256 $pin | ConvertFrom-Json
+$result.owner_history.coverage
+```
+
+A parent program can also pass `--inherited-mutex <decimal-child-handle>`.
+Launch the controller with an explicit inherited handle list containing
+that mutex. The operand identifies the handle in the child. The parent
+can keep its handle open while replay runs or close it after launch.
+Up to 16 named and inherited selections may be mixed. For a named
+mutex, denial of the second handle's access preserves the nodes WCT
+actually returned. Windows can also omit the mutex node under that
+access policy. An inherited handle with insufficient
+rights can yield a slot with unavailable mutex details.
+
+In `owner_history.samples`, `owned` identifies the verified process and
+thread generations. `no_owner_reported` and `abandoned_reported` preserve
+the two Windows states. `changes` cites the earlier and later samples
+and bounds the change in QPC ticks. `wct_comparisons` records how the
+named WCT sighting compares with the surrounding samples. The same owner
+on both sides can release and reacquire between samples. [Windows validation](VALIDATION.md#mutex-ownership-changes-on-windows)
+
 ### Measure overlapping mutex waits and their outcomes
 
 Use `tools/measure-mutex-waits.py` to compare an original WCT series with

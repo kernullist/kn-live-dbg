@@ -74,6 +74,17 @@ namespace wait_mutex
         }
     };
 
+    inline std::optional<bool> CompareHandles(HANDLE left, HANDLE right, std::optional<DWORD>& error)
+    {
+        using Compare = BOOL(WINAPI*)(HANDLE, HANDLE);
+        static const auto compare = reinterpret_cast<Compare>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles"));
+        if (!compare) { error = ERROR_PROC_NOT_FOUND; return {}; }
+        SetLastError(ERROR_SUCCESS);
+        const bool same = compare(left, right) != FALSE;
+        error = same ? ERROR_SUCCESS : GetLastError();
+        return same;
+    }
+
     struct Object
     {
         std::wstring requested, canonical;
@@ -111,15 +122,7 @@ namespace wait_mutex
             reopenError = reopened ? ERROR_SUCCESS : GetLastError();
             if (reopened)
             {
-                using Compare = BOOL(WINAPI*)(HANDLE, HANDLE);
-                const auto compare = reinterpret_cast<Compare>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles"));
-                if (compare)
-                {
-                    SetLastError(ERROR_SUCCESS);
-                    same = compare(held.get(), reopened.get()) != FALSE;
-                    compareError = *same ? ERROR_SUCCESS : GetLastError();
-                }
-                else { compareError = ERROR_PROC_NOT_FOUND; }
+                same = CompareHandles(held.get(), reopened.get(), compareError);
             }
             closeError = CloseHandle(held.get()) ? ERROR_SUCCESS : GetLastError();
             if (*closeError == ERROR_SUCCESS) { held.release(); }
