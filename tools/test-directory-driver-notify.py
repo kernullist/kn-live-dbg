@@ -118,7 +118,7 @@ class VerifiedReadyCollision(Exception):
     """Independent readers confirmed that this one retained wait cannot be assigned a stack."""
 
 
-def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_mode=None, objects=False, ready_stack=False):
+def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_mode=None, objects=False, ready_stack=False, latency_adapter=None):
     cli = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py"]
     shared = ["--directory", folder, "--exe", exe, "--exe-sha256", pin(exe)]
     options = ["--terminal-source", source_mode] if source_mode else []
@@ -167,6 +167,9 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
                 report["schema"] == ("kn.io_rename_trace_held_ready.v1" if ready_stack else "kn.io_rename_trace_held_objects.v1"),
                 "wrong retained event comparison")
         check_objects(package, report, live, slot)
+    if latency_adapter and denied:
+        from directory_wait_latency_checks import check_latency
+        check_latency(folder, query, latency_adapter, report, ctx, slot, True, run, pin)
     if denied:
         require(note["start_win32"] == 5 and report["run_evidence"] is None and not list(folder.glob("*.etl")), "denied capture has kernel evidence")
         if terminals:
@@ -334,6 +337,9 @@ def trial(folder, exe, typed_reader, slot, api, denied, terminals=False, source_
         if objects:
             from directory_wait_object_checks import check_link
             check_link(ctx, report, slot)
+        if latency_adapter:
+            from directory_wait_latency_checks import check_latency
+            check_latency(folder, query, latency_adapter, report, ctx, slot, False, run, pin)
         if ready_stack:
             from directory_wait_object_checks import check_event_stack, check_ready_cpu, check_unlinked_collision
             stack_test = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))
@@ -374,7 +380,14 @@ def main():
     modes.add_argument("--check-results", action="store_true")
     modes.add_argument("--check-wait-objects", action="store_true")
     modes.add_argument("--check-event-stacks", action="store_true")
+    p.add_argument("--latency-adapter", type=Path, help="verify measured wait times with the packaged TraceProcessor CPU reader")
     args = p.parse_args()
+    if args.latency_adapter and not (args.check_wait_objects or args.check_event_stacks):
+        p.error("--latency-adapter requires a retained-event test")
+    adapter = None
+    if args.latency_adapter:
+        package = args.latency_adapter.resolve(strict=True)
+        adapter = (package, pin(package))
     if args.check_event_stacks:
         from directory_wait_object_checks import check_stack_setup
         check_stack_setup()
@@ -389,11 +402,12 @@ def main():
             base = Path(tmp)/(source or "driver")
             base.mkdir()
             completed = {(api, slot): measure_cell(base, api, slot, exe, typed, args.expect_denied,
-                         terminals=args.check_terminals or results_mode, source_mode=source, objects=objects, ready_stack=args.check_event_stacks)
+                         terminals=args.check_terminals or results_mode, source_mode=source, objects=objects,
+                         ready_stack=args.check_event_stacks, latency_adapter=adapter)
                          for api in ("extended", "basic") for slot in (1, 2)}
             if not args.expect_denied:
                 cross = runpy.run_path(str(HERE/"test-live-directory-rename-trace.py"))["cross_run"]
-                cross(base, [(completed["extended", slot], None) for slot in (1, 2)], exe)
+                cross(base, [(completed["extended", slot], None) for slot in (1, 2)], exe, latency_adapter=adapter)
                 print("Foreign capture and wrong ETL digest controls passed.", flush=True)
                 if args.check_event_stacks:
                     from io_rename_stack_test import validate
@@ -403,7 +417,7 @@ def main():
                         trials = [(f, json.loads((f/"comparison.json").read_bytes())) for f in folders]
                         work = base/(api+"-functions")
                         work.mkdir()
-                        validate(work, trials, exe, typed, symbol_cache, raw_run, require)
+                        validate(work, trials, exe, typed, symbol_cache, raw_run, require, latency_adapter=adapter)
                         symbol_cache = symbol_cache or work/"symbols"
 
 

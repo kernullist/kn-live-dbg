@@ -4380,6 +4380,29 @@ successful copies, both of which closed. A 1 ms budget expired before the
 rename and produced a partial result. Swapping the observer sources between
 two genuine captures also withheld the selected object in both directions.
 
+### Blocked and ready time for a retained directory event
+
+The optional replay compares the selected directory wait with Microsoft
+TraceProcessor 1.12.10. It retains the filter, original source digest,
+table row numbers, raw QPC and both reader receipts. The timing check covers
+the blocked interval, ready queue delay and remaining elapsed time in the
+native wait call. The rename split uses both clock-marker bounds.
+[Replay command](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event) · [Timing checks](../tools/directory_wait_latency_checks.py)
+
+On Windows 11 x64 build 28000, all eight combinations of basic or extended
+notifications, event or completion-port results, and the two target slots
+preserved the observed event identity and both original results. Starting
+the kernel trace returned Win32 5. Both replays returned 1 with an empty
+interval. Neither the native scheduler reader nor the SDK ran on those
+missing traces.
+
+In the pinned TaskbarLatency recording, the native reader and the CPU SDK
+agreed on 5,477 blocked ticks and 100 ready ticks at 10 MHz for the same
+thread activity. Two reads reproduced the same report bytes. This offline
+check used controlled application timestamps to exercise the rename split.
+Changed source digests, lifetime bounds, ready flags and SDK row identities
+could not supply a measured interval. [Archived CPU comparison](#storage-completion-stacks-at-six-readythread-events)
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory

@@ -1809,6 +1809,42 @@ for that event. A merge must reproduce the original driver records for both
 request generations. The comparison reports any verified `KeSetEvent` frame
 and leaves its event argument unassigned. [Windows stack record fields](https://learn.microsoft.com/en-us/windows/win32/etw/stackwalk-event)
 
+#### Measure blocked and ready time for a retained directory event
+
+Replay a saved `--wait-objects` capture with the packaged Microsoft TraceProcessor
+CPU reader. Either notification API, either terminal source and captures with
+`--ready-stack` are supported. Use the `$case`, `$tool` and `$query` from that
+capture. In a Visual Studio developer shell, build the adapter and pin the ZIP
+you intend to execute.
+
+```powershell
+MSBuild tools/TraceProcessorReadyTest/TraceProcessorReadyTest.csproj /restore /t:PackageAdapter /p:Configuration=Release /p:RestoreLockedMode=true
+$cpuAdapter = (Get-Item .build/traceprocessor-ready-test/TraceProcessorCpu.zip).FullName
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$latency = @('--wait-latency', $cpuAdapter, $cpuPin)
+$receipt = python -I -B $tool @query @latency --output "$case/wait-latency.json" | ConvertFrom-Json
+python -I -B $tool @query @latency --check-report $receipt.report_sha256
+```
+
+In the private report, `wait_latency.interval` gives the issuing thread's
+elapsed QPC ticks from its Waiting switch-out to ReadyThread, and from
+ReadyThread to its next switch-in. Divide each count by `qpc_frequency` for
+seconds. Replay requires one retained event, a loss-free original ETL and
+matching ready-event and thread-activity rows in TraceProcessor. It uses the
+original ETL even when a separate image-ID merge is supplied to name stack
+frames. [Windows wait analysis](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/optimizing-performance-and-responsiveness-exercise-3)
+
+The sum of the two durations covers the selected off-CPU interval.
+`outside_selected_span_ticks` covers the rest of the native wait call, which
+can include execution and other waits. The report also splits blocked time
+at the start of the rename using the two clock markers. Pair the lower bound
+of one part with the upper bound of the other to recover the total.
+If capture, thread identity, clock ordering or SDK agreement is incomplete,
+replay leaves the interval empty and returns 1. A requested stack comparison
+can also return 1 after the interval was measured. A bad input digest returns
+2. The report and its reader receipts contain private capture data.
+[Validation](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)
+
 #### Identify functions on the recorded directory wait stack
 
 On the capture computer, collect the basic notification with ReadyThread

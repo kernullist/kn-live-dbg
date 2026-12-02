@@ -439,7 +439,7 @@ def trial(base, slot, exe, typed, denied, check_coverage, api, record_stack=Fals
     return folder, report
 
 
-def cross_run(base, trials, exe):
+def cross_run(base, trials, exe, *, latency_adapter=None):
     first, second = [folder for folder, _ in trials]
     note = json.loads((first/"session.json").read_bytes())
     foreign = json.loads((second/"session.json").read_bytes())
@@ -454,8 +454,9 @@ def cross_run(base, trials, exe):
     data = encoded(note)
     (mixed/"session.json").write_bytes(data)
     report_path = base/"mixed-report.json"
+    options = ["--wait-latency", *latency_adapter] if latency_adapter else []
     command = [sys.executable, "-I", "-B", HERE/"measure-directory-rename-trace.py", "replay", "--exe", exe,
-               "--exe-sha256", pin(exe), "--directory", mixed, "--session-sha256", sha(data), "--output", report_path]
+               "--exe-sha256", pin(exe), "--directory", mixed, *options, "--session-sha256", sha(data), "--output", report_path]
     run(command, (1,))
     report = json.loads(report_path.read_bytes())
     require(report["run_relation"] != "same_run" and report["kernel_request"] is None and
@@ -463,6 +464,9 @@ def cross_run(base, trials, exe):
             report.get("wait_stack") is None and report.get("driver_notifications") is None and report.get("kernel_dispatcher_object") is None and
             report.get("event_ready_stack") is None,
             "kernel evidence accepted from another run")
+    if latency_adapter:
+        require(report["wait_latency"]["interval"] is None and report["wait_latency"]["sdk_query"] is None,
+                "different captures supplied wait timings")
     note["etl_sha256"] = "0"*64
     data = encoded(note)
     (mixed/"session.json").write_bytes(data)

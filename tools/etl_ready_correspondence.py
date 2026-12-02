@@ -11,7 +11,7 @@ def key(origin):
     return f'{r["payload_tid"]},{r["cpu"]},{r["raw_timestamp"]}'
 
 
-def correlate(doc, origins, source_sha256, source_bytes):
+def correlate(doc, origins, source_sha256, source_bytes, *, target_only=False):
     check(doc["schema"] == "kn.traceprocessor_ready_contexts.v1" and type(doc["complete"]) is bool, "invalid CPU projection")
     keys = Counter(map(key, origins))
     check(doc["source_sha256"] == source_sha256 and uint(doc["source_bytes"]) == source_bytes and
@@ -45,7 +45,7 @@ def correlate(doc, origins, source_sha256, source_bytes):
         r, dispatch, edge = origin["selected_ready"], origin["target_dispatch"], origin["relationship"]
         ready, acts, slices = (tables[name][k] for name in ("ready_rows", "activity_rows", "cpu_slices"))
         timed = dispatch["relation"] in ("waiting_ready_switch_in", "ready_switch_in")
-        actor = edge["relation"] == "readying_thread_context"
+        actor = not target_only and edge["relation"] == "readying_thread_context"
         scope = "readying_thread_and_source_slice" if actor else "target_dispatch" if timed else "ready_event"
         matches = len(ready) == 1 and keys[k] == 1 and doc["complete"]
         if matches:
@@ -67,7 +67,7 @@ def correlate(doc, origins, source_sha256, source_bytes):
                 acts[0]["source_exited"] is None or at < int(acts[0]["source_exited"]))
         results.append(dict(ready_record=r["record_ordinal"], scope=scope, status="matched" if matches else "unconfirmed",
                             ready_table_rows=[x["row"] for x in ready], activity_table_rows=[x["row"] for x in acts],
-                            cpu_slice_rows=[x["row"] for x in slices]))
+                            cpu_slice_rows=[] if target_only else [x["row"] for x in slices]))
     return results
 
 

@@ -81,7 +81,7 @@ def references(cache, download, require):
     return arguments
 
 
-def validate(base, trials, exe, typed, existing_cache, run, require):
+def validate(base, trials, exe, typed, existing_cache, run, require, *, latency_adapter=None):
     cache = existing_cache or base/"symbols"
     refs = references(cache, existing_cache is None, require)
     selected = []
@@ -99,9 +99,16 @@ def validate(base, trials, exe, typed, existing_cache, run, require):
                "--directory", folder, "--exe", exe, "--exe-sha256", pin(exe), "--session-sha256", raw["session_sha256"]]
         selected.append((cli, merged, pin(merged)))
         query = [*cli, "--stack-build-etl", merged, selected[-1][2], *refs]
+        if latency_adapter:
+            query.extend(["--wait-latency", *latency_adapter])
         output = folder/"wait-functions.json"
         receipt = json.loads(run([*query, "--output", output], (0, 1)))
         page = json.loads(output.read_bytes())
+        if latency_adapter:
+            plain = json.loads((folder/"wait-latency.json").read_bytes())
+            require(receipt["wait_latency_status"] == "measured" and page["wait_latency"] == plain["wait_latency"] and
+                    page["latency_adapter"] == plain["latency_adapter"] and page["merged_etl_sha256"] != page["etl_sha256"],
+                    "adding the image-ID merge changed the original wait timings or readers")
         proof = page["stack_functions"] or {}
         print("slot", slot, "image-ID comparison", proof.get("status"), "anchor", proof.get("merged_run_relation"),
               "wait", proof.get("merged_wait_status"), "stack", proof.get("merged_stack_status"), "packet", proof.get("merged_packet_status"),

@@ -186,6 +186,11 @@ stack frames using the capture host's matching symbols. P13 continues to
 track direct observation of the event argument at the signaling call.
 [Combined observation](COMMAND_REFERENCE.md#trace-the-thread-that-readied-the-directory-issuer)
 
+For the same retained event, P13 can measure how long the issuer was blocked
+and how long it was ready before it next ran. The optional replay verifies
+the original scheduler transitions against Microsoft TraceProcessor.
+[Directory wait timing](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event)
+
 The Gate 1 [interruption trial](VALIDATION.md#interrupted-native-image-captures-on-2026-11-24)
 follows a cooperative stop through the original reads, the final mapping
 checks and post-exit replay of the published case.

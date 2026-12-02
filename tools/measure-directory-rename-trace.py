@@ -229,6 +229,13 @@ def replay(args, folder):
                           stack_references=pins, stack_functions=None)
             if joint:
                 report.update(schema=proof.PREFIX+"_held_ready_functions.v1", event_ready_functions=None)
+        if args.wait_latency:
+            import etl_traceprocessor
+            check(with_objects, "wait latency requires both original directory events")
+            runtime_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            runtime = etl_traceprocessor.admit(args.wait_latency, runtime_dir, files, stack, parents, cpu=True)
+            report.update(schema=proof.PREFIX+"_held_wait_latency.v1", latency_adapter=runtime[2],
+                          wait_latency=dict(status="original_capture_unavailable", native_reader=None, native_page=None, sdk_query=None, interval=None))
         reason = "rename_capture_missing"
         if note["capture_sha256"]:
             package = read_document(files, stack, folder/"rename.json", note["capture_sha256"], rename.PACKAGE_LIMIT)
@@ -284,6 +291,9 @@ def replay(args, folder):
                         target["event_ready_stack"] = recorded_wake(target, ctx)
                         if target["event_ready_stack"]:
                             relation = "retained_event_and_ready_stack_observed"
+                    if args.wait_latency and target is report:
+                        from io_rename_wait_latency import measure as measure_latency
+                        target["wait_latency"] = measure_latency(ctx, target, runtime, path, source_pin, length, query, work, files)
                     return relation
                 reason = compare(etl, pin, size, report)
                 if args.stack_build_etl and report["wait_stack"]:
@@ -324,6 +334,8 @@ def replay(args, folder):
             matched = matched and built if joint else built
             if joint and args.stack_image:
                 matched = matched and report["event_ready_functions"] is not None
+        if args.wait_latency:
+            matched = matched and report["wait_latency"]["status"] == "measured"
         if args.check_report:
             state = "matched" if digest(args.check_report.lower()) == sha(data) else "mismatch"
         else:
@@ -345,6 +357,8 @@ def replay(args, folder):
         receipt["held_wait_object_status"] = (report["held_wait_objects"] or {}).get("status")
     if joint:
         receipt["event_ready_stack_observed"] = report["event_ready_stack"] is not None
+    if args.wait_latency:
+        receipt["wait_latency_status"] = report["wait_latency"]["status"]
     return receipt, int(not matched or state == "mismatch")
 
 
@@ -398,6 +412,8 @@ def main():
                      help="retain the two terminal OVERLAPPED results, optionally checking a private completion port")
     new.add_argument("--wait-ms", type=int, default=1200)
     saved.add_argument("--session-sha256", required=True)
+    saved.add_argument("--wait-latency", nargs=2, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
+                       help="compare blocked and ready time for the retained directory event with Microsoft TraceProcessor")
     saved.add_argument("--driver-terminals", action="store_true",
                        help="check file-provider terminal status against the two recorded notification IRPs")
     saved.add_argument("--stack-build-etl", nargs=2, metavar=("ETL", "SHA256"), help="compare a same-host image-ID merge to the original wait")
