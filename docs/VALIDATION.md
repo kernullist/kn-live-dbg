@@ -4314,6 +4314,38 @@ same CPU and logger. Reversed source order, a different CPU or logger,
 or a repeated match ID leaves the tied pair unqualified.
 [Comparison that exposed the clock tie](https://github.com/kernullist/kn-live-dbg/actions/runs/46943580807)
 
+An eight-trial Server 2025 run qualified every request with strictly
+increasing timestamps. The two independent ETL readers agreed on
+32 dispatch calls, 32 dispatch returns and 16 sets of completion call,
+routine and return. Across the eight traces each file provider recorded
+13,361 operation ends in the marker intervals. None carried the driver
+packet identity of either watched request. All 16 final result blocks
+and eight requested port packets matched their own admissions.
+[Event-only and completion-port trials](https://github.com/kernullist/kn-live-dbg/actions/runs/46944424285)
+
+The final Server 2025 run on `23e646f` also passed all eight trials.
+For each of the 16 watched requests, both readers identified two driver
+dispatches in the issuer's context and the subsequent completion call,
+routine and return. On three requests the inner and outer returns shared
+a QPC tick. Both calls retained their own match ID and recorded return
+on the same CPU. All 16 original result blocks matched their generation.
+The four port trials matched all eight kernel-issued packets by key and
+operation. Neither file provider recorded a terminal on a watched driver
+packet among its 24,906 operation ends. For the basic API, the separately
+qualified manifest request history had a different packet identifier.
+All eight ETLs reported zero
+lost events and buffers. Both completion modes rejected cross-run
+assignments and incorrect ETL digests. The kernel dispatcher object that
+released the wait and its signaling routine remain unverified.
+[Final Windows Server validation](https://github.com/kernullist/kn-live-dbg/actions/runs/46945577496)
+
+Local regressions covered missing directories, single admission,
+timeouts, a disconnected output reader, 18 I/O lifecycle tests, and
+seven tests for candidate terminal records and dispatch-return order.
+The older 84 saved reports, four rejected inputs and two trace report
+digests retained their recorded results.
+[Terminal attribution tests](../tools/test-directory-driver-terminals.py)
+
 ## Directory requests and scheduler records on 2026-12-02
 
 On Windows x64 build 28000, the offline reader and Microsoft TraceEvent
