@@ -1075,6 +1075,8 @@ Windows 11과 Windows Server 2025에서 각 시스템이 보관한 v2 이벤트 
 
 Windows는 부팅할 때 WHQL 드라이버 서명 요구가 켜져 있으면 Code Integrity 이벤트 3084, 꺼져 있으면 3085를 기록한다. 저장 ETL 판독기는 보관 로그에서 지정한 원본 레코드의 시각과 설정값을 보존한다. ETL의 컴퓨터 이름과 부팅 시각 범위가 일치하고 같은 범위에 보관된 레코드가 모두 동의할 때 해당 부팅의 상태를 표시한다. 양쪽 기록이 함께 있으면 최초의 상충 레코드를 남기고, 판독을 끝내지 못했거나 추적의 컴퓨터를 식별할 수 없으면 미확정으로 표시한다. 개별 드라이버의 서명자·버전에는 해당 파일의 증거가 필요하다. [부팅 시 WHQL 요구 판독](COMMAND_REFERENCE.md#read-the-whql-driver-signing-requirement-for-a-recorded-boot)
 
+Windows 11과 Windows Server 2025에서 각각 원본 3085 이벤트 8건을 확인했다. 서버에서는 1건만 WPR 추적의 컴퓨터와 부팅 범위가 일치해 WHQL 서명 요구가 꺼져 있었음을 확인했다. 2건은 시각 범위를 벗어났고 5건은 컴퓨터 이름이 달랐다. Windows 11의 사용자 모드 추적에는 컴퓨터 행이 없어 8건 모두 부팅 상태를 미확정으로 남겼다. 3084와 같은 부팅의 상충 기록은 통제된 시험 자료로 검증했다. [WHQL 부팅 상태 실측](VALIDATION.md#archived-whql-boot-signing-requirements)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

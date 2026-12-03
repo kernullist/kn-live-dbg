@@ -19,6 +19,27 @@ The public-content checks cover original Code Integrity XML and detached
 record IDs in renamed UTF-8 and UTF-16 excerpts.
 [Command and output](COMMAND_REFERENCE.md#read-the-whql-driver-signing-requirement-for-a-recorded-boot)
 
+On 2026-12-04 (KST), the x64 Release reader at `9d0a55f` was checked on
+Windows 11 build 28000.3501 and Windows Server 2025 build 26100. Each host's
+archive supplied eight version-0 events, all 3085. The reported settings,
+exemption and timestamp matched Get-WinEvent for all 16 selected records.
+[Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47143646970)
+
+| Original trace | What the saved records established |
+| --- | --- |
+| Windows 11, private user-mode trace | Seven timestamps preceded the ETL's recorded boot. One fell between boot and trace start, 6.092 seconds after the start recorded by Kernel-General event 12. The trace had no computer row, so all eight boot settings remained unknown. |
+| Windows Server, same-run WPR trace | One 3085 matched the computer and boot interval and yielded `false`. Two records fell outside the interval and five had a different computer name. All seven yielded `null`. |
+
+Both hosts passed 35 computer, time, coverage and archive-history cases.
+The reboot and Code Integrity parser suite passed all 333 checks on both.
+Controlled records exercised
+3084, agreement, contradictions in either order, ambiguous records and
+incomplete enumeration. Windows 11 also replayed v1 through v5 reports
+byte for byte against the preceding reader. A six-input request preserved
+the matching kernel image and PDB evidence. All 24 output-alias checks
+preserved their inputs. Windows PowerShell 5.1 and PowerShell 7 replayed
+the documented example with the same receipt.
+
 ## Archived Code Integrity policy loads
 
 `tools/test-etl-ci-policy.py` reads selected events from an archived
