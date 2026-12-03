@@ -26,6 +26,35 @@ followup longer than the trace. The interval controls independently specify the
 bytes expected at each cutoff and the frees observed after that cutoff.
 [Operator procedure](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work) · [Test](../tools/test-pool-lifetimes.py)
 
+On 2026-12-03, Windows Server 2025 build 26100 recorded 88,146 pool
+intervals and 3,629 process and thread lifecycle events. The reader
+excluded 1,944 intervals without an allocation timestamp. Each eligible
+worker completed the same file reads. The test required at least 100 ms
+across its four steady rounds and 75 ms of followup after cleanup.
+
+| File handle lifetime | Pool allocations selected | Freed after followup but before trace end | No free observed by trace end |
+| --- | ---: | ---: | ---: |
+| Close after each read | 761 | 49 | 24 |
+| Keep the warmup handles until cleanup | 735 | 13 | 10 |
+| Close all held handles after followup | 769 | 250 | 34 |
+| Hold handles through trace end | 787 | 0 | 302 |
+
+All selected allocation timestamps were trace-relative. A separate query
+against the same TraceProcessor table reproduced the converted marker
+times, every per-round count and byte total, and all five free outcomes.
+The four ineligible workloads produced no pool groups. Asking for a
+longer followup suppressed the findings. A separately hashed copy of the
+ETL with one declared lost event returned `partial` with `trace_loss`
+and no pool groups. WPR returned to its initial idle state after recording.
+[Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47086452597)
+
+Only the worker that held handles through trace end had a tag meeting
+the repeated-retention criteria in this recording. In an earlier run,
+the worker that closed its handles after followup also had a qualifying
+tag. Assigning a pool allocation to a particular handle or driver, or
+establishing that the allocation became unreachable, requires evidence
+beyond the thread and time interval. [Earlier Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47085249992)
+
 On 2026-12-03 (KST), Windows 11 build 28000 denied the non-elevated WPR
 start with HRESULT 0x80070005. The local check exercised the file
 workloads and the interval controls. A pinned invalid ETL produced a
