@@ -37,6 +37,18 @@ a stored rule or observation after the initial package check made replay
 exit 2 with empty stdout. Both documented capture commands ran under
 Windows PowerShell 5.1 and PowerShell 7 with each shell's native modules.
 
+Windows Server 2025 build 26100 and Ubuntu 24.04.5 passed the corpus and
+event type checks on `13e37c4`. The Windows test captured the Sysmon reader
+XML with `Get-WinEvent`. Ubuntu exercised portable replay with XML decoded
+by libevtx. Both ran the reversed-submission, changed-reader-output and
+missing-evidence controls. [Windows Server and Ubuntu run](https://github.com/kernullist/kn-live-dbg/actions/runs/47230496537)
+
+On Windows 11, `wevtutil qe` also returned UTF-16 XML for both registered
+Sysmon events. A separate control attached those same observations to the
+bytes of a different executable that had never read the events. The type
+scores were identical and the report kept producer execution unverified
+in both cases. Binding a reader process to its recorded output remains open.
+
 ## Event overlap between corpus partitions
 
 `tools/test-event-corpus.py` compares retained EVTX selections with original
