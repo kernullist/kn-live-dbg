@@ -1103,6 +1103,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 현재 `main`은 Security 감사 이벤트 4826에서 Windows가 부팅 때 읽은 커널 디버깅·서명·무결성 설정과 VSM 및 하이퍼바이저 시작 방식을 판독한다. 각 설정에 원본 메시지 번호와 해석값을 기록하고, 컴퓨터와 부팅부터 추적 종료까지의 시각이 ETL과 일치하는지 따로 확인한다. 실제 디버거 연결 여부는 별도 관측이 필요하다. [부팅 구성 감사 원본 판독](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit)
 
+Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 Security 감사 기록 3건을 대조했다. 커널 디버깅 설정은 세 건 모두 꺼짐이었다. VSM·하이퍼바이저 시작 설정은 두 건에서 모두 `Auto`, 한 건에서 모두 `Off`였다. 서버 자체 감사 기록 세 건 중 한 건은 같은 서버에서 수집한 WPR 추적의 컴퓨터 이름과 부팅부터 추적 종료까지의 시간 범위가 일치했다. 나머지 두 건은 그 범위 밖이었다. 디버깅 설정을 켠 경우는 시험 입력에서 검증했다. [부팅 구성 검증 결과](VALIDATION.md#boot-configuration-settings-in-security-audits)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

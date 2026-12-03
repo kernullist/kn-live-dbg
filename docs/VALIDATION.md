@@ -18,6 +18,30 @@ with the System archive from the same published case. The hosted
 `etl-ci-policy` workload also exports the runner's own boot audits and
 compares them with its WPR capture. [Command and output](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit) · [Windows boot configuration audit](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4826) · [Museum Security archive](https://github.com/AndrewRathbun/DFIRArtifactMuseum/blob/b26e860e0168a47870da9ce8e7681b87691c7ab7/Windows/EventLogs/Win11/TheTechHiveScenario/Security.evtx) · [RDP Security archive](https://github.com/Velocidex/velociraptor/blob/2aa234ceceda1016f22fa580458f9464105793ee/artifacts/testdata/files/RDPAuth_Security.evtx)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 tested commit `1599a1d`. Both passed 520 XML parser checks
+and 30 boot configuration cases. The server exported three original
+4826 records. One matched the computer and the boot-to-end time interval
+of its WPR capture. The other two fell outside that interval. [Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47206097720)
+
+The three public records all reported kernel debugging, hypervisor
+debugging and test signing off. Both Museum records gave `Auto` for VSM
+and hypervisor launch. The RDP record gave `Off` for both. They followed
+the nearest recorded Windows start on the same computer by 3.29 to
+5.09 seconds. Each Security archive produced the same evidence hashes on
+both test systems. The ETL used with these public archives came from a
+different computer in all three comparisons. The enabled kernel debugging
+case used a fixture. Actual debugger attachment remains unknown.
+
+On Windows 11, the twelve preceding platform reports and their replays
+matched the previous executable byte for byte. One v13 request exercised
+eleven independent file pins and 44 output aliases. During twelve concurrent
+replays Windows denied write and delete access to the audit file. All twelve
+replays matched, and both access modes became available afterward. The command
+example ran in PowerShell 5.1 and 7. After the shared XML parser change,
+the existing boot and clock checks also passed on 585 boot interval records
+and 4,020 consecutive System records with one recorded clock change.
+
 ## VBS policy in the recorded Windows boot
 
 `tools/test-etl-vbs-boot.py` reads Kernel-General 12 and Kernel-Boot 153
