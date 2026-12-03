@@ -18,6 +18,38 @@ a public ETL with changes at each location. The workflow also records an owned
 trace and compares it with the same machine's per-processor registry values.
 [Microsoft TraceProcessor vendor property](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.metadata.iprocessor.vendor?view=trace-processor-dotnet-1.0)
 
+On 2026-12-03 the x64 reader at `9107c0f` replayed the same source receipts on
+Windows 11 build 28000.3501 and Windows Server 2025 build 26100. The first
+and last row numbers below refer to the original ETL. Each reported identifier
+matched Microsoft's processor metadata, and Windows TDH independently verified
+each processor index and payload hash. [Windows Server processor validation](https://github.com/kernullist/kn-live-dbg/actions/runs/47125189831)
+
+| Source ETL (Windows build) | Processor count in header | Processor rows | First / last row | Common vendor ID |
+| --- | ---: | ---: | --- | --- |
+| TaskbarLatency (18362) | 8 | 8 | 849109 / 849140 | `GenuineIntel` |
+| SimpleAllocator (22000) | 12 | 12 | 130009 / 130020 | `GenuineIntel` |
+| krabsetw (22623) | 32 | 0 | — | Unknown |
+
+The Windows 11 reader's two logical processors reported `AuthenticAMD` in
+the local registry. The Windows Server run also recorded its own ETL. All four
+processor IDs were `GenuineIntel` in the ETL, Microsoft TraceProcessor and
+the registry read before and after the recording.
+
+Both hosts passed 30 layout and attribution cases, including a constructed
+32-bit header, and four controlled ETL copies. Changing only the TDH-labelled
+field kept the reported vendor unchanged. Changing one of twelve recorded
+vendor IDs produced a per-index
+difference and no common ID. Changing all twelve produced `AuthenticAMD`.
+The fourth copy preserved a quoted, non-ASCII identifier. On Windows 11,
+the four earlier option combinations and their receipt replays matched
+`4764bf6` byte for byte for all three public traces.
+
+A separate Windows 11 replay of the PerfView two-container trace (build
+17763) found `GenuineIntel` in original rows 109023 and 109024. Both row
+hashes matched TDH. The file lacked virtualization and boot configuration
+records, so the platform report remained partial and its receipt replayed
+with exit 1. [Original PerfView trace](https://github.com/microsoft/perfview/blob/ea4e78e0e363a0838c963338619221f3e211ddb5/src/TraceEvent/TraceEvent.Tests/inputs/netcore.3.1.x64.twocontainers.etl.zip)
+
 Run the following command in a shell with the x64 native reader, the platform
 TDH helper and the two locked Microsoft test projects built. `--corpus` can
 select an existing directory of the three pinned ETLs. Add `--baseline-exe`

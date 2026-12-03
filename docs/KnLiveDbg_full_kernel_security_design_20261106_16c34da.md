@@ -1067,6 +1067,8 @@ Windows 11과 Windows Server 2025에서 원본 빌드 18362·22000의 ETL을 각
 
 저장 ETL의 `--platform --cpu-vendor`는 각 논리 프로세서의 SystemConfig v2 행에서 Windows가 기록한 제조사 식별자를 읽는다. 각 인덱스에 원본 행 번호와 페이로드 해시를 남긴다. 같은 로거와 포인터 폭에서 전체 인덱스를 확인하고 파일에 손실이 없을 때만 공통 식별자를 확정한다. 인덱스별 값이 다르면 각각의 값을 보존하고, 같은 인덱스의 기록이 충돌하면 해당 값을 미확정으로 남긴다. 가상 머신에서는 게스트에 기록된 값까지 확인할 수 있다. [CPU 제조사 판독](COMMAND_REFERENCE.md#read-cpu-vendor-identifiers-from-a-saved-etl)
 
+Windows 11과 Windows Server 2025에서 빌드 18362의 프로세서 8개와 빌드 22000의 12개가 모두 `GenuineIntel`임을 원본 행과 Microsoft 판독기로 확인했다. 두 판독 환경에서 파일별 영수증이 일치했다. 빌드 22623은 헤더에 32개를 기록했지만 프로세서 행이 없어 제조사를 미확정으로 남겼다. Windows Server에서 새로 기록한 프로세서 4개의 식별자도 같은 서버의 레지스트리 값과 일치했다. [CPU 제조사 실측](VALIDATION.md#cpu-vendor-identifiers-in-saved-etls)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.
