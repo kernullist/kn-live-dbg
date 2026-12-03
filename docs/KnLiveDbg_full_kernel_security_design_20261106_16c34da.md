@@ -1107,6 +1107,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 Se
 
 현재 `main`은 Sysmon 이벤트 6에서 드라이버 로드 시각, 파일 이름과 해시, 비동기로 기록한 서명 정보를 읽는다. 원본 컴퓨터와 두 시각을 ETL 부팅 구간과 대조하고, 제공 파일의 전체 SHA-256이 이벤트에 기록된 값과 일치하는지도 확인한다. 로드 시점의 인증서 신뢰와 개별 ETL 로더 기록의 동일성에는 별도 증거가 필요하다. [Sysmon 드라이버 로드 판독](COMMAND_REFERENCE.md#read-a-recorded-sysmon-driver-load)
 
+Windows 11과 Windows Server 2025에서 공개 EVTX 두 건의 원본 필드와 검증 해시가 일치했다. 두 이벤트 모두 서명 상태가 `Valid`였고, 비교한 ETL과는 컴퓨터가 달랐다. 별도의 공개 XML에 기록된 `usbscan.sys`의 SHA-256은 Microsoft가 배포한 파일과 일치했다. 원본 XML은 서명자를 `Microsoft Windows`로 기록했고, 파일의 PE 내장 인증서 테이블은 비어 있었다. 두 시험 호스트에는 Sysmon 채널이 없어 같은 컴퓨터의 부팅 구간에 속하는 경우와 무서명 보고는 시험 입력으로 확인했다. [드라이버 로드 검증 결과](VALIDATION.md#driver-loads-recorded-by-sysmon)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

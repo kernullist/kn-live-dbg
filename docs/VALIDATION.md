@@ -24,6 +24,27 @@ The published XML and the two native EVTX archives exercise different
 source formats. The hosted check also reads the runner's Sysmon channel
 when it contains driver load records. [Published event XML](https://github.com/EricZimmerman/evtx/blob/3a133b4e9a809c03bee2bb20e42f4419c3e953f9/evtx/Maps/Microsoft-Windows-Sysmon-Operational_Microsoft-Windows-Sysmon_6.map) · [Microsoft USB scanner reference](https://msdl.microsoft.com/download/symbols/usbscan.sys/57899BE213000/usbscan.sys)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 tested commit `ea114bf`. Both passed 649 XML parser checks
+and 39 driver load cases. Each public EVTX yielded one version 3 event.
+Its seven fields matched the native Windows reader, including four named
+hashes and a signature status of `Valid`. Each record produced the same
+evidence hash on both hosts. The public ETL came from a different computer
+in both cases. Neither test host had a Sysmon channel. The same-computer
+boot window and unsigned cases used fixtures. [Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47216428849)
+
+The separate six-field XML example reported `Microsoft Windows` and
+`Valid` for `usbscan.sys`. Its recorded SHA-256 matched the entire
+46,592-byte file from Microsoft. The PE certificate table was empty.
+The recorded signature status and these file checks leave the certificate
+chain at load time unverified.
+
+On Windows 11, all thirteen preceding report versions and their replays
+matched the previous executable byte for byte. A v14 request exercised
+twelve independent file pins and 48 output aliases. During separate
+twelve-reader runs, Windows denied write and delete access to the event
+archive and the reference file, then released both after replay.
+
 ## Boot configuration settings in Security audits
 
 `tools/test-etl-bcd.py` compares each selected 4826 v0 record with
