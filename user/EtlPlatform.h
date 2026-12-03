@@ -27,7 +27,7 @@ namespace etl_platform
         Row first, issue;
         std::wstring values;
         ULONG decoded = 0, unsupported = 0, conflicting = 0;
-        void Observe(const EVENT_RECORD& event, ULONG ordinal, const std::wstring& fields);
+        void Observe(const EVENT_RECORD& event, ULONG ordinal, const std::wstring& fields, bool matchWidth = false);
         std::wstring Json(bool attributable) const;
         bool Consistent() const { return decoded && !unsupported && !conflicting; }
     };
@@ -74,8 +74,11 @@ namespace etl_platform
             const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr,
             const KernelResult* kernel = nullptr) const;
         std::optional<BootTrace> bootTrace;
+        std::optional<std::map<ULONG, Facts>> processorVendors;
         bool failed = false;
     private:
+        std::wstring VendorJson(const PlatformOrigin& origin, ULONG expectedCount, bool& qualified) const;
+        Row vendorCpuWidthIssue;
         Facts header, cpu, integrity, virtualization, boot, unplacedProcessor;
         std::map<ULONG, Facts> processors;
         std::optional<ULONG> cpuCount;
@@ -88,6 +91,7 @@ namespace etl_platform
         std::wstring source, digest, expected;
         std::optional<BootSelection> bootSelection;
         std::optional<KernelRequest> kernelSelection;
+        bool cpuVendor = false;
         bool complete = false;
         bool Matches() const { return !digest.empty() && (expected.empty() || expected == digest); }
         std::wstring Json() const;

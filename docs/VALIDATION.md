@@ -7,6 +7,27 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## CPU vendor identifiers in saved ETLs
+
+The `etl-cpu-vendor` workflow checks each original SystemConfig v2 processor
+row against its Windows TDH index and payload hash. A separate Microsoft
+TraceProcessor reader returns the recorded vendor identifiers. In the 428-byte
+layout, the producer places the vendor in the final 16 UTF-16 code units. TDH
+labels an earlier field `VendorIdentifier`. The regression compares copies of
+a public ETL with changes at each location. The workflow also records an owned
+trace and compares it with the same machine's per-processor registry values.
+[Microsoft TraceProcessor vendor property](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.metadata.iprocessor.vendor?view=trace-processor-dotnet-1.0)
+
+Run the following command in a shell with the x64 native reader, the platform
+TDH helper and the two locked Microsoft test projects built. `--corpus` can
+select an existing directory of the three pinned ETLs. Add `--baseline-exe`
+to compare earlier reports and replays byte for byte, or `--record-system`
+from an elevated shell for the same-run capture.
+
+```powershell
+python -I -B tools/test-etl-cpu-vendor.py --exe x64/Release/KnLiveDbg.exe --oracle .build/etl-platform-rows.exe --typed .build/traceprocessor-ready-test/bin/TraceProcessorReadyTest.exe --merge-dll .build/traceevent-switch-test/bin/amd64/KernelTraceControl.dll --download
+```
+
 ## Kernel builds and symbol files in saved ETLs
 
 The `etl-kernel-build` workflow builds the x64 reader and a separate reader

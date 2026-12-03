@@ -17,6 +17,7 @@ namespace
     {
         ULONG ordinal = 0;
         bool failed = false;
+        bool processorOnly = false;
         ULONGLONG expectedStart = 0;
         wchar_t expectedComputer[256]{};
     };
@@ -49,6 +50,7 @@ namespace
         if (cursor.expectedStart) { BootOracle(e, cursor); return; }
         const auto& h = e->EventHeader;
         const auto op = h.EventDescriptor.Opcode;
+        if (cursor.processorOnly && (!IsEqualGUID(h.ProviderId, Config) || op != 35)) { return; }
         const wchar_t* const* fields = nullptr;
         static const wchar_t* const trace[] = {L"Version", L"ProviderVersion", L"NumberOfProcessors", L"PointerSize", nullptr};
         static const wchar_t* const cpu[] = {L"ProcessorArchitecture", L"ProcessorLevel", L"ProcessorRevision", L"NumberOfProcessors", L"PageSize", L"PaeEnabled", L"NxEnabled", nullptr};
@@ -81,6 +83,19 @@ namespace
                 TdhGetProperty(e, 0, nullptr, 1, &prop, size, reinterpret_cast<PBYTE>(&value)))
             { cursor.failed = true; break; }
             std::wcout << L' ' << *fields << L'=' << value;
+        }
+        if (cursor.processorOnly)
+        {
+            PROPERTY_DATA_DESCRIPTOR vendor{};
+            vendor.PropertyName = reinterpret_cast<ULONG_PTR>(L"VendorIdentifier");
+            vendor.ArrayIndex = ULONG_MAX;
+            BYTE data[32]{};
+            ULONG bytes = 0;
+            ContentHash propertyHash;
+            if (TdhGetPropertySize(e, 0, nullptr, 1, &vendor, &bytes) || bytes != sizeof(data) ||
+                TdhGetProperty(e, 0, nullptr, 1, &vendor, bytes, data) || !propertyHash.Add(data, bytes))
+            { cursor.failed = true; }
+            else { std::wcout << L" VendorIdentifierSha256=" << propertyHash.Finish(); }
         }
         std::wcout << L'\n';
     }
@@ -149,6 +164,84 @@ namespace
         }
     }
 
+    void VendorCases(bool includeVendors)
+    {
+        for (std::wstring name : {L"amd", L"different", L"missing", L"duplicate", L"conflict", L"other_logger",
+            L"header_count", L"duplicate_header", L"cpu_other_logger", L"width32", L"wrong_width", L"duplicate_width",
+            L"cpu_width", L"cpu_duplicate_width", L"version", L"short", L"index_range", L"unplaced", L"unplaced_short", L"empty",
+            L"no_terminator", L"control", L"surrogate", L"custom_id", L"spaces", L"wrong_slot", L"padding",
+            L"loss", L"rotation", L"budget"})
+        {
+            etl_platform::Scan scan;
+            if (includeVendors) { scan.processorVendors.emplace(); }
+            const bool narrow = name == L"width32";
+            const USHORT width = narrow ? EVENT_HEADER_FLAG_32_BIT_HEADER : EVENT_HEADER_FLAG_64_BIT_HEADER;
+            TRACE_LOGFILE_HEADER api{};
+            api.Version = 10; api.ProviderVersion = 10000; api.NumberOfProcessors = 2; api.PointerSize = narrow ? 4 : 8;
+            TRACE_LOGFILE_HEADER64 header{};
+            header.Version = api.Version; header.ProviderVersion = api.ProviderVersion;
+            header.NumberOfProcessors = 2; header.PointerSize = api.PointerSize;
+            if (narrow)
+            {
+                TRACE_LOGFILE_HEADER32 h32{};
+                h32.Version = api.Version; h32.ProviderVersion = api.ProviderVersion;
+                h32.NumberOfProcessors = 2; h32.PointerSize = 4;
+                Row(scan, 1, true, 0, &h32, sizeof(h32), 8, 2, width);
+            }
+            else { Row(scan, 1, true, 0, &header, sizeof(header), 8, 2, width); }
+            if (name == L"duplicate_header") { Row(scan, 2, true, 0, &header, sizeof(header), 8, 2, width); }
+            if (name == L"header_count") { api.NumberOfProcessors = 3; }
+            BYTE cpu[828]{};
+            const auto cpuRow = [&](ULONG row, bool width32) {
+                std::memset(cpu, 0, sizeof(cpu));
+                cpu[4] = 2; cpu[width32 ? 808 : 816] = narrow ? 0 : 9;
+                Row(scan, row, false, 10, cpu, width32 ? 820 : sizeof(cpu), name == L"cpu_other_logger" ? 9 : 8, 3,
+                    width32 ? EVENT_HEADER_FLAG_32_BIT_HEADER : EVENT_HEADER_FLAG_64_BIT_HEADER);
+            };
+            cpuRow(3, narrow || name == L"cpu_width");
+            if (name == L"cpu_duplicate_width") { cpuRow(4, true); }
+            for (ULONG index = 0; index < 2; ++index)
+            {
+                if (index && name == L"missing") { break; }
+                BYTE p[428]{};
+                p[0] = static_cast<BYTE>(index && name == L"index_range" ? 2 : index);
+                constexpr wchar_t amd[] = L"AuthenticAMD", intel[] = L"GenuineIntel";
+                std::memcpy(p + 140, intel, sizeof(intel));
+                std::memcpy(p + 396, index && name == L"different" ? intel : amd, sizeof(amd));
+                if (name == L"empty" || name == L"wrong_slot") { std::memset(p + 396, 0, 32); }
+                if (name == L"empty") { std::memset(p + 140, 0, 32); }
+                if (name == L"no_terminator") { std::memset(p + 396, 65, 32); }
+                if (name == L"control") { p[396] = 9; }
+                if (name == L"surrogate") { p[397] = 0xdc; }
+                if (name == L"custom_id") { constexpr WCHAR id[] = L"Acme \"\u03a9\""; std::memcpy(p + 396, id, sizeof(id)); }
+                if (name == L"spaces") { constexpr WCHAR id[] = L"  Example  "; std::memcpy(p + 396, id, sizeof(id)); }
+                if (name == L"padding") { p[426] = 'X'; }
+                Row(scan, 5 + index, false, 35, p, name == L"short" ? 426 : sizeof(p),
+                    index && name == L"other_logger" ? 9 : 8, name == L"version" ? 3 : 2,
+                    index && name == L"wrong_width" ? EVENT_HEADER_FLAG_32_BIT_HEADER : width);
+                if (index && (name == L"duplicate" || name == L"conflict" || name == L"duplicate_width"))
+                {
+                    if (name == L"conflict") { std::memcpy(p + 396, intel, sizeof(intel)); }
+                    Row(scan, 7, false, 35, p, sizeof(p), 8, 2,
+                        name == L"duplicate_width" ? EVENT_HEADER_FLAG_32_BIT_HEADER : width);
+                }
+            }
+            if (name == L"unplaced") { BYTE p[428]{}; p[1] = 1; Row(scan, 8, false, 35, p, sizeof(p)); }
+            if (name == L"unplaced_short") { ULONG index = 0; Row(scan, 8, false, 35, &index, sizeof(index)); }
+            if (name == L"budget")
+            {
+                ULONG ci = 0;
+                for (ULONG i = 10; i < 8300; ++i) { Row(scan, i, false, 29, &ci, sizeof(ci)); }
+            }
+            EtlCapabilityCoverage coverage;
+            coverage.Accounting = etl_profile::BufferAccounting::Matched;
+            if (name == L"loss") { coverage.EventsLost = 1; }
+            if (name == L"rotation") { coverage.LogMode = EVENT_TRACE_FILE_MODE_NEWFILE; }
+            bool complete = false;
+            std::cout << mcpjson::WideToUtf8(name + L" " + scan.SourceJson(L"fixture", api, coverage, complete)) << '\n';
+        }
+    }
+
     void BootCases()
     {
         for (std::wstring name : {L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
@@ -210,10 +303,13 @@ namespace
 int wmain(int argc, wchar_t** argv)
 {
     if (argc == 1) { Cases(); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--vendor-cases") { VendorCases(true); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
     Cursor cursor;
     const bool bootOracle = argc == 3 && std::wstring(argv[1]) == L"--boot-rows";
-    if (argc != 2 && !bootOracle) { return 2; }
+    cursor.processorOnly = argc == 3 && std::wstring(argv[1]) == L"--processor-rows";
+    if (argc != 2 && !bootOracle && !cursor.processorOnly) { return 2; }
     if (bootOracle)
     {
         wchar_t time[24]{};
@@ -222,7 +318,7 @@ int wmain(int argc, wchar_t** argv)
         if (!n || n >= 256 || !t || t >= 24 || !(cursor.expectedStart = _wcstoui64(time, nullptr, 10))) { return 2; }
     }
     EVENT_TRACE_LOGFILEW log{};
-    log.LogFileName = argv[bootOracle ? 2 : 1];
+    log.LogFileName = argv[argc - 1];
     log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
     log.EventRecordCallback = Original;
     log.Context = &cursor;

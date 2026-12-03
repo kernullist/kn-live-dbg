@@ -287,12 +287,15 @@ and behavioral evidence still needed for causal attribution.
 
 The optional saved ETL platform probe records the source Windows build, CPU
 architecture, per-processor feature masks and boot security configuration when
-their original rows are present. A source-only digest supports replay across
-reader hosts. Kernel loader and merge records can also identify the build
+their original rows are present. The CPU vendor option records each processor's
+reported identifier and checks coverage before reporting a common value.
+A source-only digest supports replay across reader hosts. Kernel loader and
+merge records can also identify the build
 and qualify a supplied image or PDB by its recorded fields and file hash.
 Establishing the original in-memory bytes or an update installed after
 boot requires another source.
-[Saved ETL platform evidence](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
+[Saved ETL platform evidence](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl),
+[CPU vendor identifiers](COMMAND_REFERENCE.md#read-cpu-vendor-identifiers-from-a-saved-etl)
 
 With an accompanying System EVTX, the probe can attach the QFE recorded at
 boot to a trace whose original computer, boot FILETIME and OS build all

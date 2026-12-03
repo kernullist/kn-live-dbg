@@ -2,6 +2,7 @@
 #include "ContentHash.h"
 #include "CodeIntegrityState.h"
 #include "SavedEtlCapability.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
@@ -13,6 +14,7 @@ namespace etl_platform
         constexpr GUID TraceHeader = {0x68fdd900, 0x4a3e, 0x11d1, {0x84,0xf4,0x00,0x00,0xf8,0x04,0x64,0xe3}};
         constexpr GUID SystemConfig = {0x01853a65, 0x418f, 0x4f36, {0xae,0xfc,0xdc,0x0f,0x1d,0x2f,0xd2,0x35}};
         constexpr ULONG MaxRows = 8192, MaxProcessors = 256;
+        constexpr USHORT PointerFlags = EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER;
         using mcpjson::Quote;
 
         template<class T>
@@ -24,6 +26,23 @@ namespace etl_platform
         }
 
         const wchar_t* Boolean(bool value) { return value ? L"true" : L"false"; }
+
+        std::wstring VendorIdentifier(const BYTE* processor)
+        {
+            // The v2 producer writes the vendor after the 64-WCHAR name and 128-WCHAR identifier.
+            // Windows TDH labels the start of the preceding identifier as VendorIdentifier.
+            constexpr size_t offset = 3 * sizeof(ULONG) + (64 + 128) * sizeof(WCHAR);
+            WCHAR field[16];
+            static_assert(offset + sizeof(field) == 428);
+            std::memcpy(field, processor + offset, sizeof(field));
+            const auto count = wcsnlen_s(field, _countof(field));
+            if (!count || count == _countof(field)) { return {}; }
+            const std::wstring id(field, count);
+            if (id.find_first_not_of(L' ') == std::wstring::npos || mcpjson::SanitizeUtf16(id) != id ||
+                std::any_of(id.begin(), id.end(), [](WCHAR c) { return c < 0x20 || (c >= 0x7f && c <= 0x9f); }))
+            { return {}; }
+            return Quote(id);
+        }
 
         const wchar_t* Architecture(USHORT code)
         {
@@ -148,7 +167,7 @@ namespace etl_platform
             L",\"payload_sha256\":" + (digest.empty() ? L"null" : Quote(digest)) + L"}";
     }
 
-    void Facts::Observe(const EVENT_RECORD& event, ULONG ordinal, const std::wstring& fields)
+    void Facts::Observe(const EVENT_RECORD& event, ULONG ordinal, const std::wstring& fields, bool matchWidth)
     {
         if (fields.empty())
         {
@@ -161,7 +180,8 @@ namespace etl_platform
             first = Witness(event, ordinal);
             values = fields;
         }
-        else if (first.logger != event.BufferContext.LoggerId || fields != values)
+        else if (first.logger != event.BufferContext.LoggerId || fields != values ||
+            (matchWidth && ((first.flags ^ event.EventHeader.Flags) & PointerFlags)))
         {
             ++conflicting;
             if (!issue.ordinal) { issue = Witness(event, ordinal); }
@@ -280,6 +300,9 @@ namespace etl_platform
             const auto fields = CpuFields(p, size, width, cpuArchitecture);
             if (bootTrace) { bootTrace->Computer(e, ordinal, !fields.empty()); }
             if (!fields.empty() && !cpuCount) { cpuCount = Read<ULONG>(p, 4); }
+            if (processorVendors && !fields.empty() && cpu.decoded && !vendorCpuWidthIssue.ordinal &&
+                ((cpu.first.flags ^ h.Flags) & PointerFlags))
+            { vendorCpuWidthIssue = Witness(e, ordinal); }
             cpu.Observe(e, ordinal, fields);
             return;
         }
@@ -296,11 +319,12 @@ namespace etl_platform
             integrity.Observe(e, ordinal, fields);
             break;
         case 35:
-            // SystemConfig_V2_Processors. Keep the two numeric fields. Its fixed strings can identify a host.
+            // The original platform report contains the processor index and feature mask.
             if (p && width && size == 428 && Read<ULONG>(p, 0) < MaxProcessors)
             {
                 const auto index = Read<ULONG>(p, 0);
                 processors[index].Observe(e, ordinal, L"{\"feature_set\":" + std::to_wstring(Read<ULONG>(p, 4)) + L"}");
+                if (processorVendors) { (*processorVendors)[index].Observe(e, ordinal, VendorIdentifier(p), true); }
             }
             else { unplacedProcessor.Observe(e, ordinal, {}); }
             break;
@@ -337,10 +361,47 @@ namespace etl_platform
         return result;
     }
 
+    std::wstring Scan::VendorJson(const PlatformOrigin& origin, ULONG expectedCount, bool& qualified) const
+    {
+        const auto& vendors = *processorVendors;
+        const Row& widthIssue = origin.logger && cpu.first.ordinal && ((cpu.first.flags ^ header.first.flags) & PointerFlags)
+            ? cpu.first : vendorCpuWidthIssue;
+        const bool anchored = origin.logger && origin.cpuArchitecture && !widthIssue.ordinal;
+        bool allBound = true, consistent = true, different = false;
+        const std::wstring* first = nullptr;
+        std::wstring rows = L"[";
+        for (const auto& [index, facts] : vendors)
+        {
+            const bool bound = anchored && !unplacedProcessor.unsupported && index < expectedCount && facts.first.logger == *origin.logger &&
+                !((facts.first.flags ^ header.first.flags) & PointerFlags);
+            allBound = allBound && bound;
+            consistent = consistent && facts.Consistent();
+            if (bound && facts.Consistent())
+            {
+                if (!first) { first = &facts.values; }
+                else if (*first != facts.values) { different = true; }
+            }
+            if (rows.size() > 1) { rows += L","; }
+            rows += L"{\"processor_index\":" + std::to_wstring(index) + L",\"vendor_evidence\":" + facts.Json(bound) + L"}";
+        }
+        const bool indices = expectedCount && vendors.size() == expectedCount && !unplacedProcessor.unsupported;
+        qualified = origin.covered && anchored && indices && allBound && consistent;
+        const auto status = vendors.empty() && !unplacedProcessor.unsupported ? L"not_observed" :
+            !origin.covered ? L"etl_coverage_incomplete" : !anchored ? L"source_unattributed" :
+            unplacedProcessor.unsupported ? L"unplaced_processor_records" : !consistent ? L"processor_records_unqualified" :
+            !allBound ? L"processor_unattributed" : !indices ? L"processor_indices_incomplete" :
+            different ? L"multiple_recorded_ids" : L"one_recorded_id";
+        return L"{\"schema\":\"kn.etl_cpu_vendor.v1\",\"status\":" + Quote(status) +
+            L",\"cpu_width_issue\":" + widthIssue.Json() + L",\"common_vendor_id\":" +
+            (qualified && !different && first ? *first : L"null") +
+            L",\"processors\":" + rows + L"]}";
+    }
+
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const KernelResult* kernel) const
     {
-        const bool headerMatches = Origin(api, coverage).logger.has_value();
+        const auto origin = Origin(api, coverage);
+        const bool headerMatches = origin.logger.has_value();
         const bool anchored = headerMatches && !skipped;
         const auto attributable = [&](const Facts& f) { return anchored && f.first.logger == header.first.logger; };
         const bool countMatches = cpu.Consistent() && attributable(cpu) && cpuCount == api.NumberOfProcessors;
@@ -365,6 +426,13 @@ namespace etl_platform
             complete = complete && bound;
         }
         if (kernel) { complete = complete && kernel->qualified; }
+        std::wstring vendor;
+        if (processorVendors)
+        {
+            bool qualified = false;
+            vendor = L",\"cpu_vendor\":" + VendorJson(origin, api.NumberOfProcessors, qualified);
+            complete = complete && qualified;
+        }
         return L"{\"source_sha256\":" + Quote(digest) + L",\"scope\":\"supplied_etl\",\"status\":" +
             Quote(complete ? L"available" : L"partial") + L",\"records_seen\":" + std::to_wstring(coverage.RecordsSeen) +
             L",\"trace_coverage_gap\":" + Boolean(coverage.HasGap()) + L",\"rotation_member\":" + Boolean(member) +
@@ -374,15 +442,16 @@ namespace etl_platform
             L",\"cpu\":" + cpu.Json(attributable(cpu) && countMatches) + L",\"code_integrity\":" + integrity.Json(attributable(integrity)) +
             L",\"virtualization\":" + virtualization.Json(attributable(virtualization)) + L",\"boot\":" + boot.Json(attributable(boot)) +
             L",\"processor_features\":" + features + L"],\"unplaced_processors\":" + unplacedProcessor.Json(false) +
-            L",\"not_probed\":[\"installed_servicing_revision\",\"cpu_vendor\",\"active_paging_mode\",\"kernel_image_hash\"," +
+            L",\"not_probed\":[\"installed_servicing_revision\"," + (processorVendors ? L"" : L"\"cpu_vendor\",") +
+            L"\"active_paging_mode\",\"kernel_image_hash\"," +
             (kernel ? L"\"captured_pdb_bytes\"," : L"\"pdb_identity\",") +
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision +
-            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + L"}";
+            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + vendor + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(kernelSelection ? L"{\"schema\":\"kn.etl_platform.v3\"" :
+        return std::wstring(cpuVendor ? L"{\"schema\":\"kn.etl_platform.v4\"" : kernelSelection ? L"{\"schema\":\"kn.etl_platform.v3\"" :
             bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +
             L",\"source\":" + (source.empty() ? L"null" : source) +
             L",\"source_evidence_sha256\":" + (digest.empty() ? L"null" : mcpjson::Quote(digest)) +

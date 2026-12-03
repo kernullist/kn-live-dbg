@@ -67,11 +67,11 @@ def run(command, code):
     return result.stdout
 
 
-def oracle_rows(oracle, path):
+def oracle_rows(oracle, path, *options):
     rows = defaultdict(list)
-    for line in run([oracle, path], 0).decode().splitlines():
+    for line in run([oracle, *options, path], 0).decode().splitlines():
         ordinal, op, logger, length, digest, *props = line.split()
-        fields = {k: int(v) for k, v in (p.split("=") for p in props)}
+        fields = {k: v if k == "VendorIdentifierSha256" else int(v) for k, v in (p.split("=") for p in props)}
         assert re.fullmatch("[0-9a-f]{64}", digest)
         rows[int(op)].append((int(ordinal), int(logger), int(length), digest, fields))
     return rows

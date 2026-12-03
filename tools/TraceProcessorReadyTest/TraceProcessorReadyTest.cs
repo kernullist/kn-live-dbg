@@ -3,10 +3,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
 using Microsoft.Windows.EventTracing;
 using Microsoft.Windows.EventTracing.Cpu;
+using Microsoft.Windows.EventTracing.Metadata;
 
 internal static class ReadyRows
 {
@@ -48,6 +50,22 @@ internal static class ReadyRows
     {
         if (args.Length < 2) { return 2; }
         if (args[1] == "--interrupt-window") { return InterruptWindow.Run(args); }
+        string toolkit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wpt");
+        var settings = new TraceProcessorSettings { ToolkitPath = toolkit, CatalogPath = Path.Combine(toolkit, "Catalog"),
+            AllowLostEvents = false, AllowTimeInversion = false };
+        if (args[1] == "--processor-vendors")
+        {
+            if (args.Length != 2) { return 2; }
+            using (var trace = TraceProcessor.Create(args[0], settings))
+            {
+                var metadata = trace.UseSystemMetadata();
+                trace.Process();
+                Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new { header_count = metadata.Result.ProcessorCount,
+                    vendor_ids = metadata.Result.Processors.Select(p => p.Vendor).ToArray() }));
+            }
+            return 0;
+        }
         var requested = new HashSet<string>(StringComparer.Ordinal);
         bool context = args[1] == "--cpu-context";
         int first = context ? 2 : 1;
@@ -73,9 +91,6 @@ internal static class ReadyRows
         bool complete = true;
         var readyRows = new List<object>();
         var activityRows = new List<object>();
-        string toolkit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wpt");
-        var settings = new TraceProcessorSettings { ToolkitPath = toolkit, CatalogPath = Path.Combine(toolkit, "Catalog"),
-            AllowLostEvents = false, AllowTimeInversion = false };
         using (var source = new FileStream(args[0], FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var trace = TraceProcessor.Create(args[0], settings))
         {

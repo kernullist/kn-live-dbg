@@ -2029,6 +2029,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         scan.platform.emplace();
         if (platform->bootSelection) { scan.platform->bootTrace.emplace(); }
         if (platform->kernelSelection) { scan.kernel.emplace(); }
+        if (platform->cpuVendor) { scan.platform->processorVendors.emplace(); }
     }
     auto log = ConfigureLog(VolumePath, scan);
     Trace trace;
@@ -2122,6 +2123,8 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         takeFile(L"--kernel-image", L"--image-sha256", kernel->image);
         takeFile(L"--kernel-pdb", L"--pdb-sha256", kernel->pdb);
     }
+    const bool cpuVendor = platform && end < args.size() && args[end] == L"--cpu-vendor";
+    if (cpuVendor) { ++end; }
     const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
         etl_profile::NormalizeDigest(args[end + 1], expected)));
     if ((args.size() != 4 && !validPlatform) || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" ||
@@ -2131,7 +2134,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
             std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl)
                 << L" [--platform [--boot-evtx <archive> --event-sha256 <sha256> --record-id <id>]"
                 << L" [--kernel-build [--kernel-image <pe> --image-sha256 <sha256>] [--kernel-pdb <pdb> --pdb-sha256 <sha256>]]"
-                << L" [--check-platform <source-evidence-sha256>]]\n";
+                << L" [--cpu-vendor] [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
     }
@@ -2144,6 +2147,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         report.expected = expected;
         report.bootSelection = std::move(boot);
         report.kernelSelection = std::move(kernel);
+        report.cpuVendor = cpuVendor;
         etl_profile::SavedEtlInput input;
         if (input.Open(args[1])) { input.Probe(probe, platform ? &report : nullptr); }
         if (platform) { probe.PlatformJson = report.Json(); }

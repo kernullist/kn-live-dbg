@@ -22,6 +22,7 @@ on:
           - etl-platform
           - etl-boot-revision
           - etl-kernel-build
+          - etl-cpu-vendor
 
 permissions:
   contents: read
@@ -78,7 +79,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build'
+        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -95,7 +96,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the saved platform TDH reader and layout controls
-        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision'
+        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-cpu-vendor'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -120,6 +121,21 @@ jobs:
           pushd "%RUNNER_TEMP%"
           cl /nologo /EHsc /std:c++17 /O2 /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\etl-statement-capture.cpp" /Feetl-boot-capture.exe
           exit /b %errorlevel%
+
+      - name: Build the locked Microsoft processor metadata reader
+        if: inputs.workload == 'etl-cpu-vendor'
+        shell: pwsh
+        run: |
+          $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          & $msbuild tools/TraceProcessorReadyTest/TraceProcessorReadyTest.csproj /restore /nologo /v:quiet /warnaserror /p:RestoreLockedMode=true
+          exit $LASTEXITCODE
+
+      - name: Compare saved and same-run CPU vendor records
+        if: inputs.workload == 'etl-cpu-vendor'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-cpu-vendor.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --typed .build/traceprocessor-ready-test/bin/TraceProcessorReadyTest.exe --merge-dll .build/traceevent-switch-test/bin/amd64/KernelTraceControl.dll --download --record-system
+          exit $LASTEXITCODE
 
       - name: Compare saved kernel builds with pinned Microsoft image and symbol files
         if: inputs.workload == 'etl-kernel-build'

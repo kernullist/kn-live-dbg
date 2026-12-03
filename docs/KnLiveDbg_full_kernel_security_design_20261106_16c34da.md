@@ -1065,6 +1065,8 @@ Windows Server 2025에서 커널 ETL과 같은 부팅의 이벤트를 대조해 
 
 Windows 11과 Windows Server 2025에서 원본 빌드 18362·22000의 ETL을 각각 같은 PE·PDB와 대조해 두 환경의 검증 영수증이 일치했다. 빌드 22000에서 사용자 프로세스가 매핑한 동명 이미지 두 건은 제외했다. 두 PDB의 Info age는 각각 2와 5였고, 실행 파일과 대조하는 DBI age는 둘 다 ETL에 기록된 1이었다. 빌드 22623 ETL에는 커널 로더 행이 없어 커널 빌드 식별자를 미확정으로 남겼다. [원본 커널 빌드 검증](VALIDATION.md#kernel-builds-and-symbol-files-in-saved-etls)
 
+저장 ETL의 `--platform --cpu-vendor`는 각 논리 프로세서의 SystemConfig v2 행에서 Windows가 기록한 제조사 식별자를 읽는다. 각 인덱스에 원본 행 번호와 페이로드 해시를 남긴다. 같은 로거와 포인터 폭에서 전체 인덱스를 확인하고 파일에 손실이 없을 때만 공통 식별자를 확정한다. 인덱스별 값이 다르면 각각의 값을 보존하고, 같은 인덱스의 기록이 충돌하면 해당 값을 미확정으로 남긴다. 가상 머신에서는 게스트에 기록된 값까지 확인할 수 있다. [CPU 제조사 판독](COMMAND_REFERENCE.md#read-cpu-vendor-identifiers-from-a-saved-etl)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

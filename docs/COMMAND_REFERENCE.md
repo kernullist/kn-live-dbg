@@ -1102,8 +1102,9 @@ processor count. The reader compares the original header row with Windows
 Each processor index retains its recorded feature mask. Boot and virtualization
 events supply Secure Boot, VBS, HVCI and hypervisor flags. Code integrity
 retains the original option mask and any unrecognized bits. These values
-describe the recorded configuration. The installed servicing revision, active
-paging mode, CPU vendor and VTL visibility require additional sources.
+describe the recorded configuration. Use the CPU vendor option below to read
+the identifier in each processor record. The installed servicing revision,
+active paging mode and VTL visibility require additional sources.
 
 Each observed family gives the first one-based row, its provider and descriptor,
 logger ID, payload length and payload SHA-256. An unsupported layout or
@@ -1123,6 +1124,39 @@ file accounting and a match for any requested receipt. Exit 1 covers partial
 or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
+
+### Read CPU vendor identifiers from a saved ETL
+
+On current `main`, append `--cpu-vendor` after `--platform` and any boot-event
+or kernel-build options. The v4 report reads the vendor identifier that
+Windows recorded for each logical processor. This is the recorded operating
+system's view of the processor, including in a virtual machine.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$pin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $pin, '--platform', '--cpu-vendor')
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$p.source.cpu_vendor | Select-Object status, common_vendor_id
+$p.source.cpu_vendor.processors | Select-Object processor_index, @{Name='Vendor'; Expression={$_.vendor_evidence.values}}
+& $exe @request --check-platform $p.source_evidence_sha256
+```
+
+Each index carries its original row number, logger, payload hash and reported
+identifier. The reader accepts a nonempty, null-terminated identifier in the
+final 16 UTF-16 code units of a v2 processor row. It withholds ill-formed text
+and control characters. A common identifier requires a matching original header and CPU
+count, a record for every expected index, consistent producer widths and logger,
+and complete file coverage. Different identifiers across fully covered indices
+produce `multiple_recorded_ids`. Contradictory records for one index retain the
+first observation and the first conflict, and withhold the value for that index.
+Both cases leave `common_vendor_id` null. A partial receipt can still replay.
+If a processor row cannot be assigned to an index, the report keeps the row
+evidence and withholds all per-index identifiers. A loss or rotation keeps
+the common identifier unknown even when individual rows can be attributed.
+Omitting `--cpu-vendor` preserves the earlier platform reports and their receipts.
+[CPU vendor validation](VALIDATION.md#cpu-vendor-identifiers-in-saved-etls)
 
 ### Match a saved ETL to kernel image and PDB files
 
