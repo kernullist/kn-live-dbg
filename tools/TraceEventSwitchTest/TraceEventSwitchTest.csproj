@@ -22,6 +22,7 @@
     <Compile Include="ReadyStackEvidence.cs" />
     <Compile Include="DirectoryStackEvidence.cs" />
     <Compile Include="KernelBuildEvidence.cs" />
+    <Compile Include="DriverMetadataEvidence.cs" />
     <Compile Include="DirectoryDriverEvidence.cs" />
     <Reference Include="System" />
     <Reference Include="System.Web.Extensions" />

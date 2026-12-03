@@ -281,6 +281,7 @@
     <ClCompile Include="EtlProfile.cpp" />
     <ClCompile Include="EtlPlatform.cpp" />
     <ClCompile Include="EtlKernelIdentity.cpp" />
+    <ClCompile Include="EtlDriverMetadata.cpp" />
     <ClCompile Include="EtlFileLifetime.cpp" />
     <ClCompile Include="EtlDirectoryDriver.cpp" />
     <ClCompile Include="EtlReadyStack.cpp" />
@@ -532,6 +533,9 @@
     <ClInclude Include="EtlPlatform.h" />
     <ClInclude Include="EtlBootEvent.h" />
     <ClInclude Include="EtlKernelIdentity.h" />
+    <ClInclude Include="EtlDriverMetadata.h" />
+    <ClInclude Include="EtlDriverRecords.h" />
+    <ClInclude Include="PeFixedVersion.h" />
     <ClInclude Include="EtlKernelRecords.h" />
     <ClInclude Include="EtlKernelPaths.h" />
     <ClInclude Include="PdbBuildIdentity.h" />

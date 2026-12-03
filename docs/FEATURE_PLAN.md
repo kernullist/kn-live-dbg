@@ -312,9 +312,16 @@ Boot signing evidence includes the WHQL requirement that Windows recorded
 in Code Integrity events 3084 and 3085. The reader attaches that setting to
 the saved trace when its recorded computer and boot interval match and the
 retained reports agree. It preserves conflicting records and leaves the
-setting unknown when attribution fails. Individual driver signatures and
-versions still need file-specific evidence.
+setting unknown when attribution fails.
 [WHQL boot reports](COMMAND_REFERENCE.md#read-the-whql-driver-signing-requirement-for-a-recorded-boot)
+
+For an individual driver, a saved image-load or rundown record supplies
+the loader's signing level and type when its layout includes them. A matching
+ImageID/FileVersion merge record supplies the recorded binary version.
+Operators can compare the selected record with a pinned PE's build fields,
+RSDS identity and fixed file version. Capture-time file hashes, signer
+identity and certificate trust remain open.
+[Individual driver metadata](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
 
 ## Open engineering work
 

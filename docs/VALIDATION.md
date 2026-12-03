@@ -7,6 +7,18 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Individual driver versions in saved ETLs
+
+`tools/test-etl-driver-metadata.py` compares original loader and merge rows
+in three pinned public ETLs with Windows TDH and Microsoft TraceEvent.
+Four separately pinned driver files supply PE headers, RSDS records and
+Windows fixed file versions. The test replays receipts, including partial
+reports, and checks independently changed PE fields, conflicting resource
+languages, missing rows and input/output file aliases. The
+`etl-driver-metadata` workload also tests 32-bit and 64-bit loader layouts
+and ambiguous merge records. All comparisons use saved files.
+[Command and output](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
+
 ## Archived WHQL boot signing requirements
 
 `tools/test-etl-whql.py` compares each selected CodeIntegrity/Operational

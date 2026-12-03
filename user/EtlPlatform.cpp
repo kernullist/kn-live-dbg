@@ -156,6 +156,24 @@ namespace etl_platform
         }
     }
 
+    std::wstring ImageRecordWitness::Json() const
+    {
+        if (!record) { return L"null"; }
+        return L"{\"record\":" + std::to_wstring(record) + L",\"logger_id\":" + std::to_wstring(logger) +
+            L",\"opcode\":" + std::to_wstring(opcode) + L",\"version\":" + std::to_wstring(version) +
+            L",\"payload_bytes\":" + std::to_wstring(bytes) + L",\"payload_sha256\":" + mcpjson::Quote(digest) + L"}";
+    }
+
+    ImageRecordWitness ImageRecordWitness::Capture(const EVENT_RECORD& e, ULONG ordinal)
+    {
+        ContentHash hash;
+        if (!hash.Add(static_cast<const BYTE*>(e.UserData), e.UserDataLength)) { throw std::runtime_error("image record hash"); }
+        ImageRecordWitness row{ordinal, e.UserDataLength, e.BufferContext.LoggerId, e.EventHeader.EventDescriptor.Opcode,
+            e.EventHeader.EventDescriptor.Version, hash.Finish()};
+        if (row.digest.empty()) { throw std::runtime_error("image record hash"); }
+        return row;
+    }
+
     std::wstring Row::Json() const
     {
         if (!ordinal) { return L"null"; }
@@ -444,9 +462,11 @@ namespace etl_platform
             const auto fields = CpuFields(p, size, width, cpuArchitecture);
             if (bootTrace) { bootTrace->Computer(e, ordinal, !fields.empty()); }
             if (!fields.empty() && !cpuCount) { cpuCount = Read<ULONG>(p, 4); }
-            if (processorVendors && !fields.empty() && cpu.decoded && !vendorCpuWidthIssue.ordinal &&
-                ((cpu.first.flags ^ h.Flags) & PointerFlags))
-            { vendorCpuWidthIssue = Witness(e, ordinal); }
+            if (!mixedCpuWidths && !fields.empty() && cpu.decoded && ((cpu.first.flags ^ h.Flags) & PointerFlags))
+            {
+                mixedCpuWidths = true;
+                if (processorVendors) { vendorCpuWidthIssue = Witness(e, ordinal); }
+            }
             cpu.Observe(e, ordinal, fields);
             return;
         }
@@ -502,6 +522,7 @@ namespace etl_platform
         if (result.logger && !skipped && cpu.Consistent() && cpu.first.logger == *result.logger && cpuCount == api.NumberOfProcessors)
         { result.cpuArchitecture = cpuArchitecture; }
         result.covered = !skipped && !(coverage.LogMode & EVENT_TRACE_FILE_MODE_NEWFILE) && !coverage.HasGap();
+        result.cpuWidthConsistent = result.cpuArchitecture && !mixedCpuWidths && !((cpu.first.flags ^ header.first.flags) & PointerFlags);
         return result;
     }
 
@@ -542,8 +563,8 @@ namespace etl_platform
     }
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
-        const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const KernelResult* kernel,
-        const CiPolicyEvent* policy, const WhqlEvent* whql) const
+        const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const PlatformComparison* kernel,
+        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -571,6 +592,7 @@ namespace etl_platform
             complete = complete && bound;
         }
         if (kernel) { complete = complete && kernel->qualified; }
+        if (driver) { complete = complete && driver->qualified; }
         std::wstring policyLoad;
         if (policy && bootTrace)
         {
@@ -606,13 +628,16 @@ namespace etl_platform
             L",\"not_probed\":[\"installed_servicing_revision\"," + (processorVendors ? L"" : L"\"cpu_vendor\",") +
             L"\"active_paging_mode\",\"kernel_image_hash\"," +
             (kernel ? L"\"captured_pdb_bytes\"," : L"\"pdb_identity\",") +
-            L"\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision +
-            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + vendor + policyLoad + whqlBoot + L"}";
+            L"\"vtl_visibility\",\"debugger_state\",\"protected_target\"," +
+            (driver ? L"\"capture_time_driver_bytes\",\"driver_signer_trust\"," : L"\"driver_identity\",") +
+            L"\"symbol_provider\"]" + bootRevision + (kernel ? L",\"kernel_build\":" + kernel->json : L"") +
+            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(whqlSelection ? L"{\"schema\":\"kn.etl_platform.v6\"" : policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" :
+        return std::wstring(driverSelection ? L"{\"schema\":\"kn.etl_platform.v7\"" :
+            whqlSelection ? L"{\"schema\":\"kn.etl_platform.v6\"" : policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" :
             cpuVendor ? L"{\"schema\":\"kn.etl_platform.v4\"" :
             kernelSelection ? L"{\"schema\":\"kn.etl_platform.v3\"" :
             bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +

@@ -25,6 +25,7 @@ on:
           - etl-cpu-vendor
           - etl-ci-policy
           - etl-whql
+          - etl-driver-metadata
 
 permissions:
   contents: read
@@ -81,7 +82,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql'
+        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -98,7 +99,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the saved platform TDH reader and layout controls
-        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-cpu-vendor' || inputs.workload == 'etl-ci-policy' || inputs.workload == 'etl-whql'
+        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-cpu-vendor' || inputs.workload == 'etl-ci-policy' || inputs.workload == 'etl-whql' || inputs.workload == 'etl-driver-metadata'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -112,6 +113,25 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-etl-platform.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --download
+          exit $LASTEXITCODE
+
+      - name: Check driver loader layouts and ambiguous merge records
+        if: inputs.workload == 'etl-driver-metadata'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /EHsc /std:c++17 /O2 /W4 /WX /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\test-etl-driver-records.cpp" "%GITHUB_WORKSPACE%\user\EtlPlatform.cpp" /Fedriver-record-controls.exe
+          if errorlevel 1 exit /b 1
+          driver-record-controls.exe
+          exit /b %errorlevel%
+
+      - name: Compare recorded driver versions with four Microsoft images
+        if: inputs.workload == 'etl-driver-metadata'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-driver-metadata.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --download
           exit $LASTEXITCODE
 
       - name: Build the owned private ETL recorder

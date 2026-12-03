@@ -59,10 +59,27 @@ namespace etl_platform
         std::optional<PinnedFile> image, pdb;
     };
 
-    struct KernelResult
+    struct DriverRequest
+    {
+        std::wstring name;
+        ULONG record = 0;
+        std::optional<PinnedFile> image;
+    };
+
+    struct PlatformComparison
     {
         std::wstring json;
         bool qualified = false, pinsVerified = true;
+    };
+
+    struct ImageRecordWitness
+    {
+        ULONG record = 0;
+        USHORT bytes = 0, logger = 0;
+        UCHAR opcode = 0, version = 0;
+        std::wstring digest;
+        static ImageRecordWitness Capture(const EVENT_RECORD& event, ULONG ordinal);
+        std::wstring Json() const;
     };
 
     struct PlatformOrigin
@@ -70,7 +87,12 @@ namespace etl_platform
         std::optional<USHORT> logger, cpuArchitecture;
         ULONG pointerBytes = 0;
         bool covered = false;
+        bool cpuWidthConsistent = false;
     };
+
+    USHORT PeMachine(const std::optional<USHORT>& arch);
+    ULONG PeMachineWidth(USHORT machine);
+    std::wstring PeGuidJson(const GUID& value);
 
     class Scan
     {
@@ -79,13 +101,15 @@ namespace etl_platform
         PlatformOrigin Origin(const TRACE_LOGFILE_HEADER& api, const EtlCapabilityCoverage& coverage) const;
         std::wstring SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
             const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr,
-            const KernelResult* kernel = nullptr, const CiPolicyEvent* policy = nullptr, const WhqlEvent* whql = nullptr) const;
+            const PlatformComparison* kernel = nullptr, const CiPolicyEvent* policy = nullptr, const WhqlEvent* whql = nullptr,
+            const PlatformComparison* driver = nullptr) const;
         std::optional<BootTrace> bootTrace;
         std::optional<std::map<ULONG, Facts>> processorVendors;
         bool failed = false;
     private:
         std::wstring VendorJson(const PlatformOrigin& origin, ULONG expectedCount, bool& qualified) const;
         Row vendorCpuWidthIssue;
+        bool mixedCpuWidths = false;
         Facts header, cpu, integrity, virtualization, boot, unplacedProcessor;
         std::map<ULONG, Facts> processors;
         std::optional<ULONG> cpuCount;
@@ -98,6 +122,7 @@ namespace etl_platform
         std::wstring source, digest, expected;
         std::optional<EventSelection> bootSelection, policySelection, whqlSelection;
         std::optional<KernelRequest> kernelSelection;
+        std::optional<DriverRequest> driverSelection;
         bool cpuVendor = false;
         bool complete = false;
         bool Matches() const { return !digest.empty() && (expected.empty() || expected == digest); }

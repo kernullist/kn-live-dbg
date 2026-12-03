@@ -19,6 +19,7 @@ namespace
         bool failed = false;
         bool processorOnly = false;
         bool policyWindow = false;
+        const wchar_t* driverName = nullptr;
         ULONGLONG expectedStart = 0;
         wchar_t expectedComputer[256]{};
     };
@@ -60,10 +61,72 @@ namespace
         std::wcout << (header ? L"header " : L"computer ") << cursor.ordinal << L' ' << match << L'\n';
     }
 
+    std::vector<BYTE> DriverProperty(PEVENT_RECORD e, const wchar_t* name)
+    {
+        PROPERTY_DATA_DESCRIPTOR p{};
+        p.PropertyName = reinterpret_cast<ULONG_PTR>(name);
+        p.ArrayIndex = ULONG_MAX;
+        DWORD size = 0;
+        if (TdhGetPropertySize(e, 0, nullptr, 1, &p, &size) || !size || size > UINT16_MAX) { return {}; }
+        std::vector<BYTE> data(size);
+        if (TdhGetProperty(e, 0, nullptr, 1, &p, size, data.data())) { return {}; }
+        return data;
+    }
+
+    void DriverOracle(PEVENT_RECORD e, Cursor& cursor)
+    {
+        static const GUID image = {0x2cb15d1d,0x5fc1,0x11d2,{0xab,0xe1,0x00,0xa0,0xc9,0x11,0xf5,0x18}};
+        static const GUID merge = {0xb3e675d7,0x2554,0x4f18,{0x83,0x0b,0x27,0x62,0x73,0x25,0x60,0xde}};
+        const auto& h = e->EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        const bool version = IsEqualGUID(h.ProviderId, merge) && op == 64 && !h.ProcessId;
+        std::wstring name;
+        if (version)
+        {
+            if (e->UserDataLength < 10 || e->UserDataLength % 2) { cursor.failed = true; return; }
+            name.resize((e->UserDataLength - 8) / 2);
+            std::memcpy(name.data(), static_cast<const BYTE*>(e->UserData) + 8, name.size() * 2);
+            auto end = name.find(L'\0');
+            if (end == name.npos) { cursor.failed = true; return; }
+            name.resize(end);
+        }
+        else
+        {
+            if (!IsEqualGUID(h.ProviderId, image) || (op != 2 && op != 3 && op != 4 && op != 10)) { return; }
+            const auto path = DriverProperty(e, L"FileName");
+            if (path.size() < 2 || path.size() % 2 || path.back() || path[path.size() - 2]) { cursor.failed = true; return; }
+            name.resize(path.size() / 2 - 1);
+            if (!name.empty()) { std::memcpy(name.data(), path.data(), name.size() * 2); }
+            const auto slash = name.find_last_of(L"\\/");
+            if (slash != name.npos) { name.erase(0, slash + 1); }
+        }
+        if (_wcsicmp(name.c_str(), cursor.driverName)) { return; }
+        ContentHash hash;
+        if (!hash.Add(static_cast<const BYTE*>(e->UserData), e->UserDataLength)) { cursor.failed = true; return; }
+        std::wcout << (version ? L"version " : L"loader ") << cursor.ordinal << L' ' << static_cast<unsigned>(op) << L' ' <<
+            static_cast<unsigned>(h.EventDescriptor.Version) << L' ' << e->BufferContext.LoggerId << L' ' << e->UserDataLength <<
+            L' ' << hash.Finish() << L' ' << h.TimeStamp.QuadPart;
+        if (!version)
+        {
+            for (auto field : {L"ProcessId", L"ImageSize", L"TimeDateStamp", L"ImageChecksum", L"SignatureLevel", L"SignatureType"})
+            {
+                if (h.EventDescriptor.Version == 2 && (std::wstring_view(field) == L"SignatureLevel" || std::wstring_view(field) == L"SignatureType"))
+                { std::wcout << L" -"; continue; }
+                auto data = DriverProperty(e, field);
+                uint64_t v = 0;
+                if (data.empty() || data.size() > sizeof(v)) { cursor.failed = true; return; }
+                std::memcpy(&v, data.data(), data.size());
+                std::wcout << L' ' << v;
+            }
+        }
+        std::wcout << L'\n';
+    }
+
     void WINAPI Original(PEVENT_RECORD e)
     {
         auto& cursor = *static_cast<Cursor*>(e->UserContext);
         ++cursor.ordinal;
+        if (cursor.driverName) { DriverOracle(e, cursor); return; }
         if (cursor.expectedStart || cursor.policyWindow) { BootOracle(e, cursor); return; }
         const auto& h = e->EventHeader;
         const auto op = h.EventDescriptor.Opcode;
@@ -181,7 +244,7 @@ namespace
         }
     }
 
-    void VendorCases(bool includeVendors)
+    void VendorCases(bool includeVendors, bool driverWidths = false)
     {
         for (std::wstring name : {L"amd", L"different", L"missing", L"duplicate", L"conflict", L"other_logger",
             L"header_count", L"duplicate_header", L"cpu_other_logger", L"width32", L"wrong_width", L"duplicate_width",
@@ -189,6 +252,8 @@ namespace
             L"no_terminator", L"control", L"surrogate", L"custom_id", L"spaces", L"wrong_slot", L"padding",
             L"loss", L"rotation", L"budget"})
         {
+            if (driverWidths && name != L"amd" && name != L"width32" && name != L"cpu_width" && name != L"cpu_duplicate_width")
+            { continue; }
             etl_platform::Scan scan;
             if (includeVendors) { scan.processorVendors.emplace(); }
             const bool narrow = name == L"width32";
@@ -254,6 +319,11 @@ namespace
             coverage.Accounting = etl_profile::BufferAccounting::Matched;
             if (name == L"loss") { coverage.EventsLost = 1; }
             if (name == L"rotation") { coverage.LogMode = EVENT_TRACE_FILE_MODE_NEWFILE; }
+            if (driverWidths)
+            {
+                std::wcout << includeVendors << L' ' << name << L' ' << scan.Origin(api, coverage).cpuWidthConsistent << L'\n';
+                continue;
+            }
             bool complete = false;
             std::cout << mcpjson::WideToUtf8(name + L" " + scan.SourceJson(L"fixture", api, coverage, complete)) << '\n';
         }
@@ -386,6 +456,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 1) { Cases(); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-cases") { VendorCases(true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--driver-cpu-widths") { VendorCases(false, true); VendorCases(true, true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--whql-cases") { BootCases(BootCaseKind::Whql); return 0; }
@@ -393,7 +464,8 @@ int wmain(int argc, wchar_t** argv)
     const bool bootOracle = argc == 3 && std::wstring(argv[1]) == L"--boot-rows";
     cursor.policyWindow = argc == 3 && std::wstring(argv[1]) == L"--policy-rows";
     cursor.processorOnly = argc == 3 && std::wstring(argv[1]) == L"--processor-rows";
-    if (argc != 2 && !bootOracle && !cursor.policyWindow && !cursor.processorOnly) { return 2; }
+    if (argc == 4 && std::wstring(argv[1]) == L"--driver-rows") { cursor.driverName = argv[2]; }
+    if (argc != 2 && !bootOracle && !cursor.policyWindow && !cursor.processorOnly && !cursor.driverName) { return 2; }
     if (bootOracle || cursor.policyWindow)
     {
         wchar_t time[24]{};

@@ -166,6 +166,9 @@
     <ClCompile Include="EtlKernelIdentity.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlDriverMetadata.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -640,6 +643,15 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlKernelIdentity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlDriverMetadata.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlDriverRecords.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PeFixedVersion.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlKernelRecords.h">

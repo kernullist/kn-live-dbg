@@ -1,6 +1,7 @@
 #include "EtlProfile.h"
 #include "EtlPlatform.h"
 #include "EtlKernelIdentity.h"
+#include "EtlDriverMetadata.h"
 #include "RebootEvent.h"
 #include "SavedEtlInput.h"
 #include "CaptureClockWitness.h"
@@ -613,6 +614,7 @@ namespace
         CapabilityFamily profile, switches, disk, hardFault;
         std::optional<etl_platform::Scan> platform;
         std::optional<etl_platform::KernelScan> kernel;
+        std::optional<etl_platform::DriverScan> driver;
     };
 
     void ObserveRecord(CapabilityScan& scan, PEVENT_RECORD event)
@@ -623,6 +625,7 @@ namespace
             {
                 scan.platform->Observe(*event, scan.records);
                 if (scan.kernel) { scan.kernel->Observe(*event, scan.records); }
+                if (scan.driver) { scan.driver->Observe(*event, scan.records); }
             }
             catch (const std::exception&) { scan.platform->failed = true; }
         }
@@ -2029,6 +2032,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         scan.platform.emplace();
         if (platform->bootSelection || platform->policySelection || platform->whqlSelection) { scan.platform->bootTrace.emplace(); }
         if (platform->kernelSelection) { scan.kernel.emplace(); }
+        if (platform->driverSelection) { scan.driver.emplace(*platform->driverSelection); }
         if (platform->cpuVendor) { scan.platform->processorVendors.emplace(); }
     }
     auto log = ConfigureLog(VolumePath, scan);
@@ -2067,23 +2071,24 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         std::optional<etl_platform::BootEvent> event;
         std::optional<etl_platform::CiPolicyEvent> policy;
         std::optional<etl_platform::WhqlEvent> whql;
-        std::optional<etl_platform::KernelResult> kernel;
+        std::optional<etl_platform::PlatformComparison> kernel, driver;
         if (platform->bootSelection)
         {
             event = etl_platform::ReadBootEvent(*platform->bootSelection);
         }
         if (scan.kernel) { kernel = scan.kernel->Compare(*platform->kernelSelection, scan.platform->Origin(h, coverage)); }
+        if (scan.driver) { driver = scan.driver->Compare(scan.platform->Origin(h, coverage)); }
         if (platform->policySelection) { policy = etl_platform::ReadCiPolicyEvent(*platform->policySelection); }
         if (platform->whqlSelection)
         {
             const auto& trace = *scan.platform->bootTrace;
             whql = etl_platform::ReadWhqlEvent(*platform->whqlSelection, trace.BoundsMatch(h) ? trace.bootTime : 0, trace.traceEnd);
         }
-        if ((event || kernel || policy || whql) && !Revalidated()) { probe.Status = L"source_changed"; probe.SourceRevalidated = false; return; }
+        if ((event || kernel || policy || whql || driver) && !Revalidated()) { probe.Status = L"source_changed"; probe.SourceRevalidated = false; return; }
         platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete, event ? &*event : nullptr,
-            kernel ? &*kernel : nullptr, policy ? &*policy : nullptr, whql ? &*whql : nullptr);
+            kernel ? &*kernel : nullptr, policy ? &*policy : nullptr, whql ? &*whql : nullptr, driver ? &*driver : nullptr);
         if ((!event || event->pinnedAndStable) && (!kernel || kernel->pinsVerified) &&
-            (!policy || policy->pinnedAndStable) && (!whql || whql->pinnedAndStable))
+            (!policy || policy->pinnedAndStable) && (!whql || whql->pinnedAndStable) && (!driver || driver->pinsVerified))
         {
             const auto bytes = mcpjson::WideToUtf8(platform->source);
             ContentHash hash;
@@ -2104,12 +2109,13 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     const auto namedInput = [&](const std::wstring& arg) {
         return selector(arg) || _wcsicmp(arg.c_str(), L"--boot-evtx") == 0 || _wcsicmp(arg.c_str(), L"--kernel-image") == 0 ||
             _wcsicmp(arg.c_str(), L"--kernel-pdb") == 0 || _wcsicmp(arg.c_str(), L"--ci-policy-evtx") == 0 ||
-            _wcsicmp(arg.c_str(), L"--whql-evtx") == 0;
+            _wcsicmp(arg.c_str(), L"--whql-evtx") == 0 || _wcsicmp(arg.c_str(), L"--driver-file") == 0;
     };
     const bool platform = args.size() >= 5 && args[4] == L"--platform";
     std::wstring expected;
     std::optional<etl_platform::EventSelection> boot, policy, whql;
     std::optional<etl_platform::KernelRequest> kernel;
+    std::optional<etl_platform::DriverRequest> driver;
     size_t end = 5;
     const auto takeEvent = [&](const wchar_t* option, const wchar_t* pin, const wchar_t* record,
         std::optional<etl_platform::EventSelection>& selection) {
@@ -2120,17 +2126,17 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         { selection = std::move(selected); end += 6; }
     };
     takeEvent(L"--boot-evtx", L"--event-sha256", L"--record-id", boot);
+    const auto takeFile = [&](const wchar_t* option, const wchar_t* pin, std::optional<etl_platform::PinnedFile>& file) {
+        if (end + 4 <= args.size() && args[end] == option && !args[end + 1].empty() && args[end + 2] == pin)
+        {
+            etl_platform::PinnedFile input{args[end + 1], {}};
+            if (etl_profile::NormalizeDigest(args[end + 3], input.digest)) { file = std::move(input); end += 4; }
+        }
+    };
     if (platform && end < args.size() && args[end] == L"--kernel-build")
     {
         ++end;
         kernel.emplace();
-        const auto takeFile = [&](const wchar_t* option, const wchar_t* pin, std::optional<etl_platform::PinnedFile>& file) {
-            if (end + 4 <= args.size() && args[end] == option && !args[end + 1].empty() && args[end + 2] == pin)
-            {
-                etl_platform::PinnedFile input{args[end + 1], {}};
-                if (etl_profile::NormalizeDigest(args[end + 3], input.digest)) { file = std::move(input); end += 4; }
-            }
-        };
         takeFile(L"--kernel-image", L"--image-sha256", kernel->image);
         takeFile(L"--kernel-pdb", L"--pdb-sha256", kernel->pdb);
     }
@@ -2138,6 +2144,19 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     if (cpuVendor) { ++end; }
     takeEvent(L"--ci-policy-evtx", L"--policy-sha256", L"--policy-record-id", policy);
     takeEvent(L"--whql-evtx", L"--whql-sha256", L"--whql-record-id", whql);
+    if (platform && end + 2 <= args.size() && args[end] == L"--driver-name" && etl_platform::ValidDriverName(args[end + 1]))
+    {
+        driver.emplace();
+        driver->name = args[end + 1];
+        end += 2;
+        uint64_t record = 0;
+        if (end + 2 <= args.size() && args[end] == L"--driver-record" && ParseEventRecordId(args[end + 1], record) && record <= ULONG_MAX)
+        {
+            driver->record = static_cast<ULONG>(record);
+            end += 2;
+            takeFile(L"--driver-file", L"--driver-sha256", driver->image);
+        }
+    }
     const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
         etl_profile::NormalizeDigest(args[end + 1], expected)));
     if ((args.size() != 4 && !validPlatform) || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" ||
@@ -2149,6 +2168,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
                 << L" [--kernel-build [--kernel-image <pe> --image-sha256 <sha256>] [--kernel-pdb <pdb> --pdb-sha256 <sha256>]]"
                 << L" [--cpu-vendor] [--ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id>]"
                 << L" [--whql-evtx <archive> --whql-sha256 <sha256> --whql-record-id <id>]"
+                << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256>]]]"
                 << L" [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
@@ -2159,6 +2179,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     if (kernel && kernel->pdb) { inputs.push_back(kernel->pdb->path); }
     if (policy) { inputs.push_back(policy->file); }
     if (whql) { inputs.push_back(whql->file); }
+    if (driver && driver->image) { inputs.push_back(driver->image->path); }
     return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, inputs, [&] {
         etl_platform::Report report;
         report.expected = expected;
@@ -2167,6 +2188,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         report.cpuVendor = cpuVendor;
         report.policySelection = std::move(policy);
         report.whqlSelection = std::move(whql);
+        report.driverSelection = std::move(driver);
         etl_profile::SavedEtlInput input;
         if (input.Open(args[1])) { input.Probe(probe, platform ? &report : nullptr); }
         if (platform) { probe.PlatformJson = report.Json(); }

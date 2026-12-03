@@ -1470,6 +1470,14 @@ class PublicContentTests(unittest.TestCase):
                         dict(reported_whql_enforced=False), dict(retained_boot_reports={}), dict(first_opposite_event=None),
                         dict(whql_enforced_for_trace_boot=None), dict(enforcing_reports=1), dict(non_enforcing_reports=0),
                         dict(first_opposite_record_id="23"), dict(first_unresolved_record_id="24"), dict(first_unresolved_reason="missing"),
+                        dict(schema="kn.etl_platform.v7"), dict(schema="kn.etl_driver_metadata.v1"), dict(driver_metadata={}),
+                        dict(requested_driver_name="input.sys"), dict(requested_loader_record=5), dict(candidate_loader_records=[]),
+                        dict(recorded_signature_level=0), dict(recorded_signature_type=1), dict(merge_debug_identity={}),
+                        dict(driver_reference=None), dict(selected_loader={}), dict(merge_version=None), dict(loader_key_count=2),
+                        dict(version_resource_status="read"), dict(fixed_file_version="1.2.3.4"),
+                        dict(recorded_binary_version="1.2.3.4"), dict(bin_file_version="1.2.3.4"),
+                        dict(first_fixed_version="0.0.0.0"), dict(conflicting_fixed_version=None), dict(capture_time_driver_sha256=None),
+                        dict(signer_at_load=None),
                         dict(capture_time_pdb_sha256=None), dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
                         dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
                 for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):

@@ -1077,6 +1077,8 @@ Windows는 부팅할 때 WHQL 드라이버 서명 요구가 켜져 있으면 Cod
 
 Windows 11과 Windows Server 2025에서 각각 원본 3085 이벤트 8건을 확인했다. 서버에서는 1건만 WPR 추적의 컴퓨터와 부팅 범위가 일치해 WHQL 서명 요구가 꺼져 있었음을 확인했다. 2건은 시각 범위를 벗어났고 5건은 컴퓨터 이름이 달랐다. Windows 11의 사용자 모드 추적에는 컴퓨터 행이 없어 8건 모두 부팅 상태를 미확정으로 남겼다. 3084와 같은 부팅의 상충 기록은 통제된 시험 자료로 검증했다. [WHQL 부팅 상태 실측](VALIDATION.md#archived-whql-boot-signing-requirements)
 
+개별 드라이버는 저장 ETL에서 파일 이름과 로더 페이로드의 PID 0으로 후보를 찾고 원본 레코드 번호로 선택한다. v3 로더의 서명 수준과 형식은 기록된 숫자로 보존한다. 파일 버전은 같은 시각·로거·PID에서 이미지 크기와 COFF 타임스탬프, 원래 파일 이름이 일치하는 병합 레코드가 하나일 때 귀속한다. 참조 PE를 제공하면 고정한 파일의 아키텍처·크기·타임스탬프·체크섬·RSDS 식별자와 나이·고정 파일 버전을 각각 대조한다. 캡처 당시 파일의 해시와 서명자는 미확정으로 남긴다. [개별 드라이버 원본 행과 파일 버전 판독](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

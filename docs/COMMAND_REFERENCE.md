@@ -1125,6 +1125,65 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Read a driver version from a saved ETL
+
+On current `main`, use `--driver-name` to list the original record numbers
+for a driver in a saved trace. Supply a Windows filename ending in `.sys`.
+The comparison uses a case-insensitive basename and the loader payload's
+process ID of zero. The loader's event-header process ID can differ.
+Place these options after any other platform selections. Pick a record from
+the inventory and keep its one-based number with the ETL pin in the case
+manifest. The example also compares a separately pinned reference file.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$etlPin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $etlPin, '--platform',
+    '--driver-name', 'disk.sys')
+$inventory = (& $exe @request | ConvertFrom-Json).probe.platform.source.driver_metadata
+$inventory.candidate_loader_records
+$ordinal = [uint32](Get-Content -LiteralPath .\driver.record -Raw)
+if ($ordinal -notin $inventory.candidate_loader_records) { throw 'Driver record absent from this ETL' }
+$record = $request + @('--driver-record', [string]$ordinal)
+$source = (& $exe @record | ConvertFrom-Json).probe.platform.source.driver_metadata
+$source.selected_loader | Select-Object recorded_signature_level, recorded_signature_type
+$source.merge_version | Select-Object status, recorded_binary_version
+$reference = (Get-Item -LiteralPath .\driver.pe).FullName
+$filePin = (Get-Content -LiteralPath .\driver.pe.sha256 -Raw).Trim()
+$compare = $record + @('--driver-file', $reference, '--driver-sha256', $filePin)
+$p = (& $exe @compare | ConvertFrom-Json).probe.platform
+$p.source.driver_metadata.driver_reference.pe_fields | Select-Object fixed_file_version
+$p.source.driver_metadata.driver_reference.compared_fields
+if ($p.source_evidence_sha256) {
+    (& $exe @compare --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The v7 report preserves the selected loader's ordinal, payload SHA-256,
+raw timestamp, size, COFF timestamp and PE checksum. Loader layout v3 also
+records two numeric signing fields. Those fields are `null` for layout v2.
+The binary version comes from an ImageID/FileVersion event written during
+trace merging. It has no image base. Attribution requires one loader and
+one compatible version record at the same raw tick, logger and process ID,
+with matching pointer width, original filename, image size and COFF stamp.
+A closing rundown record can retain its own loader evidence while lacking
+a version event. Duplicates and incomplete coverage keep the attributed
+version unknown. The report preserves up to two candidate version rows.
+[Microsoft TraceEvent merge records](https://github.com/microsoft/perfview/blob/ea4e78e0e363a0838c963338619221f3e211ddb5/src/TraceEvent/Parsers/SymbolTraceEventParser.cs)
+
+`matched_build_and_version` requires agreement on the architecture, image
+size, COFF stamp, nonzero loader checksum, unique CodeView RSDS GUID and
+age, and four-part fixed file version. The reader checks every language of
+the reference PE's numeric `RT_VERSION/#1` resource through the pinned
+file handle. Disagreement within that resource leaves the reference
+version unknown. In `compared_fields`, `false` identifies a disagreement
+and `null` identifies a field that could not be compared. A verified
+partial report can be replayed with exit 1. A failed input pin leaves the
+combined receipt unavailable. The capture-time file SHA-256 and signer
+remain unknown even when all six comparisons agree.
+[Windows version resource](https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo) · [Validation](VALIDATION.md#individual-driver-versions-in-saved-etls)
+
 ### Read the WHQL driver signing requirement for a recorded boot
 
 On current `main`, `--whql-evtx` reads the driver signing requirement that

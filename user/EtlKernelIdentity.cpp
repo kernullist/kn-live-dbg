@@ -13,41 +13,41 @@ namespace etl_platform
     using kernel_records::Recorded;
     using kernel_records::Select;
 
+    USHORT PeMachine(const std::optional<USHORT>& arch)
+    {
+        if (!arch) { return 0; }
+        switch (*arch)
+        {
+        case PROCESSOR_ARCHITECTURE_AMD64: return IMAGE_FILE_MACHINE_AMD64;
+        case PROCESSOR_ARCHITECTURE_INTEL: return IMAGE_FILE_MACHINE_I386;
+        case PROCESSOR_ARCHITECTURE_ARM: return IMAGE_FILE_MACHINE_ARMNT;
+        case PROCESSOR_ARCHITECTURE_ARM64: return IMAGE_FILE_MACHINE_ARM64;
+        case PROCESSOR_ARCHITECTURE_IA64: return IMAGE_FILE_MACHINE_IA64;
+        default: return 0;
+        }
+    }
+
+    ULONG PeMachineWidth(USHORT machine)
+    {
+        switch (machine)
+        {
+        case IMAGE_FILE_MACHINE_I386: case IMAGE_FILE_MACHINE_ARMNT: return 4;
+        case IMAGE_FILE_MACHINE_AMD64: case IMAGE_FILE_MACHINE_ARM64: case IMAGE_FILE_MACHINE_IA64: return 8;
+        default: return 0;
+        }
+    }
+
+    std::wstring PeGuidJson(const GUID& value)
+    {
+        wchar_t text[40]{};
+        if (!StringFromGUID2(value, text, 40)) { throw std::runtime_error("GUID conversion failed"); }
+        return mcpjson::Quote(text);
+    }
+
     namespace
     {
         using namespace etl_profile;
         using mcpjson::Quote;
-
-        USHORT Machine(const std::optional<USHORT>& arch)
-        {
-            if (!arch) { return 0; }
-            switch (*arch)
-            {
-            case PROCESSOR_ARCHITECTURE_AMD64: return IMAGE_FILE_MACHINE_AMD64;
-            case PROCESSOR_ARCHITECTURE_INTEL: return IMAGE_FILE_MACHINE_I386;
-            case PROCESSOR_ARCHITECTURE_ARM: return IMAGE_FILE_MACHINE_ARMNT;
-            case PROCESSOR_ARCHITECTURE_ARM64: return IMAGE_FILE_MACHINE_ARM64;
-            case PROCESSOR_ARCHITECTURE_IA64: return IMAGE_FILE_MACHINE_IA64;
-            default: return 0;
-            }
-        }
-
-        ULONG MachineWidth(USHORT machine)
-        {
-            switch (machine)
-            {
-            case IMAGE_FILE_MACHINE_I386: case IMAGE_FILE_MACHINE_ARMNT: return 4;
-            case IMAGE_FILE_MACHINE_AMD64: case IMAGE_FILE_MACHINE_ARM64: case IMAGE_FILE_MACHINE_IA64: return 8;
-            default: return 0;
-            }
-        }
-
-        std::wstring Guid(const GUID& value)
-        {
-            wchar_t text[40]{};
-            if (!StringFromGUID2(value, text, 40)) { throw std::runtime_error("GUID conversion failed"); }
-            return Quote(text);
-        }
 
         struct Reference
         {
@@ -99,12 +99,12 @@ namespace etl_platform
             r.machine = pe.Machine;
             r.fields = L"{\"machine\":" + std::to_wstring(pe.Machine) + L",\"image_bytes\":" + std::to_wstring(pe.SizeOfImage) +
                 L",\"coff_stamp\":" + std::to_wstring(pe.TimeDateStamp) + L",\"checksum\":" + std::to_wstring(pe.CheckSum) +
-                L",\"rsds_guid\":" + Guid(cv.guid) + L",\"rsds_age\":" + std::to_wstring(cv.age) + L"}";
+                L",\"rsds_guid\":" + PeGuidJson(cv.guid) + L",\"rsds_age\":" + std::to_wstring(cv.age) + L"}";
             if (!source) { return; }
             const auto& first = source->first;
             const auto id = first.endpoint.rsds.first;
-            const auto machine = Machine(origin.cpuArchitecture);
-            r.matched = (!machine || machine == pe.Machine) && MachineWidth(pe.Machine) == origin.pointerBytes &&
+            const auto machine = PeMachine(origin.cpuArchitecture);
+            r.matched = (!machine || machine == pe.Machine) && PeMachineWidth(pe.Machine) == origin.pointerBytes &&
                 pe.OptionalMagic == (origin.pointerBytes == 8 ? IMAGE_NT_OPTIONAL_HDR64_MAGIC : IMAGE_NT_OPTIONAL_HDR32_MAGIC) &&
                 pe.SizeOfImage == first.image->size && (!source->stamp || pe.TimeDateStamp == source->stamp) &&
                 (!source->checksum || pe.CheckSum == source->checksum) && IsEqualGUID(cv.guid, id->guid) && cv.age == id->age;
@@ -117,33 +117,21 @@ namespace etl_platform
             r.status = pdb_build::Read(file, id);
             if (!id.dbiAge) { return; }
             r.machine = id.machine;
-            r.fields = L"{\"machine\":" + std::to_wstring(id.machine) + L",\"info_guid\":" + Guid(id.guid) +
+            r.fields = L"{\"machine\":" + std::to_wstring(id.machine) + L",\"info_guid\":" + PeGuidJson(id.guid) +
                 L",\"info_age\":" + std::to_wstring(id.infoAge) + L",\"dbi_age\":" + std::to_wstring(id.dbiAge) + L"}";
             if (!source) { return; }
             const auto rsds = source->first.endpoint.rsds.first;
-            const auto machine = Machine(origin.cpuArchitecture);
+            const auto machine = PeMachine(origin.cpuArchitecture);
             // Public PDBs can be rewritten. The DBI retains the link age.
             r.matched = IsEqualGUID(id.guid, rsds->guid) && id.infoAge >= rsds->age && id.dbiAge == rsds->age &&
-                (!machine || machine == id.machine) && MachineWidth(id.machine) == origin.pointerBytes;
+                (!machine || machine == id.machine) && PeMachineWidth(id.machine) == origin.pointerBytes;
             r.comparison = r.matched ? L"matched_recorded_fields" : L"recorded_fields_mismatch";
         }
     }
 
-    std::wstring KernelScan::Witness::Json() const
-    {
-        return L"{\"record\":" + std::to_wstring(record) + L",\"logger_id\":" + std::to_wstring(logger) +
-            L",\"opcode\":" + std::to_wstring(opcode) + L",\"version\":" + std::to_wstring(version) +
-            L",\"payload_bytes\":" + std::to_wstring(bytes) + L",\"payload_sha256\":" + mcpjson::Quote(digest) + L"}";
-    }
-
     void KernelScan::Remember(const EVENT_RECORD& e, ULONG ordinal)
     {
-        ContentHash hash;
-        if (!hash.Add(static_cast<const BYTE*>(e.UserData), e.UserDataLength)) { throw std::runtime_error("kernel record hash"); }
-        Witness row{ordinal, e.UserDataLength, e.BufferContext.LoggerId, e.EventHeader.EventDescriptor.Opcode,
-            e.EventHeader.EventDescriptor.Version, hash.Finish()};
-        if (row.digest.empty()) { throw std::runtime_error("kernel record hash"); }
-        rows.emplace(ordinal, std::move(row));
+        rows.emplace(ordinal, ImageRecordWitness::Capture(e, ordinal));
     }
 
     void KernelScan::Observe(const EVENT_RECORD& e, ULONG ordinal)
@@ -164,7 +152,7 @@ namespace etl_platform
         else if (paths.Observe(e, ordinal)) { Remember(e, ordinal); }
     }
 
-    KernelResult KernelScan::Compare(const KernelRequest& request, const PlatformOrigin& origin)
+    PlatformComparison KernelScan::Compare(const KernelRequest& request, const PlatformOrigin& origin)
     {
         using mcpjson::Quote;
         builds.Sort(images);
@@ -184,7 +172,7 @@ namespace etl_platform
         CheckPin(pdbFile, pdb);
         if (image.matched && pdb.matched && image.machine != pdb.machine)
         { image.matched = pdb.matched = false; image.comparison = pdb.comparison = L"reference_machine_conflict"; }
-        KernelResult result;
+        PlatformComparison result;
         result.pinsVerified = (!request.image || image.pinned) && (!request.pdb || pdb.pinned);
         result.qualified = qualified && result.pinsVerified && (!request.image || image.matched) && (!request.pdb || pdb.matched);
         const auto status = !covered ? L"etl_coverage_unqualified" : !recorded.count ? L"kernel_loader_not_observed" :
@@ -204,7 +192,7 @@ namespace etl_platform
                 L",\"native_rsds\":" + row(ep.rsds.first) + L",\"no_debug_id\":" + row(ep.none.first) + L"}";
         };
         const auto id = qualified ? recorded.first.endpoint.rsds.first : nullptr;
-        const auto identity = id ? L"{\"guid\":" + Guid(id->guid) + L",\"age\":" + std::to_wstring(id->age) +
+        const auto identity = id ? L"{\"guid\":" + PeGuidJson(id->guid) + L",\"age\":" + std::to_wstring(id->age) +
             L",\"image_bytes\":" + std::to_wstring(recorded.first.image->size) + L",\"coff_stamp\":" +
             (recorded.stamp ? std::to_wstring(recorded.stamp) : L"null") + L",\"checksum\":" +
             (recorded.checksum ? std::to_wstring(recorded.checksum) : L"null") + L"}" : L"null";
