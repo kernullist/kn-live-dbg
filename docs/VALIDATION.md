@@ -19,6 +19,38 @@ languages, missing rows and input/output file aliases. The
 and ambiguous merge records. All comparisons use saved files.
 [Command and output](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
 
+On 2026-12-04 (KST), the x64 Release reader at `9f7513a` ran on Windows 11
+build 28000.3501 and Windows Server 2025 build 26100. Both hosts produced
+the same source evidence SHA-256 for each of the four comparisons below.
+Windows TDH confirmed eight original v3 loader rows. Microsoft TraceEvent
+confirmed the merge version on each rundown-start row. All eight loader
+rows recorded signing level 0 and type 1. None of the four rundown-end rows
+had a co-timed file version.
+[Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47154985210)
+
+| ETL build | Driver | Recorded binary version | Reference fixed version | PE checksum, recorded / reference | Result |
+| --- | --- | --- | --- | --- | --- |
+| 18362 | `partmgr.sys` | 10.0.18362.145 | 10.0.18362.145 | 221439 / 221439 | All six fields agreed |
+| 18362 | `disk.sys` | 10.0.18362.1 | 10.0.18362.2158 | 128598 / 143009 | Checksum and version differed |
+| 22000 | `volmgr.sys` | 10.0.22000.348 | 10.0.22000.348 | 154519 / 154519 | All six fields agreed |
+| 22000 | `disk.sys` | 10.0.22000.1 | 10.0.21390.1 | 123314 / 179562 | Checksum and version differed |
+
+Both `disk.sys` references shared the recorded image size, COFF stamp and
+RSDS GUID and age for their respective traces. The ETL from build 22623
+had no qualifying loader rows and insufficient coverage. The four genuine
+version resources had 4 to 16 trailing zero bytes beyond the declared root
+length. Controlled copies exercised nonzero trailing data and conflicting
+language versions. Both hosts passed 65 record checks, eight CPU pointer
+width checks and 28 attempts to redirect output to an input file. The
+32-bit and v2 loader cases used controlled rows. Capture-time file hashes
+and signer identities remain unknown for these traces.
+
+Windows 11 also replayed v1 through v6 reports byte for byte against the
+preceding reader. A seven-file request preserved the existing boot, kernel
+PE/PDB, processor, policy and WHQL evidence while adding the selected
+driver comparison. PowerShell 5.1 and 7 reproduced the same receipt for
+the documented `disk.sys` mismatch.
+
 ## Archived WHQL boot signing requirements
 
 `tools/test-etl-whql.py` compares each selected CodeIntegrity/Operational

@@ -1079,6 +1079,8 @@ Windows 11과 Windows Server 2025에서 각각 원본 3085 이벤트 8건을 확
 
 개별 드라이버는 저장 ETL에서 파일 이름과 로더 페이로드의 PID 0으로 후보를 찾고 원본 레코드 번호로 선택한다. v3 로더의 서명 수준과 형식은 기록된 숫자로 보존한다. 파일 버전은 같은 시각·로거·PID에서 이미지 크기와 COFF 타임스탬프, 원래 파일 이름이 일치하는 병합 레코드가 하나일 때 귀속한다. 참조 PE를 제공하면 고정한 파일의 아키텍처·크기·타임스탬프·체크섬·RSDS 식별자와 나이·고정 파일 버전을 각각 대조한다. 캡처 당시 파일의 해시와 서명자는 미확정으로 남긴다. [개별 드라이버 원본 행과 파일 버전 판독](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
 
+Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 ETL과 참조 파일 네 쌍을 대조했다. 빌드 18362의 `partmgr.sys`와 22000의 `volmgr.sys`는 여섯 항목이 모두 일치했다. 두 빌드의 `disk.sys`는 이미지 크기·COFF 타임스탬프·RSDS가 같았지만 체크섬과 파일 버전이 달랐다. 네 쌍의 결과 해시는 각각 두 환경에서 같았다. 종료 시점 로더 행 네 건에는 같은 시각의 버전 기록이 없었다. [개별 드라이버 버전 교차 검증](VALIDATION.md#individual-driver-versions-in-saved-etls)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.
