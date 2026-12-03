@@ -54227,6 +54227,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedDump) << L"\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"    append --platform [--check-platform <source-evidence-sha256>] for recorded OS, CPU and boot configuration\n";
+        std::wcout << L"    after --platform, --boot-evtx <archive> --event-sha256 <sha256> --record-id <id> compares a saved Windows boot event\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";

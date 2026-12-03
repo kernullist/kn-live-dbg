@@ -2,6 +2,7 @@
 #include "WerReports.h"
 #include "McpJson.h"
 #include "SavedEtlInput.h"
+#include "EtlBootEvent.h"
 
 #include <winevt.h>
 #include <algorithm>
@@ -165,6 +166,45 @@ namespace
     bool MatchesGuid(const EVT_VARIANT& value, const GUID& expected)
     {
         return value.Type == EvtVarTypeGuid && value.GuidVal && IsEqualGUID(*value.GuidVal, expected);
+    }
+
+    const wchar_t* ReadBootFields(EVT_HANDLE event, etl_platform::BootEvent& result)
+    {
+        EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+        if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
+        std::vector<EVT_VARIANT> metadata(EvtSystemPropertyIdEND);
+        if (!SystemValues(sys.get(), event, metadata, result.error)) { return L"event_render_failed"; }
+        if (!MatchesGuid(metadata[EvtSystemProviderGuid], GeneralGuid) ||
+            EventString(metadata[EvtSystemProviderName]) != L"Microsoft-Windows-Kernel-General" ||
+            EventString(metadata[EvtSystemChannel]) != L"System") { return L"different_event_source"; }
+        if (metadata[EvtSystemEventID].Type != EvtVarTypeUInt16 || metadata[EvtSystemEventID].UInt16Val != 12 ||
+            metadata[EvtSystemVersion].Type != EvtVarTypeByte || metadata[EvtSystemVersion].ByteVal != 0)
+        { return L"unsupported_event_template"; }
+        if (metadata[EvtSystemEventRecordId].Type != EvtVarTypeUInt64 ||
+            metadata[EvtSystemEventRecordId].UInt64Val != result.record) { return L"record_id_mismatch"; }
+
+        std::vector<wchar_t> xml;
+        if (auto failure = RenderXml(event, xml, result.error)) { return failure; }
+        etl_platform::BootValues fields;
+        if (auto failure = etl_platform::DecodeBootRevisionXml(reinterpret_cast<const BYTE*>(xml.data()),
+            static_cast<UINT>((xml.size() - 1) * sizeof(wchar_t)), result.record, fields)) { return failure; }
+        EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
+        if (!body) { result.error = GetLastError(); return L"event_render_failed"; }
+        EVT_VARIANT values[7]{};
+        DWORD used = 0, count = 0;
+        if (!EvtRender(body.get(), event, EvtRenderEventValues, sizeof(values), values, &used, &count))
+        { result.error = GetLastError(); return L"boot_fields_unavailable"; }
+        if (count != 7 || used != sizeof(values) || values[0].Type != EvtVarTypeUInt32 ||
+            values[1].Type != EvtVarTypeUInt32 || values[2].Type != EvtVarTypeUInt32 ||
+            values[3].Type != EvtVarTypeUInt32 || values[4].Type != EvtVarTypeUInt16 ||
+            values[5].Type != EvtVarTypeUInt32 || values[6].Type != EvtVarTypeFileTime)
+        { return L"unsupported_event_template"; }
+        if (fields.major != values[0].UInt32Val || fields.minor != values[1].UInt32Val ||
+            fields.build != values[2].UInt32Val || fields.revision != values[3].UInt32Val ||
+            fields.start != values[6].FileTimeVal || EventString(metadata[EvtSystemComputer]) != fields.computer)
+        { return L"event_fields_disagree"; }
+        result.values = std::move(fields);
+        return L"read";
     }
 
     void ObserveBootMarker(RebootBootWindow& boots, EVT_HANDLE event, const std::vector<EVT_VARIANT>& values,
@@ -391,6 +431,22 @@ namespace
         else if (*restart.time > *report.time) { span.status = L"recorded_clock_order_conflict"; }
         else { span.status = L"continuous_saved_system_records"; }
     }
+}
+
+etl_platform::BootEvent etl_platform::ReadBootEvent(const BootSelection& selection)
+{
+    BootEvent result;
+    result.expected = selection.pin;
+    result.record = selection.record;
+    etl_profile::SavedEtlInput archive;
+    if (auto failure = OpenEventArchive(archive, selection.file, selection.pin, result.digest, result.bytes, &result.error))
+    { result.status = failure; return result; }
+    SelectedRecord row;
+    if (auto failure = row.Open(archive.PinnedVolumePath(), result.record, result.error)) { result.status = failure; }
+    else { result.status = ReadBootFields(row.event.get(), result); }
+    result.pinnedAndStable = archive.Revalidated();
+    if (!result.pinnedAndStable) { result.status = L"event_source_changed"; result.values.reset(); }
+    return result;
 }
 
 bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result)

@@ -1,5 +1,6 @@
 #include "EtlProfile.h"
 #include "EtlPlatform.h"
+#include "RebootEvent.h"
 #include "SavedEtlInput.h"
 #include "CaptureClockWitness.h"
 #include "ContentHash.h"
@@ -2017,7 +2018,11 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
     if (probe.ExpectedSha256 != File.Sha256) { probe.Status = L"digest_mismatch"; return; }
 
     CapabilityScan scan;
-    if (platform) { scan.platform.emplace(); }
+    if (platform)
+    {
+        scan.platform.emplace();
+        if (platform->bootSelection) { scan.platform->bootTrace.emplace(); }
+    }
     auto log = ConfigureLog(VolumePath, scan);
     Trace trace;
     auto result = trace.OpenSingle(log);
@@ -2051,12 +2056,21 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
     coverage.LossMarkers = scan.lossMarkers;
     if (platform && !scan.platform->failed)
     {
-        platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete);
-        const auto bytes = mcpjson::WideToUtf8(platform->source);
-        ContentHash hash;
-        if (!bytes.empty() && hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))
-        { platform->digest = hash.Finish(); }
-        if (platform->digest.empty()) { platform->source.clear(); platform->complete = false; }
+        std::optional<etl_platform::BootEvent> event;
+        if (platform->bootSelection)
+        {
+            event = etl_platform::ReadBootEvent(*platform->bootSelection);
+            if (!Revalidated()) { probe.Status = L"source_changed"; probe.SourceRevalidated = false; return; }
+        }
+        platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete, event ? &*event : nullptr);
+        if (!event || event->pinnedAndStable)
+        {
+            const auto bytes = mcpjson::WideToUtf8(platform->source);
+            ContentHash hash;
+            if (!bytes.empty() && hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))
+            { platform->digest = hash.Finish(); }
+            if (platform->digest.empty()) { platform->source.clear(); platform->complete = false; }
+        }
     }
     probe.Win32Status = ERROR_SUCCESS;
     probe.Status = coverage.HasGap() ? L"partial" : L"read";
@@ -2067,28 +2081,43 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
 {
     SavedEtlCapabilityProbe probe;
     const auto selector = [](const std::wstring& arg) { return _wcsicmp(arg.c_str(), capability_probes::SavedEtl.Selector) == 0; };
+    const auto namedInput = [&](const std::wstring& arg) { return selector(arg) || _wcsicmp(arg.c_str(), L"--boot-evtx") == 0; };
     const bool platform = args.size() >= 5 && args[4] == L"--platform";
     std::wstring expected;
-    const bool validPlatform = platform && (args.size() == 5 || (args.size() == 7 && args[5] == L"--check-platform" &&
-        etl_profile::NormalizeDigest(args[6], expected)));
+    std::optional<etl_platform::BootSelection> boot;
+    size_t end = 5;
+    if (platform && args.size() >= 11 && args[5] == L"--boot-evtx" && !args[6].empty() &&
+        args[7] == L"--event-sha256" && args[9] == L"--record-id")
+    {
+        etl_platform::BootSelection selected;
+        selected.file = args[6];
+        if (etl_profile::NormalizeDigest(args[8], selected.pin) && ParseEventRecordId(args[10], selected.record))
+        { boot = std::move(selected); end = 11; }
+    }
+    const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
+        etl_profile::NormalizeDigest(args[end + 1], expected)));
     if ((args.size() != 4 && !validPlatform) || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" ||
         !etl_profile::NormalizeDigest(args[3], probe.ExpectedSha256))
     {
-        return WriteWithDistinctSelectedInputs(STD_ERROR_HANDLE, args, selector, [] {
+        return WriteWithDistinctSelectedInputs(STD_ERROR_HANDLE, args, namedInput, [] {
             std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl)
-                << L" [--platform [--check-platform <source-evidence-sha256>]]\n";
+                << L" [--platform [--boot-evtx <archive> --event-sha256 <sha256> --record-id <id>] [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
     }
-    return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[1], [&] {
+    const auto write = [&] {
         etl_platform::Report report;
         report.expected = expected;
+        report.bootSelection = std::move(boot);
         etl_profile::SavedEtlInput input;
         if (input.Open(args[1])) { input.Probe(probe, platform ? &report : nullptr); }
         if (platform) { probe.PlatformJson = report.Json(); }
         if (!WriteCapabilityJson(SourceCapabilitiesJson(binaryVersion, probe))) { return 2; }
         return probe.Coverage && !probe.Coverage->HasGap() &&
             (!platform || (report.complete && report.Matches())) ? 0 : 1;
+    };
+    return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[1], [&] {
+        return boot ? WriteWithDistinctInput(STD_OUTPUT_HANDLE, boot->file, write) : write();
     });
 }
 

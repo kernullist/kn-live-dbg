@@ -1124,6 +1124,56 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Match a saved ETL to a Windows boot event
+
+On current `main`, the platform probe can also read a pinned System EVTX
+archive. Select the original Microsoft-Windows-Kernel-General event 12 by
+event record ID. Its version-zero template records the Windows build and
+`QfeVersion` at operating-system start. Supply the ETL and archive pins
+recorded with the two files.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$evtx = (Get-Item -LiteralPath .\system.evtx).FullName
+$tracePin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$logPin = (Get-Content -LiteralPath .\system.evtx.sha256 -Raw).Trim()
+$id = (Get-WinEvent -FilterHashtable @{Path=$evtx; ProviderName='Microsoft-Windows-Kernel-General'; Id=12} -MaxEvents 1).RecordId
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $tracePin, '--platform',
+             '--boot-evtx', $evtx, '--event-sha256', $logPin, '--record-id', $id)
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$p.source.boot_revision
+& $exe @request --check-platform $p.source_evidence_sha256
+```
+
+The example selects the latest boot in the archive. For an older trace,
+supply the record ID of the boot under investigation. `reported_boot_event`
+shows the EVTX record's own version fields after the typed properties and
+rendered XML agree. `servicing_revision_at_boot` attaches that QFE to the ETL
+only after three observations agree.
+
+- The OS major version, minor version and build in the original ETL header
+  match the boot event.
+- The header's boot FILETIME matches the event's start FILETIME at the
+  recorded 100 ns precision. Windows `OpenTrace` must confirm the original
+  header and its capture start.
+- The computer name recorded in the SystemConfig v3 CPU row matches the
+  event's computer name, ignoring case. Both ETL rows must refer to the
+  same logger. The report gives their positions and payload hashes.
+
+The comparison requires a single qualified v0 or v2 ETL header and complete
+file accounting. A missing computer row, a changed name, a timing mismatch,
+loss or an ambiguous row leaves the attributed revision null. The result
+describes the boot-time version. Establishing the installed revision later
+in the session requires evidence from that time. Producer authentication
+and physical-machine identity require independent evidence.
+
+The v2 platform receipt covers the ETL, EVTX and selected record. A pin
+failure withholds the combined receipt. A reproducible partial observation
+can match its receipt and still exit 1. Keep both files with the report for
+replay. The one-file `--platform` command continues to produce v1 platform
+receipts.
+
 ### Redirected diagnostics for saved artifacts
 
 `!kmon dump-image-iat`, `!kmon replay-image-source` and

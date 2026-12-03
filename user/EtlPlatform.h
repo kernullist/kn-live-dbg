@@ -1,5 +1,6 @@
 #pragma once
 
+#include "EtlBootEvent.h"
 #include <Windows.h>
 #include <evntcons.h>
 #include <map>
@@ -31,12 +32,23 @@ namespace etl_platform
         bool Consistent() const { return decoded && !unsupported && !conflicting; }
     };
 
+    struct BootTrace
+    {
+        Facts headers, computers;
+        uint64_t bootTime = 0, traceStart = 0;
+        void Header(const EVENT_RECORD& e, ULONG ordinal);
+        void Computer(const EVENT_RECORD& e, ULONG ordinal, bool layoutQualified);
+        std::wstring Compare(const BootEvent& event, const TRACE_LOGFILE_HEADER& api, bool covered,
+            bool cpuConsistent, bool& bound) const;
+    };
+
     class Scan
     {
     public:
         void Observe(const EVENT_RECORD& event, ULONG ordinal);
         std::wstring SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
-            const EtlCapabilityCoverage& coverage, bool& complete) const;
+            const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr) const;
+        std::optional<BootTrace> bootTrace;
         bool failed = false;
     private:
         Facts header, cpu, integrity, virtualization, boot, unplacedProcessor;
@@ -48,6 +60,7 @@ namespace etl_platform
     struct Report
     {
         std::wstring source, digest, expected;
+        std::optional<BootSelection> bootSelection;
         bool complete = false;
         bool Matches() const { return !digest.empty() && (expected.empty() || expected == digest); }
         std::wstring Json() const;

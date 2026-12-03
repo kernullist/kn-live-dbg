@@ -1,4 +1,5 @@
 #include "../user/RebootEvent.h"
+#include "../user/EtlBootEvent.h"
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -117,6 +118,24 @@ namespace
         Check(std::wstring(parse(field)) == L"unsupported_event_template", "unknown typed start version");
         start.version = 0; start.recordId = 6;
         Check(std::wstring(parse(field)) == L"record_id_mismatch", "cross-record start");
+
+        auto named = xml;
+        named.insert(named.find(L"</System>"), L"<Computer>fixture.example</Computer>");
+        const std::wstring version = L"<Data Name='MajorVersion'>10</Data><Data Name='MinorVersion'>0</Data>"
+            L"<Data Name='BuildVersion'>26000</Data>";
+        etl_platform::BootValues values;
+        auto revision = [&](const std::wstring& head, const std::wstring& qfe, uint64_t id = 5) {
+            const auto input = head + field + version + qfe + L"</EventData></Event>";
+            return etl_platform::DecodeBootRevisionXml(reinterpret_cast<const BYTE*>(input.data()),
+                static_cast<UINT>(input.size() * sizeof(wchar_t)), id, values);
+        };
+        const std::wstring zero = L"<Data Name='QfeVersion'>0</Data>";
+        Check(!revision(named, zero) && values.build == 26000 && !values.revision && values.start == 133536816000000001ull,
+            "zero is a recorded QFE");
+        Check(revision(named, L"") && values.computer.empty() && !values.start, "missing QFE clears prior fields");
+        Check(revision(named, zero + zero) != nullptr, "duplicate revision");
+        Check(revision(named, L"<Data Name='QfeVersion'>4294967296</Data>") != nullptr, "revision overflow");
+        Check(revision(xml, zero) != nullptr && revision(named, zero, 6) != nullptr, "computer and record required");
 
         RebootClockHistory history{1, 10};
         history.status = L"partial_saved_window";

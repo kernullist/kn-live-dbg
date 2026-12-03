@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="KnLiveDbg">
+  <Profiles>
+    <SystemCollector Id="Kernel" Name="KnLiveDbg boot platform">
+      <BufferSize Value="128" /><Buffers Value="64" />
+    </SystemCollector>
+    <SystemProvider Id="KernelEvents">
+      <Keywords><Keyword Value="ProcessThread" /></Keywords>
+    </SystemProvider>
+    <Profile Id="BootPlatform.Verbose.File" Name="BootPlatform" Description="Capture kernel system configuration for comparison with a saved boot event" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="Kernel"><SystemProviderId Value="KernelEvents" /></SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

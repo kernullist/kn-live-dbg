@@ -529,6 +529,7 @@
     <ClInclude Include="CapabilityProbeContracts.h" />
     <ClInclude Include="SavedEtlCapability.h" />
     <ClInclude Include="EtlPlatform.h" />
+    <ClInclude Include="EtlBootEvent.h" />
     <ClInclude Include="SavedEtlInput.h" />
     <ClInclude Include="SavedDumpCapability.h" />
     <ClInclude Include="EtlDiskIo.h" />

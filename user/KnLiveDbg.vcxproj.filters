@@ -633,6 +633,9 @@
     <ClInclude Include="EtlPlatform.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EtlBootEvent.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="EtlProfileRecord.h">
       <Filter>Header Files</Filter>
     </ClInclude>

@@ -1,6 +1,7 @@
 #include "WheaEvent.h"
 #include "WheaRecord.h"
 #include "RebootEvent.h"
+#include "EtlBootEvent.h"
 #include "WerReports.h"
 #include "SchemaArtifact.h"
 #include "SymbolArtifactCache.h"
@@ -75,7 +76,8 @@ namespace
 
     enum class Group { Other, System, Data };
     enum Field { None, Provider, Time, Id, Version, RecordId, Channel, Length, Raw,
-        StopCode, Parameter1, Parameter2, Parameter3, Parameter4, OldTime, NewTime, StartTime, Computer, ReportGuid, EventName, Count };
+        StopCode, Parameter1, Parameter2, Parameter3, Parameter4, OldTime, NewTime, StartTime, Computer, ReportGuid, EventName,
+        OsMajor, OsMinor, OsBuild, OsRevision, Count };
 
     bool Attribute(IXmlReader& reader, const wchar_t* name, std::wstring& out)
     {
@@ -97,7 +99,7 @@ namespace
 
     struct Event
     {
-        enum class Kind { Whea, Reboot, Clock, BootStart, WerSystem, WerApplication };
+        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, WerSystem, WerApplication };
         Kind kind = Kind::Whea;
         bool readComputer = false;
         Group group = Group::Other;
@@ -173,9 +175,16 @@ namespace
                         if (key == L"OldTime") { field = OldTime; }
                         else if (key == L"NewTime") { field = NewTime; }
                     }
-                    else if (kind == Kind::BootStart)
+                    else if (kind == Kind::BootStart || kind == Kind::BootRevision)
                     {
                         if (key == L"StartTime") { field = StartTime; }
+                        else if (kind == Kind::BootRevision)
+                        {
+                            if (key == L"MajorVersion") { field = OsMajor; }
+                            else if (key == L"MinorVersion") { field = OsMinor; }
+                            else if (key == L"BuildVersion") { field = OsBuild; }
+                            else if (key == L"QfeVersion") { field = OsRevision; }
+                        }
                     }
                     else if (kind == Kind::WerSystem)
                     {
@@ -510,6 +519,28 @@ const wchar_t* DecodeRebootBootStart(const BYTE* xml, UINT byteCount, RebootBoot
     if (id->id != 12 || id->version != 0 || start.version != id->version) { return L"unsupported_event_template"; }
     UtcTimestamp(event.text[StartTime], start.xmlTime);
     if (!start.xmlTime || !*start.xmlTime || *start.xmlTime > INT64_MAX) { return L"start_time_invalid"; }
+    return nullptr;
+}
+
+const wchar_t* etl_platform::DecodeBootRevisionXml(const BYTE* xml, UINT size, uint64_t record, BootValues& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::BootRevision;
+    event.readComputer = true;
+    if (!Parse(xml, size, event)) { return event.status; }
+    const auto id = event.Metadata(L"Microsoft-Windows-Kernel-General", GeneralProvider);
+    if (!id) { return event.status; }
+    if (id->recordId != record) { return L"record_id_mismatch"; }
+    if (id->id != 12 || id->version != 0) { return L"unsupported_event_template"; }
+    const auto major = Decimal(event.text[OsMajor], ULONG_MAX), minor = Decimal(event.text[OsMinor], ULONG_MAX);
+    const auto build = Decimal(event.text[OsBuild], ULONG_MAX), revision = Decimal(event.text[OsRevision], ULONG_MAX);
+    std::optional<uint64_t> start;
+    if (!major || !*major || !minor || !build || !*build || !revision ||
+        !UtcTimestamp(event.text[StartTime], start) || !start || !*start || *start > INT64_MAX ||
+        event.text[Computer].empty() || event.text[Computer].size() > 255) { return L"boot_fields_unavailable"; }
+    fields = {static_cast<ULONG>(*major), static_cast<ULONG>(*minor), static_cast<ULONG>(*build),
+        static_cast<ULONG>(*revision), *start, event.text[Computer]};
     return nullptr;
 }
 

@@ -598,7 +598,8 @@ READY_ORIGIN_MARKERS = (*ACTIVITY_WAITS_SCHEMAS, '"requested_ready_record"', '"s
                         '"interrupt_activity_row"', '"parent_start_ns"', '"start_qpc"', '"reference_qpc"', '"matched_fragments"',
                         '"initial_qpc"', '"interrupt_overlap_status"')
 LOADER_WINDOW_MARKERS = tuple('"' + key + '"' for fields in LOADER_WINDOW_FIELDS for key in fields if key not in {"image", "address", "read"})
-ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", '"single_header_matches_open_trace"', '"expected_source_evidence_sha256"')
+ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.etl_platform.v2", "kn.etl_boot_revision.v1",
+                        '"single_header_matches_open_trace"', '"expected_source_evidence_sha256"', '"same_recorded_boot_start"', '"servicing_revision_at_boot"')
 ETL_ROW_MARKERS = (*TRACE_QUERY_SCHEMAS, *LOADER_WINDOW_MARKERS, *READY_ORIGIN_MARKERS, *DISK_IO_MARKERS, *HARD_FAULT_MARKERS, *HANDOFF_MARKERS, *ETL_ROTATION_MARKERS, *ETL_PLATFORM_MARKERS, "kn.etl_capability_probe.v1", "saved_etl_probe", '"first_decoded_record"', '"first_payload_sha256"', '"statement_file_sha256"', '"trusted_key_sha256"', '"se_system_profile_privilege_enabled"', '"record_ordinal"', '"reported_etl_sha256"', '"expected_page_sha256"', '"event_keyword_decimal"',
                    '"source_after"', '"header_perf_frequency"', '"start_filetime"', '"sampled_thread_id"', '"paired_record_pid"', '"payload_tid"', '"image_base"',
                    '"recorded_file_name"', '"reported_rva"', '"before_record"', '"switch_ordinal"', '"new_thread_id"',
@@ -1051,8 +1052,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
             marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump)_probe"|'
-                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v1|dump_capability_probe\.v1)"|'
-                               r'(?:single_header_matches_open_trace|expected_source_evidence_sha256)"\s*:)', text)
+                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v[12]|etl_boot_revision\.v1|dump_capability_probe\.v1)"|'
+                               r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot)"\s*:)', text)
             if marker:
                 add("private-runtime-probe", text.count("\n", 0, marker.start()) + 1)
         # Capture contents remain private even if the extension was changed.

@@ -292,6 +292,11 @@ reader hosts. Installed servicing revisions and exact kernel image and symbol
 identities remain open for these traces.
 [Saved ETL platform evidence](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
 
+With an accompanying System EVTX, the probe can attach the QFE recorded at
+boot to a trace whose original computer, boot FILETIME and OS build all
+match. The source receipt covers both pinned files and the selected record.
+[Boot event comparison](COMMAND_REFERENCE.md#match-a-saved-etl-to-a-windows-boot-event)
+
 ## Open engineering work
 
 ## Kernel investigation platform

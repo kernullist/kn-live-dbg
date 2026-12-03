@@ -178,6 +178,82 @@ namespace etl_platform
             L",\"values\":" + (Consistent() && attributable ? values : L"null") + L"}";
     }
 
+    void BootTrace::Header(const EVENT_RECORD& e, ULONG ordinal)
+    {
+        const auto version = e.EventHeader.EventDescriptor.Version;
+        const auto width = etl_profile::ClassicPointerWidth(e.EventHeader, version);
+        const auto p = static_cast<const BYTE*>(e.UserData);
+        auto fields = version == 0 || version == 2 ? OriginalHeader(p, e.UserDataLength, width) : std::wstring{};
+        if (headers.decoded && !headers.issue.ordinal) { headers.issue = Witness(e, ordinal); }
+        if (!fields.empty())
+        {
+            const auto boot = Read<uint64_t>(p, width == 8 ? offsetof(TRACE_LOGFILE_HEADER64, BootTime) : offsetof(TRACE_LOGFILE_HEADER32, BootTime));
+            const auto start = Read<uint64_t>(p, width == 8 ? offsetof(TRACE_LOGFILE_HEADER64, StartTime) : offsetof(TRACE_LOGFILE_HEADER32, StartTime));
+            if (!boot || boot > start || start > INT64_MAX) { fields.clear(); }
+            else if (!headers.decoded) { bootTime = boot; traceStart = start; }
+        }
+        headers.Observe(e, ordinal, fields);
+    }
+
+    void BootTrace::Computer(const EVENT_RECORD& e, ULONG ordinal, bool layoutQualified)
+    {
+        std::wstring name;
+        if (layoutQualified)
+        {
+            // The v3 field is an inline array of 256 WCHARs, even for a 32-bit producer.
+            wchar_t computer[256];
+            std::memcpy(computer, static_cast<const BYTE*>(e.UserData) + 5 * sizeof(ULONG), sizeof(computer));
+            const auto length = wcsnlen_s(computer, 256);
+            if (length && length < 256) { name.assign(computer, length); }
+        }
+        if (!name.empty() && computers.decoded &&
+            CompareStringOrdinal(name.c_str(), -1, computers.values.c_str(), -1, TRUE) == CSTR_EQUAL)
+        { name = computers.values; }
+        computers.Observe(e, ordinal, name);
+    }
+
+    std::wstring BootTrace::Compare(const BootEvent& event, const TRACE_LOGFILE_HEADER& api, bool covered,
+        bool cpuConsistent, bool& bound) const
+    {
+        const bool headerOk = headers.Consistent() && headers.decoded == 1 &&
+            headers.values == HeaderFields(api.VersionDetail.MajorVersion, api.VersionDetail.MinorVersion,
+                api.ProviderVersion, api.PointerSize, api.NumberOfProcessors) &&
+            api.BootTime.QuadPart > 0 && api.StartTime.QuadPart > 0 &&
+            bootTime == static_cast<uint64_t>(api.BootTime.QuadPart) && traceStart == static_cast<uint64_t>(api.StartTime.QuadPart);
+        const bool computerOk = headerOk && cpuConsistent && computers.Consistent() &&
+            computers.first.logger == headers.first.logger;
+        const auto observed = event.values ? &*event.values : nullptr;
+        const bool sameBuild = headerOk && observed && observed->major == api.VersionDetail.MajorVersion &&
+            observed->minor == api.VersionDetail.MinorVersion && observed->build == api.ProviderVersion;
+        const bool sameStart = headerOk && observed && bootTime == observed->start;
+        const bool sameComputer = computerOk && observed &&
+            CompareStringOrdinal(computers.values.c_str(), -1, observed->computer.c_str(), -1, TRUE) == CSTR_EQUAL;
+        bound = event.pinnedAndStable && covered && sameBuild && sameStart && sameComputer;
+        const auto status = !observed ? event.status : !headerOk ? L"etl_boot_header_unqualified" :
+            !sameBuild ? L"recorded_build_mismatch" : !sameStart ? L"recorded_boot_time_mismatch" :
+            !computerOk ? L"etl_computer_unqualified" : !sameComputer ? L"recorded_computer_mismatch" :
+            !covered ? L"etl_coverage_incomplete" : L"matched_recorded_host_boot_and_build";
+        const auto eventFields = observed ?
+            L"{\"provider_guid\":\"a68ca8b7-004f-d7b6-a698-07e2de0f1f5d\",\"channel\":\"System\",\"event_id\":12,\"version\":0,\"major\":" +
+            std::to_wstring(observed->major) + L",\"minor\":" + std::to_wstring(observed->minor) +
+            L",\"build\":" + std::to_wstring(observed->build) + L",\"qfe\":" + std::to_wstring(observed->revision) + L"}" : L"null";
+        // Computer names are comparison inputs. Only the result and references to the original rows leave this function.
+        return L"{\"schema\":\"kn.etl_boot_revision.v1\",\"status\":" + Quote(status) +
+            L",\"expected_evtx_sha256\":" + Quote(event.expected) + L",\"evtx_sha256\":" +
+            (event.digest.empty() ? L"null" : Quote(event.digest)) + L",\"evtx_bytes\":" +
+            (event.digest.empty() ? L"null" : std::to_wstring(event.bytes)) + L",\"event_record_id\":" +
+            Quote(std::to_wstring(event.record)) + L",\"event_status\":" + Quote(event.status) +
+            L",\"evtx_pin_revalidated\":" + Boolean(event.pinnedAndStable) + L",\"reported_boot_event\":" + eventFields +
+            L",\"event_win32_status\":" + (event.error ? std::to_wstring(*event.error) : L"null") +
+            L",\"boot_header_record\":" + headers.first.Json() + L",\"header_issue\":" + headers.issue.Json() +
+            L",\"computer_record\":" + computers.first.Json() + L",\"computer_issue\":" + computers.issue.Json() +
+            L",\"header_matches_open_trace\":" + Boolean(headerOk) + L",\"same_recorded_build\":" +
+            (headerOk && observed ? Boolean(sameBuild) : L"null") + L",\"same_recorded_boot_start\":" +
+            (headerOk && observed ? Boolean(sameStart) : L"null") + L",\"same_recorded_computer\":" +
+            (computerOk && observed ? Boolean(sameComputer) : L"null") + L",\"servicing_revision_at_boot\":" +
+            (bound ? std::to_wstring(observed->revision) : L"null") + L"}";
+    }
+
     void Scan::Observe(const EVENT_RECORD& e, ULONG ordinal)
     {
         const auto& h = e.EventHeader;
@@ -192,6 +268,7 @@ namespace etl_platform
         const auto width = etl_profile::ClassicPointerWidth(h, op == 10 ? 3 : 2);
         if (isHeader)
         {
+            if (bootTrace) { bootTrace->Header(e, ordinal); }
             // Even identical version fields on two headers cannot identify a single producer.
             if (header.decoded && !header.issue.ordinal) { header.issue = Witness(e, ordinal); }
             header.Observe(e, ordinal, OriginalHeader(p, size, width));
@@ -200,6 +277,7 @@ namespace etl_platform
         if (op == 10)
         {
             const auto fields = CpuFields(p, size, width);
+            if (bootTrace) { bootTrace->Computer(e, ordinal, !fields.empty()); }
             if (!fields.empty() && !cpuCount) { cpuCount = Read<ULONG>(p, 4); }
             cpu.Observe(e, ordinal, fields);
             return;
@@ -245,7 +323,7 @@ namespace etl_platform
     }
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
-        const EtlCapabilityCoverage& coverage, bool& complete) const
+        const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event) const
     {
         const bool headerMatches = header.Consistent() && header.decoded == 1 &&
             header.values == HeaderFields(api.VersionDetail.MajorVersion, api.VersionDetail.MinorVersion,
@@ -265,6 +343,14 @@ namespace etl_platform
             complete = complete && bound && f.Consistent();
             features += L"{\"processor_index\":" + std::to_wstring(index) + L",\"evidence\":" + f.Json(bound) + L"}";
         }
+        std::wstring bootRevision;
+        if (event && bootTrace)
+        {
+            bool bound = false;
+            bootRevision = L",\"boot_revision\":" + bootTrace->Compare(*event, api, !skipped && !member && !coverage.HasGap(),
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, bound);
+            complete = complete && bound;
+        }
         return L"{\"source_sha256\":" + Quote(digest) + L",\"scope\":\"supplied_etl\",\"status\":" +
             Quote(complete ? L"available" : L"partial") + L",\"records_seen\":" + std::to_wstring(coverage.RecordsSeen) +
             L",\"trace_coverage_gap\":" + Boolean(coverage.HasGap()) + L",\"rotation_member\":" + Boolean(member) +
@@ -275,12 +361,13 @@ namespace etl_platform
             L",\"virtualization\":" + virtualization.Json(attributable(virtualization)) + L",\"boot\":" + boot.Json(attributable(boot)) +
             L",\"processor_features\":" + features + L"],\"unplaced_processors\":" + unplacedProcessor.Json(false) +
             L",\"not_probed\":[\"installed_servicing_revision\",\"cpu_vendor\",\"active_paging_mode\",\"kernel_image_hash\","
-            L"\"pdb_identity\",\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]}";
+            L"\"pdb_identity\",\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return L"{\"schema\":\"kn.etl_platform.v1\",\"source\":" + (source.empty() ? L"null" : source) +
+        return std::wstring(bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +
+            L",\"source\":" + (source.empty() ? L"null" : source) +
             L",\"source_evidence_sha256\":" + (digest.empty() ? L"null" : mcpjson::Quote(digest)) +
             L",\"expected_source_evidence_sha256\":" + (expected.empty() ? L"null" : mcpjson::Quote(expected)) +
             L",\"verification\":" + mcpjson::Quote(expected.empty() ? L"not_requested" : digest.empty() ? L"unavailable" :

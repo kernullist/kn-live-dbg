@@ -1057,6 +1057,8 @@ OS build·revision, kernel/image/PDB hash, CPU vendor/기능, 활성 paging mode
 
 Windows 11 28000.3501과 Windows Server 26100.33828에서 원본 빌드 18362·22000·22623의 공개 ETL을 재생했다. 파일별 증거 해시는 두 분석 환경에서 일치했다. 22623 파일에는 플랫폼 헤더만 있어 CPU 아키텍처·보안 구성은 미관측으로 남았다. [교차 재생 검증](VALIDATION.md#platform-evidence-in-three-saved-etls)
 
+동일한 부팅의 System EVTX가 있으면 `--boot-evtx`로 Kernel-General 이벤트 12의 원본 레코드를 지정할 수 있다. Windows가 읽은 형식 있는 속성과 이벤트 XML을 대조한 뒤, ETL의 원본 OS 빌드·부팅 FILETIME·CPU 행의 컴퓨터 이름이 모두 일치할 때만 `QfeVersion`을 해당 부팅의 수정 번호로 연결한다. 결과에는 두 파일의 해시, EVTX 레코드 ID와 ETL 행이 남는다. 부팅 이후 업데이트 상태는 별도의 증거가 필요하다. [부팅 이벤트 대조](COMMAND_REFERENCE.md#match-a-saved-etl-to-a-windows-boot-event)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

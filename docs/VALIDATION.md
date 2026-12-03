@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Windows boot versions from a saved System event
+
+The `etl-boot-revision` workflow builds the x64 reader, an independent TDH
+reader and a recorder for an owned user-mode ETL. It exports the original
+Kernel-General boot records from the runner's System log. The test checks
+the source header's boot FILETIME and the CPU row's computer name against
+the selected event with TDH. It also reads the archive with PowerShell.
+
+The private-session control has a real boot timestamp and no CPU computer
+row. The kernel control uses a named WPR session with process/thread
+events and system configuration. It requires a match against the original
+boot record and its QFE. The suite exercises one-tick differences,
+different computers on the same build, mixed loggers, missing rows,
+conflicts, loss, invalid pins and output aliases. Each run keeps its ETL
+and event archive in a temporary directory.
+
+From an x64 Visual Studio developer shell, build the TDH helper as shown
+under [saved ETL platform validation](#platform-evidence-in-three-saved-etls).
+The following commands exercise the private-session path. Add
+`--with-kernel` in an elevated shell for the WPR comparison.
+
+```powershell
+cl /nologo /EHsc /std:c++17 /O2 /DNOMINMAX /DUNICODE /D_UNICODE tools\etl-statement-capture.cpp /Fo.build\etl-boot-capture.obj /Fe.build\etl-boot-capture.exe
+python -I -B tools/test-etl-boot-revision.py --exe x64/Release/KnLiveDbg.exe --oracle .build/etl-platform-rows.exe --capture-exe .build/etl-boot-capture.exe
+```
+
+[Saved boot event command](COMMAND_REFERENCE.md#match-a-saved-etl-to-a-windows-boot-event)
+
 ## Platform evidence in three saved ETLs
 
 The x64 Release reader on Windows 11 build 28000.3501 read three pinned
