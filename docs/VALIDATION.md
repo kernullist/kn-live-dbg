@@ -4526,9 +4526,10 @@ matched `be94ac9`. Both issuers recorded their directory requests, and
 kernel trace startup returned Win32 error 5 in all six captures. The report
 kept three planned pairs across two workload settings and left their timing
 differences empty. Swapped issuer hashes, a reused capture and a missing
-original each kept their own status. The operator example reproduced its
-report after both original executable paths
-were removed and the pinned reader was supplied from its retained copy.
+original each kept its own status. The operator example ran in Windows
+PowerShell 5.1 and PowerShell 7.6. Its report also reproduced after both
+original executable paths were removed and a retained copy of the pinned
+reader was supplied.
 Five ordinary and marked-delay comparisons also reproduced the parent
 version's reports and receipts byte for byte.
 
@@ -4540,6 +4541,26 @@ trace with recorded event or buffer loss supplies neither SDK rows nor timing.
 It keeps that pair in the report and schedules a fresh pair for its setting.
 The test still requires a measured pair in all 16 settings and two in the
 repeated setting. [First Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47013823472)
+
+On the next Windows Server 2025 runner, the reference at `be94ac9` and
+the candidate at `166919c` used the same x64 Release toolchain. The first
+pass measured 16 of 17 pairs. One basic event capture in slot 2 with stacks
+enabled lost two ETW events. Its timing stayed empty. A fresh pair covered
+that setting. In total, 35 of 36 independent captures supplied timing and
+17 of 18 pairs qualified across the 16 settings. The native reader and
+Microsoft TraceProcessor CPU 1.12.10 agreed on the original records used
+for every reported difference. Separate event-loss and buffer-loss controls
+each kept a clean companion pair measurable. The hosted test replayed its
+private inputs before removing its temporary directory.
+[Completed Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47016685362)
+
+In the repeated basic event setting, slot 1 with stacks disabled, the
+median candidate-minus-reference blocked time was −7.24595 ms. One
+candidate wait was longer and one shorter. Ready time increased in both
+pairs, with a median change of +2.25 µs. The median change in time outside
+the selected scheduler span lay between −363.25 and +361.55 µs. The source
+change sampled the terminal result after the wait returned. The cause of
+the observed wait differences remains undetermined.
 
 ### Controlled delay before a directory rename
 
@@ -4595,9 +4616,9 @@ An independent Windows Server run on the same commit exercised the existing
 unmarked workload. It also measured all 17 pairs from 34 loss-free originals
 in 16 configurations on the first pass. For its two basic/event/slot 1 pairs
 with stacks off, the median blocked change was −14.4675 ms and the median
-ready change was +0.75 µs. These runs measure a controlled pause and ordinary
-variation on one product build. Performance across builds remains unverified.
-[Unmarked comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46999164292)
+ready change was +0.75 µs. These runs measured a controlled pause and
+ordinary variation on one product build. The two-issuer comparison keeps
+the delay setting fixed. [Unmarked comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46999164292) · [Two live issuers](#comparing-two-live-directory-issuers)
 
 ### ReadyThread stacks for retained directory events
 

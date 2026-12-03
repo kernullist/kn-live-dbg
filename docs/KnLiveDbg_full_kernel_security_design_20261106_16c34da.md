@@ -1002,7 +1002,7 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 2026-12-03(KST) Windows Server 2025에서 지연을 0 ms와 200 ms로 지정한 16개 조건의 17쌍이 모두 첫 수집에서 재현됐다. 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건은 기준과 후보의 실행 순서를 바꿔 두 번 측정했다. 두 쌍에서 후보의 지연 호출은 중앙값 200.5182 ms, 발행 스레드의 차단 시간은 173.66165 ms 길었다. 지연 호출 밖의 차단 시간은 두 쌍 모두 줄었고 감소량의 중앙값은 26.85655 ms였다. 별도 대조군에서는 대기가 이름 변경 전에 타임아웃했고 재생 결과는 차단 시간을 비워 두었다. 이 라이브 대기의 빌드 간 성능 회귀는 별도 검증 항목이다. [원본 추적과 대조군 측정값](VALIDATION.md#controlled-delay-before-a-directory-rename)
 
-제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠진 쌍도 계획한 횟수에 남긴다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds)
+제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠지거나 이벤트가 손실된 쌍도 분모에 남긴다. 발행기는 완료 상태와 전송량을 읽은 직후 QPC를 기록한 다음 저널에 출력한다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [실측과 손실 대조군](VALIDATION.md#comparing-two-live-directory-issuers)
 
 Microsoft ETW MCP는 2026-07-21 초기 preview로 구조화된 ETL 질의·집계·비교·critical-path 분석을 제시했고, WPA MCP는 2026-07-30 초기 preview를 발표했다. 이 계층을 모두 자체 재구현하기보다, 버전 고정 ETL/TraceProcessor 결과를 KnLiveDbg의 대상·시간·증거 모델에 수용하는 선택적 adapter가 합리적이다. [E02] [E03]
 
@@ -1313,6 +1313,8 @@ dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으
 두 빌드의 비교를 사전 등록하면 원본·판독기 해시와 실행 순서, 파일별 반복 횟수가 첫 실행 전에 정해진다. 같은 날 10개 슬롯에 등록한 20쌍 중 완전한 ETL 두 건의 4쌍에서 시간 차이를 구했다. 첫 판독 직후와 보관 파일 작성 직후에 수집기를 각각 종료했을 때 두 슬롯 모두 시작 영수증을 유지했다. 실행하지 않은 슬롯과 잘린 ETL도 전체 분모에 남았다. 재생 시 파일별 측정값을 제공하고, 개발용·보류 표본을 등록하면 두 집단의 측정 가능 비율을 각각 집계한다. [사전 등록과 중단 시험](VALIDATION.md#interrupted-registered-build-comparisons-on-2026-12-03)
 
 2026-12-03(KST) Windows Server 2025에서 §17.3의 NTFS 디렉터리 작업을 검증했다. 첫 시험은 세 번째 캡처에서 중단됐고, 이후 두 시험은 각각 16개 조건의 기준·후보 17쌍을 원본 34건으로 비교했다. 최종 시험에서 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건을 두 번 반복했을 때, 후보의 차단 시간은 중앙값 6.4127 ms 줄고 CPU 배정 대기는 3.0 µs 늘었다. 직전 시험의 같은 조건에서는 CPU 배정 대기가 3.1 µs 줄었다. 이 표본으로 제품 빌드 간 회귀 여부는 판정할 수 없다. [시험별 측정값과 누락 처리](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
+
+같은 날 Windows Server 2025에서 `be94ac9`와 `166919c`의 Release 빌드가 각각 같은 NTFS 작업을 발행했다. 원본 36건 중 한 건에서 ETW 이벤트 2건이 손실됐다. 그 쌍은 시간 차이를 비워 두고 같은 조건을 다시 수집해 전체 18쌍 중 17쌍, 16개 조건에서 비교값을 얻었다. 기본 알림·이벤트 완료·슬롯 1·스택 수집 끔 조건의 두 쌍에서 후보의 차단 시간은 한 번 늘고 한 번 줄었다. 차이의 중앙값은 −7.24595 ms였다. CPU 배정 대기는 두 번 모두 늘었고 차이의 중앙값은 +2.25 µs였다. 후보에서 보정한 결과 시각은 이 대기가 끝난 뒤에 기록된다. [두 빌드의 원본과 검증 기록](VALIDATION.md#comparing-two-live-directory-issuers)
 
 각 도구의 기본 모드와 튜닝 모드를 따로 기록한다. KnLiveDbg만 exact game manifest를 가진 경우 비교 조건에 명시하고, generic mode와 game-assisted mode를 나누어 평가한다. 외부 도구가 다른 정의의 경고를 출력하면 그대로 FP/FN으로 변환하지 말고 task별 adjudication을 수행한다.
 
