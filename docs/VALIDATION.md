@@ -4943,6 +4943,57 @@ Offline compatibility checks reproduced all 19 previously accepted reports
 byte for byte across the three existing package schemas. Another 18 inputs
 produced the same exit code and diagnostic as the prior evaluator.
 
+## Interrupted registered build comparisons on 2026-12-03
+
+On Windows 11 x64 build 28000, the same two Release builds were registered
+with the installed Windows reader before opening a trace. The ten slots
+specified two pairs each. The small control and the x64 profile each
+supplied both pairs. The clipped trace retained both planned pairs with
+incomplete coverage. Four of the twenty planned pairs supplied elapsed
+differences. Each file kept its own timing results.
+
+| Slot outcome | Slots | Planned pairs | Compared pairs |
+| --- | ---: | ---: | ---: |
+| Both builds agreed with Windows on complete ETLs | 2 | 4 | 4 |
+| Published clipped ETL | 1 | 2 | 0 |
+| Baseline, candidate or ETL hash mismatch | 3 | 6 | 0 |
+| Missing input, Windows error 2 | 1 | 2 | 0 |
+| Supervisor terminated after the first reader exited | 1 | 2 | 0 |
+| Supervisor terminated after sealing the package, before the terminal receipt | 1 | 2 | 0 |
+| Slot never issued | 1 | 2 | 0 |
+
+The test waited for the baseline process to exit with its image identity
+and Windows process times recorded, then terminated the owning supervisor
+before the candidate launch. At the second interruption it first verified
+the bytes of the sealed package. Each snapshot taken while the supervisor
+waited was byte-identical to the snapshot taken after termination. Both
+admissions remained unresolved. The frozen evidence alone cannot identify
+the cause of an absent terminal receipt.
+
+Four attempts to reuse issued slots left the snapshot unchanged. Replaying
+a separate copy of the snapshot and its three acknowledged packages produced
+the original report. Removing the clipped package changed its evidence status
+to missing and kept the result at 4/20. Restoring its exact bytes reproduced
+the full report. These tests cover process termination on a running host.
+[Registered comparison commands](BENCHMARK_CORPUS.md#register-a-two-build-etl-comparison)
+
+A separate plan used the control as a development case and the CPU profile
+as a heldout case. Development supplied 2/2 pairs. Heldout supplied 2/6
+because one repeat received the development ETL and one never started. Replay
+identified the cross-partition hash mismatch after the original roster
+was moved. In a further one-pair run that required disk I/O, the candidate
+agreed with Windows and the baseline lacked that family. The pair remained
+unmeasured.
+
+An independent read of the retained bytes verified the 23 and 179,474
+Windows record totals, the two product images, registration and receipt
+hashes, and each elapsed and CPU difference on the complete inputs.
+The previous evaluator and this revision emitted byte-identical output for
+33 accepted packages or snapshots and the same errors for 20 rejected
+inputs. The documented two-slot PowerShell example reproduced its report
+after removing the input trace and both executable paths.
+[Windows interruption harness](../tools/test-registered-etl-builds.py)
+
 ## Compiled probe catalog on 2026-11-22
 
 The Release executable declared four probe contracts across 23 of its 61

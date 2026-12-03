@@ -18,6 +18,7 @@ import uuid
 
 from owned_module_benchmark import PackagePinMismatch, check, decimal, encoded, fields, publish_new, sha, uint
 from owned_module_campaign import MAX_SNAPSHOT, package_path
+import saved_etl_builds as builds
 import saved_etl_comparison as pair
 
 
@@ -30,6 +31,10 @@ EVALUATION = "kn.etl_reader_campaign_evaluation.v1"
 STUDY_PLAN = "kn.etl_reader_plan.v2"
 STUDY_SNAPSHOT = "kn.etl_reader_campaign.v2"
 STUDY_EVALUATION = "kn.etl_reader_campaign_evaluation.v2"
+BUILD_PLAN = "kn.etl_reader_plan.v3"
+BUILD_SNAPSHOT = "kn.etl_reader_campaign.v3"
+BUILD_EVALUATION = "kn.etl_reader_campaign_evaluation.v3"
+SNAPSHOT_SCHEMA = {PLAN: SNAPSHOT, STUDY_PLAN: STUDY_SNAPSHOT, BUILD_PLAN: BUILD_SNAPSHOT}
 # Reuse the standalone imported-result evaluator's exact JSON and partition rules.
 CORPUS = runpy.run_path(str(Path(__file__).with_name("evaluate-corpus.py")))
 MAX_CORPUS_B64 = 4 * ((CORPUS["MAX_BYTES"] + 2) // 3)
@@ -39,7 +44,6 @@ MAX_RECEIPT = 2048
 ERROR_PREFIX = 256
 ACQUISITIONS = ("unadmitted", "unresolved", "unusable_receipts", "published", "pin_mismatch", "os_error", "acquisition_rejected")
 EVIDENCE = ("no_publication_receipt", "unusable_receipts", "verified", "missing", "unreadable", "pin_mismatch", "invalid_package", "binding_mismatch")
-MAX_ARCHIVE = pair.HEADER.size + pair.MAX_METADATA + pair.MAX_ETL
 VERDICTS = ("agreed_observed", "agreed_empty", "count_disagreement", "coverage_limited",
             "traversal_disagreement", "native_family_unavailable", "reader_unavailable", "no_verified_pair")
 
@@ -131,24 +135,29 @@ def unpack_study(binding):
 
 
 def validate_plan(plan, pin):
-    check(type(plan) is dict and plan.get("schema") in (PLAN, STUDY_PLAN), "invalid reader campaign plan")
-    bound = plan["schema"] == STUDY_PLAN
-    fields(plan, "schema campaign_id sources tickets tools include_disk_io timeout_ms" + (" study" if bound else ""), "reader campaign plan")
+    check(type(plan) is dict and plan.get("schema") in (PLAN, STUDY_PLAN, BUILD_PLAN), "invalid reader campaign plan")
+    schema = plan["schema"]
+    extra = {PLAN: "", STUDY_PLAN: " study", BUILD_PLAN: " study pairs_per_slot reader_order"}[schema]
+    fields(plan, "schema campaign_id sources tickets tools include_disk_io timeout_ms" + extra, "reader campaign plan")
     check(sha(encoded(plan)) == pair.digest(pin), "reader campaign plan pin mismatch")
     sources, tickets = plan["sources"], plan["tickets"]
     check(type(sources) is list and 1 <= len(sources) <= pair.MAX_REGISTERED_SLOTS and
           type(tickets) is list and len(tickets) == len(sources), "invalid registered denominator")
     for source in sources:
         pair.digest(source)
-    if bound:
+    if schema == STUDY_PLAN or plan.get("study") is not None:
         _, selected = unpack_study(plan["study"])
         check(sources == [c["artifact_sha256"] for c in selected], "slot sources differ from the registered study cases")
     ids = [plan["campaign_id"], *tickets]
     check(all(type(v) is str and re.fullmatch(r"[0-9a-f]{32}", v) for v in ids) and len(set(ids)) == len(ids),
           "invalid or repeated plan identities")
-    fields(plan["tools"], "native tracerpt", "registered readers")
-    for reader_pin in plan["tools"].values():
-        pair.digest(reader_pin)
+    if schema == BUILD_PLAN:
+        builds.binary_pins(plan["tools"])
+        check(plan["reader_order"] == builds.order(plan["pairs_per_slot"]), "registered build order differs from the schedule")
+    else:
+        fields(plan["tools"], "native tracerpt", "registered readers")
+        for reader_pin in plan["tools"].values():
+            pair.digest(reader_pin)
     check(type(plan["include_disk_io"]) is bool and 1 <= uint(plan["timeout_ms"], 600000), "invalid reader scope or deadline")
     return plan
 
@@ -159,16 +168,22 @@ def held_plan(directory, pin, open_file):
         raw = read_bounded(stream, MAX_STUDY_SNAPSHOT)
         check(sha(raw) == pair.digest(pin), "registered plan hash mismatch")
         plan = strict_object(raw)
-        check(plan.get("schema") == STUDY_PLAN or len(raw) <= MAX_SNAPSHOT, "unbound plan exceeds size bound")
+        check(plan.get("study") is not None or len(raw) <= MAX_SNAPSHOT, "unbound plan exceeds size bound")
         yield validate_plan(plan, pin)
 
 
-def create(directory, sources, native_pin, tracerpt_pin, timeout, include_disk_io, *, study=None):
+def create(directory, sources, native_pin, tracerpt_pin, timeout, include_disk_io, *, study=None, baseline_pin=None, pairs=None):
     check(1 <= len(sources) <= pair.MAX_REGISTERED_SLOTS, "invalid registered denominator")
     plan = dict(schema=PLAN, campaign_id=uuid.uuid4().hex, sources=list(sources),
                 tickets=[uuid.uuid4().hex for _ in sources], tools=dict(native=native_pin, tracerpt=tracerpt_pin),
                 include_disk_io=include_disk_io, timeout_ms=timeout)
-    if study is not None:
+    if baseline_pin is not None:
+        pairs = 2 if pairs is None else pairs
+        plan.update(schema=BUILD_PLAN, study=study, pairs_per_slot=pairs, reader_order=builds.order(pairs),
+                    tools=dict(baseline=baseline_pin, candidate=native_pin, tracerpt=tracerpt_pin))
+    elif pairs is not None:
+        raise ValueError("--build-pairs requires --baseline-sha256")
+    elif study is not None:
         plan.update(schema=STUDY_PLAN, study=study)
     data = encoded(plan)
     pin = sha(data)
@@ -184,7 +199,10 @@ def create(directory, sources, native_pin, tracerpt_pin, timeout, include_disk_i
                 if os.path.samestat(created, directory.lstat()):
                     directory.rmdir()  # Only the empty directory created for this plan.
             raise
-    return dict(schema="kn.etl_reader_plan_receipt.v1", plan_sha256=pin, planned_slots=len(sources))
+    receipt = dict(schema="kn.etl_reader_plan_receipt.v1", plan_sha256=pin, planned_slots=len(sources))
+    if baseline_pin is not None:
+        receipt.update(schema="kn.etl_reader_plan_receipt.v2", planned_pairs=len(sources)*plan["pairs_per_slot"])
+    return receipt
 
 
 def receipt_path(directory, ticket, phase):
@@ -216,7 +234,7 @@ def validate_row(plan, pin, slot, row):
         check(end["package_sha256"] is None, "unpublished slot claims a package")
         if outcome == "pin_mismatch":
             fields(error, "domain code role expected_sha256 observed_sha256", "admission mismatch")
-            check(error["domain"] == "admission" and error["code"] is None and error["role"] in ("etl", *pair.ROLES),
+            check(error["domain"] == "admission" and error["code"] is None and error["role"] in ("etl", *plan["tools"]),
                   "invalid admission mismatch")
             expected = plan["sources"][slot-1] if error["role"] == "etl" else plan["tools"][error["role"]]
             check(error["expected_sha256"] == expected and pair.digest(error["observed_sha256"]) != expected,
@@ -245,17 +263,22 @@ def reserve(directory, plan, pin, slot):
     return admission
 
 
-def run_slot(directory, pin, slot, etl, exe):
+def run_slot(directory, pin, slot, etl, exe, baseline_exe=None):
     check(os.name == "nt", "reader acquisition requires Windows")
     with directory_files(directory) as open_file, held_plan(directory, pin, open_file) as plan, ExitStack() as held:
+        two_builds = plan["schema"] == BUILD_PLAN
+        check(two_builds == (baseline_exe is not None), "--baseline-exe is required exactly for registered two-build slots")
         admission = reserve(directory, plan, pin, slot)
         reg = admission["registration"]
         admission_stream = held.enter_context(open_file(receipt_path(directory, reg["ticket"], "admitted")))
         check(admission_stream.read(MAX_RECEIPT + 1) == encoded(admission), "slot admission changed before acquisition")
         config = argparse.Namespace(etl=etl, exe=exe, output=package_path(directory, reg["ticket"]),
-                                    sha256=plan["sources"][slot-1], exe_sha256=plan["tools"]["native"],
+                                    sha256=plan["sources"][slot-1], exe_sha256=plan["tools"]["candidate" if two_builds else "native"],
                                     tracerpt_sha256=plan["tools"]["tracerpt"], timeout_ms=plan["timeout_ms"],
                                     include_disk_io=plan["include_disk_io"])
+        if two_builds:
+            config.baseline_exe = (baseline_exe, plan["tools"]["baseline"])
+            config.build_pairs = plan["pairs_per_slot"]
         package = error = None
         try:
             package = capture_tool()["acquire"](config, reg)["package_sha256"]
@@ -348,7 +371,7 @@ def observed_slot(plan, pin, slot, observations):
 def validate_snapshot(snapshot, pin):
     fields(snapshot, "schema plan plan_sha256 attempts", "reader campaign snapshot")
     plan = validate_plan(snapshot["plan"], pin)
-    schema = STUDY_SNAPSHOT if plan["schema"] == STUDY_PLAN else SNAPSHOT
+    schema = SNAPSHOT_SCHEMA[plan["schema"]]
     check(snapshot["schema"] == schema and snapshot["plan_sha256"] == pin, "wrong reader campaign snapshot")
     rows = snapshot["attempts"]
     check(type(rows) is list and len(rows) == len(plan["tickets"]), "snapshot lost a planned slot")
@@ -388,11 +411,11 @@ def freeze(directory, pin, output):
             previous = current
         else:
             raise ValueError("reader campaign receipts did not stabilize")
-        schema = STUDY_SNAPSHOT if plan["schema"] == STUDY_PLAN else SNAPSHOT
+        schema = SNAPSHOT_SCHEMA[plan["schema"]]
         snapshot = dict(schema=schema, plan=plan, plan_sha256=pin, attempts=current)
         validate_snapshot(snapshot, pin)
         raw = encoded(snapshot)
-        check(len(raw) <= (MAX_STUDY_SNAPSHOT if schema == STUDY_SNAPSHOT else MAX_SNAPSHOT), "reader snapshot exceeds size bound")
+        check(len(raw) <= (MAX_STUDY_SNAPSHOT if plan.get("study") is not None else MAX_SNAPSHOT), "reader snapshot exceeds size bound")
         snapshot_pin = publish_new(output, lambda f: f.write(raw))
     return dict(schema="kn.etl_reader_snapshot_receipt.v1", plan_sha256=pin, snapshot_sha256=snapshot_pin)
 
@@ -400,9 +423,11 @@ def freeze(directory, pin, output):
 def verify_pair(directory, plan, row, decode, ratio, open_file):
     reg = row["admitted"]["registration"]
     expected = row["ended"]["package_sha256"]
+    two_builds = plan["schema"] == BUILD_PLAN
+    max_metadata = pair.MAX_BUILD_METADATA if two_builds else pair.MAX_METADATA
     try:
         with open_file(package_path(directory, reg["ticket"])) as stream:
-            check(0 < os.fstat(stream.fileno()).st_size <= MAX_ARCHIVE, "package outside byte bound")
+            check(0 < os.fstat(stream.fileno()).st_size <= pair.HEADER.size + max_metadata + pair.MAX_ETL, "package outside byte bound")
             result = pair.replay(stream, expected, decode, ratio)
     except FileNotFoundError:
         return "missing", None
@@ -413,11 +438,18 @@ def verify_pair(directory, plan, row, decode, ratio, open_file):
     except (ValueError, KeyError, IndexError, TypeError, OverflowError, RecursionError):
         return "invalid_package", None
     source = plan["sources"][reg["slot"]-1]
-    if (result["schema"] != "kn.etl_reader_evaluation.v3" or result.get("registration") != reg or
+    schema = builds.REGISTERED_REPORT if two_builds else "kn.etl_reader_evaluation.v3"
+    if (result["schema"] != schema or result.get("registration") != reg or
             result["source_sha256"] != source or result["config"] != pair.config(source, plan["timeout_ms"], plan["include_disk_io"])):
         return "binding_mismatch", None
-    for role, pin in plan["tools"].items():
-        read = result["readers"][role]
+    if two_builds:
+        if result["planned_pairs"] != plan["pairs_per_slot"] or result["plan"]["binaries"] != plan["tools"]:
+            return "binding_mismatch", None
+        readers = ((r["role"], r) for r in result["attempts"])
+    else:
+        readers = result["readers"].items()
+    for role, read in readers:
+        pin = plan["tools"][role]
         if (read["binary"]["before_sha256"] != pin or read["binary"]["expected_sha256"] != pin or
                 int(read["started_ns"]) < int(row["admitted"]["tick_ns"]) or int(read["ended_ns"]) > int(row["ended"]["tick_ns"])):
             return "binding_mismatch", None
@@ -454,15 +486,41 @@ def reader_metrics(rows, registered, ratio):
                 agreement_per_comparable_family=ratio(agreed, comparable))
 
 
-def study_panel(rows, registered, ratio):
+def campaign_metrics(rows, plan, ratio):
+    if plan["schema"] != BUILD_PLAN:
+        registered = pair.WITH_DISK_IO if plan["include_disk_io"] else pair.FAMILIES
+        return reader_metrics(rows, registered, ratio)
+    pairs = plan["pairs_per_slot"]
+    planned = len(rows) * pairs
+    acquisitions = Counter(row["acquisition"] for row in rows)
+    evidence = Counter(row["evidence"] for row in rows)
+    statuses, measured = Counter(), Counter()
+    for row in rows:
+        result = row["comparison"]
+        if result is None:
+            statuses["no_verified_package"] += pairs
+        else:
+            statuses.update(p["status"] for p in result["pairs"])
+            for metric in builds.METRICS:
+                measured[metric] += result["changes"][metric]["measured_pairs"]
+    return dict(planned_pairs=planned, acquisition_counts={k: acquisitions[k] for k in ACQUISITIONS},
+                evidence_counts={k: evidence[k] for k in EVIDENCE},
+                verified_packages_per_published=ratio(evidence["verified"], acquisitions["published"]),
+                pair_status_counts={k: statuses[k] for k in ("compared", "reader_results_unqualified",
+                                                            "windows_reader_unavailable", "no_verified_package")},
+                compared_pairs_per_planned=ratio(statuses["compared"], planned),
+                measured_per_planned={k: ratio(measured[k], planned) for k in builds.METRICS})
+
+
+def study_panel(rows, plan, ratio):
     return dict(planned_slots=len(rows), slots=[row["slot"] for row in rows],
                 distinct_cases=len({row["case_id"] for row in rows}), distinct_source_hashes=len({row["source_sha256"] for row in rows}),
                 cross_partition_input_mismatches=sum(row.get("supplied_source_partition") in ("development", "heldout")
                                                      and row["supplied_source_partition"] != row["partition"] for row in rows),
-                **reader_metrics(rows, registered, ratio))
+                **campaign_metrics(rows, plan, ratio))
 
 
-def study_partitions(corpus, selected, rows, registered, ratio):
+def study_partitions(corpus, selected, rows, plan, ratio):
     source_partition = {c["artifact_sha256"]: c["partition"] for c in corpus["cases"]}
     for row, case in zip(rows, selected, strict=True):
         row.update(case_id=case["id"], partition=case["partition"], sample_family=case["family"],
@@ -472,7 +530,7 @@ def study_partitions(corpus, selected, rows, registered, ratio):
     partitions = {}
     for partition in ("development", "heldout"):
         members = [row for row in rows if row["partition"] == partition]
-        panel = study_panel(members, registered, ratio)
+        panel = study_panel(members, plan, ratio)
         roster = [c for c in corpus["cases"] if c["partition"] == partition]
         eligible = [c["id"] for c in roster if whole_file_case(c)]
         chosen = {row["case_id"] for row in members}
@@ -484,33 +542,41 @@ def study_partitions(corpus, selected, rows, registered, ratio):
             groups = {}
             for row in members:
                 groups.setdefault(row[category], []).append(row)
-            panel["by_" + category] = {label: study_panel(group, registered, ratio) for label, group in sorted(groups.items())}
+            panel["by_" + category] = {label: study_panel(group, plan, ratio) for label, group in sorted(groups.items())}
         groups = panel["by_independence_group"].values()
-        complete = agreed = 0
-        for group in groups:
-            tally = group["agreement_per_planned_family"]
-            agreed += tally["numerator"] == tally["denominator"]
-            complete += group["agreement_per_comparable_family"]["denominator"] == tally["denominator"]
-        panel["declared_independence_groups"] = len(groups)
-        panel["agreement_per_planned_group"] = ratio(agreed, len(groups))
-        panel["agreement_per_comparable_group"] = ratio(agreed, complete)
+        if plan["schema"] == BUILD_PLAN:
+            complete = sum(g["compared_pairs_per_planned"]["numerator"] == g["planned_pairs"] for g in groups)
+            panel["selected_independence_groups"] = len(groups)
+            panel["fully_compared_groups_per_planned"] = ratio(complete, len(groups))
+        else:
+            panel["declared_independence_groups"] = len(groups)
+            complete = agreed = 0
+            for group in groups:
+                tally = group["agreement_per_planned_family"]
+                agreed += tally["numerator"] == tally["denominator"]
+                complete += group["agreement_per_comparable_family"]["denominator"] == tally["denominator"]
+            panel["agreement_per_planned_group"] = ratio(agreed, len(groups))
+            panel["agreement_per_comparable_group"] = ratio(agreed, complete)
         partitions[partition] = panel
     return partitions
 
 
-def evaluate(path, snapshot_pin, plan_pin, decode, ratio, study_pin=None):
+def evaluate(path, snapshot_pin, plan_pin, decode, ratio, study_pin=None, *, build_pins=None):
     with directory_files(path.parent) as open_file:
         with open_file(path) as stream:
             raw = read_bounded(stream, MAX_STUDY_SNAPSHOT)
         check(sha(raw) == pair.digest(snapshot_pin), "reader campaign snapshot pin mismatch")
         snapshot = decode(raw)
-        check(type(snapshot) is dict and (snapshot.get("schema") == STUDY_SNAPSHOT or len(raw) <= MAX_SNAPSHOT),
-              "unbound reader snapshot exceeds size bound")
+        check(type(snapshot) is dict and type(snapshot.get("plan")) is dict, "invalid reader campaign snapshot")
+        check(len(raw) <= MAX_SNAPSHOT or snapshot["plan"].get("study") is not None, "unbound reader snapshot exceeds size bound")
         plan, states = validate_snapshot(snapshot, plan_pin)
+        two_builds = plan["schema"] == BUILD_PLAN
+        if build_pins is not None:
+            check(two_builds and tuple(map(pair.digest, build_pins)) == (plan["tools"]["baseline"], plan["tools"]["candidate"]),
+                  "supplied build pins differ from the registered roles")
         study = plan.get("study")
         if study_pin is not None:
             check(study is not None and study["corpus_sha256"] == pair.digest(study_pin), "unexpected or missing study corpus")
-        registered = pair.WITH_DISK_IO if plan["include_disk_io"] else pair.FAMILIES
         rows = []
         for row, state, source in zip(snapshot["attempts"], states, plan["sources"], strict=True):
             result = None
@@ -519,7 +585,8 @@ def evaluate(path, snapshot_pin, plan_pin, decode, ratio, study_pin=None):
             else:
                 disposition = "unusable_receipts" if state == "unusable_receipts" else "no_publication_receipt"
             summary = dict(slot=row["slot"], admitted=row["admitted"], ended=row["ended"],
-                           source_sha256=source, acquisition=state, evidence=disposition, pair=result)
+                           source_sha256=source, acquisition=state, evidence=disposition)
+            summary["comparison" if two_builds else "pair"] = result
             if state == "unusable_receipts":
                 summary["receipt_observations"] = {phase: {k: v for k, v in obs.items() if k != "prefix"} if obs else None
                                                    for phase, obs in row["unusable_receipts"].items()}
@@ -528,14 +595,18 @@ def evaluate(path, snapshot_pin, plan_pin, decode, ratio, study_pin=None):
                   snapshot_sha256=snapshot_pin, campaign_id=plan["campaign_id"], layer="independent_comparison",
                   unit="registered_file_family", distinct_source_hashes=len(set(plan["sources"])), target_probed=False,
                   independent_detection_validation=False, overall_ranking=None, planned_slots=len(rows), campaign_plan_checked=True)
+    if two_builds:
+        report.update(schema=BUILD_EVALUATION, unit="registered_build_pair", tools=plan["tools"], pairs_per_slot=plan["pairs_per_slot"],
+                      reader_order=plan["reader_order"], include_disk_io=plan["include_disk_io"],
+                      timeout_ms=plan["timeout_ms"], planned_pairs=len(rows)*plan["pairs_per_slot"])
     if study is None:
-        report.update(reader_metrics(rows, registered, ratio))
+        report.update(campaign_metrics(rows, plan, ratio))
     else:
         corpus, selected = unpack_study(study)
         report.update(corpus_sha256=study["corpus_sha256"], corpus_id=corpus["corpus_id"], cohort_id=corpus["cohort_id"],
                       declared_environment=corpus["environment"], declared_corpus_cases=len(corpus["cases"]),
                       partition_assignments_authenticated=False, ground_truth_authenticated=False,
-                      partitions=study_partitions(corpus, selected, rows, registered, ratio))
+                      partitions=study_partitions(corpus, selected, rows, plan, ratio))
     report["attempts"] = rows
     return report
 
@@ -589,7 +660,9 @@ def main():
     roster.add_argument("--study-corpus", help="pinned benchmark corpus for a partitioned ETL evaluation")
     init.add_argument("--study-sha256", help="expected SHA-256 of the exact corpus file")
     init.add_argument("--case-id", action="append", help="case for this slot, repeat in acquisition order (default: all cases)")
-    init.add_argument("--exe-sha256", required=True)
+    init.add_argument("--exe-sha256", required=True, help="native reader SHA-256 (candidate in a two-build campaign)")
+    init.add_argument("--baseline-sha256", help="register a second, distinct product build as the baseline")
+    init.add_argument("--build-pairs", type=int, help="1..8 pairs per slot with --baseline-sha256 (default 2)")
     init.add_argument("--tracerpt-sha256", required=True)
     init.add_argument("--include-disk-io", action="store_true")
     init.add_argument("--timeout-ms", type=int, default=240000)
@@ -598,6 +671,7 @@ def main():
     run.add_argument("--slot", type=int, required=True)
     run.add_argument("--etl", required=True)
     run.add_argument("--exe", required=True)
+    run.add_argument("--baseline-exe", help="baseline executable for a registered two-build slot")
     snap.add_argument("--out", required=True)
     opt = parser.parse_args(args)
     try:
@@ -609,9 +683,10 @@ def main():
                 study, sources = load_study(pair.local_path(opt.study_corpus), opt.study_sha256, opt.case_id)
             else:
                 check(opt.case_id is None and opt.study_sha256 is None, "case selection and study hash require --study-corpus")
-            receipt = create(directory, sources, opt.exe_sha256, opt.tracerpt_sha256, opt.timeout_ms, opt.include_disk_io, study=study)
+            receipt = create(directory, sources, opt.exe_sha256, opt.tracerpt_sha256, opt.timeout_ms, opt.include_disk_io,
+                             study=study, baseline_pin=opt.baseline_sha256, pairs=opt.build_pairs)
         elif opt.op == "run":
-            receipt = run_slot(directory, opt.plan_sha256, opt.slot, opt.etl, opt.exe)
+            receipt = run_slot(directory, opt.plan_sha256, opt.slot, opt.etl, opt.exe, opt.baseline_exe)
         else:
             receipt = freeze(directory, opt.plan_sha256, pair.local_path(opt.out))
     except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:

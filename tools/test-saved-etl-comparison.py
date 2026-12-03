@@ -365,30 +365,31 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
 
-class BuildComparisonTests(unittest.TestCase):
-    def acquisition(self, pairs=2):
-        import saved_etl_builds as builds
-        m = manifest()
-        pins = {r: pair.sha(r.encode()) for r in ("baseline", "candidate", "tracerpt")}
-        plan = builds.plan(PIN, m["config_sha256"], pairs, pins)
-        rows = []
-        for i, role in enumerate(plan["order"]):
-            row = copy.deepcopy(m["attempts"]["tracerpt" if role == "tracerpt" else "native"])
-            start = 1000*i + 11
-            length = (100, 104, 98, 101)[i % 4]
-            row.update(started_ns=str(start), ended_ns=str(start+length))
-            times = dict(pid=700+i, win32=0, created_100ns=str(20+i), exited_100ns=str(21+i), kernel_100ns="0", user_100ns=str(i))
-            rows.append(dict(role=role, binary_sha256=pins[role], reader=row, process_times=times))
-        m.update(schema=builds.SCHEMA, plan=plan, plan_sha256=pair.sha(pair.encoded(plan)), attempts=rows,
-                 tools={r: dict(before_sha256=p, after_sha256=p, expected_sha256=p) for r, p in pins.items()})
-        return m
+def build_manifest(pairs=2):
+    import saved_etl_builds as builds
+    m = manifest()
+    pins = {r: pair.sha(r.encode()) for r in ("baseline", "candidate", "tracerpt")}
+    plan = builds.plan(PIN, m["config_sha256"], pairs, pins)
+    rows = []
+    for i, role in enumerate(plan["order"]):
+        row = copy.deepcopy(m["attempts"]["tracerpt" if role == "tracerpt" else "native"])
+        start = 1000*i + 11
+        length = (100, 104, 98, 101)[i % 4]
+        row.update(started_ns=str(start), ended_ns=str(start+length))
+        times = dict(pid=700+i, win32=0, created_100ns=str(20+i), exited_100ns=str(21+i), kernel_100ns="0", user_100ns=str(i))
+        rows.append(dict(role=role, binary_sha256=pins[role], reader=row, process_times=times))
+    m.update(schema=builds.SCHEMA, plan=plan, plan_sha256=pair.sha(pair.encoded(plan)), attempts=rows,
+             tools={r: dict(before_sha256=p, after_sha256=p, expected_sha256=p) for r, p in pins.items()})
+    return m
 
+
+class BuildComparisonTests(unittest.TestCase):
     def result(self, m, pins=None):
         raw = pair.BUILD_MAGIC + frame(m)[8:]
         return pair.replay(io.BytesIO(raw), pair.sha(raw), EVALUATOR["decode_document"], EVALUATOR["ratio"], build_pins=pins)
 
     def test_alternating_order_signed_medians_and_counter_units(self):
-        m = self.acquisition()
+        m = build_manifest()
         report = self.result(m, [m["plan"]["binaries"][role] for role in ("baseline", "candidate")])
         self.assertEqual([p["first"] for p in report["pairs"]], ["baseline", "candidate"])
         self.assertEqual([p["candidate_minus_baseline_ns"]["elapsed"] for p in report["pairs"]], ["4", "-3"])
@@ -397,12 +398,12 @@ class BuildComparisonTests(unittest.TestCase):
         self.assertEqual([p["candidate_minus_baseline_ns"]["user_cpu"] for p in report["pairs"]], ["100", "-100"])
         self.assertEqual(report["changes"]["kernel_cpu"]["equal"], 2)
         self.assertEqual(report["attempts"][0]["families"]["cpu_profile"]["verdict"], "agreed_observed")
-        self.assertEqual(self.result(self.acquisition(8))["compared_pairs"], 8)
+        self.assertEqual(self.result(build_manifest(8))["compared_pairs"], 8)
 
     def test_failures_stay_in_the_denominator(self):
         for change in ("bad_count", "timeout", "image", "binary", "unavailable_cpu", "oracle_loss"):
             with self.subTest(change=change):
-                m = self.acquisition()
+                m = build_manifest()
                 first = m["attempts"][0]
                 if change == "bad_count":
                     doc = native()
@@ -431,7 +432,7 @@ class BuildComparisonTests(unittest.TestCase):
     def test_reject_reordered_overlapping_reused_or_unbound_attempts(self):
         for change in ("swapped", "pin", "overlap", "lifetime", "plan", "missing", "same_builds", "framing"):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                m = self.acquisition()
+                m = build_manifest()
                 items = m["attempts"]
                 if change == "swapped":
                     items[0], items[1] = items[1], items[0]
@@ -452,7 +453,7 @@ class BuildComparisonTests(unittest.TestCase):
                     replay(frame(m))
                     continue
                 self.result(m)
-        m = self.acquisition()
+        m = build_manifest()
         with self.assertRaises(ValueError):
             self.result(m, [m["plan"]["binaries"][r] for r in ("candidate", "baseline")])
         legacy = frame(manifest())
@@ -461,10 +462,10 @@ class BuildComparisonTests(unittest.TestCase):
                         build_pins=[m["plan"]["binaries"][r] for r in ("baseline", "candidate")])
         for count in (0, 9):
             with self.assertRaises(ValueError):
-                self.acquisition(count)
+                build_manifest(count)
 
     def test_separate_archive_bounds_and_truncated_output(self):
-        m = self.acquisition()
+        m = build_manifest()
         truncated = retained(b"x"*(pair.MIB+1))
         for item in m["attempts"][:-1]:
             item["reader"]["stdout"] = truncated

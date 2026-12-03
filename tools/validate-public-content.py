@@ -47,6 +47,8 @@ WER_EVENT_FIELD = re.compile(
     r'''["']param3["'][^<>]*>\s*\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-)''')
 ETL_COMPARISON_SCHEMAS = ("kn.etl_reader_archive.v1", "kn.etl_reader_comparison.v1", "kn.etl_reader_evaluation.v1",
                           "kn.etl_reader_build_archive.v1", "kn.etl_reader_build_comparison.v1", "kn.etl_reader_build_evaluation.v1",
+                          "kn.etl_reader_build_comparison.v2", "kn.etl_reader_build_evaluation.v2", "kn.etl_reader_plan_receipt.v2",
+                          "kn.etl_reader_plan.v3", "kn.etl_reader_campaign.v3", "kn.etl_reader_campaign_evaluation.v3",
                           "kn.etl_reader_comparison.v2", "kn.etl_reader_evaluation.v2", "kn.etl_reader_comparison.v3",
                           "kn.etl_reader_evaluation.v3", "kn.etl_reader_plan.v1", "kn.etl_reader_admission.v1",
                           "kn.etl_reader_outcome.v1", "kn.etl_reader_campaign.v1", "kn.etl_reader_campaign_evaluation.v1",
@@ -434,12 +436,16 @@ ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
                           '"corpus_base64"', '"supplied_source_partition"', '"by_independence_group"', '"sample_family"',
                           '"agreement_per_planned_group"', '"unselected_eligible_case_ids"', '"exited_100ns"', '"binary_sha256"',
-                          '"candidate_minus_baseline_ns"', '"binaries"')
+                          '"candidate_minus_baseline_ns"', '"binaries"', '"pairs_per_slot"', '"compared_pairs_per_planned"',
+                          '"fully_compared_groups_per_planned"', '"baseline"')
 ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("retained_sha256", "byte_count"), ("retained_sha256", "base64"),
     ("before_sha256", "after_sha256", "expected_sha256"), ("verdict", "native", "tracerpt"),
     ("created_100ns", "exited_100ns", "pid"), ("binary_sha256", "process_times", "role"),
     ("candidate_minus_baseline_ns", "attempts", "first"), ("source_sha256", "config_sha256", "binaries", "order"),
+    ("pairs_per_slot", "tools", "tickets"), ("pairs_per_slot", "reader_order"), ("pair_status_counts", "compared_pairs_per_planned"),
+    ("fully_compared_groups_per_planned", "selected_independence_groups"), ("source_sha256", "acquisition", "evidence", "comparison"),
+    ("baseline", "candidate", "tracerpt"),
     ("supported_descriptors", "other_versions"), ("supported_descriptors", "unresolved_opcode_names"),
     ("process_state", "exit_code", "os_error"), ("state", "started_ns", "ended_ns", "os_error"),
     ("plan_sha256", "slot", "ticket", "admission_id"), ("admission_sha256", "tick_ns", "outcome"),

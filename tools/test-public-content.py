@@ -613,6 +613,11 @@ class PublicContentTests(unittest.TestCase):
                     dict(case_id="a", sample_family="family", partition="heldout", independence_group="group"),
                     dict(case_id="a", supplied_source_partition="development", acquisition="pin_mismatch"),
                     dict(agreement_per_planned=None, agreement_per_comparable=None),
+                    dict(pairs_per_slot=2, tools={}, tickets=[]), dict(pairs_per_slot=2, reader_order=[]),
+                    dict(compared_pairs_per_planned={}, pair_status_counts={}),
+                    dict(fully_compared_groups_per_planned={}, selected_independence_groups=1),
+                    dict(baseline="b", candidate="c", tracerpt="w"),
+                    dict(acquisition="published", source_sha256="s", evidence="missing", comparison=None),
                     dict(acquisition="published", source_sha256="s", evidence="missing", pair=None))
         for value in [*distinct, *(dict(schema=s) for s in AUDIT.ETL_COMPARISON_SCHEMAS)]:
             sample = "retained\n" + json.dumps(dict(data=value), indent=2)[:-3]

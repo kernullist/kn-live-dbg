@@ -351,6 +351,63 @@ exits earlier, the run has no completed package. The reported denominator
 covers the planned pairs in each published package.
 [Two-build measurements on Windows](VALIDATION.md#two-product-builds-reading-the-same-etl-on-2026-12-03)
 
+## Register a two-build ETL comparison
+
+Register the ETL hashes, both product hashes, the Windows reader hash and
+the number of pairs per file before starting the first reader. The plan
+records the alternating launch order, event families and deadline. Each of
+the 1–32 slots contributes 1–8 pairs, including slots that never acquire a
+file. Use a separate slot for each intended repeat.
+
+This example registers two attempts on the same ETL and runs the first.
+Keep the hashes returned by registration and snapshot creation.
+
+```powershell
+$base = '.build/baseline/KnLiveDbg.exe'
+$candidate = 'x64/Release/KnLiveDbg.exe'
+$trace = '.build/control.etl'
+$basePin = (Get-FileHash -LiteralPath $base).Hash.ToLowerInvariant()
+$candidatePin = (Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant()
+$tracePin = (Get-FileHash -LiteralPath $trace).Hash.ToLowerInvariant()
+$windowsPin = (Get-FileHash -LiteralPath (Join-Path $env:SystemRoot 'System32/tracerpt.exe')).Hash.ToLowerInvariant()
+$series = Join-Path '.build' ('build-series-' + [guid]::NewGuid().ToString('N'))
+$identities = @('--baseline-sha256', $basePin, '--exe-sha256', $candidatePin, '--tracerpt-sha256', $windowsPin)
+$plan = python -B tools/saved_etl_campaign.py create --directory $series --source-sha256 $tracePin --source-sha256 $tracePin @identities --build-pairs 2 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Build plan registration failed' }
+python -B tools/saved_etl_campaign.py run --directory $series --plan-sha256 $plan.plan_sha256 --slot 1 --etl $trace --exe $candidate --baseline-exe $base | Out-Null
+if ($LASTEXITCODE -gt 1) { throw 'Slot command failed' }
+$snap = Join-Path $series 'series.knruns'
+$frozen = python -B tools/saved_etl_campaign.py snapshot --directory $series --plan-sha256 $plan.plan_sha256 --out $snap | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Snapshot failed' }
+$report = python -B tools/evaluate-corpus.py --etl-reader-campaign $snap --sha256 $frozen.snapshot_sha256 --plan-sha256 $plan.plan_sha256 --build-sha256 $basePin $candidatePin | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Registered build replay failed' }
+$report | Select-Object planned_slots, planned_pairs, compared_pairs_per_planned, pair_status_counts
+```
+
+A slot is reserved before the recorder opens the files. An admission with
+no terminal receipt stays `unresolved`, including when the recorder left a
+complete package on disk. A slot with neither receipt stays `unadmitted`.
+Both contribute their full pair count. The snapshot preserves acknowledged
+input failures. The recorder rejects an attempt to issue the same slot twice.
+
+For portable replay, copy the snapshot and the acknowledged ticket-named
+`.knbench` files into one directory. Replay verifies the archive against
+its receipt, the exact plan and admission, source, role hashes, scope,
+schedule and time interval. An acknowledged file that goes missing receives
+no timing credit. Restoring the exact bytes restores its original result.
+A standalone replay of a registered archive checks the file's internal
+evidence. The campaign replay also checks the separately pinned plan.
+
+`compared_pairs_per_planned` counts pairs where both builds agree with the
+Windows reader on every registered result. `measured_per_planned` gives the
+available elapsed and CPU observations against the same denominator. The
+signed differences and medians stay with the individual file and slot in
+`attempts[].comparison`. To examine development and heldout files, use
+`--study-corpus` with the build pins. Each partition reports its own counts.
+A selected independence group is fully compared when every pair in every
+planned repeat qualifies.
+[Partition registration](#evaluate-development-and-heldout-etls-separately) · [Windows interruption tests](VALIDATION.md#interrupted-registered-build-comparisons-on-2026-12-03)
+
 ## Register a cohort of saved ETLs
 
 Register the source hashes in the order the files will be attempted. A plan

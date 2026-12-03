@@ -477,12 +477,12 @@ def main():
     parser.add_argument("--verification-time", help="publisher metadata verification time in UTC, YYYYMMDDTHHMMSSZ")
     parser.add_argument("--sha256", "--s", help="expected SHA-256 retained from acquisition")
     parser.add_argument("--build-sha256", nargs=2, metavar=("BASELINE_SHA", "CANDIDATE_SHA"),
-                        help="require both native build identities in that order in a saved ETL build comparison")
+                        help="require both product builds in that order in a saved ETL package or campaign")
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
-    if args.build_sha256 is not None and args.saved_etl_comparison is None:
-        parser.error("--build-sha256 requires --saved-etl-comparison")
+    if args.build_sha256 is not None and args.saved_etl_comparison is None and args.etl_reader_campaign is None:
+        parser.error("--build-sha256 requires --saved-etl-comparison or --etl-reader-campaign")
     if (args.collector_key_sha256 is None) != (args.capture_nonce is None):
         parser.error("--collector-key-sha256 and --capture-nonce belong together")
     if args.observer_key_sha256 is not None and args.collector_key_sha256 is None:
@@ -531,7 +531,7 @@ def main():
         elif args.etl_reader_campaign:
             from saved_etl_comparison import local_path
             report = saved_etl_campaign.evaluate(local_path(args.etl_reader_campaign), args.sha256, args.plan_sha256,
-                                                 decode_document, ratio, args.study_sha256)
+                                                 decode_document, ratio, args.study_sha256, build_pins=args.build_sha256)
         elif args.owned_module_campaign:
             report = evaluate_campaign(args.owned_module_campaign, args.sha256, args.plan_sha256)
         elif args.owned_module_run:

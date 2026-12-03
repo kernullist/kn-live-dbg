@@ -3,10 +3,12 @@ import re
 from fractions import Fraction
 
 from saved_etl_comparison import (FAMILIES, WITH_DISK_IO, attempt, check, compare_counts, config, decimal,
-                                  digest, encoded, fields, sha, uint)
+                                  digest, encoded, fields, registration, sha, uint)
 
 
 SCHEMA = "kn.etl_reader_build_comparison.v1"
+REGISTERED = "kn.etl_reader_build_comparison.v2"
+REGISTERED_REPORT = "kn.etl_reader_build_evaluation.v2"
 METRICS = ("elapsed", "user_cpu", "kernel_cpu")
 MAX_PAIRS = 8
 
@@ -19,12 +21,16 @@ def order(pair_count):
     return [*roles, "tracerpt"]
 
 
-def plan(source_pin, config_pin, pair_count, programs):
-    roles = order(pair_count)
+def binary_pins(programs):
     fields(programs, "baseline candidate tracerpt", "build comparison binaries")
     pins = {role: digest(programs[role]) for role in ("baseline", "candidate", "tracerpt")}
     check(len(set(pins.values())) == 3, "use two different builds and the Windows reader")
-    return dict(source_sha256=source_pin, config_sha256=config_pin, binaries=pins, pairs=pair_count, order=roles)
+    return pins
+
+
+def plan(source_pin, config_pin, pair_count, programs):
+    return dict(source_sha256=source_pin, config_sha256=config_pin, binaries=binary_pins(programs),
+                pairs=pair_count, order=order(pair_count))
 
 
 def validate_times(times, state, seen):
@@ -63,9 +69,12 @@ def summary(samples):
 
 
 def evaluate(manifest, decode, package_pin, expected_builds):
-    fields(manifest, "schema source_sha256 source_bytes config config_sha256 os_build tools plan plan_sha256 attempts summary",
-           "two-build acquisition")
-    check(manifest["schema"] == SCHEMA, "invalid two-build acquisition schema")
+    registered = manifest.get("schema") == REGISTERED
+    fields(manifest, "schema source_sha256 source_bytes config config_sha256 os_build tools plan plan_sha256 attempts summary" +
+           (" registration" if registered else ""), "two-build acquisition")
+    check(registered or manifest["schema"] == SCHEMA, "invalid two-build acquisition schema")
+    if registered:
+        registration(manifest["registration"])
     pin, size = digest(manifest["source_sha256"]), uint(manifest["source_bytes"])
     cfg = manifest["config"]
     check(type(cfg) is dict, "invalid build reader configuration")
@@ -78,6 +87,8 @@ def evaluate(manifest, decode, package_pin, expected_builds):
     tools, recorded = manifest["tools"], manifest["plan"]
     fields(tools, "baseline candidate tracerpt", "three pinned readers")
     check(type(recorded) is dict and all(type(t) is dict for t in tools.values()), "invalid build comparison plan")
+    if registered:
+        digest(tools["tracerpt"].get("expected_sha256"))
     verified = plan(pin, manifest["config_sha256"], recorded.get("pairs"), {r: t.get("before_sha256") for r, t in tools.items()})
     check(recorded == verified and sha(encoded(recorded)) == manifest["plan_sha256"], "build comparison plan mismatch")
     if expected_builds is not None:
@@ -120,7 +131,10 @@ def evaluate(manifest, decode, package_pin, expected_builds):
                 differences[key] = str(change)
                 samples[key].append(change)
         pairs.append(dict(pair=i//2+1, first=first["role"], attempts=[i+1, i+2], status=status, candidate_minus_baseline_ns=differences))
-    return dict(schema="kn.etl_reader_build_evaluation.v1", package_sha256=package_pin, source_sha256=pin, source_bytes=size,
-                reader_os_build=manifest["os_build"], config=cfg, plan=verified, plan_sha256=manifest["plan_sha256"],
-                planned_pairs=len(pairs), compared_pairs=len(samples["elapsed"]), attempts=observations, pairs=pairs,
-                changes={k: summary(v) for k, v in samples.items()})
+    report = dict(schema="kn.etl_reader_build_evaluation.v1", package_sha256=package_pin, source_sha256=pin, source_bytes=size,
+                  reader_os_build=manifest["os_build"], config=cfg, plan=verified, plan_sha256=manifest["plan_sha256"],
+                  planned_pairs=len(pairs), compared_pairs=len(samples["elapsed"]), attempts=observations, pairs=pairs,
+                  changes={k: summary(v) for k, v in samples.items()})
+    if registered:
+        report.update(schema=REGISTERED_REPORT, registration=manifest["registration"], campaign_plan_checked=False)
+    return report

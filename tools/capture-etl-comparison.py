@@ -29,7 +29,7 @@ def acquire(args, registered=None):
         check(pair_count is None, "--build-pairs requires --baseline-exe")
     else:
         import saved_etl_builds as builds
-        check(registered is None, "use a standalone package for a build comparison")
+        check(registered is None or external_pin is not None, "registered build comparison requires the Windows reader pin")
         pair_count = 2 if pair_count is None else pair_count
         roles = builds.order(pair_count)
         path, baseline_pin = local_path(baseline[0]), digest(baseline[1])
@@ -86,10 +86,13 @@ def acquire(args, registered=None):
         manifest = dict(schema=schema, source_sha256=pin, source_bytes=size,
                         config=cfg, config_sha256=sha(encoded(cfg)), os_build=f"{version.major}.{version.minor}.{version.build}",
                         tools=tools, attempts=attempts, summary=summary)
-        if registered is not None:
-            manifest.update(schema="kn.etl_reader_comparison.v3", registration=registered)
         if baseline is not None:
-            manifest.update(schema=builds.SCHEMA, plan=build_plan, plan_sha256=sha(encoded(build_plan)))
+            manifest.update(schema=builds.REGISTERED if registered is not None else builds.SCHEMA,
+                            plan=build_plan, plan_sha256=sha(encoded(build_plan)))
+        elif registered is not None:
+            manifest["schema"] = "kn.etl_reader_comparison.v3"
+        if registered is not None:
+            manifest["registration"] = registered
         package = write_package(output, manifest, retained, build_comparison=baseline is not None)
     if baseline is not None:
         return dict(schema="kn.etl_reader_build_archive.v1", package_sha256=package, source_sha256=pin,
