@@ -699,6 +699,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.benchmark_target_scope.v1", "kn.benchmark_tuf_reference.v1", "kn.benchmark_tuf_reference.v2",
                     "kn.benchmark_tuf_reference.v3", "kn.benchmark_publisher_report.v3", "kn.publisher_history_result.v1",
                     "kn.benchmark_corpus.v2", "kn.benchmark_corpus.v3", "kn.benchmark_event_partition_report.v1",
+                    "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
@@ -762,7 +763,12 @@ RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
 EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "recorded_origin_sha256", "decoded_event_xml_sha256",
                           "allocated_records_scanned", "records_without_origin", "distinct_selected_origins", "development_distinct_origins",
                           "heldout_distinct_origins", "shared_origin_count", "shared_origin_examples", "development_artifact_sha256",
-                          "heldout_artifact_sha256", "different_decoded_xml", "multiple_declared_groups")
+                          "heldout_artifact_sha256", "different_decoded_xml", "multiple_declared_groups",
+                          "event_type_adjudication", "source_event_type", "source_truths_resolved", "binary_assessments_replayed",
+                          "observed_event_type", "observation_verdict", "observed_type_matches_source", "submission_comparison", "submission_vs_source")
+EVENT_XML_NAMESPACE = "http://schemas.microsoft.com/win/2004/08/events/event"
+EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event\s+[^<>]*?\bxmlns(?::[\w.-]+)?\s*=\s*['"]"""
+                            + re.escape(EVENT_XML_NAMESPACE) + r"""['"]""")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     *((name,) for name in EVENT_PARTITION_FIELDS),
@@ -1069,13 +1075,15 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         for encoding, lane, bom in (("utf-16-le", 1, b"\xff\xfe"), ("utf-16-be", 0, b"\xfe\xff")):
             prefix = data[lane:128:2]
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
-                    any(tag.encode(encoding) in data for tag in (*CRASH_SCHEMAS, "kn.pending_io_trace.v1", "kn.etl_profile.v", "kn.etl_switches.v",
+                    any(tag.encode(encoding) in data for tag in (EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, "kn.pending_io_trace.v1", "kn.etl_profile.v", "kn.etl_switches.v",
                                                                   "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
                                                                   '"notify_type"', '"matches_stop_status"', '"physical_address_mask"'))):
                 view = bom + data
                 break
     for text in text_views(view):
+        if (not binary or view is not data) and EVENT_XML_NAMESPACE in text and EVENT_XML_ROOT.search(text):
+            add("private-windows-event-log")
         if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "stream-reference:", ".knstreamref", "compared_file_stream", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):
             match = re.search(r'\bvolume-file:[0-9]{1,20}:[0-9a-f]{32}\b|'
                               r'\bstream-reference:[0-9a-f]{64}:[0-9a-f]{64}\b|\b[0-9a-f]{64}\.knstreamref\b|"scope"\s*:\s*"compared_file_stream"|'

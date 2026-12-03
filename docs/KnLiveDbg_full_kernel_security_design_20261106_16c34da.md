@@ -1348,6 +1348,8 @@ Windows 이벤트를 평가하는 v3 코퍼스는 EVTX 파일 해시와 원본 `
 
 Windows 11·Windows Server 2025·Ubuntu 24.04.5에서 공개 EVTX 두 건의 원본 8개와 1개를 같은 결과로 구분했다. Windows 11에서 Security 기록 30,596건과 그중 다시 내보낸 128건을 서로 다른 파티션에 두자, 등록한 두 이벤트가 달라도 중복 128건을 모두 찾아 점수를 보류했다. 두 채널의 1번 레코드를 한 EVTX로 내보낸 사례에서는 두 원본을 세고 선택 결과를 모호함으로 남겼다. Windows 확장 경로에서 입력을 읽고 보고서를 별도 파일에 쓸 때도 v1·v2 출력이 이전 버전과 바이트 단위로 일치하도록 수정했다. [원본 중복 검증 결과](VALIDATION.md#event-overlap-between-corpus-partitions)
 
+v4에서는 작업별 공급자 GUID와 이벤트 ID를 평가 전에 고정한다. 정답은 보관한 EVTX에서 읽고, 관측 결과는 같은 원본에 연결된 판독기 XML에서 다시 구한다. 제출한 정답이나 판정을 뒤집으면 보고서에 불일치가 남는다. 판독기 자체가 이벤트 종류를 잘못 읽은 경우에는 오탐과 미탐을 점수에 반영한다. Windows 11에서 두 Security 보관본의 이벤트 256건을 네이티브 판독 결과와 대조해 조건 일치 9건과 불일치 247건을 확인했다. 이 수치는 등록한 이벤트 종류에 대한 비교다. [평가 방법](BENCHMARK_CORPUS.md#adjudicate-a-recorded-windows-event-type) · [원본 대조 실측](VALIDATION.md#event-type-verdicts-from-retained-reader-output)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

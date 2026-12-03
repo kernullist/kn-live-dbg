@@ -573,6 +573,7 @@ case fields. Version 2 also accepts a separately registered publisher file
 and capture layout for [file range comparisons](#compare-observed-file-ranges).
 Version 3 registers a Windows event selector on every case and checks the
 contents of both partitions during [retained replay](#check-windows-events-across-partitions).
+Version 4 also checks the [registered event type against the EVTX and reader output](#adjudicate-a-recorded-windows-event-type).
 
 | Environment field | Meaning |
 | --- | --- |
@@ -592,7 +593,7 @@ contents of both partitions during [retained replay](#check-windows-events-acros
 | `unit` | `case`, `entity`, `page`, `event` or `claim`; assertion counts are not a unit |
 | `artifact_sha256`, `holes_sha256` | Declared source artifact and hole-map identities; empty-hole maps also need an identity |
 | `truth` | `positive`, `negative` or `unknown` for this task, not a generic maliciousness label |
-| `truth_ref_sha256` | Ground-truth reference hash; may be null only for unknown truth |
+| `truth_ref_sha256` | Ground-truth reference hash. Version 4 always requires the registered rule hash. Earlier versions accept null for unknown truth. |
 
 A family, independence group or identical source artifact may not cross the
 development/heldout boundary. This rejects obvious leakage, including renamed
@@ -742,6 +743,78 @@ unavailable reader. Counts then cover the completed reads. Exit 2 reports
 invalid inputs or a pin or storage failure. A verified split still uses the
 submitted labels and assessments. Host aliases, edited origin fields and
 related workloads on distinct machines require separate provenance.
+
+## Adjudicate a recorded Windows event type
+
+Use `kn.benchmark_corpus.v4` to measure whether a reader reported a particular
+Windows event type. Register the EVTX hash and record selector as for v3. For
+each task, set every case's `truth_ref_sha256` to the hash of the same UTF-8 rule
+file, including cases whose submitted truth is `unknown`. Register the plan
+hash before collecting the reader's answers. For a complete source, retain
+the two ASCII bytes `[]` as its hole map.
+
+The rule contains exactly `schema` (`kn.windows_event_type.v1`),
+`provider_guid` (lowercase, hyphenated, without braces), and `event_id`
+(an unsigned 32-bit JSON integer). The comparison reads the provider GUID
+and the numeric System/EventID. A provider name alone leaves the type unknown.
+Qualifiers and event payload fields do not enter this predicate.
+[Windows provider fields](https://learn.microsoft.com/en-us/windows/win32/wes/eventschema-provider-systempropertiestype-element) · [Windows EventID field](https://learn.microsoft.com/en-us/windows/win32/wes/eventschema-eventid-systempropertiestype-element)
+
+For example, create a rule for Sysmon event 6 at a new private path
+`$ruleFile`. Keep the resulting hash in the plan.
+
+```powershell
+function Write-NewBytes([string]$Path, [byte[]]$Bytes) {
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew)
+    try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
+}
+$utf8 = [Text.UTF8Encoding]::new($false)
+$rule = [ordered]@{ schema='kn.windows_event_type.v1'; provider_guid='5770385f-c22a-43e0-bf4c-06f5698ffbd9'; event_id=6 }
+Write-NewBytes $ruleFile $utf8.GetBytes(($rule | ConvertTo-Json -Compress))
+(Get-FileHash -LiteralPath $ruleFile).Hash.ToLowerInvariant()
+```
+
+For an assessment from the Windows reader, capture its XML at a new private
+path `$observation`. Supply the registered EVTX path in `$source` and its
+decimal selector in `$recordId`. Keep the XML hash in that assessment's
+`evidence_sha256`. [Windows EventLogRecord.ToXml](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventing.reader.eventlogrecord.toxml)
+
+```powershell
+$records = @(Get-WinEvent -Path $source -FilterXPath "*[System[EventRecordID=$recordId]]" -ErrorAction Stop)
+try {
+    if ($records.Count -ne 1) { throw 'Expected one original event' }
+    Write-NewBytes $observation $utf8.GetBytes($records[0].ToXml())
+} finally { foreach ($record in $records) { $record.Dispose() } }
+(Get-FileHash -LiteralPath $observation).Hash.ToLowerInvariant()
+```
+
+Include the rules, reader XMLs, EVTX files, hole maps, reader binary and
+configuration in the original file list. Use the [same seal and replay
+commands](#check-windows-events-across-partitions). Replay verifies each
+member's bytes and binds the reader XML to the selected event's recorded
+computer, channel, number and time. A rule may occupy up to 4 KiB and an
+observation up to 1 MiB. Rules and parsed observations can be shared by cases.
+
+`event_type_adjudication.cases` gives the submitted label, the truth read from
+EVTX, the submitted outcome, and the outcome supported by the reader XML.
+For a binary submission, `scopes` compares the EVTX-derived truth with the
+type derived from the bound reader XML. A reader can report the wrong type for the
+right event and receive a false positive or a missed positive. A different
+pair of type fields can also yield the same negative verdict. The report
+counts those field differences in `different_event_types`. A different
+origin, missing evidence or an unreadable observation makes a binary result
+unavailable. Missing submissions, errors and abstentions remain in the
+planned population. An abstention counts as observable only with a bound
+reading. Reported latency and producer identity remain declarations.
+
+Exit 0 requires a verified partition, a source verdict and a replayed binary
+assessment for every case, and agreement with any definite submitted labels
+and with the submitted outcomes. Exit 1 returns disagreements and incomplete
+cases. It still provides scoped metrics when the partitions passed.
+A failed partition withholds all scores. Exit 2 means input or storage
+validation failed. These measures cover the event type recorded in the
+supplied bytes. The host, the origin of the reader output and detection
+performance on malicious activity require separate evidence.
 
 ## Verify a file against a publisher's release
 

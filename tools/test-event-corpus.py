@@ -62,13 +62,15 @@ class Cohort:
         self.rp.write_bytes(encode(self.results))
         return ["--corpus", self.cp, "--results", self.rp]
 
-    def pack(self, name, *, missing=None):
+    def pack(self, name, *, missing=None, support=None):
         cmd = self.documents()
         self.archive = self.root / (name + ".knbench")
         cmd.extend(("--plan-sha256", self.plan, "--write-archive", self.archive))
-        values = ["shared test declaration", "[]", "no-real-binary", "fixture-policy"]
-        if self.results["assessments"]:
-            values.append("test assessment")
+        values = support
+        if values is None:
+            values = ["shared test declaration", "[]", "no-real-binary", "fixture-policy"]
+            if self.results["assessments"]:
+                values.append("test assessment")
         for value in values:
             path = self.root / (sha(value) + ".txt")
             path.write_bytes(value.encode())

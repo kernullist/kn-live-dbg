@@ -1260,13 +1260,23 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Read the missing_sha256 field in kn.benchmark_retained_report.v1."))
 
     def test_registered_event_selections_and_partition_results(self):
-        rows = [dict(schema="kn.benchmark_corpus.v3"), dict(schema="kn.benchmark_event_partition_report.v1")]
+        rows = [dict(schema=s) for s in ("kn.benchmark_corpus.v3", "kn.benchmark_event_partition_report.v1",
+                                         "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)
         for row in rows:
             for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
                 data = ("partial\n" + json.dumps({"nested": [row]})[:-2]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read windows_event_record_id in a kn.benchmark_corpus.v3 plan."))
+
+    def test_native_event_xml_observations(self):
+        for root in ("Event xmlns", "e:Event xmlns:e"):
+            partial = "<" + root + "='" + AUDIT.EVENT_XML_NAMESPACE + "'><"
+            for preamble in ("", "excerpt\n  ", "<?xml version='1.0'?>", "<!-- export -->"):
+                for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                    self.assertIn("private-windows-event-log", {f["rule"] for f in
+                                  AUDIT.inspect("renamed.txt", (preamble + partial).encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The reader accepts the Windows event XML namespace."))
 
     def test_publisher_reference_and_comparison_exports(self):
         samples = (dict(schema="kn.benchmark_tuf_reference.v1"), dict(schema="kn.benchmark_target_scope.v1"),

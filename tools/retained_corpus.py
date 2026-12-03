@@ -168,6 +168,18 @@ def visit_original(stream, pin, extent, *consumers):
     check(digest.hexdigest() == pin, "selected original changed during recovery")
 
 
+def read_small(stream, objects, pin, limit):
+    extent = objects.get(pin)
+    if extent is None:
+        return None, "missing"
+    if extent[1] > limit:
+        return None, "over_limit"
+    data = bytearray()
+    # A changed member is an archive failure, not an unknown benchmark truth.
+    visit_original(stream, pin, extent, data.extend)
+    return bytes(data), None
+
+
 def restore(stream, destination, pin, extent):
     publish_new(local_path(destination), lambda out: visit_original(stream, pin, extent, out.write))
 

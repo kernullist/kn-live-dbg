@@ -7,6 +7,36 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Event type verdicts from retained reader output
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 compared two public Sysmon
+records using libevtx, the Windows Event Log reader's typed properties and its
+XML output. The registered rule selected Sysmon event 6. The original events
+had IDs 1 and 6. Reversing only the submitted outcomes produced two
+disagreements and preserved the one true positive and one true negative.
+Reversing the registered labels also preserved both scores. Changing the
+reader XML to report the opposite type for each original produced one false
+positive and one missed positive. These last two XMLs were controlled inputs.
+[Corpus usage and exit codes](BENCHMARK_CORPUS.md#adjudicate-a-recorded-windows-event-type)
+
+In a second comparison, Windows exported 128 allocated events from each
+of two Security logs. The plan fixed the provider GUID and event ID 4624
+and registered all 256 labels as unknown before collecting the reader
+observations. The native reader found 1 match in the development log and
+8 in the heldout log. EVTX replay and all 256 bound reader XMLs agreed on
+those 9 matches and the 247 remaining records. The archives shared zero
+recorded origins. These counts measure event type agreement for the two
+exports. Host provenance and independent sample-family membership remain
+unverified.
+
+In the compatibility checks, v1 and v2 declarations and two previously
+sealed v3 packages reproduced the preceding evaluator's reports byte for
+byte. Sixteen concurrent v4 replays agreed. A 4,096-case control retained
+all cases across 256 scopes and counted two distinct source events. Changing
+a stored rule or observation after the initial package check made replay
+exit 2 with empty stdout. Both documented capture commands ran under
+Windows PowerShell 5.1 and PowerShell 7 with each shell's native modules.
+
 ## Event overlap between corpus partitions
 
 `tools/test-event-corpus.py` compares retained EVTX selections with original

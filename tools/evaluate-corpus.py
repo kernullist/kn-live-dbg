@@ -23,6 +23,8 @@ LAYERS = {"synthetic", "owned_fixture", "authorized_sample", "independent_compar
 OUTCOMES = ("positive", "negative", "abstain", "unavailable", "error", "missing")
 SCOPE_FIELDS = ("layer", "partition", "task", "unit")
 EVENT_CORPUS = "kn.benchmark_corpus.v3"
+EVENT_TYPE_CORPUS = "kn.benchmark_corpus.v4"
+EVENT_CORPORA = (EVENT_CORPUS, EVENT_TYPE_CORPUS)
 
 
 class InvalidCorpus(ValueError):
@@ -92,8 +94,8 @@ def read_document(path):
 
 def validate_corpus(corpus):
     members(corpus, "schema corpus_id cohort_id environment cases", "corpus")
-    require(corpus["schema"] in ("kn.benchmark_corpus.v1", "kn.benchmark_corpus.v2", EVENT_CORPUS), "unsupported corpus schema")
-    event_cohort = corpus["schema"] == EVENT_CORPUS
+    require(corpus["schema"] in ("kn.benchmark_corpus.v1", "kn.benchmark_corpus.v2", *EVENT_CORPORA), "unsupported corpus schema")
+    event_cohort = corpus["schema"] in EVENT_CORPORA
     if event_cohort:
         from retained_windows_events import record_number
     identifier(corpus["corpus_id"], "corpus_id")
@@ -111,6 +113,7 @@ def validate_corpus(corpus):
     require(type(cases) is list and 1 <= len(cases) <= MAX_CASES, "corpus requires 1..4096 cases")
     by_id = {}
     partition_bindings = {}
+    task_rules = {}
     for case in cases:
         fields = "id family independence_group partition layer task unit artifact_sha256 holes_sha256 truth truth_ref_sha256"
         if event_cohort:
@@ -134,7 +137,10 @@ def validate_corpus(corpus):
         choice(case["truth"], {"positive", "negative", "unknown"}, "truth")
         digest(case["artifact_sha256"], "artifact_sha256")
         digest(case["holes_sha256"], "holes_sha256")
-        digest(case["truth_ref_sha256"], "truth_ref_sha256", nullable=case["truth"] == "unknown")
+        rule = case["truth_ref_sha256"]
+        digest(rule, "truth_ref_sha256", nullable=case["truth"] == "unknown" and corpus["schema"] != EVENT_TYPE_CORPUS)
+        if corpus["schema"] == EVENT_TYPE_CORPUS:
+            require(task_rules.setdefault(case["task"], rule) == rule, "event type rule differs within one task")
         require(case["id"] not in by_id, "duplicate case id")
         by_id[case["id"]] = case
         bindings = [(key, case[key]) for key in ("family", "independence_group", "artifact_sha256")]
@@ -253,7 +259,7 @@ def comparison_scopes(cases, assessments):
 
 def evaluate(corpus, corpus_hash, results, results_hash):
     cases = validate_corpus(corpus)
-    require(corpus["schema"] != EVENT_CORPUS, "registered Windows event selections require retained archive replay")
+    require(corpus["schema"] not in EVENT_CORPORA, "registered Windows event selections require retained archive replay")
     assessments = validate_results(results, corpus_hash, cases)
     return {
         "schema": "kn.benchmark_report.v1", "corpus_id": corpus["corpus_id"],
@@ -393,7 +399,7 @@ def retained_command(args, protected):
         require(corpus_pin == args.plan_sha256, "registered corpus SHA-256 mismatch")
         corpus, results = decode_document(corpus_raw), decode_document(results_raw)
         cases = validate_corpus(corpus)
-        event_cohort = corpus["schema"] == EVENT_CORPUS
+        event_cohort = corpus["schema"] in EVENT_CORPORA
         require(not (event_cohort and args.trusted_root_sha256), "publisher file verification requires a file corpus")
         assessments = validate_results(results, corpus_pin, cases)
         tool = results["tool"]
@@ -425,13 +431,21 @@ def retained_command(args, protected):
                                                           args.trusted_root_sha256, args.verification_time,
                                                           decode_document, ratio, minimum, args.previous_checkpoint_sha256,
                                                           args.collector_key_sha256, args.capture_nonce, args.observer_key_sha256)
+            split_verified = True
             if event_cohort:
                 from retained_windows_events import verify
-                check = verify(stream, originals, cases)
+                with_types = corpus["schema"] == EVENT_TYPE_CORPUS
+                check = verify(stream, originals, cases, with_types=with_types)
                 report.update(schema="kn.benchmark_event_partition_report.v1", event_partition_check=check,
                               independent_detection_validation=False)
-                status = 0 if check["verified"] else 1
-            report["scopes"] = comparison_scopes(cases, scored) if not event_cohort or status == 0 else []
+                split_verified = check["verified"]
+                status = int(not split_verified)
+                if with_types:
+                    from event_type_adjudication import adjudicate
+                    cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document)
+                    if not complete:
+                        status = 1
+            report["scopes"] = comparison_scopes(cases, scored) if split_verified else []
         if args.trusted_root_sha256 is not None or "event_partition_check" in report:
             raw = (json.dumps(report, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n").encode("ascii")
             name = "event partition report" if event_cohort else "publisher report"

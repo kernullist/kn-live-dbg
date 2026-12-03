@@ -19,6 +19,7 @@ NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
 CHUNK = 65536
 ZERO_CHUNK = bytes(CHUNK)
 STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
+GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def record_number(text):
@@ -89,18 +90,40 @@ def origin(system, number):
     return sha256(b"kn.windows-event-origin.v1\0" + raw).hexdigest()
 
 
-def select_records(xml_records, requested, observe):
+def event_system(event):
+    if event.tag != NS + "Event":
+        raise ValueError("unexpected Windows event root")
+    system = one(event, "System")
+    selector = one(system, "EventRecordID")
+    if len(selector) or not record_number(selector.text):
+        raise ValueError("unidentifiable original record")
+    return system, selector.text
+
+
+def recorded_type(system):
+    """Project only the manifest provider GUID and System/EventID onto the registered task."""
+    try:
+        provider, event_id = one(system, "Provider"), one(system, "EventID")
+    except ValueError:
+        return None
+    guid = provider.get("Guid", "").lower()
+    if len(provider) or not (guid.startswith("{") and guid.endswith("}") and GUID.fullmatch(guid[1:-1])):
+        return None
+    number = (event_id.text or "").strip(" \t\r\n")
+    if len(event_id) or not re.fullmatch(r"\+?[0-9]+", number):
+        return None
+    number = number.lstrip("+0") or "0"
+    if len(number) > 10 or int(number) > 0xffffffff:
+        return None
+    return dict(provider_guid=guid[1:-1], event_id=int(number))
+
+
+def select_records(xml_records, requested, observe, *, with_types=False):
     selected = {}
     unidentified = 0
     for xml in xml_records:
         event = ElementTree.fromstring(xml)
-        if event.tag != NS + "Event":
-            raise ValueError("unexpected Windows event root")
-        system = one(event, "System")
-        selector = one(system, "EventRecordID")
-        number = selector.text
-        if len(selector) or not record_number(number):
-            raise ValueError("unidentifiable original record")
+        system, number = event_system(event)
         try:
             key = origin(system, number)
         except ValueError:
@@ -116,10 +139,12 @@ def select_records(xml_records, requested, observe):
             else:
                 selected[number] = dict(status="read", recorded_origin_sha256=key,
                                         decoded_event_xml_sha256=sha256(xml.encode("utf-8")).hexdigest())
+                if with_types:
+                    selected[number]["source_event_type"] = recorded_type(system)
     return selected, unidentified
 
 
-def scan_original(stream, pin, extent, selectors, reader, observe):
+def scan_original(stream, pin, extent, selectors, reader, observe, *, with_types=False):
     with SpooledTemporaryFile(max_size=8 << 20, mode="w+b") as original:
         visit_original(stream, pin, extent, original.write)
         if original.tell() != extent[1]:
@@ -133,7 +158,8 @@ def scan_original(stream, pin, extent, selectors, reader, observe):
             with closing(log):
                 if log.is_corrupted() or log.number_of_records != count:
                     raise ValueError("incomplete allocated record population")
-                rows, unidentified = select_records((log.get_record(i).xml_string for i in range(count)), selectors, observe)
+                rows, unidentified = select_records((log.get_record(i).xml_string for i in range(count)), selectors,
+                                                    observe, with_types=with_types)
                 if log.is_corrupted():
                     raise ValueError("incomplete EVTX scan")
         except (ValueError, OverflowError, OSError, ElementTree.ParseError):
@@ -142,7 +168,7 @@ def scan_original(stream, pin, extent, selectors, reader, observe):
     return "read", count, unidentified, rows
 
 
-def read_sources(stream, originals, cases, reader):
+def read_sources(stream, originals, cases, reader, *, with_types=False):
     selectors = defaultdict(set)
     partitions = {}
     for case in cases.values():
@@ -171,7 +197,8 @@ def read_sources(stream, originals, cases, reader):
                 status = "reader_unavailable"
             else:
                 db.execute("SAVEPOINT archive")
-                status, count, unidentified, rows = scan_original(stream, pin, originals[pin], selectors[pin], reader, observe)
+                status, count, unidentified, rows = scan_original(stream, pin, originals[pin], selectors[pin], reader,
+                                                                 observe, with_types=with_types)
                 if status != "read":
                     db.execute("ROLLBACK TO archive")
                 db.execute("RELEASE archive")
@@ -192,14 +219,15 @@ def read_sources(stream, originals, cases, reader):
     return sources, readings, population
 
 
-def verify(stream, originals, cases):
+def verify(stream, originals, cases, *, with_types=False):
     try:
         import pyevtx as reader
         installed = reader.get_version()
     except (ImportError, OSError):
         reader, installed = None, None
     try:
-        sources, readings, population = read_sources(stream, originals, cases, reader if installed == READER_VERSION else None)
+        sources, readings, population = read_sources(stream, originals, cases, reader if installed == READER_VERSION else None,
+                                                    with_types=with_types)
     except sqlite3.Error as exc:
         raise ValueError("event origin comparison storage failed") from exc
 

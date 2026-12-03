@@ -8,7 +8,7 @@ import re
 import publisher_history
 from publisher_history import verification_time
 from publisher_ranges import RangeReplay
-from retained_corpus import MAX_DOCUMENT, MAX_PACKAGE, visit_original
+from retained_corpus import MAX_DOCUMENT, MAX_PACKAGE, read_small, visit_original
 
 try:
     import file_read_scope
@@ -42,18 +42,6 @@ class Rejected(ValueError):
 def need(condition, reason):
     if not condition:
         raise Rejected(reason)
-
-
-def read_small(stream, objects, pin, limit):
-    extent = objects.get(pin)
-    if extent is None:
-        return None, "missing"
-    if extent[1] > limit:
-        return None, "over_limit"
-    data = bytearray()
-    # A changed member is an archive failure, not an unknown benchmark truth.
-    visit_original(stream, pin, extent, data.extend)
-    return bytes(data), None
 
 
 def target_name(name):

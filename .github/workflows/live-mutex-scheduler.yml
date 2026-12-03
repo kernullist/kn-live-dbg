@@ -56,6 +56,8 @@ jobs:
           & $python -B tools/test-corpus-evaluator.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-event-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs') --download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-event-type-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
           exit $LASTEXITCODE
   pool-lifetimes:
     if: inputs.workload == 'pool-lifetimes'

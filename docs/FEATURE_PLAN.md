@@ -93,6 +93,11 @@ allocated event in its EVTX files for overlap between development and heldout
 partitions. The report retains missing selections, conflicting group assignments
 and source witnesses for shared events. [Event corpus replay](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
 
+Version 4 applies one registered provider GUID and event ID per task to both
+the retained EVTX and the reader's XML for the same event. It reports label
+and submission disagreements separately and keeps unobservable cases in the
+planned totals. [Event type adjudication](BENCHMARK_CORPUS.md#adjudicate-a-recorded-windows-event-type)
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names
