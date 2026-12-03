@@ -29,6 +29,19 @@ revision of each source remains unknown. These tests exercise saved-file
 reading. Live hardware and driver behavior on the originating builds still
 require their own validation.
 
+Windows Server 2025 build 26100.33828 reproduced all three source evidence
+digests from Windows 11 build 28000.3501. Both readers reported complete
+platform rows for TaskbarLatency and SimpleAllocator and a partial result for
+the PowerShell file. The hosted build used the same compiler inputs and tests
+as `534f1df3`. [Windows Server replay](https://github.com/kernullist/kn-live-dbg/actions/runs/47098620131)
+
+On Windows 11, `tracerpt` independently counted four hard faults, 1,717 disk
+I/O events, 5,496 CPU samples and zero context switches in the SimpleAllocator
+file. All four counts agreed with the existing v1 probe. The documented
+PowerShell example reproduced the source receipt in Windows PowerShell and
+PowerShell 7. The compiled matrix check and both restricted-mode named-file
+checks also passed.
+
 The manual `etl-platform` workflow builds the native reader and its TDH
 comparison and downloads the same content-pinned captures. For a local run,
 use an x64 Visual Studio developer shell. The test downloads its inputs into
