@@ -1095,6 +1095,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 현재 `main`은 System 로그에 남은 Wininit 이벤트를 원본 ETL의 컴퓨터 및 부팅부터 추적 종료까지의 시각과 건별로 대조한다. 이벤트 13은 Credential Guard 격리 프로세스의 시작 성공, 14는 설정, 15는 해당 시점의 보안 커널 부재를 기록한다. 16의 시작 실패와 17의 UEFI 설정 읽기 오류는 원래 오류 값과 함께 보존한다. 같은 보관본에서 최대 64건을 함께 선택할 수 있다. 컴퓨터와 시각을 확인한 기록만 종류별 집계에 포함한다. 추적 종료 시점의 실행 상태 및 VTL 가시성은 별도 증거가 필요하다. [Credential Guard 원본 레코드 판독](COMMAND_REFERENCE.md#read-credential-guard-configuration-and-startup-records)
 
+2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 보관본 세 개의 원본 11건을 판독했고, 보관본별 결과 해시가 두 환경에서 일치했다. 공개 Windows 11 원본에서는 설정값 2가 기록된 6.1147ms 뒤에 격리 프로세스 시작 성공이, 로컬 원본에서는 같은 설정값이 기록된 12.1µs 뒤에 보안 커널 부재가 기록됐다. 서버에서 직접 수집한 ETL에는 해당 서버 설정 기록 세 건 중 한 건만 부팅 시간 범위에 들었다. 이벤트 16·17은 매니페스트와 시험 입력으로 검증했으며 실제 해당 오류의 원본은 확보하지 못했다. [원본별 측정과 호환성 검증](VALIDATION.md#recorded-credential-guard-configuration-and-startup)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

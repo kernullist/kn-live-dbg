@@ -29,6 +29,33 @@ provider and two Windows 10 manifests. These include the older `Level`
 field on 13 and 15, and the required error values on 16 and 17.
 [Build 17134 manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-17134/Microsoft-Windows-Wininit.xml) · [Build 18990 manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-18990/Microsoft-Windows-Wininit.xml)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 ran x64 Release commit `287d84d`. Both reproduced the same three
+source receipts for the eleven public records. In the Windows 11 public
+archive, a configuration value of 2 preceded a successful startup by
+6.1147 ms on the same computer. The other two public archives held four
+two-field configuration records. None of the eleven belonged to the
+computer in the public ETL. [Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47190083221)
+
+The local Windows 11 archive contained 63 configuration records and one
+secure-kernel absence record. Windows recorded configuration value 2 only
+once, 12.1 µs before the absence report. On Server, one of three actual
+configuration records matched the computer and boot window of a fresh WPR
+capture. The other two came from the same computer outside that window.
+Original events 16 and 17 were unavailable in these archives. Their
+payloads and failure meanings were checked with manifest-based controls.
+
+Both hosts passed the 408-check event parser suite, 31 Wininit attribution
+and selection cases, ten independent pin failures and forty redirected
+output cases. On Windows 11, a saved ETL without a computer row left both
+selected original events unattributed. Six permutations of a genuine
+Wininit event, an unrelated boot record and a missing record reproduced
+one partial receipt. The documented command ran in PowerShell 5.1 and 7.
+Ten genuine files composed a v11 report, and all ten previous platform
+reports and their replays matched the previous executable byte for byte.
+Thirty concurrent replays preserved three distinct selections and the
+original archive.
+
 ## Recorded Code Integrity file evaluations
 
 `tools/test-etl-ci-evaluation.py` compares every reported record with
