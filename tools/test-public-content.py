@@ -819,6 +819,15 @@ class PublicContentTests(unittest.TestCase):
                        json.dumps({"settings": 1, "exemption": 0})):
             self.assertFalse(AUDIT.inspect("guide.md", sample.encode()))
 
+    def test_wininit_event_exports(self):
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            for identity in ("Name='Microsoft-Windows-Wininit'", 'Guid="{206F6DEA-D3C5-4D10-BC72-989F03C8B84B}"'):
+                xml = "<e:Event><e:System><e:Provider " + identity + "/>"
+                self.assertIn("private-wininit-event", {f["rule"] for f in AUDIT.inspect("capture.log", xml.encode(encoding))})
+            fragment = "<e:Data Name='IsAutoEnabled'>" + "1"
+            self.assertIn("private-wininit-event", {f["rule"] for f in AUDIT.inspect("excerpt.txt", fragment.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read Wininit events 13 to 17 in the System channel."))
+
     def test_whea_export_and_event_comparison(self):
         name = "Microsoft-Windows-WHEA-Logger"
         guid = "{c26c4f3c-3f66-4e99-8f8a-39405cfed220}"
@@ -1489,6 +1498,8 @@ class PublicContentTests(unittest.TestCase):
                         dict(sip_indirect_data_verified=False), dict(nested_signatures=[]), dict(certificate_chain_trust=None),
                         dict(schema="kn.etl_platform.v9"), dict(schema="kn.etl_driver_metadata.v3"), dict(schema="kn.pe_catalog_membership.v1"),
                         dict(schema="kn.etl_platform.v10"), dict(schema="kn.etl_ci_evaluation.v1"), dict(ci_evaluation={}), dict(recorded_activity={}),
+                        dict(schema="kn.etl_platform.v11"), dict(schema="kn.etl_credential_guard.v1"), dict(credential_guard={}),
+                        dict(config_value=2), dict(secure_kernel_running_at_event=False), dict(credential_guard_running_at_trace_end=None),
                         dict(rendered_xml_utf16le_sha256="00"), dict(requested_driver_leaf_matches=False), dict(supplied_driver_flat_sha256_matches=True),
                         dict(manifest_fields={}), dict(TotalSignatureCount=1), dict(PublisherTBSHash="01"), dict(IssuerTBSHash="02"), dict(VerificationError=12),
                         dict(catalog_reference={}), dict(catalog_membership=True), dict(catalog_member_algorithm="1.2.3"), dict(catalog_signature={}),

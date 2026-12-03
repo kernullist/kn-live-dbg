@@ -1093,6 +1093,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 리소스 전용 DLL을 대조했다. 두 환경 모두 일반 자식 프로세스에서는 DLL이 로드됐고, Microsoft 서명만 허용한 자식 프로세스에서는 오류 577과 같은 활동 ID의 3033·3089 기록이 남았다. 서버에서는 두 기록의 시각과 컴퓨터가 직접 수집한 ETL과 일치했다. 별도 보관본에서 서명 상세와 연결된 3004 다섯 건은 모두 실행 파일이었다. 서명 상세만 남은 여덟 건은 원본 채널에서 3002·3005를 찾았지만 파일 판정은 미확정으로 보존했다. 실제 `.sys`의 로드 시점 서명자를 확인할 원본은 아직 확보하지 못했다. [원본 판독과 두 환경의 검증 결과](VALIDATION.md#recorded-code-integrity-file-evaluations)
 
+현재 `main`은 System 로그에 남은 Wininit 이벤트를 원본 ETL의 컴퓨터 및 부팅부터 추적 종료까지의 시각과 건별로 대조한다. 이벤트 13은 Credential Guard 격리 프로세스의 시작 성공, 14는 설정, 15는 해당 시점의 보안 커널 부재를 기록한다. 16의 시작 실패와 17의 UEFI 설정 읽기 오류는 원래 오류 값과 함께 보존한다. 같은 보관본에서 최대 64건을 함께 선택할 수 있다. 컴퓨터와 시각을 확인한 기록만 종류별 집계에 포함한다. 추적 종료 시점의 실행 상태 및 VTL 가시성은 별도 증거가 필요하다. [Credential Guard 원본 레코드 판독](COMMAND_REFERENCE.md#read-credential-guard-configuration-and-startup-records)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

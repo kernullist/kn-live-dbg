@@ -1250,8 +1250,8 @@ On current `main`, use a saved ETL and an export of the Windows
 `Microsoft-Windows-CodeIntegrity/Operational` channel. Supply the whole-file
 SHA-256 of each input and the EventRecordID from the export. Select a file
 evaluation (3004, 3033, 3034, 3076 or 3077) or a signature detail (3089).
-Place the three `--ci-evaluation-*` options after any other platform selections.
-This produces `kn.etl_platform.v10`.
+Place the three `--ci-evaluation-*` options after any boot, kernel or driver
+selections. This produces `kn.etl_platform.v10` when used as shown.
 
 ```powershell
 $exe = '.\x64\Release\KnLiveDbg.exe'
@@ -1298,6 +1298,61 @@ compares the requested basename. With a separately pinned, readable driver
 PE, a version 5 event 3076 or 3077 can corroborate its bytes through the
 recorded `SHA256 Flat Hash`. Successful driver load and signer at load time
 remain unknown. [Validation](VALIDATION.md#recorded-code-integrity-file-evaluations)
+
+### Read Credential Guard configuration and startup records
+
+On current `main`, supply a saved ETL, an exported Windows System EVTX
+and their whole-file SHA-256 values. Put one positive decimal EventRecordID
+per line in `wininit.records`. The command accepts up to 64 distinct IDs.
+Place the Wininit options after any other platform selections. The result
+uses `kn.etl_platform.v11`.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$archive = (Get-Item -LiteralPath .\wininit.evtx).FullName
+$request = @('--capabilities', '--probe-etl', $etl,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--wininit-evtx', $archive,
+    '--wininit-sha256', (Get-Content -LiteralPath .\wininit.evtx.sha256 -Raw).Trim())
+foreach ($id in (Get-Content -LiteralPath .\wininit.records)) {
+    $request += @('--wininit-record-id', $id.Trim())
+}
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$guard = $p.source.credential_guard
+$guard.records | Select-Object event_record_id, status, recorded_time_relation, recorded_event
+$guard.trace_window_reports
+if ($p.source_evidence_sha256) {
+    (& $exe @request --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+Each Windows Wininit record describes one event. A configuration and a
+startup result can both be selected from the same export.
+
+| Event ID | What the record establishes |
+| --- | --- |
+| 13 | The Credential Guard isolated process started. |
+| 14 | Windows reported its Credential Guard configuration. Config 0 means disabled. Values 1 and 2 mean configured to run. The test-mode flag and, when present, the automatic-enablement flag are reported separately. |
+| 15 | Windows reported that the secure kernel was not running at this event. |
+| 16 | The isolated process failed to launch. The report retains the recorded error value. |
+| 17 | Reading the Credential Guard UEFI configuration failed. The report retains the recorded error value. |
+
+The reader checks the original provider, channel, version, computer, time
+and record ID against Windows Event Log, then compares named XML fields with
+native values. It preserves the SHA-256 of each rendered UTF-16LE record.
+Older version-zero templates can omit the automatic-enablement flag on 14
+or include a raw `Level` field on 13 or 15. An unfamiliar configuration
+value is retained and its meaning stays unknown. [Microsoft's Wininit event descriptions](https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/configure)
+
+Records are returned in numeric ID order. For each record, `status` and
+`recorded_time_relation` show how its original computer and timestamp
+compare with the ETL. Only records from the same computer between the
+recorded boot and trace end, with adequate ETL coverage, contribute to
+`trace_window_reports`. A stable partial selection, including a missing
+record or a different computer, can be replayed. A failed file pin or an
+interrupted record read withholds the source receipt. Running state at
+trace end and VTL visibility remain unknown. [Validation](VALIDATION.md#recorded-credential-guard-configuration-and-startup)
 
 ### Read a driver version from a saved ETL
 

@@ -189,6 +189,81 @@ namespace
         Check(!decode(change(L"0x0</Data>", L"0xC0000001</Data>")) && data.status == 0xc0000001, "nonzero status retained");
     }
 
+    void CheckWininit()
+    {
+        using namespace etl_platform;
+        const std::wstring start = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-Wininit' Guid='{206f6dea-d3c5-4d10-bc72-989f03c8b84b}'/><EventID>";
+        const std::wstring meta = L"</EventID><Version>0</Version><TimeCreated SystemTime='2020-01-01T00:00:00.0000001Z'/>"
+            L"<EventRecordID>5</EventRecordID><Channel>System</Channel><Computer>fixture.example</Computer></System>";
+        const auto documentFor = [&](unsigned id, const std::wstring& body) { return start + std::to_wstring(id) + meta + body + L"</Event>"; };
+        const auto field = [](std::wstring key, std::wstring value) { return L"<Data Name='" + key + L"'>" + value + L"</Data>"; };
+        const auto payload = [](std::wstring values) { return L"<EventData>" + values + L"</EventData>"; };
+        const auto read = [&](const std::wstring& raw, WininitValues& value) {
+            return DecodeWininitXml(reinterpret_cast<const BYTE*>(raw.data()), static_cast<UINT>(raw.size() * sizeof(wchar_t)), 5, value);
+        };
+        const auto level = field(L"Level", L"4294967295");
+        const auto config = field(L"Config", L"0x2") + field(L"IsTestConfig", L"0");
+        const auto automatic = field(L"IsAutoEnabled", L"1");
+        WininitValues value;
+        for (unsigned id = 13; id <= 17; ++id)
+        {
+            std::vector<std::wstring> layouts;
+            if (id == 14) { layouts = {payload(config), payload(config + automatic)}; }
+            else if (id == 13 || id == 15) { layouts = {L"", L"<EventData/>", payload(level)}; }
+            else { layouts = {payload(level)}; }
+            for (const auto& layout : layouts)
+            {
+                const auto raw = documentFor(id, layout);
+                Check(!read(raw, value) && value.eventId == id && value.computer == L"fixture.example" && value.xmlHash.size() == 64, "Wininit source identity");
+                std::vector<EVT_VARIANT> v;
+                const auto add = [&](DWORD n) { EVT_VARIANT item{}; item.Type = EvtVarTypeUInt32; item.UInt32Val = n; v.push_back(item); };
+                if (id == 14)
+                {
+                    add(2); add(0);
+                    if (layout.find(L"IsAutoEnabled") != layout.npos) { add(1); }
+                    Check(value.config == 2 && value.testMode == 0 && value.autoEnabled.has_value() == (v.size() == 3), "Wininit configuration layout");
+                }
+                else if (layout.find(L"Level") != layout.npos) { add(UINT32_MAX); Check(value.level == UINT32_MAX, "historical Level preserved"); }
+                const auto n = static_cast<DWORD>(v.size());
+                Check(!CheckWininitProperties(value,v.data(),n) && value.KnownConfig(), "Wininit typed values");
+                Check(CheckWininitProperties(value,v.data(),n+1) != nullptr, "Wininit extra typed field");
+                if (n)
+                {
+                    ++v[0].UInt32Val;
+                    Check(CheckWininitProperties(value,v.data(),n) != nullptr, "Wininit typed value conflict");
+                    --v[0].UInt32Val;
+                    v[0].Type = EvtVarTypeInt32;
+                    Check(CheckWininitProperties(value,v.data(),n) != nullptr, "Wininit signed typed value");
+                }
+            }
+        }
+        for (auto body : {payload(config + field(L"Extra", L"0")), payload(config + field(L"Config", L"2")),
+            payload(field(L"IsTestConfig",L"0") + field(L"Config",L"2")), payload(field(L"Config",L"4294967296") + field(L"IsTestConfig",L"0")),
+            payload(field(L"Config",L"2") + field(L"IsTestConfig",L"<x/>")), payload(L"<Data>0</Data>"), payload(L"bad" + config)})
+        { Check(read(documentFor(14,body),value) != nullptr, "unsupported Wininit configuration layout"); }
+        for (auto body : {L"<UserData/>",L"<Other/>",L"<EventData>bad</EventData>",L"<EventData/><EventData/>",L"<EventData xmlns='urn:test'/>"})
+        { Check(read(documentFor(15,body),value) != nullptr, "unexpected Wininit empty payload"); }
+        Check(read(documentFor(16,L"<EventData/>"),value) != nullptr && read(documentFor(18,L""),value) != nullptr, "missing Level or other event");
+        auto raw = documentFor(14,payload(field(L"Config",L"3") + field(L"IsTestConfig",L"7") + field(L"IsAutoEnabled",L"9")));
+        Check(!read(raw,value) && !value.KnownConfig() && value.config == 3 && value.testMode == 7 && value.autoEnabled == 9, "unknown configuration words retained");
+        for (const auto& pair : {std::make_pair(L"Microsoft-Windows-Wininit",L"Other"),{L"206f6dea",L"106f6dea"},
+            {L"<Channel>System",L"<Channel>Application"},{L">5</EventRecordID>",L">4</EventRecordID>"},{L">0</Version>",L">1</Version>"}})
+        { auto bad = raw; bad.replace(bad.find(pair.first), wcslen(pair.first), pair.second); Check(read(bad,value) != nullptr, "Wininit identity mismatch"); }
+        WininitRecord record{};
+        Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "test STA initialization");
+        record.status = read(raw,value);
+        CoUninitialize();
+        Check(record.status && std::wstring_view(record.status) == L"xml_reader_unavailable" && !record.ReadCompleted(),
+            "unavailable XML reader withholds the Wininit receipt");
+        for (auto issue : {L"event_query_failed",L"event_render_failed",L"event_xml_digest_unavailable",L"record_not_examined"})
+        { record.status = issue; Check(!record.ReadCompleted(), "incomplete Wininit record"); }
+        record.status = L"record_not_found"; record.error = ERROR_TIMEOUT;
+        Check(!record.ReadCompleted(), "timeout cannot establish missing record");
+        record.error = ERROR_NO_MORE_ITEMS;
+        Check(record.ReadCompleted(), "exhausted archive establishes missing record");
+    }
+
     void CheckWhql()
     {
         const std::wstring xml = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
@@ -453,6 +528,7 @@ int main()
         CheckBootWindow();
         CheckPolicyLoad();
         CheckWhql();
+        CheckWininit();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;
     }

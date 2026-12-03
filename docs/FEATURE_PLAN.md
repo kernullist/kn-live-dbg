@@ -341,6 +341,12 @@ basename or flat SHA-256 has its own comparison with the requested driver.
 The load outcome and the signer of the loaded image remain open.
 [Recorded file evaluations](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation)
 
+The saved ETL reader can also compare selected System Wininit events with
+the recorded boot window and computer. It retains Credential Guard configuration,
+isolated-process startup or failure, secure-kernel absence and UEFI read errors
+per event. Running state at trace end and VTL visibility still require separate
+evidence. [Credential Guard configuration and startup](COMMAND_REFERENCE.md#read-credential-guard-configuration-and-startup-records)
+
 ## Open engineering work
 
 ## Kernel investigation platform

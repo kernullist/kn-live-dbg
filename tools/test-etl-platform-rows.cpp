@@ -329,7 +329,7 @@ namespace
         }
     }
 
-    enum class BootCaseKind { Revision, Policy, Whql };
+    enum class BootCaseKind { Revision, Policy, Whql, Wininit };
     void BootCases(BootCaseKind kind = BootCaseKind::Revision)
     {
         std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
@@ -341,6 +341,9 @@ namespace
                 L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
                 L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
             if (kind == BootCaseKind::Policy) { names.push_back(L"nonzero"); }
+            else if (kind == BootCaseKind::Wininit)
+            { names.insert(names.end(), {L"all_kinds", L"config_only", L"unknown_config", L"mixed_hosts_in_selection", L"past_end_in_selection",
+                L"missing_in_selection", L"unavailable_archive", L"incomplete_lookups"}); }
             else { names.insert(names.end(), {L"enforced", L"two_agree", L"opposite_first", L"opposite_last", L"opposite_partial",
                 L"unclassified", L"no_anchor", L"changed_anchor", L"exact_limit", L"over_limit", L"deadline", L"no_history"}); }
         }
@@ -413,6 +416,36 @@ namespace
                 fields.time = eventTime;
                 std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, &row) << L'\n';
             }
+            else if (kind == BootCaseKind::Wininit)
+            {
+                etl_platform::WininitArchive archive;
+                archive.pinnedAndStable = name != L"unavailable_archive";
+                archive.readsComplete = archive.pinnedAndStable && name != L"incomplete_lookups";
+                archive.status = !archive.pinnedAndStable ? L"event_source_unavailable" :
+                    archive.readsComplete ? L"read" : L"record_lookup_deadline";
+                const auto append = [&](unsigned id) {
+                    auto& row = archive.rows.emplace_back();
+                    row.record = 20 + archive.rows.size();
+                    row.status = L"read";
+                    auto& v = row.values.emplace();
+                    v.eventId = id; v.time = eventTime; v.computer = ev.values->computer;
+                    v.xmlHash.assign(64, L'a');
+                    if (id == 14) { v.config = name == L"unknown_config" ? 3 : 2; v.testMode = 0; v.autoEnabled = 1; }
+                    if (id == 16 || id == 17) { v.level = 0xc0000001; }
+                };
+                append(14);
+                if (name != L"config_only" && name != L"unknown_config")
+                {
+                    append(15);
+                    auto& second = archive.rows.back();
+                    if (name == L"mixed_hosts_in_selection") { second.values->computer = L"other.example"; }
+                    if (name == L"past_end_in_selection") { second.values->time = 1001; }
+                    if (name == L"missing_in_selection") { second.values.reset(); second.status = L"record_not_found"; }
+                    if (name == L"all_kinds") { append(13); append(16); append(17); }
+                }
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete,
+                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &archive) << L'\n';
+            }
             else if (kind == BootCaseKind::Whql)
             {
                 etl_platform::WhqlEvent row;
@@ -458,6 +491,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--driver-cpu-widths") { VendorCases(false, true); VendorCases(true, true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--wininit-cases") { BootCases(BootCaseKind::Wininit); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--whql-cases") { BootCases(BootCaseKind::Whql); return 0; }
     Cursor cursor;

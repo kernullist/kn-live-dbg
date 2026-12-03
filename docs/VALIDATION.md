@@ -7,6 +7,28 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Recorded Credential Guard configuration and startup
+
+`tools/test-etl-wininit.py` compares selected records with the native
+Windows Event Log fields and the SHA-256 of each original rendered XML.
+An independent Windows TDH reader checks the ETL's computer, boot,
+capture start and end. The hosted `etl-ci-policy` workload also compares
+the runner's System events with its own WPR capture. Test cases exercise
+per-record attribution in mixed selections, absent records, unknown
+configuration values, pin changes, damaged archives, concurrent writers
+and redirected output. [Command and output](COMMAND_REFERENCE.md#read-credential-guard-configuration-and-startup-records)
+
+Three public System archives supply an actual successful startup, current
+three-field configuration records and older two-field configuration records.
+The test checks the full files at fixed revisions and SHA-256 values before
+selecting records. A separate public ETL supplies a repeatable comparison
+with a different computer. [Windows 11 System archive](https://github.com/AndrewRathbun/DFIRArtifactMuseum/blob/b26e860e0168a47870da9ce8e7681b87691c7ab7/Windows/EventLogs/Win11/TheTechHiveScenario/System.evtx) · [Velociraptor System archive](https://github.com/Velocidex/velociraptor/blob/2aa234ceceda1016f22fa580458f9464105793ee/artifacts/testdata/files/RDPAuth_System.evtx) · [EVTX reader System archive](https://github.com/omerbenamram/evtx/blob/93fd7e045150be88243761d6eed372c2cfc09666/samples/system.evtx)
+
+The parser tests cover version-zero payload layouts in the installed
+provider and two Windows 10 manifests. These include the older `Level`
+field on 13 and 15, and the required error values on 16 and 17.
+[Build 17134 manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-17134/Microsoft-Windows-Wininit.xml) · [Build 18990 manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-18990/Microsoft-Windows-Wininit.xml)
+
 ## Recorded Code Integrity file evaluations
 
 `tools/test-etl-ci-evaluation.py` compares every reported record with

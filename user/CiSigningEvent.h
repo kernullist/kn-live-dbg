@@ -6,7 +6,7 @@
 
 namespace etl_platform
 {
-    struct CiSigningRecord : CiEventIdentity
+    struct CiSigningRecord : RecordedEventIdentity
     {
         uint64_t record = 0;
         std::wstring activity, xmlHash, file, flatSha256, fields;

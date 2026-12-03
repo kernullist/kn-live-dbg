@@ -205,6 +205,13 @@ jobs:
           python -I -B tools/test-etl-ci-evaluation.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --resource "$env:RUNNER_TEMP/ci-signing-resource.dll" --with-kernel
           exit $LASTEXITCODE
 
+      - name: Verify Wininit configuration and startup reports against the recorded boot window
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-wininit.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --download-manifests --download-public
+          exit $LASTEXITCODE
+
       - name: Compare WHQL boot reports with the recorded computer and boot window
         if: inputs.workload == 'etl-whql'
         shell: pwsh

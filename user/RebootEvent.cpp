@@ -47,7 +47,7 @@ namespace
     struct SelectedRecord
     {
         EventHandle query{nullptr, EvtClose}, event{nullptr, EvtClose};
-        const wchar_t* Open(const std::wstring& path, uint64_t id, std::optional<DWORD>& error, bool quotedId = false)
+        const wchar_t* Open(const std::wstring& path, uint64_t id, std::optional<DWORD>& error, bool quotedId = false, ULONGLONG deadline = 0)
         {
             const auto decimal = std::to_wstring(id);
             // The Windows XPath numeric parser rejects some valid UInt64 literals.
@@ -56,7 +56,17 @@ namespace
             if (!query) { error = GetLastError(); return L"event_query_failed"; }
             EVT_HANDLE raw = nullptr;
             DWORD count = 0;
-            if (!EvtNext(query.get(), 1, &raw, 5000, 0, &count))
+            const auto next = [&] {
+                DWORD wait = 5000;
+                if (deadline)
+                {
+                    const auto now = GetTickCount64();
+                    if (now >= deadline) { SetLastError(ERROR_TIMEOUT); return FALSE; }
+                    wait = static_cast<DWORD>((std::min<ULONGLONG>)(wait, deadline - now));
+                }
+                return EvtNext(query.get(), 1, &raw, wait, 0, &count);
+            };
+            if (!next())
             {
                 error = GetLastError();
                 return *error == ERROR_NO_MORE_ITEMS ? L"record_not_found" : L"event_query_failed";
@@ -64,7 +74,7 @@ namespace
             event.reset(raw);
             if (!event || count != 1) { return L"event_query_failed"; }
             raw = nullptr;
-            if (EvtNext(query.get(), 1, &raw, 5000, 0, &count))
+            if (next())
             {
                 EventHandle other(raw, EvtClose);
                 return L"ambiguous_record_id";
@@ -215,11 +225,12 @@ namespace
     }
 
     template<class Event, class Fields, class Check>
-    const wchar_t* ReadCiFields(EVT_HANDLE event, const std::vector<EVT_VARIANT>& meta, Event& result,
-        const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&), Check check)
+    const wchar_t* ReadManifestFields(EVT_HANDLE event, const std::vector<EVT_VARIANT>& meta, Event& result,
+        const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&), Check check,
+        const etl_platform::ManifestProvider& provider = etl_platform::CodeIntegrityManifest)
     {
-        if (!MatchesGuid(meta[EvtSystemProviderGuid], etl_platform::CiProvider) || EventString(meta[EvtSystemProviderName]) != etl_platform::CiName ||
-            EventString(meta[EvtSystemChannel]) != etl_platform::CiChannel) { return L"different_event_source"; }
+        if (!MatchesGuid(meta[EvtSystemProviderGuid], provider.guid) || EventString(meta[EvtSystemProviderName]) != provider.name ||
+            EventString(meta[EvtSystemChannel]) != provider.channel) { return L"different_event_source"; }
         if (meta[EvtSystemEventID].Type != EvtVarTypeUInt16 || meta[EvtSystemVersion].Type != EvtVarTypeByte ||
             !Fields::Supports(meta[EvtSystemEventID].UInt16Val, meta[EvtSystemVersion].ByteVal))
         { return L"unsupported_event_template"; }
@@ -245,22 +256,23 @@ namespace
         EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
         if (!body) { result.error = GetLastError(); return L"event_render_failed"; }
         const DWORD count = fields.PropertyCount();
-        std::vector<EVT_VARIANT> v(count);
-        if (!RenderValues(body.get(), event, v, result.error, count, MaxRenderedBytes)) { return L"policy_fields_unavailable"; }
+        std::vector<EVT_VARIANT> v((std::max)(count, 1ul));
+        if (!RenderValues(body.get(), event, v, result.error, count, MaxRenderedBytes))
+        { return std::is_same_v<Fields, etl_platform::WininitValues> ? L"wininit_fields_unavailable" : L"policy_fields_unavailable"; }
         if (auto failure = check(fields, v.data(), count)) { return failure; }
         result.values.emplace(std::move(fields));
         return L"read";
     }
 
     template<class Event, class Fields, class Check>
-    const wchar_t* ReadCiRecord(EVT_HANDLE event, Event& result, const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&),
+    const wchar_t* ReadManifestRecord(EVT_HANDLE event, Event& result, const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&),
         Check check)
     {
         EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
         std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
         if (!RenderValues(sys.get(), event, meta, result.error)) { return L"event_render_failed"; }
-        return ReadCiFields(event, meta, result, decode, check);
+        return ReadManifestFields(event, meta, result, decode, check);
     }
 
     void ReadSigningGroup(const std::wstring& path, etl_platform::CiEvaluation& selected)
@@ -318,7 +330,7 @@ namespace
             }
             ArchivedEvent<CiSigningRecord> member;
             member.record = record;
-            const auto issue = ReadCiFields(row.get(), meta, member, DecodeCiSigningXml, CheckCiSigningProperties);
+            const auto issue = ReadManifestFields(row.get(), meta, member, DecodeCiSigningXml, CheckCiSigningProperties);
             if (!member.values) { group.Unresolved(record, issue); continue; }
             retainedUnits += member.values->fields.size() + member.values->file.size();
             if (retainedUnits > (2u << 20)) { group.failure = L"activity_size_limit"; return; }
@@ -362,7 +374,7 @@ namespace
             if (!candidate.record || scope == etl_platform::WhqlScope::Unresolved)
             { h.Unresolved(candidate.record, L"record_metadata_unqualified"); continue; }
             if (!seen.insert(candidate.record).second) { h.Unresolved(candidate.record, L"ambiguous_record_id"); continue; }
-            const auto status = ReadCiFields(row.get(), meta, candidate, etl_platform::DecodeWhqlXml, etl_platform::CheckWhqlProperties);
+            const auto status = ReadManifestFields(row.get(), meta, candidate, etl_platform::DecodeWhqlXml, etl_platform::CheckWhqlProperties);
             if (!candidate.values) { h.Unresolved(candidate.record, status); continue; }
             h.Observe(candidate.record, *candidate.values, selected.record, anchor);
         }
@@ -620,14 +632,54 @@ etl_platform::BootEvent etl_platform::ReadBootEvent(const EventSelection& select
 etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection& selection)
 {
     return ReadPlatformEvent<CiPolicyEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, CiPolicyEvent& event) {
-        return ReadCiRecord(row, event, DecodeCiPolicyXml, CheckCiPolicyProperties);
+        return ReadManifestRecord(row, event, DecodeCiPolicyXml, CheckCiPolicyProperties);
     });
+}
+
+etl_platform::WininitArchive etl_platform::ReadWininitArchive(const WininitSelection& selection)
+{
+    WininitArchive result;
+    result.expected = selection.pin;
+    for (auto id : selection.records) { result.rows.push_back(WininitRecord{id}); }
+    etl_profile::SavedEtlInput archive;
+    if (const auto issue = OpenEventArchive(archive, selection.file, selection.pin, result.digest, result.bytes, &result.error))
+    { result.status = issue; return result; }
+
+    const auto path = archive.PinnedVolumePath();
+    const auto deadline = GetTickCount64() + 15000;
+    EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+    if (!sys) { result.error = GetLastError(); result.status = L"event_render_failed"; }
+    else
+    {
+        std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
+        result.readsComplete = true;
+        result.status = L"read";
+        for (auto& r : result.rows)
+        {
+            if (GetTickCount64() >= deadline)
+            { result.readsComplete = false; result.status = L"record_lookup_deadline"; break; }
+            SelectedRecord selected;
+            if (const auto issue = selected.Open(path, r.record, r.error, true, deadline))
+            { r.status = issue; }
+            else if (!RenderValues(sys.get(), selected.event.get(), meta, r.error)) { r.status = L"event_render_failed"; }
+            else { r.status = ReadManifestFields(selected.event.get(), meta, r, DecodeWininitXml, CheckWininitProperties, WininitManifest); }
+            if (!r.ReadCompleted()) { result.readsComplete = false; result.status = L"record_read_incomplete"; }
+        }
+    }
+    result.pinnedAndStable = archive.Revalidated();
+    if (!result.pinnedAndStable)
+    {
+        result.status = L"event_source_changed";
+        result.readsComplete = false;
+        for (auto& r : result.rows) { r.status = result.status; r.values.reset(); r.error.reset(); }
+    }
+    return result;
 }
 
 etl_platform::CiEvaluation etl_platform::ReadCiEvaluation(const EventSelection& selection)
 {
     return ReadPlatformEvent<CiEvaluation>(selection, true, [](const std::wstring& path, EVT_HANDLE row, CiEvaluation& result) {
-        const auto issue = ReadCiRecord(row, result, DecodeCiSigningXml, CheckCiSigningProperties);
+        const auto issue = ReadManifestRecord(row, result, DecodeCiSigningXml, CheckCiSigningProperties);
         if (result.values) { ReadSigningGroup(path, result); }
         return issue;
     });
@@ -636,7 +688,7 @@ etl_platform::CiEvaluation etl_platform::ReadCiEvaluation(const EventSelection& 
 etl_platform::WhqlEvent etl_platform::ReadWhqlEvent(const EventSelection& selection, uint64_t boot, uint64_t end)
 {
     return ReadPlatformEvent<WhqlEvent>(selection, true, [&](const std::wstring& path, EVT_HANDLE row, WhqlEvent& event) {
-        const auto result = ReadCiRecord(row, event, DecodeWhqlXml, CheckWhqlProperties);
+        const auto result = ReadManifestRecord(row, event, DecodeWhqlXml, CheckWhqlProperties);
         if (event.values && boot && boot <= event.values->time && event.values->time <= end)
         { ReadWhqlHistory(path, event, boot, end); }
         return result;

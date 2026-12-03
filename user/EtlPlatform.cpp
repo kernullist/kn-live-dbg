@@ -3,6 +3,7 @@
 #include "CodeIntegrityState.h"
 #include "SavedEtlCapability.h"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
@@ -315,13 +316,13 @@ namespace etl_platform
     static std::wstring NumberOrNull(std::optional<DWORD> n) { return n ? std::to_wstring(*n) : L"null"; }
     static std::wstring Ticks(uint64_t t) { return Quote(std::to_wstring(t)); }
 
-    struct CiLink
+    struct EventLink
     {
         const wchar_t* issue;
         std::wstring evidence;
     };
 
-    static CiLink LinkCiEvent(const BootTrace& trace, const CiEventIdentity* v, const TRACE_LOGFILE_HEADER& api,
+    static EventLink LinkRecordedEvent(const BootTrace& trace, const RecordedEventIdentity* v, const TRACE_LOGFILE_HEADER& api,
         bool covered, bool cpuConsistent)
     {
         const bool headerOk = trace.BoundsMatch(api);
@@ -346,7 +347,7 @@ namespace etl_platform
     }
 
     static std::wstring CiReportPrefix(const ArchivedEventSource& event, const wchar_t* schema, const wchar_t* status,
-        const std::wstring& fields, const CiLink& link)
+        const std::wstring& fields, const EventLink& link)
     {
         return L"{\"schema\":" + Quote(schema) + L",\"status\":" + Quote(status) +
             L",\"expected_evtx_sha256\":" + Quote(event.expected) + L",\"evtx_sha256\":" + (event.digest.empty() ? L"null" : Quote(event.digest)) +
@@ -359,7 +360,7 @@ namespace etl_platform
         bool covered, bool cpuConsistent, bool& matched) const
     {
         const auto* v = event.values ? &*event.values : nullptr;
-        const auto link = LinkCiEvent(*this, v, api, covered, cpuConsistent);
+        const auto link = LinkRecordedEvent(*this, v, api, covered, cpuConsistent);
         matched = event.pinnedAndStable && v && !v->status && !link.issue;
         const auto status = !event.pinnedAndStable || !v ? event.status : v->status ? L"nonzero_policy_status" :
             link.issue ? link.issue : L"matched_recorded_computer_and_time";
@@ -376,7 +377,7 @@ namespace etl_platform
         bool covered, bool cpuConsistent, bool& matched)
     {
         const auto* selected = event.values ? &*event.values : nullptr;
-        const auto link = LinkCiEvent(trace, selected, api, covered, cpuConsistent);
+        const auto link = LinkRecordedEvent(trace, selected, api, covered, cpuConsistent);
         const bool bounds = trace.BoundsMatch(api) && event.earliest && event.latest;
         const bool inWindow = bounds && event.earliest >= trace.bootTime && event.latest <= trace.traceEnd;
         const auto issue = !event.pinnedAndStable || !selected ? event.status : event.groupIssue ? event.groupIssue :
@@ -385,6 +386,57 @@ namespace etl_platform
         return CiReportPrefix(event, L"kn.etl_ci_evaluation.v1", issue ? issue : L"matched_recorded_activity_computer_and_time",
             event.selectedJson, link) + L",\"recorded_activity\":" + event.groupJson + L",\"retained_activity_in_boot_window\":" +
             (bounds ? Boolean(inWindow) : L"null") + L",\"successful_driver_load\":null,\"signer_at_load\":null}";
+    }
+
+    static std::wstring WininitFields(const WininitValues& v)
+    {
+        static constexpr const wchar_t* kinds[] = {L"credential_guard_started", L"credential_guard_configuration",
+            L"secure_kernel_not_running", L"isolated_process_launch_failed", L"uefi_configuration_read_failed"};
+        const auto flag = [](std::optional<DWORD> n, DWORD max) -> std::wstring {
+            return n && *n <= max ? Boolean(*n != 0) : L"null";
+        };
+        return L"{\"provider_guid\":\"206f6dea-d3c5-4d10-bc72-989f03c8b84b\",\"channel\":\"System\",\"event_id\":" +
+            std::to_wstring(v.eventId) + L",\"version\":" + std::to_wstring(v.version) + L",\"time_created_filetime\":" + Ticks(v.time) +
+            L",\"rendered_xml_utf16le_sha256\":" + Quote(v.xmlHash) + L",\"wininit_report\":" + Quote(kinds[v.eventId - 13]) +
+            L",\"config_value\":" + NumberOrNull(v.config) + L",\"test_config_value\":" + NumberOrNull(v.testMode) +
+            L",\"auto_enabled_value\":" + NumberOrNull(v.autoEnabled) + L",\"manifest_level_value\":" + NumberOrNull(v.level) +
+            L",\"configured_to_run_at_event\":" + flag(v.config, 2) + L",\"test_mode_at_event\":" + flag(v.testMode, 1) +
+            L",\"auto_enabled_at_event\":" + flag(v.autoEnabled, 1) + L",\"isolated_process_start_succeeded\":" +
+            (v.eventId == 13 ? L"true" : v.eventId == 16 ? L"false" : L"null") +
+            L",\"secure_kernel_running_at_event\":" + (v.eventId == 15 ? L"false" : L"null") + L"}";
+    }
+
+    static std::wstring CompareWininit(const BootTrace& trace, const WininitArchive& archive, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& matched)
+    {
+        std::wstring rows;
+        DWORD decoded = 0, attributed = 0;
+        std::array<DWORD, 5> counts{};
+        for (const auto& r : archive.rows)
+        {
+            const auto* v = archive.pinnedAndStable && r.values ? &*r.values : nullptr;
+            const auto link = LinkRecordedEvent(trace, v, api, covered, cpuConsistent);
+            const auto issue = !v ? r.status : !v->KnownConfig() ? L"unrecognized_configuration_values" : link.issue;
+            if (v) { ++decoded; }
+            if (!issue) { ++attributed; ++counts[v->eventId - 13]; }
+            if (!rows.empty()) { rows += L","; }
+            rows += L"{\"event_record_id\":" + Ticks(r.record) + L",\"event_status\":" + Quote(r.status) +
+                L",\"event_win32_status\":" + NumberOrNull(r.error) + L",\"status\":" + Quote(issue ? issue : L"matched_recorded_computer_and_time") +
+                L",\"recorded_event\":" + (v ? WininitFields(*v) : L"null") + link.evidence + L"}";
+        }
+        matched = archive.pinnedAndStable && archive.readsComplete && !archive.rows.empty() && attributed == archive.rows.size();
+        const auto status = !archive.pinnedAndStable || !archive.readsComplete ? archive.status :
+            matched ? L"matched_selected_wininit_records" : L"unqualified_wininit_selection";
+        return L"{\"schema\":\"kn.etl_credential_guard.v1\",\"status\":" + Quote(status) + L",\"expected_evtx_sha256\":" + Quote(archive.expected) +
+            L",\"evtx_sha256\":" + (archive.digest.empty() ? L"null" : Quote(archive.digest)) +
+            L",\"evtx_bytes\":" + (archive.digest.empty() ? L"null" : std::to_wstring(archive.bytes)) +
+            L",\"evtx_pin_revalidated\":" + Boolean(archive.pinnedAndStable) + L",\"record_reads_complete\":" + Boolean(archive.readsComplete) +
+            L",\"archive_win32_status\":" + NumberOrNull(archive.error) + L",\"selected_record_count\":" + std::to_wstring(archive.rows.size()) +
+            L",\"decoded_record_count\":" + std::to_wstring(decoded) + L",\"matched_record_count\":" + std::to_wstring(attributed) +
+            L",\"trace_window_reports\":{\"startup_reports\":" + std::to_wstring(counts[0]) + L",\"configuration_reports\":" + std::to_wstring(counts[1]) +
+            L",\"secure_kernel_absence_reports\":" + std::to_wstring(counts[2]) + L",\"launch_failure_reports\":" + std::to_wstring(counts[3]) +
+            L",\"uefi_read_failure_reports\":" + std::to_wstring(counts[4]) + L"},\"records\":[" + rows +
+            L"],\"credential_guard_running_at_trace_end\":null,\"vtl_visibility\":null}";
     }
 
     bool WhqlHistory::TakeCandidate()
@@ -435,7 +487,7 @@ namespace etl_platform
     {
         const auto* v = event.values ? &*event.values : nullptr;
         const auto* h = v && event.pinnedAndStable && event.history ? &*event.history : nullptr;
-        const auto link = LinkCiEvent(*this, v, api, covered, cpuConsistent);
+        const auto link = LinkRecordedEvent(*this, v, api, covered, cpuConsistent);
         matched = h && !link.issue && h->Agrees();
         const auto status = !v || !event.pinnedAndStable ? event.status : link.issue ? link.issue :
             !h ? L"saved_reports_unavailable" : !h->Agrees() ? h->Status() : L"matched_recorded_boot_window";
@@ -579,7 +631,7 @@ namespace etl_platform
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const PlatformComparison* kernel,
-        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation) const
+        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation, const WininitArchive* wininit) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -632,6 +684,14 @@ namespace etl_platform
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
             complete = complete && matched;
         }
+        std::wstring guard;
+        if (wininit && bootTrace)
+        {
+            bool matched = false;
+            guard = L",\"credential_guard\":" + CompareWininit(*bootTrace, *wininit, api, origin.covered,
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
+            complete = complete && matched;
+        }
         std::wstring vendor;
         if (processorVendors)
         {
@@ -654,12 +714,12 @@ namespace etl_platform
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\"," +
             (driver ? L"\"capture_time_driver_bytes\",\"driver_signer_trust\"," : L"\"driver_identity\",") +
             L"\"symbol_provider\"]" + bootRevision + (kernel ? L",\"kernel_build\":" + kernel->json : L"") +
-            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + L"}";
+            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + guard + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
+        return std::wstring(wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" : evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
             driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
             driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :
             driverSelection ? L"{\"schema\":\"kn.etl_platform.v7\"" :

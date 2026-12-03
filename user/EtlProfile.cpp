@@ -2030,7 +2030,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
     if (platform)
     {
         scan.platform.emplace();
-        if (platform->bootSelection || platform->policySelection || platform->whqlSelection || platform->evaluationSelection)
+        if (platform->bootSelection || platform->policySelection || platform->whqlSelection || platform->evaluationSelection || platform->wininitSelection)
         { scan.platform->bootTrace.emplace(); }
         if (platform->kernelSelection) { scan.kernel.emplace(); }
         if (platform->driverSelection) { scan.driver.emplace(*platform->driverSelection); }
@@ -2073,6 +2073,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         std::optional<etl_platform::CiPolicyEvent> policy;
         std::optional<etl_platform::WhqlEvent> whql;
         std::optional<etl_platform::CiEvaluation> evaluation;
+        std::optional<etl_platform::WininitArchive> wininit;
         std::optional<etl_platform::PlatformComparison> kernel, driver;
         if (platform->bootSelection)
         {
@@ -2092,12 +2093,14 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
             const auto& request = platform->driverSelection;
             evaluation->Describe(request ? request->name : L"", driver ? driver->validatedImageSha256 : L"");
         }
-        if ((event || kernel || policy || whql || driver || evaluation) && !Revalidated()) { probe.Status = L"source_changed"; probe.SourceRevalidated = false; return; }
+        if (platform->wininitSelection) { wininit = etl_platform::ReadWininitArchive(*platform->wininitSelection); }
+        if ((event || kernel || policy || whql || driver || evaluation || wininit) && !Revalidated()) { probe.Status = L"source_changed"; probe.SourceRevalidated = false; return; }
         platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete, event ? &*event : nullptr,
-            kernel ? &*kernel : nullptr, policy ? &*policy : nullptr, whql ? &*whql : nullptr, driver ? &*driver : nullptr, evaluation ? &*evaluation : nullptr);
+            kernel ? &*kernel : nullptr, policy ? &*policy : nullptr, whql ? &*whql : nullptr, driver ? &*driver : nullptr,
+            evaluation ? &*evaluation : nullptr, wininit ? &*wininit : nullptr);
         if ((!event || event->pinnedAndStable) && (!kernel || kernel->pinsVerified) &&
             (!policy || policy->pinnedAndStable) && (!whql || whql->pinnedAndStable) && (!driver || driver->pinsVerified) &&
-            (!evaluation || evaluation->pinnedAndStable))
+            (!evaluation || evaluation->pinnedAndStable) && (!wininit || (wininit->pinnedAndStable && wininit->readsComplete)))
         {
             const auto bytes = mcpjson::WideToUtf8(platform->source);
             ContentHash hash;
@@ -2119,7 +2122,8 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         return selector(arg) || _wcsicmp(arg.c_str(), L"--boot-evtx") == 0 || _wcsicmp(arg.c_str(), L"--kernel-image") == 0 ||
             _wcsicmp(arg.c_str(), L"--kernel-pdb") == 0 || _wcsicmp(arg.c_str(), L"--ci-policy-evtx") == 0 ||
             _wcsicmp(arg.c_str(), L"--whql-evtx") == 0 || _wcsicmp(arg.c_str(), L"--driver-file") == 0 ||
-            _wcsicmp(arg.c_str(), L"--driver-catalog") == 0 || _wcsicmp(arg.c_str(), L"--ci-evaluation-evtx") == 0;
+            _wcsicmp(arg.c_str(), L"--driver-catalog") == 0 || _wcsicmp(arg.c_str(), L"--ci-evaluation-evtx") == 0 ||
+            _wcsicmp(arg.c_str(), L"--wininit-evtx") == 0;
     };
     const bool platform = args.size() >= 5 && args[4] == L"--platform";
     std::wstring expected;
@@ -2173,6 +2177,25 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         }
     }
     takeEvent(L"--ci-evaluation-evtx", L"--ci-evaluation-sha256", L"--ci-evaluation-record-id", evaluation);
+    std::optional<etl_platform::EventSelection> firstWininit;
+    std::optional<etl_platform::WininitSelection> wininit;
+    takeEvent(L"--wininit-evtx", L"--wininit-sha256", L"--wininit-record-id", firstWininit);
+    if (firstWininit)
+    {
+        wininit.emplace();
+        wininit->file = std::move(firstWininit->file);
+        wininit->pin = std::move(firstWininit->pin);
+        auto& records = wininit->records;
+        records.push_back(firstWininit->record);
+        while (end + 2 <= args.size() && args[end] == L"--wininit-record-id" && records.size() < etl_platform::WininitSelection::MaxRecords)
+        {
+            uint64_t id = 0;
+            if (!ParseEventRecordId(args[end + 1], id) || std::find(records.begin(), records.end(), id) != records.end()) { break; }
+            records.push_back(id);
+            end += 2;
+        }
+        std::sort(records.begin(), records.end());
+    }
     const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
         etl_profile::NormalizeDigest(args[end + 1], expected)));
     if ((args.size() != 4 && !validPlatform) || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" ||
@@ -2187,6 +2210,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
                 << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature]"
                 << L" [--driver-catalog <cat> --catalog-sha256 <sha256>]]]]"
                 << L" [--ci-evaluation-evtx <archive> --ci-evaluation-sha256 <sha256> --ci-evaluation-record-id <id>]"
+                << L" [--wininit-evtx <archive> --wininit-sha256 <sha256> --wininit-record-id <id> [--wininit-record-id <id> ...]]"
                 << L" [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
@@ -2200,6 +2224,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     if (driver && driver->image) { inputs.push_back(driver->image->path); }
     if (driver && driver->catalog) { inputs.push_back(driver->catalog->path); }
     if (evaluation) { inputs.push_back(evaluation->file); }
+    if (wininit) { inputs.push_back(wininit->file); }
     return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, inputs, [&] {
         etl_platform::Report report;
         report.expected = expected;
@@ -2209,6 +2234,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         report.policySelection = std::move(policy);
         report.whqlSelection = std::move(whql);
         report.evaluationSelection = std::move(evaluation);
+        report.wininitSelection = std::move(wininit);
         report.driverSelection = std::move(driver);
         etl_profile::SavedEtlInput input;
         if (input.Open(args[1])) { input.Probe(probe, platform ? &report : nullptr); }
