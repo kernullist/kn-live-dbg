@@ -17,6 +17,30 @@ an owned WPR trace on the same run. The XML controls cover event 3099 versions
 0 through 2, invalid lengths, duplicate fields and conflicting templates.
 [Command and output](COMMAND_REFERENCE.md#compare-an-archived-code-integrity-policy-load-with-a-saved-etl)
 
+On 2026-12-04 (KST), the x64 Release reader at `443a4a6` was checked against
+each host's own archive. Get-WinEvent and the native reader agreed on every
+selected record. TDH independently supplied the original header times and
+computer row when present. [Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47133596710)
+
+| Reader and trace | Archived records | Comparison with the trace |
+| --- | --- | --- |
+| Windows 11 28000.3501, user-mode ETL | 8 version-2 records, 3 policy GUIDs | All 8 retained their policy fields. The ETL had no computer row. Five timestamps preceded its recorded boot and three fell between boot and trace start. |
+| Windows Server 2025 build 26100, same-run WPR trace | 8 version-2 records, 3 policy GUIDs | Three matched the recorded computer and time interval. Five fell outside the interval. |
+
+All eight Windows 11 records had zero status, a 32-byte policy hash and the
+high bit set in the first option word. A trace from a different computer
+returned a computer mismatch. Both hosts passed 24 ETL boundary cases and
+300 parser checks across policy and reboot records. Version 0 and 1 policy
+layouts were exercised with controlled XML and typed properties. The
+archived policy events available on both hosts were version 2.
+
+On Windows 11, the previous reader produced byte-identical reports and
+replays for v1 through v4. The five-input request preserved the matching
+kernel image and PDB comparison. Twenty redirected-output checks protected
+all five inputs. An open writer prevented EVTX verification, and the
+original receipt replayed after the writer closed. PowerShell 5.1 and 7
+both replayed the documented example.
+
 ## CPU vendor identifiers in saved ETLs
 
 The `etl-cpu-vendor` workflow checks each original SystemConfig v2 processor
