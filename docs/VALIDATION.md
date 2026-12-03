@@ -7,6 +7,41 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Platform evidence in three saved ETLs
+
+The x64 Release reader on Windows 11 build 28000.3501 read three pinned
+public captures on 2026-12-03. A separate Windows TDH reader looked up the
+named properties in the original events and checked the record positions,
+payload lengths and hashes from the product report.
+
+| Capture | Recorded Windows build | Processors in header | Original records | Platform observations |
+| --- | ---: | ---: | ---: | --- |
+| TaskbarLatency | 18362 | 8 | 1,093,447 | AMD64, eight feature masks, Secure Boot on, VBS and HVCI off |
+| PerfView SimpleAllocator | 22000 | 12 | 418,378 | AMD64, twelve feature masks, Secure Boot and VBS on, HVCI off |
+| krabsetw PowerShell | 22623 | 32 | 114 | Header only, rotating file. CPU architecture and security configuration unobserved |
+
+The previous reader built from `bd76ce6a` produced byte-identical compiled
+capabilities and v1 saved-file reports on this PC. All three v2 reports
+replayed with their own source receipts. Thirteen layout controls exercised
+short and unsupported rows, conflicting observations, mixed logger IDs,
+processor indices, incomplete coverage and a 32-bit header. The servicing
+revision of each source remains unknown. These tests exercise saved-file
+reading. Live hardware and driver behavior on the originating builds still
+require their own validation.
+
+The manual `etl-platform` workflow builds the native reader and its TDH
+comparison and downloads the same content-pinned captures. For a local run,
+use an x64 Visual Studio developer shell. The test downloads its inputs into
+a temporary directory and deletes them at the end.
+
+```powershell
+$null = New-Item -ItemType Directory -Force .build
+cl /nologo /EHsc /std:c++17 /O2 /W4 /WX /DNOMINMAX /DUNICODE /D_UNICODE tools\test-etl-platform-rows.cpp user\EtlPlatform.cpp /Fo.build\ /Fe.build\etl-platform-rows.exe
+python -I -B tools/test-etl-platform.py --exe x64/Release/KnLiveDbg.exe --oracle .build/etl-platform-rows.exe --download
+```
+
+[Saved ETL platform command](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
+
 ## Kernel pool lifetimes across repeated file work
 
 Build the Release pool reader as shown in the command reference. From an

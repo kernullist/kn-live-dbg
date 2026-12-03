@@ -5,6 +5,8 @@
 #include "SchemaArtifact.h"
 #include "SymbolArtifactCache.h"
 
+namespace etl_platform { struct Report; }
+
 namespace etl_profile
 {
     bool NormalizeDigest(const std::wstring& input, std::wstring& result);
@@ -24,7 +26,7 @@ namespace etl_profile
         // Path-only Windows readers must reopen the leased object on its pinned volume.
         const std::wstring& PinnedVolumePath() const { return VolumePath; }
         bool Revalidated();
-        void Probe(SavedEtlCapabilityProbe& probe);
+        void Probe(SavedEtlCapabilityProbe& probe, etl_platform::Report* platform = nullptr);
     private:
         symbol_artifacts::Directories Parents;
         std::wstring VolumePath;

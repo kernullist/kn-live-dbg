@@ -160,6 +160,9 @@
     <ClCompile Include="EtlProfile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlPlatform.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -625,6 +628,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SavedEtlCapability.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlPlatform.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlProfileRecord.h">

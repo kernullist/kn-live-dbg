@@ -1,4 +1,5 @@
 #include "EtlProfile.h"
+#include "EtlPlatform.h"
 #include "SavedEtlInput.h"
 #include "CaptureClockWitness.h"
 #include "ContentHash.h"
@@ -608,10 +609,16 @@ namespace
     struct CapabilityScan : TraceCounts
     {
         CapabilityFamily profile, switches, disk, hardFault;
+        std::optional<etl_platform::Scan> platform;
     };
 
     void ObserveRecord(CapabilityScan& scan, PEVENT_RECORD event)
     {
+        if (scan.platform && !scan.platform->failed)
+        {
+            try { scan.platform->Observe(*event, scan.records); }
+            catch (const std::exception&) { scan.platform->failed = true; }
+        }
         scan.profile.Observe(*event, etl_profile::Decode(*event, nullptr), scan.records);
         scan.switches.Observe(*event, etl_profile::DecodeSwitch(*event, nullptr), scan.records);
         etl_profile::DiskEvent disk;
@@ -2003,13 +2010,14 @@ bool etl_profile::SavedEtlInput::ReadStatement(std::vector<uint8_t>& bytes, size
         read == bytes.size() && ContentHash::Bytes(bytes) == File.Sha256 && Revalidated();
 }
 
-void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe)
+void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platform::Report* platform)
 {
     probe.SourceSha256 = File.Sha256;
     probe.SourceBytes = File.Bytes();
     if (probe.ExpectedSha256 != File.Sha256) { probe.Status = L"digest_mismatch"; return; }
 
     CapabilityScan scan;
+    if (platform) { scan.platform.emplace(); }
     auto log = ConfigureLog(VolumePath, scan);
     Trace trace;
     auto result = trace.OpenSingle(log);
@@ -2041,6 +2049,15 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe)
     coverage.EventsLost = h.EventsLost;
     coverage.BuffersLost = h.BuffersLost;
     coverage.LossMarkers = scan.lossMarkers;
+    if (platform && !scan.platform->failed)
+    {
+        platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete);
+        const auto bytes = mcpjson::WideToUtf8(platform->source);
+        ContentHash hash;
+        if (!bytes.empty() && hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))
+        { platform->digest = hash.Finish(); }
+        if (platform->digest.empty()) { platform->source.clear(); platform->complete = false; }
+    }
     probe.Win32Status = ERROR_SUCCESS;
     probe.Status = coverage.HasGap() ? L"partial" : L"read";
     probe.Coverage = std::move(coverage);
@@ -2050,18 +2067,28 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
 {
     SavedEtlCapabilityProbe probe;
     const auto selector = [](const std::wstring& arg) { return _wcsicmp(arg.c_str(), capability_probes::SavedEtl.Selector) == 0; };
-    if (args.size() != 4 || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" || !etl_profile::NormalizeDigest(args[3], probe.ExpectedSha256))
+    const bool platform = args.size() >= 5 && args[4] == L"--platform";
+    std::wstring expected;
+    const bool validPlatform = platform && (args.size() == 5 || (args.size() == 7 && args[5] == L"--check-platform" &&
+        etl_profile::NormalizeDigest(args[6], expected)));
+    if ((args.size() != 4 && !validPlatform) || !selector(args[0]) || args[1].empty() || args[2] != L"--sha256" ||
+        !etl_profile::NormalizeDigest(args[3], probe.ExpectedSha256))
     {
         return WriteWithDistinctSelectedInputs(STD_ERROR_HANDLE, args, selector, [] {
-            std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"\n";
+            std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl)
+                << L" [--platform [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
     }
     return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[1], [&] {
+        etl_platform::Report report;
+        report.expected = expected;
         etl_profile::SavedEtlInput input;
-        if (input.Open(args[1])) { input.Probe(probe); }
+        if (input.Open(args[1])) { input.Probe(probe, platform ? &report : nullptr); }
+        if (platform) { probe.PlatformJson = report.Json(); }
         if (!WriteCapabilityJson(SourceCapabilitiesJson(binaryVersion, probe))) { return 2; }
-        return probe.Coverage && !probe.Coverage->HasGap() ? 0 : 1;
+        return probe.Coverage && !probe.Coverage->HasGap() &&
+            (!platform || (report.complete && report.Matches())) ? 0 : 1;
     });
 }
 

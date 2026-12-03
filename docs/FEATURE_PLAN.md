@@ -285,6 +285,13 @@ selected group's original observation. The report records the ownership
 and behavioral evidence still needed for causal attribution.
 [Pool diagnosis](COMMAND_REFERENCE.md#compare-explanations-for-a-kernel-pool-allocation-group)
 
+The optional saved ETL platform probe records the source Windows build, CPU
+architecture, per-processor feature masks and boot security configuration when
+their original rows are present. A source-only digest supports replay across
+reader hosts. Installed servicing revisions and exact kernel image and symbol
+identities remain open for these traces.
+[Saved ETL platform evidence](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
+
 ## Open engineering work
 
 ## Kernel investigation platform

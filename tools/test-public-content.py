@@ -1448,6 +1448,14 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-runtime-probe", rules)
             self.assertTrue(AUDIT.inspect("row.log", json.dumps(family).encode(encoding)))
 
+    def test_saved_etl_platform_exports(self):
+        for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+            for obj in (dict(schema="kn.etl_capability_probe.v2"), dict(schema="kn.etl_platform.v1"),
+                        dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
+                for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):
+                    rules = {f["rule"] for f in AUDIT.inspect("renamed.log", body.encode(encoding))}
+                    self.assertIn("private-runtime-probe", rules)
+
     def test_utf16_and_binary_strings(self):
         secret = "gh" + "p_" + "A" * 36
         for data in (secret.encode("utf-16"), b"MZ\0\1" + secret.encode(),

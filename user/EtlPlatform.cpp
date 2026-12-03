@@ -1,0 +1,289 @@
+#include "EtlPlatform.h"
+#include "ContentHash.h"
+#include "CodeIntegrityState.h"
+#include "SavedEtlCapability.h"
+#include <cstddef>
+#include <cstring>
+#include <stdexcept>
+
+namespace etl_platform
+{
+    namespace
+    {
+        constexpr GUID TraceHeader = {0x68fdd900, 0x4a3e, 0x11d1, {0x84,0xf4,0x00,0x00,0xf8,0x04,0x64,0xe3}};
+        constexpr GUID SystemConfig = {0x01853a65, 0x418f, 0x4f36, {0xae,0xfc,0xdc,0x0f,0x1d,0x2f,0xd2,0x35}};
+        constexpr ULONG MaxRows = 8192, MaxProcessors = 256;
+        using mcpjson::Quote;
+
+        template<class T>
+        T Read(const BYTE* data, size_t offset)
+        {
+            T value;
+            std::memcpy(&value, data + offset, sizeof(value));
+            return value;
+        }
+
+        const wchar_t* Boolean(bool value) { return value ? L"true" : L"false"; }
+
+        const wchar_t* Architecture(USHORT code)
+        {
+            switch (code)
+            {
+            case PROCESSOR_ARCHITECTURE_INTEL: return L"x86";
+            case PROCESSOR_ARCHITECTURE_AMD64: return L"amd64";
+            case PROCESSOR_ARCHITECTURE_ARM: return L"arm";
+            case PROCESSOR_ARCHITECTURE_ARM64: return L"arm64";
+            case PROCESSOR_ARCHITECTURE_IA64: return L"ia64";
+            default: return L"unrecognized";
+            }
+        }
+
+        Row Witness(const EVENT_RECORD& e, ULONG ordinal)
+        {
+            const auto& h = e.EventHeader;
+            Row row;
+            row.ordinal = ordinal;
+            row.logger = e.BufferContext.LoggerId;
+            row.flags = h.Flags;
+            row.bytes = e.UserDataLength;
+            row.id = h.EventDescriptor.Id;
+            row.opcode = h.EventDescriptor.Opcode;
+            row.version = h.EventDescriptor.Version;
+            row.traceHeader = IsEqualGUID(h.ProviderId, TraceHeader);
+            if (!e.UserData && row.bytes) { return row; }
+            ContentHash hash;
+            if (row.bytes && !hash.Add(static_cast<const BYTE*>(e.UserData), row.bytes))
+            { throw std::runtime_error("platform evidence hash"); }
+            row.digest = hash.Finish();
+            if (row.digest.empty()) { throw std::runtime_error("platform evidence hash"); }
+            return row;
+        }
+
+        std::wstring HeaderFields(ULONG major, ULONG minor, ULONG build, ULONG width, ULONG cpus)
+        {
+            return L"{\"major\":" + std::to_wstring(major) + L",\"minor\":" + std::to_wstring(minor) +
+                L",\"build\":" + std::to_wstring(build) + L",\"servicing_revision\":null,\"pointer_bytes\":" +
+                std::to_wstring(width) + L",\"processor_count\":" + std::to_wstring(cpus) + L"}";
+        }
+
+        std::wstring OriginalHeader(const BYTE* p, size_t size, unsigned width)
+        {
+            // The fields through PointerSize precede both producer-sized string pointers.
+            static_assert(offsetof(TRACE_LOGFILE_HEADER32, PointerSize) == offsetof(TRACE_LOGFILE_HEADER64, PointerSize));
+            if (!p || !width || size < (width == 8 ? sizeof(TRACE_LOGFILE_HEADER64) : sizeof(TRACE_LOGFILE_HEADER32)))
+            { return {}; }
+            const ULONG version = Read<ULONG>(p, offsetof(TRACE_LOGFILE_HEADER32, Version));
+            const ULONG build = Read<ULONG>(p, offsetof(TRACE_LOGFILE_HEADER32, ProviderVersion));
+            const ULONG cpus = Read<ULONG>(p, offsetof(TRACE_LOGFILE_HEADER32, NumberOfProcessors));
+            if (!(version & 255) || !build || !cpus || Read<ULONG>(p, offsetof(TRACE_LOGFILE_HEADER32, PointerSize)) != width)
+            { return {}; }
+            return HeaderFields(version & 255, (version >> 8) & 255, build, width, cpus);
+        }
+
+        std::wstring CpuFields(const BYTE* p, size_t size, unsigned width)
+        {
+            // SystemConfig_V3_CPU has two fixed UTF-16 arrays and two producer-sized pointers.
+            const size_t archOffset = 5 * sizeof(ULONG) + (256 + 134) * sizeof(WCHAR) + 2 * width;
+            if (!p || !width || size != archOffset + 12 || p[archOffset + 6] > 1 || p[archOffset + 7] > 1)
+            { return {}; }
+            const auto arch = Read<USHORT>(p, archOffset);
+            return L"{\"architecture\":" + Quote(Architecture(arch)) + L",\"architecture_code\":" + std::to_wstring(arch) +
+                L",\"processor_count\":" + std::to_wstring(Read<ULONG>(p, 4)) +
+                L",\"processor_level\":" + std::to_wstring(Read<USHORT>(p, archOffset + 2)) +
+                L",\"processor_revision\":" + std::to_wstring(Read<USHORT>(p, archOffset + 4)) +
+                L",\"page_size_bytes\":" + std::to_wstring(Read<ULONG>(p, 12)) +
+                L",\"pae_enabled\":" + Boolean(p[archOffset + 6] != 0) +
+                L",\"nx_enabled\":" + Boolean(p[archOffset + 7] != 0) + L"}";
+        }
+
+        std::wstring ReaderJson()
+        {
+            using Wow64Query = BOOL (WINAPI*)(HANDLE, USHORT*, USHORT*);
+            const auto kernel = GetModuleHandleW(L"kernel32.dll");
+            const auto machineQuery = kernel ? reinterpret_cast<Wow64Query>(GetProcAddress(kernel, "IsWow64Process2")) : nullptr;
+            USHORT process = 0, native = 0;
+            const bool machineKnown = machineQuery && machineQuery(GetCurrentProcess(), &process, &native);
+            const wchar_t* architecture = L"unrecognized";
+            switch (native)
+            {
+            case IMAGE_FILE_MACHINE_I386: architecture = L"x86"; break;
+            case IMAGE_FILE_MACHINE_AMD64: architecture = L"amd64"; break;
+            case IMAGE_FILE_MACHINE_ARMNT: architecture = L"arm"; break;
+            case IMAGE_FILE_MACHINE_ARM64: architecture = L"arm64"; break;
+            case IMAGE_FILE_MACHINE_IA64: architecture = L"ia64"; break;
+            }
+            RTL_OSVERSIONINFOW os{};
+            os.dwOSVersionInfoSize = sizeof(os);
+            using GetVersion = NTSTATUS (NTAPI*)(PRTL_OSVERSIONINFOW);
+            const auto module = GetModuleHandleW(L"ntdll.dll");
+            const auto get = module ? reinterpret_cast<GetVersion>(GetProcAddress(module, "RtlGetVersion")) : nullptr;
+            const bool known = get && get(&os) == 0;
+            constexpr auto key = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+            wchar_t registryBuild[16]{};
+            DWORD size = sizeof(registryBuild), revision = 0, revisionBytes = sizeof(revision);
+            const bool haveRevision = known && RegGetValueW(HKEY_LOCAL_MACHINE, key, L"CurrentBuildNumber",
+                RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, registryBuild, &size) == ERROR_SUCCESS &&
+                std::to_wstring(os.dwBuildNumber) == registryBuild && RegGetValueW(HKEY_LOCAL_MACHINE, key, L"UBR",
+                    RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &revision, &revisionBytes) == ERROR_SUCCESS &&
+                revisionBytes == sizeof(revision);
+            return L"{\"os_version_source\":\"RtlGetVersion\",\"major\":" + (known ? std::to_wstring(os.dwMajorVersion) : L"null") +
+                L",\"minor\":" + (known ? std::to_wstring(os.dwMinorVersion) : L"null") +
+                L",\"build\":" + (known ? std::to_wstring(os.dwBuildNumber) : L"null") +
+                L",\"servicing_revision\":" + (haveRevision ? std::to_wstring(revision) : L"null") +
+                L",\"revision_source\":\"CurrentVersion.UBR\",\"architecture\":" + (machineKnown ? Quote(architecture) : L"null") +
+                L",\"native_machine\":" + (machineKnown ? std::to_wstring(native) : L"null") +
+                L",\"architecture_source\":\"IsWow64Process2\"}";
+        }
+    }
+
+    std::wstring Row::Json() const
+    {
+        if (!ordinal) { return L"null"; }
+        return L"{\"record\":" + std::to_wstring(ordinal) + L",\"provider_guid\":" +
+            Quote(traceHeader ? L"68fdd900-4a3e-11d1-84f4-0000f80464e3" : L"01853a65-418f-4f36-aefc-dc0f1d2fd235") +
+            L",\"event_id\":" + std::to_wstring(id) + L",\"opcode\":" + std::to_wstring(opcode) +
+            L",\"version\":" + std::to_wstring(version) + L",\"header_flags\":" + std::to_wstring(flags) +
+            L",\"logger_id\":" + std::to_wstring(logger) + L",\"payload_bytes\":" + std::to_wstring(bytes) +
+            L",\"payload_sha256\":" + (digest.empty() ? L"null" : Quote(digest)) + L"}";
+    }
+
+    void Facts::Observe(const EVENT_RECORD& event, ULONG ordinal, const std::wstring& fields)
+    {
+        if (fields.empty())
+        {
+            ++unsupported;
+            if (!issue.ordinal) { issue = Witness(event, ordinal); }
+            return;
+        }
+        if (!decoded)
+        {
+            first = Witness(event, ordinal);
+            values = fields;
+        }
+        else if (first.logger != event.BufferContext.LoggerId || fields != values)
+        {
+            ++conflicting;
+            if (!issue.ordinal) { issue = Witness(event, ordinal); }
+        }
+        ++decoded;
+    }
+
+    std::wstring Facts::Json(bool attributable) const
+    {
+        const auto state = conflicting ? L"conflicting_records" : unsupported ? L"unsupported_layout" :
+            !decoded ? L"not_observed" : !attributable ? L"unattributed" : L"observed";
+        return L"{\"status\":" + Quote(state) + L",\"decoded\":" + std::to_wstring(decoded) +
+            L",\"unsupported\":" + std::to_wstring(unsupported) + L",\"conflicting\":" + std::to_wstring(conflicting) +
+            L",\"first_decoded\":" + first.Json() + L",\"first_issue\":" + issue.Json() +
+            L",\"values\":" + (Consistent() && attributable ? values : L"null") + L"}";
+    }
+
+    void Scan::Observe(const EVENT_RECORD& e, ULONG ordinal)
+    {
+        const auto& h = e.EventHeader;
+        const auto op = h.EventDescriptor.Opcode;
+        const bool isHeader = op == 0 && IsEqualGUID(h.ProviderId, TraceHeader);
+        if (!isHeader && (!IsEqualGUID(h.ProviderId, SystemConfig) ||
+            (op != 10 && op != 29 && op != 35 && op != 36 && op != 37))) { return; }
+        if (examined == MaxRows) { ++skipped; return; }
+        ++examined;
+        const auto p = static_cast<const BYTE*>(e.UserData);
+        const auto size = e.UserDataLength;
+        const auto width = etl_profile::ClassicPointerWidth(h, op == 10 ? 3 : 2);
+        if (isHeader)
+        {
+            // Even identical version fields on two headers cannot identify a single producer.
+            if (header.decoded && !header.issue.ordinal) { header.issue = Witness(e, ordinal); }
+            header.Observe(e, ordinal, OriginalHeader(p, size, width));
+            return;
+        }
+        if (op == 10)
+        {
+            const auto fields = CpuFields(p, size, width);
+            if (!fields.empty() && !cpuCount) { cpuCount = Read<ULONG>(p, 4); }
+            cpu.Observe(e, ordinal, fields);
+            return;
+        }
+        std::wstring fields;
+        switch (op)
+        {
+        case 29:
+            if (p && width && size == 4)
+            {
+                const ULONG raw = Read<ULONG>(p, 0);
+                fields = L"{\"options\":" + std::to_wstring(raw) + L",\"unrecognized_bits\":" +
+                    std::to_wstring(raw & ~codeintegrity::kKnownOptions) + L"}";
+            }
+            integrity.Observe(e, ordinal, fields);
+            break;
+        case 35:
+            // SystemConfig_V2_Processors. Keep the two numeric fields. Its fixed strings can identify a host.
+            if (p && width && size == 428 && Read<ULONG>(p, 0) < MaxProcessors)
+            {
+                const auto index = Read<ULONG>(p, 0);
+                processors[index].Observe(e, ordinal, L"{\"feature_set\":" + std::to_wstring(Read<ULONG>(p, 4)) + L"}");
+            }
+            else { unplacedProcessor.Observe(e, ordinal, {}); }
+            break;
+        case 36:
+            if (p && width && size == 4 && p[0] <= 1 && p[1] <= 1 && p[2] <= 1)
+            {
+                fields = std::wstring(L"{\"vbs_enabled\":") + Boolean(p[0] != 0) + L",\"hvci_enabled\":" +
+                    Boolean(p[1] != 0) + L",\"hypervisor_enabled\":" + Boolean(p[2] != 0) + L"}";
+            }
+            virtualization.Observe(e, ordinal, fields);
+            break;
+        case 37:
+            if (p && width && size == 16 && p[12] <= 1 && p[13] <= 1)
+            {
+                fields = L"{\"firmware_type\":" + std::to_wstring(Read<ULONG>(p, 8)) +
+                    L",\"secure_boot_enabled\":" + Boolean(p[12] != 0) + L",\"secure_boot_capable\":" + Boolean(p[13] != 0) + L"}";
+            }
+            boot.Observe(e, ordinal, fields);
+            break;
+        }
+    }
+
+    std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
+        const EtlCapabilityCoverage& coverage, bool& complete) const
+    {
+        const bool headerMatches = header.Consistent() && header.decoded == 1 &&
+            header.values == HeaderFields(api.VersionDetail.MajorVersion, api.VersionDetail.MinorVersion,
+                api.ProviderVersion, api.PointerSize, api.NumberOfProcessors);
+        const bool anchored = headerMatches && !skipped;
+        const auto attributable = [&](const Facts& f) { return anchored && f.first.logger == header.first.logger; };
+        const bool countMatches = cpu.Consistent() && attributable(cpu) && cpuCount == api.NumberOfProcessors;
+        const bool member = (coverage.LogMode & EVENT_TRACE_FILE_MODE_NEWFILE) != 0;
+        complete = anchored && !member && !coverage.HasGap() && countMatches && !unplacedProcessor.unsupported &&
+            processors.size() == api.NumberOfProcessors && integrity.Consistent() && attributable(integrity) &&
+            virtualization.Consistent() && attributable(virtualization) && boot.Consistent() && attributable(boot);
+        std::wstring features = L"[";
+        for (const auto& [index, f] : processors)
+        {
+            if (features.size() > 1) { features += L","; }
+            const bool bound = attributable(f) && index < api.NumberOfProcessors && !unplacedProcessor.unsupported;
+            complete = complete && bound && f.Consistent();
+            features += L"{\"processor_index\":" + std::to_wstring(index) + L",\"evidence\":" + f.Json(bound) + L"}";
+        }
+        return L"{\"source_sha256\":" + Quote(digest) + L",\"scope\":\"supplied_etl\",\"status\":" +
+            Quote(complete ? L"available" : L"partial") + L",\"records_seen\":" + std::to_wstring(coverage.RecordsSeen) +
+            L",\"trace_coverage_gap\":" + Boolean(coverage.HasGap()) + L",\"rotation_member\":" + Boolean(member) +
+            L",\"platform_records_skipped\":" + std::to_wstring(skipped) + L",\"single_header_matches_open_trace\":" +
+            Boolean(headerMatches) + L",\"cpu_count_matches_header\":" +
+            (cpu.Consistent() && attributable(cpu) ? Boolean(countMatches) : L"null") + L",\"header\":" + header.Json(anchored) +
+            L",\"cpu\":" + cpu.Json(attributable(cpu) && countMatches) + L",\"code_integrity\":" + integrity.Json(attributable(integrity)) +
+            L",\"virtualization\":" + virtualization.Json(attributable(virtualization)) + L",\"boot\":" + boot.Json(attributable(boot)) +
+            L",\"processor_features\":" + features + L"],\"unplaced_processors\":" + unplacedProcessor.Json(false) +
+            L",\"not_probed\":[\"installed_servicing_revision\",\"cpu_vendor\",\"active_paging_mode\",\"kernel_image_hash\","
+            L"\"pdb_identity\",\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]}";
+    }
+
+    std::wstring Report::Json() const
+    {
+        return L"{\"schema\":\"kn.etl_platform.v1\",\"source\":" + (source.empty() ? L"null" : source) +
+            L",\"source_evidence_sha256\":" + (digest.empty() ? L"null" : mcpjson::Quote(digest)) +
+            L",\"expected_source_evidence_sha256\":" + (expected.empty() ? L"null" : mcpjson::Quote(expected)) +
+            L",\"verification\":" + mcpjson::Quote(expected.empty() ? L"not_requested" : digest.empty() ? L"unavailable" :
+                Matches() ? L"matched" : L"mismatch") + L",\"reader\":" + ReaderJson() + L"}";
+    }
+}

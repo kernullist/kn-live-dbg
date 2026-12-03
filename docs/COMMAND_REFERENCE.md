@@ -96,6 +96,10 @@ Restricted launches reject this named-file operation. A rejection with a named
 ETL returns its exit code silently when standard output points to disk, since
 checking a possible file alias would require opening a named input.
 
+Add `--platform` to inspect the OS, CPU and boot configuration recorded in
+the file. The report and replay procedure are documented under
+[saved ETL platform evidence](#read-platform-evidence-from-a-saved-etl).
+
 For a saved AMD64 full dump, `--probe-dump` takes the SHA-256 of the first
 8,192 bytes. Use the header digest recorded with the capture when available.
 The following PowerShell example computes the digest locally for a repeatable
@@ -1070,6 +1074,55 @@ lists label `providerTypeId` separately from opaque layout IDs and show the inde
 hash and unchecked runtime-invariant status. MCP `symbol.search` adds size
 availability, index hashes and a coverage note; incomplete results set `truncated`.
 See [index scope and limits](ARCHITECTURE.md#live-symbol-and-type-index-broker).
+
+### Read platform evidence from a saved ETL
+
+On current `main`, the saved ETL capability probe can read the trace header
+and the Windows SystemConfig CPU, processor, code integrity, virtualization
+and boot events. The first command below reads the original file. The second
+checks the same source evidence on a later read, including on another PC.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$pin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$report = & $exe --capabilities --probe-etl $etl --sha256 $pin --platform | ConvertFrom-Json
+$p = $report.probe.platform
+$p.source.header.values
+$p.source.cpu.values
+$p.reader
+$receipt = $p.source_evidence_sha256
+& $exe --capabilities --probe-etl $etl --sha256 $pin --platform --check-platform $receipt
+```
+
+`platform.source` identifies the supplied ETL by SHA-256. Its header carries
+the producer's OS major version, minor version, build, pointer width and
+processor count. The reader compares the original header row with Windows
+`OpenTrace` metadata. CPU architecture comes from a separate CPU event.
+Each processor index retains its recorded feature mask. Boot and virtualization
+events supply Secure Boot, VBS, HVCI and hypervisor flags. Code integrity
+retains the original option mask and any unrecognized bits. These values
+describe the recorded configuration. The installed servicing revision, active
+paging mode, CPU vendor and VTL visibility require additional sources.
+
+Each observed family gives the first one-based row, its provider and descriptor,
+logger ID, payload length and payload SHA-256. An unsupported layout or
+contradictory row suppresses the family value and identifies the first issue.
+A missing family has a null value and `not_observed` status. Values need one
+matching file header and logger. Processing stops attributing platform values
+after 8,192 matching rows. Processor indices 0 through 255 are supported.
+Reported loss and rotating-file coverage keep the overall result partial.
+
+`platform.reader` identifies the Windows build, registry servicing revision
+and native machine type of the PC reading the file. The source evidence
+digest covers only the compact UTF-8 JSON bytes of `platform.source`, in
+emitted field order, without a BOM or newline. Keep both the file pin and the
+receipt for replay. A match on a partial file keeps its partial status.
+Exit 0 requires the recorded families, matching processor coverage, complete
+file accounting and a match for any requested receipt. Exit 1 covers partial
+or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
+output errors. Omitting `--platform` selects the existing v1 probe. The compiled
+support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
 ### Redirected diagnostics for saved artifacts
 

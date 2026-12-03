@@ -48,6 +48,7 @@ struct SavedEtlCapabilityProbe
     std::optional<bool> SourceRevalidated;
     bool TraceOpened = false;
     std::optional<EtlCapabilityCoverage> Coverage;
+    std::optional<std::wstring> PlatformJson;
 
     static bool Covers(std::wstring_view domain, std::wstring_view operation, std::wstring_view backend)
     {
@@ -120,13 +121,15 @@ struct SavedEtlCapabilityProbe
                 L",\"events_lost\":" + std::to_wstring(c.EventsLost) + L",\"buffers_lost\":" + std::to_wstring(c.BuffersLost) +
                 L",\"loss_marker_records\":" + std::to_wstring(c.LossMarkers) + L"}";
         }
-        return L"{\"schema\":\"kn.etl_capability_probe.v1\",\"status\":" + mcpjson::Quote(Status) +
+        return std::wstring(PlatformJson ? L"{\"schema\":\"kn.etl_capability_probe.v2\"" : L"{\"schema\":\"kn.etl_capability_probe.v1\"") +
+            L",\"status\":" + mcpjson::Quote(Status) +
             L",\"expected_sha256\":" + mcpjson::Quote(ExpectedSha256) +
             L",\"source_sha256\":" + (SourceSha256.empty() ? L"null" : mcpjson::Quote(SourceSha256)) +
             L",\"source_bytes\":" + (SourceSha256.empty() ? L"null" : std::to_wstring(SourceBytes)) +
             L",\"trace_opened\":" + (TraceOpened ? L"true" : L"false") +
             L",\"source_revalidated\":" + (!SourceRevalidated ? L"null" : *SourceRevalidated ? L"true" : L"false") +
             L",\"win32_status\":" + (Win32Status ? std::to_wstring(*Win32Status) : L"null") +
-            L",\"producer_authenticity\":\"unverified\"" + rotation + L",\"coverage\":" + coverage + L"}";
+            L",\"producer_authenticity\":\"unverified\"" + rotation + L",\"coverage\":" + coverage +
+            (PlatformJson ? L",\"platform\":" + *PlatformJson : L"") + L"}";
     }
 };
