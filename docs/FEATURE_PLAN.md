@@ -308,6 +308,14 @@ one policy load. It compares the recorded computer and timestamp with the
 original trace and retains the event when the trace cannot establish a match.
 [Archived policy loads](COMMAND_REFERENCE.md#compare-an-archived-code-integrity-policy-load-with-a-saved-etl)
 
+Boot signing evidence includes the WHQL requirement that Windows recorded
+in Code Integrity events 3084 and 3085. The reader attaches that setting to
+the saved trace when its recorded computer and boot interval match and the
+retained reports agree. It preserves conflicting records and leaves the
+setting unknown when attribution fails. Individual driver signatures and
+versions still need file-specific evidence.
+[WHQL boot reports](COMMAND_REFERENCE.md#read-the-whql-driver-signing-requirement-for-a-recorded-boot)
+
 ## Open engineering work
 
 ## Kernel investigation platform

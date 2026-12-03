@@ -189,6 +189,83 @@ namespace
         Check(!decode(change(L"0x0</Data>", L"0xC0000001</Data>")) && data.status == 0xc0000001, "nonzero status retained");
     }
 
+    void CheckWhql()
+    {
+        const std::wstring xml = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-CodeIntegrity' Guid='{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}'/>"
+            L"<EventID>3084</EventID><Version>0</Version><TimeCreated SystemTime='2024-02-29T12:00:00.0000001Z'/>"
+            L"<EventRecordID>5</EventRecordID><Channel>Microsoft-Windows-CodeIntegrity/Operational</Channel>"
+            L"<Computer>fixture.example</Computer></System><EventData><Data Name='Settings'>0x80008001</Data>"
+            L"<Data Name='Exemption'>255</Data></EventData></Event>";
+        auto edit = [&](const std::wstring& from, const std::wstring& to) {
+            auto s = xml;
+            return s.replace(s.find(from), from.size(), to);
+        };
+        etl_platform::WhqlValues fields;
+        auto decode = [&](const std::wstring& s) {
+            return etl_platform::DecodeWhqlXml(reinterpret_cast<const BYTE*>(s.data()), static_cast<UINT>(s.size() * sizeof(wchar_t)), 5, fields);
+        };
+        EVT_VARIANT v[2]{};
+        v[0].Type = EvtVarTypeHexInt32; v[0].UInt32Val = 0x80008001;
+        v[1].Type = EvtVarTypeByte; v[1].ByteVal = 255;
+        auto check = [&]() { return etl_platform::CheckWhqlProperties(fields, v, 2); };
+        for (unsigned id : {3084u, 3085u})
+        {
+            Check(!decode(edit(L"3084", std::to_wstring(id))) && fields.eventId == id && fields.Enforced() == (id == 3084) &&
+                fields.version == 0 && fields.time == 133536816000000001ull && fields.settings == 0x80008001 &&
+                fields.exemption == 255 && !check(), "WHQL ID determines state independently of both raw fields");
+        }
+        Check(etl_platform::CheckWhqlProperties(fields, v, 1) != nullptr, "missing typed WHQL field");
+        v[0].Type = EvtVarTypeUInt32; Check(check() != nullptr, "wrong native settings type");
+        v[0].Type = EvtVarTypeHexInt32; v[0].UInt32Val &= 0x7fffffff; Check(check() != nullptr, "lost WHQL high bit");
+        v[0].UInt32Val |= 0x80000000; --v[1].ByteVal; Check(check() != nullptr, "native exemption disagrees");
+        ++v[1].ByteVal; v[1].Type = EvtVarTypeSByte; Check(check() != nullptr, "signed variant in unsigned byte position");
+        auto reject = [&](const std::wstring& from, const std::wstring& to, const wchar_t* expected) {
+            const auto failure = decode(edit(from, to));
+            Check(failure && std::wstring(failure) == expected && !fields.time && fields.computer.empty(), "WHQL XML counterexample");
+        };
+        reject(L"3084", L"3099", L"unsupported_event_template");
+        reject(L">0</Version>", L">1</Version>", L"unsupported_event_template");
+        reject(L"/Operational", L"/Verbose", L"different_event_source");
+        reject(L"4ee76bd8", L"4ee76bd7", L"different_event_source");
+        reject(L">5</EventRecordID>", L">6</EventRecordID>", L"record_id_mismatch");
+        reject(L".0000001Z", L".00000011Z", L"event_metadata_incomplete");
+        reject(L"fixture.example", L"", L"event_metadata_incomplete");
+        reject(L"255", L"256", L"whql_fields_invalid");
+        reject(L"255", L"-1", L"whql_fields_invalid");
+        reject(L"0x80008001", L"0x100000000", L"whql_fields_invalid");
+        reject(L"Exemption", L"Other", L"unsupported_event_template");
+        reject(L"<Data Name='Exemption'>255</Data>", L"", L"unsupported_event_template");
+        reject(L"</EventData>", L"<Data Name='Settings'>0x1</Data></EventData>", L"ambiguous_event_fields");
+        reject(L"Name='Settings'", L"xmlns='urn:other' Name='Settings'", L"unsupported_event_template");
+        reject(L"255", L"<x/>255", L"nested_event_value");
+
+        using Scope = etl_platform::WhqlScope;
+        EVT_VARIANT meta[EvtSystemPropertyIdEND]{};
+        GUID ci = etl_platform::CiProvider, other{};
+        meta[EvtSystemProviderGuid].Type = EvtVarTypeGuid; meta[EvtSystemProviderGuid].GuidVal = &ci;
+        meta[EvtSystemProviderName].Type = EvtVarTypeString; meta[EvtSystemProviderName].StringVal = etl_platform::CiName;
+        meta[EvtSystemChannel].Type = EvtVarTypeString; meta[EvtSystemChannel].StringVal = etl_platform::CiChannel;
+        meta[EvtSystemComputer].Type = EvtVarTypeString; meta[EvtSystemComputer].StringVal = L"FIXTURE.EXAMPLE";
+        meta[EvtSystemTimeCreated].Type = EvtVarTypeFileTime;
+        auto scope = [&]() { return etl_platform::ClassifyWhqlCandidate(meta, EvtSystemPropertyIdEND, L"fixture.example", 100, 200); };
+        for (uint64_t time : {99u,100u,200u,201u})
+        {
+            meta[EvtSystemTimeCreated].FileTimeVal = time;
+            Check(scope() == (time >= 100 && time <= 200 ? Scope::InWindow : Scope::Other), "retained WHQL time bounds");
+        }
+        meta[EvtSystemTimeCreated].FileTimeVal = 150; meta[EvtSystemComputer].StringVal = L"fixture";
+        Check(scope() == Scope::Other, "similar computer on the same clock");
+        meta[EvtSystemComputer].StringVal = nullptr; Check(scope() == Scope::Unresolved, "missing computer in the window");
+        meta[EvtSystemComputer].StringVal = L"fixture.example"; meta[EvtSystemTimeCreated].FileTimeVal = UINT64_MAX;
+        Check(scope() == Scope::Unresolved, "unrepresentable time");
+        meta[EvtSystemTimeCreated].FileTimeVal = 150; meta[EvtSystemProviderGuid].GuidVal = &other;
+        Check(scope() == Scope::Unresolved, "partially matching provider");
+        meta[EvtSystemProviderName].StringVal = L"other"; Check(scope() == Scope::Other, "different provider");
+        meta[EvtSystemProviderGuid].GuidVal = &ci; Check(scope() == Scope::Unresolved, "matching GUID with another name");
+        meta[EvtSystemChannel].StringVal = L"System"; Check(scope() == Scope::Other, "different channel");
+    }
+
     void CheckBootWindow()
     {
         const std::wstring xml = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
@@ -375,6 +452,7 @@ int main()
         CheckChanges();
         CheckBootWindow();
         CheckPolicyLoad();
+        CheckWhql();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;
     }

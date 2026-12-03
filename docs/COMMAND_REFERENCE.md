@@ -1125,12 +1125,60 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Read the WHQL driver signing requirement for a recorded boot
+
+On current `main`, `--whql-evtx` reads the driver signing requirement that
+Windows recorded at boot. Event 3084 means Windows was enforcing WHQL driver
+signing for this boot. Event 3085 means enforcement was off. Select an
+original record from a local CodeIntegrity/Operational archive. Place the
+selection after any boot-event, kernel-build, CPU-vendor and policy-load
+options. Use the two digests from the case manifest. [Microsoft App Control event IDs](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations)
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$archive = (Get-Item -LiteralPath .\whql.evtx).FullName
+$etlPin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$whqlPin = (Get-Content -LiteralPath .\whql.evtx.sha256 -Raw).Trim()
+$event = Get-WinEvent -Path $archive -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-CodeIntegrity'] and (EventID=3084 or EventID=3085)]]" -MaxEvents 1
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $etlPin, '--platform',
+    '--whql-evtx', $archive, '--whql-sha256', $whqlPin, '--whql-record-id', [string]$event.RecordId)
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$p.source.whql_boot | Select-Object status, event_record_id, whql_enforced_for_trace_boot
+$p.source.whql_boot.recorded_event | Select-Object event_id, settings, exemption
+if ($p.source_evidence_sha256) { & $exe @request --check-platform $p.source_evidence_sha256 }
+```
+
+The v6 report keeps the selected event's UTC FILETIME, unsigned 32-bit
+`settings` and one-byte `exemption`. The event ID supplies its reported state.
+The reader checks the Windows event's typed properties against its XML.
+Attribution to the trace requires a matching original computer name, an
+event time from the recorded boot through the end of the trace (inclusive),
+consistent header and CPU rows, and complete trace coverage.
+`recorded_time_relation` distinguishes a report before capture from one
+during capture. Raw computer names stay private.
+
+The reader examines both event IDs in the supplied archive. It returns
+`whql_enforced_for_trace_boot` as `true` or `false` only when it sees the
+selected record again and every relevant saved report agrees. A contradiction,
+ambiguous record, or incomplete scan leaves that value `null`. The report
+retains counts, the first opposing event and the first unresolved record
+when available. Enumeration stops after 4,096 candidates or a 15-second
+deadline. A verified archive can produce a replayable partial result (exit
+1). A failed input digest leaves the combined receipt unavailable.
+
+The comparison covers records retained in the supplied archive. Gaps in the
+archive, clock changes and reused computer names limit what can be attributed
+to a boot. Establishing an individual driver's signature, signer or file
+version requires separate evidence. [WHQL boot report validation](VALIDATION.md#archived-whql-boot-signing-requirements)
+
 ### Compare an archived Code Integrity policy load with a saved ETL
 
 On current `main`, `--ci-policy-evtx` selects one App Control event by its
 original record ID in a local CodeIntegrity/Operational archive. Supply the
 ETL and EVTX digests from the case manifest. Place the policy selection after
-any boot-event, kernel-build or CPU-vendor options and before `--check-platform`.
+any boot-event, kernel-build or CPU-vendor options and before an optional
+WHQL event selection or `--check-platform`.
 
 ```powershell
 $exe = '.\x64\Release\KnLiveDbg.exe'

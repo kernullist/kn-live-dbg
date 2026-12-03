@@ -79,7 +79,8 @@ namespace
     enum Field { None, Provider, Time, Id, Version, RecordId, Channel, Length, Raw,
         StopCode, Parameter1, Parameter2, Parameter3, Parameter4, OldTime, NewTime, StartTime, Computer, ReportGuid, EventName,
         OsMajor, OsMinor, OsBuild, OsRevision, PolicyNameLength, PolicyName, PolicyIdLength, PolicyId,
-        PolicyType, PolicyGuid, PolicyStatus, PolicyOptions, PolicyHashSize, PolicyHash, PolicyOptionsV2, Count };
+        PolicyType, PolicyGuid, PolicyStatus, PolicyOptions, PolicyHashSize, PolicyHash, PolicyOptionsV2,
+        WhqlSettings, WhqlExemption, Count };
 
     constexpr View PolicyNames[] = {L"PolicyNameLength", L"PolicyNameBuffer", L"PolicyIdLength", L"PolicyIdBuffer",
         L"TypeOfPolicy", L"PolicyGUID", L"Status", L"Options", L"PolicyHashSize", L"PolicyHash", L"OptionsV2"};
@@ -104,7 +105,7 @@ namespace
 
     struct Event
     {
-        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, WerSystem, WerApplication };
+        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, Whql, WerSystem, WerApplication };
         Kind kind = Kind::Whea;
         bool readComputer = false;
         Group group = Group::Other;
@@ -151,7 +152,8 @@ namespace
             }
             if (depth > 2) { return field == None || Reject(L"nested_event_value"); }
             field = None;
-            if (kind == Kind::CiPolicy && group == Group::Data && (!namespaced || name != L"Data"))
+            const bool strictCi = kind == Kind::CiPolicy || kind == Kind::Whql;
+            if (strictCi && group == Group::Data && (!namespaced || name != L"Data"))
             { return Reject(L"unsupported_event_template"); }
             if (!namespaced) { return true; }
             if (group == Group::System)
@@ -200,6 +202,12 @@ namespace
                         if (it == last) { return Reject(L"unsupported_event_template"); }
                         field = static_cast<Field>(PolicyNameLength + (it - std::begin(PolicyNames)));
                     }
+                    else if (kind == Kind::Whql)
+                    {
+                        if (key == L"Settings") { field = WhqlSettings; }
+                        else if (key == L"Exemption") { field = WhqlExemption; }
+                        else { return Reject(L"unsupported_event_template"); }
+                    }
                     else if (kind == Kind::WerSystem)
                     {
                         if (key == L"param1") { field = StopCode; }
@@ -215,7 +223,7 @@ namespace
                     else if (key == L"RawData") { field = Raw; }
                     else if (key == L"Length") { field = Length; }
                 }
-                else if (kind == Kind::CiPolicy) { return Reject(L"unsupported_event_template"); }
+                else if (strictCi) { return Reject(L"unsupported_event_template"); }
             }
             if (field == None) { return true; }
             if (seen[field]) { return Reject(L"ambiguous_event_fields"); }
@@ -561,30 +569,44 @@ const wchar_t* etl_platform::DecodeBootRevisionXml(const BYTE* xml, UINT size, u
     return nullptr;
 }
 
+namespace
+{
+    template<class Fields>
+    const wchar_t* ReadCiIdentity(const BYTE* xml, UINT size, uint64_t record, Event& event, Fields& fields)
+    {
+        event.readComputer = true;
+        if (!Parse(xml, size, event)) { return event.status; }
+        const auto meta = event.Metadata(etl_platform::CiName, L"{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}", etl_platform::CiChannel);
+        if (!meta) { return event.status; }
+        if (meta->recordId != record) { return L"record_id_mismatch"; }
+        fields.eventId = static_cast<unsigned>(meta->id);
+        fields.version = static_cast<unsigned>(meta->version);
+        if (!Fields::Supports(fields.eventId, fields.version)) { return L"unsupported_event_template"; }
+        fields.time = meta->fileTime.value_or(0);
+        fields.computer = std::move(event.text[Computer]);
+        return nullptr;
+    }
+
+    bool HasCiClockAndComputer(const etl_platform::CiEventIdentity& fields)
+    {
+        return fields.time && fields.time <= INT64_MAX && !fields.computer.empty() && fields.computer.size() <= 255;
+    }
+}
+
 const wchar_t* etl_platform::DecodeCiPolicyXml(const BYTE* xml, UINT size, uint64_t record, CiPolicyXml& fields)
 {
     fields = {};
     Event event;
     event.kind = Event::Kind::CiPolicy;
-    event.readComputer = true;
-    if (!Parse(xml, size, event)) { return event.status; }
-    const auto meta = event.Metadata(L"Microsoft-Windows-CodeIntegrity", L"{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}",
-        L"Microsoft-Windows-CodeIntegrity/Operational");
-    if (!meta) { return event.status; }
-    if (meta->recordId != record) { return L"record_id_mismatch"; }
-    if (meta->id != 3099 || meta->version > 2) { return L"unsupported_event_template"; }
+    CiPolicyXml data;
+    if (auto failure = ReadCiIdentity(xml, size, record, event, data)) { return failure; }
     for (unsigned field = PolicyNameLength; field <= PolicyOptionsV2; ++field)
     {
-        const bool required = field == PolicyType ? meta->version == 0 : field == PolicyGuid ? meta->version >= 1 :
-            field == PolicyOptionsV2 ? meta->version == 2 : true;
+        const bool required = field == PolicyType ? data.version == 0 : field == PolicyGuid ? data.version >= 1 :
+            field == PolicyOptionsV2 ? data.version == 2 : true;
         if (event.seen[field] != required) { return L"unsupported_event_template"; }
     }
-    CiPolicyXml data;
-    data.version = static_cast<unsigned>(meta->version);
-    data.computer = event.text[Computer];
-    if (!meta->fileTime || !*meta->fileTime || *meta->fileTime > INT64_MAX || data.computer.empty() || data.computer.size() > 255)
-    { return L"event_metadata_incomplete"; }
-    data.time = *meta->fileTime;
+    if (!HasCiClockAndComputer(data)) { return L"event_metadata_incomplete"; }
     data.name = std::move(event.text[PolicyName]);
     data.id = std::move(event.text[PolicyId]);
     const auto status = WerHex(event.text[PolicyStatus], true, 8), options = WerHex(event.text[PolicyOptions], true, 8);
@@ -648,6 +670,52 @@ const wchar_t* etl_platform::CheckCiPolicyProperties(const CiPolicyXml& fields, 
         if (Nibble(fields.hash[2 * i]) != (b >> 4) || Nibble(fields.hash[2 * i + 1]) != (b & 15)) { return L"event_fields_disagree"; }
     }
     return nullptr;
+}
+
+const wchar_t* etl_platform::DecodeWhqlXml(const BYTE* xml, UINT size, uint64_t record, WhqlValues& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::Whql;
+    WhqlValues data;
+    if (auto failure = ReadCiIdentity(xml, size, record, event, data)) { return failure; }
+    if (!HasCiClockAndComputer(data)) { return L"event_metadata_incomplete"; }
+    if (!event.seen[WhqlSettings] || !event.seen[WhqlExemption]) { return L"unsupported_event_template"; }
+    const auto settings = WerHex(event.text[WhqlSettings], true, 8);
+    const auto exemption = Decimal(event.text[WhqlExemption], UINT8_MAX);
+    if (!settings || !exemption) { return L"whql_fields_invalid"; }
+    data.settings = static_cast<DWORD>(*settings);
+    data.exemption = static_cast<BYTE>(*exemption);
+    fields = std::move(data);
+    return nullptr;
+}
+
+const wchar_t* etl_platform::CheckWhqlProperties(const WhqlValues& fields, const EVT_VARIANT* v, DWORD count)
+{
+    if (!v || count != 2 || !WhqlValues::Supports(fields.eventId, fields.version) ||
+        v[0].Type != EvtVarTypeHexInt32 || v[1].Type != EvtVarTypeByte) { return L"unsupported_event_template"; }
+    return v[0].UInt32Val == fields.settings && v[1].ByteVal == fields.exemption ? nullptr : L"event_fields_disagree";
+}
+
+etl_platform::WhqlScope etl_platform::ClassifyWhqlCandidate(const EVT_VARIANT* meta, DWORD count,
+    const std::wstring& computer, uint64_t boot, uint64_t end)
+{
+    if (!meta || count != EvtSystemPropertyIdEND || !boot || end < boot || computer.empty()) { return WhqlScope::Unresolved; }
+    const auto text = [&](unsigned i) -> View {
+        return meta[i].Type == EvtVarTypeString && meta[i].StringVal ? meta[i].StringVal : L"";
+    };
+    const auto channel = text(EvtSystemChannel), name = text(EvtSystemProviderName), host = text(EvtSystemComputer);
+    const auto& guid = meta[EvtSystemProviderGuid];
+    const bool haveGuid = guid.Type == EvtVarTypeGuid && guid.GuidVal;
+    const bool ciGuid = haveGuid && IsEqualGUID(*guid.GuidVal, CiProvider);
+    const auto& clock = meta[EvtSystemTimeCreated];
+    const bool haveTime = clock.Type == EvtVarTypeFileTime && clock.FileTimeVal && clock.FileTimeVal <= INT64_MAX;
+    const auto comparison = host.empty() ? 0 : CompareStringOrdinal(host.data(), -1, computer.c_str(), -1, TRUE);
+    if ((!channel.empty() && channel != CiChannel) || (!name.empty() && name != CiName && haveGuid && !ciGuid) ||
+        (haveTime && (clock.FileTimeVal < boot || clock.FileTimeVal > end)) ||
+        comparison == CSTR_LESS_THAN || comparison == CSTR_GREATER_THAN) { return WhqlScope::Other; }
+    return channel == CiChannel && name == CiName && ciGuid && haveTime && comparison == CSTR_EQUAL ?
+        WhqlScope::InWindow : WhqlScope::Unresolved;
 }
 
 std::wstring WheaEventComparison::Hypothesis() const

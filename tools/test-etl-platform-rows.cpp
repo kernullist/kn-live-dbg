@@ -259,16 +259,20 @@ namespace
         }
     }
 
-    void BootCases(bool policy = false)
+    enum class BootCaseKind { Revision, Policy, Whql };
+    void BootCases(BootCaseKind kind = BootCaseKind::Revision)
     {
         std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
             L"wrong_build", L"wrong_minor", L"mixed_hosts", L"other_logger", L"loss", L"duplicate", L"api_time",
             L"unterminated", L"skipped", L"private_header", L"rotation", L"width32"};
-        if (policy)
+        if (kind != BootCaseKind::Revision)
         {
             names = {L"match", L"at_boot", L"before_boot", L"at_start", L"at_end", L"after_end", L"end_disagrees", L"reversed",
-                L"nonzero", L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
+                L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
                 L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
+            if (kind == BootCaseKind::Policy) { names.push_back(L"nonzero"); }
+            else { names.insert(names.end(), {L"enforced", L"two_agree", L"opposite_first", L"opposite_last", L"opposite_partial",
+                L"unclassified", L"no_anchor", L"changed_anchor", L"exact_limit", L"over_limit", L"deadline", L"no_history"}); }
         }
         for (const auto& name : names)
         {
@@ -326,7 +330,9 @@ namespace
             if (name == L"loss") { ++coverage.EventsLost; }
             if (name == L"rotation") { coverage.LogMode = EVENT_TRACE_FILE_MODE_NEWFILE; }
             bool complete = false;
-            if (policy)
+            const uint64_t eventTime = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
+                name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
+            if (kind == BootCaseKind::Policy)
             {
                 etl_platform::CiPolicyEvent row;
                 row.pinnedAndStable = true; row.record = 22; row.status = L"read";
@@ -334,9 +340,41 @@ namespace
                 fields.computer = ev.values->computer;
                 fields.version = 2; fields.options = 0x80000001; fields.optionsV2 = 0; fields.hash = L"0080ff";
                 fields.status = name == L"nonzero" ? 0xc0000001 : 0;
-                fields.time = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
-                    name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
+                fields.time = eventTime;
                 std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, &row) << L'\n';
+            }
+            else if (kind == BootCaseKind::Whql)
+            {
+                etl_platform::WhqlEvent row;
+                row.pinnedAndStable = true; row.record = 22; row.status = L"read";
+                auto& fields = row.values.emplace();
+                fields.eventId = name == L"enforced" || name == L"opposite_last" ? 3084 : 3085;
+                fields.computer = ev.values->computer; fields.time = eventTime;
+                fields.settings = 0x80000001; fields.exemption = 255;
+                if (name != L"no_history" && scan.bootTrace->BoundsMatch(api) && fields.time >= 100 && fields.time <= 1000)
+                {
+                    auto& history = row.history.emplace();
+                    auto other = fields;
+                    other.eventId = fields.Enforced() ? 3085 : 3084; other.time = 600;
+                    auto observe = [&](uint64_t record, const etl_platform::WhqlValues& v) {
+                        history.TakeCandidate();
+                        history.Observe(record, v, row.record, fields);
+                    };
+                    if (name == L"opposite_first") { observe(21, other); }
+                    if (name == L"changed_anchor") { observe(22, other); }
+                    else if (name != L"no_anchor") { observe(22, fields); }
+                    if (name == L"opposite_last" || name == L"opposite_partial") { observe(24, other); }
+                    if (name == L"two_agree") { other.eventId = fields.eventId; other.settings = 0; observe(24, other); }
+                    if (name == L"unclassified") { history.TakeCandidate(); history.Unresolved(23, L"unsupported_event_template"); }
+                    if (name == L"exact_limit" || name == L"over_limit")
+                    {
+                        while (history.examined < history.MaxCandidates) { history.TakeCandidate(); }
+                        if (name == L"over_limit") { history.TakeCandidate(); }
+                    }
+                    if (name == L"deadline" || name == L"opposite_partial") { history.failure = L"deadline_reached"; }
+                    history.exhausted = !history.failure;
+                }
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, nullptr, &row) << L'\n';
             }
             else { std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, &ev) << L'\n'; }
         }
@@ -349,7 +387,8 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-cases") { VendorCases(true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
-    if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(true); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--whql-cases") { BootCases(BootCaseKind::Whql); return 0; }
     Cursor cursor;
     const bool bootOracle = argc == 3 && std::wstring(argv[1]) == L"--boot-rows";
     cursor.policyWindow = argc == 3 && std::wstring(argv[1]) == L"--policy-rows";

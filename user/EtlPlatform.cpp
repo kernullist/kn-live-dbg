@@ -288,43 +288,135 @@ namespace etl_platform
             (bound ? std::to_wstring(observed->revision) : L"null") + L"}";
     }
 
-    std::wstring BootTrace::ComparePolicy(const CiPolicyEvent& event, const TRACE_LOGFILE_HEADER& api,
-        bool covered, bool cpuConsistent, bool& matched) const
+    bool BootTrace::BoundsMatch(const TRACE_LOGFILE_HEADER& api) const
     {
-        const bool headerOk = HeaderMatches(api) && api.EndTime.QuadPart > 0 && traceStart <= traceEnd &&
+        return HeaderMatches(api) && api.EndTime.QuadPart > 0 && traceStart <= traceEnd &&
             traceEnd == static_cast<uint64_t>(api.EndTime.QuadPart);
+    }
+
+    static std::wstring NumberOrNull(std::optional<DWORD> n) { return n ? std::to_wstring(*n) : L"null"; }
+    static std::wstring Ticks(uint64_t t) { return Quote(std::to_wstring(t)); }
+
+    struct CiLink
+    {
+        const wchar_t* issue;
+        std::wstring evidence;
+    };
+
+    static CiLink LinkCiEvent(const BootTrace& trace, const CiEventIdentity* v, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent)
+    {
+        const bool headerOk = trace.BoundsMatch(api);
+        const auto& headers = trace.headers;
+        const auto& computers = trace.computers;
         const bool computerOk = headerOk && cpuConsistent && computers.Consistent() && computers.first.logger == headers.first.logger &&
-            !((computers.first.flags ^ headers.first.flags) & PointerFlags) && !computerWidthIssue.ordinal;
-        const auto* v = event.values ? &*event.values : nullptr;
+            !((computers.first.flags ^ headers.first.flags) & PointerFlags) && !trace.computerWidthIssue.ordinal;
         const bool same = computerOk && v && CompareStringOrdinal(computers.values.c_str(), -1, v->computer.c_str(), -1, TRUE) == CSTR_EQUAL;
-        const auto relation = !v || !headerOk ? nullptr : v->time < bootTime ? L"before_recorded_boot" :
-            v->time < traceStart ? L"between_boot_and_trace_start" : v->time <= traceEnd ? L"within_trace" : L"after_trace_end";
-        const bool inWindow = v && headerOk && v->time >= bootTime && v->time <= traceEnd;
-        matched = event.pinnedAndStable && v && !v->status && same && covered && inWindow;
-        const auto status = !event.pinnedAndStable || !v ? event.status : v->status ? L"nonzero_policy_status" :
-            !headerOk ? L"etl_time_bounds_unqualified" : !computerOk ? L"etl_computer_unqualified" :
+        const auto relation = !v || !headerOk ? nullptr : v->time < trace.bootTime ? L"before_recorded_boot" :
+            v->time < trace.traceStart ? L"between_boot_and_trace_start" : v->time <= trace.traceEnd ? L"within_trace" : L"after_trace_end";
+        const bool inWindow = v && headerOk && v->time >= trace.bootTime && v->time <= trace.traceEnd;
+        const auto issue = !headerOk ? L"etl_time_bounds_unqualified" : !computerOk ? L"etl_computer_unqualified" :
             !same ? L"recorded_computer_mismatch" : !inWindow ? L"outside_recorded_boot_to_trace_end" :
-            !covered ? L"etl_coverage_incomplete" : L"matched_recorded_computer_and_time";
-        const auto number = [](std::optional<DWORD> n) { return n ? std::to_wstring(*n) : std::wstring(L"null"); };
-        const auto ticks = [](uint64_t t) { return Quote(std::to_wstring(t)); };
-        const auto fields = v ? L"{\"provider_guid\":\"4ee76bd8-3cf4-44a0-a0ac-3937643e37a3\","
-            L"\"channel\":\"Microsoft-Windows-CodeIntegrity/Operational\",\"event_id\":3099,\"version\":" + std::to_wstring(v->version) +
-            L",\"time_created_filetime\":" + ticks(v->time) + L",\"status_code\":" + std::to_wstring(v->status) +
-            L",\"type_of_policy\":" + number(v->type) + L",\"policy_guid\":" + (v->guid.empty() ? L"null" : Quote(v->guid)) +
-            L",\"options\":" + std::to_wstring(v->options) + L",\"options_v2\":" + number(v->optionsV2) +
-            L",\"policy_hash_bytes\":" + std::to_wstring(v->hash.size() / 2) + L",\"policy_hash_hex\":" + Quote(v->hash) + L"}" : L"null";
-        return L"{\"schema\":\"kn.etl_ci_policy_load.v1\",\"status\":" + Quote(status) +
+            !covered ? L"etl_coverage_incomplete" : nullptr;
+        return {issue, L",\"boot_header_record\":" + headers.first.Json() + L",\"header_issue\":" + headers.issue.Json() +
+            L",\"computer_record\":" + computers.first.Json() + L",\"computer_issue\":" +
+            (computers.issue.ordinal ? computers.issue.Json() : trace.computerWidthIssue.Json()) +
+            L",\"recorded_time_bounds\":" + (headerOk ? L"{\"boot_filetime\":" + Ticks(trace.bootTime) +
+                L",\"start_filetime\":" + Ticks(trace.traceStart) + L",\"end_filetime\":" + Ticks(trace.traceEnd) + L"}" : L"null") +
+            L",\"same_recorded_computer\":" + (computerOk && v ? Boolean(same) : L"null") + L",\"recorded_time_relation\":" +
+            (relation ? Quote(relation) : L"null")};
+    }
+
+    static std::wstring CiReportPrefix(const ArchivedEventSource& event, const wchar_t* schema, const wchar_t* status,
+        const std::wstring& fields, const CiLink& link)
+    {
+        return L"{\"schema\":" + Quote(schema) + L",\"status\":" + Quote(status) +
             L",\"expected_evtx_sha256\":" + Quote(event.expected) + L",\"evtx_sha256\":" + (event.digest.empty() ? L"null" : Quote(event.digest)) +
             L",\"evtx_bytes\":" + (event.digest.empty() ? L"null" : std::to_wstring(event.bytes)) + L",\"event_record_id\":" +
             Quote(std::to_wstring(event.record)) + L",\"evtx_pin_revalidated\":" + Boolean(event.pinnedAndStable) + L",\"event_status\":" + Quote(event.status) +
-            L",\"event_win32_status\":" + number(event.error) + L",\"recorded_event\":" + fields +
-            L",\"boot_header_record\":" + headers.first.Json() + L",\"header_issue\":" + headers.issue.Json() +
-            L",\"computer_record\":" + computers.first.Json() + L",\"computer_issue\":" +
-            (computers.issue.ordinal ? computers.issue.Json() : computerWidthIssue.Json()) +
-            L",\"recorded_time_bounds\":" + (headerOk ? L"{\"boot_filetime\":" + ticks(bootTime) +
-                L",\"start_filetime\":" + ticks(traceStart) + L",\"end_filetime\":" + ticks(traceEnd) + L"}" : L"null") +
-            L",\"same_recorded_computer\":" + (computerOk && v ? Boolean(same) : L"null") + L",\"recorded_time_relation\":" +
-            (relation ? Quote(relation) : L"null") + L"}";
+            L",\"event_win32_status\":" + NumberOrNull(event.error) + L",\"recorded_event\":" + fields + link.evidence;
+    }
+
+    std::wstring BootTrace::ComparePolicy(const CiPolicyEvent& event, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& matched) const
+    {
+        const auto* v = event.values ? &*event.values : nullptr;
+        const auto link = LinkCiEvent(*this, v, api, covered, cpuConsistent);
+        matched = event.pinnedAndStable && v && !v->status && !link.issue;
+        const auto status = !event.pinnedAndStable || !v ? event.status : v->status ? L"nonzero_policy_status" :
+            link.issue ? link.issue : L"matched_recorded_computer_and_time";
+        const auto fields = v ? L"{\"provider_guid\":\"4ee76bd8-3cf4-44a0-a0ac-3937643e37a3\","
+            L"\"channel\":\"Microsoft-Windows-CodeIntegrity/Operational\",\"event_id\":3099,\"version\":" + std::to_wstring(v->version) +
+            L",\"time_created_filetime\":" + Ticks(v->time) + L",\"status_code\":" + std::to_wstring(v->status) +
+            L",\"type_of_policy\":" + NumberOrNull(v->type) + L",\"policy_guid\":" + (v->guid.empty() ? L"null" : Quote(v->guid)) +
+            L",\"options\":" + std::to_wstring(v->options) + L",\"options_v2\":" + NumberOrNull(v->optionsV2) +
+            L",\"policy_hash_bytes\":" + std::to_wstring(v->hash.size() / 2) + L",\"policy_hash_hex\":" + Quote(v->hash) + L"}" : L"null";
+        return CiReportPrefix(event, L"kn.etl_ci_policy_load.v1", status, fields, link) + L"}";
+    }
+
+    bool WhqlHistory::TakeCandidate()
+    {
+        if (examined == MaxCandidates) { failure = L"candidate_limit"; return false; }
+        ++examined;
+        return true;
+    }
+
+    void WhqlHistory::Unresolved(uint64_t record, const wchar_t* reason)
+    {
+        if (!unresolved) { firstUnresolved = record; firstUnresolvedReason = reason; }
+        ++unresolved;
+    }
+
+    void WhqlHistory::Observe(uint64_t record, const WhqlValues& value, uint64_t anchor, const WhqlValues& selected)
+    {
+        if (record == anchor)
+        {
+            if (value.eventId != selected.eventId || value.time != selected.time || value.settings != selected.settings ||
+                value.exemption != selected.exemption || value.computer != selected.computer)
+            { Unresolved(record, L"selected_record_disagrees"); return; }
+            sawAnchor = true;
+        }
+        if (value.Enforced()) { ++enforcing; } else { ++notEnforcing; }
+        if (!firstOpposite && value.Enforced() != selected.Enforced()) { firstOpposite = record; oppositeValues = value; }
+    }
+
+    const wchar_t* WhqlHistory::Status() const
+    {
+        if (firstOpposite) { return L"conflicting_saved_reports"; }
+        if (failure || !exhausted) { return L"saved_report_scan_incomplete"; }
+        if (unresolved) { return L"unclassified_saved_reports"; }
+        return sawAnchor ? L"consistent_saved_reports" : L"selected_report_not_seen";
+    }
+
+    static std::wstring WhqlFields(const WhqlValues& v)
+    {
+        return L"{\"provider_guid\":\"4ee76bd8-3cf4-44a0-a0ac-3937643e37a3\","
+            L"\"channel\":\"Microsoft-Windows-CodeIntegrity/Operational\",\"event_id\":" + std::to_wstring(v.eventId) +
+            L",\"version\":" + std::to_wstring(v.version) + L",\"time_created_filetime\":" + Ticks(v.time) +
+            L",\"settings\":" + std::to_wstring(v.settings) + L",\"exemption\":" + std::to_wstring(v.exemption) +
+            L",\"reported_whql_enforced\":" + Boolean(v.Enforced()) + L"}";
+    }
+
+    std::wstring BootTrace::CompareWhql(const WhqlEvent& event, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& matched) const
+    {
+        const auto* v = event.values ? &*event.values : nullptr;
+        const auto* h = v && event.pinnedAndStable && event.history ? &*event.history : nullptr;
+        const auto link = LinkCiEvent(*this, v, api, covered, cpuConsistent);
+        matched = h && !link.issue && h->Agrees();
+        const auto status = !v || !event.pinnedAndStable ? event.status : link.issue ? link.issue :
+            !h ? L"saved_reports_unavailable" : !h->Agrees() ? h->Status() : L"matched_recorded_boot_window";
+        const auto history = h ? L"{\"status\":" + Quote(h->Status()) + L",\"candidates_examined\":" + std::to_wstring(h->examined) +
+            L",\"enumeration_complete\":" + Boolean(h->exhausted) + L",\"selected_record_seen\":" + Boolean(h->sawAnchor) +
+            L",\"enforcing_reports\":" + std::to_wstring(h->enforcing) + L",\"non_enforcing_reports\":" + std::to_wstring(h->notEnforcing) +
+            L",\"unresolved_reports\":" + std::to_wstring(h->unresolved) + L",\"first_opposite_record_id\":" +
+            (h->firstOpposite ? Quote(std::to_wstring(h->firstOpposite)) : L"null") + L",\"first_opposite_event\":" +
+            (h->oppositeValues ? WhqlFields(*h->oppositeValues) : L"null") + L",\"first_unresolved_record_id\":" +
+            (h->firstUnresolved ? Quote(std::to_wstring(h->firstUnresolved)) : L"null") + L",\"first_unresolved_reason\":" +
+            (h->firstUnresolvedReason ? Quote(h->firstUnresolvedReason) : L"null") + L",\"scan_failure\":" +
+            (h->failure ? Quote(h->failure) : L"null") + L",\"win32_status\":" + NumberOrNull(h->error) + L"}" : L"null";
+        return CiReportPrefix(event, L"kn.etl_whql_boot.v1", status, v ? WhqlFields(*v) : L"null", link) + L",\"retained_boot_reports\":" + history +
+            L",\"whql_enforced_for_trace_boot\":" + (matched ? Boolean(v->Enforced()) : L"null") + L"}";
     }
 
     void Scan::Observe(const EVENT_RECORD& e, ULONG ordinal)
@@ -451,7 +543,7 @@ namespace etl_platform
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const KernelResult* kernel,
-        const CiPolicyEvent* policy) const
+        const CiPolicyEvent* policy, const WhqlEvent* whql) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -487,6 +579,14 @@ namespace etl_platform
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
             complete = complete && matched;
         }
+        std::wstring whqlBoot;
+        if (whql && bootTrace)
+        {
+            bool matched = false;
+            whqlBoot = L",\"whql_boot\":" + bootTrace->CompareWhql(*whql, api, origin.covered,
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
+            complete = complete && matched;
+        }
         std::wstring vendor;
         if (processorVendors)
         {
@@ -507,12 +607,13 @@ namespace etl_platform
             L"\"active_paging_mode\",\"kernel_image_hash\"," +
             (kernel ? L"\"captured_pdb_bytes\"," : L"\"pdb_identity\",") +
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision +
-            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + vendor + policyLoad + L"}";
+            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + vendor + policyLoad + whqlBoot + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" : cpuVendor ? L"{\"schema\":\"kn.etl_platform.v4\"" :
+        return std::wstring(whqlSelection ? L"{\"schema\":\"kn.etl_platform.v6\"" : policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" :
+            cpuVendor ? L"{\"schema\":\"kn.etl_platform.v4\"" :
             kernelSelection ? L"{\"schema\":\"kn.etl_platform.v3\"" :
             bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +
             L",\"source\":" + (source.empty() ? L"null" : source) +

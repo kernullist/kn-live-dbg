@@ -7,6 +7,18 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Archived WHQL boot signing requirements
+
+`tools/test-etl-whql.py` compares each selected CodeIntegrity/Operational
+record with Get-WinEvent's typed fields and XML. Windows TDH supplies the
+original ETL header times and computer row. The `etl-whql` workload runs the
+same comparison against its own WPR trace on Windows Server. It also replays
+the source receipt and checks malformed selections, conflicting saved reports,
+incomplete enumeration and output handles that alias input files.
+The public-content checks cover original Code Integrity XML and detached
+record IDs in renamed UTF-8 and UTF-16 excerpts.
+[Command and output](COMMAND_REFERENCE.md#read-the-whql-driver-signing-requirement-for-a-recorded-boot)
+
 ## Archived Code Integrity policy loads
 
 `tools/test-etl-ci-policy.py` reads selected events from an archived

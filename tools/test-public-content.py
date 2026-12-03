@@ -805,6 +805,17 @@ class PublicContentTests(unittest.TestCase):
         partial_path = '<Data Name="param2">' + "C:" + "\\" + "a" * 300
         self.assertIn("private-reboot-event", {f["rule"] for f in AUDIT.inspect("cut.txt", partial_path.encode())})
 
+    def test_code_integrity_export(self):
+        name = "Microsoft-Windows-CodeIntegrity"
+        guid = "{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}"
+        for enc in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            for attr in (f"Name='{name}'", f'Guid="{guid.upper()}"'):
+                fragment = "log\n<e:Event><e:System><e:Provider " + attr + "/>"
+                self.assertIn("private-code-integrity-event", {f["rule"] for f in AUDIT.inspect("excerpt.txt", fragment.encode(enc))})
+        for sample in ("Use the " + name + " provider.", f'<Event><System><Provider Name="{name}-Test"/></System></Event>',
+                       json.dumps({"settings": 1, "exemption": 0})):
+            self.assertFalse(AUDIT.inspect("guide.md", sample.encode()))
+
     def test_whea_export_and_event_comparison(self):
         name = "Microsoft-Windows-WHEA-Logger"
         guid = "{c26c4f3c-3f66-4e99-8f8a-39405cfed220}"
@@ -1455,6 +1466,10 @@ class PublicContentTests(unittest.TestCase):
                         dict(schema="kn.etl_platform.v4"), dict(schema="kn.etl_cpu_vendor.v1"), dict(common_vendor_id=None), dict(vendor_evidence={}),
                         dict(schema="kn.etl_platform.v5"), dict(schema="kn.etl_ci_policy_load.v1"), dict(ci_policy_load={}),
                         dict(policy_guid=None), dict(policy_hash_hex="00ff"), dict(recorded_time_relation=None),
+                        dict(schema="kn.etl_platform.v6"), dict(schema="kn.etl_whql_boot.v1"), dict(whql_boot={}),
+                        dict(reported_whql_enforced=False), dict(retained_boot_reports={}), dict(first_opposite_event=None),
+                        dict(whql_enforced_for_trace_boot=None), dict(enforcing_reports=1), dict(non_enforcing_reports=0),
+                        dict(first_opposite_record_id="23"), dict(first_unresolved_record_id="24"), dict(first_unresolved_reason="missing"),
                         dict(capture_time_pdb_sha256=None), dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
                         dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
                 for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):
