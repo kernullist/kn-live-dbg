@@ -831,6 +831,20 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-runtime-probe", {f["rule"] for f in AUDIT.inspect("report.txt", json.dumps(obj).encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", b"Match an archived Kernel-Boot VBS policy to its boot."))
 
+    def test_boot_configuration_audits(self):
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            for identity in ("Name='Microsoft-Windows-Security-Auditing'", 'Guid="{54849625-5478-4994-A5BA-3E3B0328C30D}"'):
+                xml = "<e:Event><e:System><e:Provider " + identity + "/>"
+                self.assertIn("private-security-audit-event", {f["rule"] for f in AUDIT.inspect("audit.txt", xml.encode(encoding))})
+            for name in ("KernelDebug", "HypervisorLoadOptions", "TestSigning", "SubjectUserName"):
+                xml = "<e:Data Name='" + name + "'>" + "%%1843"
+                self.assertIn("private-security-audit-event", {f["rule"] for f in AUDIT.inspect("field.txt", xml.encode(encoding))})
+            for report in (dict(schema="kn.etl_platform.v13"), dict(schema="kn.etl_boot_configuration.v1"),
+                           dict(kernel_debugger_attached_at_event=None), dict(KernelDebug=dict(message_id=1843, value=False))):
+                self.assertIn("private-runtime-probe", {f["rule"] for f in AUDIT.inspect("fragment.txt", json.dumps(report).encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read Security event 4826 and the KernelDebug setting."))
+        self.assertFalse(AUDIT.inspect("example.json", b'{"message_id":42,"value":false}'))
+
     def test_wininit_event_exports(self):
         for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
             for identity in ("Name='Microsoft-Windows-Wininit'", 'Guid="{206F6DEA-D3C5-4D10-BC72-989F03C8B84B}"'):

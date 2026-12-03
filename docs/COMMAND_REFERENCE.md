@@ -1695,6 +1695,49 @@ require separate observations. Wininit evidence can be selected in the same
 command to inspect the Credential Guard configuration and startup records.
 [Validation](VALIDATION.md#vbs-policy-in-the-recorded-windows-boot)
 
+### Read boot configuration settings from a Security audit
+
+On current `main`, select Windows Security event 4826 version 0 by its
+original EventRecordID. Supply the ETL and Security EVTX with their
+whole-file SHA-256 values. When combining platform sources, place the
+three `--bcd-` options after the other source selections and before
+`--check-platform`.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$audit = (Get-Item -LiteralPath .\security.evtx).FullName
+$request = @('--capabilities', '--probe-etl', $etl,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--bcd-evtx', $audit, '--bcd-sha256', (Get-Content -LiteralPath .\security.evtx.sha256 -Raw).Trim(),
+    '--bcd-record-id', (Get-Content -LiteralPath .\security.bcd.record -Raw).Trim())
+$platform = (& $exe @request | ConvertFrom-Json).probe.platform
+$bcd = $platform.source.boot_configuration_audit
+$bcd.recorded_event.settings | Select-Object KernelDebug, TestSigning, VsmLaunchType, HypervisorLaunchType
+$bcd.matched_to_trace_window
+if ($platform.source_evidence_sha256) {
+    (& $exe @request --check-platform $platform.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The v13 report gives the original XML digest and ten settings under
+`boot_configuration_audit.recorded_event.settings`. Each setting keeps
+the Windows message number and its decoded value. For example, the
+`KernelDebug` switch uses 1842 for yes and 1843 for no. The VSM and
+hypervisor launch settings use 1848 for off and 1849 for automatic.
+An unfamiliar number stays visible with a null value. Text outside the
+canonical `%%` plus decimal form has a null message ID and value.
+The XML digest also covers the subject and free-form load options.
+
+`matched_to_trace_window` requires a matching original computer and an
+audit timestamp between the ETL's boot and trace end, with consistent
+headers, CPU records and trace coverage. The report retains a decoded
+audit when those checks fail. System and Security use separate record
+numbers. A selected Kernel-General or Kernel-Boot record keeps its own
+source and attribution. Event 4826 describes the configuration loaded
+during startup. Debugger attachment at the event or trace end needs a
+separate observation. [Microsoft event 4826](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4826) · [Validation](VALIDATION.md#boot-configuration-settings-in-security-audits)
+
 ### Redirected diagnostics for saved artifacts
 
 `!kmon dump-image-iat`, `!kmon replay-image-source` and

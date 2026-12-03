@@ -115,6 +115,7 @@ namespace
         std::array<bool, Count> seen{};
         std::array<std::wstring, Count> text;
         std::vector<std::pair<std::wstring, std::wstring>> namedData;
+        size_t manifestPropertyLimit = 3;
         std::wstring providerGuid, xmlDigest, payloadDigest, metadata = L"null";
         std::vector<uint8_t> payload;
         int high = -1;
@@ -202,7 +203,7 @@ namespace
                     }
                     else if (kind == Kind::CiSigning || kind == Kind::SystemManifest)
                     {
-                        const size_t limit = kind == Kind::SystemManifest ? 3 : 64;
+                        const size_t limit = kind == Kind::SystemManifest ? manifestPropertyLimit : 64;
                         if (key.empty() || namedData.size() >= limit) { return Reject(L"unsupported_event_template"); }
                         namedData.emplace_back(std::move(key), L"");
                         field = reader.IsEmptyElement() ? None : NamedProperty;
@@ -307,8 +308,9 @@ namespace
                 }
                 else if (type == XmlNodeType_EndElement)
                 {
-                    if (depth <= 2) { field = None; }
-                    if (depth <= 1) { group = Group::Other; }
+                    // XmlLite reports a closing tag one level deeper than its opening tag.
+                    if (depth <= 3) { field = None; }
+                    if (depth <= 2) { group = Group::Other; }
                 }
                 else if ((field != None || (kind == Kind::SystemManifest && group == Group::Data)) &&
                     (type == XmlNodeType_Text || type == XmlNodeType_CDATA || type == XmlNodeType_Whitespace))
@@ -703,6 +705,47 @@ const wchar_t* etl_platform::CheckVbsBootProperties(const VbsBootValues& v, cons
     {
         if (fields[i].Type != EvtVarTypeUInt32) { return L"unsupported_event_template"; }
         if (fields[i].UInt32Val != expected[i]) { return L"event_fields_disagree"; }
+    }
+    return nullptr;
+}
+
+const wchar_t* etl_platform::DecodeBcdXml(const BYTE* xml, UINT size, uint64_t record, BcdXml& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::SystemManifest;
+    event.manifestPropertyLimit = std::size(BcdFields);
+    BcdXml row;
+    if (auto issue = ReadManifestIdentity(xml, size, record, event, row, SecurityAuditManifest)) { return issue; }
+    if (!HasClockAndComputer(row)) { return L"event_metadata_incomplete"; }
+    if (event.otherPayload || event.namedData.size() != std::size(BcdFields)) { return L"unsupported_event_template"; }
+    for (size_t i = 0; i < std::size(BcdFields); ++i)
+    {
+        auto& [name, text] = event.namedData[i];
+        if (name != BcdFields[i].name) { return L"unsupported_event_template"; }
+        if (BcdFields[i].domain == BcdDomain::Unreported) { continue; }
+        if (text.size() <= 12 && text.compare(0, 2, L"%%") == 0)
+        {
+            const auto id = Decimal(View(text).substr(2), UINT32_MAX);
+            if (id && text == L"%%" + std::to_wstring(*id)) { row.messageIds[i] = static_cast<DWORD>(*id); }
+        }
+        row.tokens[i] = std::move(text);
+    }
+    ContentHash hash;
+    if (!hash.Add(xml, size) || (row.xmlHash = hash.Finish()).empty()) { return L"event_xml_digest_unavailable"; }
+    fields = std::move(row);
+    return nullptr;
+}
+
+const wchar_t* etl_platform::CheckBcdProperties(const BcdXml& row, const EVT_VARIANT* values, DWORD count)
+{
+    if (!values || !BcdValues::Supports(row.eventId, row.version) || count != row.PropertyCount()) { return L"unsupported_event_template"; }
+    for (DWORD i = 0; i < count; ++i)
+    {
+        const auto type = i == 0 ? EvtVarTypeSid : i == 3 ? EvtVarTypeHexInt64 : EvtVarTypeString;
+        if (values[i].Type != static_cast<DWORD>(type)) { return L"unsupported_event_template"; }
+        if (BcdFields[i].domain != BcdDomain::Unreported && (!values[i].StringVal || row.tokens[i] != values[i].StringVal))
+        { return L"event_fields_disagree"; }
     }
     return nullptr;
 }

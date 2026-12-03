@@ -7,6 +7,17 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Boot configuration settings in Security audits
+
+`tools/test-etl-bcd.py` compares each selected 4826 v0 record with
+Windows Event Log properties, the original rendered XML digest and an
+independent TDH reader for the ETL's computer and time bounds. It checks
+the historical publisher layouts and Windows message resources before
+comparing the ten settings. The public cases pair each Security archive
+with the System archive from the same published case. The hosted
+`etl-ci-policy` workload also exports the runner's own boot audits and
+compares them with its WPR capture. [Command and output](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit) · [Windows boot configuration audit](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4826) · [Museum Security archive](https://github.com/AndrewRathbun/DFIRArtifactMuseum/blob/b26e860e0168a47870da9ce8e7681b87691c7ab7/Windows/EventLogs/Win11/TheTechHiveScenario/Security.evtx) · [RDP Security archive](https://github.com/Velocidex/velociraptor/blob/2aa234ceceda1016f22fa580458f9464105793ee/artifacts/testdata/files/RDPAuth_Security.evtx)
+
 ## VBS policy in the recorded Windows boot
 
 `tools/test-etl-vbs-boot.py` reads Kernel-General 12 and Kernel-Boot 153

@@ -372,7 +372,7 @@ namespace
         return 0;
     }
 
-    enum class BootCaseKind { Revision, Policy, Whql, Wininit, VbsBoot };
+    enum class BootCaseKind { Revision, Policy, Whql, Wininit, VbsBoot, Bcd };
     void BootCases(BootCaseKind kind = BootCaseKind::Revision)
     {
         std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
@@ -384,6 +384,9 @@ namespace
                 L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
                 L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
             if (kind == BootCaseKind::Policy) { names.push_back(L"nonzero"); }
+            else if (kind == BootCaseKind::Bcd)
+            { names.insert(names.end(), {L"other_settings", L"unknown_id", L"wrong_domain", L"unparsed_token",
+                L"missing_audit", L"unavailable_archive", L"interrupted_lookup"}); }
             else if (kind == BootCaseKind::VbsBoot)
             {
                 names.insert(names.end(), {L"disabled", L"nonzero", L"warning", L"unknown_reason", L"unknown_bits", L"gap", L"interrupted",
@@ -457,7 +460,32 @@ namespace
             bool complete = false;
             const uint64_t eventTime = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
                 name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
-            if (kind == BootCaseKind::VbsBoot)
+            if (kind == BootCaseKind::Bcd)
+            {
+                etl_platform::BcdEvent audit;
+                audit.record = 21;
+                audit.status = L"read";
+                audit.pinnedAndStable = true;
+                auto& v = audit.values.emplace();
+                v.eventId = 4826; v.time = eventTime; v.computer = ev.values->computer; v.xmlHash.assign(64, L'd');
+                for (size_t i = 0; i < std::size(etl_platform::BcdFields); ++i)
+                {
+                    using Domain = etl_platform::BcdDomain;
+                    const auto domain = etl_platform::BcdFields[i].domain;
+                    if (domain == Domain::Switch) { v.messageIds[i] = name == L"other_settings" ? 1842 : 1843; }
+                    if (domain == Domain::Access) { v.messageIds[i] = name == L"other_settings" ? 1847 : 1846; }
+                    if (domain == Domain::Launch) { v.messageIds[i] = name == L"other_settings" ? 1848 : 1849; }
+                }
+                if (name == L"unknown_id") { v.messageIds[8] = MAXDWORD; }
+                if (name == L"wrong_domain") { v.messageIds[8] = 1849; }
+                if (name == L"unparsed_token") { v.messageIds[8].reset(); }
+                if (name == L"unavailable_archive") { audit.pinnedAndStable = false; audit.status = L"event_source_changed"; }
+                if (name == L"missing_audit") { audit.values.reset(); audit.status = L"record_not_found"; audit.error = ERROR_NO_MORE_ITEMS; }
+                if (name == L"interrupted_lookup") { audit.values.reset(); audit.status = L"event_query_failed"; audit.error = ERROR_TIMEOUT; }
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, nullptr, nullptr, &audit) << L'\n';
+            }
+            else if (kind == BootCaseKind::VbsBoot)
             {
                 auto& p = ev.vbs.emplace();
                 p.record = 18; p.status = L"read"; p.readsComplete = name != L"interrupted";
@@ -561,6 +589,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--driver-cpu-widths") { VendorCases(false, true); VendorCases(true, true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-cases") { BootCases(BootCaseKind::VbsBoot); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--bcd-cases") { BootCases(BootCaseKind::Bcd); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-maps") { return VbsBootMaps(); }
     if (argc == 2 && std::wstring(argv[1]) == L"--wininit-cases") { BootCases(BootCaseKind::Wininit); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }

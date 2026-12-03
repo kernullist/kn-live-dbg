@@ -219,6 +219,13 @@ jobs:
           python -I -B tools/test-etl-vbs-boot.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --public-corpus "$env:RUNNER_TEMP/etl-system-public" --download
           exit $LASTEXITCODE
 
+      - name: Compare the boot configuration audit with native Security records and the captured boot window
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-bcd.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --public-corpus "$env:RUNNER_TEMP/etl-system-public" --download
+          exit $LASTEXITCODE
+
       - name: Compare WHQL boot reports with the recorded computer and boot window
         if: inputs.workload == 'etl-whql'
         shell: pwsh

@@ -347,7 +347,7 @@ namespace etl_platform
             (relation ? Quote(relation) : L"null"), computerOk};
     }
 
-    static std::wstring CiReportPrefix(const ArchivedEventSource& event, const wchar_t* schema, const wchar_t* status,
+    static std::wstring ArchivedEventPrefix(const ArchivedEventSource& event, const wchar_t* schema, const wchar_t* status,
         const std::wstring& fields, const EventLink& link)
     {
         return L"{\"schema\":" + Quote(schema) + L",\"status\":" + Quote(status) +
@@ -355,6 +355,51 @@ namespace etl_platform
             L",\"evtx_bytes\":" + (event.digest.empty() ? L"null" : std::to_wstring(event.bytes)) + L",\"event_record_id\":" +
             Quote(std::to_wstring(event.record)) + L",\"evtx_pin_revalidated\":" + Boolean(event.pinnedAndStable) + L",\"event_status\":" + Quote(event.status) +
             L",\"event_win32_status\":" + NumberOrNull(event.error) + L",\"recorded_event\":" + fields + link.evidence;
+    }
+
+    static const wchar_t* BcdSettingJson(BcdDomain domain, std::optional<DWORD> id)
+    {
+        if (domain == BcdDomain::Switch && id == 1842ul) { return L"true"; }
+        if (domain == BcdDomain::Switch && id == 1843ul) { return L"false"; }
+        if (domain == BcdDomain::Access && id == 1846ul) { return L"\"default\""; }
+        if (domain == BcdDomain::Access && id == 1847ul) { return L"\"disallow_mmconfig\""; }
+        if (domain == BcdDomain::Launch && id == 1848ul) { return L"\"off\""; }
+        if (domain == BcdDomain::Launch && id == 1849ul) { return L"\"auto\""; }
+        return nullptr;
+    }
+
+    static std::wstring CompareBcd(const BootTrace& trace, const BcdEvent& event, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& complete)
+    {
+        const auto* v = event.pinnedAndStable && event.values ? &*event.values : nullptr;
+        const auto link = LinkRecordedEvent(trace, v, api, covered, cpuConsistent);
+        const bool readComplete = event.pinnedAndStable && RecordedReadCompleted(event.status, event.error);
+        const bool inWindow = v && readComplete && !link.issue;
+        unsigned unresolved = 0;
+        std::wstring fields = L"null";
+        if (v)
+        {
+            std::wstring settings;
+            for (size_t i = 0; i < std::size(BcdFields); ++i)
+            {
+                const auto& spec = BcdFields[i];
+                if (spec.domain == BcdDomain::Unreported) { continue; }
+                const auto id = v->messageIds[i];
+                const auto value = BcdSettingJson(spec.domain, id);
+                if (!value) { ++unresolved; }
+                if (!settings.empty()) { settings += L","; }
+                settings += Quote(spec.name) + L":{\"message_id\":" + NumberOrNull(id) + L",\"value\":" + (value ? value : L"null") + L"}";
+            }
+            fields = L"{\"provider_guid\":\"54849625-5478-4994-a5ba-3e3b0328c30d\",\"channel\":\"Security\",\"event_id\":4826,\"version\":0,"
+                L"\"time_created_filetime\":" + Ticks(v->time) + L",\"rendered_xml_utf16le_sha256\":" + Quote(v->xmlHash) +
+                L",\"settings\":{" + settings + L"},\"unresolved_setting_count\":" + std::to_wstring(unresolved) + L"}";
+        }
+        const auto status = !v || !readComplete ? event.status : link.issue ? link.issue :
+            unresolved ? L"unrecognized_boot_configuration_settings" : L"matched_recorded_computer_and_time";
+        complete = complete && inWindow && !unresolved;
+        return ArchivedEventPrefix(event, L"kn.etl_boot_configuration.v1", status, fields, link) +
+            L",\"record_read_complete\":" + Boolean(readComplete) + L",\"matched_to_trace_window\":" + Boolean(inWindow) +
+            L",\"kernel_debugger_attached_at_event\":null,\"kernel_debugger_attached_at_trace_end\":null}";
     }
 
     static const wchar_t* VbsReason(DWORD reason, std::optional<bool>& enabled)
@@ -427,7 +472,7 @@ namespace etl_platform
             L",\"type_of_policy\":" + NumberOrNull(v->type) + L",\"policy_guid\":" + (v->guid.empty() ? L"null" : Quote(v->guid)) +
             L",\"options\":" + std::to_wstring(v->options) + L",\"options_v2\":" + NumberOrNull(v->optionsV2) +
             L",\"policy_hash_bytes\":" + std::to_wstring(v->hash.size() / 2) + L",\"policy_hash_hex\":" + Quote(v->hash) + L"}" : L"null";
-        return CiReportPrefix(event, L"kn.etl_ci_policy_load.v1", status, fields, link) + L"}";
+        return ArchivedEventPrefix(event, L"kn.etl_ci_policy_load.v1", status, fields, link) + L"}";
     }
 
     static std::wstring CompareEvaluation(const BootTrace& trace, const CiEvaluation& event, const TRACE_LOGFILE_HEADER& api,
@@ -440,7 +485,7 @@ namespace etl_platform
         const auto issue = !event.pinnedAndStable || !selected ? event.status : event.groupIssue ? event.groupIssue :
             link.issue ? link.issue : !inWindow ? L"activity_outside_recorded_boot_to_trace_end" : nullptr;
         matched = !issue;
-        return CiReportPrefix(event, L"kn.etl_ci_evaluation.v1", issue ? issue : L"matched_recorded_activity_computer_and_time",
+        return ArchivedEventPrefix(event, L"kn.etl_ci_evaluation.v1", issue ? issue : L"matched_recorded_activity_computer_and_time",
             event.selectedJson, link) + L",\"recorded_activity\":" + event.groupJson + L",\"retained_activity_in_boot_window\":" +
             (bounds ? Boolean(inWindow) : L"null") + L",\"successful_driver_load\":null,\"signer_at_load\":null}";
     }
@@ -557,7 +602,7 @@ namespace etl_platform
             (h->firstUnresolved ? Quote(std::to_wstring(h->firstUnresolved)) : L"null") + L",\"first_unresolved_reason\":" +
             (h->firstUnresolvedReason ? Quote(h->firstUnresolvedReason) : L"null") + L",\"scan_failure\":" +
             (h->failure ? Quote(h->failure) : L"null") + L",\"win32_status\":" + NumberOrNull(h->error) + L"}" : L"null";
-        return CiReportPrefix(event, L"kn.etl_whql_boot.v1", status, v ? WhqlFields(*v) : L"null", link) + L",\"retained_boot_reports\":" + history +
+        return ArchivedEventPrefix(event, L"kn.etl_whql_boot.v1", status, v ? WhqlFields(*v) : L"null", link) + L",\"retained_boot_reports\":" + history +
             L",\"whql_enforced_for_trace_boot\":" + (matched ? Boolean(v->Enforced()) : L"null") + L"}";
     }
 
@@ -688,7 +733,8 @@ namespace etl_platform
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const PlatformComparison* kernel,
-        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation, const WininitArchive* wininit) const
+        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation,
+        const WininitArchive* wininit, const BcdEvent* bcd) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -754,6 +800,12 @@ namespace etl_platform
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
             complete = complete && matched;
         }
+        std::wstring configuration;
+        if (bcd && bootTrace)
+        {
+            configuration = L",\"boot_configuration_audit\":" + CompareBcd(*bootTrace, *bcd, api, origin.covered,
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, complete);
+        }
         std::wstring vendor;
         if (processorVendors)
         {
@@ -776,12 +828,13 @@ namespace etl_platform
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\"," +
             (driver ? L"\"capture_time_driver_bytes\",\"driver_signer_trust\"," : L"\"driver_identity\",") +
             L"\"symbol_provider\"]" + bootRevision + (kernel ? L",\"kernel_build\":" + kernel->json : L"") +
-            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + guard + L"}";
+            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + guard + configuration + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(vbsBootRecord ? L"{\"schema\":\"kn.etl_platform.v12\"" : wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" :
+        return std::wstring(bcdSelection ? L"{\"schema\":\"kn.etl_platform.v13\"" : vbsBootRecord ? L"{\"schema\":\"kn.etl_platform.v12\"" :
+            wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" :
             evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
             driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
             driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :

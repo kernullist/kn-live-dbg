@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -66,6 +67,8 @@ namespace etl_platform
         L"Microsoft-Windows-Wininit", L"System", L"{206f6dea-d3c5-4d10-bc72-989f03c8b84b}"};
     inline constexpr ManifestProvider KernelBootManifest{{0x15ca44ff,0x4d7a,0x4baa,{0xbb,0xa5,0x09,0x98,0x95,0x5e,0x53,0x1e}},
         L"Microsoft-Windows-Kernel-Boot", L"System", L"{15ca44ff-4d7a-4baa-bba5-0998955e531e}"};
+    inline constexpr ManifestProvider SecurityAuditManifest{{0x54849625,0x5478,0x4994,{0xa5,0xba,0x3e,0x3b,0x03,0x28,0xc3,0x0d}},
+        L"Microsoft-Windows-Security-Auditing", L"Security", L"{54849625-5478-4994-a5ba-3e3b0328c30d}"};
     inline constexpr GUID GeneralGuid = {0xa68ca8b7,0x004f,0xd7b6,{0xa6,0x98,0x07,0xe2,0xde,0x0f,0x1f,0x5d}};
     inline constexpr GUID PowerGuid = {0x331c3b3a,0x2005,0x44c2,{0xac,0x5e,0x77,0x22,0x0c,0x37,0xd6,0xb4}};
     enum class WhqlScope { Other, Unresolved, InWindow };
@@ -107,6 +110,31 @@ namespace etl_platform
         std::optional<VbsBootRecord> vbs;
     };
     using CiPolicyEvent = ArchivedEvent<CiPolicyValues>;
+    enum class BcdDomain { Unreported, Switch, Access, Launch };
+    struct BcdField { const wchar_t* name; BcdDomain domain; };
+    inline constexpr BcdField BcdFields[] = {
+        {L"SubjectUserSid", BcdDomain::Unreported}, {L"SubjectUserName", BcdDomain::Unreported},
+        {L"SubjectDomainName", BcdDomain::Unreported}, {L"SubjectLogonId", BcdDomain::Unreported},
+        {L"LoadOptions", BcdDomain::Unreported}, {L"AdvancedOptions", BcdDomain::Switch},
+        {L"ConfigAccessPolicy", BcdDomain::Access}, {L"RemoteEventLogging", BcdDomain::Switch},
+        {L"KernelDebug", BcdDomain::Switch}, {L"VsmLaunchType", BcdDomain::Launch},
+        {L"TestSigning", BcdDomain::Switch}, {L"FlightSigning", BcdDomain::Switch},
+        {L"DisableIntegrityChecks", BcdDomain::Switch}, {L"HypervisorLoadOptions", BcdDomain::Unreported},
+        {L"HypervisorLaunchType", BcdDomain::Launch}, {L"HypervisorDebug", BcdDomain::Switch}
+    };
+    struct BcdValues : RecordedEventIdentity
+    {
+        std::wstring xmlHash;
+        std::array<std::optional<DWORD>, std::size(BcdFields)> messageIds{};
+        static bool Supports(unsigned id, unsigned v) { return id == 4826 && v == 0; }
+        static DWORD PropertyCount() { return static_cast<DWORD>(std::size(BcdFields)); }
+    };
+    struct BcdXml : BcdValues
+    {
+        // Keep the selected XML values only until the native event properties have been compared.
+        std::array<std::wstring, std::size(BcdFields)> tokens;
+    };
+    using BcdEvent = ArchivedEvent<BcdValues>;
     struct WhqlHistory
     {
         static constexpr DWORD MaxCandidates = 4096;
@@ -168,6 +196,9 @@ namespace etl_platform
     WininitArchive ReadWininitArchive(const WininitSelection& selection);
     const wchar_t* DecodeVbsBootXml(const BYTE* xml, UINT size, uint64_t record, VbsBootValues& fields);
     const wchar_t* CheckVbsBootProperties(const VbsBootValues& fields, const _EVT_VARIANT* values, DWORD count);
+    const wchar_t* DecodeBcdXml(const BYTE* xml, UINT size, uint64_t record, BcdXml& fields);
+    const wchar_t* CheckBcdProperties(const BcdXml& fields, const _EVT_VARIANT* values, DWORD count);
+    BcdEvent ReadBcdEvent(const EventSelection& selection);
     const wchar_t* ClassifyVbsBootIntervalRow(const _EVT_VARIANT* meta, DWORD count, uint64_t record, const std::wstring& computer);
 
     const wchar_t* DecodeBootRevisionXml(const BYTE* xml, UINT size, uint64_t record, BootValues& fields);

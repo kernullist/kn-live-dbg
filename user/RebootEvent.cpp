@@ -696,6 +696,13 @@ etl_platform::BootEvent etl_platform::ReadBootEvent(const EventSelection& select
     return result;
 }
 
+etl_platform::BcdEvent etl_platform::ReadBcdEvent(const EventSelection& selection)
+{
+    return ReadPlatformEvent<BcdEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, BcdEvent& result) {
+        return ReadManifestRecord(row, result, DecodeBcdXml, CheckBcdProperties, SecurityAuditManifest);
+    });
+}
+
 etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection& selection)
 {
     return ReadPlatformEvent<CiPolicyEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, CiPolicyEvent& event) {

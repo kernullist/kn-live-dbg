@@ -105,7 +105,8 @@ namespace etl_platform
         std::wstring SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
             const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr,
             const PlatformComparison* kernel = nullptr, const CiPolicyEvent* policy = nullptr, const WhqlEvent* whql = nullptr,
-            const PlatformComparison* driver = nullptr, const CiEvaluation* evaluation = nullptr, const WininitArchive* wininit = nullptr) const;
+            const PlatformComparison* driver = nullptr, const CiEvaluation* evaluation = nullptr, const WininitArchive* wininit = nullptr,
+            const BcdEvent* bcd = nullptr) const;
         std::optional<BootTrace> bootTrace;
         std::optional<std::map<ULONG, Facts>> processorVendors;
         bool failed = false;
@@ -123,7 +124,7 @@ namespace etl_platform
     struct Report
     {
         std::wstring source, digest, expected;
-        std::optional<EventSelection> bootSelection, policySelection, whqlSelection, evaluationSelection;
+        std::optional<EventSelection> bootSelection, policySelection, whqlSelection, evaluationSelection, bcdSelection;
         std::optional<WininitSelection> wininitSelection;
         uint64_t vbsBootRecord = 0;
         std::optional<KernelRequest> kernelSelection;

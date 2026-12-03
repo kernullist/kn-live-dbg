@@ -264,6 +264,81 @@ namespace
         Check(record.ReadCompleted(), "exhausted archive establishes missing record");
     }
 
+    void CheckBcd()
+    {
+        using namespace etl_platform;
+        const std::wstring prefix = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-Security-Auditing' Guid='{54849625-5478-4994-a5ba-3e3b0328c30d}'/>"
+            L"<EventID>4826</EventID><Version>0</Version><TimeCreated SystemTime='2024-02-29T12:00:00.0000001Z'/>"
+            L"<EventRecordID>5</EventRecordID><Channel>Security</Channel><Computer>fixture.example</Computer></System><EventData>";
+        const auto decode = [](const std::wstring& xml, BcdXml& row) {
+            return DecodeBcdXml(reinterpret_cast<const BYTE*>(xml.data()), static_cast<UINT>(xml.size()*sizeof(wchar_t)), 5, row);
+        };
+        const auto text = [](const std::wstring& debug) {
+            std::wstring data;
+            for (const auto& field : BcdFields)
+            {
+                const auto value = std::wstring_view(field.name) == L"KernelDebug" ? debug : L"%%1843";
+                data += L"<Data Name='" + std::wstring(field.name) + L"'>" + value + L"</Data>";
+            }
+            return data + L"</EventData></Event>";
+        };
+        BcdXml row;
+        const std::wstring xml = prefix + text(L"%%1842");
+        Check(!decode(xml, row) && row.eventId == 4826 && row.version == 0 && row.time && row.computer == L"fixture.example" &&
+            row.xmlHash.size() == 64 && row.messageIds[8] == 1842ul, "boot configuration XML and source identity");
+        const auto compactHash = row.xmlHash;
+        auto privateChange = xml;
+        const auto options = privateChange.find(L"Name='LoadOptions'>") + wcslen(L"Name='LoadOptions'>");
+        privateChange.replace(options, 6, L"case-specific option");
+        Check(!decode(privateChange, row) && row.xmlHash != compactHash && row.tokens[4].empty() && row.messageIds[8] == 1842ul,
+            "unreported boot options affect original XML digest only");
+        auto indented = xml;
+        for (size_t pos = 0; (pos = indented.find(L"</Data><", pos)) != indented.npos; pos += 10)
+        { indented.insert(pos + 7, L"\n  "); }
+        Check(!decode(indented, row) && row.xmlHash != compactHash && row.tokens[8] == L"%%1842" && row.messageIds[8] == 1842ul,
+            "formatting between XML properties preserves each original value");
+        EVT_VARIANT native[16]{};
+        for (auto& prop : native) { prop.Type = EvtVarTypeString; prop.StringVal = L"%%1843"; }
+        native[0].Type = EvtVarTypeSid; native[3].Type = EvtVarTypeHexInt64; native[8].StringVal = L"%%1842";
+        Check(!CheckBcdProperties(row, native, 16), "typed boot configuration properties");
+        Check(CheckBcdProperties(row, native, 15) && CheckBcdProperties(row, nullptr, 16), "incomplete boot configuration template");
+        for (size_t i = 0; i < std::size(native); ++i)
+        {
+            const auto original = native[i];
+            native[i].Type |= EVT_VARIANT_TYPE_ARRAY;
+            Check(CheckBcdProperties(row, native, 16) != nullptr, "wrong event property type");
+            native[i] = original;
+            if (BcdFields[i].domain == BcdDomain::Unreported)
+            { Check(row.tokens[i].empty() && !row.messageIds[i], "private text excluded from decoded settings"); }
+            else
+            {
+                native[i].StringVal = L"%%1999";
+                Check(CheckBcdProperties(row, native, 16) != nullptr, "different native boot setting");
+                native[i].StringVal = nullptr;
+                Check(CheckBcdProperties(row, native, 16) != nullptr, "missing native boot setting");
+                native[i] = original;
+            }
+        }
+        for (const auto* bad : {L"",L"1842",L"%% 1842",L"%%1842 ",L"%%01842",L"%%4294967296",L"%%-1",L"%%0x732",L"private text"})
+        { Check(!decode(prefix+text(bad), row) && !row.messageIds[8] && row.tokens[8] == bad, "noncanonical audit setting stays unknown"); }
+        Check(!decode(prefix+text(L"%%4294967295"), row) && row.messageIds[8] == MAXDWORD, "unknown UInt32 message preserved");
+        for (const auto& change : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{
+            {L"KernelDebug'",L"TestSigning'"}, {L"SubjectLogonId'",L"LoadOptions'"},
+            {L"Name='HypervisorDebug'",L"Value='HypervisorDebug'"}, {L"</EventData>",L"<Data Name='Extra'>1</Data></EventData>"},
+            {L">%%1842</Data>",L"><Nested>%%1842</Nested></Data>"}, {L"</EventData>",L"x</EventData>"},
+            {L"Security</Channel>",L"System</Channel>"}, {L">4826<",L">4608<"},{L">0</Version>",L">1</Version>"},
+            {L">5</EventRecordID>",L">6</EventRecordID>"},{L"fixture.example",L""},{L"54849625-",L"54849626-"},
+            {L"Microsoft-Windows-Security-Auditing",L"Other-Provider"}})
+        {
+            auto altered = xml;
+            altered.replace(altered.find(change.first), wcslen(change.first), change.second);
+            const auto issue = decode(altered, row);
+            if (!issue || !row.xmlHash.empty()) { std::wcerr << L"Unexpected audit result for " << change.first << L" -> " << change.second << L'\n'; }
+            Check(issue && row.xmlHash.empty(), "unqualified audit identity or payload");
+        }
+    }
+
     void CheckVbsBoot()
     {
         using namespace etl_platform;
@@ -592,6 +667,7 @@ int main()
         CheckPolicyLoad();
         CheckWhql();
         CheckWininit();
+        CheckBcd();
         CheckVbsBoot();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;

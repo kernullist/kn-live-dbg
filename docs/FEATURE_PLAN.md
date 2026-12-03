@@ -354,6 +354,11 @@ It preserves the requested VSM policy bits and the recorded enablement
 reason alongside independent Credential Guard evidence. VBS running at
 trace end and VTL visibility remain open. [Recorded VBS boot policy](COMMAND_REFERENCE.md#read-the-vbs-policy-reported-during-windows-boot)
 
+The opt-in Security event 4826 reader reports the kernel debugging and
+signing switches, VSM and hypervisor launch settings, and the original
+message IDs. It compares the audit's computer and timestamp with the ETL
+and keeps debugger attachment unresolved. [Recorded boot configuration](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit)
+
 ## Open engineering work
 
 ## Kernel investigation platform

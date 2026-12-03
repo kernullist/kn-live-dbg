@@ -1101,6 +1101,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 정책 원본 10건의 결과 해시가 보관본별로 일치했다. 원본 여섯 건은 HVCI와 Measured Launch를 포함한 VBS 활성화 정책을, 네 건은 비활성화를 기록했다. 서버에서는 정책 기록 세 건 중 한 건이 직접 수집한 WPR 추적의 부팅과 일치했고 활성화를 보고했다. 로컬 System 로그의 부팅 65회를 대조한 결과 전체 구간의 XML 220건이 원본과 일치했다. 중간 기록 13건이 빠진 보관본에서는 해당하는 아홉 구간의 첫 누락 번호를 찾았고 원본 정책값 65건을 모두 재현했다. 이벤트 156의 실제 경고 원본은 확보하지 못했다. [부팅 원본 및 재생 검증](VALIDATION.md#vbs-policy-in-the-recorded-windows-boot)
 
+현재 `main`은 Security 감사 이벤트 4826에서 Windows가 부팅 때 읽은 커널 디버깅·서명·무결성 설정과 VSM 및 하이퍼바이저 시작 방식을 판독한다. 각 설정에 원본 메시지 번호와 해석값을 기록하고, 컴퓨터와 부팅부터 추적 종료까지의 시각이 ETL과 일치하는지 따로 확인한다. 실제 디버거 연결 여부는 별도 관측이 필요하다. [부팅 구성 감사 원본 판독](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.
