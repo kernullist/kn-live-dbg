@@ -88,6 +88,11 @@ Gate 3 adds P11/P12 only where actual execution evidence is needed. Gate 4
 combines P09/P15/P16 with operational transport, retention and measured workloads.
 Every meaningful step is reviewed, corrected, validated and committed separately.
 
+For Gate 4, P16 can replay a registered Windows event corpus and check every
+allocated event in its EVTX files for overlap between development and heldout
+partitions. The report retains missing selections, conflicting group assignments
+and source witnesses for shared events. [Event corpus replay](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

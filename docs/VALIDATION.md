@@ -7,6 +7,15 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Event overlap between corpus partitions
+
+`tools/test-event-corpus.py` compares retained EVTX selections with original
+Windows Event Log properties. Its public cases cover an event re-exported
+into a new file and two System records with the same record number,
+provider and event ID on different computers. A separate control selects
+different events in two files that contain the same underlying records.
+[Registration and replay](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
+
 ## Driver loads recorded by Sysmon
 
 `tools/test-etl-driver-load.py` compares saved event 6 records with native

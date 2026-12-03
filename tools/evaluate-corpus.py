@@ -11,6 +11,9 @@ import re
 import stat
 import sys
 
+if __name__ == "__main__" and getattr(sys.flags, "safe_path", sys.flags.isolated):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_CASES = 4096
@@ -19,6 +22,7 @@ JSON_DELIMITERS = re.compile(rb'\\.|"|[\[\]{}]')
 LAYERS = {"synthetic", "owned_fixture", "authorized_sample", "independent_comparison"}
 OUTCOMES = ("positive", "negative", "abstain", "unavailable", "error", "missing")
 SCOPE_FIELDS = ("layer", "partition", "task", "unit")
+EVENT_CORPUS = "kn.benchmark_corpus.v3"
 
 
 class InvalidCorpus(ValueError):
@@ -88,7 +92,10 @@ def read_document(path):
 
 def validate_corpus(corpus):
     members(corpus, "schema corpus_id cohort_id environment cases", "corpus")
-    require(corpus["schema"] in ("kn.benchmark_corpus.v1", "kn.benchmark_corpus.v2"), "unsupported corpus schema")
+    require(corpus["schema"] in ("kn.benchmark_corpus.v1", "kn.benchmark_corpus.v2", EVENT_CORPUS), "unsupported corpus schema")
+    event_cohort = corpus["schema"] == EVENT_CORPUS
+    if event_cohort:
+        from retained_windows_events import record_number
     identifier(corpus["corpus_id"], "corpus_id")
     identifier(corpus["cohort_id"], "cohort_id")
     env = corpus["environment"]
@@ -106,9 +113,14 @@ def validate_corpus(corpus):
     partition_bindings = {}
     for case in cases:
         fields = "id family independence_group partition layer task unit artifact_sha256 holes_sha256 truth truth_ref_sha256"
+        if event_cohort:
+            fields += " windows_event_record_id"
         with_reference_file = (corpus["schema"] == "kn.benchmark_corpus.v2" and type(case) is dict and
                                "publisher_file_sha256" in case)
         members(case, fields + (" publisher_file_sha256 artifact_layout" if with_reference_file else ""), "case")
+        if event_cohort:
+            require(case["unit"] == "event" and record_number(case["windows_event_record_id"]),
+                    "an event corpus requires an event unit and a canonical positive UInt64 record selector on every case")
         if with_reference_file:
             require(case["task"] == "publisher-target-bytes-match" and case["unit"] == "case",
                     "a publisher reference file requires a publisher file case")
@@ -241,6 +253,7 @@ def comparison_scopes(cases, assessments):
 
 def evaluate(corpus, corpus_hash, results, results_hash):
     cases = validate_corpus(corpus)
+    require(corpus["schema"] != EVENT_CORPUS, "registered Windows event selections require retained archive replay")
     assessments = validate_results(results, corpus_hash, cases)
     return {
         "schema": "kn.benchmark_report.v1", "corpus_id": corpus["corpus_id"],
@@ -380,6 +393,8 @@ def retained_command(args, protected):
         require(corpus_pin == args.plan_sha256, "registered corpus SHA-256 mismatch")
         corpus, results = decode_document(corpus_raw), decode_document(results_raw)
         cases = validate_corpus(corpus)
+        event_cohort = corpus["schema"] == EVENT_CORPUS
+        require(not (event_cohort and args.trusted_root_sha256), "publisher file verification requires a file corpus")
         assessments = validate_results(results, corpus_pin, cases)
         tool = results["tool"]
         allowed = archive.references(cases, assessments, tool)
@@ -410,10 +425,17 @@ def retained_command(args, protected):
                                                           args.trusted_root_sha256, args.verification_time,
                                                           decode_document, ratio, minimum, args.previous_checkpoint_sha256,
                                                           args.collector_key_sha256, args.capture_nonce, args.observer_key_sha256)
-            report["scopes"] = comparison_scopes(cases, scored)
-        if args.trusted_root_sha256 is not None:
+            if event_cohort:
+                from retained_windows_events import verify
+                check = verify(stream, originals, cases)
+                report.update(schema="kn.benchmark_event_partition_report.v1", event_partition_check=check,
+                              independent_detection_validation=False)
+                status = 0 if check["verified"] else 1
+            report["scopes"] = comparison_scopes(cases, scored) if not event_cohort or status == 0 else []
+        if args.trusted_root_sha256 is not None or "event_partition_check" in report:
             raw = (json.dumps(report, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n").encode("ascii")
-            require(len(raw) <= 32 * 1024 * 1024, "publisher report exceeds 32 MiB")
+            name = "event partition report" if event_cohort else "publisher report"
+            require(len(raw) <= 32 * 1024 * 1024, name + " exceeds 32 MiB")
         else:
             raw = (json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2) + "\n").encode("ascii")
             require(len(raw) <= 16 * 1024 * 1024, "report exceeds 16 MiB")
@@ -431,9 +453,11 @@ def main():
                      "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256")
     archived = any(arg.startswith("--") and any(flag.startswith(arg.split("=", 1)[0]) for flag in archive_flags)
                    for arg in sys.argv[1:])
+    imported = any(arg.startswith("--c") and "--corpus".startswith(arg.split("=", 1)[0]) for arg in sys.argv[1:])
+    guard_outputs = paired or archived or imported
     protected = sys.argv[1:]
     extra_files = []
-    if paired or archived:
+    if guard_outputs:
         from saved_etl_comparison import outputs_safe
         if not outputs_safe(protected):
             return 2
@@ -547,13 +571,15 @@ def main():
             from retained_corpus import OutputCollision
             if isinstance(exc, OutputCollision):
                 return 2
-        if (not (paired or archived) or outputs_safe(protected)) and (not cohort or saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True)):
+        if (not guard_outputs or outputs_safe(protected)) and (not cohort or saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True)):
             reason = f"file I/O error {exc.errno}" if archived and isinstance(exc, OSError) else str(exc)
             print(f"corpus evaluation failed: {reason}", file=sys.stderr)
         return 2
     if cohort:
         from saved_etl_comparison import write_result
         return write_result(raw) if saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True) else 2
+    if imported and not outputs_safe(protected):
+        return 2
     sys.stdout.buffer.write(raw)
     return 0
 

@@ -26,11 +26,35 @@ on:
           - etl-ci-policy
           - etl-whql
           - etl-driver-metadata
+          - event-partitions
 
 permissions:
   contents: read
 
 jobs:
+  event-partitions:
+    if: inputs.workload == 'event-partitions'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compare registered event origins in retained archives
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'event-corpus-venv'
+          python -m venv $venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = if ($IsWindows) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
+          & $python -m pip install --only-binary=:all: -r tools/requirements-event-corpus.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-event-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs') --download
+          exit $LASTEXITCODE
   pool-lifetimes:
     if: inputs.workload == 'pool-lifetimes'
     runs-on: windows-2025
@@ -61,7 +85,7 @@ jobs:
           python -I -B tools/test-pool-lifetimes.py --adapter .build/traceprocessor-pool/TraceProcessorPool.zip --v1-reference .build/pool-study-v1/tools .build/pool-study-v1/.build/traceprocessor-pool/TraceProcessorPool.zip
           exit $LASTEXITCODE
   compare:
-    if: inputs.workload != 'pool-lifetimes'
+    if: inputs.workload != 'pool-lifetimes' && inputs.workload != 'event-partitions'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

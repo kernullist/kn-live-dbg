@@ -51,6 +51,10 @@ def sources(directory, download):
     for e in declarations:
         assert e.get("value") == "6" and all(d.get("inType") == ("win:UInt64" if d.get("name") == "SequenceNumber" else "win:UnicodeString") for d in e.findall("data"))
     print("Microsoft publisher declarations", len(declarations), "distinct driver load layouts", len(layouts), flush=True)
+    yield from published_archives(directory, download)
+
+
+def published_archives(directory, download):
     for name, (blob, sha) in CORPUS.items():
         path = directory / (name + ".evtx")
         if download and not path.exists():

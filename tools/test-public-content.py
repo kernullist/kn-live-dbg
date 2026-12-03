@@ -1259,6 +1259,15 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read the missing_sha256 field in kn.benchmark_retained_report.v1."))
 
+    def test_registered_event_selections_and_partition_results(self):
+        rows = [dict(schema="kn.benchmark_corpus.v3"), dict(schema="kn.benchmark_event_partition_report.v1")]
+        rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)
+        for row in rows:
+            for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                data = ("partial\n" + json.dumps({"nested": [row]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read windows_event_record_id in a kn.benchmark_corpus.v3 plan."))
+
     def test_publisher_reference_and_comparison_exports(self):
         samples = (dict(schema="kn.benchmark_tuf_reference.v1"), dict(schema="kn.benchmark_target_scope.v1"),
                    dict(schema="kn.benchmark_publisher_report.v1"), dict(publisher_truth="unknown", truth_reason="scope_missing"),

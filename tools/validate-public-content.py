@@ -698,7 +698,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
                     "kn.benchmark_target_scope.v1", "kn.benchmark_tuf_reference.v1", "kn.benchmark_tuf_reference.v2",
                     "kn.benchmark_tuf_reference.v3", "kn.benchmark_publisher_report.v3", "kn.publisher_history_result.v1",
-                    "kn.benchmark_corpus.v2", "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
+                    "kn.benchmark_corpus.v2", "kn.benchmark_corpus.v3", "kn.benchmark_event_partition_report.v1",
+                    "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
                     "kn.image_approval_provision.v1", "kn.saved_snapshot_diff.v1", "kn-live-dbg.timeline-reconcile.v1",
@@ -758,7 +759,13 @@ IMAGE_STREAM_FIELDS = ("image_stream_reference_sha256", "image_stream_reference_
                        "policy_availability_at_event", "signature_verified_stream_edge", "signature_scope", "trust_evaluated_at")
 RETAINED_MARKERS += tuple(f'"{field}"' for field in IMAGE_STREAM_FIELDS) + (
     "stream-reference:", ".knstreamref", '"compared_file_stream"', '"supplied_sha256"', '"read_begin_utc"', '"verified_utc"')
+EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "recorded_origin_sha256", "decoded_event_xml_sha256",
+                          "allocated_records_scanned", "records_without_origin", "distinct_selected_origins", "development_distinct_origins",
+                          "heldout_distinct_origins", "shared_origin_count", "shared_origin_examples", "development_artifact_sha256",
+                          "heldout_artifact_sha256", "different_decoded_xml", "multiple_declared_groups")
+RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS)
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
+    *((name,) for name in EVENT_PARTITION_FIELDS),
     *((name,) for name in IMAGE_STREAM_FIELDS),
     ("reference_sha256", "read_begin_utc", "read_end_utc"), ("supplied_sha256", "supplied_bytes"), ("policy_sha256", "verified_utc"),
     ("image_file_query",), ("image_file_id_128",), ("image_file_volume_serial",), ("file_id_query",),

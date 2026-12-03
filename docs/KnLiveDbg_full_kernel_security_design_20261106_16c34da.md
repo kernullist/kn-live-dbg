@@ -1344,6 +1344,8 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 저장 ETL은 Windows에서 `capture-etl-comparison.py`로 판독기를 실행한 뒤, `evaluate-corpus.py --saved-etl-comparison`으로 원본과 각 판독기의 출력을 재생한다. 두 제품 빌드를 비교할 때는 같은 파일의 등록된 이벤트 건수를 Windows 판독기와 대조한다. 허가된 실표본에서의 탐지 성능에는 별도의 정답과 평가 자료가 필요하다. [두 빌드의 측정과 재생](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)
 
+Windows 이벤트를 평가하는 v3 코퍼스는 EVTX 파일 해시와 원본 `EventRecordID`를 사례별로 등록한다. 재생 시 보관본의 모든 할당 레코드에서 컴퓨터·채널·원래 기록 번호·100ns 단위 시각을 읽어 개발 집합과 평가 집합을 대조한다. 선택하지 않은 이벤트도 양쪽에 있으면 중복 수와 원본 위치를 보고하고 점수 산출을 보류한다. 같은 파티션에서 한 원본을 여러 독립 그룹으로 계산하거나 원본 판독이 불완전한 경우에도 점수를 보류한다. 정답의 진위와 다른 호스트에서 실행한 작업의 계보는 별도 검증 대상이다. [Windows 이벤트의 집합 간 중복 검사](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

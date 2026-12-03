@@ -571,6 +571,8 @@ The corpus root requires `schema`, `corpus_id`, `cohort_id`, `environment`
 and `cases` (1..4096 entries). Use `kn.benchmark_corpus.v1` for the original
 case fields. Version 2 also accepts a separately registered publisher file
 and capture layout for [file range comparisons](#compare-observed-file-ranges).
+Version 3 registers a Windows event selector on every case and checks the
+contents of both partitions during [retained replay](#check-windows-events-across-partitions).
 
 | Environment field | Meaning |
 | --- | --- |
@@ -689,6 +691,57 @@ themselves. Empty originals are valid. A v1 plan and its results can name up to
 can name up to 20,482. The package limit is 8 GiB. Each JSON input retains its 8 MiB limit. The
 writer's 8 GiB read budget includes duplicate input files. Archive entries
 contain no filesystem paths. [Windows acquisition checks](VALIDATION.md#retained-corpus-originals-on-2026-11-24)
+
+## Check Windows events across partitions
+
+Use `kn.benchmark_corpus.v3` when each case targets one Windows event in an
+EVTX. Set `unit` to `event`, `artifact_sha256` to the whole source file's
+SHA-256, and `windows_event_record_id` to the original System/EventRecordID
+as a positive decimal UInt64 string without leading zeros. An export can
+renumber its storage records. The selector follows the number in the event.
+Register the plan hash before evaluation. The existing family, group and
+whole-file partition restrictions also apply.
+
+Install the pinned reader in the Python environment used for replay. For the
+commands below, `$corpus` and `$results` are the private plan and results,
+`$plan` is the registered plan hash, `$archive` is a new package path and
+`$fileList` lists the available originals, including the EVTX files.
+
+```powershell
+python -m pip install --only-binary=:all: -r tools/requirements-event-corpus.txt
+if ($LASTEXITCODE) { throw 'Reader installation failed' }
+$saved = python -B tools/evaluate-corpus.py --corpus $corpus --results $results --plan-sha256 $plan --file-list $fileList --write-archive $archive | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Could not retain the event corpus' }
+$report = python -B tools/evaluate-corpus.py --archive-corpus $archive --sha256 $saved.package_sha256 --plan-sha256 $plan | ConvertFrom-Json
+$replayExit = $LASTEXITCODE
+if ($replayExit -gt 1) { throw 'Invalid or unreadable package' }
+$report.event_partition_check | Select-Object verified, issues, registered_cases, resolved_cases, source_population
+```
+
+Replay rehashes each selected EVTX and checks its header, chunk checksums
+and allocated record boundaries against libevtx's count. It reads the
+original computer, channel, record number and UTC time at 100 ns precision.
+The origin hash covers those four fields with case-folded computer and
+channel names. A second hash covers the reader's full UTF-8 XML for each
+unique selection. The report retains the hashes and source selectors. The
+package retains the original bytes. [EVTX format](https://github.com/libyal/libevtx/blob/main/documentation/Windows%20XML%20Event%20Log%20%28EVTX%29.asciidoc) · [libevtx file-object reader](https://github.com/libyal/libevtx/wiki/Python-development)
+
+The comparison covers **all allocated events** in the registered archives,
+including events outside the case selections. `source_population` counts
+distinct recorded origins in each partition and every shared origin. It
+lists up to 32 examples with a source file and selector from each side.
+Repeated selections within one partition may share an independence group.
+Assigning one selected origin to multiple groups or obtaining different
+decoded XML for that origin also withholds scores.
+
+Exit 0 means both partitions were present, every selection resolved and the
+recorded origins passed these checks. Exit 1 returns the coverage report
+and an empty `scopes` array. It includes overlaps, missing or ambiguous
+selections, dirty or unreadable archives, unidentified origins and an
+unavailable reader. Counts then cover the completed reads. Exit 2 reports
+invalid inputs or a pin or storage failure. A verified split still uses the
+submitted labels and assessments. Host aliases, edited origin fields and
+related workloads on distinct machines require separate provenance.
 
 ## Verify a file against a publisher's release
 
