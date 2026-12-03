@@ -197,6 +197,14 @@ namespace
         const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
         const DWORD signal = WaitForSingleObject(r.event, 0);
         const DWORD signalError = signal == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        const bool sampleBlock = final && r.recordResult && signal == WAIT_OBJECT_0 && (ok || error == ERROR_OPERATION_ABORTED);
+        std::array<ULONG_PTR, 2> words{};
+        std::optional<ULONGLONG> blockQpc;
+        if (sampleBlock)
+        {
+            words = {operation->Internal, operation->InternalHigh};
+            blockQpc = wait_mutex::Counter();
+        }
         j.Begin(final ? "result" : point == ResultPoint::AfterWait ? "wait_probe" : "probe", r.generation);
         std::cout << ",\"start\":" << start << ",\"ok\":" << (ok ? "true" : "false") << ",\"error\":";
         Number(ok ? std::optional<DWORD>{} : error);
@@ -219,11 +227,10 @@ namespace
         if (r.recordResult && final)
         {
             std::cout << ",\"terminal_block\":";
-            if (signal == WAIT_OBJECT_0 && (ok || error == ERROR_OPERATION_ABORTED))
+            if (sampleBlock)
             {
-                const ULONG_PTR words[] = {operation->Internal, operation->InternalHigh};
-                std::cout << "{\"words_hex\":\"" << Hex(words, sizeof(words)) << "\",\"qpc\":";
-                wait_mutex::WriteTick(wait_mutex::Counter());
+                std::cout << "{\"words_hex\":\"" << Hex(words.data(), words.size() * sizeof(ULONG_PTR)) << "\",\"qpc\":";
+                wait_mutex::WriteTick(blockQpc);
                 std::cout << '}';
             }
             else { std::cout << "null"; }

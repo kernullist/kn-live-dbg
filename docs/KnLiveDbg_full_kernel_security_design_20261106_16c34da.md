@@ -1004,6 +1004,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 Microsoft ETW MCP는 2026-07-21 초기 preview로 구조화된 ETL 질의·집계·비교·critical-path 분석을 제시했고, WPA MCP는 2026-07-30 초기 preview를 발표했다. 이 계층을 모두 자체 재구현하기보다, 버전 고정 ETL/TraceProcessor 결과를 KnLiveDbg의 대상·시간·증거 모델에 수용하는 선택적 adapter가 합리적이다. [E02] [E03]
 
+제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠진 쌍도 계획한 횟수에 남긴다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds)
+
 provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 자료다. 같은 ETL에 대한 독립 query와 table/row identity를 보존하고, LLM의 자연어 요약만 저장하지 않는다. source processing의 손실·symbol 상태·query filter도 함께 남긴다.
 
 ### 17.4. 크래시·메모리 손상·누수 진단

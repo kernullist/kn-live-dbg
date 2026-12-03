@@ -193,8 +193,10 @@ the original scheduler transitions against Microsoft TraceProcessor.
 
 Repeated directory waits can be compared in independent baseline/candidate
 pairs. The comparison records unmatched conditions, reused sources and
-missing measurements alongside the differences for comparable runs.
-[Paired wait comparison](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings)
+missing measurements alongside the differences for comparable runs. Two
+distinct issuer images can be compared using their ordered hashes and a
+common replay reader for both original waits.
+[Paired wait comparison](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings) · [Issuer build comparison](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds)
 
 For an owned NTFS rename, a controlled pause can be timed inside the
 issuer's blocked interval. Paired replay compares the measured pause and

@@ -16,6 +16,7 @@ on:
           - directory-wait-latency
           - directory-wait-comparison
           - directory-rename-delay
+          - directory-issuer-builds
 
 permissions:
   contents: read
@@ -108,7 +109,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the locked TraceProcessor CPU adapter
-        if: inputs.workload == 'directory-wait-latency' || inputs.workload == 'directory-wait-comparison' || inputs.workload == 'directory-rename-delay'
+        if: inputs.workload == 'directory-wait-latency' || inputs.workload == 'directory-wait-comparison' || inputs.workload == 'directory-rename-delay' || inputs.workload == 'directory-issuer-builds'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
@@ -141,4 +142,42 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-directory-wait-comparison.py --exe x64/Release/KnLiveDbg.exe --adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --rename-delay-pair 0 200
+          exit $LASTEXITCODE
+
+      - name: Check out the reference issuer source
+        if: inputs.workload == 'directory-issuer-builds'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: be94ac905a54c4ecdf9321bea9549f35d3cc83a6
+          path: .build/issuer-baseline
+          persist-credentials: false
+
+      - name: Build the baseline with the same x64 Release toolchain
+        if: inputs.workload == 'directory-issuer-builds'
+        shell: pwsh
+        working-directory: .build/issuer-baseline
+        run: |
+          $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
+          $env:CL = '/MP4'
+          & $msbuild user/KnLiveDbg.vcxproj /nologo /v:quiet /clp:ErrorsOnly /m:4 /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$($PWD.Path)/"
+          exit $LASTEXITCODE
+
+      - name: Verify the result sample precedes a delayed journal write
+        if: inputs.workload == 'directory-issuer-builds'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /O2 /Gy /Gw /std:c++17 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Iuser /Ishared tools\test-directory-result-clock.cpp /Fo"%RUNNER_TEMP%\result-clock.obj" /Fe"%RUNNER_TEMP%\result-clock.exe" /link /OPT:REF Ole32.lib
+          if errorlevel 1 exit /b 1
+          mkdir "%RUNNER_TEMP%\directory-result-clock"
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\result-clock.exe" "%RUNNER_TEMP%\directory-result-clock"
+          exit /b %errorlevel%
+
+      - name: Compare original NTFS waits from both product builds
+        if: inputs.workload == 'directory-issuer-builds'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-wait-comparison.py --exe x64/Release/KnLiveDbg.exe --baseline-exe .build/issuer-baseline/x64/Release/KnLiveDbg.exe --adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip
           exit $LASTEXITCODE

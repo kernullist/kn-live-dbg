@@ -4503,6 +4503,23 @@ directions for ready time. The comparison measures variation within each
 run's recorded conditions. A product regression across builds remains
 unverified. [Final Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46992202909)
 
+### Comparing two live directory issuers
+
+The comparison accepts ordered hashes for two different KnLiveDbg builds
+running the same directory workload. One pinned native reader and one
+TraceProcessor CPU adapter replay both captures. Each side retains the
+issuing image's hash and the process lifetime that produced the wait journal.
+The test derives the paired timings independently from the original native
+journal and the Microsoft CPU rows across the two recordings.
+[Operator commands](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [Comparison harness](../tools/test-directory-wait-comparison.py)
+
+The revised issuer samples the two terminal `OVERLAPPED` words and their
+QPC before writing the result row. A native control delays the first
+journal write after a real notification and after a cancelled request.
+The reference issuer timestamped both samples after the delayed output
+began. The revised issuer preserved both original words and timestamped
+both samples before the first write. [Result clock test](../tools/test-directory-result-clock.cpp)
+
 ### Controlled delay before a directory rename
 
 The test varies the pause between sampling the two retained events and

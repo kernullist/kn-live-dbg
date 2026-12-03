@@ -1897,6 +1897,49 @@ the session and owner, the command checks any declared ETL even when the
 native capture is missing. Exit 2 reports invalid inputs such as a bad
 source pin. [Validation](VALIDATION.md#paired-comparisons-of-retained-directory-waits)
 
+#### Compare NTFS waits from two product builds
+
+Use `--issuer-build-pair` when different KnLiveDbg executables issued the
+directory requests. Keep each executable's SHA-256 before capture. Each
+arm checks the image of the launched process and binds its lifetime to the
+native wait journal. Use one pinned reader and one Microsoft CPU adapter
+to replay both recordings.
+
+The example uses the capture tool and `$latency` adapter arguments from
+the [single-wait procedure](#measure-blocked-and-ready-time-for-a-retained-directory-event).
+
+```powershell
+$baseline = '.build/issuer-baseline/x64/Release/KnLiveDbg.exe'
+$candidate = 'x64/Release/KnLiveDbg.exe'
+$basePin = (Get-FileHash -LiteralPath $baseline).Hash
+$candPin = (Get-FileHash -LiteralPath $candidate).Hash
+$trial = Join-Path '.build' ('issuer-waits-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $trial | Out-Null
+$before = Join-Path $trial 'baseline'
+$after = Join-Path $trial 'candidate'
+$settings = @('--wait-objects', '--notification-api', 'basic', '--terminal-source', 'event', '--slot', '1', '--wait-ms', '4000')
+$b = python -I -B $tool capture --exe $baseline --exe-sha256 $basePin @settings --directory $before | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Baseline capture failed' }
+$c = python -I -B $tool capture --exe $candidate --exe-sha256 $candPin @settings --directory $after | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Candidate capture failed' }
+$pairArgs = @('--pair', $before, $b.session_sha256, $after, $c.session_sha256, '--issuer-build-pair', $basePin, $candPin)
+$readerArgs = @('--exe', $candidate, '--exe-sha256', $candPin)
+$diff = python -I -B $tool compare @readerArgs @latency @pairArgs --output (Join-Path $trial 'comparison.json') | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Build comparison failed' }
+python -I -B $tool compare @readerArgs @latency @pairArgs --check-report $diff.report_sha256
+```
+
+The two roles require different image hashes. Workload controls, including
+any marked rename delay, and both completion outcomes must still match.
+A swapped or unexpected issuer yields `issuer_build_mismatch`. An
+unavailable kernel trace leaves that pair in `planned_pairs` with empty
+differences. Each eligible pair retains both source digests, the common
+reader digest, SDK row identities and signed timing bounds. For repeated
+pairs, alternate the launch order and keep every original session receipt.
+The build hashes identify executable bytes. Retain the corresponding
+source revisions, build configurations and toolchain with the measurements.
+[Windows validation](VALIDATION.md#comparing-two-live-directory-issuers)
+
 #### Measure a controlled delay before a directory rename
 
 With `capture --wait-objects`, add `--rename-delay-ms MS` to mark a pause

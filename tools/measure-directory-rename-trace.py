@@ -441,6 +441,7 @@ def compare_runs(args):
     import io_rename_wait_comparison as comparison
     check(1 <= len(args.pair) <= comparison.MAX_PAIRS, "invalid number of directory wait pairs")
     delay_plan = getattr(args, "rename_delay_pair", None)
+    builds = comparison.issuer_builds(getattr(args, "issuer_build_pair", None))
     if delay_plan is not None:
         from io_rename_delay import MAX_MS
         check(all(0 <= ms <= MAX_MS for ms in delay_plan), "invalid rename delay pair")
@@ -487,14 +488,19 @@ def compare_runs(args):
             return sides[selection]
 
         pairs = [(read(b, bp), read(c, cp)) for b, bp, c, cp in selections]
-        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2], **comparison.summarize(pairs, delay_plan))
+        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2],
+                      **comparison.summarize(pairs, delay_plan, builds=builds))
         marked = delay_plan is not None or any("rename_delay" in arm for pair in pairs for arm in pair)
-        if marked:
+        if builds is not None:
+            report.update(schema=proof.PREFIX+"_issuer_build_comparison.v1", issuer_build_sha256=builds)
+        elif marked:
             report.update(schema=proof.PREFIX+"_rename_delay_comparison.v1", rename_delay_pair_ms=delay_plan)
         state, pin = write_comparison(args, report)
     receipt = dict(schema=proof.PREFIX+"_wait_comparison_receipt.v1", status=state, report_sha256=pin,
                    planned_pairs=report["planned_pairs"], compared_pairs=report["compared_pairs"])
-    if marked:
+    if builds is not None:
+        receipt.update(schema=proof.PREFIX+"_issuer_build_comparison_receipt.v1", issuer_build_sha256=builds)
+    elif marked:
         receipt.update(schema=proof.PREFIX+"_rename_delay_comparison_receipt.v1", rename_delay_pair_ms=delay_plan)
     return receipt, int(state == "mismatch" or report["compared_pairs"] != report["planned_pairs"])
 
@@ -561,8 +567,11 @@ def main():
                      help="mark and time a controlled 0..30000 ms pause before the owned rename with --wait-objects")
     saved.add_argument("--session-sha256", required=True)
     paired.add_argument("--pair", nargs=4, action="append", required=True, metavar=("BASE_DIR", "BASE_SESSION_SHA", "CAND_DIR", "CAND_SESSION_SHA"))
-    paired.add_argument("--rename-delay-pair", nargs=2, type=int, metavar=("BASE_MS", "CAND_MS"),
-                        help="compare two explicitly marked delay settings with all other recorded controls matched")
+    treatment = paired.add_mutually_exclusive_group()
+    treatment.add_argument("--rename-delay-pair", nargs=2, type=int, metavar=("BASE_MS", "CAND_MS"),
+                           help="compare two explicitly marked delay settings with all other recorded controls matched")
+    treatment.add_argument("--issuer-build-pair", nargs=2, metavar=("BASE_SHA256", "CAND_SHA256"),
+                           help="require these two live issuer images with the same workload and one common replay reader")
     paired.set_defaults(driver_terminals=False, stack_image=(), stack_pdb=(), stack_build_etl=None)
     for sub in (saved, paired):
         sub.add_argument("--wait-latency", nargs=2, required=sub is paired, metavar=("CPU_ADAPTER_ZIP", "SHA256"),

@@ -15,7 +15,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from io_rename_trace_evidence import context, validate_note
-from io_rename_wait_comparison import MAX_PAIRS, summarize
+from io_rename_wait_comparison import MAX_PAIRS, issuer_builds, summarize
 from owned_module_benchmark import check
 from saved_etl_comparison import outputs_safe
 
@@ -67,14 +67,15 @@ def comparable(before, after):
     return before.values is not None and after.values is not None and before.terminal_results == after.terminal_results
 
 
-def capture(folder, common, cell, denied, delay_ms=None, typed=None):
+def capture(folder, common, cell, denied, delay_ms=None, typed=None, issuer=None):
     api, terminal, slot, stack = cell
     settings = ["--wait-objects", "--notification-api", api, "--terminal-source", terminal, "--slot", str(slot), "--wait-ms", "4000"]
     if stack:
         settings.append("--ready-stack")
     if delay_ms is not None:
         settings.extend(["--rename-delay-ms", str(delay_ms)])
-    receipt = run("capture directory wait", [*CLI, "capture", *common[:4], "--directory", folder, *settings], (1,) if denied else (0, 1))
+    image = common[:4] if issuer is None else issuer
+    receipt = run("capture directory wait", [*CLI, "capture", *image, "--directory", folder, *settings], (1,) if denied else (0, 1))
     note = json.loads((folder/"session.json").read_bytes())
     validate_note(note)
     check(pin(folder/"session.json") == receipt["session_sha256"], "capture receipt differs")
@@ -98,6 +99,17 @@ def capture(folder, common, cell, denied, delay_ms=None, typed=None):
     original = json.loads((folder/"rename.json").read_bytes())
     check(pin(folder/"rename.json") == note["capture_sha256"], "native capture digest differs")
     _, ctx = context(original, note["capture_sha256"], driver=True)
+    if issuer is not None:
+        import io_wait_study as study
+        from saved_etl_comparison import original as read_original
+        source = study.decode(read_original(original["wait_capture"], study.PACKAGE_LIMIT)[0])
+        producer = source["producer"]
+        check(note["exe_sha256"] == source["collector_sha256"] == image[3] and producer["image_binding"] == study.MATCHED,
+              "recorded issuer differs from the launched image")
+        if ctx is not None:
+            check(producer["process_identity"]["pid"] == ctx["issuer"]["pid"] and
+                  producer["process_identity"]["process_created"] == ctx["issuer"]["process_created"],
+                  "the native wait journal belongs to a different issuer lifetime")
     terminal_rows = terminal_results((page["directory_results"] or {}).get("requests", []))
     values = None
     if denied:
@@ -182,9 +194,18 @@ def check_arithmetic():
                                    ((zero, long), [200, 0], "different_delay_plan"),
                                    ((zero, dict(long, rename_delay=None)), [0, 200], "delay_evidence_unavailable")):
         check(summarize([arms], settings)["pair_status_counts"] == {status: 1}, "unverified or undeclared delay contributed a difference")
+    pins = issuer_builds(["1"*64, "2"*64])
+    old = dict(a, condition=dict(a["condition"], collector_sha256=pins["baseline"]))
+    new = dict(b, condition=dict(b["condition"], collector_sha256=pins["candidate"]))
+    check(summarize([(old, new)], builds=pins)["pairs"][0]["candidate_minus_baseline_ns"] ==
+          summarize([(a, b)])["pairs"][0]["candidate_minus_baseline_ns"], "build treatment changed measured intervals")
+    for other, status in ((old, "reused_recording"), (dict(new, condition=old["condition"]), "issuer_build_mismatch"),
+                          (dict(new, condition=dict(new["condition"], interval_ms=2)), "different_conditions"),
+                          (dict(new, condition=None), "measurement_unavailable")):
+        check(summarize([(old, other)], builds=pins)["pair_status_counts"] == {status: 1}, "invalid build difference accepted")
 
 
-def verify(report, cells, arms, delay_plan=None):
+def verify(report, cells, arms, delay_plan=None, builds=None):
     groups = defaultdict(lambda: defaultdict(list))
     members = defaultdict(list)
     for number, (pair, cell, (before, after)) in enumerate(zip(report["pairs"], cells, arms, strict=True), 1):
@@ -200,6 +221,8 @@ def verify(report, cells, arms, delay_plan=None):
                       plan["wait_ms"] == 4000 and plan["request_count"] == 2, "workload does not match the requested cell")
                 if delay_plan is not None:
                     check(plan["rename_delay_ms"] == delay_plan[int(role == "candidate")], "wrong role-specific treatment")
+                if builds is not None:
+                    check(plan["collector_sha256"] == builds[role], "wrong issuer in paired replay")
         key = cell, before.terminal_results
         if before.has_workload and after.has_workload and before.terminal_results and before.terminal_results == after.terminal_results:
             members[key].append(number)
@@ -222,6 +245,8 @@ def verify(report, cells, arms, delay_plan=None):
         plan = group["condition"]["workload"]
         if delay_plan is not None:
             check(plan["rename_delay_pair_ms"] == delay_plan and "rename_delay_ms" not in plan, "group lost its two delay settings")
+        if builds is not None:
+            check(plan["issuer_build_sha256"] == builds and "collector_sha256" not in plan, "group lost its issuer identities")
         cell = (plan["notification_api"], plan["terminal_source"], plan["selected_generation"], plan["ready_stack"])
         key = cell, terminal_results(group["condition"]["terminal_results"])
         check(key in members and group["pair_numbers"] == members.pop(key) and
@@ -242,17 +267,22 @@ def verify(report, cells, arms, delay_plan=None):
     check(not members, "a known condition group was omitted")
 
 
-def exercise(folder, common, denied, delay_plan=None, typed=None):
+def exercise(folder, common, denied, delay_plan=None, typed=None, baseline=None):
     scheduled = list(product(("basic", "extended"), ("event", "port"), (1, 2), (False, True)))
     if denied:
         scheduled = [scheduled[0], scheduled[-1]]
     scheduled.append(scheduled[0])
     cells, arms = [], []
+    issuers = builds = None
+    if baseline is not None:
+        issuers = dict(baseline=["--exe", baseline, "--exe-sha256", pin(baseline)], candidate=common[:4])
+        builds = issuer_builds([issuers[role][3] for role in ("baseline", "candidate")])
     def acquire(cell, candidate_first):
         cells.append(cell)
         roles = ("candidate", "baseline") if candidate_first else ("baseline", "candidate")
         completed = {role: capture(folder/(role+"-"+str(len(cells))), common, cell, denied,
-                                   delay_plan[int(role == "candidate")] if delay_plan is not None else None, typed) for role in roles}
+                                   delay_plan[int(role == "candidate")] if delay_plan is not None else None, typed,
+                                   issuers[role] if issuers else None) for role in roles}
         arms.append((completed["baseline"], completed["candidate"]))
     for i, cell in enumerate(scheduled):
         acquire(cell, i%2 or i == len(scheduled)-1)
@@ -265,6 +295,8 @@ def exercise(folder, common, denied, delay_plan=None, typed=None):
     compare = [*CLI, "compare", *common]
     if delay_plan is not None:
         compare.extend(["--rename-delay-pair", *map(str, delay_plan)])
+    if builds is not None:
+        compare.extend(["--issuer-build-pair", builds["baseline"], builds["candidate"]])
     def write(label, selections, expected):
         path = folder/(label+".json")
         cmd = list(compare)
@@ -279,11 +311,18 @@ def exercise(folder, common, denied, delay_plan=None, typed=None):
     cmd, path, result = write("all-pairs", pairs, expected_exit)
     print("pair statuses", result["pair_status_counts"], flush=True)
     check(result["planned_pairs"] == len(cells) and result["compared_pairs"] == len(measured), "comparison denominator differs")
-    verify(result, cells, arms, delay_plan)
+    verify(result, cells, arms, delay_plan, builds)
+    if builds is not None:
+        check(result["schema"] == "kn.io_rename_trace_issuer_build_comparison.v1" and
+              result["issuer_build_sha256"] == builds and result["reader_sha256"] == common[3],
+              "comparison conflated issuer builds and replay reader")
     if delay_plan is not None:
         check(result["rename_delay_pair_ms"] == delay_plan, "comparison changed the declared treatments")
     replay = run("replay paired report", [*cmd, "--check-report", pin(path)], (expected_exit,), timeout=900)
     check(replay["status"] == "matched" and replay["compared_pairs"] == result["compared_pairs"], "paired report did not reproduce")
+    if builds is not None:
+        check(replay["schema"] == "kn.io_rename_trace_issuer_build_comparison_receipt.v1" and replay["issuer_build_sha256"] == builds,
+              "replay receipt lost its issuer roles")
     print("verified pairs", result["compared_pairs"], "planned", len(cells), "condition groups", len(result["condition_groups"]),
           "independent originals", 2*len(cells), flush=True)
     if not denied:
@@ -303,6 +342,16 @@ def exercise(folder, common, denied, delay_plan=None, typed=None):
     second = next(i for i in usable if cells[i] != cells[first])
     a, b = pairs[first]
     c, d = pairs[second]
+    if builds is not None:
+        for label, options, expected in (
+            ("undeclared-builds", [], "different_conditions"),
+            ("swapped-builds", ["--issuer-build-pair", builds["candidate"], builds["baseline"]], "issuer_build_mismatch"),
+        ):
+            target = folder/(label+".json")
+            run(label, [*CLI, "compare", *common, *options, "--pair", *a, *b, "--output", target], (1,))
+            observed = json.loads(target.read_bytes())
+            check(observed["pair_status_counts"] == {expected: 1} and observed["pairs"][0]["candidate_minus_baseline_ns"] is None,
+                  "unregistered build role supplied a timing difference")
     if delay_plan is not None:
         import directory_rename_delay_checks as delay_checks
         delay_checks.altered_session(folder, CLI, common, b, run, pin, denied)
@@ -346,6 +395,11 @@ def exercise(folder, common, denied, delay_plan=None, typed=None):
     def rejected(arguments, **streams):
         child = subprocess.run(arguments, stdout=streams.get("stdout", subprocess.PIPE), stderr=streams.get("stderr", subprocess.PIPE), timeout=120)
         check(child.returncode == 2 and not child.stdout and not collision.exists(), "invalid input produced a report")
+    if builds is not None:
+        for options in (["--issuer-build-pair", builds["baseline"], builds["baseline"]],
+                        ["--issuer-build-pair", builds["baseline"], "malformed"],
+                        ["--issuer-build-pair", builds["baseline"], builds["candidate"], "--rename-delay-pair", "0", "1"]):
+            rejected([*CLI, "compare", *common, "--pair", *a, *b, *options, "--output", collision])
     rejected([*compare, "--pair", *a, b[0], "0"*64, "--output", collision])
     existing_hash = pin(path)
     rejected([*compare, "--pair", *a, *b, "--output", path])
@@ -393,7 +447,9 @@ def main():
     parser.add_argument("--exe", required=True, type=Path)
     parser.add_argument("--adapter", required=True, type=Path)
     parser.add_argument("--expect-denied", action="store_true")
-    parser.add_argument("--rename-delay-pair", type=int, nargs=2, metavar=("BASE_MS", "CAND_MS"))
+    treatment = parser.add_mutually_exclusive_group()
+    treatment.add_argument("--rename-delay-pair", type=int, nargs=2, metavar=("BASE_MS", "CAND_MS"))
+    treatment.add_argument("--baseline-exe", type=Path, help="capture the baseline with this product and use --exe for candidate and replay")
     parser.add_argument("--typed", type=Path, help="independent Microsoft TraceEvent file marker reader")
     args = parser.parse_args()
     exe, adapter = args.exe.resolve(strict=True), args.adapter.resolve(strict=True)
@@ -405,7 +461,8 @@ def main():
               "test requires two distinct delays inside its wait budget")
         check(args.expect_denied or typed is not None, "delay test requires the independent file marker reader")
     with tempfile.TemporaryDirectory() as temp:
-        exercise(Path(temp), common, args.expect_denied, args.rename_delay_pair, typed)
+        exercise(Path(temp), common, args.expect_denied, args.rename_delay_pair, typed,
+                 args.baseline_exe.resolve(strict=True) if args.baseline_exe else None)
 
 
 if __name__ == "__main__":

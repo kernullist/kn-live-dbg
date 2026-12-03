@@ -5,7 +5,8 @@ import json
 
 from etl_handoff import bounds, rational
 from io_rename_trace_evidence import OBJECT_READY_SESSIONS, PREFIX
-from owned_module_benchmark import encoded, sha
+from owned_module_benchmark import check, encoded, sha
+from saved_etl_comparison import digest
 
 
 SCHEMA = PREFIX + "_wait_comparison.v1"
@@ -64,19 +65,35 @@ def intervals(observed, delay=None):
     return result
 
 
-def paired_condition(before, after, delay_plan):
+def issuer_builds(values):
+    if values is None:
+        return None
+    check(len(values) == 2, "expected baseline and candidate issuer hashes")
+    baseline, candidate = (digest(value.lower()) for value in values)
+    check(baseline != candidate, "select two distinct issuer builds")
+    return dict(baseline=baseline, candidate=candidate)
+
+
+def paired_condition(before, after, delay_plan, builds=None):
     a, b = before.get("condition"), after.get("condition")
     if a is None or b is None:
         return "measurement_unavailable", None
+    treatment = {}
     if delay_plan is not None:
         if (a.get("rename_delay_ms"), b.get("rename_delay_ms")) != tuple(delay_plan):
             return "different_delay_plan", None
         a = {k: v for k, v in a.items() if k != "rename_delay_ms"}
         b = {k: v for k, v in b.items() if k != "rename_delay_ms"}
+        treatment["rename_delay_pair_ms"] = list(delay_plan)
+    if builds is not None:
+        if a.get("collector_sha256") != builds["baseline"] or b.get("collector_sha256") != builds["candidate"]:
+            return "issuer_build_mismatch", None
+        a = {k: v for k, v in a.items() if k != "collector_sha256"}
+        b = {k: v for k, v in b.items() if k != "collector_sha256"}
+        treatment["issuer_build_sha256"] = builds
     if a != b:
         return "different_conditions", None
-    workload = a if delay_plan is None else dict(a, rename_delay_pair_ms=list(delay_plan))
-    return "matched", workload
+    return "matched", {**a, **treatment}
 
 
 def pair_status(before, after, counts, condition_status):
@@ -98,7 +115,8 @@ def pair_status(before, after, counts, condition_status):
     return "compared"
 
 
-def summarize(pairs, delay_plan=None):
+def summarize(pairs, delay_plan=None, *, builds=None):
+    check(builds is None or delay_plan is None, "vary the issuer builds or the rename delay separately")
     # Count identities in both roles before computing any difference. A reused
     # acquisition cannot contribute to a median through either of its pairings.
     counts = Counter((k, arm[k]) for pair in pairs for arm in pair for k in IDENTITIES if arm.get(k) is not None)
@@ -106,7 +124,7 @@ def summarize(pairs, delay_plan=None):
     statuses = Counter()
     metrics = (*COUNTERS, *RANGES, *(DELAY_METRICS if delay_plan is not None else ()))
     for index, (before, after) in enumerate(pairs, 1):
-        condition_status, workload = paired_condition(before, after, delay_plan)
+        condition_status, workload = paired_condition(before, after, delay_plan, builds)
         status = pair_status(before, after, counts, condition_status)
         statuses[status] += 1
         differences = None

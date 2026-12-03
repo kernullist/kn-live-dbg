@@ -127,6 +127,8 @@ class PublicContentTests(unittest.TestCase):
                      dict(ready_queue_ticks="1"), dict(wait_call_ticks="8"), dict(native_page=None, sdk_query=None, interval=None),
                      dict(outside_selected_span_tick_bounds=["8", "10"]),
                      dict(schema="kn.io_rename_trace_wait_comparison.v1"), dict(schema="kn.io_rename_trace_wait_comparison_receipt.v1"),
+                     dict(schema="kn.io_rename_trace_issuer_build_comparison.v1"), dict(schema="kn.io_rename_trace_issuer_build_comparison_receipt.v1"),
+                     dict(issuer_build_sha256=dict(baseline="a", candidate="b")),
                      dict(pair_status_counts={}), dict(condition_groups=[]), dict(sdk_requested_keys=[]), dict(replay_report_sha256=None),
                      dict(planned_pairs=2, compared_pairs=0), dict(watched_volumes=[], selected_generation=2),
                      dict(schema="kn.io_rename_trace_rename_delay_session.v1"), dict(schema="kn.io_rename_trace_rename_delay_ready_session.v1"),
