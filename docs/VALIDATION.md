@@ -72,6 +72,40 @@ non-elevated test exercised these controls and reproduced an archived
 unavailable-reader report with the original adapter.
 [Diagnosis procedure](COMMAND_REFERENCE.md#compare-explanations-for-a-kernel-pool-allocation-group) · [Interval controls](../tools/test_pool_diagnosis.py)
 
+On 2026-12-03, Windows Server 2025 build 26100 recorded 91,747 pool
+intervals during the file workload. The table shows one selected tag and
+pool type per activity. Group indices are zero-based within each activity.
+The last two columns count allocations born during the steady rounds and
+exclude warmup births.
+
+| File handle lifetime | Allocations across all groups on the worker | Group index / group count | Freed after followup | No free observed by trace end |
+| --- | ---: | ---: | ---: | ---: |
+| Close after each read | 726 | 3 / 9 | 0 | 0 |
+| Keep the warmup handles until cleanup | 735 | 0 / 9 | 0 | 0 |
+| Close all held handles after followup | 820 | 1 / 11 | 48 | 0 |
+| Hold handles through trace end | 782 | 1 / 10 | 0 | 48 |
+
+The selected cache group's warmup allocations accounted for the bytes at
+every cutoff. The group in the delayed-close activity had steady births
+with observed later frees. The group in the held-handle activity met the
+repeated-retention criteria and its eventual release remained unresolved.
+The immediate-close group met none of the three observed patterns. All
+four diagnoses left reachability and deliberate resource exhaustion open.
+
+A separate query of the same SDK table checked every count and byte total
+in the 100 cells across four groups, five birth rounds and five free
+outcomes. For each nonempty cell it also reproduced the representative
+interval and the number of rows matching its times and size. Declared
+event loss, a short followup, an absent group and a marker from another
+thread each yielded a partial diagnosis with no hypotheses. PowerShell
+5.1 and 7 reproduced the documented procedure on the measured ETL.
+
+With the published v1 adapter, the original and current commands produced
+byte-identical reports and write and replay receipts for the held-handle
+activity, an incomplete activity and an invalid ETL. The new adapter
+also reproduced the v1 projections in those cases.
+[Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47091863990)
+
 ## Mutex ownership changes on Windows
 
 On Windows build 28000 the x64 Release controller observed one named
