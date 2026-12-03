@@ -4499,9 +4499,8 @@ acquisitions, missing members, wrong digests and output aliases all gave
 their expected results. In the same repeated setting, the median candidate
 change was −6.4127 ms blocked and +3.0 µs ready. The median outside-span
 change ranged from −360.50 to +356.65 µs. The two server runs gave opposite
-directions for ready time. The comparison measures variation within each
-run's recorded conditions. A product regression across builds remains
-unverified. [Final Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46992202909)
+directions for ready time. Both runs measured variation between executions
+of a single issuer build. [Final Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/46992202909)
 
 ### Comparing two live directory issuers
 
@@ -4518,7 +4517,29 @@ QPC before writing the result row. A native control delays the first
 journal write after a real notification and after a cancelled request.
 The reference issuer timestamped both samples after the delayed output
 began. The revised issuer preserved both original words and timestamped
-both samples before the first write. [Result clock test](../tools/test-directory-result-clock.cpp)
+both samples before the first write. The control delayed that write by
+30 ms in each case. [Result clock test](../tools/test-directory-result-clock.cpp)
+
+On 2026-12-03 (KST), the Windows 11 build 28000 test used the existing
+x64 Release issuer from `72a287a` as its reference. Its native sources
+matched `be94ac9`. Both issuers recorded their directory requests, and
+kernel trace startup returned Win32 error 5 in all six captures. The report
+kept three planned pairs across two workload settings and left their timing
+differences empty. Swapped issuer hashes, a reused capture and a missing
+original each kept their own status. The operator example reproduced its
+report after both original executable paths
+were removed and the pinned reader was supplied from its retained copy.
+Five ordinary and marked-delay comparisons also reproduced the parent
+version's reports and receipts byte for byte.
+
+The first Windows Server 2025 run built both revisions and passed the native
+result-clock control. It measured 19 individual waits, then stopped when the
+20th capture reported one lost ETW event. It produced no paired timing report.
+The cross-build test now checks that an otherwise correctly stopped, pinned
+trace with recorded event or buffer loss supplies neither SDK rows nor timing.
+It keeps that pair in the report and schedules a fresh pair for its setting.
+The test still requires a measured pair in all 16 settings and two in the
+repeated setting. [First Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47013823472)
 
 ### Controlled delay before a directory rename
 

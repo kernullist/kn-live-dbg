@@ -54,6 +54,7 @@ class Recording:
     selection: tuple
     replay_pin: str
     status: str
+    cleanup: dict | None
     has_workload: bool
     terminal_results: tuple
     values: dict | None
@@ -118,9 +119,16 @@ def capture(folder, common, cell, denied, delay_ms=None, typed=None, issuer=None
     else:
         check(note["start_win32"] == note["file_provider_win32"] == note["driver_stack_win32"] == 0 and
               (not stack or note["ready_stack_win32"] == 0) and len(trace_files) == 1 and pin(trace_files[0]) == note["etl_sha256"] and
-              cleanup["stop_win32"] == cleanup["events_lost"] == cleanup["file_buffers_lost"] == 0 and
-              cleanup["buffers_written"] and cleanup["final_query_win32"] == 4201, "ETL configuration, loss, digest or cleanup differs")
-        if status == "measured":
+              cleanup["stop_win32"] == 0 and cleanup["buffers_written"] and cleanup["final_query_win32"] == 4201,
+              "ETL configuration, digest or cleanup differs")
+        if cleanup["events_lost"] or cleanup["file_buffers_lost"]:
+            check(issuer is not None, "loss-free directory trace required for this test")
+            reason = "trace_cleanup_or_loss_unqualified" if ctx is not None else "rename_unqualified"
+            timing_reason = "selected_event_unavailable" if ctx is not None else "original_capture_unavailable"
+            check(receipt["status"] == "partial" and page["relation"] == reason and status == timing_reason and
+                  all(timing[k] is None for k in ("native_reader", "native_page", "sdk_query", "interval")),
+                  "a lossy trace supplied a timing observation")
+        elif status == "measured":
             check(receipt["status"] == "captured" and len(terminal_rows) == 2, "incomplete acquisition supplied timing")
             values = recorded_values(page, note, ctx)
         else:
@@ -138,7 +146,7 @@ def capture(folder, common, cell, denied, delay_ms=None, typed=None, issuer=None
             delay_checks.reject_altered_markers(note, ctx, page)
         elif denied:
             check(page["rename_delay"]["markers"] is None, "denied capture attributed a kernel marker")
-    return Recording((folder, receipt["session_sha256"]), single["report_sha256"], status, ctx is not None, terminal_rows, values)
+    return Recording((folder, receipt["session_sha256"]), single["report_sha256"], status, note["cleanup"], ctx is not None, terminal_rows, values)
 
 
 def fraction(value):
@@ -214,6 +222,7 @@ def verify(report, cells, arms, delay_plan=None, builds=None):
             arm = pair[role]
             plan = arm["condition"]
             check(arm["replay_report_sha256"] == original.replay_pin and arm["status"] == original.status and
+                  arm["cleanup"] == original.cleanup and
                   terminal_results(arm["terminal_results"]) == original.terminal_results and (plan is not None) == original.has_workload,
                   "paired selection differs from individual replay")
             if plan:
@@ -265,6 +274,32 @@ def verify(report, cells, arms, delay_plan=None, builds=None):
             else:
                 check(summary["median_lower_ns"] is None and summary["median_upper_ns"] is None, "empty group has a median")
     check(not members, "a known condition group was omitted")
+
+
+def check_loss_controls(folder, first, second, write):
+    for role, field in enumerate(("events_lost", "file_buffers_lost")):
+        case, source_pin = first[role]
+        control = folder/field
+        control.mkdir()
+        note = json.loads((case/"session.json").read_bytes())
+        check(note["cleanup"][field] == 0, "loss control needs a clean original")
+        note["cleanup"][field] = 1
+        for source in (case/"owner.json", case/"rename.json", *case.glob("scheduler-*.etl")):
+            os.link(source, control/source.name)
+        (control/"session.json").write_text(json.dumps(note), encoding="utf-8")
+        changed = list(first)
+        changed[role] = (control, pin(control/"session.json"))
+        cmd, path, report = write("recorded-"+field, [changed, second], 1)
+        gap, good = report["pairs"]
+        arm = gap[("baseline", "candidate")[role]]
+        check(report["planned_pairs"] == 2 and report["compared_pairs"] == 1 and good["status"] == "compared" and
+              gap["status"] == "measurement_unavailable" and gap["candidate_minus_baseline_ns"] is None and
+              arm["cleanup"] == note["cleanup"] and arm["replay_relation"] == "trace_cleanup_or_loss_unqualified" and
+              arm["etl_sha256"] == note["etl_sha256"] and arm["interval"] is None and arm["sdk_rows"] is None,
+              "reported ETW loss was counted as a measurement or hid the clean pair")
+        replay = run("replay loss control", [*cmd, "--check-report", pin(path)], (1,))
+        check(replay["status"] == "matched" and pin(case/"session.json") == source_pin, "loss control changed a source or its replay")
+    print("ETW event and buffer loss controls retained the missing times and the independent measured pair", flush=True)
 
 
 def exercise(folder, common, denied, delay_plan=None, typed=None, baseline=None):
@@ -343,6 +378,8 @@ def exercise(folder, common, denied, delay_plan=None, typed=None, baseline=None)
     a, b = pairs[first]
     c, d = pairs[second]
     if builds is not None:
+        if not denied:
+            check_loss_controls(folder, pairs[first], pairs[second], write)
         for label, options, expected in (
             ("undeclared-builds", [], "different_conditions"),
             ("swapped-builds", ["--issuer-build-pair", builds["candidate"], builds["baseline"]], "issuer_build_mismatch"),
