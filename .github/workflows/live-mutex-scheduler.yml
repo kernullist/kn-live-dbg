@@ -181,6 +181,30 @@ jobs:
           python -I -B tools/test-etl-ci-policy.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --capture-exe "$env:RUNNER_TEMP/etl-boot-capture.exe" --with-kernel
           exit $LASTEXITCODE
 
+      - name: Build the Code Integrity manifest checks and resource-only DLL
+        if: inputs.workload == 'etl-ci-policy'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /EHsc /std:c++17 /O2 /Gy /W4 /WX /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\test-ci-signing-records.cpp" "%GITHUB_WORKSPACE%\user\CiSigningEvent.cpp" "%GITHUB_WORKSPACE%\user\WheaEvent.cpp" "%GITHUB_WORKSPACE%\user\RebootTimeline.cpp" /Feci-signing-controls.exe /link /OPT:REF ole32.lib oleaut32.lib
+          if errorlevel 1 exit /b 1
+          rc /nologo /fo ci-signing-resource.res "%GITHUB_WORKSPACE%\tools\test-ci-evaluation-resource.rc"
+          if errorlevel 1 exit /b 1
+          link /nologo /dll /noentry /nodefaultlib /machine:x64 /brepro /out:ci-signing-resource.dll ci-signing-resource.res
+          exit /b %errorlevel%
+
+      - name: Compare file evaluations with Windows Event Log and the original kernel ETL
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          ./tools/test-ci-signing-layouts.ps1 -OutputFile "$env:RUNNER_TEMP/ci-signing-templates.tsv"
+          & "$env:RUNNER_TEMP/ci-signing-controls.exe" "$env:RUNNER_TEMP/ci-signing-templates.tsv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -B tools/test-etl-ci-evaluation.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --resource "$env:RUNNER_TEMP/ci-signing-resource.dll" --with-kernel
+          exit $LASTEXITCODE
+
       - name: Compare WHQL boot reports with the recorded computer and boot window
         if: inputs.workload == 'etl-whql'
         shell: pwsh

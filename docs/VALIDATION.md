@@ -7,6 +7,20 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Recorded Code Integrity file evaluations
+
+`tools/test-etl-ci-evaluation.py` compares every reported record with
+the original Event Log properties and rendered XML. An independent Windows
+TDH reader checks the saved ETL's computer and time bounds. The test uses
+a private copy of a resource-only DLL with no entry point, imports, TLS or
+executable sections. A control child loads it. A second child sets its own
+Microsoft-only binary signature policy before attempting the same bytes.
+The test exports the resulting Code Integrity activity and checks the
+decision and detail separately, including exports retaining just one side.
+The hosted `etl-ci-policy` workload performs the attempt during its WPR
+capture. Manifest controls use the installed provider's field definitions.
+[Command and output](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation) · [Windows process signature policy](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_binary_signature_policy)
+
 ## Membership in supplied driver catalogs
 
 The `etl-driver-metadata` workload compares the reader with .NET

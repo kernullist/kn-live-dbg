@@ -812,6 +812,9 @@ class PublicContentTests(unittest.TestCase):
             for attr in (f"Name='{name}'", f'Guid="{guid.upper()}"'):
                 fragment = "log\n<e:Event><e:System><e:Provider " + attr + "/>"
                 self.assertIn("private-code-integrity-event", {f["rule"] for f in AUDIT.inspect("excerpt.txt", fragment.encode(enc))})
+            for key in ("IssuerTBSHash", "PublisherTBSHash", "SHA256 Flat Hash", "PublisherName", "IssuerName", "FileNameBuffer", "ProcessNameBuffer"):
+                detached = f"<e:Data Name='{key}'>" + "0123"
+                self.assertIn("private-code-integrity-event", {f["rule"] for f in AUDIT.inspect("row.txt", detached.encode(enc))})
         for sample in ("Use the " + name + " provider.", f'<Event><System><Provider Name="{name}-Test"/></System></Event>',
                        json.dumps({"settings": 1, "exemption": 0})):
             self.assertFalse(AUDIT.inspect("guide.md", sample.encode()))
@@ -1485,6 +1488,9 @@ class PublicContentTests(unittest.TestCase):
                         dict(cms_signature_valid=False), dict(signed_attribute_layout_valid=True), dict(cms_verification_error=1),
                         dict(sip_indirect_data_verified=False), dict(nested_signatures=[]), dict(certificate_chain_trust=None),
                         dict(schema="kn.etl_platform.v9"), dict(schema="kn.etl_driver_metadata.v3"), dict(schema="kn.pe_catalog_membership.v1"),
+                        dict(schema="kn.etl_platform.v10"), dict(schema="kn.etl_ci_evaluation.v1"), dict(ci_evaluation={}), dict(recorded_activity={}),
+                        dict(rendered_xml_utf16le_sha256="00"), dict(requested_driver_leaf_matches=False), dict(supplied_driver_flat_sha256_matches=True),
+                        dict(manifest_fields={}), dict(TotalSignatureCount=1), dict(PublisherTBSHash="01"), dict(IssuerTBSHash="02"), dict(VerificationError=12),
                         dict(catalog_reference={}), dict(catalog_membership=True), dict(catalog_member_algorithm="1.2.3"), dict(catalog_signature={}),
                         dict(catalog_message_sha256="01"), dict(signed_ctl_sha256="02"), dict(same_signed_ctl=True), dict(verified_member_rows=2),
                         dict(member_witnesses=[]), dict(first_unresolved_member=None), dict(subject_identifier_sha256="03"), dict(member_info_sha256="04"),

@@ -372,6 +372,21 @@ namespace etl_platform
         return CiReportPrefix(event, L"kn.etl_ci_policy_load.v1", status, fields, link) + L"}";
     }
 
+    static std::wstring CompareEvaluation(const BootTrace& trace, const CiEvaluation& event, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& matched)
+    {
+        const auto* selected = event.values ? &*event.values : nullptr;
+        const auto link = LinkCiEvent(trace, selected, api, covered, cpuConsistent);
+        const bool bounds = trace.BoundsMatch(api) && event.earliest && event.latest;
+        const bool inWindow = bounds && event.earliest >= trace.bootTime && event.latest <= trace.traceEnd;
+        const auto issue = !event.pinnedAndStable || !selected ? event.status : event.groupIssue ? event.groupIssue :
+            link.issue ? link.issue : !inWindow ? L"activity_outside_recorded_boot_to_trace_end" : nullptr;
+        matched = !issue;
+        return CiReportPrefix(event, L"kn.etl_ci_evaluation.v1", issue ? issue : L"matched_recorded_activity_computer_and_time",
+            event.selectedJson, link) + L",\"recorded_activity\":" + event.groupJson + L",\"retained_activity_in_boot_window\":" +
+            (bounds ? Boolean(inWindow) : L"null") + L",\"successful_driver_load\":null,\"signer_at_load\":null}";
+    }
+
     bool WhqlHistory::TakeCandidate()
     {
         if (examined == MaxCandidates) { failure = L"candidate_limit"; return false; }
@@ -564,7 +579,7 @@ namespace etl_platform
 
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const PlatformComparison* kernel,
-        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver) const
+        const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -609,6 +624,14 @@ namespace etl_platform
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
             complete = complete && matched;
         }
+        std::wstring signing;
+        if (evaluation && bootTrace)
+        {
+            bool matched = false;
+            signing = L",\"ci_evaluation\":" + CompareEvaluation(*bootTrace, *evaluation, api, origin.covered,
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, matched);
+            complete = complete && matched;
+        }
         std::wstring vendor;
         if (processorVendors)
         {
@@ -631,12 +654,13 @@ namespace etl_platform
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\"," +
             (driver ? L"\"capture_time_driver_bytes\",\"driver_signer_trust\"," : L"\"driver_identity\",") +
             L"\"symbol_provider\"]" + bootRevision + (kernel ? L",\"kernel_build\":" + kernel->json : L"") +
-            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + L"}";
+            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
+        return std::wstring(evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
+            driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
             driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :
             driverSelection ? L"{\"schema\":\"kn.etl_platform.v7\"" :
             whqlSelection ? L"{\"schema\":\"kn.etl_platform.v6\"" : policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" :

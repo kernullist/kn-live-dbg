@@ -332,6 +332,15 @@ chain and timestamp trust and the signer at load time remain open.
 [Embedded reference signatures](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
 · [Supplied driver catalogs](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
 
+A saved Code Integrity file evaluation can now be read from either the
+policy decision or its signature detail. The reader preserves the recorded
+signing level, signature type, verification error and certificate fields,
+and checks the activity against the computer and time bounds in the ETL.
+An incomplete archive retains its original evidence. A recorded `.sys`
+basename or flat SHA-256 has its own comparison with the requested driver.
+The load outcome and the signer of the loaded image remain open.
+[Recorded file evaluations](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation)
+
 ## Open engineering work
 
 ## Kernel investigation platform

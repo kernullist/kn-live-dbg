@@ -284,6 +284,7 @@
     <ClCompile Include="EtlDriverMetadata.cpp" />
     <ClCompile Include="PeEmbeddedSignature.cpp" />
     <ClCompile Include="PeCatalog.cpp" />
+    <ClCompile Include="CiSigningEvent.cpp" />
     <ClCompile Include="EtlFileLifetime.cpp" />
     <ClCompile Include="EtlDirectoryDriver.cpp" />
     <ClCompile Include="EtlReadyStack.cpp" />
@@ -536,6 +537,7 @@
     <ClInclude Include="EtlBootEvent.h" />
     <ClInclude Include="EtlKernelIdentity.h" />
     <ClInclude Include="EtlDriverMetadata.h" />
+    <ClInclude Include="CiSigningEvent.h" />
     <ClInclude Include="PeEmbeddedSignature.h" />
     <ClInclude Include="PeSignatureDetail.h" />
     <ClInclude Include="EtlDriverRecords.h" />

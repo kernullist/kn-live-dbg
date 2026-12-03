@@ -1244,14 +1244,69 @@ ETL build correlation, supplied-file membership and signer identity.
 Chain trust, trusted timestamps and the capture-time signing decision need
 their own evidence. [Validation](VALIDATION.md#membership-in-supplied-driver-catalogs)
 
+### Read a recorded Code Integrity file evaluation
+
+On current `main`, use a saved ETL and an export of the Windows
+`Microsoft-Windows-CodeIntegrity/Operational` channel. Supply the whole-file
+SHA-256 of each input and the EventRecordID from the export. Select a file
+evaluation (3004, 3033, 3034, 3076 or 3077) or a signature detail (3089).
+Place the three `--ci-evaluation-*` options after any other platform selections.
+This produces `kn.etl_platform.v10`.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$archive = (Get-Item -LiteralPath .\ci.evtx).FullName
+$request = @('--capabilities', '--probe-etl', $etl,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--ci-evaluation-evtx', $archive,
+    '--ci-evaluation-sha256', (Get-Content -LiteralPath .\ci.evtx.sha256 -Raw).Trim(),
+    '--ci-evaluation-record-id', (Get-Content -LiteralPath .\ci.record -Raw).Trim())
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$event = $p.source.ci_evaluation
+$event.status
+$event.recorded_time_relation
+$event.recorded_activity.records | Select-Object event_record_id, event_id, version, recorded_file_kind
+if ($p.source_evidence_sha256) {
+    (& $exe @request --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+Each retained record carries its original ID, FILETIME, activity ID and
+SHA-256 of the UTF-16LE XML rendered by Windows. The reader checks manifest
+field names, order, types, lengths and values against the XML. It records
+publisher and issuer names, certificate TBS hashes, signature type, validated
+level and verification error when the template supplies them. File and
+process paths are represented by hashes of their exact UTF-16LE text. The
+file kind comes from the recorded extension. [Microsoft event IDs](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations) · [Microsoft signing and verification fields](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-tag-explanations)
+
+`complete_recorded_activity` requires a file evaluation and every declared
+signature index for the same activity, provider, channel and computer in the
+export. An unsigned report has count zero and a single detail at index zero.
+A partial archive preserves the available rows and identifies the missing
+side. Conflicting paths, hashes, counts or indices also leave the conclusion
+open. An unclassified event from the same source and activity withholds a
+complete result and retains its record and event IDs. The scan examines at
+most 128 activity records within a 15-second budget and accepts up to 64
+declared signatures.
+
+The ETL comparison checks the original computer and the times of all
+retained records against the interval from boot to trace end. The selected
+record's time relation distinguishes an event during capture from one
+between boot and capture start. With `--driver-name`, the report also
+compares the requested basename. With a separately pinned, readable driver
+PE, a version 5 event 3076 or 3077 can corroborate its bytes through the
+recorded `SHA256 Flat Hash`. Successful driver load and signer at load time
+remain unknown. [Validation](VALIDATION.md#recorded-code-integrity-file-evaluations)
+
 ### Read a driver version from a saved ETL
 
 On current `main`, use `--driver-name` to list the original record numbers
 for a driver in a saved trace. Supply a Windows filename ending in `.sys`.
 The comparison uses a case-insensitive basename and the loader payload's
 process ID of zero. The loader's event-header process ID can differ.
-Place these options after any other platform selections. Pick a record from
-the inventory and keep its one-based number with the ETL pin in the case
+Place these options after the boot, kernel, CPU and signing-policy selections.
+Pick a record from the inventory and keep its one-based number with the ETL pin in the case
 manifest. The example also compares a separately pinned reference file.
 
 ```powershell

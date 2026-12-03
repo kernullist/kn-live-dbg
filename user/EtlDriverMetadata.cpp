@@ -243,6 +243,7 @@ namespace etl_platform
             {
                 const auto ref = ReadReference(*selection.image, origin, selected ? &*selected : nullptr, endpoint, link.version, selection);
                 supplied = ref.Json();
+                if (ref.pinned && std::wstring_view(ref.status) == L"read") { out.validatedImageSha256 = ref.digest; }
                 out.pinsVerified = ref.pinned && (!ref.catalog || ref.catalog->pinned);
                 if (!ref.pinned) { status = ref.status; }
                 else if (selected && ref.comparison.Disagree()) { status = L"reference_fields_disagree"; }

@@ -3,13 +3,16 @@
 #include "McpJson.h"
 #include "SavedEtlInput.h"
 #include "EtlBootEvent.h"
+#include "CiSigningEvent.h"
 
 #include <winevt.h>
+#include <objbase.h>
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #pragma comment(lib, "wevtapi.lib")
@@ -211,10 +214,9 @@ namespace
         return L"read";
     }
 
-    template<class Event, class Fields>
+    template<class Event, class Fields, class Check>
     const wchar_t* ReadCiFields(EVT_HANDLE event, const std::vector<EVT_VARIANT>& meta, Event& result,
-        const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&),
-        const wchar_t* (*check)(const Fields&, const EVT_VARIANT*, DWORD))
+        const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&), Check check)
     {
         if (!MatchesGuid(meta[EvtSystemProviderGuid], etl_platform::CiProvider) || EventString(meta[EvtSystemProviderName]) != etl_platform::CiName ||
             EventString(meta[EvtSystemChannel]) != etl_platform::CiChannel) { return L"different_event_source"; }
@@ -233,6 +235,12 @@ namespace
             meta[EvtSystemTimeCreated].Type != EvtVarTypeFileTime ||
             meta[EvtSystemTimeCreated].FileTimeVal != fields.time || EventString(meta[EvtSystemComputer]) != fields.computer)
         { return L"event_fields_disagree"; }
+        if constexpr (std::is_same_v<Fields, etl_platform::CiSigningXml>)
+        {
+            GUID activity{};
+            if (FAILED(CLSIDFromString((L"{" + fields.activity + L"}").c_str(), &activity)) ||
+                !MatchesGuid(meta[EvtSystemActivityID], activity)) { return L"event_activity_disagrees"; }
+        }
 
         EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
         if (!body) { result.error = GetLastError(); return L"event_render_failed"; }
@@ -244,15 +252,78 @@ namespace
         return L"read";
     }
 
-    template<class Event, class Fields>
+    template<class Event, class Fields, class Check>
     const wchar_t* ReadCiRecord(EVT_HANDLE event, Event& result, const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&),
-        const wchar_t* (*check)(const Fields&, const EVT_VARIANT*, DWORD))
+        Check check)
     {
         EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
         std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
         if (!RenderValues(sys.get(), event, meta, result.error)) { return L"event_render_failed"; }
         return ReadCiFields(event, meta, result, decode, check);
+    }
+
+    void ReadSigningGroup(const std::wstring& path, etl_platform::CiEvaluation& selected)
+    {
+        using namespace etl_platform;
+        auto& group = selected.group.emplace();
+        const auto& anchor = *selected.values;
+        const auto id = L"{" + anchor.activity + L"}";
+        GUID activity{};
+        if (FAILED(CLSIDFromString(id.c_str(), &activity))) { group.failure = L"activity_id_unavailable"; return; }
+        const auto filter = L"*[System[Correlation[@ActivityID='" + id + L"']]]";
+        EventHandle query(EvtQuery(nullptr, path.c_str(), filter.c_str(), EvtQueryFilePath | EvtQueryForwardDirection), EvtClose);
+        if (!query) { group.error = GetLastError(); group.failure = L"activity_query_failed"; return; }
+        EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+        if (!sys) { group.error = GetLastError(); group.failure = L"activity_metadata_unavailable"; return; }
+        std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
+        const auto deadline = GetTickCount64() + 15000;
+        size_t retainedUnits = 0;
+        for (;;)
+        {
+            const auto now = GetTickCount64();
+            if (now >= deadline) { group.failure = L"activity_deadline_reached"; return; }
+            DWORD n = 0;
+            EVT_HANDLE raw = nullptr;
+            if (!EvtNext(query.get(), 1, &raw, static_cast<DWORD>(deadline - now), 0, &n))
+            {
+                const DWORD code = GetLastError();
+                if (code == ERROR_NO_MORE_ITEMS) { group.exhausted = true; }
+                else { group.error = code; group.failure = code == ERROR_TIMEOUT ? L"activity_deadline_reached" : L"activity_query_failed"; }
+                return;
+            }
+            EventHandle row(raw, EvtClose);
+            if (n != 1 || !row) { group.failure = L"activity_query_failed"; return; }
+            if (group.examined == CiSigningGroup::MaxRecords) { group.failure = L"activity_record_limit"; return; }
+            ++group.examined;
+            if (!RenderValues(sys.get(), row.get(), meta, group.error)) { group.failure = L"activity_metadata_unavailable"; return; }
+            const auto host = EventString(meta[EvtSystemComputer]), channel = EventString(meta[EvtSystemChannel]);
+            const auto name = EventString(meta[EvtSystemProviderName]);
+            const auto& guid = meta[EvtSystemProviderGuid];
+            const bool haveGuid = guid.Type == EvtVarTypeGuid && guid.GuidVal;
+            const bool ciGuid = MatchesGuid(guid, CiProvider);
+            const auto hostComparison = host.empty() ? 0 : CompareStringOrdinal(host.data(), -1, anchor.computer.c_str(), -1, TRUE);
+            if ((!channel.empty() && channel != CiChannel) || (!name.empty() && name != CiName && haveGuid && !ciGuid) ||
+                hostComparison == CSTR_LESS_THAN || hostComparison == CSTR_GREATER_THAN) { ++group.outside; continue; }
+            const auto& number = meta[EvtSystemEventID];
+            const auto& seq = meta[EvtSystemEventRecordId];
+            const auto record = seq.Type == EvtVarTypeUInt64 ? seq.UInt64Val : 0;
+            if (!record || channel != CiChannel || name != CiName || !ciGuid || hostComparison != CSTR_EQUAL ||
+                number.Type != EvtVarTypeUInt16 || !MatchesGuid(meta[EvtSystemActivityID], activity))
+            { group.Unresolved(record, L"activity_metadata_unqualified"); continue; }
+            if (number.UInt16Val != 3089 && !CiSigningRecord::Decision(number.UInt16Val))
+            {
+                if (!group.otherEvents++) { group.firstOtherRecord = record; group.firstOtherEvent = number.UInt16Val; }
+                continue;
+            }
+            ArchivedEvent<CiSigningRecord> member;
+            member.record = record;
+            const auto issue = ReadCiFields(row.get(), meta, member, DecodeCiSigningXml, CheckCiSigningProperties);
+            if (!member.values) { group.Unresolved(record, issue); continue; }
+            retainedUnits += member.values->fields.size() + member.values->file.size();
+            if (retainedUnits > (2u << 20)) { group.failure = L"activity_size_limit"; return; }
+            group.records.push_back(std::move(*member.values));
+        }
     }
 
     void ReadWhqlHistory(const std::wstring& path, etl_platform::WhqlEvent& selected, uint64_t boot, uint64_t end)
@@ -550,6 +621,15 @@ etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection
 {
     return ReadPlatformEvent<CiPolicyEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, CiPolicyEvent& event) {
         return ReadCiRecord(row, event, DecodeCiPolicyXml, CheckCiPolicyProperties);
+    });
+}
+
+etl_platform::CiEvaluation etl_platform::ReadCiEvaluation(const EventSelection& selection)
+{
+    return ReadPlatformEvent<CiEvaluation>(selection, true, [](const std::wstring& path, EVT_HANDLE row, CiEvaluation& result) {
+        const auto issue = ReadCiRecord(row, result, DecodeCiSigningXml, CheckCiSigningProperties);
+        if (result.values) { ReadSigningGroup(path, result); }
+        return issue;
     });
 }
 

@@ -1089,6 +1089,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 참조 �
 
 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아키텍처의 드라이버가 각각 제공한 카탈로그와 일치했고, 카탈로그를 바꿔 대조한 12개 조합은 모두 불일치했다. 두 환경의 기본 드라이버 세 개는 PE 내장 인증서 테이블이 비어 있었고 각 파일에 해당하는 서명된 카탈로그 행이 두 개씩 있었다. 서버에서 직접 수집한 ETL의 `null.sys` 로더 기록은 같은 서버의 파일과 여섯 빌드 항목이 일치했고 카탈로그 소속도 확인됐다. 이 관측의 범위는 제공 파일과 그 로더 기록이다. [원본별 결과와 손상 입력 검증](VALIDATION.md#membership-in-supplied-driver-catalogs)
 
+현재 `main`은 Code Integrity 보관본에서 파일 평가(3004·3033·3034·3076·3077)나 서명 상세(3089)의 원본 레코드 번호를 받아 같은 활동 ID의 기록을 대조한다. 서명 수와 인덱스, 검증 오류, 발급자·게시자 정보는 해당 버전의 매니페스트에 기록된 값으로 남긴다. ETL의 컴퓨터 이름과 부팅부터 추적 종료까지의 시간 범위가 맞는지 별도로 판정한다. 일부 레코드만 보관된 경우 남아 있는 원본을 표시한다. 개별 드라이버와 비교할 때는 파일 이름과 전체 파일 SHA-256의 일치 여부를 각각 기록한다. 실제 드라이버 로드 성공과 로드 시점의 서명자는 여전히 별도 증거가 필요하다. [Code Integrity 파일 평가 판독](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.
