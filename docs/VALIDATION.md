@@ -23,6 +23,24 @@ different computers on the same build, mixed loggers, missing rows,
 conflicts, loss, invalid pins and output aliases. Each run keeps its ETL
 and event archive in a temporary directory.
 
+On 2026-12-03 the x64 reader at `1ed40d8` matched a Windows Server 2025
+kernel ETL to the boot event for build 26100. The original header's boot
+FILETIME and the CPU row's computer name agreed with the archive. The event
+supplied QFE 33828. Selecting an earlier boot on build 26100 returned
+`recorded_boot_time_mismatch` and failed to replay the current boot's
+receipt. The run also passed 18 controlled cases, including a synthetic
+32-bit header and CPU row. [Windows Server boot comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/47107050541)
+
+On Windows 11, three archived boot events all reported 28000.3501 with
+three different start times. An owned user-mode ETL matched the latest
+boot time and build. It contained no CPU computer row, so
+`servicing_revision_at_boot` was null. Selecting the previous boot
+produced a time mismatch. Windows PowerShell 5.1 and PowerShell 7 returned
+the same partial receipt using alternate paths to both inputs. The receipt
+also replayed through the original paths.
+For the public ETLs from builds 18362, 22000 and 22623, each single-file
+platform report and its replay output matched `f1f3f80` byte for byte.
+
 From an x64 Visual Studio developer shell, build the TDH helper as shown
 under [saved ETL platform validation](#platform-evidence-in-three-saved-etls).
 The following commands exercise the private-session path. Add

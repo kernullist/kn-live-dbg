@@ -1053,11 +1053,13 @@ OS build·revision, kernel/image/PDB hash, CPU vendor/기능, 활성 paging mode
 
 현재 릴리즈·개발 문서의 Windows 28000 계열 실측을 사용자 주 대상인 24H2 또는 다른 build의 검증으로 대체하지 않는다. 같은 버전 이름의 누적 업데이트 차이도 exact artifact identity와 함께 기록한다. [R04]
 
-현재 `main`의 저장 ETL 경로에서 `--capabilities --probe-etl`에 `--platform`을 붙이면 파일 헤더의 Windows 빌드와 SystemConfig의 CPU 아키텍처·프로세서별 기능 마스크·Secure Boot·가상화·CI 구성을 읽는다. 각 값은 원본 행 번호와 페이로드 해시에 연결한다. 행이 없거나 해석이 충돌하면 값을 비워 두며, 분석 PC의 빌드·누적 업데이트 번호·아키텍처는 별도로 기록한다. 원본의 누적 업데이트 번호, 정확한 커널 이미지·PDB, 활성 페이징 모드와 VTL 가시성은 추가 증거가 필요한 차원이다. [사용법과 재생 범위](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
+현재 `main`의 저장 ETL 경로에서 `--capabilities --probe-etl`에 `--platform`을 붙이면 파일 헤더의 Windows 빌드와 SystemConfig의 CPU 아키텍처·프로세서별 기능 마스크·Secure Boot·가상화·CI 구성을 읽는다. 각 값은 원본 행 번호와 페이로드 해시에 연결한다. 행이 없거나 해석이 충돌하면 값을 비워 두며, 분석 PC의 빌드·누적 업데이트 번호·아키텍처는 별도로 기록한다. ETL 헤더와 이 SystemConfig 행만으로는 원본의 누적 업데이트 번호, 정확한 커널 이미지·PDB, 활성 페이징 모드와 VTL 가시성을 확정할 수 없다. [사용법과 재생 범위](COMMAND_REFERENCE.md#read-platform-evidence-from-a-saved-etl)
 
 Windows 11 28000.3501과 Windows Server 26100.33828에서 원본 빌드 18362·22000·22623의 공개 ETL을 재생했다. 파일별 증거 해시는 두 분석 환경에서 일치했다. 22623 파일에는 플랫폼 헤더만 있어 CPU 아키텍처·보안 구성은 미관측으로 남았다. [교차 재생 검증](VALIDATION.md#platform-evidence-in-three-saved-etls)
 
 동일한 부팅의 System EVTX가 있으면 `--boot-evtx`로 Kernel-General 이벤트 12의 원본 레코드를 지정할 수 있다. Windows가 읽은 형식 있는 속성과 이벤트 XML을 대조한 뒤, ETL의 원본 OS 빌드·부팅 FILETIME·CPU 행의 컴퓨터 이름이 모두 일치할 때만 `QfeVersion`을 해당 부팅의 수정 번호로 연결한다. 결과에는 두 파일의 해시, EVTX 레코드 ID와 ETL 행이 남는다. 부팅 이후 업데이트 상태는 별도의 증거가 필요하다. [부팅 이벤트 대조](COMMAND_REFERENCE.md#match-a-saved-etl-to-a-windows-boot-event)
+
+Windows Server 2025에서 커널 ETL과 같은 부팅의 이벤트를 대조해 `26100.33828`을 확인했다. 같은 빌드의 이전 부팅을 지정하면 부팅 시각이 달라 검증 영수증도 일치하지 않았다. Windows 11에서는 세 부팅 모두 `28000.3501`을 기록했다. 최신 부팅 시각과 일치한 사용자 모드 ETL에는 컴퓨터 행이 없어 수정 번호를 미확정으로 남겼다. [부팅 버전 실측](VALIDATION.md#windows-boot-versions-from-a-saved-system-event)
 
 ### 18.3. 전체 커널 영역의 확대 방식
 
