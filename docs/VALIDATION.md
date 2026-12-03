@@ -17,6 +17,32 @@ symbol server. The test fixes the lengths and SHA-256 digests of all four
 reference files. The third trace, from krabsetw, provides the missing-record
 control. [Original ETL inputs](#platform-evidence-in-three-saved-etls)
 
+On 2026-12-03 the x64 reader at `f1fb70f` produced the same receipt for
+each PE/PDB pair on Windows 11 build 28000.3501 and Windows Server 2025 build 26100.
+Microsoft TraceEvent independently read the same loader, ImageID, RSDS,
+system-directory and volume-mapping payloads. The table gives the original
+record numbers in each ETL. [Windows Server kernel build replay](https://github.com/kernullist/kn-live-dbg/actions/runs/47116458241)
+
+| Trace (Windows build) | Loader records | ImageID records | RSDS records | System directory / volume mapping |
+| --- | --- | --- | --- | --- |
+| TaskbarLatency (18362) | 299, 849195 | 295, 849191 | 296, 849192 | 5 / 9 |
+| SimpleAllocator (22000) | 367, 130062 | 363, 130058 | 364, 130059 | 5 / 10 |
+
+SimpleAllocator also recorded two mappings of `ntoskrnl.exe` in a user
+process. The reader excluded both from the kernel match. The PDB Info age
+was 2 for TaskbarLatency and 5 for SimpleAllocator. In both cases the DBI
+age, the PE CodeView age and the ETL RSDS age were 1. Microsoft DIA
+confirmed each PDB's GUID and link age. Windows `symchk` accepted both
+PE/PDB pairs locally. The krabsetw trace (build 22623) contained no kernel
+loader record and yielded no kernel identity.
+
+Both hosts passed 30 kernel record selection cases and eight PDB file
+controls. On Windows 11, adding bytes to a copy of the PE preserved its
+recorded build identifiers and changed its supplied-file SHA-256 and receipt.
+The exact image and PDB bytes present at capture time remain unknown. For
+all three ETLs, both the single-file and boot-event reports and their receipt
+replays matched `8372d5b` byte for byte.
+
 With the native and TraceEvent readers built, run the comparison from the
 repository root. Supply `--corpus` and `--artifacts` to read existing local
 copies. With `--baseline-exe`, the test also compares the previous single-file

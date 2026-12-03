@@ -1063,6 +1063,8 @@ Windows Server 2025에서 커널 ETL과 같은 부팅의 이벤트를 대조해 
 
 저장 ETL의 `--platform --kernel-build`는 PID 0의 커널 이미지 로더 행과 같은 시각·주소·PID·로거에 기록된 ImageID 및 RSDS 행을 대조한다. DOS·장치 경로는 같은 로거가 기록한 시스템 디렉터리와 볼륨 매핑으로 확인한다. 같은 이름의 파일을 사용자 프로세스가 매핑한 행은 따로 센다. 제공한 PE의 크기·체크섬·COFF 스탬프·CodeView와 PDB의 GUID·DBI age를 확인하고, 각 파일 전체의 SHA-256을 기록한다. ETL을 병합할 때의 빌드 식별자와 제공 파일에서 읽은 해시는 출처가 다르며, 캡처 당시의 파일 바이트는 별도 원본이 필요하다. [커널 이미지와 PDB 대조](COMMAND_REFERENCE.md#match-a-saved-etl-to-kernel-image-and-pdb-files)
 
+Windows 11과 Windows Server 2025에서 원본 빌드 18362·22000의 ETL을 각각 같은 PE·PDB와 대조해 두 환경의 검증 영수증이 일치했다. 빌드 22000에서 사용자 프로세스가 매핑한 동명 이미지 두 건은 제외했다. 두 PDB의 Info age는 각각 2와 5였고, 실행 파일과 대조하는 DBI age는 둘 다 ETL에 기록된 1이었다. 빌드 22623 ETL에는 커널 로더 행이 없어 커널 빌드 식별자를 미확정으로 남겼다. [원본 커널 빌드 검증](VALIDATION.md#kernel-builds-and-symbol-files-in-saved-etls)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.
