@@ -1087,6 +1087,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 참조 �
 
 현재 `main`에서는 참조 드라이버와 함께 제공한 카탈로그의 전체 SHA-256을 따로 고정한다. 카탈로그가 서명한 CTL의 원본 행과 제공 PE를 대조해 소속 여부를 기록한다. 같은 파일의 SHA-1 행과 SHA-256 행은 각각 보존한다. PE 자체의 내장 서명과 카탈로그 서명을 함께 요청할 수 있다. 캡처 시점의 정책 판정 및 실제 서명자, 인증서 체인과 타임스탬프 신뢰에는 별도 근거가 필요하다. [제공한 카탈로그와 드라이버 대조](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
 
+Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아키텍처의 드라이버가 각각 제공한 카탈로그와 일치했고, 카탈로그를 바꿔 대조한 12개 조합은 모두 불일치했다. 두 환경의 기본 드라이버 세 개는 PE 내장 인증서 테이블이 비어 있었고 각 파일에 해당하는 서명된 카탈로그 행이 두 개씩 있었다. 서버에서 직접 수집한 ETL의 `null.sys` 로더 기록은 같은 서버의 파일과 여섯 빌드 항목이 일치했고 카탈로그 소속도 확인됐다. 이 관측의 범위는 제공 파일과 그 로더 기록이다. [원본별 결과와 손상 입력 검증](VALIDATION.md#membership-in-supplied-driver-catalogs)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

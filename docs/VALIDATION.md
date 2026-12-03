@@ -18,6 +18,35 @@ catalog for an inbox fixture. Cross-paired files, damaged signatures,
 receipt replay and output aliases exercise the partial and failure paths.
 [Publisher's archive and SHA-256](https://www.wintun.net/) · [Command and output](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 reproduced the same four v9 catalog receipts, five v8 embedded
+signature receipts and four v7 driver build receipts from the source tree
+of `62d5a91`. All twelve cross-architecture driver/catalog pairs returned
+`no_matching_catalog_member`. [Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47173394651)
+
+| Wintun driver | Matching signed catalog entries |
+| --- | --- |
+| AMD64, x86 | One per file. Its identifier and signed image digest both used SHA-1. |
+| ARM64, ARM | Two per file. One carried a SHA-256 identifier and signed image digest. The other carried a SHA-1 identifier. |
+
+All four catalog signers used SHA-256. Each driver and catalog also had a
+whole-file SHA-256 pin for replay. On both hosts, `null.sys`, `npsvctrig.sys`
+and `beep.sys` had empty PE certificate tables and two matching signed
+catalog entries each. In the server's own WPR trace, `null.sys` loader
+record 1118 matched the supplied file on all six build fields. Its catalog
+verified and the platform result was `available`. The signer at load time,
+chain trust and trusted timestamp remain unknown.
+
+Both hosts withheld membership for a damaged catalog signature and for a
+changed signed image digest even with a second matching row. Both passed
+four catalog format and size controls, eight incorrect input pins, 32 output
+aliases and replay after a writer released the catalog. On Windows 11, the
+documented command replayed in PowerShell 5.1 and 7. Eight genuine input files
+preserved the earlier platform evidence, and ten complete v8 reports and
+their replays matched the previous executable byte for byte. Separate
+original signed catalogs exercised the nested content comparison locally.
+Coverage of a naturally nested catalog signature remains open.
+
 ## Embedded signatures of supplied driver files
 
 The `etl-driver-metadata` workload also runs
