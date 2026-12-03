@@ -599,6 +599,7 @@ READY_ORIGIN_MARKERS = (*ACTIVITY_WAITS_SCHEMAS, '"requested_ready_record"', '"s
                         '"initial_qpc"', '"interrupt_overlap_status"')
 LOADER_WINDOW_MARKERS = tuple('"' + key + '"' for fields in LOADER_WINDOW_FIELDS for key in fields if key not in {"image", "address", "read"})
 ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.etl_platform.v2", "kn.etl_platform.v3", "kn.etl_platform.v4",
+                        "kn.etl_platform.v5", "kn.etl_ci_policy_load.v1", '"ci_policy_load"', '"policy_guid"', '"policy_hash_hex"', '"recorded_time_relation"',
                         "kn.etl_boot_revision.v1", "kn.etl_kernel_build.v1", "kn.etl_cpu_vendor.v1", '"common_vendor_id"', '"vendor_evidence"',
                         '"kernel_loader_records"', '"capture_time_pdb_sha256"',
                         '"single_header_matches_open_trace"', '"expected_source_evidence_sha256"', '"same_recorded_boot_start"', '"servicing_revision_at_boot"')
@@ -1054,8 +1055,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
             marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump)_probe"|'
-                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v[1-4]|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|dump_capability_probe\.v1)"|'
-                               r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot|kernel_loader_records|capture_time_pdb_sha256|common_vendor_id|vendor_evidence)"\s*:)', text)
+                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v[1-5]|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|dump_capability_probe\.v1)"|'
+                               r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot|kernel_loader_records|capture_time_pdb_sha256|common_vendor_id|vendor_evidence|ci_policy_load|policy_guid|policy_hash_hex|recorded_time_relation)"\s*:)', text)
             if marker:
                 add("private-runtime-probe", text.count("\n", 0, marker.start()) + 1)
         # Capture contents remain private even if the extension was changed.

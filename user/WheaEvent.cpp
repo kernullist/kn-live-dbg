@@ -9,6 +9,7 @@
 
 #include <Shlwapi.h>
 #include <xmllite.h>
+#include <winevt.h>
 #include <wrl/client.h>
 #include <array>
 #include <string_view>
@@ -77,7 +78,11 @@ namespace
     enum class Group { Other, System, Data };
     enum Field { None, Provider, Time, Id, Version, RecordId, Channel, Length, Raw,
         StopCode, Parameter1, Parameter2, Parameter3, Parameter4, OldTime, NewTime, StartTime, Computer, ReportGuid, EventName,
-        OsMajor, OsMinor, OsBuild, OsRevision, Count };
+        OsMajor, OsMinor, OsBuild, OsRevision, PolicyNameLength, PolicyName, PolicyIdLength, PolicyId,
+        PolicyType, PolicyGuid, PolicyStatus, PolicyOptions, PolicyHashSize, PolicyHash, PolicyOptionsV2, Count };
+
+    constexpr View PolicyNames[] = {L"PolicyNameLength", L"PolicyNameBuffer", L"PolicyIdLength", L"PolicyIdBuffer",
+        L"TypeOfPolicy", L"PolicyGUID", L"Status", L"Options", L"PolicyHashSize", L"PolicyHash", L"OptionsV2"};
 
     bool Attribute(IXmlReader& reader, const wchar_t* name, std::wstring& out)
     {
@@ -99,7 +104,7 @@ namespace
 
     struct Event
     {
-        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, WerSystem, WerApplication };
+        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, WerSystem, WerApplication };
         Kind kind = Kind::Whea;
         bool readComputer = false;
         Group group = Group::Other;
@@ -146,6 +151,8 @@ namespace
             }
             if (depth > 2) { return field == None || Reject(L"nested_event_value"); }
             field = None;
+            if (kind == Kind::CiPolicy && group == Group::Data && (!namespaced || name != L"Data"))
+            { return Reject(L"unsupported_event_template"); }
             if (!namespaced) { return true; }
             if (group == Group::System)
             {
@@ -186,6 +193,13 @@ namespace
                             else if (key == L"QfeVersion") { field = OsRevision; }
                         }
                     }
+                    else if (kind == Kind::CiPolicy)
+                    {
+                        const auto last = std::end(PolicyNames);
+                        const auto it = std::find(std::begin(PolicyNames), last, View(key));
+                        if (it == last) { return Reject(L"unsupported_event_template"); }
+                        field = static_cast<Field>(PolicyNameLength + (it - std::begin(PolicyNames)));
+                    }
                     else if (kind == Kind::WerSystem)
                     {
                         if (key == L"param1") { field = StopCode; }
@@ -201,6 +215,7 @@ namespace
                     else if (key == L"RawData") { field = Raw; }
                     else if (key == L"Length") { field = Length; }
                 }
+                else if (kind == Kind::CiPolicy) { return Reject(L"unsupported_event_template"); }
             }
             if (field == None) { return true; }
             if (seen[field]) { return Reject(L"ambiguous_event_fields"); }
@@ -222,7 +237,9 @@ namespace
             }
             if (field != Raw)
             {
-                if (value.size() > 256 - text[field].size()) { return Reject(L"event_field_limit"); }
+                const size_t limit = field == PolicyName || field == PolicyId ? UINT16_MAX :
+                    field == PolicyHash ? 2u * UINT16_MAX : 256;
+                if (value.size() > limit - text[field].size()) { return Reject(L"event_field_limit"); }
                 text[field].append(value);
                 return true;
             }
@@ -449,7 +466,7 @@ namespace
         return stop;
     }
 
-    std::wstring ReportId(View v)
+    std::wstring ReportId(View v, bool allowZero = false)
     {
         if (v.size() == 38 && v.front() == L'{' && v.back() == L'}') { v = v.substr(1, 36); }
         if (v.size() != 36) { return {}; }
@@ -464,7 +481,7 @@ namespace
             canonical[i] = L"0123456789abcdef"[digit];
             nonzero = nonzero || digit != 0;
         }
-        return nonzero ? canonical : L"";
+        return nonzero || allowZero ? canonical : L"";
     }
 }
 
@@ -541,6 +558,95 @@ const wchar_t* etl_platform::DecodeBootRevisionXml(const BYTE* xml, UINT size, u
         event.text[Computer].empty() || event.text[Computer].size() > 255) { return L"boot_fields_unavailable"; }
     fields = {static_cast<ULONG>(*major), static_cast<ULONG>(*minor), static_cast<ULONG>(*build),
         static_cast<ULONG>(*revision), *start, event.text[Computer]};
+    return nullptr;
+}
+
+const wchar_t* etl_platform::DecodeCiPolicyXml(const BYTE* xml, UINT size, uint64_t record, CiPolicyXml& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::CiPolicy;
+    event.readComputer = true;
+    if (!Parse(xml, size, event)) { return event.status; }
+    const auto meta = event.Metadata(L"Microsoft-Windows-CodeIntegrity", L"{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}",
+        L"Microsoft-Windows-CodeIntegrity/Operational");
+    if (!meta) { return event.status; }
+    if (meta->recordId != record) { return L"record_id_mismatch"; }
+    if (meta->id != 3099 || meta->version > 2) { return L"unsupported_event_template"; }
+    for (unsigned field = PolicyNameLength; field <= PolicyOptionsV2; ++field)
+    {
+        const bool required = field == PolicyType ? meta->version == 0 : field == PolicyGuid ? meta->version >= 1 :
+            field == PolicyOptionsV2 ? meta->version == 2 : true;
+        if (event.seen[field] != required) { return L"unsupported_event_template"; }
+    }
+    CiPolicyXml data;
+    data.version = static_cast<unsigned>(meta->version);
+    data.computer = event.text[Computer];
+    if (!meta->fileTime || !*meta->fileTime || *meta->fileTime > INT64_MAX || data.computer.empty() || data.computer.size() > 255)
+    { return L"event_metadata_incomplete"; }
+    data.time = *meta->fileTime;
+    data.name = std::move(event.text[PolicyName]);
+    data.id = std::move(event.text[PolicyId]);
+    const auto status = WerHex(event.text[PolicyStatus], true, 8), options = WerHex(event.text[PolicyOptions], true, 8);
+    const auto bytes = Decimal(event.text[PolicyHashSize], UINT16_MAX);
+    if (Decimal(event.text[PolicyNameLength], UINT16_MAX) != data.name.size() ||
+        Decimal(event.text[PolicyIdLength], UINT16_MAX) != data.id.size() || !status || !options ||
+        !bytes || event.text[PolicyHash].size() != *bytes * 2) { return L"policy_fields_invalid"; }
+    data.status = static_cast<DWORD>(*status);
+    data.options = static_cast<DWORD>(*options);
+    data.hash = std::move(event.text[PolicyHash]);
+    for (auto& c : data.hash)
+    {
+        const auto digit = Nibble(c);
+        if (digit < 0) { return L"policy_fields_invalid"; }
+        c = L"0123456789abcdef"[digit];
+    }
+    if (!data.version)
+    {
+        const auto type = Decimal(event.text[PolicyType], UINT32_MAX);
+        if (!type) { return L"policy_fields_invalid"; }
+        data.type = static_cast<DWORD>(*type);
+    }
+    else
+    {
+        data.guid = ReportId(event.text[PolicyGuid], true);
+        if (data.guid.empty()) { return L"policy_fields_invalid"; }
+    }
+    if (data.version == 2)
+    {
+        const auto extra = WerHex(event.text[PolicyOptionsV2], true, 8);
+        if (!extra) { return L"policy_fields_invalid"; }
+        data.optionsV2 = static_cast<DWORD>(*extra);
+    }
+    fields = std::move(data);
+    return nullptr;
+}
+
+const wchar_t* etl_platform::CheckCiPolicyProperties(const CiPolicyXml& fields, const EVT_VARIANT* v, DWORD count)
+{
+    if (!v || fields.version > 2 || count != (fields.version == 2 ? 10u : 9u) ||
+        v[0].Type != EvtVarTypeUInt16 || v[1].Type != EvtVarTypeString || v[2].Type != EvtVarTypeUInt16 ||
+        v[3].Type != EvtVarTypeString || v[4].Type != (fields.version ? EvtVarTypeGuid : EvtVarTypeUInt32) ||
+        v[5].Type != EvtVarTypeHexInt32 || v[6].Type != EvtVarTypeHexInt32 || v[7].Type != EvtVarTypeUInt32 ||
+        v[8].Type != EvtVarTypeBinary || (fields.version == 2 && v[9].Type != EvtVarTypeHexInt32))
+    { return L"unsupported_event_template"; }
+    if (v[0].UInt16Val != fields.name.size() || fields.name != (v[1].StringVal ? v[1].StringVal : L"") ||
+        v[2].UInt16Val != fields.id.size() || fields.id != (v[3].StringVal ? v[3].StringVal : L"") ||
+        v[5].UInt32Val != fields.status || v[6].UInt32Val != fields.options || v[7].UInt32Val != v[8].Count ||
+        fields.hash.size() != 2ull * v[8].Count || (v[8].Count && !v[8].BinaryVal) ||
+        (fields.version == 2 && v[9].UInt32Val != fields.optionsV2)) { return L"event_fields_disagree"; }
+    if (fields.version)
+    {
+        GUID xmlGuid{};
+        if (!v[4].GuidVal || fields.guid.size() != 36 || FAILED(CLSIDFromString((L"{" + fields.guid + L"}").c_str(), &xmlGuid)) ||
+            !IsEqualGUID(*v[4].GuidVal, xmlGuid)) { return L"event_fields_disagree"; }
+    }
+    else if (v[4].UInt32Val != fields.type) { return L"event_fields_disagree"; }
+    for (size_t i = 0; i < v[8].Count; ++i)
+    {
+        const BYTE b = v[8].BinaryVal[i];
+        if (Nibble(fields.hash[2 * i]) != (b >> 4) || Nibble(fields.hash[2 * i + 1]) != (b & 15)) { return L"event_fields_disagree"; }
+    }
     return nullptr;
 }
 

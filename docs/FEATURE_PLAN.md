@@ -302,6 +302,12 @@ boot to a trace whose original computer, boot FILETIME and OS build all
 match. The source receipt covers both pinned files and the selected record.
 [Boot event comparison](COMMAND_REFERENCE.md#match-a-saved-etl-to-a-windows-boot-event)
 
+With a pinned CodeIntegrity/Operational archive and a record ID, the reader
+can report the policy type or GUID, option words and hash bytes recorded at
+one policy load. It compares the recorded computer and timestamp with the
+original trace and retains the event when the trace cannot establish a match.
+[Archived policy loads](COMMAND_REFERENCE.md#compare-an-archived-code-integrity-policy-load-with-a-saved-etl)
+
 ## Open engineering work
 
 ## Kernel investigation platform

@@ -54230,6 +54230,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    after --platform, --boot-evtx <archive> --event-sha256 <sha256> --record-id <id> compares a saved Windows boot event\n";
         std::wcout << L"    --kernel-build reads kernel loader and merge identities and compares optional pinned PE and PDB files\n";
         std::wcout << L"    --cpu-vendor reads the reported vendor identifier for each processor in the saved ETL\n";
+        std::wcout << L"    --ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id> compares an archived policy load with the ETL\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";

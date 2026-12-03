@@ -1125,6 +1125,53 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Compare an archived Code Integrity policy load with a saved ETL
+
+On current `main`, `--ci-policy-evtx` selects one App Control event by its
+original record ID in a local CodeIntegrity/Operational archive. Supply the
+ETL and EVTX digests from the case manifest. Place the policy selection after
+any boot-event, kernel-build or CPU-vendor options and before `--check-platform`.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$archive = (Get-Item -LiteralPath .\policy.evtx).FullName
+$etlPin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$policyPin = (Get-Content -LiteralPath .\policy.evtx.sha256 -Raw).Trim()
+$event = Get-WinEvent -Path $archive -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-CodeIntegrity'] and EventID=3099]]" -MaxEvents 1
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $etlPin, '--platform',
+    '--ci-policy-evtx', $archive, '--policy-sha256', $policyPin, '--policy-record-id', [string]$event.RecordId)
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$p.source.ci_policy_load | Select-Object status, event_record_id, recorded_time_relation
+$p.source.ci_policy_load.recorded_event | Select-Object version, status_code, policy_guid, type_of_policy, options, options_v2, policy_hash_bytes
+if ($p.source_evidence_sha256) { & $exe @request --check-platform $p.source_evidence_sha256 }
+```
+
+Event 3099 records one policy load at its Windows event timestamp. The reader
+cross-checks the provider GUID, channel, record identity, timestamp and payload
+against the typed Event Log values and rendered XML. Version 0 reports a
+numeric policy type. Versions 1 and 2 report a policy GUID. Version 2 adds a
+second option word. The report preserves both 32-bit option masks as unsigned
+integers and the policy hash as the exact bytes in the event. The separate
+EVTX SHA-256 identifies the archive. Computer names and free-form policy
+strings stay private. [Microsoft App Control event IDs](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations)
+
+The v5 report returns `matched_recorded_computer_and_time` for a zero-status
+load when an original CPU record supplies the same computer name and the
+event falls between the ETL's recorded boot time and trace end, inclusive.
+The original header must agree with the opened trace, the CPU rows must agree
+on their source, and the file must have complete coverage. The
+`recorded_time_relation` field distinguishes a load before capture from one
+within capture. These comparisons use the clocks and names in the two files.
+Clock changes or reused computer names can affect attribution. Establishing
+which policies remained active later requires further evidence.
+
+When the archive record is readable but the ETL lacks a computer row, its
+policy fields remain available and the combined report is partial (exit 1).
+A replay can match that partial result. A missing or mismatched input digest
+leaves verification unavailable. Earlier requests retain their existing
+schemas and receipts. [Policy load validation](VALIDATION.md#archived-code-integrity-policy-loads)
+
 ### Read CPU vendor identifiers from a saved ETL
 
 On current `main`, append `--cpu-vendor` after `--platform` and any boot-event

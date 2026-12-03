@@ -1,5 +1,6 @@
 #include "../user/RebootEvent.h"
 #include "../user/EtlBootEvent.h"
+#include <winevt.h>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
@@ -92,6 +93,100 @@ namespace
         std::swap(row.oldTime, row.newTime); std::swap(row.typedOldTime, row.typedNewTime);
         history.changes.push_back(row);
         Check(history.Hypothesis().find(L"forward_and_backward_steps_observed") != std::wstring::npos, "both directions retained");
+    }
+
+    void CheckPolicyLoad()
+    {
+        const std::wstring guid = L"{ABCDEF01-1234-5678-9ABC-0123456789AB}";
+        const auto value = [](const wchar_t* key, const std::wstring& text) {
+            return L"<Data Name='" + std::wstring(key) + L"'>" + text + L"</Data>";
+        };
+        auto sample = [&](unsigned version) {
+            return L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+                L"<Provider Name='Microsoft-Windows-CodeIntegrity' Guid='{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}'/>"
+                L"<EventID>3099</EventID><Version>" + std::to_wstring(version) +
+                L"</Version><TimeCreated SystemTime='2024-02-29T12:00:00.0000001Z'/><EventRecordID>5</EventRecordID>"
+                L"<Channel>Microsoft-Windows-CodeIntegrity/Operational</Channel><Computer>fixture.example</Computer></System><EventData>" +
+                value(L"PolicyNameLength", L"3") + value(L"PolicyNameBuffer", L"a&amp;b") +
+                value(L"PolicyIdLength", L"0") + value(L"PolicyIdBuffer", L"") +
+                (version ? value(L"PolicyGUID", guid) : value(L"TypeOfPolicy", L"0")) +
+                value(L"Status", L"0x0") + value(L"Options", L"0x80000001") + value(L"PolicyHashSize", L"3") +
+                value(L"PolicyHash", L"0080FF") + (version == 2 ? value(L"OptionsV2", L"0xFFFFFFFF") : L"") + L"</EventData></Event>";
+        };
+        etl_platform::CiPolicyXml data;
+        auto decode = [&](const std::wstring& xml) {
+            return etl_platform::DecodeCiPolicyXml(reinterpret_cast<const BYTE*>(xml.data()),
+                static_cast<UINT>(xml.size() * sizeof(wchar_t)), 5, data);
+        };
+        for (unsigned version : {0u, 1u, 2u})
+        {
+            Check(!decode(sample(version)), "3099 version");
+            Check(data.version == version && data.time == 133536816000000001ull && data.computer == L"fixture.example" &&
+                data.name == L"a&b" && data.id.empty() && data.status == 0 && data.options == 0x80000001 &&
+                data.hash == L"0080ff", "3099 checked time, text lengths, option bits and hash bytes");
+            Check(version ? !data.type && data.guid == L"abcdef01-1234-5678-9abc-0123456789ab" : data.type == 0 && data.guid.empty(),
+                "3099 versioned policy identity");
+            Check(version == 2 ? data.optionsV2 == 0xffffffff : !data.optionsV2, "3099 versioned second option word");
+            GUID nativeGuid = {0xabcdef01,0x1234,0x5678,{0x9a,0xbc,0x01,0x23,0x45,0x67,0x89,0xab}};
+            BYTE bytes[] = {0, 0x80, 0xff};
+            EVT_VARIANT v[10]{};
+            v[0].Type = v[2].Type = EvtVarTypeUInt16; v[0].UInt16Val = 3;
+            v[1].Type = v[3].Type = EvtVarTypeString; v[1].StringVal = L"a&b"; v[3].StringVal = L"";
+            v[4].Type = version ? EvtVarTypeGuid : EvtVarTypeUInt32;
+            if (version) { v[4].GuidVal = &nativeGuid; }
+            v[5].Type = v[6].Type = v[9].Type = EvtVarTypeHexInt32;
+            v[6].UInt32Val = 0x80000001; v[9].UInt32Val = 0xffffffff;
+            v[7].Type = EvtVarTypeUInt32; v[7].UInt32Val = 3;
+            v[8].Type = EvtVarTypeBinary; v[8].BinaryVal = bytes; v[8].Count = 3;
+            const DWORD count = version == 2 ? 10 : 9;
+            auto compare = [&]() { return etl_platform::CheckCiPolicyProperties(data, v, count); };
+            Check(!compare(), "typed 3099 agrees with XML");
+            Check(etl_platform::CheckCiPolicyProperties(data, v, count - 1) != nullptr, "short typed template");
+            v[6].Type = EvtVarTypeUInt32;
+            Check(compare() != nullptr, "same bits with wrong manifest type");
+            v[6].Type = EvtVarTypeHexInt32; v[6].UInt32Val &= 0x7fffffff;
+            Check(compare() != nullptr, "lost high option bit");
+            v[6].UInt32Val |= 0x80000000; --bytes[2];
+            Check(compare() != nullptr, "different same-length hash");
+            ++bytes[2]; --v[8].Count;
+            Check(compare() != nullptr, "binary length differs");
+            ++v[8].Count; v[5].UInt32Val = 1;
+            Check(compare() != nullptr, "typed status disagrees with XML");
+            v[5].UInt32Val = 0;
+            if (version) { ++nativeGuid.Data1; } else { ++v[4].UInt32Val; }
+            Check(compare() != nullptr, "typed policy identity differs");
+            if (version == 2)
+            {
+                --nativeGuid.Data1; --v[9].UInt32Val;
+                Check(compare() != nullptr, "second option word differs");
+            }
+        }
+        const auto good = sample(2);
+        const auto change = [&](const std::wstring& from, const std::wstring& to) {
+            auto xml = good;
+            return xml.replace(xml.find(from), from.size(), to);
+        };
+        const auto reject = [&](const std::wstring& from, const std::wstring& to, const wchar_t* state) {
+            const auto failure = decode(change(from, to));
+            Check(failure && std::wstring(failure) == state && !data.time && data.hash.empty(), "3099 counterexample");
+        };
+        reject(L"3099", L"3100", L"unsupported_event_template");
+        reject(L">2</Version>", L">3</Version>", L"unsupported_event_template");
+        reject(L"4ee76bd8", L"4ee76bd7", L"different_event_source");
+        reject(L"/Operational", L"/Verbose", L"different_event_source");
+        reject(L">5</EventRecordID>", L">6</EventRecordID>", L"record_id_mismatch");
+        reject(L".0000001Z", L".00000011Z", L"event_metadata_incomplete");
+        reject(L"3</Data>", L"4</Data>", L"policy_fields_invalid");
+        reject(L"0080FF", L"0080", L"policy_fields_invalid");
+        reject(L"0080FF", L"0080GH", L"policy_fields_invalid");
+        reject(guid, L"untyped-id", L"policy_fields_invalid");
+        reject(L"0x80000001", L"0x180000001", L"policy_fields_invalid");
+        reject(value(L"OptionsV2", L"0xFFFFFFFF"), L"", L"unsupported_event_template");
+        reject(L"</EventData>", value(L"Status", L"0x0") + L"</EventData>", L"ambiguous_event_fields");
+        reject(L"</EventData>", value(L"TypeOfPolicy", L"0") + L"</EventData>", L"unsupported_event_template");
+        reject(L"</EventData>", value(L"Unknown", L"1") + L"</EventData>", L"unsupported_event_template");
+        reject(L"0080FF", L"<part/>0080FF", L"nested_event_value");
+        Check(!decode(change(L"0x0</Data>", L"0xC0000001</Data>")) && data.status == 0xc0000001, "nonzero status retained");
     }
 
     void CheckBootWindow()
@@ -279,6 +374,7 @@ int main()
         CheckClock();
         CheckChanges();
         CheckBootWindow();
+        CheckPolicyLoad();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;
     }

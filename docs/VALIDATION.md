@@ -7,6 +7,16 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Archived Code Integrity policy loads
+
+`tools/test-etl-ci-policy.py` reads selected events from an archived
+CodeIntegrity/Operational log using Get-WinEvent, compares their typed fields
+with the native report, and checks the original ETL computer and three
+FILETIMEs with Windows TDH. The `etl-ci-policy` Windows workload also records
+an owned WPR trace on the same run. The XML controls cover event 3099 versions
+0 through 2, invalid lengths, duplicate fields and conflicting templates.
+[Command and output](COMMAND_REFERENCE.md#compare-an-archived-code-integrity-policy-load-with-a-saved-etl)
+
 ## CPU vendor identifiers in saved ETLs
 
 The `etl-cpu-vendor` workflow checks each original SystemConfig v2 processor

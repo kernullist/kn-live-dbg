@@ -18,6 +18,7 @@ namespace
         ULONG ordinal = 0;
         bool failed = false;
         bool processorOnly = false;
+        bool policyWindow = false;
         ULONGLONG expectedStart = 0;
         wchar_t expectedComputer[256]{};
     };
@@ -29,6 +30,22 @@ namespace
         const bool cpu = IsEqualGUID(h.ProviderId, Config) && h.EventDescriptor.Opcode == 10 && h.EventDescriptor.Version == 3;
         if (!header && !cpu) { return; }
         PROPERTY_DATA_DESCRIPTOR prop{};
+        if (header && cursor.policyWindow)
+        {
+            std::wcout << L"bounds " << cursor.ordinal;
+            for (auto name : {L"BootTime", L"StartTime", L"EndTime"})
+            {
+                prop.PropertyName = reinterpret_cast<ULONG_PTR>(name);
+                prop.ArrayIndex = ULONG_MAX;
+                ULONGLONG ticks = 0;
+                ULONG size = 0;
+                if (TdhGetPropertySize(e, 0, nullptr, 1, &prop, &size) || size != sizeof(ticks) ||
+                    TdhGetProperty(e, 0, nullptr, 1, &prop, size, reinterpret_cast<BYTE*>(&ticks))) { cursor.failed = true; return; }
+                std::wcout << L' ' << ticks;
+            }
+            std::wcout << L'\n';
+            return;
+        }
         prop.PropertyName = reinterpret_cast<ULONG_PTR>(header ? L"BootTime" : L"ComputerName");
         prop.ArrayIndex = ULONG_MAX;
         ULONG size = 0;
@@ -47,7 +64,7 @@ namespace
     {
         auto& cursor = *static_cast<Cursor*>(e->UserContext);
         ++cursor.ordinal;
-        if (cursor.expectedStart) { BootOracle(e, cursor); return; }
+        if (cursor.expectedStart || cursor.policyWindow) { BootOracle(e, cursor); return; }
         const auto& h = e->EventHeader;
         const auto op = h.EventDescriptor.Opcode;
         if (cursor.processorOnly && (!IsEqualGUID(h.ProviderId, Config) || op != 35)) { return; }
@@ -242,11 +259,18 @@ namespace
         }
     }
 
-    void BootCases()
+    void BootCases(bool policy = false)
     {
-        for (std::wstring name : {L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
+        std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
             L"wrong_build", L"wrong_minor", L"mixed_hosts", L"other_logger", L"loss", L"duplicate", L"api_time",
-            L"unterminated", L"skipped", L"private_header", L"rotation", L"width32"})
+            L"unterminated", L"skipped", L"private_header", L"rotation", L"width32"};
+        if (policy)
+        {
+            names = {L"match", L"at_boot", L"before_boot", L"at_start", L"at_end", L"after_end", L"end_disagrees", L"reversed",
+                L"nonzero", L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
+                L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
+        }
+        for (const auto& name : names)
         {
             etl_platform::Scan scan;
             scan.bootTrace.emplace();
@@ -255,25 +279,32 @@ namespace
             const USHORT widthFlag = narrow ? EVENT_HEADER_FLAG_32_BIT_HEADER : EVENT_HEADER_FLAG_64_BIT_HEADER;
             api.Version = 10; api.ProviderVersion = 10000; api.NumberOfProcessors = 1; api.PointerSize = narrow ? 4 : 8;
             api.StartTime.QuadPart = 900; api.BootTime.QuadPart = 100;
+            api.EndTime.QuadPart = name == L"reversed" ? 899 : 1000;
             TRACE_LOGFILE_HEADER64 head{};
             head.Version = api.Version; head.ProviderVersion = api.ProviderVersion; head.NumberOfProcessors = 1;
-            head.PointerSize = 8; head.StartTime = api.StartTime; head.BootTime = api.BootTime;
+            head.PointerSize = 8; head.StartTime = api.StartTime; head.BootTime = api.BootTime; head.EndTime = api.EndTime;
             if (narrow)
             {
                 TRACE_LOGFILE_HEADER32 h32{};
                 h32.Version = api.Version; h32.ProviderVersion = api.ProviderVersion; h32.NumberOfProcessors = 1;
-                h32.PointerSize = 4; h32.StartTime = api.StartTime; h32.BootTime = api.BootTime;
+                h32.PointerSize = 4; h32.StartTime = api.StartTime; h32.BootTime = api.BootTime; h32.EndTime = api.EndTime;
                 Row(scan, 1, true, 0, &h32, sizeof(h32), 8, 2, widthFlag);
             }
             else { Row(scan, 1, true, 0, &head, sizeof(head), 8, name == L"private_header" ? 0 : 2); }
             if (name == L"duplicate") { Row(scan, 2, true, 0, &head, sizeof(head)); }
             if (name == L"api_time") { ++api.BootTime.QuadPart; }
+            if (name == L"end_disagrees") { ++api.EndTime.QuadPart; }
             BYTE cpu[828]{};
             cpu[4] = 1; cpu[narrow ? 808 : 816] = narrow ? 0 : 9;
             constexpr wchar_t host[] = L"fixture.example";
             std::memcpy(cpu + 20, host, sizeof(host));
             if (name == L"unterminated") { std::memset(cpu + 20, 65, 512); }
-            Row(scan, 3, false, 10, cpu, narrow ? 820 : sizeof(cpu), name == L"other_logger" ? 9 : 8, 3, widthFlag);
+            if (name != L"cpu_width") { Row(scan, 3, false, 10, cpu, narrow ? 820 : sizeof(cpu), name == L"other_logger" ? 9 : 8, 3, widthFlag); }
+            if (name == L"mixed_width" || name == L"cpu_width")
+            {
+                cpu[808] = 9;
+                Row(scan, 4, false, 10, cpu, 820, 8, 3, EVENT_HEADER_FLAG_32_BIT_HEADER);
+            }
             if (name == L"mixed_hosts") { cpu[20] = 'X'; Row(scan, 4, false, 10, cpu, sizeof(cpu), 8, 3); }
             if (name == L"skipped")
             {
@@ -295,7 +326,19 @@ namespace
             if (name == L"loss") { ++coverage.EventsLost; }
             if (name == L"rotation") { coverage.LogMode = EVENT_TRACE_FILE_MODE_NEWFILE; }
             bool complete = false;
-            std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, &ev) << L'\n';
+            if (policy)
+            {
+                etl_platform::CiPolicyEvent row;
+                row.pinnedAndStable = true; row.record = 22; row.status = L"read";
+                auto& fields = row.values.emplace();
+                fields.computer = ev.values->computer;
+                fields.version = 2; fields.options = 0x80000001; fields.optionsV2 = 0; fields.hash = L"0080ff";
+                fields.status = name == L"nonzero" ? 0xc0000001 : 0;
+                fields.time = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
+                    name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, &row) << L'\n';
+            }
+            else { std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, &ev) << L'\n'; }
         }
     }
 }
@@ -306,16 +349,18 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-cases") { VendorCases(true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(true); return 0; }
     Cursor cursor;
     const bool bootOracle = argc == 3 && std::wstring(argv[1]) == L"--boot-rows";
+    cursor.policyWindow = argc == 3 && std::wstring(argv[1]) == L"--policy-rows";
     cursor.processorOnly = argc == 3 && std::wstring(argv[1]) == L"--processor-rows";
-    if (argc != 2 && !bootOracle && !cursor.processorOnly) { return 2; }
-    if (bootOracle)
+    if (argc != 2 && !bootOracle && !cursor.policyWindow && !cursor.processorOnly) { return 2; }
+    if (bootOracle || cursor.policyWindow)
     {
         wchar_t time[24]{};
         const auto n = GetEnvironmentVariableW(L"KN_TEST_BOOT_COMPUTER", cursor.expectedComputer, 256);
         const auto t = GetEnvironmentVariableW(L"KN_TEST_BOOT_FILETIME", time, 24);
-        if (!n || n >= 256 || !t || t >= 24 || !(cursor.expectedStart = _wcstoui64(time, nullptr, 10))) { return 2; }
+        if (!n || n >= 256 || (bootOracle && (!t || t >= 24 || !(cursor.expectedStart = _wcstoui64(time, nullptr, 10))))) { return 2; }
     }
     EVENT_TRACE_LOGFILEW log{};
     log.LogFileName = argv[argc - 1];

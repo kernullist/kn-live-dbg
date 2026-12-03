@@ -43,9 +43,11 @@ namespace
     struct SelectedRecord
     {
         EventHandle query{nullptr, EvtClose}, event{nullptr, EvtClose};
-        const wchar_t* Open(const std::wstring& path, uint64_t id, std::optional<DWORD>& error)
+        const wchar_t* Open(const std::wstring& path, uint64_t id, std::optional<DWORD>& error, bool quotedId = false)
         {
-            const auto filter = L"*[System[EventRecordID=" + std::to_wstring(id) + L"]]";
+            const auto decimal = std::to_wstring(id);
+            // The Windows XPath numeric parser rejects some valid UInt64 literals.
+            const auto filter = L"*[System[EventRecordID=" + (quotedId ? L"'" + decimal + L"'" : decimal) + L"]]";
             query.reset(EvtQuery(nullptr, path.c_str(), filter.c_str(), EvtQueryFilePath | EvtQueryForwardDirection));
             if (!query) { error = GetLastError(); return L"event_query_failed"; }
             EVT_HANDLE raw = nullptr;
@@ -136,7 +138,8 @@ namespace
         return start.xmlTime == start.typedTime ? L"observed" : L"start_time_conflict";
     }
 
-    bool SystemValues(EVT_HANDLE context, EVT_HANDLE event, std::vector<EVT_VARIANT>& values, std::optional<DWORD>& error)
+    bool RenderValues(EVT_HANDLE context, EVT_HANDLE event, std::vector<EVT_VARIANT>& values, std::optional<DWORD>& error,
+        DWORD expectedCount = EvtSystemPropertyIdEND, DWORD limit = 65536)
     {
         DWORD used = 0, count = 0;
         auto render = [&] { return EvtRender(context, event, EvtRenderEventValues,
@@ -144,11 +147,11 @@ namespace
         if (!render())
         {
             DWORD code = GetLastError();
-            if (code != ERROR_INSUFFICIENT_BUFFER || used > 65536) { error = code; return false; }
+            if (code != ERROR_INSUFFICIENT_BUFFER || used > limit) { error = code; return false; }
             values.resize((used + sizeof(EVT_VARIANT) - 1) / sizeof(EVT_VARIANT));
             if (!render()) { error = GetLastError(); return false; }
         }
-        if (count != EvtSystemPropertyIdEND || used < count * sizeof(EVT_VARIANT) || used > values.size() * sizeof(EVT_VARIANT))
+        if (count != expectedCount || used < count * sizeof(EVT_VARIANT) || used > values.size() * sizeof(EVT_VARIANT))
         { error = ERROR_INVALID_DATA; return false; }
         return true;
     }
@@ -173,7 +176,7 @@ namespace
         EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
         std::vector<EVT_VARIANT> metadata(EvtSystemPropertyIdEND);
-        if (!SystemValues(sys.get(), event, metadata, result.error)) { return L"event_render_failed"; }
+        if (!RenderValues(sys.get(), event, metadata, result.error)) { return L"event_render_failed"; }
         if (!MatchesGuid(metadata[EvtSystemProviderGuid], GeneralGuid) ||
             EventString(metadata[EvtSystemProviderName]) != L"Microsoft-Windows-Kernel-General" ||
             EventString(metadata[EvtSystemChannel]) != L"System") { return L"different_event_source"; }
@@ -204,6 +207,41 @@ namespace
             fields.start != values[6].FileTimeVal || EventString(metadata[EvtSystemComputer]) != fields.computer)
         { return L"event_fields_disagree"; }
         result.values = std::move(fields);
+        return L"read";
+    }
+
+    const wchar_t* ReadPolicyFields(EVT_HANDLE event, etl_platform::CiPolicyEvent& result)
+    {
+        constexpr GUID provider = {0x4ee76bd8,0x3cf4,0x44a0,{0xa0,0xac,0x39,0x37,0x64,0x3e,0x37,0xa3}};
+        EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+        if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
+        std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
+        if (!RenderValues(sys.get(), event, meta, result.error)) { return L"event_render_failed"; }
+        if (!MatchesGuid(meta[EvtSystemProviderGuid], provider) ||
+            EventString(meta[EvtSystemProviderName]) != L"Microsoft-Windows-CodeIntegrity" ||
+            EventString(meta[EvtSystemChannel]) != L"Microsoft-Windows-CodeIntegrity/Operational") { return L"different_event_source"; }
+        if (meta[EvtSystemEventID].Type != EvtVarTypeUInt16 || meta[EvtSystemEventID].UInt16Val != 3099 ||
+            meta[EvtSystemVersion].Type != EvtVarTypeByte || meta[EvtSystemVersion].ByteVal > 2)
+        { return L"unsupported_event_template"; }
+        if (meta[EvtSystemEventRecordId].Type != EvtVarTypeUInt64 || meta[EvtSystemEventRecordId].UInt64Val != result.record)
+        { return L"record_id_mismatch"; }
+
+        std::vector<wchar_t> xml;
+        if (auto failure = RenderXml(event, xml, result.error)) { return failure; }
+        etl_platform::CiPolicyXml fields;
+        if (auto failure = etl_platform::DecodeCiPolicyXml(reinterpret_cast<const BYTE*>(xml.data()),
+            static_cast<UINT>((xml.size() - 1) * sizeof(wchar_t)), result.record, fields)) { return failure; }
+        if (fields.version != meta[EvtSystemVersion].ByteVal || meta[EvtSystemTimeCreated].Type != EvtVarTypeFileTime ||
+            meta[EvtSystemTimeCreated].FileTimeVal != fields.time || EventString(meta[EvtSystemComputer]) != fields.computer)
+        { return L"event_fields_disagree"; }
+
+        EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
+        if (!body) { result.error = GetLastError(); return L"event_render_failed"; }
+        const DWORD count = fields.version == 2 ? 10 : 9;
+        std::vector<EVT_VARIANT> v(count);
+        if (!RenderValues(body.get(), event, v, result.error, count, MaxRenderedBytes)) { return L"policy_fields_unavailable"; }
+        if (auto failure = etl_platform::CheckCiPolicyProperties(fields, v.data(), count)) { return failure; }
+        result.values.emplace(std::move(fields));
         return L"read";
     }
 
@@ -243,7 +281,7 @@ namespace
         EventHandle system(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!system) { h.error = GetLastError(); return; }
         std::vector<EVT_VARIANT> values(64);
-        if (!SystemValues(system.get(), anchor, values, h.error)) { return; }
+        if (!RenderValues(system.get(), anchor, values, h.error)) { return; }
         const std::wstring computer(EventString(values[EvtSystemComputer]));
         if (computer.empty() || EventString(values[EvtSystemChannel]) != L"System" ||
             values[EvtSystemEventRecordId].Type != EvtVarTypeUInt64 || values[EvtSystemEventRecordId].UInt64Val != h.last)
@@ -283,7 +321,7 @@ namespace
             EventHandle event(raw, EvtClose);
             if (!event || count != 1) { h.error = ERROR_INVALID_DATA; return; }
             ++h.recordsRead;
-            if (!SystemValues(system.get(), event.get(), values, h.error)) { return; }
+            if (!RenderValues(system.get(), event.get(), values, h.error)) { return; }
             const auto& id = values[EvtSystemEventRecordId];
             if (id.Type != EvtVarTypeUInt64 || id.UInt64Val < h.first || id.UInt64Val > h.last || id.UInt64Val <= previous)
             {
@@ -358,7 +396,7 @@ namespace
         std::vector<EVT_VARIANT> v(EvtSystemPropertyIdEND);
         const auto provider = restart ? L"Microsoft-Windows-Kernel-Power" :
             application ? L"Windows Error Reporting" : L"Microsoft-Windows-WER-SystemErrorReporting";
-        if (context && SystemValues(context.get(), selected.event.get(), v, row.error) &&
+        if (context && RenderValues(context.get(), selected.event.get(), v, row.error) &&
             v[EvtSystemEventRecordId].Type == EvtVarTypeUInt64 && v[EvtSystemEventRecordId].UInt64Val == row.id &&
             v[EvtSystemEventID].Type == EvtVarTypeUInt16 && v[EvtSystemEventID].UInt16Val == (restart ? 41 : 1001) &&
             v[EvtSystemVersion].Type == EvtVarTypeByte && row.version == v[EvtSystemVersion].ByteVal &&
@@ -409,7 +447,7 @@ namespace
             EventHandle event(raw, EvtClose);
             if (!event || count != 1) { span.error = ERROR_INVALID_DATA; return; }
             ++span.recordsRead;
-            if (!SystemValues(context.get(), event.get(), v, span.error)) { return; }
+            if (!RenderValues(context.get(), event.get(), v, span.error)) { return; }
             const auto& id = v[EvtSystemEventRecordId];
             if (id.Type != EvtVarTypeUInt64 || id.UInt64Val < restart.id || id.UInt64Val > report.id || id.UInt64Val <= previous)
             { span.status = L"invalid_record_sequence"; return; }
@@ -433,20 +471,32 @@ namespace
     }
 }
 
-etl_platform::BootEvent etl_platform::ReadBootEvent(const BootSelection& selection)
+template<class Event>
+static Event ReadPlatformEvent(const etl_platform::EventSelection& selection, const wchar_t* (*decode)(EVT_HANDLE, Event&),
+    bool quotedId)
 {
-    BootEvent result;
+    Event result;
     result.expected = selection.pin;
     result.record = selection.record;
     etl_profile::SavedEtlInput archive;
     if (auto failure = OpenEventArchive(archive, selection.file, selection.pin, result.digest, result.bytes, &result.error))
     { result.status = failure; return result; }
     SelectedRecord row;
-    if (auto failure = row.Open(archive.PinnedVolumePath(), result.record, result.error)) { result.status = failure; }
-    else { result.status = ReadBootFields(row.event.get(), result); }
+    if (auto failure = row.Open(archive.PinnedVolumePath(), result.record, result.error, quotedId)) { result.status = failure; }
+    else { result.status = decode(row.event.get(), result); }
     result.pinnedAndStable = archive.Revalidated();
     if (!result.pinnedAndStable) { result.status = L"event_source_changed"; result.values.reset(); }
     return result;
+}
+
+etl_platform::BootEvent etl_platform::ReadBootEvent(const EventSelection& selection)
+{
+    return ReadPlatformEvent(selection, ReadBootFields, false);
+}
+
+etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection& selection)
+{
+    return ReadPlatformEvent(selection, ReadPolicyFields, true);
 }
 
 bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result)

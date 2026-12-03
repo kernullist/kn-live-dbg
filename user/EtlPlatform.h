@@ -35,9 +35,13 @@ namespace etl_platform
     struct BootTrace
     {
         Facts headers, computers;
-        uint64_t bootTime = 0, traceStart = 0;
+        uint64_t bootTime = 0, traceStart = 0, traceEnd = 0;
+        Row computerWidthIssue;
         void Header(const EVENT_RECORD& e, ULONG ordinal);
         void Computer(const EVENT_RECORD& e, ULONG ordinal, bool layoutQualified);
+        bool HeaderMatches(const TRACE_LOGFILE_HEADER& api) const;
+        std::wstring ComparePolicy(const CiPolicyEvent& event, const TRACE_LOGFILE_HEADER& api,
+            bool covered, bool cpuConsistent, bool& matched) const;
         std::wstring Compare(const BootEvent& event, const TRACE_LOGFILE_HEADER& api, bool covered,
             bool cpuConsistent, bool& bound) const;
     };
@@ -72,7 +76,7 @@ namespace etl_platform
         PlatformOrigin Origin(const TRACE_LOGFILE_HEADER& api, const EtlCapabilityCoverage& coverage) const;
         std::wstring SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
             const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr,
-            const KernelResult* kernel = nullptr) const;
+            const KernelResult* kernel = nullptr, const CiPolicyEvent* policy = nullptr) const;
         std::optional<BootTrace> bootTrace;
         std::optional<std::map<ULONG, Facts>> processorVendors;
         bool failed = false;
@@ -89,7 +93,7 @@ namespace etl_platform
     struct Report
     {
         std::wstring source, digest, expected;
-        std::optional<BootSelection> bootSelection;
+        std::optional<EventSelection> bootSelection, policySelection;
         std::optional<KernelRequest> kernelSelection;
         bool cpuVendor = false;
         bool complete = false;

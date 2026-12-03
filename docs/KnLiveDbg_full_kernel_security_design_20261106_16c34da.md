@@ -1069,6 +1069,8 @@ Windows 11과 Windows Server 2025에서 원본 빌드 18362·22000의 ETL을 각
 
 Windows 11과 Windows Server 2025에서 빌드 18362의 프로세서 8개와 빌드 22000의 12개가 모두 `GenuineIntel`임을 원본 행과 Microsoft 판독기로 확인했다. 두 판독 환경에서 파일별 영수증이 일치했다. 빌드 22623은 헤더에 32개를 기록했지만 프로세서 행이 없어 제조사를 미확정으로 남겼다. Windows Server에서 새로 기록한 프로세서 4개의 식별자도 같은 서버의 레지스트리 값과 일치했다. [CPU 제조사 실측](VALIDATION.md#cpu-vendor-identifiers-in-saved-etls)
 
+저장 ETL과 함께 CodeIntegrity/Operational 보관 로그와 레코드 번호를 지정하면 Windows가 이벤트 3099에 기록한 정책 로드 시각·식별자·옵션·해시를 확인할 수 있다. 두 파일의 SHA-256과 원본 레코드를 영수증에 포함한다. 원본 컴퓨터 이름이 일치하고 이벤트 시각이 ETL의 부팅 시각부터 추적 종료까지에 속하면 캡처 전 로드와 캡처 중 로드를 구분한다. 컴퓨터 행이 없거나 시각이 범위를 벗어나면 그 사유와 이벤트 원본 값을 함께 남긴다. 이후에도 해당 정책이 유효했는지, 다른 정책이 함께 적용됐는지는 별도 증거가 필요하다. [정책 로드 판독](COMMAND_REFERENCE.md#compare-an-archived-code-integrity-policy-load-with-a-saved-etl)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

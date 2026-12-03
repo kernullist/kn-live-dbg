@@ -23,6 +23,7 @@ on:
           - etl-boot-revision
           - etl-kernel-build
           - etl-cpu-vendor
+          - etl-ci-policy
 
 permissions:
   contents: read
@@ -79,7 +80,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor'
+        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -88,7 +89,7 @@ jobs:
           exit /b %errorlevel%
 
       - name: Build the locked Microsoft TraceEvent switch reader
-        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision'
+        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-ci-policy'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
@@ -96,7 +97,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the saved platform TDH reader and layout controls
-        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-cpu-vendor'
+        if: inputs.workload == 'etl-platform' || inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-cpu-vendor' || inputs.workload == 'etl-ci-policy'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -113,7 +114,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the owned private ETL recorder
-        if: inputs.workload == 'etl-boot-revision'
+        if: inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-ci-policy'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -121,6 +122,25 @@ jobs:
           pushd "%RUNNER_TEMP%"
           cl /nologo /EHsc /std:c++17 /O2 /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\etl-statement-capture.cpp" /Feetl-boot-capture.exe
           exit /b %errorlevel%
+
+      - name: Check archived policy manifest versions and XML boundaries
+        if: inputs.workload == 'etl-ci-policy'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          pushd "%RUNNER_TEMP%"
+          cl /nologo /EHsc /std:c++17 /O2 /Gy /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\reboot-event-parser-selftest.cpp" "%GITHUB_WORKSPACE%\user\WheaEvent.cpp" "%GITHUB_WORKSPACE%\user\RebootTimeline.cpp" /Fepolicy-xml.exe /link /OPT:REF ole32.lib oleaut32.lib
+          if errorlevel 1 exit /b 1
+          policy-xml.exe
+          exit /b %errorlevel%
+
+      - name: Compare archived policy loads with original ETL computer and clock
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-ci-policy.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --capture-exe "$env:RUNNER_TEMP/etl-boot-capture.exe" --with-kernel
+          exit $LASTEXITCODE
 
       - name: Build the locked Microsoft processor metadata reader
         if: inputs.workload == 'etl-cpu-vendor'
