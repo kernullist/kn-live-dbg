@@ -1318,6 +1318,8 @@ dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으
 
 라이브 NTFS 비교를 사전 등록할 때는 두 빌드와 공통 판독기·어댑터의 해시, 쌍별 작업 조건과 실행 순서를 첫 수집 전에 고정한다. 각 역할의 시작 영수증에는 해당 실행의 ETW 세션 ID가 들어간다. 첫 역할의 완료 영수증을 저장한 뒤 다음 역할을 시작한다. 스냅샷은 시작되지 않은 역할과 완료 영수증을 받기 전에 중단된 역할을 각각 보존한다. 이전 스냅샷을 재생하면 당시 확보한 원본에서만 시간 차이를 구한다. [라이브 비교 사전 등록과 재생](COMMAND_REFERENCE.md#register-live-ntfs-wait-pairs-before-capture)
 
+2026-12-03(KST) Windows Server 2025에서 등록한 7쌍 중 3쌍의 대기 시간을 비교했다. 첫 쌍의 차단 시간과 준비 큐 시간 차이는 네이티브 저널과 Microsoft TraceProcessor의 CPU 레코드에서 각각 다시 계산해 일치를 확인했다. 수집기 종료 후에도 실행 중이던 ETW 세션은 소유 정보를 대조해 정리했다. 커널 추적 권한이 없던 Windows 11에서는 7쌍 모두 측정 불가로 남았다. [수집 중단과 재생 검증](VALIDATION.md#registered-live-ntfs-wait-pairs)
+
 각 도구의 기본 모드와 튜닝 모드를 따로 기록한다. KnLiveDbg만 exact game manifest를 가진 경우 비교 조건에 명시하고, generic mode와 game-assisted mode를 나누어 평가한다. 외부 도구가 다른 정의의 경고를 출력하면 그대로 FP/FN으로 변환하지 말고 task별 adjudication을 수행한다.
 
 ### 23.4. 최고 수준을 주장하기 전 필요한 증거

@@ -4585,6 +4585,26 @@ and comparison cases matched the preceding version's reports and receipts
 byte for byte. The published command block reproduced the two-pair
 denominator in Windows PowerShell 5.1 and PowerShell 7.
 
+Two further Windows 11 trials released competing supervisors at the same
+first admission, once for each role order. One supervisor acquired each
+pair. The four acknowledged sessions had distinct identities and each
+completion receipt matched the original session file.
+
+On the same date, Windows Server 2025 build 26100 ran issuers built from
+`be94ac9` and `c0d5bab` with the same x64 Release toolchain. Three of
+the seven registered pairs (1, 2 and 7) yielded comparable waits. Eight
+roles acknowledged a capture. Two had only an admission, three remained
+unissued and one failed the issuer image check. Recalculating the blocked
+and ready-queue differences for pair 1 from the native journals and
+Microsoft TraceProcessor CPU records reproduced both values.
+
+When the test terminated the supervisor during a capture, the ETW logger
+survived. Cleanup verified the session owner, stopped the logger and
+confirmed its absence on a second invocation (Win32 4201). A separate
+plan registered two pairs with a 25 ms rename delay. The one issued
+pair yielded a comparison and the unissued pair stayed in the report.
+[Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47075315762)
+
 ### Controlled delay before a directory rename
 
 The test varies the pause between sampling the two retained events and
