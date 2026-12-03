@@ -1940,6 +1940,58 @@ The build hashes identify executable bytes. Retain the corresponding
 source revisions, build configurations and toolchain with the measurements.
 [Windows validation](VALIDATION.md#comparing-two-live-directory-issuers)
 
+#### Register live NTFS wait pairs before capture
+
+`campaign create` registers each pair's notification API, completion source,
+request slot and stack setting. Repeat `--condition` once per planned pair.
+The plan also pins both issuers, the common replay reader, the TraceProcessor
+CPU adapter, the wait budget and the optional common rename delay. Odd pairs
+start with the baseline and even pairs start with the candidate.
+
+This example uses the paths and hashes from the two-build procedure above.
+It registers two pairs and runs the first. The frozen report will therefore
+show both arms of the second pair as `unissued`.
+
+```powershell
+$campaign = Join-Path '.build' ('live-waits-' + [guid]::NewGuid().ToString('N'))
+$plan = python -I -B $tool campaign create --directory $campaign --issuer-build-pair $basePin $candPin --reader-sha256 $candPin --adapter-sha256 $cpuPin --condition basic event 1 off --condition extended port 2 on --wait-ms 4000 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Registration failed' }
+$registered = @('--directory', $campaign, '--plan-sha256', $plan.plan_sha256)
+python -I -B $tool campaign run @registered --pair-number 1 --baseline-exe $baseline --candidate-exe $candidate
+if ($LASTEXITCODE -gt 1) { throw 'Pair admission failed' }
+$snapshot = Join-Path $campaign 'after-first.knruns'
+$frozen = python -I -B $tool campaign snapshot @registered --output $snapshot | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Snapshot failed' }
+$replay = @('--snapshot', $snapshot, '--snapshot-sha256', $frozen.snapshot_sha256, '--exe', $candidate, '--adapter', $cpuAdapter)
+$result = python -I -B $tool campaign compare @registered @replay --output (Join-Path $campaign 'comparison.json') | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Campaign replay failed' }
+python -I -B $tool campaign compare @registered @replay --check-report $result.report_sha256
+```
+
+Each role receives a new session ID before the capture starts. Its completion
+receipt pins the original session. A second role names the first role's
+completion receipt. If the supervisor exits between the two roles, repeat
+`campaign run` for that pair to issue the remaining role. An admission without
+a completion receipt stays `admitted`, including when a session file is
+already present. A damaged receipt stays visible in the snapshot. A source
+directory without either receipt is `unaccounted_source`.
+
+If a terminated supervisor left an ETW logger running, use the regular
+`cleanup` command with the matching role's capture directory (for example
+`pair-01-baseline`) and the `owner_sha256` from its sibling
+`pair-01-baseline.admitted.json`. Recovery verifies the original session's
+ownership before stopping it. The admission remains in the denominator.
+
+A snapshot pins the roster and the receipts observed at that time. Keep the
+session directories beside the plan for replay. Later admissions do not
+change an earlier snapshot. A missing original leaves its peer available
+for inspection. The report gives the planned pair numbers and the number
+measured for each registered workload, including wholly unissued settings.
+Exit code 1 from `campaign compare` covers incomplete
+coverage or a mismatched report hash. The receipt gives the digest status,
+planned and comparable pair counts, and acquisition states for all arms.
+[Windows validation](VALIDATION.md#registered-live-ntfs-wait-pairs)
+
 #### Measure a controlled delay before a directory rename
 
 With `capture --wait-objects`, add `--rename-delay-ms MS` to mark a pause

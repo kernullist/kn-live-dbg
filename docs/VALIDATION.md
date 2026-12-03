@@ -4562,6 +4562,29 @@ the selected scheduler span lay between −363.25 and +361.55 µs. The source
 change sampled the terminal result after the wait returned. The cause of
 the observed wait differences remains undetermined.
 
+### Registered live NTFS wait pairs
+
+The campaign test starts two different KnLiveDbg builds in their registered
+order, freezes the original receipt bytes and replays the acknowledged
+captures with a common reader. It stops separate supervisors after the
+first completion receipt, before the second receipt, and during a capture.
+It compares the saved snapshot on each side of termination. A resumed
+pair must keep its acknowledged first capture. Direct comparison of the
+same original sessions checks each eligible arm and timing difference.
+[Operator commands](COMMAND_REFERENCE.md#register-live-ntfs-wait-pairs-before-capture) · [Interruption test](../tools/test-directory-wait-campaign.py)
+
+On 2026-12-03 (KST), Windows 11 build 28000 returned Win32 error 5 when
+starting the kernel logger. The two Release issuers still produced native
+directory journals. Of 14 registered roles, eight acknowledged a partial
+capture, two had only an admission, three remained unissued and one
+presented the wrong issuer image. All seven pairs remained in the report
+with empty timing differences. A native session file written before its
+completion receipt stayed outside the measurements. Restoring moved
+originals reproduced the earlier report. Five ordinary capture-replay
+and comparison cases matched the preceding version's reports and receipts
+byte for byte. The published command block reproduced the two-pair
+denominator in Windows PowerShell 5.1 and PowerShell 7.
+
 ### Controlled delay before a directory rename
 
 The test varies the pause between sampling the two retained events and

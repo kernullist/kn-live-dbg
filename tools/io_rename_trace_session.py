@@ -15,7 +15,7 @@ from io_rename_evidence import MATCHED_RELATIONS
 from mutex_scheduler_session import INSTANCE_NOT_FOUND, Session, save
 from mutex_wait_capture import Windows
 from owned_module_benchmark import check
-from saved_etl_comparison import digest, local_path
+from saved_etl_comparison import InputPinMismatch, digest, local_path
 
 
 NAME_FORMS = {"dos": 0, "nt": 2, "volume_relative": 4, "opened_dos": 8, "opened_nt": 10, "opened_volume_relative": 12}
@@ -84,7 +84,7 @@ def watched_directory(files, path):
             raise ct.WinError(ct.get_last_error())
 
 
-def capture(args):
+def capture(args, *, session_id=None):
     folder, exe = local_path(args.directory), local_path(args.exe)
     api = getattr(args, "notification_api", "extended")
     with_stack = getattr(args, "ready_stack", False)
@@ -111,11 +111,13 @@ def capture(args):
         files.parents(stack, exe.parent, parents)
         image = stack.enter_context(files.hold(exe))
         exe_pin = digest(args.exe_sha256.lower())
-        check(file_hash(image) == exe_pin, "collector SHA-256 mismatch")
+        observed_pin = file_hash(image)
+        if observed_pin != exe_pin:
+            raise InputPinMismatch("issuer", exe_pin, observed_pin)
         folder.mkdir()
         files.parents(stack, folder, parents)
         flags = OBJECT_READY_FLAGS if joint else DRIVER_FLAGS if with_driver else STACK_FLAGS if with_stack else FLAGS
-        session = Session(folder, uuid.uuid4(), flags)
+        session = Session(folder, session_id if session_id is not None else uuid.uuid4(), flags)
         owner = save(folder/"owner.json", dict(schema=PREFIX+"_owner.v1", session_id=session.identity.hex))
         note = dict(schema=PREFIX+"_session.v1", session_id=session.identity.hex, owner_sha256=owner,
                     exe_sha256=exe_pin, enable_flags=session.enable_flags, actor_pid=os.getpid(), actor_tid=clock.tid(),

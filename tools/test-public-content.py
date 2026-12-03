@@ -129,6 +129,10 @@ class PublicContentTests(unittest.TestCase):
                      dict(schema="kn.io_rename_trace_wait_comparison.v1"), dict(schema="kn.io_rename_trace_wait_comparison_receipt.v1"),
                      dict(schema="kn.io_rename_trace_issuer_build_comparison.v1"), dict(schema="kn.io_rename_trace_issuer_build_comparison_receipt.v1"),
                      dict(issuer_build_sha256=dict(baseline="a", candidate="b")),
+                     *(dict(schema="kn.io_rename_trace_campaign_"+kind+".v1") for kind in
+                       ("plan", "plan_receipt", "admission", "outcome", "pair_receipt", "snapshot", "snapshot_receipt", "comparison", "comparison_receipt")),
+                     dict(arm_state_counts={}), dict(previous_end_sha256=None), dict(registered_condition={}), dict(registered_conditions=[]),
+                     dict(admitted=None, ended=None, source_present=False),
                      dict(pair_status_counts={}), dict(condition_groups=[]), dict(sdk_requested_keys=[]), dict(replay_report_sha256=None),
                      dict(planned_pairs=2, compared_pairs=0), dict(watched_volumes=[], selected_generation=2),
                      dict(schema="kn.io_rename_trace_rename_delay_session.v1"), dict(schema="kn.io_rename_trace_rename_delay_ready_session.v1"),

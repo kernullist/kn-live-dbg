@@ -1316,6 +1316,8 @@ dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으
 
 같은 날 Windows Server 2025에서 `be94ac9`와 `166919c`의 Release 빌드가 각각 같은 NTFS 작업을 발행했다. 원본 36건 중 한 건에서 ETW 이벤트 2건이 손실됐다. 그 쌍은 시간 차이를 비워 두고 같은 조건을 다시 수집해 전체 18쌍 중 17쌍, 16개 조건에서 비교값을 얻었다. 기본 알림·이벤트 완료·슬롯 1·스택 수집 끔 조건의 두 쌍에서 후보의 차단 시간은 한 번 늘고 한 번 줄었다. 차이의 중앙값은 −7.24595 ms였다. CPU 배정 대기는 두 번 모두 늘었고 차이의 중앙값은 +2.25 µs였다. 후보에서 보정한 결과 시각은 이 대기가 끝난 뒤에 기록된다. [두 빌드의 원본과 검증 기록](VALIDATION.md#comparing-two-live-directory-issuers)
 
+라이브 NTFS 비교를 사전 등록할 때는 두 빌드와 공통 판독기·어댑터의 해시, 쌍별 작업 조건과 실행 순서를 첫 수집 전에 고정한다. 각 역할의 시작 영수증에는 해당 실행의 ETW 세션 ID가 들어간다. 첫 역할의 완료 영수증을 저장한 뒤 다음 역할을 시작한다. 스냅샷은 시작되지 않은 역할과 완료 영수증을 받기 전에 중단된 역할을 각각 보존한다. 이전 스냅샷을 재생하면 당시 확보한 원본에서만 시간 차이를 구한다. [라이브 비교 사전 등록과 재생](COMMAND_REFERENCE.md#register-live-ntfs-wait-pairs-before-capture)
+
 각 도구의 기본 모드와 튜닝 모드를 따로 기록한다. KnLiveDbg만 exact game manifest를 가진 경우 비교 조건에 명시하고, generic mode와 game-assisted mode를 나누어 평가한다. 외부 도구가 다른 정의의 경고를 출력하면 그대로 FP/FN으로 변환하지 말고 task별 adjudication을 수행한다.
 
 ### 23.4. 최고 수준을 주장하기 전 필요한 증거

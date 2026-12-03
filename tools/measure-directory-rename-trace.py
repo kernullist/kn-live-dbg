@@ -23,6 +23,14 @@ from io_rename_stack_images import SYSTEM_IMAGES, WaitImage
 
 def safe_sinks(*folders):
     operands = list(sys.argv[1:])
+    if "campaign" in operands:
+        from io_rename_wait_campaign import safe_sinks as campaign_sinks
+        try:
+            safe = campaign_sinks(folders)
+        except (OSError, ValueError):
+            safe = False
+        if not safe:
+            return False
     for folder in folders:
         if folder is None or not folder.is_dir():
             continue
@@ -436,8 +444,41 @@ def replay(args, folder):
     return receipt, int(not matched or state == "mismatch")
 
 
-def compare_runs(args):
+@contextmanager
+def comparison_reader(args):
     import etl_traceprocessor
+    import io_rename_wait_comparison as comparison
+    exe, exe_pin = local_path(args.exe), digest(args.exe_sha256.lower())
+    files = WindowsFiles()
+    with ExitStack() as stack:
+        parents = set()
+        files.parents(stack, exe.parent, parents)
+        check(file_hash(stack.enter_context(files.hold(exe))) == exe_pin, "reader SHA-256 mismatch")
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        runtime = etl_traceprocessor.admit(args.wait_latency, work, files, stack, parents, cpu=True)
+
+        def read(folder, pin, verify=None):
+            try:
+                with observation(args, folder, pin, latency_runtime=runtime, source_stack=stack) as observed:
+                    if verify is not None:
+                        verify(observed[2], observed[3])
+                    return comparison.side(*observed)
+            except MissingOriginal as error:
+                unavailable = dict(status="original_unavailable", missing_original=error.role, session_sha256=pin)
+                if error.note is not None:
+                    if verify is not None:
+                        verify(error.note, None)
+                    unavailable.update({k: error.note[k] for k in ("owner_sha256", "etl_sha256", "capture_sha256", "start_win32")})
+                    if error.note["schema"] in proof.DELAY_SESSIONS:
+                        from io_rename_delay import observation as delay_observation
+                        unavailable["rename_delay"] = delay_observation(error.note["rename_delay"])
+                        unavailable["rename_delay"]["status"] = "original_unavailable"
+                return dict(unavailable, **error.source_pins)
+
+        yield exe_pin, runtime[2], read
+
+
+def compare_runs(args):
     import io_rename_wait_comparison as comparison
     check(1 <= len(args.pair) <= comparison.MAX_PAIRS, "invalid number of directory wait pairs")
     delay_plan = getattr(args, "rename_delay_pair", None)
@@ -447,13 +488,10 @@ def compare_runs(args):
         check(all(0 <= ms <= MAX_MS for ms in delay_plan), "invalid rename delay pair")
     check(args.output is None or not os.path.lexists(local_path(args.output)), "choose a new report")
     selections = [(local_path(b), digest(bp.lower()), local_path(c), digest(cp.lower())) for b, bp, c, cp in args.pair]
-    exe, exe_pin = local_path(args.exe), digest(args.exe_sha256.lower())
-    files = WindowsFiles()
     with ExitStack() as stack:
-        parents = set()
         if args.output:
             output = local_path(args.output)
-            files.parents(stack, output.parent, parents)
+            WindowsFiles().parents(stack, output.parent, set())
             destination = output.parent.resolve(strict=True)/output.name
             name = destination.name.casefold()
             reserved = (name in ("session.json", "owner.json", "started.json", "rename.json") or
@@ -463,32 +501,17 @@ def compare_runs(args):
                     case = folder.resolve(strict=False)
                     check(destination != case and destination not in case.parents and not (destination.parent == case and reserved),
                           "comparison output occupies an original capture path")
-        files.parents(stack, exe.parent, parents)
-        check(file_hash(stack.enter_context(files.hold(exe))) == exe_pin, "reader SHA-256 mismatch")
-        work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        runtime = etl_traceprocessor.admit(args.wait_latency, work, files, stack, parents, cpu=True)
+        exe_pin, adapter, read_original = stack.enter_context(comparison_reader(args))
         sides = {}
 
         def read(folder, pin):
             selection = (str(folder), pin)
             if selection not in sides:
-                try:
-                    with observation(args, folder, pin, latency_runtime=runtime, source_stack=stack) as observed:
-                        sides[selection] = comparison.side(*observed)
-                except MissingOriginal as error:
-                    unavailable = dict(status="original_unavailable", missing_original=error.role, session_sha256=pin)
-                    if error.note is not None:
-                        unavailable.update({k: error.note[k] for k in ("owner_sha256", "etl_sha256", "capture_sha256", "start_win32")})
-                        if error.note["schema"] in proof.DELAY_SESSIONS:
-                            from io_rename_delay import observation as delay_observation
-                            unavailable["rename_delay"] = delay_observation(error.note["rename_delay"])
-                            unavailable["rename_delay"]["status"] = "original_unavailable"
-                    unavailable.update(error.source_pins)
-                    sides[selection] = unavailable
+                sides[selection] = read_original(folder, pin)
             return sides[selection]
 
         pairs = [(read(b, bp), read(c, cp)) for b, bp, c, cp in selections]
-        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=runtime[2],
+        report = dict(schema=comparison.SCHEMA, reader_sha256=exe_pin, latency_adapter=adapter,
                       **comparison.summarize(pairs, delay_plan, builds=builds))
         marked = delay_plan is not None or any("rename_delay" in arm for pair in pairs for arm in pair)
         if builds is not None:
@@ -542,6 +565,10 @@ def main():
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True)
+    campaign = modes.add_parser("campaign", allow_abbrev=False, help="register, capture and replay scheduled NTFS wait pairs")
+    if sys.argv[1:2] == ["campaign"]:
+        from io_rename_wait_campaign import arguments
+        arguments(campaign)
     new = modes.add_parser("capture", allow_abbrev=False)
     saved = modes.add_parser("replay", allow_abbrev=False)
     paired = modes.add_parser("compare", allow_abbrev=False, help="compare repeated pairs of independently recorded directory waits")
@@ -593,7 +620,10 @@ def main():
         check(os.name == "nt", "Windows ETW reader required")
         if not safe_sinks(*folders):
             return 2
-        if args.mode == "replay":
+        if args.mode == "campaign":
+            from io_rename_wait_campaign import execute
+            receipt, code = execute(args, comparison_reader, write_comparison)
+        elif args.mode == "replay":
             receipt, code = replay(args, local_path(args.directory))
         elif args.mode == "compare":
             receipt, code = compare_runs(args)

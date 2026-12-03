@@ -17,6 +17,7 @@ on:
           - directory-wait-comparison
           - directory-rename-delay
           - directory-issuer-builds
+          - directory-wait-campaign
 
 permissions:
   contents: read
@@ -109,7 +110,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the locked TraceProcessor CPU adapter
-        if: inputs.workload == 'directory-wait-latency' || inputs.workload == 'directory-wait-comparison' || inputs.workload == 'directory-rename-delay' || inputs.workload == 'directory-issuer-builds'
+        if: inputs.workload == 'directory-wait-latency' || inputs.workload == 'directory-wait-comparison' || inputs.workload == 'directory-rename-delay' || inputs.workload == 'directory-issuer-builds' || inputs.workload == 'directory-wait-campaign'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'
@@ -145,7 +146,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Check out the reference issuer source
-        if: inputs.workload == 'directory-issuer-builds'
+        if: inputs.workload == 'directory-issuer-builds' || inputs.workload == 'directory-wait-campaign'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: be94ac905a54c4ecdf9321bea9549f35d3cc83a6
@@ -153,7 +154,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the baseline with the same x64 Release toolchain
-        if: inputs.workload == 'directory-issuer-builds'
+        if: inputs.workload == 'directory-issuer-builds' || inputs.workload == 'directory-wait-campaign'
         shell: pwsh
         working-directory: .build/issuer-baseline
         run: |
@@ -180,4 +181,11 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-directory-wait-comparison.py --exe x64/Release/KnLiveDbg.exe --baseline-exe .build/issuer-baseline/x64/Release/KnLiveDbg.exe --adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip
+          exit $LASTEXITCODE
+
+      - name: Interrupt and replay registered directory waits
+        if: inputs.workload == 'directory-wait-campaign'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-directory-wait-campaign.py --baseline-exe .build/issuer-baseline/x64/Release/KnLiveDbg.exe --candidate-exe x64/Release/KnLiveDbg.exe --adapter .build/traceprocessor-ready-test/TraceProcessorCpu.zip
           exit $LASTEXITCODE

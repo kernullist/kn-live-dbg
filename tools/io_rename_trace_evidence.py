@@ -34,6 +34,7 @@ TRACE_FAILURE_FILES = frozenset((
     "io_rename_trace_evidence.py", "io_rename_evidence.py", "io_rename_event_stack.py", "io_rename_driver.py",
     "io_rename_terminals.py", "io_wait_object_capture.py", "io_wait_objects.py", "io_rename_actor.py",
     "etl_reader_process.py", "mutex_scheduler_session.py", "io_rename_wait_latency.py", "io_rename_wait_comparison.py", "io_rename_delay.py",
+    "io_rename_wait_campaign.py",
 ))
 
 

@@ -195,8 +195,10 @@ Repeated directory waits can be compared in independent baseline/candidate
 pairs. The comparison records unmatched conditions, reused sources and
 missing measurements alongside the differences for comparable runs. Two
 distinct issuer images can be compared using their ordered hashes and a
-common replay reader for both original waits.
-[Paired wait comparison](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings) · [Issuer build comparison](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds)
+common replay reader for both original waits. A registered live campaign
+also counts pairs for which the supervisor completed only one capture or
+never started either role.
+[Paired wait comparison](COMMAND_REFERENCE.md#compare-paired-directory-waits-across-recordings) · [Issuer build comparison](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [Register live pairs before capture](COMMAND_REFERENCE.md#register-live-ntfs-wait-pairs-before-capture)
 
 For an owned NTFS rename, a controlled pause can be timed inside the
 issuer's blocked interval. Paired replay compares the measured pause and
