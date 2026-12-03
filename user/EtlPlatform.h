@@ -125,6 +125,7 @@ namespace etl_platform
         std::wstring source, digest, expected;
         std::optional<EventSelection> bootSelection, policySelection, whqlSelection, evaluationSelection;
         std::optional<WininitSelection> wininitSelection;
+        uint64_t vbsBootRecord = 0;
         std::optional<KernelRequest> kernelSelection;
         std::optional<DriverRequest> driverSelection;
         bool cpuVendor = false;

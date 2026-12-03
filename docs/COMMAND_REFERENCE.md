@@ -1304,8 +1304,8 @@ remain unknown. [Validation](VALIDATION.md#recorded-code-integrity-file-evaluati
 On current `main`, supply a saved ETL, an exported Windows System EVTX
 and their whole-file SHA-256 values. Put one positive decimal EventRecordID
 per line in `wininit.records`. The command accepts up to 64 distinct IDs.
-Place the Wininit options after any other platform selections. The result
-uses `kn.etl_platform.v11`.
+Place the Wininit options after any other platform selections. The example
+uses `kn.etl_platform.v11`. Adding a VBS boot policy also selects v12.
 
 ```powershell
 $exe = '.\x64\Release\KnLiveDbg.exe'
@@ -1641,6 +1641,59 @@ failure withholds the combined receipt. A reproducible partial observation
 can match its receipt and still exit 1. Keep both files with the report for
 replay. The one-file `--platform` command continues to produce v1 platform
 receipts.
+
+### Read the VBS policy reported during Windows boot
+
+On current `main`, add `--vbs-boot-record-id` immediately after the
+Kernel-General 12 boot selection. Choose the EventRecordID of a
+Microsoft-Windows-Kernel-Boot 153 or 156 record in the same System archive.
+Keep both endpoint IDs and the intervening System records when exporting
+the case. The ETL and the archive each have a whole-file SHA-256.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$log = (Get-Item -LiteralPath .\system.evtx).FullName
+$request = @('--capabilities', '--probe-etl', $etl,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--boot-evtx', $log, '--event-sha256', (Get-Content -LiteralPath .\system.evtx.sha256 -Raw).Trim(),
+    '--record-id', (Get-Content -LiteralPath .\system.boot.record -Raw).Trim(),
+    '--vbs-boot-record-id', (Get-Content -LiteralPath .\system.vbs.record -Raw).Trim())
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$vbs = $p.source.vbs_boot_policy
+$vbs.recorded_event | Select-Object boot_status_value, enable_disable_reason, vsm_policy_flags, unknown_vsm_policy_bits
+$vbs.system_record_interval
+$vbs.linked_to_etl_boot
+$vbs.vbs_enabled_as_reported_at_boot
+if ($p.source_evidence_sha256) {
+    (& $exe @request --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The v12 report retains the original status, enable/disable reason, VSM
+policy word and SHA-256 of the rendered XML. The reader compares all three
+words with typed Windows Event Log values. Each known policy bit has a name.
+Additional bits remain in `unknown_vsm_policy_bits`. A policy can request
+HVCI even when the recorded reason describes disabled VBS. Event 156 is a
+warning and carries its own status.
+
+The policy record may follow the boot anchor by up to 64 record IDs. A continuous
+interval requires both endpoints and every intermediate number on the
+same recorded computer and System channel. Another boot, shutdown,
+unexpected restart, clock-change event or VBS report in that interval
+withholds the association. Ordinary boot clock initialization can appear
+between the endpoints. A gap identifies the first missing number.
+
+Attribution to the ETL also requires agreement on boot time, computer and
+OS build, qualified trace coverage, and a policy timestamp between boot
+and trace end. A linked event 153 with status zero and a known reason
+reports whether Windows enabled VBS at boot. An unfamiliar reason, warning
+or nonzero status leaves that decision unknown. A stable partial report
+still has a reproducible source receipt. A failed input pin or interrupted
+native read withholds it. Running state at trace end and VTL visibility
+require separate observations. Wininit evidence can be selected in the same
+command to inspect the Credential Guard configuration and startup records.
+[Validation](VALIDATION.md#vbs-policy-in-the-recorded-windows-boot)
 
 ### Redirected diagnostics for saved artifacts
 

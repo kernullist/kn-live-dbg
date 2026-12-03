@@ -347,6 +347,13 @@ isolated-process startup or failure, secure-kernel absence and UEFI read errors
 per event. Running state at trace end and VTL visibility still require separate
 evidence. [Credential Guard configuration and startup](COMMAND_REFERENCE.md#read-credential-guard-configuration-and-startup-records)
 
+An archived Kernel-Boot VBS policy can now be associated with a particular
+Windows boot. The reader checks the Kernel-General boot anchor, the
+intervening System record numbers and the ETL's own computer and clock.
+It preserves the requested VSM policy bits and the recorded enablement
+reason alongside independent Credential Guard evidence. VBS running at
+trace end and VTL visibility remain open. [Recorded VBS boot policy](COMMAND_REFERENCE.md#read-the-vbs-policy-reported-during-windows-boot)
+
 ## Open engineering work
 
 ## Kernel investigation platform

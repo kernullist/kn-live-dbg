@@ -188,9 +188,11 @@ def compare(exe, tdh, etl, archive, originals, baseline=None):
     return reasons, digest
 
 
-def public_archives(exe, tdh, folder, download):
+def public_inputs(folder, download):
+    if download:
+        folder.mkdir(parents=True, exist_ok=True)
     etl = runpy.run_path(str(HERE / "test-etl-platform.py"))["acquire"]("taskbar", folder, download)
-    for name, (location, size, expected, receipt, layouts) in PUBLIC.items():
+    for name, (location, size, expected, _, _) in PUBLIC.items():
         path = folder / (name + ".evtx")
         if download and not path.exists():
             with urlopen("https://raw.githubusercontent.com/" + location, timeout=60) as response:
@@ -199,6 +201,12 @@ def public_archives(exe, tdh, folder, download):
             with path.open("xb") as dest:
                 dest.write(data)
         assert path.stat().st_size == size and pin(path) == expected, name
+        yield etl, name, path
+
+
+def public_archives(exe, tdh, folder, download):
+    for etl, name, path in public_inputs(folder, download):
+        receipt, layouts = PUBLIC[name][-2:]
         rows = original(path)["rows"]
         assert Counter((r["event"], tuple(r["fields"].values())) for r in rows) == layouts, name
         if name == "museum":

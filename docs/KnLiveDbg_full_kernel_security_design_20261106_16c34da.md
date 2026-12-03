@@ -1097,6 +1097,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 보관본 세 개의 원본 11건을 판독했고, 보관본별 결과 해시가 두 환경에서 일치했다. 공개 Windows 11 원본에서는 설정값 2가 기록된 6.1147ms 뒤에 격리 프로세스 시작 성공이, 로컬 원본에서는 같은 설정값이 기록된 12.1µs 뒤에 보안 커널 부재가 기록됐다. 서버에서 직접 수집한 ETL에는 해당 서버 설정 기록 세 건 중 한 건만 부팅 시간 범위에 들었다. 이벤트 16·17은 매니페스트와 시험 입력으로 검증했으며 실제 해당 오류의 원본은 확보하지 못했다. [원본별 측정과 호환성 검증](VALIDATION.md#recorded-credential-guard-configuration-and-startup)
 
+현재 `main`은 같은 System 보관본에서 Kernel-General 12의 부팅 시작과 Kernel-Boot 153·156의 VBS 정책 기록을 함께 읽는다. 두 레코드 사이의 번호가 연속되고 컴퓨터가 같으며 재부팅·종료·시계 변경·다른 VBS 기록이 없는지 확인한다. ETL의 컴퓨터·빌드·부팅 시각과 정책 기록의 시각까지 맞아야 부팅 정책을 해당 추적에 귀속한다. 원본 상태 코드·활성화 사유·VSM 정책 비트를 각각 보존하고 이벤트 156의 경고는 따로 표시한다. 추적 종료 시점의 실제 실행 상태와 VTL 가시성은 별도 증거가 필요하다. [부팅 시점 VBS 정책 판독](COMMAND_REFERENCE.md#read-the-vbs-policy-reported-during-windows-boot)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

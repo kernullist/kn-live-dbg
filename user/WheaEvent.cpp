@@ -106,7 +106,7 @@ namespace
 
     struct Event
     {
-        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, Whql, CiSigning, Wininit, WerSystem, WerApplication };
+        enum class Kind { Whea, Reboot, Clock, BootStart, BootRevision, CiPolicy, Whql, CiSigning, SystemManifest, WerSystem, WerApplication };
         Kind kind = Kind::Whea;
         bool readComputer = false;
         Group group = Group::Other;
@@ -133,7 +133,7 @@ namespace
             if (depth == 1)
             {
                 group = Group::Other;
-                if (kind == Kind::Wininit && (!namespaced || (name != L"System" && name != L"EventData" && name != L"RenderingInfo")))
+                if (kind == Kind::SystemManifest && (!namespaced || (name != L"System" && name != L"EventData" && name != L"RenderingInfo")))
                 { return Reject(L"unsupported_event_document"); }
                 if (namespaced && name == L"System")
                 {
@@ -156,7 +156,7 @@ namespace
             }
             if (depth > 2) { return field == None || Reject(L"nested_event_value"); }
             field = None;
-            const bool strictData = kind == Kind::CiPolicy || kind == Kind::Whql || kind == Kind::CiSigning || kind == Kind::Wininit;
+            const bool strictData = kind == Kind::CiPolicy || kind == Kind::Whql || kind == Kind::CiSigning || kind == Kind::SystemManifest;
             if (strictData && group == Group::Data && (!namespaced || name != L"Data"))
             { return Reject(L"unsupported_event_template"); }
             if (!namespaced) { return true; }
@@ -200,9 +200,9 @@ namespace
                             else if (key == L"QfeVersion") { field = OsRevision; }
                         }
                     }
-                    else if (kind == Kind::CiSigning || kind == Kind::Wininit)
+                    else if (kind == Kind::CiSigning || kind == Kind::SystemManifest)
                     {
-                        const size_t limit = kind == Kind::Wininit ? 3 : 64;
+                        const size_t limit = kind == Kind::SystemManifest ? 3 : 64;
                         if (key.empty() || namedData.size() >= limit) { return Reject(L"unsupported_event_template"); }
                         namedData.emplace_back(std::move(key), L"");
                         field = reader.IsEmptyElement() ? None : NamedProperty;
@@ -251,7 +251,7 @@ namespace
 
         bool Value(View value)
         {
-            if (kind == Kind::Wininit && group == Group::Data && field == None)
+            if (kind == Kind::SystemManifest && group == Group::Data && field == None)
             { return std::all_of(value.begin(), value.end(), XmlSpace) || Reject(L"unsupported_event_template"); }
             if (field == None) { return true; }
             if (field == NamedProperty)
@@ -310,7 +310,7 @@ namespace
                     if (depth <= 2) { field = None; }
                     if (depth <= 1) { group = Group::Other; }
                 }
-                else if ((field != None || (kind == Kind::Wininit && group == Group::Data)) &&
+                else if ((field != None || (kind == Kind::SystemManifest && group == Group::Data)) &&
                     (type == XmlNodeType_Text || type == XmlNodeType_CDATA || type == XmlNodeType_Whitespace))
                 {
                     const wchar_t* value = nullptr;
@@ -616,26 +616,31 @@ namespace
     {
         return fields.time && fields.time <= INT64_MAX && !fields.computer.empty() && fields.computer.size() <= 255;
     }
+
+    std::optional<DWORD> NamedDword(const Event& event, size_t index, const wchar_t* name, bool allowHex = false)
+    {
+        if (index >= event.namedData.size() || event.namedData[index].first != name) { return std::nullopt; }
+        const auto& s = event.namedData[index].second;
+        const auto parsed = allowHex && s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X') ?
+            WerHex(s, true, 8) : Decimal(s, UINT32_MAX);
+        if (!parsed) { return std::nullopt; }
+        return static_cast<DWORD>(*parsed);
+    }
 }
 
 const wchar_t* etl_platform::DecodeWininitXml(const BYTE* xml, UINT size, uint64_t record, WininitValues& fields)
 {
     fields = {};
     Event event;
-    event.kind = Event::Kind::Wininit;
+    event.kind = Event::Kind::SystemManifest;
     WininitValues value;
     if (auto issue = ReadManifestIdentity(xml, size, record, event, value, WininitManifest)) { return issue; }
     if (!HasClockAndComputer(value)) { return L"event_metadata_incomplete"; }
     if (event.otherPayload) { return L"unsupported_event_template"; }
     const auto& body = event.namedData;
     const auto number = [&](size_t index, const wchar_t* key, std::optional<DWORD>& dest, bool allowHex = false) {
-        if (index >= body.size() || body[index].first != key) { return false; }
-        const auto& s = body[index].second;
-        const auto parsed = allowHex && s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X') ?
-            WerHex(s, true, 8) : Decimal(s, UINT32_MAX);
-        if (!parsed) { return false; }
-        dest = static_cast<DWORD>(*parsed);
-        return true;
+        dest = NamedDword(event, index, key, allowHex);
+        return dest.has_value();
     };
     if (value.eventId == 14)
     {
@@ -666,6 +671,68 @@ const wchar_t* etl_platform::CheckWininitProperties(const WininitValues& fields,
         if (v.Type != EvtVarTypeUInt32 && !(fields.config && i == 1 && v.Type == EvtVarTypeHexInt32)) { return L"unsupported_event_template"; }
         if (v.UInt32Val != *expected) { return L"event_fields_disagree"; }
     }
+    return nullptr;
+}
+
+const wchar_t* etl_platform::DecodeVbsBootXml(const BYTE* xml, UINT size, uint64_t record, VbsBootValues& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::SystemManifest;
+    VbsBootValues value;
+    if (auto issue = ReadManifestIdentity(xml, size, record, event, value, KernelBootManifest)) { return issue; }
+    if (!HasClockAndComputer(value)) { return L"event_metadata_incomplete"; }
+    const auto status = NamedDword(event, 0, L"Status", true);
+    const auto reason = NamedDword(event, 1, L"EnableDisableReason");
+    const auto policy = NamedDword(event, 2, L"VsmPolicy");
+    if (event.otherPayload || event.namedData.size() != 3 || !status || !reason || !policy) { return L"unsupported_event_template"; }
+    value.status = *status;
+    value.reason = *reason;
+    value.policy = *policy;
+    ContentHash hash;
+    if (!hash.Add(xml, size) || (value.xmlHash = hash.Finish()).empty()) { return L"event_xml_digest_unavailable"; }
+    fields = std::move(value);
+    return nullptr;
+}
+
+const wchar_t* etl_platform::CheckVbsBootProperties(const VbsBootValues& v, const EVT_VARIANT* fields, DWORD count)
+{
+    if (!VbsBootValues::Supports(v.eventId, v.version) || !fields || count != v.PropertyCount()) { return L"unsupported_event_template"; }
+    const DWORD expected[] = {v.status, v.reason, v.policy};
+    for (DWORD i = 0; i < count; ++i)
+    {
+        if (fields[i].Type != EvtVarTypeUInt32) { return L"unsupported_event_template"; }
+        if (fields[i].UInt32Val != expected[i]) { return L"event_fields_disagree"; }
+    }
+    return nullptr;
+}
+
+const wchar_t* etl_platform::ClassifyVbsBootIntervalRow(const EVT_VARIANT* meta, DWORD count, uint64_t record, const std::wstring& computer)
+{
+    if (!meta || count != EvtSystemPropertyIdEND) { return L"interval_metadata_unqualified"; }
+    const auto text = [&](unsigned i) -> View {
+        return meta[i].Type == EvtVarTypeString && meta[i].StringVal ? meta[i].StringVal : L"";
+    };
+    const auto provider = text(EvtSystemProviderName), host = text(EvtSystemComputer);
+    const auto& number = meta[EvtSystemEventID];
+    const auto& guid = meta[EvtSystemProviderGuid];
+    if (text(EvtSystemChannel) != L"System" || provider.empty() || host.empty() || number.Type != EvtVarTypeUInt16 ||
+        meta[EvtSystemEventRecordId].Type != EvtVarTypeUInt64 || meta[EvtSystemEventRecordId].UInt64Val != record ||
+        (guid.Type != EvtVarTypeNull && (guid.Type != EvtVarTypeGuid || !guid.GuidVal)))
+    { return L"interval_metadata_unqualified"; }
+    if (CompareStringOrdinal(host.data(), -1, computer.c_str(), -1, TRUE) != CSTR_EQUAL) { return L"interval_computer_mismatch"; }
+    const auto matches = [&](const GUID& expected) { return guid.Type == EvtVarTypeGuid && IsEqualGUID(*guid.GuidVal, expected); };
+    const bool general = matches(GeneralGuid), power = matches(PowerGuid), kernelBoot = matches(KernelBootManifest.guid);
+    if (general != (provider == L"Microsoft-Windows-Kernel-General") || power != (provider == L"Microsoft-Windows-Kernel-Power") ||
+        kernelBoot != (provider == KernelBootManifest.name)) { return L"interval_provider_identity_conflict"; }
+    const auto id = number.UInt16Val;
+    if (general)
+    {
+        if (id == 1) { return L"intervening_clock_change"; }
+        if (id == 12 || id == 13) { return L"intervening_boot_or_shutdown"; }
+    }
+    if (id == 41 && power) { return L"intervening_boot_or_shutdown"; }
+    if ((id == 153 || id == 156) && kernelBoot) { return L"intervening_vbs_report"; }
     return nullptr;
 }
 

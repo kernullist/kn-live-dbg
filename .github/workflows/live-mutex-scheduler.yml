@@ -209,7 +209,14 @@ jobs:
         if: inputs.workload == 'etl-ci-policy'
         shell: pwsh
         run: |
-          python -I -B tools/test-etl-wininit.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --download-manifests --download-public
+          python -I -B tools/test-etl-wininit.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --download-manifests --public-corpus "$env:RUNNER_TEMP/etl-system-public" --download-public
+          exit $LASTEXITCODE
+
+      - name: Compare original VBS boot policy, System record intervals and the captured boot
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-vbs-boot.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --public-corpus "$env:RUNNER_TEMP/etl-system-public" --download
           exit $LASTEXITCODE
 
       - name: Compare WHQL boot reports with the recorded computer and boot window

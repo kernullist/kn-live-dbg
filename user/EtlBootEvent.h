@@ -64,6 +64,10 @@ namespace etl_platform
     inline constexpr ManifestProvider CodeIntegrityManifest{CiProvider, CiName, CiChannel, L"{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3}"};
     inline constexpr ManifestProvider WininitManifest{{0x206f6dea,0xd3c5,0x4d10,{0xbc,0x72,0x98,0x9f,0x03,0xc8,0xb8,0x4b}},
         L"Microsoft-Windows-Wininit", L"System", L"{206f6dea-d3c5-4d10-bc72-989f03c8b84b}"};
+    inline constexpr ManifestProvider KernelBootManifest{{0x15ca44ff,0x4d7a,0x4baa,{0xbb,0xa5,0x09,0x98,0x95,0x5e,0x53,0x1e}},
+        L"Microsoft-Windows-Kernel-Boot", L"System", L"{15ca44ff-4d7a-4baa-bba5-0998955e531e}"};
+    inline constexpr GUID GeneralGuid = {0xa68ca8b7,0x004f,0xd7b6,{0xa6,0x98,0x07,0xe2,0xde,0x0f,0x1f,0x5d}};
+    inline constexpr GUID PowerGuid = {0x331c3b3a,0x2005,0x44c2,{0xac,0x5e,0x77,0x22,0x0c,0x37,0xd6,0xb4}};
     enum class WhqlScope { Other, Unresolved, InWindow };
     WhqlScope ClassifyWhqlCandidate(const _EVT_VARIANT* meta, DWORD count, const std::wstring& computer, uint64_t boot, uint64_t end);
 
@@ -80,7 +84,28 @@ namespace etl_platform
     {
         std::optional<Values> values;
     };
-    using BootEvent = ArchivedEvent<BootValues>;
+    struct VbsBootValues : RecordedEventIdentity
+    {
+        DWORD status = 0, reason = 0, policy = 0;
+        std::wstring xmlHash;
+        static bool Supports(unsigned id, unsigned v) { return (id == 153 || id == 156) && v == 0; }
+        static DWORD PropertyCount() { return 3; }
+    };
+    struct VbsBootRecord
+    {
+        static constexpr uint64_t MaxRecordDistance = 64;
+        uint64_t record = 0, firstIssue = 0;
+        DWORD checked = 0;
+        const wchar_t* status = L"record_not_examined";
+        const wchar_t* interval = L"endpoints_unavailable";
+        std::optional<DWORD> error, intervalError, issueEventId;
+        std::optional<VbsBootValues> values;
+        bool readsComplete = false;
+    };
+    struct BootEvent : ArchivedEvent<BootValues>
+    {
+        std::optional<VbsBootRecord> vbs;
+    };
     using CiPolicyEvent = ArchivedEvent<CiPolicyValues>;
     struct WhqlHistory
     {
@@ -119,19 +144,19 @@ namespace etl_platform
         bool KnownConfig() const
         { return (!config || *config <= 2) && (!testMode || *testMode <= 1) && (!autoEnabled || *autoEnabled <= 1); }
     };
+    inline bool RecordedReadCompleted(std::wstring_view outcome, const std::optional<DWORD>& error)
+    {
+        if (outcome == L"record_not_found") { return error == static_cast<DWORD>(ERROR_NO_MORE_ITEMS); }
+        return !error && outcome != L"record_not_examined" && outcome != L"event_query_failed" &&
+            outcome != L"event_render_failed" && outcome != L"xml_reader_unavailable" && outcome != L"event_xml_digest_unavailable";
+    }
     struct WininitRecord
     {
         uint64_t record = 0;
         const wchar_t* status = L"record_not_examined";
         std::optional<DWORD> error;
         std::optional<WininitValues> values;
-        bool ReadCompleted() const
-        {
-            const std::wstring_view outcome(status);
-            if (outcome == L"record_not_found") { return error == static_cast<DWORD>(ERROR_NO_MORE_ITEMS); }
-            return !error && outcome != L"record_not_examined" && outcome != L"event_query_failed" &&
-                outcome != L"event_render_failed" && outcome != L"xml_reader_unavailable" && outcome != L"event_xml_digest_unavailable";
-        }
+        bool ReadCompleted() const { return RecordedReadCompleted(status, error); }
     };
     struct WininitArchive : ArchivedEventSource
     {
@@ -141,13 +166,16 @@ namespace etl_platform
     const wchar_t* DecodeWininitXml(const BYTE* xml, UINT size, uint64_t record, WininitValues& fields);
     const wchar_t* CheckWininitProperties(const WininitValues& fields, const _EVT_VARIANT* values, DWORD count);
     WininitArchive ReadWininitArchive(const WininitSelection& selection);
+    const wchar_t* DecodeVbsBootXml(const BYTE* xml, UINT size, uint64_t record, VbsBootValues& fields);
+    const wchar_t* CheckVbsBootProperties(const VbsBootValues& fields, const _EVT_VARIANT* values, DWORD count);
+    const wchar_t* ClassifyVbsBootIntervalRow(const _EVT_VARIANT* meta, DWORD count, uint64_t record, const std::wstring& computer);
 
     const wchar_t* DecodeBootRevisionXml(const BYTE* xml, UINT size, uint64_t record, BootValues& fields);
     const wchar_t* DecodeCiPolicyXml(const BYTE* xml, UINT size, uint64_t record, CiPolicyXml& fields);
     const wchar_t* CheckCiPolicyProperties(const CiPolicyXml& xml, const _EVT_VARIANT* values, DWORD count);
     const wchar_t* DecodeWhqlXml(const BYTE* xml, UINT size, uint64_t record, WhqlValues& fields);
     const wchar_t* CheckWhqlProperties(const WhqlValues& xml, const _EVT_VARIANT* values, DWORD count);
-    BootEvent ReadBootEvent(const EventSelection& selection);
+    BootEvent ReadBootEvent(const EventSelection& selection, uint64_t vbsRecord = 0);
     CiPolicyEvent ReadCiPolicyEvent(const EventSelection& selection);
     WhqlEvent ReadWhqlEvent(const EventSelection& selection, uint64_t boot, uint64_t end);
 }

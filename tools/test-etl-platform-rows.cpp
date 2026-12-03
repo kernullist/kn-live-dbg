@@ -329,7 +329,50 @@ namespace
         }
     }
 
-    enum class BootCaseKind { Revision, Policy, Whql, Wininit };
+    int VbsBootMaps()
+    {
+        GUID provider = {0x15ca44ff,0x4d7a,0x4baa,{0xbb,0xa5,0x09,0x98,0x95,0x5e,0x53,0x1e}};
+        ULONG size = 0;
+        if (TdhEnumerateManifestProviderEvents(&provider, nullptr, &size) != ERROR_INSUFFICIENT_BUFFER) { return 1; }
+        std::vector<BYTE> list(size);
+        auto* events = reinterpret_cast<PROVIDER_EVENT_INFO*>(list.data());
+        if (TdhEnumerateManifestProviderEvents(&provider, events, &size)) { return 1; }
+        for (ULONG i = 0; i < events->NumberOfEvents; ++i)
+        {
+            auto descriptor = events->EventDescriptorsArray[i];
+            if ((descriptor.Id != 153 && descriptor.Id != 156) || descriptor.Version) { continue; }
+            ULONG bytes = 0;
+            if (TdhGetManifestEventInformation(&provider, &descriptor, nullptr, &bytes) != ERROR_INSUFFICIENT_BUFFER) { return 1; }
+            std::vector<BYTE> buffer(bytes);
+            auto* info = reinterpret_cast<TRACE_EVENT_INFO*>(buffer.data());
+            if (TdhGetManifestEventInformation(&provider, &descriptor, info, &bytes) || info->TopLevelPropertyCount != 3) { return 1; }
+            EVENT_RECORD row{};
+            row.EventHeader.ProviderId = provider; row.EventHeader.EventDescriptor = descriptor;
+            for (ULONG j = 0; j < info->TopLevelPropertyCount; ++j)
+            {
+                const auto& field = info->EventPropertyInfoArray[j];
+                const auto name = reinterpret_cast<wchar_t*>(buffer.data() + field.NameOffset);
+                if (field.nonStructType.InType != TDH_INTYPE_UINT32) { return 1; }
+                std::cout << descriptor.Id << '\t' << mcpjson::WideToUtf8(name) << "\tuint32\n";
+                if (!field.nonStructType.MapNameOffset) { continue; }
+                const auto mapName = reinterpret_cast<wchar_t*>(buffer.data() + field.nonStructType.MapNameOffset);
+                ULONG mapBytes = 0;
+                if (TdhGetEventMapInformation(&row, mapName, nullptr, &mapBytes) != ERROR_INSUFFICIENT_BUFFER) { return 1; }
+                std::vector<BYTE> storage(mapBytes);
+                auto* map = reinterpret_cast<EVENT_MAP_INFO*>(storage.data());
+                if (TdhGetEventMapInformation(&row, mapName, map, &mapBytes)) { return 1; }
+                for (ULONG k = 0; k < map->EntryCount; ++k)
+                {
+                    const auto& entry = map->MapEntryArray[k];
+                    const auto label = reinterpret_cast<wchar_t*>(storage.data() + entry.OutputOffset);
+                    std::cout << descriptor.Id << '\t' << mcpjson::WideToUtf8(name) << '\t' << entry.Value << '\t' << mcpjson::WideToUtf8(label) << '\n';
+                }
+            }
+        }
+        return 0;
+    }
+
+    enum class BootCaseKind { Revision, Policy, Whql, Wininit, VbsBoot };
     void BootCases(BootCaseKind kind = BootCaseKind::Revision)
     {
         std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
@@ -341,6 +384,15 @@ namespace
                 L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
                 L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
             if (kind == BootCaseKind::Policy) { names.push_back(L"nonzero"); }
+            else if (kind == BootCaseKind::VbsBoot)
+            {
+                names.insert(names.end(), {L"disabled", L"nonzero", L"warning", L"unknown_reason", L"unknown_bits", L"gap", L"interrupted",
+                    L"wrong_build", L"wrong_minor", L"one_tick", L"no_anchor", L"no_policy", L"policy_other_host"});
+                for (DWORD i : {0u,1u,2u,3u,4u,5u,6u,7u,8u,100u,101u,102u,103u,104u,105u})
+                { names.push_back(L"reason_" + std::to_wstring(i)); }
+                for (DWORD bit : {0u,1u,2u,4u,8u,16u,32u,64u,128u,256u,512u,1024u,8192u})
+                { names.push_back(L"flag_" + std::to_wstring(bit)); }
+            }
             else if (kind == BootCaseKind::Wininit)
             { names.insert(names.end(), {L"all_kinds", L"config_only", L"unknown_config", L"mixed_hosts_in_selection", L"past_end_in_selection",
                 L"missing_in_selection", L"unavailable_archive", L"incomplete_lookups"}); }
@@ -405,7 +457,24 @@ namespace
             bool complete = false;
             const uint64_t eventTime = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
                 name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
-            if (kind == BootCaseKind::Policy)
+            if (kind == BootCaseKind::VbsBoot)
+            {
+                auto& p = ev.vbs.emplace();
+                p.record = 18; p.status = L"read"; p.readsComplete = name != L"interrupted";
+                p.interval = name == L"gap" ? L"record_not_found" : L"continuous_saved_system_records";
+                auto& v = p.values.emplace();
+                v.time = eventTime; v.computer = name == L"policy_other_host" ? L"elsewhere.example" : ev.values->computer;
+                v.eventId = name == L"warning" ? 156 : 153; v.xmlHash.assign(64, L'b');
+                v.status = name == L"nonzero" ? 0xc0000001 : 0;
+                v.reason = name == L"unknown_reason" ? 99 : name == L"disabled" ? 4 : 100;
+                v.policy = name == L"unknown_bits" ? 0x80002283 : 0x2283;
+                if (name.compare(0, 7, L"reason_") == 0) { v.reason = std::stoul(name.substr(7)); }
+                if (name.compare(0, 5, L"flag_") == 0) { v.policy = std::stoul(name.substr(5)); }
+                if (name == L"no_anchor") { ev.values.reset(); ev.status = L"record_not_found"; p.interval = L"endpoints_unavailable"; }
+                if (name == L"no_policy") { p.values.reset(); p.status = L"record_not_found"; p.interval = L"endpoints_unavailable"; }
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, &ev) << L'\n';
+            }
+            else if (kind == BootCaseKind::Policy)
             {
                 etl_platform::CiPolicyEvent row;
                 row.pinnedAndStable = true; row.record = 22; row.status = L"read";
@@ -491,6 +560,8 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--vendor-base-cases") { VendorCases(false); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--driver-cpu-widths") { VendorCases(false, true); VendorCases(true, true); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-cases") { BootCases(BootCaseKind::VbsBoot); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-maps") { return VbsBootMaps(); }
     if (argc == 2 && std::wstring(argv[1]) == L"--wininit-cases") { BootCases(BootCaseKind::Wininit); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--whql-cases") { BootCases(BootCaseKind::Whql); return 0; }

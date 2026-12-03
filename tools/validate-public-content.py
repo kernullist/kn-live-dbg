@@ -37,6 +37,7 @@ EVENT_EXPORT_PROVIDER = re.compile(
     r'''(?P<whea>Microsoft-Windows-WHEA-Logger|\{c26c4f3c-3f66-4e99-8f8a-39405cfed220\})|'''
     r'''(?P<ci>Microsoft-Windows-CodeIntegrity|\{4ee76bd8-3cf4-44a0-a0ac-3937643e37a3\})|'''
     r'''(?P<wininit>Microsoft-Windows-Wininit|\{206f6dea-d3c5-4d10-bc72-989f03c8b84b\})|'''
+    r'''(?P<vbsboot>Microsoft-Windows-Kernel-Boot|\{15ca44ff-4d7a-4baa-bba5-0998955e531e\})|'''
     r'''Microsoft-Windows-Kernel-Power|\{331c3b3a-2005-44c2-ac5e-77220c37d6b4\}|'''
     r'''Microsoft-Windows-Kernel-General|\{a68ca8b7-004f-d7b6-a698-07e2de0f1f5d\}|'''
     r'''Microsoft-Windows-WER-SystemErrorReporting|\{abce23e7-de45-4366-8631-84fa6c525952\}|'''
@@ -53,6 +54,8 @@ CI_SIGNING_XML_FIELD = re.compile(
     r'''["'](?:PublisherName|IssuerName|FileNameBuffer|ProcessNameBuffer)["'][^<>]*>\s*[^\s<])''')
 WININIT_XML_FIELD = re.compile(
     r'''(?im)(?:^|>)\s*<(?:[\w.-]+:)?Data\b[^<>]{0,1024}?\bName\s*=\s*["'](?:IsTestConfig|IsAutoEnabled)["'][^<>]*>\s*[0-9]''')
+VBS_BOOT_XML_FIELD = re.compile(
+    r'''(?im)(?:^|>)\s*<(?:[\w.-]+:)?Data\b[^<>]{0,1024}?\bName\s*=\s*["'](?:VsmPolicy|EnableDisableReason)["'][^<>]*>\s*[0-9]''')
 ETL_COMPARISON_SCHEMAS = ("kn.etl_reader_archive.v1", "kn.etl_reader_comparison.v1", "kn.etl_reader_evaluation.v1",
                           "kn.etl_reader_build_archive.v1", "kn.etl_reader_build_comparison.v1", "kn.etl_reader_build_evaluation.v1",
                           "kn.etl_reader_build_comparison.v2", "kn.etl_reader_build_evaluation.v2", "kn.etl_reader_plan_receipt.v2",
@@ -629,6 +632,9 @@ WININIT_FIELDS = ("credential_guard", "wininit_report", "config_value", "test_co
                  "configured_to_run_at_event", "test_mode_at_event", "auto_enabled_at_event", "isolated_process_start_succeeded",
                  "secure_kernel_running_at_event", "trace_window_reports", "secure_kernel_absence_reports", "uefi_read_failure_reports",
                  "credential_guard_running_at_trace_end", "record_reads_complete")
+VBS_BOOT_FIELDS = ("vbs_boot_policy", "boot_status_value", "enable_disable_reason_value", "enable_disable_reason", "reason_indicates_enabled",
+                   "vsm_policy_value", "vsm_policy_flags", "unknown_vsm_policy_bits", "system_record_interval", "checked_intermediate_records",
+                   "boot_anchor_qualified", "linked_to_etl_boot", "vbs_enabled_as_reported_at_boot", "vbs_running_at_trace_end")
 ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.etl_platform.v2", "kn.etl_platform.v3", "kn.etl_platform.v4",
                         "kn.etl_platform.v5", "kn.etl_ci_policy_load.v1", '"ci_policy_load"', '"policy_guid"', '"policy_hash_hex"', '"recorded_time_relation"',
                         "kn.etl_platform.v6", "kn.etl_whql_boot.v1", *('"' + key + '"' for key in WHQL_EVIDENCE_FIELDS),
@@ -636,6 +642,7 @@ ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.
                         "kn.etl_platform.v9", "kn.etl_driver_metadata.v3", "kn.pe_embedded_signature.v1", "kn.pe_catalog_membership.v1",
                         "kn.etl_platform.v10", "kn.etl_ci_evaluation.v1", *('"' + key + '"' for key in CI_EVALUATION_FIELDS),
                         "kn.etl_platform.v11", "kn.etl_credential_guard.v1", *('"' + key + '"' for key in WININIT_FIELDS),
+                        "kn.etl_platform.v12", "kn.etl_vbs_boot.v1", *('"' + key + '"' for key in VBS_BOOT_FIELDS),
                         *('"' + key + '"' for key in DRIVER_METADATA_FIELDS),
                         "kn.etl_boot_revision.v1", "kn.etl_kernel_build.v1", "kn.etl_cpu_vendor.v1", '"common_vendor_id"', '"vendor_evidence"',
                         '"kernel_loader_records"', '"capture_time_pdb_sha256"',
@@ -1081,6 +1088,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             add("private-code-integrity-event")
         if (not binary or view is not data) and "<" in text and WININIT_XML_FIELD.search(text):
             add("private-wininit-event")
+        if (not binary or view is not data) and "<" in text and VBS_BOOT_XML_FIELD.search(text):
+            add("private-kernel-boot-event")
         if (not binary or view is not data) and "Provider" in text and re.search(
                 r'(?im)(?:^|>)[ \t\r\n]*<(?:[\w.-]+:)?(?:Event|Provider)\b', text):
             provider = EVENT_EXPORT_PROVIDER.search(text)
@@ -1089,6 +1098,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     add("private-code-integrity-event")
                 elif provider["wininit"]:
                     add("private-wininit-event")
+                elif provider["vbsboot"]:
+                    add("private-kernel-boot-event")
                 else:
                     add("private-whea-event" if provider["whea"] else "private-reboot-event")
         if (not binary or view is not data) and "Data" in text and WER_EVENT_FIELD.search(text):
@@ -1101,9 +1112,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
             marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump)_probe"|'
-                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v(?:[1-9]|1[01])|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_ci_evaluation\.v1|etl_credential_guard\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v[1-3]|pe_embedded_signature\.v1|pe_catalog_membership\.v1|dump_capability_probe\.v1)"|'
+                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v(?:[1-9]|1[012])|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_ci_evaluation\.v1|etl_credential_guard\.v1|etl_vbs_boot\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v[1-3]|pe_embedded_signature\.v1|pe_catalog_membership\.v1|dump_capability_probe\.v1)"|'
                                r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot|kernel_loader_records|capture_time_pdb_sha256|common_vendor_id|vendor_evidence|ci_policy_load|policy_guid|policy_hash_hex|recorded_time_relation|'
-                               + "|".join((*WHQL_EVIDENCE_FIELDS, *DRIVER_METADATA_FIELDS, *CI_EVALUATION_FIELDS, *WININIT_FIELDS)) + r')"\s*:)', text)
+                               + "|".join((*WHQL_EVIDENCE_FIELDS, *DRIVER_METADATA_FIELDS, *CI_EVALUATION_FIELDS, *WININIT_FIELDS, *VBS_BOOT_FIELDS)) + r')"\s*:)', text)
             if marker:
                 add("private-runtime-probe", text.count("\n", 0, marker.start()) + 1)
         # Capture contents remain private even if the extension was changed.

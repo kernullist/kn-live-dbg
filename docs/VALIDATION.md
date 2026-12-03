@@ -7,6 +7,22 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## VBS policy in the recorded Windows boot
+
+`tools/test-etl-vbs-boot.py` reads Kernel-General 12 and Kernel-Boot 153
+or 156 from a pinned System EVTX. An independent Windows Event Log reader
+compares the native values, rendered XML and original record numbers with
+the product. Windows TDH supplies the source ETL's computer and time
+bounds and enumerates the installed publisher's field and value maps.
+Tests cover an export clipped to its endpoints, a boot from a different
+session, changed file pins, unknown reason codes, additional policy bits,
+and warnings. [Command and output](COMMAND_REFERENCE.md#read-the-vbs-policy-reported-during-windows-boot) · [Windows TDH value maps](https://learn.microsoft.com/en-us/windows/win32/api/tdh/nf-tdh-tdhgeteventmapinformation)
+
+The public inputs are the same three fixed System archives used for the
+Wininit comparison. Two Windows 10 publisher manifests provide historical
+field layouts and the VSM policy bit definitions. The hosted test also
+compares the runner's System log with its own WPR capture. [System archive sources](#recorded-credential-guard-configuration-and-startup) · [Build 17134 Kernel-Boot manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-17134/Microsoft-Windows-Kernel-Boot.xml) · [Build 18990 Kernel-Boot manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-18990/Microsoft-Windows-Kernel-Boot.xml)
+
 ## Recorded Credential Guard configuration and startup
 
 `tools/test-etl-wininit.py` compares selected records with the native

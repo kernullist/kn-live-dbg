@@ -54228,6 +54228,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"    append --platform [--check-platform <source-evidence-sha256>] for recorded OS, CPU and boot configuration\n";
         std::wcout << L"    after --platform, --boot-evtx <archive> --event-sha256 <sha256> --record-id <id> compares a saved Windows boot event\n";
+        std::wcout << L"    append --vbs-boot-record-id <id> to that boot selection to check its saved Kernel-Boot VBS policy and intervening System records\n";
         std::wcout << L"    --kernel-build reads kernel loader and merge identities and compares optional pinned PE and PDB files\n";
         std::wcout << L"    --cpu-vendor reads the reported vendor identifier for each processor in the saved ETL\n";
         std::wcout << L"    --ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id> compares an archived policy load with the ETL\n";

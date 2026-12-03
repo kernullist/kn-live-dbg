@@ -264,6 +264,69 @@ namespace
         Check(record.ReadCompleted(), "exhausted archive establishes missing record");
     }
 
+    void CheckVbsBoot()
+    {
+        using namespace etl_platform;
+        const std::wstring header = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-Kernel-Boot' Guid='{15ca44ff-4d7a-4baa-bba5-0998955e531e}'/><EventID>";
+        const std::wstring rest = L"</EventID><Version>0</Version><TimeCreated SystemTime='2024-02-29T12:00:00.0000001Z'/>"
+            L"<EventRecordID>5</EventRecordID><Channel>System</Channel><Computer>fixture.example</Computer></System><EventData>";
+        const auto field = [](const wchar_t* key, const wchar_t* val) { return L"<Data Name='" + std::wstring(key) + L"'>" + val + L"</Data>"; };
+        const std::wstring status = field(L"Status", L"0xc0000001"), reason = field(L"EnableDisableReason", L"100"), policy = field(L"VsmPolicy", L"8835");
+        const auto decode = [&](unsigned id, const std::wstring& body, VbsBootValues& v) {
+            const auto raw = header + std::to_wstring(id) + rest + body + L"</EventData></Event>";
+            return DecodeVbsBootXml(reinterpret_cast<const BYTE*>(raw.data()), static_cast<UINT>(raw.size()*sizeof(wchar_t)), 5, v);
+        };
+        VbsBootValues v;
+        for (auto id : {153u,156u})
+        {
+            Check(!decode(id,status+reason+policy,v) && v.eventId == id && v.version == 0 && v.time && v.xmlHash.size() == 64,
+                "VBS boot record identity");
+            Check(v.status == 0xc0000001 && v.reason == 100 && v.policy == 8835, "VBS boot manifest words");
+            EVT_VARIANT numbers[3]{};
+            numbers[0].UInt32Val=v.status; numbers[1].UInt32Val=v.reason; numbers[2].UInt32Val=v.policy;
+            for (auto& n : numbers) { n.Type = EvtVarTypeUInt32; }
+            Check(!CheckVbsBootProperties(v,numbers,3), "native boot properties");
+            for (auto& n : numbers)
+            {
+                ++n.UInt32Val;
+                Check(CheckVbsBootProperties(v,numbers,3) != nullptr, "different native boot value");
+                --n.UInt32Val; n.Type=EvtVarTypeInt32;
+                Check(CheckVbsBootProperties(v,numbers,3) != nullptr, "different native boot type");
+                n.Type=EvtVarTypeUInt32;
+            }
+            Check(CheckVbsBootProperties(v,numbers,2) && CheckVbsBootProperties(v,nullptr,3), "missing native fields");
+        }
+        for (const auto& body : {status+policy+reason,status+reason,status+reason+reason,status+reason+policy+policy,
+            status+reason+field(L"VsmPolicy",L"4294967296"),status+field(L"EnableDisableReason",L"-1")+policy,status+reason+policy+L"text"})
+        { Check(decode(153,body,v) && v.xmlHash.empty(), "unrecognized boot payload"); }
+        Check(decode(152,status+reason+policy,v) != nullptr, "other Kernel-Boot event");
+        EVT_VARIANT m[EvtSystemPropertyIdEND]{};
+        const auto setText = [&](unsigned i, const wchar_t* s) { m[i].Type=EvtVarTypeString; m[i].StringVal=s; };
+        setText(EvtSystemChannel,L"System"); setText(EvtSystemComputer,L"Fixture.Example");
+        m[EvtSystemEventRecordId].Type=EvtVarTypeUInt64; m[EvtSystemEventRecordId].UInt64Val=42;
+        m[EvtSystemEventID].Type=EvtVarTypeUInt16;
+        const auto issue = [&] { return ClassifyVbsBootIntervalRow(m,EvtSystemPropertyIdEND,42,L"fixture.example"); };
+        setText(EvtSystemProviderName,L"EventLog"); m[EvtSystemEventID].UInt16Val=6005;
+        Check(!issue(), "classic System event with no provider GUID");
+        setText(EvtSystemProviderName,L"Microsoft-Windows-Kernel-General"); GUID general=GeneralGuid, power=PowerGuid, kernel=KernelBootManifest.guid;
+        Check(issue() != nullptr, "missing expected provider GUID");
+        m[EvtSystemProviderGuid].Type=EvtVarTypeGuid; m[EvtSystemProviderGuid].GuidVal=&general;
+        m[EvtSystemEventID].UInt16Val=25; Check(!issue(),"boot clock initialization");
+        for (auto id : {1,12,13})
+        { m[EvtSystemEventID].UInt16Val=static_cast<USHORT>(id); Check(issue() != nullptr, "clock, boot or shutdown in interval"); }
+        setText(EvtSystemProviderName,L"Microsoft-Windows-Kernel-Power"); m[EvtSystemProviderGuid].GuidVal=&power; m[EvtSystemEventID].UInt16Val=41;
+        Check(issue() != nullptr, "unexpected restart in interval");
+        setText(EvtSystemProviderName,KernelBootManifest.name); m[EvtSystemProviderGuid].GuidVal=&kernel;
+        for (auto id : {153,156})
+        { m[EvtSystemEventID].UInt16Val=static_cast<USHORT>(id); Check(issue() != nullptr, "another VBS report in interval"); }
+        m[EvtSystemEventID].UInt16Val=20; Check(!issue(),"other kernel boot record");
+        m[EvtSystemProviderGuid].GuidVal=&general; Check(issue() != nullptr,"conflicting provider name and GUID");
+        m[EvtSystemProviderGuid].GuidVal=&kernel; setText(EvtSystemComputer,L"fixture"); Check(issue() != nullptr,"different original computer");
+        setText(EvtSystemComputer,L"fixture.example"); setText(EvtSystemChannel,L"Application"); Check(issue() != nullptr,"other channel");
+        setText(EvtSystemChannel,L"System"); ++m[EvtSystemEventRecordId].UInt64Val; Check(issue() != nullptr,"wrong interval record number");
+    }
+
     void CheckWhql()
     {
         const std::wstring xml = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
@@ -529,6 +592,7 @@ int main()
         CheckPolicyLoad();
         CheckWhql();
         CheckWininit();
+        CheckVbsBoot();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;
     }

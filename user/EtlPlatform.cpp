@@ -320,6 +320,7 @@ namespace etl_platform
     {
         const wchar_t* issue;
         std::wstring evidence;
+        bool computerQualified;
     };
 
     static EventLink LinkRecordedEvent(const BootTrace& trace, const RecordedEventIdentity* v, const TRACE_LOGFILE_HEADER& api,
@@ -343,7 +344,7 @@ namespace etl_platform
             L",\"recorded_time_bounds\":" + (headerOk ? L"{\"boot_filetime\":" + Ticks(trace.bootTime) +
                 L",\"start_filetime\":" + Ticks(trace.traceStart) + L",\"end_filetime\":" + Ticks(trace.traceEnd) + L"}" : L"null") +
             L",\"same_recorded_computer\":" + (computerOk && v ? Boolean(same) : L"null") + L",\"recorded_time_relation\":" +
-            (relation ? Quote(relation) : L"null")};
+            (relation ? Quote(relation) : L"null"), computerOk};
     }
 
     static std::wstring CiReportPrefix(const ArchivedEventSource& event, const wchar_t* schema, const wchar_t* status,
@@ -354,6 +355,62 @@ namespace etl_platform
             L",\"evtx_bytes\":" + (event.digest.empty() ? L"null" : std::to_wstring(event.bytes)) + L",\"event_record_id\":" +
             Quote(std::to_wstring(event.record)) + L",\"evtx_pin_revalidated\":" + Boolean(event.pinnedAndStable) + L",\"event_status\":" + Quote(event.status) +
             L",\"event_win32_status\":" + NumberOrNull(event.error) + L",\"recorded_event\":" + fields + link.evidence;
+    }
+
+    static const wchar_t* VbsReason(DWORD reason, std::optional<bool>& enabled)
+    {
+        static constexpr const wchar_t* disabled[] = {L"disabled", L"hyperv_opt_out", L"uefi_opt_out", L"secure_boot_disabled",
+            L"dma_protection_unavailable", L"hypervisor_unavailable", L"vbs_initialization_failed", L"hardware_constraints", L"anti_rollback_policy_missing"};
+        static constexpr const wchar_t* active[] = {L"vbs_registry_configuration", L"hyperv", L"locked_vbs_configuration",
+            L"code_integrity_policy", L"velocity", L"hardware_constraints"};
+        if (reason < std::size(disabled)) { enabled = false; return disabled[reason]; }
+        if (reason >= 100 && reason - 100 < std::size(active)) { enabled = true; return active[reason - 100]; }
+        return nullptr;
+    }
+
+    static std::wstring CompareVbsBoot(const BootTrace& trace, const BootEvent& boot, bool bootBound,
+        const TRACE_LOGFILE_HEADER& api, bool covered, bool cpuConsistent, bool& complete)
+    {
+        const auto& p = *boot.vbs;
+        const auto* v = boot.pinnedAndStable && p.values ? &*p.values : nullptr;
+        const auto link = LinkRecordedEvent(trace, v, api, covered, cpuConsistent);
+        const bool continuous = std::wstring_view(p.interval) == L"continuous_saved_system_records";
+        const bool anchorQualified = bootBound && covered && link.computerQualified;
+        const bool linked = anchorQualified && v && p.readsComplete && continuous && !link.issue;
+        std::optional<bool> enabled;
+        const auto reason = v ? VbsReason(v->reason, enabled) : nullptr;
+        static constexpr const wchar_t* flags[] = {L"vbs_enabled", L"vsm_required", L"secure_boot", L"iommu_protection", L"mmio_nx",
+            L"strong_msr_filtering", L"mandatory", L"hvci", L"hvci_strict", L"boot_chain_signer_soft_enforced", L"boot_chain_signer_hard_enforced"};
+        constexpr DWORD measuredLaunch = 0x2000;
+        constexpr DWORD knownMask = static_cast<DWORD>((1u << std::size(flags)) - 1) | measuredLaunch;
+        std::wstring fields = L"null";
+        if (v)
+        {
+            std::wstring bits;
+            const auto append = [&](const wchar_t* name) { if (!bits.empty()) { bits += L","; } bits += Quote(name); };
+            for (size_t i = 0; i < std::size(flags); ++i) { if (v->policy & (1u << i)) { append(flags[i]); } }
+            if (v->policy & measuredLaunch) { append(L"measured_launch"); }
+            fields = L"{\"provider_guid\":\"15ca44ff-4d7a-4baa-bba5-0998955e531e\",\"channel\":\"System\",\"event_id\":" +
+                std::to_wstring(v->eventId) + L",\"version\":" + std::to_wstring(v->version) + L",\"time_created_filetime\":" + Ticks(v->time) +
+                L",\"rendered_xml_utf16le_sha256\":" + Quote(v->xmlHash) + L",\"boot_status_value\":" + std::to_wstring(v->status) +
+                L",\"enable_disable_reason_value\":" + std::to_wstring(v->reason) + L",\"enable_disable_reason\":" + (reason ? Quote(reason) : L"null") +
+                L",\"reason_indicates_enabled\":" + (enabled ? Boolean(*enabled) : L"null") + L",\"vsm_policy_value\":" + std::to_wstring(v->policy) +
+                L",\"vsm_policy_flags\":[" + bits + L"],\"unknown_vsm_policy_bits\":" + std::to_wstring(v->policy & ~knownMask) + L"}";
+        }
+        const bool decision = linked && v->eventId == 153 && !v->status && enabled.has_value();
+        const auto status = !boot.pinnedAndStable ? boot.status : !p.readsComplete ? L"record_read_incomplete" :
+            !v ? p.status : !boot.values ? boot.status : !continuous ? p.interval : !bootBound ? L"selected_boot_not_matched_to_etl" :
+            link.issue ? link.issue : v->eventId == 156 ? L"recorded_vbs_boot_warning" : v->status ? L"nonzero_boot_status" :
+            !reason ? L"unrecognized_enable_disable_reason" : (v->policy & ~knownMask) ? L"unrecognized_vsm_policy_bits" : L"matched_recorded_vbs_boot_policy";
+        complete = complete && decision && !(v->policy & ~knownMask);
+        return L"{\"schema\":\"kn.etl_vbs_boot.v1\",\"status\":" + Quote(status) + L",\"boot_record_id\":" + Ticks(boot.record) +
+            L",\"policy_record_id\":" + Ticks(p.record) + L",\"event_status\":" + Quote(p.status) + L",\"event_win32_status\":" + NumberOrNull(p.error) +
+            L",\"recorded_event\":" + fields + L",\"record_reads_complete\":" + Boolean(p.readsComplete) +
+            L",\"system_record_interval\":{\"status\":" + Quote(p.interval) + L",\"checked_intermediate_records\":" + std::to_wstring(p.checked) +
+            L",\"first_issue_record_id\":" + (p.firstIssue ? Ticks(p.firstIssue) : L"null") + L",\"issue_event_id\":" + NumberOrNull(p.issueEventId) +
+            L",\"win32_status\":" + NumberOrNull(p.intervalError) + L"},\"boot_anchor_qualified\":" + Boolean(anchorQualified) + link.evidence +
+            L",\"linked_to_etl_boot\":" + Boolean(linked) + L",\"vbs_enabled_as_reported_at_boot\":" + (decision ? Boolean(*enabled) : L"null") +
+            L",\"vbs_running_at_trace_end\":null,\"vtl_visibility\":null}";
     }
 
     std::wstring BootTrace::ComparePolicy(const CiPolicyEvent& event, const TRACE_LOGFILE_HEADER& api,
@@ -657,6 +714,11 @@ namespace etl_platform
             bootRevision = L",\"boot_revision\":" + bootTrace->Compare(*event, api, !skipped && !member && !coverage.HasGap(),
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, bound);
             complete = complete && bound;
+            if (event->vbs)
+            {
+                bootRevision += L",\"vbs_boot_policy\":" + CompareVbsBoot(*bootTrace, *event, bound, api, origin.covered,
+                    cpu.Consistent() && cpuCount == api.NumberOfProcessors, complete);
+            }
         }
         if (kernel) { complete = complete && kernel->qualified; }
         if (driver) { complete = complete && driver->qualified; }
@@ -719,7 +781,8 @@ namespace etl_platform
 
     std::wstring Report::Json() const
     {
-        return std::wstring(wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" : evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
+        return std::wstring(vbsBootRecord ? L"{\"schema\":\"kn.etl_platform.v12\"" : wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" :
+            evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
             driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
             driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :
             driverSelection ? L"{\"schema\":\"kn.etl_platform.v7\"" :

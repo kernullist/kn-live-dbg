@@ -819,6 +819,18 @@ class PublicContentTests(unittest.TestCase):
                        json.dumps({"settings": 1, "exemption": 0})):
             self.assertFalse(AUDIT.inspect("guide.md", sample.encode()))
 
+    def test_vbs_boot_exports(self):
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            for identity in ("Name='Microsoft-Windows-Kernel-Boot'", 'Guid="{15CA44FF-4D7A-4BAA-BBA5-0998955E531E}"'):
+                xml = "<e:Event><e:System><e:Provider " + identity + "/>"
+                self.assertIn("private-kernel-boot-event", {f["rule"] for f in AUDIT.inspect("system.txt", xml.encode(encoding))})
+            for field in ("VsmPolicy", "EnableDisableReason"):
+                xml = "<e:Data Name='" + field + "'>2"
+                self.assertIn("private-kernel-boot-event", {f["rule"] for f in AUDIT.inspect("excerpt.txt", xml.encode(encoding))})
+            for obj in (dict(schema="kn.etl_platform.v12"), dict(schema="kn.etl_vbs_boot.v1"), dict(vsm_policy_flags=[]), dict(linked_to_etl_boot=False)):
+                self.assertIn("private-runtime-probe", {f["rule"] for f in AUDIT.inspect("report.txt", json.dumps(obj).encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Match an archived Kernel-Boot VBS policy to its boot."))
+
     def test_wininit_event_exports(self):
         for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
             for identity in ("Name='Microsoft-Windows-Wininit'", 'Guid="{206F6DEA-D3C5-4D10-BC72-989F03C8B84B}"'):

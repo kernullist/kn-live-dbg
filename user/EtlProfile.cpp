@@ -2077,7 +2077,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         std::optional<etl_platform::PlatformComparison> kernel, driver;
         if (platform->bootSelection)
         {
-            event = etl_platform::ReadBootEvent(*platform->bootSelection);
+            event = etl_platform::ReadBootEvent(*platform->bootSelection, platform->vbsBootRecord);
         }
         if (scan.kernel) { kernel = scan.kernel->Compare(*platform->kernelSelection, scan.platform->Origin(h, coverage)); }
         if (scan.driver) { driver = scan.driver->Compare(scan.platform->Origin(h, coverage)); }
@@ -2098,7 +2098,7 @@ void etl_profile::SavedEtlInput::Probe(SavedEtlCapabilityProbe& probe, etl_platf
         platform->source = scan.platform->SourceJson(File.Sha256, h, coverage, platform->complete, event ? &*event : nullptr,
             kernel ? &*kernel : nullptr, policy ? &*policy : nullptr, whql ? &*whql : nullptr, driver ? &*driver : nullptr,
             evaluation ? &*evaluation : nullptr, wininit ? &*wininit : nullptr);
-        if ((!event || event->pinnedAndStable) && (!kernel || kernel->pinsVerified) &&
+        if ((!event || (event->pinnedAndStable && (!event->vbs || event->vbs->readsComplete))) && (!kernel || kernel->pinsVerified) &&
             (!policy || policy->pinnedAndStable) && (!whql || whql->pinnedAndStable) && (!driver || driver->pinsVerified) &&
             (!evaluation || evaluation->pinnedAndStable) && (!wininit || (wininit->pinnedAndStable && wininit->readsComplete)))
         {
@@ -2140,6 +2140,10 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         { selection = std::move(selected); end += 6; }
     };
     takeEvent(L"--boot-evtx", L"--event-sha256", L"--record-id", boot);
+    uint64_t vbsBootRecord = 0;
+    if (boot && end + 2 <= args.size() && args[end] == L"--vbs-boot-record-id" &&
+        ParseEventRecordId(args[end + 1], vbsBootRecord) && vbsBootRecord != boot->record)
+    { end += 2; }
     const auto takeFile = [&](const wchar_t* option, const wchar_t* pin, std::optional<etl_platform::PinnedFile>& file) {
         if (end + 4 <= args.size() && args[end] == option && !args[end + 1].empty() && args[end + 2] == pin)
         {
@@ -2203,7 +2207,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     {
         return WriteWithDistinctSelectedInputs(STD_ERROR_HANDLE, args, namedInput, [] {
             std::wcerr << L"usage: KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl)
-                << L" [--platform [--boot-evtx <archive> --event-sha256 <sha256> --record-id <id>]"
+                << L" [--platform [--boot-evtx <archive> --event-sha256 <sha256> --record-id <id> [--vbs-boot-record-id <id>]]"
                 << L" [--kernel-build [--kernel-image <pe> --image-sha256 <sha256>] [--kernel-pdb <pdb> --pdb-sha256 <sha256>]]"
                 << L" [--cpu-vendor] [--ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id>]"
                 << L" [--whql-evtx <archive> --whql-sha256 <sha256> --whql-record-id <id>]"
@@ -2229,6 +2233,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
         etl_platform::Report report;
         report.expected = expected;
         report.bootSelection = std::move(boot);
+        report.vbsBootRecord = vbsBootRecord;
         report.kernelSelection = std::move(kernel);
         report.cpuVendor = cpuVendor;
         report.policySelection = std::move(policy);

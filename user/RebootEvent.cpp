@@ -175,8 +175,8 @@ namespace
         return value.Type == EvtVarTypeString && value.StringVal ? value.StringVal : L"";
     }
 
-    constexpr GUID GeneralGuid = {0xa68ca8b7,0x004f,0xd7b6,{0xa6,0x98,0x07,0xe2,0xde,0x0f,0x1f,0x5d}};
-    constexpr GUID PowerGuid = {0x331c3b3a,0x2005,0x44c2,{0xac,0x5e,0x77,0x22,0x0c,0x37,0xd6,0xb4}};
+    using etl_platform::GeneralGuid;
+    using etl_platform::PowerGuid;
     constexpr GUID SystemWerGuid = {0xabce23e7,0xde45,0x4366,{0x86,0x31,0x84,0xfa,0x6c,0x52,0x59,0x52}};
     constexpr GUID ApplicationWerGuid = {0x0ead09bd,0x2157,0x539a,{0x8d,0x6d,0xc8,0x7f,0x95,0xb6,0x4d,0x70}};
 
@@ -266,13 +266,13 @@ namespace
 
     template<class Event, class Fields, class Check>
     const wchar_t* ReadManifestRecord(EVT_HANDLE event, Event& result, const wchar_t* (*decode)(const BYTE*, UINT, uint64_t, Fields&),
-        Check check)
+        Check check, const etl_platform::ManifestProvider& provider = etl_platform::CodeIntegrityManifest)
     {
         EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!sys) { result.error = GetLastError(); return L"event_render_failed"; }
         std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
         if (!RenderValues(sys.get(), event, meta, result.error)) { return L"event_render_failed"; }
-        return ReadManifestFields(event, meta, result, decode, check);
+        return ReadManifestFields(event, meta, result, decode, check, provider);
     }
 
     void ReadSigningGroup(const std::wstring& path, etl_platform::CiEvaluation& selected)
@@ -623,10 +623,77 @@ static Event ReadPlatformEvent(const etl_platform::EventSelection& selection, bo
     return result;
 }
 
-etl_platform::BootEvent etl_platform::ReadBootEvent(const EventSelection& selection)
+static void ReadVbsBootInterval(const std::wstring& path, const etl_platform::BootEvent& anchor,
+    etl_platform::VbsBootRecord& policy, ULONGLONG deadline)
 {
-    return ReadPlatformEvent<BootEvent>(selection, false,
-        [](const std::wstring&, EVT_HANDLE row, BootEvent& event) { return ReadBootFields(row, event); });
+    if (!anchor.values || !policy.values) { return; }
+    if (CompareStringOrdinal(anchor.values->computer.c_str(), -1, policy.values->computer.c_str(), -1, TRUE) != CSTR_EQUAL)
+    { policy.interval = L"endpoint_computer_mismatch"; return; }
+    if (anchor.record >= policy.record) { policy.interval = L"endpoint_record_order_conflict"; return; }
+    if (policy.values->time < anchor.values->start) { policy.interval = L"policy_before_selected_boot"; return; }
+    if (policy.record - anchor.record > policy.MaxRecordDistance) { policy.interval = L"record_distance_limit"; return; }
+    EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+    if (!sys) { policy.intervalError = GetLastError(); policy.interval = L"interval_read_failed"; policy.readsComplete = false; return; }
+    std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
+    for (uint64_t id = anchor.record + 1; id < policy.record; ++id)
+    {
+        SelectedRecord row;
+        if (const auto issue = row.Open(path, id, policy.intervalError, true, deadline))
+        {
+            policy.interval = issue;
+            policy.firstIssue = id;
+            if (!etl_platform::RecordedReadCompleted(issue, policy.intervalError)) { policy.readsComplete = false; }
+            return;
+        }
+        if (!RenderValues(sys.get(), row.event.get(), meta, policy.intervalError))
+        { policy.interval = L"interval_read_failed"; policy.firstIssue = id; policy.readsComplete = false; return; }
+        ++policy.checked;
+        if (const auto issue = etl_platform::ClassifyVbsBootIntervalRow(meta.data(), EvtSystemPropertyIdEND, id, anchor.values->computer))
+        {
+            policy.interval = issue;
+            policy.firstIssue = id;
+            if (meta[EvtSystemEventID].Type == EvtVarTypeUInt16) { policy.issueEventId = meta[EvtSystemEventID].UInt16Val; }
+            return;
+        }
+    }
+    policy.interval = L"continuous_saved_system_records";
+}
+
+etl_platform::BootEvent etl_platform::ReadBootEvent(const EventSelection& selection, uint64_t vbsRecord)
+{
+    if (!vbsRecord)
+    {
+        return ReadPlatformEvent<BootEvent>(selection, false,
+            [](const std::wstring&, EVT_HANDLE row, BootEvent& event) { return ReadBootFields(row, event); });
+    }
+    BootEvent result;
+    result.expected = selection.pin;
+    result.record = selection.record;
+    auto& policy = result.vbs.emplace();
+    policy.record = vbsRecord;
+    etl_profile::SavedEtlInput archive;
+    if (const auto issue = OpenEventArchive(archive, selection.file, selection.pin, result.digest, result.bytes, &result.error))
+    { result.status = issue; return result; }
+    const auto path = archive.PinnedVolumePath();
+    const auto deadline = GetTickCount64() + 15000;
+    SelectedRecord boot, selected;
+    const auto bootIssue = boot.Open(path, result.record, result.error, true, deadline);
+    result.status = bootIssue ? bootIssue : ReadBootFields(boot.event.get(), result);
+    const auto issue = selected.Open(path, policy.record, policy.error, true, deadline);
+    policy.status = issue ? issue : ReadManifestRecord(selected.event.get(), policy, DecodeVbsBootXml, CheckVbsBootProperties, KernelBootManifest);
+    policy.readsComplete = RecordedReadCompleted(result.status, result.error) && RecordedReadCompleted(policy.status, policy.error);
+    ReadVbsBootInterval(path, result, policy, deadline);
+    result.pinnedAndStable = archive.Revalidated();
+    if (!result.pinnedAndStable)
+    {
+        result.status = L"event_source_changed";
+        result.error.reset();
+        result.values.reset();
+        policy = VbsBootRecord{};
+        policy.record = vbsRecord;
+        policy.status = result.status;
+    }
+    return result;
 }
 
 etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection& selection)
