@@ -280,6 +280,7 @@
     <ClCompile Include="WerReports.cpp" />
     <ClCompile Include="EtlProfile.cpp" />
     <ClCompile Include="EtlPlatform.cpp" />
+    <ClCompile Include="EtlKernelIdentity.cpp" />
     <ClCompile Include="EtlFileLifetime.cpp" />
     <ClCompile Include="EtlDirectoryDriver.cpp" />
     <ClCompile Include="EtlReadyStack.cpp" />
@@ -530,6 +531,10 @@
     <ClInclude Include="SavedEtlCapability.h" />
     <ClInclude Include="EtlPlatform.h" />
     <ClInclude Include="EtlBootEvent.h" />
+    <ClInclude Include="EtlKernelIdentity.h" />
+    <ClInclude Include="EtlKernelRecords.h" />
+    <ClInclude Include="EtlKernelPaths.h" />
+    <ClInclude Include="PdbBuildIdentity.h" />
     <ClInclude Include="SavedEtlInput.h" />
     <ClInclude Include="SavedDumpCapability.h" />
     <ClInclude Include="EtlDiskIo.h" />

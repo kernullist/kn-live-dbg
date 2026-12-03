@@ -80,13 +80,14 @@ namespace etl_platform
             return HeaderFields(version & 255, (version >> 8) & 255, build, width, cpus);
         }
 
-        std::wstring CpuFields(const BYTE* p, size_t size, unsigned width)
+        std::wstring CpuFields(const BYTE* p, size_t size, unsigned width, USHORT& architecture)
         {
             // SystemConfig_V3_CPU has two fixed UTF-16 arrays and two producer-sized pointers.
             const size_t archOffset = 5 * sizeof(ULONG) + (256 + 134) * sizeof(WCHAR) + 2 * width;
             if (!p || !width || size != archOffset + 12 || p[archOffset + 6] > 1 || p[archOffset + 7] > 1)
             { return {}; }
             const auto arch = Read<USHORT>(p, archOffset);
+            architecture = arch;
             return L"{\"architecture\":" + Quote(Architecture(arch)) + L",\"architecture_code\":" + std::to_wstring(arch) +
                 L",\"processor_count\":" + std::to_wstring(Read<ULONG>(p, 4)) +
                 L",\"processor_level\":" + std::to_wstring(Read<USHORT>(p, archOffset + 2)) +
@@ -276,7 +277,7 @@ namespace etl_platform
         }
         if (op == 10)
         {
-            const auto fields = CpuFields(p, size, width);
+            const auto fields = CpuFields(p, size, width, cpuArchitecture);
             if (bootTrace) { bootTrace->Computer(e, ordinal, !fields.empty()); }
             if (!fields.empty() && !cpuCount) { cpuCount = Read<ULONG>(p, 4); }
             cpu.Observe(e, ordinal, fields);
@@ -322,12 +323,24 @@ namespace etl_platform
         }
     }
 
-    std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
-        const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event) const
+    PlatformOrigin Scan::Origin(const TRACE_LOGFILE_HEADER& api, const EtlCapabilityCoverage& coverage) const
     {
-        const bool headerMatches = header.Consistent() && header.decoded == 1 &&
+        PlatformOrigin result;
+        result.pointerBytes = api.PointerSize;
+        if (header.Consistent() && header.decoded == 1 &&
             header.values == HeaderFields(api.VersionDetail.MajorVersion, api.VersionDetail.MinorVersion,
-                api.ProviderVersion, api.PointerSize, api.NumberOfProcessors);
+                api.ProviderVersion, api.PointerSize, api.NumberOfProcessors))
+        { result.logger = header.first.logger; }
+        if (result.logger && !skipped && cpu.Consistent() && cpu.first.logger == *result.logger && cpuCount == api.NumberOfProcessors)
+        { result.cpuArchitecture = cpuArchitecture; }
+        result.covered = !skipped && !(coverage.LogMode & EVENT_TRACE_FILE_MODE_NEWFILE) && !coverage.HasGap();
+        return result;
+    }
+
+    std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
+        const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const KernelResult* kernel) const
+    {
+        const bool headerMatches = Origin(api, coverage).logger.has_value();
         const bool anchored = headerMatches && !skipped;
         const auto attributable = [&](const Facts& f) { return anchored && f.first.logger == header.first.logger; };
         const bool countMatches = cpu.Consistent() && attributable(cpu) && cpuCount == api.NumberOfProcessors;
@@ -351,6 +364,7 @@ namespace etl_platform
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, bound);
             complete = complete && bound;
         }
+        if (kernel) { complete = complete && kernel->qualified; }
         return L"{\"source_sha256\":" + Quote(digest) + L",\"scope\":\"supplied_etl\",\"status\":" +
             Quote(complete ? L"available" : L"partial") + L",\"records_seen\":" + std::to_wstring(coverage.RecordsSeen) +
             L",\"trace_coverage_gap\":" + Boolean(coverage.HasGap()) + L",\"rotation_member\":" + Boolean(member) +
@@ -360,13 +374,16 @@ namespace etl_platform
             L",\"cpu\":" + cpu.Json(attributable(cpu) && countMatches) + L",\"code_integrity\":" + integrity.Json(attributable(integrity)) +
             L",\"virtualization\":" + virtualization.Json(attributable(virtualization)) + L",\"boot\":" + boot.Json(attributable(boot)) +
             L",\"processor_features\":" + features + L"],\"unplaced_processors\":" + unplacedProcessor.Json(false) +
-            L",\"not_probed\":[\"installed_servicing_revision\",\"cpu_vendor\",\"active_paging_mode\",\"kernel_image_hash\","
-            L"\"pdb_identity\",\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision + L"}";
+            L",\"not_probed\":[\"installed_servicing_revision\",\"cpu_vendor\",\"active_paging_mode\",\"kernel_image_hash\"," +
+            (kernel ? L"\"captured_pdb_bytes\"," : L"\"pdb_identity\",") +
+            L"\"vtl_visibility\",\"debugger_state\",\"protected_target\",\"driver_identity\",\"symbol_provider\"]" + bootRevision +
+            (kernel ? L",\"kernel_build\":" + kernel->json : L"") + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +
+        return std::wstring(kernelSelection ? L"{\"schema\":\"kn.etl_platform.v3\"" :
+            bootSelection ? L"{\"schema\":\"kn.etl_platform.v2\"" : L"{\"schema\":\"kn.etl_platform.v1\"") +
             L",\"source\":" + (source.empty() ? L"null" : source) +
             L",\"source_evidence_sha256\":" + (digest.empty() ? L"null" : mcpjson::Quote(digest)) +
             L",\"expected_source_evidence_sha256\":" + (expected.empty() ? L"null" : mcpjson::Quote(expected)) +

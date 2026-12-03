@@ -1061,6 +1061,8 @@ Windows 11 28000.3501과 Windows Server 26100.33828에서 원본 빌드 18362·2
 
 Windows Server 2025에서 커널 ETL과 같은 부팅의 이벤트를 대조해 `26100.33828`을 확인했다. 같은 빌드의 이전 부팅을 지정하면 부팅 시각이 달라 검증 영수증도 일치하지 않았다. Windows 11에서는 세 부팅 모두 `28000.3501`을 기록했다. 최신 부팅 시각과 일치한 사용자 모드 ETL에는 컴퓨터 행이 없어 수정 번호를 미확정으로 남겼다. [부팅 버전 실측](VALIDATION.md#windows-boot-versions-from-a-saved-system-event)
 
+저장 ETL의 `--platform --kernel-build`는 PID 0의 커널 이미지 로더 행과 같은 시각·주소·PID·로거에 기록된 ImageID 및 RSDS 행을 대조한다. DOS·장치 경로는 같은 로거가 기록한 시스템 디렉터리와 볼륨 매핑으로 확인한다. 같은 이름의 파일을 사용자 프로세스가 매핑한 행은 따로 센다. 제공한 PE의 크기·체크섬·COFF 스탬프·CodeView와 PDB의 GUID·DBI age를 확인하고, 각 파일 전체의 SHA-256을 기록한다. ETL을 병합할 때의 빌드 식별자와 제공 파일에서 읽은 해시는 출처가 다르며, 캡처 당시의 파일 바이트는 별도 원본이 필요하다. [커널 이미지와 PDB 대조](COMMAND_REFERENCE.md#match-a-saved-etl-to-kernel-image-and-pdb-files)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

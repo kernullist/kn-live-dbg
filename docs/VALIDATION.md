@@ -7,6 +7,25 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Kernel builds and symbol files in saved ETLs
+
+The `etl-kernel-build` workflow builds the x64 reader and a separate reader
+using Microsoft's TraceEvent library. It compares their original loader,
+ImageID and RSDS observations in the pinned TaskbarLatency and SimpleAllocator
+traces, then checks the corresponding PE and PDB files from Microsoft's public
+symbol server. The test fixes the lengths and SHA-256 digests of all four
+reference files. The third trace, from krabsetw, provides the missing-record
+control. [Original ETL inputs](#platform-evidence-in-three-saved-etls)
+
+With the native and TraceEvent readers built, run the comparison from the
+repository root. Supply `--corpus` and `--artifacts` to read existing local
+copies. With `--baseline-exe`, the test also compares the previous single-file
+and boot-event outputs byte for byte.
+
+```powershell
+python -I -B tools/test-etl-kernel-build.py --exe x64/Release/KnLiveDbg.exe --oracle .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --download
+```
+
 ## Windows boot versions from a saved System event
 
 The `etl-boot-revision` workflow builds the x64 reader, an independent TDH

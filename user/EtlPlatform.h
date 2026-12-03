@@ -42,18 +42,44 @@ namespace etl_platform
             bool cpuConsistent, bool& bound) const;
     };
 
+    struct PinnedFile
+    {
+        std::wstring path, digest;
+    };
+
+    struct KernelRequest
+    {
+        std::optional<PinnedFile> image, pdb;
+    };
+
+    struct KernelResult
+    {
+        std::wstring json;
+        bool qualified = false, pinsVerified = true;
+    };
+
+    struct PlatformOrigin
+    {
+        std::optional<USHORT> logger, cpuArchitecture;
+        ULONG pointerBytes = 0;
+        bool covered = false;
+    };
+
     class Scan
     {
     public:
         void Observe(const EVENT_RECORD& event, ULONG ordinal);
+        PlatformOrigin Origin(const TRACE_LOGFILE_HEADER& api, const EtlCapabilityCoverage& coverage) const;
         std::wstring SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
-            const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr) const;
+            const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event = nullptr,
+            const KernelResult* kernel = nullptr) const;
         std::optional<BootTrace> bootTrace;
         bool failed = false;
     private:
         Facts header, cpu, integrity, virtualization, boot, unplacedProcessor;
         std::map<ULONG, Facts> processors;
         std::optional<ULONG> cpuCount;
+        USHORT cpuArchitecture = 0;
         ULONG examined = 0, skipped = 0;
     };
 
@@ -61,6 +87,7 @@ namespace etl_platform
     {
         std::wstring source, digest, expected;
         std::optional<BootSelection> bootSelection;
+        std::optional<KernelRequest> kernelSelection;
         bool complete = false;
         bool Matches() const { return !digest.empty() && (expected.empty() || expected == digest); }
         std::wstring Json() const;

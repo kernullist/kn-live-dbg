@@ -1124,6 +1124,57 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Match a saved ETL to kernel image and PDB files
+
+On current `main`, append `--kernel-build` to the saved ETL platform probe to
+read the kernel image loader records and their merge-time ImageID and native
+RSDS records. The command selects Windows kernel image names in PID-zero
+loader records. A DOS or device path must resolve to the system directory
+recorded in the same logger, using its original volume mapping when needed.
+The literal `\SystemRoot\System32` can identify the role when the trace
+has no system-directory record. Conflicting directory or volume records
+withhold the match. The command counts same-name images mapped in other
+processes separately. Each witness gives the record
+ordinal and a SHA-256 digest of its payload. The report includes the first
+and last kernel observations and the first conflicting observation when present.
+
+Supply the expected file digests from acquisition to compare a PE, a PDB or
+both. The example uses all three files. The PE and PDB can be renamed.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$pe = (Get-Item -LiteralPath .\ntoskrnl.exe).FullName
+$pdb = (Get-Item -LiteralPath .\ntkrnlmp.pdb).FullName
+$tracePin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$imagePin = (Get-Content -LiteralPath .\ntoskrnl.exe.sha256 -Raw).Trim()
+$pdbPin = (Get-Content -LiteralPath .\ntkrnlmp.pdb.sha256 -Raw).Trim()
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $tracePin,
+             '--platform', '--kernel-build', '--kernel-image', $pe, '--image-sha256', $imagePin,
+             '--kernel-pdb', $pdb, '--pdb-sha256', $pdbPin)
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$p.source.kernel_build
+& $exe @request --check-platform $p.source_evidence_sha256
+```
+
+Each loader observation must have one ImageID and one native RSDS record at
+the same timestamp, base, PID and logger. All selected observations must agree
+on the build. The PE comparison checks its mapped image size, available COFF
+stamp and checksum, pointer width, and the GUID and age in its CodeView entry.
+The PDB comparison reads its Info GUID, Info age, DBI link age and target
+machine from the supplied MSF 7.0 file. The DBI age must equal the recorded
+RSDS age. A public PDB's Info age can be higher after a rewrite. The machine
+is checked against the source CPU when available. [Microsoft PDB age checks](https://github.com/microsoft/microsoft-pdb/blob/805655a28bd8198004be2ac27e6e0290121a5e89/PDB/dbi/pdb.cpp#L783-L816)
+
+`image_reference.supplied_sha256` and `pdb_reference.supplied_sha256`
+identify the complete files supplied for this comparison. Loader and merge
+records establish the recorded build identity. The capture-time file hashes
+stay unknown. A different supplied file with the same build identifiers has
+its own digest and receipt. A conflicting row, incomplete coverage or missing
+marker leaves the trace identity unqualified. A mismatched input pin withholds
+the combined receipt. Use the optional boot-event arguments before
+`--kernel-build` to include both comparisons. [Kernel build validation](VALIDATION.md#kernel-builds-and-symbol-files-in-saved-etls)
+
 ### Match a saved ETL to a Windows boot event
 
 On current `main`, the platform probe can also read a pinned System EVTX

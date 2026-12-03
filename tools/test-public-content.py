@@ -1451,7 +1451,8 @@ class PublicContentTests(unittest.TestCase):
     def test_saved_etl_platform_exports(self):
         for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
             for obj in (dict(schema="kn.etl_capability_probe.v2"), dict(schema="kn.etl_platform.v1"), dict(schema="kn.etl_platform.v2"),
-                        dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
+                        dict(schema="kn.etl_platform.v3"), dict(schema="kn.etl_kernel_build.v1"), dict(kernel_loader_records=2),
+                        dict(capture_time_pdb_sha256=None), dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
                         dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
                 for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):
                     rules = {f["rule"] for f in AUDIT.inspect("renamed.log", body.encode(encoding))}

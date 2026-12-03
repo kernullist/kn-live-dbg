@@ -163,6 +163,9 @@
     <ClCompile Include="EtlPlatform.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="EtlKernelIdentity.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -634,6 +637,18 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlBootEvent.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlKernelIdentity.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlKernelRecords.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="EtlKernelPaths.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PdbBuildIdentity.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlProfileRecord.h">

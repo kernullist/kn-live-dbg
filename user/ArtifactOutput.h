@@ -51,6 +51,16 @@ private:
     std::unique_ptr<void, decltype(&CloseHandle)> Input{ nullptr, &CloseHandle };
 };
 
+template<class Write>
+int WriteWithDistinctInputs(DWORD stream, const std::vector<std::wstring>& names, Write write)
+{
+    const auto sink = GetStdHandle(stream);
+    if (GetFileType(sink) != FILE_TYPE_DISK) { return write(); }
+    std::vector<DistinctArtifactInput> held(names.size());
+    for (size_t i = 0; i < names.size(); ++i) { if (!held[i].Hold(sink, names[i])) { return 2; } }
+    return write();
+}
+
 template<class Select, class Write>
 int WriteWithDistinctSelectedInputs(DWORD stream, const std::vector<std::wstring>& args, Select selector, Write write)
 {

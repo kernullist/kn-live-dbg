@@ -17,6 +17,8 @@ internal static class TraceEventSwitchTest
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if ((args.Length == 2 || args.Length == 3) && args[1] == "--kernel-build-rows")
+            { return KernelBuildEvidence.Run(args[0], args.Length == 3 ? args[2] : null); }
             if (args.Length == 5 && (args[1] == "--notify-driver-records" || args[1] == "--notify-driver-terminals"))
             {
                 int issuer;

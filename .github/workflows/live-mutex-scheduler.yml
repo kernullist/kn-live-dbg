@@ -21,6 +21,7 @@ on:
           - pool-lifetimes
           - etl-platform
           - etl-boot-revision
+          - etl-kernel-build
 
 permissions:
   contents: read
@@ -77,7 +78,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision'
+        if: inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -118,6 +119,24 @@ jobs:
           if errorlevel 1 exit /b 1
           pushd "%RUNNER_TEMP%"
           cl /nologo /EHsc /std:c++17 /O2 /DNOMINMAX /DUNICODE /D_UNICODE "%GITHUB_WORKSPACE%\tools\etl-statement-capture.cpp" /Feetl-boot-capture.exe
+          exit /b %errorlevel%
+
+      - name: Compare saved kernel builds with pinned Microsoft image and symbol files
+        if: inputs.workload == 'etl-kernel-build'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-kernel-build.py --exe x64/Release/KnLiveDbg.exe --oracle .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --download
+          exit $LASTEXITCODE
+
+      - name: Check ambiguous kernel loader and merge records
+        if: inputs.workload == 'etl-kernel-build'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /O2 /W4 /WX /DNOMINMAX /DUNICODE /D_UNICODE tools\etl-kernel-records-selftest.cpp /Fo"%RUNNER_TEMP%\etl-kernel-records.obj" /Fe"%RUNNER_TEMP%\etl-kernel-records.exe"
+          if errorlevel 1 exit /b 1
+          "%RUNNER_TEMP%\etl-kernel-records.exe"
           exit /b %errorlevel%
 
       - name: Compare an original kernel trace with the saved operating system boot
