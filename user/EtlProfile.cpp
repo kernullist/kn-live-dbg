@@ -2109,7 +2109,8 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     const auto namedInput = [&](const std::wstring& arg) {
         return selector(arg) || _wcsicmp(arg.c_str(), L"--boot-evtx") == 0 || _wcsicmp(arg.c_str(), L"--kernel-image") == 0 ||
             _wcsicmp(arg.c_str(), L"--kernel-pdb") == 0 || _wcsicmp(arg.c_str(), L"--ci-policy-evtx") == 0 ||
-            _wcsicmp(arg.c_str(), L"--whql-evtx") == 0 || _wcsicmp(arg.c_str(), L"--driver-file") == 0;
+            _wcsicmp(arg.c_str(), L"--whql-evtx") == 0 || _wcsicmp(arg.c_str(), L"--driver-file") == 0 ||
+            _wcsicmp(arg.c_str(), L"--driver-catalog") == 0;
     };
     const bool platform = args.size() >= 5 && args[4] == L"--platform";
     std::wstring expected;
@@ -2155,7 +2156,11 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
             driver->record = static_cast<ULONG>(record);
             end += 2;
             takeFile(L"--driver-file", L"--driver-sha256", driver->image);
-            if (driver->image && end < args.size() && args[end] == L"--driver-signature") { driver->verifySignature = true; ++end; }
+            if (driver->image)
+            {
+                if (end < args.size() && args[end] == L"--driver-signature") { driver->verifySignature = true; ++end; }
+                takeFile(L"--driver-catalog", L"--catalog-sha256", driver->catalog);
+            }
         }
     }
     const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
@@ -2169,7 +2174,8 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
                 << L" [--kernel-build [--kernel-image <pe> --image-sha256 <sha256>] [--kernel-pdb <pdb> --pdb-sha256 <sha256>]]"
                 << L" [--cpu-vendor] [--ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id>]"
                 << L" [--whql-evtx <archive> --whql-sha256 <sha256> --whql-record-id <id>]"
-                << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature]]]]"
+                << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature]"
+                << L" [--driver-catalog <cat> --catalog-sha256 <sha256>]]]]"
                 << L" [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });
@@ -2181,6 +2187,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
     if (policy) { inputs.push_back(policy->file); }
     if (whql) { inputs.push_back(whql->file); }
     if (driver && driver->image) { inputs.push_back(driver->image->path); }
+    if (driver && driver->catalog) { inputs.push_back(driver->catalog->path); }
     return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, inputs, [&] {
         etl_platform::Report report;
         report.expected = expected;

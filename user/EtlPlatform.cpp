@@ -636,7 +636,8 @@ namespace etl_platform
 
     std::wstring Report::Json() const
     {
-        return std::wstring(driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :
+        return std::wstring(driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :
+            driverSelection && driverSelection->verifySignature ? L"{\"schema\":\"kn.etl_platform.v8\"" :
             driverSelection ? L"{\"schema\":\"kn.etl_platform.v7\"" :
             whqlSelection ? L"{\"schema\":\"kn.etl_platform.v6\"" : policySelection ? L"{\"schema\":\"kn.etl_platform.v5\"" :
             cpuVendor ? L"{\"schema\":\"kn.etl_platform.v4\"" :

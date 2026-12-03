@@ -7,6 +7,17 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Membership in supplied driver catalogs
+
+The `etl-driver-metadata` workload compares the reader with .NET
+SignedCms and an independent ASN.1 reader. The fixtures include the four
+architectures in the publisher-pinned Wintun 0.14.1 archive and catalog
+members from the Windows installation under test. The product reads the
+explicit catalog supplied with the case. The test can locate the installed
+catalog for an inbox fixture. Cross-paired files, damaged signatures,
+receipt replay and output aliases exercise the partial and failure paths.
+[Publisher's archive and SHA-256](https://www.wintun.net/) · [Command and output](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
+
 ## Embedded signatures of supplied driver files
 
 The `etl-driver-metadata` workload also runs

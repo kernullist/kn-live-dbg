@@ -48,7 +48,7 @@ $rows=@(foreach($b in $boots) {
     return json.loads(run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script], env=env))
 
 
-def kernel_trace(root):
+def kernel_trace(root, profile_name="BootPlatform"):
     profile = Path(__file__).with_name("etl-boot-platform.wprp").resolve()
     wpr = shutil.which("wpr.exe")
     assert wpr
@@ -56,7 +56,7 @@ def kernel_trace(root):
     idle = run([wpr, "-status", *suffix])
     source = root / "kernel.etl"
     try:
-        run([wpr, "-start", str(profile) + "!BootPlatform", "-filemode", *suffix])
+        run([wpr, "-start", str(profile) + "!" + profile_name, "-filemode", *suffix])
         assert run([wpr, "-status", *suffix]) != idle
         run([sys.executable, "-I", "-B", "-c", "pass"])
         run([wpr, "-stop", source, *suffix])

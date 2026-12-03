@@ -1186,6 +1186,64 @@ SHA-1, SHA-256, SHA-384 and SHA-512 identify digest algorithms in the
 report. The recorded algorithm carries no certificate policy decision.
 [Validation](VALIDATION.md#embedded-signatures-of-supplied-driver-files)
 
+### Verify a driver against a supplied catalog
+
+On current `main`, add `--driver-catalog <file> --catalog-sha256 <pin>`
+after the driver file and its SHA-256 to request a v9 platform report.
+Add `--driver-signature` immediately before the catalog option if you also
+want an embedded PE signature check. A catalog-only driver can have a
+verified catalog membership and an empty PE certificate table. Requesting
+both checks makes that combination partial.
+
+Use the ETL, loader record, driver PE, catalog and their whole-file SHA-256
+values from the case. The following example reads the name, ordinal and
+pins from text files in the case directory.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$pe = (Get-Item -LiteralPath .\driver.pe).FullName
+$cat = (Get-Item -LiteralPath .\driver.cat).FullName
+$name = (Get-Content -LiteralPath .\driver.name -Raw).Trim()
+$record = [uint32](Get-Content -LiteralPath .\driver.record -Raw)
+$request = @('--capabilities', '--probe-etl', $etl,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--driver-name', $name, '--driver-record', [string]$record,
+    '--driver-file', $pe, '--driver-sha256', (Get-Content -LiteralPath .\driver.pe.sha256 -Raw).Trim(),
+    '--driver-catalog', $cat, '--catalog-sha256', (Get-Content -LiteralPath .\driver.cat.sha256 -Raw).Trim())
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$driver = $p.source.driver_metadata
+$membership = $driver.driver_reference.catalog_reference.membership
+$driver.status
+$membership.status
+$membership.member_witnesses | Select-Object ordinal, status, identifier_digest_oid, identifier_matches_image
+if ($p.source_evidence_sha256) {
+    (& $exe @request --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The reader decodes the supplied catalog's signed certificate trust list
+(CTL) from its pinned bytes. It checks each CMS signer against an embedded
+certificate. A nested signer must cover the same CTL. Each matching member
+records its original zero-based ordinal, subject GUID, and the SHA-256 of
+its identifier and member metadata. For digest identifiers, the Windows
+catalog and PE subject interfaces both calculate the digest from the same
+open PE. Signed indirect data, when present, must identify a PE and verify
+against that file. Distinct digest algorithms can identify separate rows
+for the same file. [Windows CTL reader](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certcreatectlcontext) · [Windows catalog file digest](https://learn.microsoft.com/en-us/windows/win32/api/mscat/nf-mscat-cryptcatadmincalchashfromfilehandle2)
+
+`verified_catalog_member` means the supplied catalog authenticates a
+matching member. A complete signed list with no match yields
+`no_matching_catalog_member`. An invalid catalog signature, conflicting
+member fields or an incomplete examination leaves membership unknown.
+The reader accepts catalog input up to 64 MiB and decodes signed messages
+up to 16 MiB. It examines up to 65,536 members and retains up to eight
+candidate rows. Failed input pins withhold the combined receipt. A stable
+partial report can be replayed. The report carries separate evidence for
+ETL build correlation, supplied-file membership and signer identity.
+Chain trust, trusted timestamps and the capture-time signing decision need
+their own evidence. [Validation](VALIDATION.md#membership-in-supplied-driver-catalogs)
+
 ### Read a driver version from a saved ETL
 
 On current `main`, use `--driver-name` to list the original record numbers

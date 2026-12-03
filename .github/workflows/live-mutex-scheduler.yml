@@ -144,6 +144,14 @@ jobs:
           python -I -B tools/test-etl-driver-signature.py --exe x64/Release/KnLiveDbg.exe --corpus $cases --references $cases --dual .build/traceevent-switch-test/bin/Dia2Lib.dll --unsigned .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
+      - name: Verify supplied driver catalogs and correlate an inbox loader record
+        if: inputs.workload == 'etl-driver-metadata'
+        shell: pwsh
+        run: |
+          $cases = Join-Path $env:RUNNER_TEMP 'saved-driver-fixtures'
+          python -I -B tools/test-etl-driver-catalog.py --exe x64/Release/KnLiveDbg.exe --corpus $cases --download --inbox --capture-with-rows "$env:RUNNER_TEMP/etl-platform-rows.exe"
+          exit $LASTEXITCODE
+
       - name: Build the owned private ETL recorder
         if: inputs.workload == 'etl-boot-revision' || inputs.workload == 'etl-ci-policy' || inputs.workload == 'etl-whql'
         shell: cmd

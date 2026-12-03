@@ -38,6 +38,39 @@ namespace etl_platform
             }
         };
 
+        struct CatalogReference
+        {
+            const wchar_t* status = L"catalog_unavailable";
+            std::wstring expected, digest;
+            uint64_t bytes = 0;
+            bool pinned = false;
+            pe_signature::Evidence membership{L"null"};
+
+            std::wstring Json() const
+            {
+                return L"{\"status\":" + Quote(status) + L",\"expected_sha256\":" + Quote(expected) +
+                    L",\"supplied_sha256\":" + (digest.empty() ? L"null" : Quote(digest)) +
+                    L",\"bytes\":" + (digest.empty() ? L"null" : std::to_wstring(bytes)) +
+                    L",\"pin_revalidated\":" + Bool(pinned) + L",\"membership\":" + membership.json + L"}";
+            }
+        };
+
+        CatalogReference ReadCatalogReference(const PinnedFile& pin, const SchemaArtifact* image)
+        {
+            CatalogReference result;
+            result.expected = pin.digest;
+            SavedEtlInput catalog;
+            if (!catalog.OpenForHandleReads(pin.path, 64ull << 20)) { return result; }
+            result.digest = catalog.File.Sha256;
+            result.bytes = catalog.File.Bytes();
+            if (result.digest != pin.digest) { result.status = L"digest_mismatch"; return result; }
+            result.status = L"read";
+            if (image) { result.membership = pe_signature::ReadCatalog(*image, catalog.File); }
+            result.pinned = catalog.Revalidated();
+            if (!result.pinned) { result.status = L"catalog_changed"; result.membership = {L"null"}; }
+            return result;
+        }
+
         struct Reference
         {
             const wchar_t* status = L"reference_unavailable";
@@ -46,32 +79,38 @@ namespace etl_platform
             bool pinned = false;
             ComparedFields comparison;
             std::optional<pe_signature::Evidence> signature;
+            std::optional<CatalogReference> catalog;
             std::wstring Json() const
             {
                 return L"{\"status\":" + Quote(status) + L",\"expected_sha256\":" + Quote(expected) + L",\"supplied_sha256\":" +
                     (digest.empty() ? L"null" : Quote(digest)) + L",\"bytes\":" + (digest.empty() ? L"null" : std::to_wstring(bytes)) +
                     L",\"pin_revalidated\":" + Bool(pinned) + L",\"pe_fields\":" + fields + L",\"compared_fields\":" + comparison.Json() +
-                    (signature ? L",\"embedded_signature\":" + signature->json : L"") + L"}";
+                    (signature ? L",\"embedded_signature\":" + signature->json : L"") +
+                    (catalog ? L",\"catalog_reference\":" + catalog->Json() : L"") + L"}";
             }
         };
 
         Reference ReadReference(const PinnedFile& pin, const PlatformOrigin& origin, const ImageEvent* image,
-            const BuildEndpoint& endpoint, std::optional<uint64_t> version, bool verifySignature)
+            const BuildEndpoint& endpoint, std::optional<uint64_t> version, const DriverRequest& request)
         {
             Reference r;
             r.expected = pin.digest;
-            if (verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
+            if (request.verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
             SavedEtlInput input;
-            if (!input.OpenForHandleReads(pin.path, 512ull << 20)) { return r; }
-            r.digest = input.File.Sha256;
-            r.bytes = input.File.Bytes();
-            if (r.digest != r.expected) { r.status = L"digest_mismatch"; return r; }
+            if (input.OpenForHandleReads(pin.path, 512ull << 20))
+            {
+                r.digest = input.File.Sha256;
+                r.bytes = input.File.Bytes();
+                if (r.digest != r.expected) { r.status = L"digest_mismatch"; }
+            }
+            const bool matchesPin = !r.digest.empty() && r.digest == r.expected;
             executable_image::DiskPeMetadata pe;
-            if (!executable_image::ReadApprovedDiskPeIdentityHandle(input.File.Handle(), &pe, nullptr)) { r.status = L"invalid_pe"; }
-            else
+            const bool validPe = matchesPin && executable_image::ReadApprovedDiskPeIdentityHandle(input.File.Handle(), &pe, nullptr);
+            if (matchesPin && !validPe) { r.status = L"invalid_pe"; }
+            if (validPe)
             {
                 r.status = L"read";
-                if (verifySignature) { r.signature = pe_signature::Read(input.File, pe); }
+                if (request.verifySignature) { r.signature = pe_signature::Read(input.File, pe); }
                 const auto fixed = pe_version::Read(input.File, pe);
                 const auto cv = ReadReferenceBuild(input.File, pe);
                 const auto lang = [](std::optional<WORD> v) { return v ? std::to_wstring(*v) : L"null"; };
@@ -95,11 +134,13 @@ namespace etl_platform
                     if (version && fixed.version) { r.comparison.version = version == fixed.version; }
                 }
             }
-            r.pinned = input.Revalidated();
-            if (!r.pinned)
+            if (request.catalog) { r.catalog = ReadCatalogReference(*request.catalog, validPe ? &input.File : nullptr); }
+            r.pinned = matchesPin && input.Revalidated();
+            if (matchesPin && !r.pinned)
             {
                 r.status = L"reference_changed"; r.fields = L"null"; r.comparison = {};
-                if (verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
+                if (request.verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
+                if (r.catalog) { r.catalog->membership = {L"null"}; }
             }
             return r;
         }
@@ -200,16 +241,18 @@ namespace etl_platform
             }
             if (selection.image)
             {
-                const auto ref = ReadReference(*selection.image, origin, selected ? &*selected : nullptr, endpoint, link.version, selection.verifySignature);
+                const auto ref = ReadReference(*selection.image, origin, selected ? &*selected : nullptr, endpoint, link.version, selection);
                 supplied = ref.Json();
-                out.pinsVerified = ref.pinned;
+                out.pinsVerified = ref.pinned && (!ref.catalog || ref.catalog->pinned);
                 if (!ref.pinned) { status = ref.status; }
                 else if (selected && ref.comparison.Disagree()) { status = L"reference_fields_disagree"; }
                 else if (out.qualified) { status = ref.comparison.Agree() ? L"matched_build_and_version" : L"reference_unqualified"; }
-                out.qualified = out.qualified && ref.pinned && ref.comparison.Agree() && (!ref.signature || ref.signature->verified);
+                out.qualified = out.qualified && out.pinsVerified && ref.comparison.Agree() &&
+                    (!ref.signature || ref.signature->verified) && (!ref.catalog || ref.catalog->membership.verified);
             }
         }
-        out.json = std::wstring(selection.verifySignature ? L"{\"schema\":\"kn.etl_driver_metadata.v2\"" : L"{\"schema\":\"kn.etl_driver_metadata.v1\"") +
+        out.json = std::wstring(selection.catalog ? L"{\"schema\":\"kn.etl_driver_metadata.v3\"" :
+            selection.verifySignature ? L"{\"schema\":\"kn.etl_driver_metadata.v2\"" : L"{\"schema\":\"kn.etl_driver_metadata.v1\"") +
             L",\"status\":" + Quote(status) + L",\"requested_driver_name\":" + Quote(selection.name) +
             L",\"requested_loader_record\":" + (selection.record ? std::to_wstring(selection.record) : L"null") +
             L",\"candidate_loader_records\":" + ordinals + L",\"same_name_other_pid_records\":" + std::to_wstring(otherPid) +

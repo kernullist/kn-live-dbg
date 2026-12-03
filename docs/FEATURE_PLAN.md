@@ -326,9 +326,11 @@ identity and certificate trust remain open.
 The saved-file reader can also verify the embedded signatures of the
 supplied PE, including nested file signatures. It records each signer's
 certificate SHA-256 and compares the signed image digest with the digest
-Windows calculates from that file. Catalog membership, chain and timestamp
-trust, and evidence identifying a signer at load time remain open.
+Windows calculates from that file. A separately pinned catalog can
+corroborate the supplied PE through its signed member rows. Certificate
+chain and timestamp trust and the signer at load time remain open.
 [Embedded reference signatures](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
+· [Supplied driver catalogs](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
 
 ## Open engineering work
 

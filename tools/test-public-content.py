@@ -1484,6 +1484,12 @@ class PublicContentTests(unittest.TestCase):
                         dict(image_digest_matches=True), dict(signer_certificate_sha256="04"), dict(signer_subject_common_name="example"),
                         dict(cms_signature_valid=False), dict(signed_attribute_layout_valid=True), dict(cms_verification_error=1),
                         dict(sip_indirect_data_verified=False), dict(nested_signatures=[]), dict(certificate_chain_trust=None),
+                        dict(schema="kn.etl_platform.v9"), dict(schema="kn.etl_driver_metadata.v3"), dict(schema="kn.pe_catalog_membership.v1"),
+                        dict(catalog_reference={}), dict(catalog_membership=True), dict(catalog_member_algorithm="1.2.3"), dict(catalog_signature={}),
+                        dict(catalog_message_sha256="01"), dict(signed_ctl_sha256="02"), dict(same_signed_ctl=True), dict(verified_member_rows=2),
+                        dict(member_witnesses=[]), dict(first_unresolved_member=None), dict(subject_identifier_sha256="03"), dict(member_info_sha256="04"),
+                        dict(member_subject_guid="example"), dict(identifier_digest_hex="05"), dict(catalog_api_image_digest_hex="06"),
+                        dict(pe_sip_image_digest_hex="07"), dict(identifier_matches_image=False), dict(member_indirect_sha256="08"),
                         dict(capture_time_pdb_sha256=None), dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
                         dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
                 for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):

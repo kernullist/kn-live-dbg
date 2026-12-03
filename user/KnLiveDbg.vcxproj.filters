@@ -172,6 +172,9 @@
     <ClCompile Include="PeEmbeddedSignature.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="PeCatalog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="EtlFileLifetime.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -652,6 +655,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PeEmbeddedSignature.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PeSignatureDetail.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="EtlDriverRecords.h">

@@ -7,9 +7,17 @@
     <SystemProvider Id="KernelEvents">
       <Keywords><Keyword Value="ProcessThread" /></Keywords>
     </SystemProvider>
+    <SystemProvider Id="DriverLoaderEvents">
+      <Keywords><Keyword Value="ProcessThread" /><Keyword Value="Loader" /></Keywords>
+    </SystemProvider>
     <Profile Id="BootPlatform.Verbose.File" Name="BootPlatform" Description="Capture kernel system configuration for comparison with a saved boot event" LoggingMode="File" DetailLevel="Verbose">
       <Collectors>
         <SystemCollectorId Value="Kernel"><SystemProviderId Value="KernelEvents" /></SystemCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="DriverPlatform.Verbose.File" Name="DriverPlatform" Description="Capture loader rundown and platform records for comparison with signed driver catalogs" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="Kernel"><SystemProviderId Value="DriverLoaderEvents" /></SystemCollectorId>
       </Collectors>
     </Profile>
   </Profiles>

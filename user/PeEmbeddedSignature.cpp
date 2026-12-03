@@ -1,4 +1,5 @@
 #include "PeEmbeddedSignature.h"
+#include "PeSignatureDetail.h"
 #include "ExecutableImage.h"
 #include "McpJson.h"
 #include "SchemaArtifact.h"
@@ -10,7 +11,7 @@
 
 namespace pe_signature
 {
-    namespace
+    namespace detail
     {
         using mcpjson::Quote;
         using Bytes = std::vector<BYTE>;
@@ -73,7 +74,7 @@ namespace pe_signature
         // Only the definite-length encoded SEQUENCE belongs to the PKCS #7 message.
         DWORD SequenceSize(const BYTE* data, DWORD size)
         {
-            if (size < 2 || data[0] != 0x30) { return 0; }
+            if (!data || size < 2 || data[0] != 0x30) { return 0; }
             DWORD at = 2, length = data[1];
             if (length & 128)
             {
@@ -161,18 +162,21 @@ namespace pe_signature
             return text;
         }
 
-        bool AuthAttributes(const CRYPT_ATTRIBUTES& attrs, DWORD digestSize)
+        bool AuthAttributes(const CRYPT_ATTRIBUTES& attrs, DWORD digestSize, bool catalog)
         {
-            // DER OBJECT IDENTIFIER for Microsoft's SPC_INDIRECT_DATA_OBJID. CryptMsgControl verifies the message digest.
-            static constexpr BYTE type[] = {6,10,43,6,1,4,1,130,55,2,1,4};
+            // DER content-type attribute for SPC_INDIRECT_DATA_OBJID or szOID_CTL.
+            static constexpr BYTE imageType[] = {6,10,43,6,1,4,1,130,55,2,1,4};
+            static constexpr BYTE ctlType[] = {6,9,43,6,1,4,1,130,55,10,1};
+            const auto* type = catalog ? ctlType : imageType;
+            const auto typeBytes = catalog ? sizeof(ctlType) : sizeof(imageType);
             bool contentType = false, digest = false;
             for (DWORD i = 0; i < attrs.cAttr; ++i)
             {
                 const auto& attr = attrs.rgAttr[i];
                 if (SameOid(attr.pszObjId, szOID_RSA_contentType))
                 {
-                    if (contentType || attr.cValue != 1 || attr.rgValue[0].cbData != sizeof(type) ||
-                        std::memcmp(attr.rgValue[0].pbData, type, sizeof(type))) { return false; }
+                    if (contentType || attr.cValue != 1 || attr.rgValue[0].cbData != typeBytes ||
+                        std::memcmp(attr.rgValue[0].pbData, type, typeBytes)) { return false; }
                     contentType = true;
                 }
                 else if (SameOid(attr.pszObjId, szOID_RSA_messageDigest))
@@ -200,12 +204,6 @@ namespace pe_signature
                 *error == DWORD(TRUST_E_BAD_DIGEST)) { return false; }
             return {};
         }
-
-        struct FileDigest
-        {
-            std::wstring algorithm, signedHex, computed;
-            std::optional<bool> matches, sipVerified;
-        };
 
         struct PeSubject
         {
@@ -235,51 +233,70 @@ namespace pe_signature
             return Hex(data->Digest.pbData, data->Digest.cbData);
         }
 
+        std::wstring ImageDigests::Computed(const char* oid)
+        {
+            if (!DigestLength(oid)) { return {}; }
+            auto [it, added] = digests.try_emplace(Oid(oid));
+            if (added)
+            {
+                CRYPT_ALGORITHM_IDENTIFIER algorithm{const_cast<char*>(oid), {}};
+                it->second = ComputeDigest(file.Handle(), algorithm);
+            }
+            return it->second;
+        }
+
+        FileDigest ImageDigests::Check(const BYTE* der, DWORD bytes, bool verifyMismatches)
+        {
+            FileDigest result;
+            if (!bytes || SequenceSize(der, bytes) != bytes) { return result; }
+            DWORD size = 0;
+            if (!CryptDecodeObjectEx(Encoding, SPC_INDIRECT_DATA_OBJID, der, bytes, 0, nullptr, nullptr, &size) ||
+                size < sizeof(SIP_INDIRECT_DATA) || size > MaxDecoded) { return result; }
+            Bytes buffer(size);
+            if (!CryptDecodeObjectEx(Encoding, SPC_INDIRECT_DATA_OBJID, der, bytes, 0, nullptr, buffer.data(), &size)) { return result; }
+            auto& data = *reinterpret_cast<SIP_INDIRECT_DATA*>(buffer.data());
+            result.objectId = Oid(data.Data.pszObjId);
+            if (!SameOid(data.Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID)) { return result; }
+            result.peObject = true;
+            const auto& algorithm = data.DigestAlgorithm;
+            result.algorithm = Oid(algorithm.pszObjId);
+            const DWORD length = DigestLength(algorithm.pszObjId);
+            if (!length || !StandardDigestParameters(algorithm) || data.Digest.cbData != length || !data.Digest.pbData) { return result; }
+            result.signedHex = Hex(data.Digest.pbData, length);
+            result.computed = Computed(algorithm.pszObjId);
+            if (!result.computed.empty()) { result.matches = result.signedHex == result.computed; }
+            if (!verifyMismatches && result.matches != true) { return result; }
+            const auto key = Sha(der, bytes);
+            if (key.empty()) { return result; }
+            const auto existing = signedContents.find(key);
+            if (existing != signedContents.end()) { result.sipVerified = existing->second; }
+            else if (signedContents.size() < MaxSigners)
+            {
+                PeSubject subject(file.Handle(), algorithm.pszObjId);
+                if (CryptSIPVerifyIndirectData(&subject.info, &data)) { result.sipVerified = true; }
+                else if (GetLastError() == DWORD(TRUST_E_BAD_DIGEST)) { result.sipVerified = false; }
+                signedContents.emplace(key, result.sipVerified);
+            }
+            return result;
+        }
+
+        struct SignerList
+        {
+            std::wstring json;
+            std::optional<DWORD> count;
+            const wchar_t* issue = nullptr;
+            bool verified = false;
+        };
+
         struct Verification
         {
-            const SchemaArtifact& file;
-            std::map<std::wstring, std::wstring> digests;
-            std::map<std::wstring, std::optional<bool>> signedContents;
+            ImageDigests images;
+            const CRYPT_DATA_BLOB* catalogContent = nullptr;
             DWORD messages = 0, signers = 0;
 
-            FileDigest Digest(HCRYPTMSG msg)
-            {
-                FileDigest result;
-                Bytes der;
-                if (!Param(msg, CMSG_CONTENT_PARAM, 0, der, MaxTable) || SequenceSize(der.data(), static_cast<DWORD>(der.size())) != der.size()) { return result; }
-                DWORD size = 0;
-                if (!CryptDecodeObjectEx(Encoding, SPC_INDIRECT_DATA_OBJID, der.data(), static_cast<DWORD>(der.size()), 0, nullptr,
-                    nullptr, &size) || size < sizeof(SIP_INDIRECT_DATA) || size > MaxDecoded) { return result; }
-                Bytes buffer(size);
-                if (!CryptDecodeObjectEx(Encoding, SPC_INDIRECT_DATA_OBJID, der.data(), static_cast<DWORD>(der.size()), 0, nullptr,
-                    buffer.data(), &size)) { return result; }
-                auto& data = *reinterpret_cast<SIP_INDIRECT_DATA*>(buffer.data());
-                if (!SameOid(data.Data.pszObjId, SPC_PE_IMAGE_DATA_OBJID)) { return result; }
-                const auto& algorithm = data.DigestAlgorithm;
-                result.algorithm = Oid(algorithm.pszObjId);
-                const DWORD length = DigestLength(algorithm.pszObjId);
-                if (!length || !StandardDigestParameters(algorithm) || data.Digest.cbData != length || !data.Digest.pbData) { return result; }
-                result.signedHex = Hex(data.Digest.pbData, length);
-                auto [it, added] = digests.try_emplace(result.algorithm);
-                if (added) { it->second = ComputeDigest(file.Handle(), algorithm); }
-                result.computed = it->second;
-                if (!result.computed.empty()) { result.matches = result.signedHex == result.computed; }
-                const auto key = ContentHash::Bytes(der);
-                if (!key.empty())
-                {
-                    auto [entry, fresh] = signedContents.try_emplace(key);
-                    if (fresh)
-                    {
-                        PeSubject subject(file.Handle(), algorithm.pszObjId);
-                        if (CryptSIPVerifyIndirectData(&subject.info, &data)) { entry->second = true; }
-                        else if (GetLastError() == DWORD(TRUST_E_BAD_DIGEST)) { entry->second = false; }
-                    }
-                    result.sipVerified = entry->second;
-                }
-                return result;
-            }
-
             Evidence Message(const BYTE* der, DWORD size, DWORD depth);
+            Evidence CatalogMessage(PCCTL_CONTEXT context, DWORD depth);
+            SignerList Signers(HCRYPTMSG msg, DWORD depth);
 
             Evidence Signer(HCRYPTMSG msg, DWORD index, const std::vector<Cert>& certs, DWORD depth)
             {
@@ -303,7 +320,7 @@ namespace pe_signature
                     else if (!digestSize || !StandardDigestParameters(info.HashAlgorithm)) { status = L"unsupported_signer_digest"; }
                     else
                     {
-                        attrs = AuthAttributes(info.AuthAttrs, digestSize);
+                        attrs = AuthAttributes(info.AuthAttrs, digestSize, catalogContent != nullptr);
                         signature = VerifySigner(msg, index, cert, error);
                         status = !*attrs ? L"signed_attributes_unqualified" : !signature ? L"signature_check_unavailable" :
                             *signature ? L"verified_cms_signer" : L"invalid_cms_signature";
@@ -318,7 +335,15 @@ namespace pe_signature
                         {
                             if (depth >= MaxDepth || messages >= MaxMessages) { nestedComplete = false; break; }
                             const auto& v = attr.rgValue[j];
-                            const auto child = Message(v.pbData, v.cbData, depth + 1);
+                            Evidence child;
+                            if (catalogContent)
+                            {
+                                std::unique_ptr<const CTL_CONTEXT, decltype(&CertFreeCTLContext)> ctl(
+                                    v.cbData && v.cbData <= MaxCatalogMessage && SequenceSize(v.pbData, v.cbData) == v.cbData ?
+                                    CertCreateCTLContext(Encoding, v.pbData, v.cbData) : nullptr, CertFreeCTLContext);
+                                child = CatalogMessage(ctl.get(), depth + 1);
+                            }
+                            else { child = Message(v.pbData, v.cbData, depth + 1); }
                             Append(nested, child.json);
                             childrenOk &= child.verified;
                         }
@@ -334,12 +359,70 @@ namespace pe_signature
             }
         };
 
+        SignerList Verification::Signers(HCRYPTMSG msg, DWORD depth)
+        {
+            SignerList list;
+            DWORD count = 0;
+            if (Count(msg, CMSG_SIGNER_COUNT_PARAM, count)) { list.count = count; }
+            std::vector<Cert> certs;
+            if (!count || !list.count) { list.issue = L"signers_unavailable"; }
+            else if (count > MaxSigners - signers) { list.issue = L"signer_limit"; }
+            else if (!Certificates(msg, certs)) { list.issue = L"certificate_list_unavailable"; }
+            else
+            {
+                signers += count;
+                list.verified = true;
+                for (DWORD i = 0; i < count; ++i)
+                {
+                    const auto signer = Signer(msg, i, certs, depth);
+                    Append(list.json, signer.json);
+                    list.verified &= signer.verified;
+                }
+            }
+            return list;
+        }
+
+        Evidence Verification::CatalogMessage(PCCTL_CONTEXT context, DWORD depth)
+        {
+            ++messages;
+            SignerList list;
+            std::wstring contentHash, messageHash;
+            std::optional<bool> same;
+            const wchar_t* status = L"invalid_catalog_message";
+            bool verified = false;
+            Bytes oid, content;
+            if (context && context->hCryptMsg && Param(context->hCryptMsg, CMSG_INNER_CONTENT_TYPE_PARAM, 0, oid, 128) &&
+                oid.size() == sizeof(szOID_CTL) && !std::memcmp(oid.data(), szOID_CTL, sizeof(szOID_CTL)) &&
+                Param(context->hCryptMsg, CMSG_CONTENT_PARAM, 0, content, MaxCatalogMessage) &&
+                EqualBlob({static_cast<DWORD>(content.size()), content.data()}, {context->cbCtlContent, context->pbCtlContent}))
+            {
+                messageHash = Sha(context->pbCtlEncoded, context->cbCtlEncoded);
+                contentHash = ContentHash::Bytes(content);
+                same = EqualBlob({context->cbCtlContent, context->pbCtlContent}, *catalogContent);
+                list = Signers(context->hCryptMsg, depth);
+                verified = *same && !messageHash.empty() && !contentHash.empty() && list.verified;
+                status = !*same ? L"different_signed_ctl" : list.issue ? list.issue :
+                    verified ? L"verified_catalog_signers" : L"unverified_catalog_signers";
+            }
+            return {L"{\"status\":" + Quote(status) + L",\"catalog_message_sha256\":" + String(messageHash) +
+                L",\"signed_ctl_sha256\":" + String(contentHash) + L",\"same_signed_ctl\":" + Truth(same) +
+                L",\"declared_signers\":" + (list.count ? std::to_wstring(*list.count) : L"null") +
+                L",\"signers\":[" + list.json + L"]}", verified};
+        }
+
+        Evidence CatalogSignatures(const SchemaArtifact& image, const CTL_CONTEXT& catalog)
+        {
+            const CRYPT_DATA_BLOB content{catalog.cbCtlContent, catalog.pbCtlContent};
+            Verification check{ImageDigests(image), &content};
+            return check.CatalogMessage(&catalog, 0);
+        }
+
         Evidence Verification::Message(const BYTE* der, DWORD size, DWORD depth)
         {
             ++messages;
-            std::wstring digest, innerOid, list;
-            DWORD count = 0;
-            bool countKnown = false, ok = false;
+            std::wstring digest, innerOid;
+            SignerList list;
+            bool ok = false;
             const wchar_t* status = L"invalid_signed_message";
             FileDigest image;
             if (der && size && size <= MaxTable && SequenceSize(der, size) == size)
@@ -358,23 +441,14 @@ namespace pe_signature
                     status = L"unsupported_signed_content";
                     if (SameOid(reinterpret_cast<const char*>(type.data()), SPC_INDIRECT_DATA_OBJID))
                     {
-                        image = Digest(raw);
-                        countKnown = Count(raw, CMSG_SIGNER_COUNT_PARAM, count);
-                        std::vector<Cert> certs;
-                        if (!countKnown || !count) { status = L"signers_unavailable"; }
-                        else if (count > MaxSigners - signers) { status = L"signer_limit"; }
-                        else if (!Certificates(raw, certs)) { status = L"certificate_list_unavailable"; }
+                        Bytes content;
+                        if (Param(raw, CMSG_CONTENT_PARAM, 0, content, MaxTable))
+                        { image = images.Check(content.data(), static_cast<DWORD>(content.size()), true); }
+                        list = Signers(raw, depth);
+                        if (list.issue) { status = list.issue; }
                         else
                         {
-                            signers += count;
-                            bool signedOk = true;
-                            for (DWORD i = 0; i < count; ++i)
-                            {
-                                const auto signer = Signer(raw, i, certs, depth);
-                                Append(list, signer.json);
-                                signedOk &= signer.verified;
-                            }
-                            ok = !digest.empty() && image.matches == true && image.sipVerified == true && signedOk;
+                            ok = !digest.empty() && image.matches == true && image.sipVerified == true && list.verified;
                             if (ok) { status = L"verified_image_signature"; }
                             else if (!image.matches || !image.sipVerified) { status = L"image_digest_unavailable"; }
                             else if (image.matches != image.sipVerified) { status = L"pe_digest_checks_disagree"; }
@@ -387,16 +461,17 @@ namespace pe_signature
                 L",\"signed_content_oid\":" + String(innerOid) + L",\"image_digest_oid\":" + String(image.algorithm) +
                 L",\"signed_image_digest_hex\":" + String(image.signedHex) + L",\"computed_image_digest_hex\":" + String(image.computed) +
                 L",\"image_digest_matches\":" + Truth(image.matches) + L",\"sip_indirect_data_verified\":" + Truth(image.sipVerified) + L",\"declared_signers\":" +
-                (countKnown ? std::to_wstring(count) : L"null") + L",\"signers\":[" + list + L"]}", ok};
+                (list.count ? std::to_wstring(*list.count) : L"null") + L",\"signers\":[" + list.json + L"]}", ok};
         }
     }
 
     Evidence Read(const SchemaArtifact& file, const executable_image::DiskPeMetadata& pe)
     {
+        using namespace detail;
         const auto& dir = pe.DataDirectories[IMAGE_DIRECTORY_ENTRY_SECURITY];
         const uint64_t offset = dir.VirtualAddress;
         const DWORD size = dir.Size;
-        Verification check{file, {}, {}};
+        Verification check{ImageDigests(file)};
         DWORD count = 0;
         std::wstring entries, tableHash;
         const auto report = [&](const wchar_t* status, bool verified = false) -> Evidence {

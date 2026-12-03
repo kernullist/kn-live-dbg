@@ -1085,6 +1085,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 ET
 
 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 참조 파일 5개의 증거 해시가 파일별로 일치했다. 공개 드라이버 4개의 서명은 모두 유효했다. 서명자의 표시 이름은 모두 `Microsoft Windows`였지만 인증서 지문은 3종이었고, 두 `disk.sys`는 원본 ETL과 체크섬·버전이 달랐다. 별도의 DLL에서는 SHA-1 상위 서명과 SHA-256 중첩 서명을 각각 확인했다. 중첩 서명만 손상한 시험에서 상위 서명은 유효했고 전체 결과는 `partial`이었다. [참조 파일 5개와 손상 사례의 교차 검증](VALIDATION.md#embedded-signatures-of-supplied-driver-files)
 
+현재 `main`에서는 참조 드라이버와 함께 제공한 카탈로그의 전체 SHA-256을 따로 고정한다. 카탈로그가 서명한 CTL의 원본 행과 제공 PE를 대조해 소속 여부를 기록한다. 같은 파일의 SHA-1 행과 SHA-256 행은 각각 보존한다. PE 자체의 내장 서명과 카탈로그 서명을 함께 요청할 수 있다. 캡처 시점의 정책 판정 및 실제 서명자, 인증서 체인과 타임스탬프 신뢰에는 별도 근거가 필요하다. [제공한 카탈로그와 드라이버 대조](COMMAND_REFERENCE.md#verify-a-driver-against-a-supplied-catalog)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

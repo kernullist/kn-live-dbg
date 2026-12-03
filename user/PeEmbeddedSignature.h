@@ -14,4 +14,5 @@ namespace pe_signature
     };
 
     Evidence Read(const SchemaArtifact& file, const executable_image::DiskPeMetadata& pe);
+    Evidence ReadCatalog(const SchemaArtifact& image, const SchemaArtifact& catalog);
 }
