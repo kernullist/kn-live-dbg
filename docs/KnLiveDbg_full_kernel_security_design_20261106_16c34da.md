@@ -1099,6 +1099,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 현재 `main`은 같은 System 보관본에서 Kernel-General 12의 부팅 시작과 Kernel-Boot 153·156의 VBS 정책 기록을 함께 읽는다. 두 레코드 사이의 번호가 연속되고 컴퓨터가 같으며 재부팅·종료·시계 변경·다른 VBS 기록이 없는지 확인한다. ETL의 컴퓨터·빌드·부팅 시각과 정책 기록의 시각까지 맞아야 부팅 정책을 해당 추적에 귀속한다. 원본 상태 코드·활성화 사유·VSM 정책 비트를 각각 보존하고 이벤트 156의 경고는 따로 표시한다. 추적 종료 시점의 실제 실행 상태와 VTL 가시성은 별도 증거가 필요하다. [부팅 시점 VBS 정책 판독](COMMAND_REFERENCE.md#read-the-vbs-policy-reported-during-windows-boot)
 
+2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 정책 원본 10건의 결과 해시가 보관본별로 일치했다. 원본 여섯 건은 HVCI와 Measured Launch를 포함한 VBS 활성화 정책을, 네 건은 비활성화를 기록했다. 서버에서는 정책 기록 세 건 중 한 건이 직접 수집한 WPR 추적의 부팅과 일치했고 활성화를 보고했다. 로컬 System 로그의 부팅 65회를 대조한 결과 전체 구간의 XML 220건이 원본과 일치했다. 중간 기록 13건이 빠진 보관본에서는 해당하는 아홉 구간의 첫 누락 번호를 찾았고 원본 정책값 65건을 모두 재현했다. 이벤트 156의 실제 경고 원본은 확보하지 못했다. [부팅 원본 및 재생 검증](VALIDATION.md#vbs-policy-in-the-recorded-windows-boot)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

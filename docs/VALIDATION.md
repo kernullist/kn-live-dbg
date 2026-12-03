@@ -23,6 +23,41 @@ Wininit comparison. Two Windows 10 publisher manifests provide historical
 field layouts and the VSM policy bit definitions. The hosted test also
 compares the runner's System log with its own WPR capture. [System archive sources](#recorded-credential-guard-configuration-and-startup) · [Build 17134 Kernel-Boot manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-17134/Microsoft-Windows-Kernel-Boot.xml) · [Build 18990 Kernel-Boot manifest](https://github.com/repnz/etw-providers-docs/blob/d5f68e8acda5da154ab44e405b610dd8c2ba1164/Manifests-Win10-18990/Microsoft-Windows-Kernel-Boot.xml)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 tested commit `d14a37e`. Both passed 450 parser checks and 64
+VBS attribution, reason and policy-bit cases. The three public archives
+yielded the same per-archive receipt sets on both systems. One of the
+server's three original policy records matched its WPR boot and reported
+enabled VBS. The reader left the other two unassociated with that capture. [Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47198532592)
+
+Across the three public archives, six original event 153 records reported
+registry-enabled VBS with policy word `0x2283`. Its five bits specify VBS
+enabled, VSM required, HVCI, boot-chain soft signer enforcement and Measured
+Launch. The other four originals reported disabled VBS and policy word zero.
+In the six enabled boots, Wininit recorded Credential Guard configuration
+zero five times and configuration two followed by a successful start once.
+Pairing records carrying different computer names from the same archive
+preserved both endpoints and withheld the association.
+
+A local System log contained 65 original boot and policy pairs under four
+computer names. All 65 policy records reported disabled VBS. Across those
+ranges the full export reproduced all 220 live XML records. A filtered export
+retained the same 130 endpoints and 77 of the 90 intervening records. The
+seven omitted EventLog 6008 records and six omitted 6013 records left gaps
+in nine intervals. The reader identified the first missing number in each,
+retained the observed policy, and found all 65 intervals continuous in the
+full export. All 130 results replayed against the unrelated public ETL.
+None of the seven distinct saved ETLs checked locally supplied a matching
+computer for these boots.
+
+On Windows 11, the documented command ran in PowerShell 5.1 and 7. The
+eleven preceding platform reports and their replays matched the previous
+executable byte for byte. A ten-file request exercised ten independent
+pin failures and forty output aliases. Thirty concurrent replays preserved
+the receipts for three different selections. The Windows manifests and
+constructed inputs cover warning 156. An original event 156, evidence of VBS
+execution at trace end, and VTL visibility remain open.
+
 ## Recorded Credential Guard configuration and startup
 
 `tools/test-etl-wininit.py` compares selected records with the native
