@@ -16,6 +16,35 @@ provider and event ID on different computers. A separate control selects
 different events in two files that contain the same underlying records.
 [Registration and replay](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501, Windows Server 2025
+build 26100 and Ubuntu 24.04.5 tested commit `b308c67`. All three read
+eight distinct origins in one public EVTX and one in the other, with zero
+overlap. A storage control preserved all eight records in a second file.
+Even when the two case selectors differed, replay reported all eight common
+origins and withheld scores. On both Windows systems a native re-export
+preserved the origin of the selected event. Two public System records with
+the same record number, provider and event ID on different computers
+remained distinct. [Windows Server and Ubuntu runs](https://github.com/kernullist/kn-live-dbg/actions/runs/47223228852)
+
+Windows 11 also replayed a 30,596-record Security export against a
+128-record subset. The two selected events differed. Replay found all 128
+shared origins and returned the first 32 witnesses. A native export from
+two operational channels contained record number 1 twice. Replay counted
+both origins and marked that selection ambiguous. When the evaluator was
+terminated after its temporary EVTX copy exceeded 8 MiB, its temporary
+directory emptied and the same package replayed all 30,596 records.
+
+The v1 and v2 declaration reports, retention receipts and retained reports
+matched the parent revision byte for byte on the compatibility cases.
+An additional Windows check found that \`b308c67\` rejected an extended
+input path when a separate file received the declaration report. The
+previous evaluator returned the full 8,127-byte report for the same input.
+Twenty concurrent v3 replays returned identical output. A 4,096-case
+control retained the planned denominator and counted two distinct selected
+origins. These checks cover allocated records in clean EVTX 3.1 and 3.2
+files. The source comparison leaves the submitted outcomes and the truth
+labels independently unverified.
+
 ## Driver loads recorded by Sysmon
 
 `tools/test-etl-driver-load.py` compares saved event 6 records with native

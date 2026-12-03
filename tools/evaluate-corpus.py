@@ -459,7 +459,7 @@ def main():
     extra_files = []
     if guard_outputs:
         from saved_etl_comparison import outputs_safe
-        if not outputs_safe(protected):
+        if not outputs_safe(protected, local_only=paired or archived):
             return 2
     if archived:
         from retained_corpus import listed_originals
@@ -571,14 +571,15 @@ def main():
             from retained_corpus import OutputCollision
             if isinstance(exc, OutputCollision):
                 return 2
-        if (not guard_outputs or outputs_safe(protected)) and (not cohort or saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True)):
+        safe_diagnostic = not guard_outputs or outputs_safe(protected, local_only=paired or archived)
+        if safe_diagnostic and (not cohort or saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True)):
             reason = f"file I/O error {exc.errno}" if archived and isinstance(exc, OSError) else str(exc)
             print(f"corpus evaluation failed: {reason}", file=sys.stderr)
         return 2
     if cohort:
         from saved_etl_comparison import write_result
         return write_result(raw) if saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True) else 2
-    if imported and not outputs_safe(protected):
+    if imported and not outputs_safe(protected, local_only=False):
         return 2
     sys.stdout.buffer.write(raw)
     return 0

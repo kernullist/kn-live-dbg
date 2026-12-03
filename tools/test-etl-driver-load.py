@@ -1,6 +1,5 @@
 """Check recorded Sysmon driver loads against native Event Log properties and independent TDH time bounds."""
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -10,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from urllib.parse import quote
 from urllib.request import urlopen
 from xml.etree import ElementTree
 
@@ -17,8 +17,10 @@ HERE = Path(__file__).resolve().parent
 CI = runpy.run_path(str(HERE / "test-etl-ci-policy.py"))
 pin, read, run = CI["pin"], CI["read"], CI["run"]
 CORPUS = {
-    "audit-a": ("4333c9b99b0560aadef37b41beb23278a117da5a", "1162521cb06986ddef24bff7c044b05d63f37ea8faeaa6acd8cc2529b05c7618"),
-    "audit-b": ("d8dcea32a6b0f96265cf5cdad7456aea447a2472", "1f1903ca9c4a89b9e463c0c0de671da0862b0aa06af9145cfabd0255468b5eba"),
+    "audit-a": ("Defense Evasion/DSE_bypass_BYOV_TDL_dummydriver_sysmon_6_7_13.evtx",
+                "4333c9b99b0560aadef37b41beb23278a117da5a", "1162521cb06986ddef24bff7c044b05d63f37ea8faeaa6acd8cc2529b05c7618"),
+    "audit-b": ("Discovery/discovery_UEFI_Settings_rweverything_sysmon_6.evtx",
+                "d8dcea32a6b0f96265cf5cdad7456aea447a2472", "1f1903ca9c4a89b9e463c0c0de671da0862b0aa06af9145cfabd0255468b5eba"),
 }
 PUBLIC_RECEIPTS = {"audit-a": "53f2b8791c8ae65bcda30a074cdcfb2e6f7ad49c32925dad1bf16c2f1646c52b",
                    "audit-b": "633de41a9394cd3019733727cf7e0e732e10d4afaf370f8916ce0500eed2b382"}
@@ -55,16 +57,11 @@ def sources(directory, download):
 
 
 def published_archives(directory, download):
-    for name, (blob, sha) in CORPUS.items():
-        path = directory / (name + ".evtx")
-        if download and not path.exists():
-            with urlopen("https://api.github.com/repos/sbousseaden/EVTX-ATTACK-SAMPLES/git/blobs/" + blob, timeout=60) as src:
-                obj = json.loads(src.read(150000))
-            data = base64.b64decode(obj["content"])
-            assert obj["sha"] == blob and len(data) == 69632 and data.startswith(b"ElfFile\0") and hashlib.sha256(data).hexdigest() == sha
-            with path.open("xb") as out:
-                out.write(data)
-        assert path.stat().st_size == 69632 and pin(path) == sha
+    base = "https://raw.githubusercontent.com/sbousseaden/EVTX-ATTACK-SAMPLES/4ceed2f4706daf601c212a8f91c113dd85349a2c/"
+    for name, (filename, blob, sha) in CORPUS.items():
+        path = fixed_file(directory / (name + ".evtx"), base + quote(filename), 69632, sha, download)
+        data = path.read_bytes()
+        assert data.startswith(b"ElfFile\0") and hashlib.sha1(b"blob 69632\0" + data).hexdigest() == blob
         yield name, path
 
 

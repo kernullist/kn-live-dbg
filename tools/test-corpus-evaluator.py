@@ -286,6 +286,32 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual(result.stdout, b'')
 
 
+    def test_declaration_input_paths_with_redirected_output(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            write_fixture(root, self.corpus, self.results)
+            paths = [root / "corpus.json", root / "results.json"]
+            names = [str(p.resolve()) for p in paths]
+            if os.name == "nt":
+                names = ["\\\\?\\" + name for name in names]
+            cmd = [sys.executable, "-I", "-B", SCRIPT, "--corpus", names[0], "--results=" + names[1]]
+            expected = subprocess.run(cmd, capture_output=True, check=True, timeout=30).stdout
+            dest = root / "report.json"
+            with dest.open("wb") as out:
+                result = subprocess.run(cmd, stdout=out, stderr=subprocess.PIPE, timeout=30)
+            self.assertEqual((result.returncode, dest.read_bytes()), (0, expected))
+            for path in paths:
+                before = path.read_bytes()
+                alias = root / "input-link"
+                os.link(path, alias)
+                for channel in ("stdout", "stderr"):
+                    with alias.open("r+b") as sink:
+                        streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, channel: sink}
+                        result = subprocess.run(cmd + ["--bad-option"], **streams, timeout=30)
+                    self.assertEqual((result.returncode, path.read_bytes()), (2, before))
+                alias.unlink()
+
+
 class RetainedCorpusTests(unittest.TestCase):
     def test_writer_member_ceiling_by_corpus_version(self):
         import retained_corpus as archive

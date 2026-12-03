@@ -53,6 +53,8 @@ jobs:
           $python = if ($IsWindows) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
           & $python -m pip install --only-binary=:all: -r tools/requirements-event-corpus.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-corpus-evaluator.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-event-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs') --download
           exit $LASTEXITCODE
   pool-lifetimes:

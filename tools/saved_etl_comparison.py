@@ -68,7 +68,7 @@ def local_path(value):
     return Path(os.path.abspath(path))
 
 
-def outputs_safe(arguments, opened=None):
+def outputs_safe(arguments, opened=None, *, local_only=True):
     """A diagnostic, help text or result can itself point at an acquisition input."""
     sinks = [os.fstat(stream.fileno()) for stream in (sys.stdout, sys.stderr) if stream is not None]
     sinks = [s for s in sinks if stat.S_ISREG(s.st_mode)]
@@ -79,7 +79,7 @@ def outputs_safe(arguments, opened=None):
     for arg in arguments:
         name = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
         try:
-            identity = os.stat(local_path(name))
+            identity = os.stat(local_path(name) if local_only else name)
             if any(os.path.samestat(s, identity) for s in sinks):
                 return False
         except (FileNotFoundError, NotADirectoryError):
