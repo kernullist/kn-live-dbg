@@ -1000,6 +1000,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 이름 변경을 의도적으로 늦추는 시험에서는 두 이벤트의 상태를 읽은 뒤, 이름을 바꿀 스레드가 지연 구간 앞뒤에 파일 열기 마커를 남긴다. 원본 QPC로 잰 구간이 모든 허용 시계 오차에서 발행 스레드의 차단 구간 안에 들어갈 때만 그 시간을 분리한다. 기준·후보에 지정한 지연, 실제 걸린 시간, 그 밖의 차단 시간을 각각 기록한다. 발행 스레드가 먼저 타임아웃한 경우는 귀속할 수 없는 관측으로 남긴다. [제어한 이름 변경 지연](COMMAND_REFERENCE.md#measure-a-controlled-delay-before-a-directory-rename)
 
+2026-12-03(KST) Windows Server 2025에서 지연을 0 ms와 200 ms로 지정한 16개 조건의 17쌍이 모두 첫 수집에서 재현됐다. 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건은 기준과 후보의 실행 순서를 바꿔 두 번 측정했다. 두 쌍에서 후보의 지연 호출은 중앙값 200.5182 ms, 발행 스레드의 차단 시간은 173.66165 ms 길었다. 지연 호출 밖의 차단 시간은 두 쌍 모두 줄었고 감소량의 중앙값은 26.85655 ms였다. 별도 대조군에서는 대기가 이름 변경 전에 타임아웃했고 재생 결과는 차단 시간을 비워 두었다. 제품 빌드 간 성능 회귀는 별도 검증 항목이다. [원본 추적과 대조군 측정값](VALIDATION.md#controlled-delay-before-a-directory-rename)
+
 Microsoft ETW MCP는 2026-07-21 초기 preview로 구조화된 ETL 질의·집계·비교·critical-path 분석을 제시했고, WPA MCP는 2026-07-30 초기 preview를 발표했다. 이 계층을 모두 자체 재구현하기보다, 버전 고정 ETL/TraceProcessor 결과를 KnLiveDbg의 대상·시간·증거 모델에 수용하는 선택적 adapter가 합리적이다. [E02] [E03]
 
 provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 자료다. 같은 ETL에 대한 독립 query와 table/row identity를 보존하고, LLM의 자연어 요약만 저장하지 않는다. source processing의 손실·symbol 상태·query filter도 함께 남긴다.

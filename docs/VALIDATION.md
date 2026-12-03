@@ -4514,6 +4514,53 @@ Controls include a changed delay declaration, mixed workload settings and
 an owned wait that expires before the rename.
 [Usage](COMMAND_REFERENCE.md#measure-a-controlled-delay-before-a-directory-rename)
 
+On December 3, 2026 (KST), Windows 11 x64 build 28000 recorded a
+191.4281 ms call for a requested 125 ms pause using the controller's clock.
+Kernel trace startup returned Win32 5 and the issuer's blocked time remained
+unmeasured. One local retest stopped when its second trace start returned
+Win32 112. A subsequent run recorded Win32 5 on all six starts, produced
+zero ETLs and retained all three unavailable pairs across two conditions.
+In a separate timeout control, the original two-event wait returned 258
+during the 1,800 ms requested pause, before the rename. Replay left the
+attributed interval empty.
+
+Windows Server 2025 compared 0 and 200 ms at `bc7dac3` on December 3,
+2026 (KST). All 17 pairs across 16 configurations qualified on the first pass.
+The 34 original ETLs reported zero loss. The independent TraceEvent reader
+matched all four file opens in each original. In each case the two inner
+opens and the controller's delay call fell inside the issuer's blocked
+interval for every offset allowed by the markers. The independent CPU
+reader confirmed the interval and the full paired report reproduced.
+[Controlled-delay run](https://github.com/kernullist/kn-live-dbg/actions/runs/46999086758)
+
+The basic API, event completion, slot 1 configuration ran twice with
+ReadyThread stacks off and opposite acquisition orders. Each row gives
+the median candidate-minus-baseline change for those two pairs.
+
+| Measurement | Median change | Direction in the two pairs |
+| --- | ---: | --- |
+| Issuer blocked time | +173.66165 ms | Both longer |
+| Delay call | +200.5182 ms | Both longer |
+| Time between the two delay marker opens | +200.7162 ms | Both longer |
+| Blocked time outside the delay call | −26.85655 ms | Both shorter |
+| Time ready for CPU dispatch | −1.7 µs | One longer, one shorter |
+| Time in the wait call outside the selected scheduler span | −382.95 to +363.55 µs | Both ranges included zero |
+
+In the separate 1,200 ms wait / 1,800 ms delay control, the original wait
+returned `WAIT_TIMEOUT` (258) between the two ETW file opens. Replay left
+both the blocked interval and the attributed delay empty. Changing the delay
+declaration also prevented attribution. The test rejected seven changes to
+the marker evidence and two changes to the timing evidence in every measured
+original. [Control checks](../tools/directory_rename_delay_checks.py)
+
+An independent Windows Server run on the same commit exercised the existing
+unmarked workload. It also measured all 17 pairs from 34 loss-free originals
+in 16 configurations on the first pass. For its two basic/event/slot 1 pairs
+with stacks off, the median blocked change was −14.4675 ms and the median
+ready change was +0.75 µs. These runs measure a controlled pause and ordinary
+variation on one product build. Performance across builds remains unverified.
+[Unmarked comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/46999164292)
+
 ### ReadyThread stacks for retained directory events
 
 On Windows 11 x64 build 28000, the combined capture ran both directory
