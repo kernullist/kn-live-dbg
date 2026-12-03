@@ -709,6 +709,122 @@ const wchar_t* etl_platform::CheckVbsBootProperties(const VbsBootValues& v, cons
     return nullptr;
 }
 
+namespace
+{
+    using DriverFields = std::vector<std::pair<std::wstring, std::wstring>>;
+
+    bool DriverLayout(const DriverFields& fields, unsigned version)
+    {
+        auto matches = [&](std::initializer_list<View> names) {
+            return fields.size() == names.size() && std::equal(names.begin(), names.end(), fields.begin(),
+                [](View name, const auto& field) { return name == field.first; });
+        };
+        if (version == 2) { return matches({L"SequenceNumber",L"UtcTime",L"ImageLoaded",L"Hashes",L"Signed",L"Signature"}); }
+        if (matches({L"RuleName",L"UtcTime",L"ImageLoaded",L"Hashes",L"Signed",L"Signature",L"SignatureStatus"})) { return true; }
+        return version == 3 && (matches({L"UtcTime",L"ImageLoaded",L"Hashes",L"Signed",L"Signature",L"SignatureStatus"}) ||
+            matches({L"UtcTime",L"ImageLoaded",L"Hashes",L"Signed",L"SignatureStatus",L"Signature"}) ||
+            matches({L"UtcTime",L"ImageLoaded",L"Hashes",L"Signed",L"Signature"}));
+    }
+
+    const wchar_t* DriverHashes(View text, DriverFields& hashes)
+    {
+        if (text.empty() || text == L"-") { return L"not_recorded"; }
+        const auto hex = [](View value) {
+            return !value.empty() && value.size() <= 128 && value.size() % 2 == 0 &&
+                std::all_of(value.begin(), value.end(), [](wchar_t c) { return Nibble(c) >= 0; });
+        };
+        const auto normalized = [](View value) {
+            std::wstring lower(value);
+            for (auto& c : lower) { if (c >= L'A' && c <= L'F') { c += L'a' - L'A'; } }
+            return lower;
+        };
+        if (hex(text)) { hashes.emplace_back(L"", normalized(text)); return L"unlabelled_hash"; }
+        DriverFields parsed;
+        for (;;)
+        {
+            if (parsed.size() == 16) { return L"hash_list_limit"; }
+            const auto comma = text.find(L',');
+            const auto token = text.substr(0, comma);
+            const auto eq = token.find(L'=');
+            if (eq == View::npos || !eq || eq > 16) { return L"invalid_hash_list"; }
+            std::wstring algorithm(token.substr(0, eq));
+            for (auto& c : algorithm)
+            {
+                if (c >= L'a' && c <= L'z') { c -= L'a' - L'A'; }
+                else if (!((c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))) { return L"invalid_hash_list"; }
+            }
+            const auto value = token.substr(eq + 1);
+            size_t width = algorithm == L"SHA256" ? 64 : algorithm == L"SHA1" ? 40 :
+                algorithm == L"MD5" || algorithm == L"IMPHASH" ? 32 : 0;
+            if (!hex(value) || (width && width != value.size())) { return L"invalid_hash_list"; }
+            if (std::any_of(parsed.begin(), parsed.end(), [&](const auto& entry) { return entry.first == algorithm; }))
+            { return L"duplicate_hash_algorithm"; }
+            parsed.emplace_back(std::move(algorithm), normalized(value));
+            if (comma == View::npos) { break; }
+            text.remove_prefix(comma + 1);
+        }
+        hashes = std::move(parsed);
+        return L"decoded";
+    }
+}
+
+const wchar_t* etl_platform::DecodeDriverLoadXml(const BYTE* xml, UINT size, uint64_t record, DriverLoadXml& fields)
+{
+    fields = {};
+    Event event;
+    event.kind = Event::Kind::SystemManifest;
+    event.manifestPropertyLimit = 7;
+    DriverLoadXml row;
+    if (auto issue = ReadManifestIdentity(xml, size, record, event, row, SysmonManifest)) { return issue; }
+    if (!HasClockAndComputer(row)) { return L"event_metadata_incomplete"; }
+    if (event.otherPayload || !DriverLayout(event.namedData, row.version)) { return L"unsupported_event_template"; }
+    for (const auto& [name, value] : event.namedData)
+    {
+        if (name == L"SequenceNumber")
+        {
+            row.sequence = Decimal(value, UINT64_MAX);
+            if (!row.sequence) { return L"event_fields_disagree"; }
+        }
+        else if (name == L"UtcTime" && value.size() == 23 && value[10] == L' ' && value[19] == L'.')
+        {
+            auto utc = value + L"Z";
+            utc[10] = L'T';
+            std::optional<uint64_t> tick;
+            if (UtcTimestamp(utc, tick) && tick && *tick && *tick <= INT64_MAX - 9999) { row.loadMillisecond = tick; }
+        }
+        else if (name == L"ImageLoaded")
+        {
+            const auto slash = value.find_last_of(L"\\/");
+            row.imageLeaf = slash == value.npos ? value : value.substr(slash + 1);
+        }
+        else if (name == L"Hashes") { row.hashStatus = DriverHashes(value, row.hashes); }
+        else if (name == L"Signed") { row.signedText = value; }
+        else if (name == L"Signature") { row.signature = value; }
+        else if (name == L"SignatureStatus") { row.signatureStatus = value; }
+    }
+    ContentHash hash;
+    if (!hash.Add(xml, size) || (row.xmlHash = hash.Finish()).empty()) { return L"event_xml_digest_unavailable"; }
+    row.properties = std::move(event.namedData);
+    fields = std::move(row);
+    return nullptr;
+}
+
+const wchar_t* etl_platform::CheckDriverLoadProperties(const DriverLoadXml& row, const EVT_VARIANT* values, DWORD count)
+{
+    if (!values || !row.Supports(row.eventId, row.version) || count != row.properties.size() ||
+        !DriverLayout(row.properties, row.version)) { return L"unsupported_event_template"; }
+    for (DWORD i = 0; i < count; ++i)
+    {
+        if (row.properties[i].first == L"SequenceNumber")
+        {
+            if (values[i].Type != EvtVarTypeUInt64 || row.sequence != values[i].UInt64Val) { return L"event_fields_disagree"; }
+        }
+        else if (values[i].Type != EvtVarTypeString || !values[i].StringVal || row.properties[i].second != values[i].StringVal)
+        { return L"event_fields_disagree"; }
+    }
+    return nullptr;
+}
+
 const wchar_t* etl_platform::DecodeBcdXml(const BYTE* xml, UINT size, uint64_t record, BcdXml& fields)
 {
     fields = {};

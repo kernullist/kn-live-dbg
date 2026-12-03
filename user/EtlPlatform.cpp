@@ -357,6 +357,82 @@ namespace etl_platform
             L",\"event_win32_status\":" + NumberOrNull(event.error) + L",\"recorded_event\":" + fields + link.evidence;
     }
 
+    static const wchar_t* LoadTimeRelation(const BootTrace& trace, uint64_t first, uint64_t last)
+    {
+        if (last < trace.bootTime) { return L"before_recorded_boot"; }
+        if (first > trace.traceEnd) { return L"after_trace_end"; }
+        if (first < trace.bootTime) { return L"straddles_recorded_boot"; }
+        if (last > trace.traceEnd) { return L"straddles_trace_end"; }
+        if (last < trace.traceStart) { return L"between_boot_and_trace_start"; }
+        return first < trace.traceStart ? L"straddles_trace_start" : L"within_trace";
+    }
+
+    static std::wstring CompareDriverLoad(const BootTrace& trace, const DriverLoadEvent& load, const TRACE_LOGFILE_HEADER& api,
+        bool covered, bool cpuConsistent, bool& complete)
+    {
+        const auto* v = load.pinnedAndStable && load.values ? &*load.values : nullptr;
+        const auto link = LinkRecordedEvent(trace, v, api, covered, cpuConsistent);
+        const bool readComplete = load.pinnedAndStable && RecordedReadCompleted(load.status, load.error);
+        const auto first = v ? v->loadMillisecond : std::nullopt;
+        // Sysmon formats a FILETIME to milliseconds. Every tick in the displayed millisecond has the same spelling.
+        const uint64_t last = first ? *first + 9999 : 0;
+        const auto relation = first && trace.BoundsMatch(api) ? LoadTimeRelation(trace, *first, last) : nullptr;
+        const bool clockOrder = first && *first <= v->time;
+        const bool inWindow = readComplete && !link.issue && clockOrder && *first >= trace.bootTime && last <= trace.traceEnd;
+        const auto quoted = [](const std::wstring& s) { return s.empty() ? std::wstring(L"null") : Quote(s); };
+        const auto truth = [](std::optional<bool> b) { return b ? Boolean(*b) : L"null"; };
+        std::wstring fields = L"null";
+        std::optional<bool> nameMatches, fileMatches, reportedSigned;
+        if (v)
+        {
+            if (v->signedText == L"true") { reportedSigned = true; }
+            else if (v->signedText == L"false") { reportedSigned = false; }
+            if (!load.requestedName.empty() && !v->imageLeaf.empty() && v->imageLeaf != L"-")
+            { nameMatches = CompareStringOrdinal(v->imageLeaf.c_str(), -1, load.requestedName.c_str(), -1, TRUE) == CSTR_EQUAL; }
+            std::wstring hashes = L"[";
+            for (const auto& [algorithm, value] : v->hashes)
+            {
+                if (hashes.size() > 1) { hashes += L","; }
+                hashes += L"{\"algorithm\":" + quoted(algorithm) + L",\"hex\":" + Quote(value) + L"}";
+            }
+            if (load.referenceStable) { fileMatches = v->MatchesFile(load.referenceDigest); }
+            fields = L"{\"provider_guid\":\"5770385f-c22a-43e0-bf4c-06f5698ffbd9\",\"channel\":\"Microsoft-Windows-Sysmon/Operational\",\"event_id\":6,\"version\":" +
+                std::to_wstring(v->version) + L",\"time_created_filetime\":" + Ticks(v->time) + L",\"rendered_xml_utf16le_sha256\":" + Quote(v->xmlHash) +
+                L",\"sequence_number\":" + (v->sequence ? Ticks(*v->sequence) : L"null") + L",\"load_time_first_filetime\":" + (first ? Ticks(*first) : L"null") +
+                L",\"load_time_last_filetime\":" + (first ? Ticks(last) : L"null") + L",\"loaded_image_leaf\":" + quoted(v->imageLeaf) +
+                L",\"hash_list_status\":" + Quote(v->hashStatus) + L",\"reported_image_hashes\":" + hashes +
+                L"],\"reported_signed_text\":" + Quote(v->signedText) + L",\"reported_signed\":" + truth(reportedSigned) +
+                L",\"reported_signature\":" + Quote(v->signature) + L",\"reported_signature_status\":" +
+                (v->signatureStatus ? Quote(*v->signatureStatus) : L"null") + L"}";
+        }
+        const bool wantFile = !load.referenceExpected.empty();
+        const wchar_t* status = load.status;
+        if (v && readComplete)
+        {
+            const std::wstring_view hashes = v->hashStatus;
+            if (link.issue) { status = link.issue; }
+            else if (!first) { status = L"recorded_load_time_unavailable"; }
+            else if (!clockOrder) { status = L"recorded_clock_order_disagrees"; }
+            else if (!inWindow) { status = L"load_time_outside_or_straddles_window"; }
+            else if (!load.requestedName.empty() && nameMatches != true) { status = L"requested_driver_name_not_matched"; }
+            else if (wantFile && !load.referenceStable) { status = load.referenceStatus; }
+            else if (wantFile && !fileMatches.has_value()) { status = L"recorded_sha256_unavailable"; }
+            else if (fileMatches == false) { status = L"reference_bytes_differ"; }
+            else if (!reportedSigned.has_value()) { status = L"reported_signature_unresolved"; }
+            else if (v->imageLeaf.empty() || v->imageLeaf == L"-") { status = L"recorded_image_unavailable"; }
+            else if (hashes != L"decoded" && hashes != L"not_recorded" && hashes != L"unlabelled_hash") { status = L"recorded_hash_list_unqualified"; }
+            else { status = L"matched_recorded_computer_and_times"; }
+        }
+        complete = complete && std::wstring_view(status) == L"matched_recorded_computer_and_times";
+        return ArchivedEventPrefix(load, L"kn.etl_driver_load.v1", status, fields, link) + L",\"record_read_complete\":" + Boolean(readComplete) +
+            L",\"load_time_relation\":" + (relation ? Quote(relation) : L"null") + L",\"matched_to_trace_window\":" + Boolean(inWindow) +
+            L",\"requested_driver_leaf_matches\":" + truth(nameMatches) + L",\"reference_read_status\":" + Quote(load.referenceStatus) +
+            L",\"expected_reference_sha256\":" + quoted(load.referenceExpected) + L",\"supplied_reference_sha256\":" + quoted(load.referenceDigest) +
+            L",\"reference_pin_revalidated\":" + (wantFile ? Boolean(load.referenceStable) : L"null") +
+            L",\"reported_sha256_matches_reference\":" + truth(fileMatches) +
+            L",\"signer_trusted_at_load\":null,\"etl_loader_instance_confirmed\":null,\"driver_resident_at_trace_end\":null}";
+    }
+
     static const wchar_t* BcdSettingJson(BcdDomain domain, std::optional<DWORD> id)
     {
         if (domain == BcdDomain::Switch && id == 1842ul) { return L"true"; }
@@ -734,7 +810,7 @@ namespace etl_platform
     std::wstring Scan::SourceJson(const std::wstring& digest, const TRACE_LOGFILE_HEADER& api,
         const EtlCapabilityCoverage& coverage, bool& complete, const BootEvent* event, const PlatformComparison* kernel,
         const CiPolicyEvent* policy, const WhqlEvent* whql, const PlatformComparison* driver, const CiEvaluation* evaluation,
-        const WininitArchive* wininit, const BcdEvent* bcd) const
+        const WininitArchive* wininit, const BcdEvent* bcd, const DriverLoadEvent* load) const
     {
         const auto origin = Origin(api, coverage);
         const bool headerMatches = origin.logger.has_value();
@@ -806,6 +882,12 @@ namespace etl_platform
             configuration = L",\"boot_configuration_audit\":" + CompareBcd(*bootTrace, *bcd, api, origin.covered,
                 cpu.Consistent() && cpuCount == api.NumberOfProcessors, complete);
         }
+        std::wstring driverLoad;
+        if (load && bootTrace)
+        {
+            driverLoad = L",\"driver_load_audit\":" + CompareDriverLoad(*bootTrace, *load, api, origin.covered,
+                cpu.Consistent() && cpuCount == api.NumberOfProcessors, complete);
+        }
         std::wstring vendor;
         if (processorVendors)
         {
@@ -828,12 +910,13 @@ namespace etl_platform
             L"\"vtl_visibility\",\"debugger_state\",\"protected_target\"," +
             (driver ? L"\"capture_time_driver_bytes\",\"driver_signer_trust\"," : L"\"driver_identity\",") +
             L"\"symbol_provider\"]" + bootRevision + (kernel ? L",\"kernel_build\":" + kernel->json : L"") +
-            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + guard + configuration + L"}";
+            vendor + policyLoad + whqlBoot + (driver ? L",\"driver_metadata\":" + driver->json : L"") + signing + guard + configuration + driverLoad + L"}";
     }
 
     std::wstring Report::Json() const
     {
-        return std::wstring(bcdSelection ? L"{\"schema\":\"kn.etl_platform.v13\"" : vbsBootRecord ? L"{\"schema\":\"kn.etl_platform.v12\"" :
+        return std::wstring(loadSelection ? L"{\"schema\":\"kn.etl_platform.v14\"" :
+            bcdSelection ? L"{\"schema\":\"kn.etl_platform.v13\"" : vbsBootRecord ? L"{\"schema\":\"kn.etl_platform.v12\"" :
             wininitSelection ? L"{\"schema\":\"kn.etl_platform.v11\"" :
             evaluationSelection ? L"{\"schema\":\"kn.etl_platform.v10\"" :
             driverSelection && driverSelection->catalog ? L"{\"schema\":\"kn.etl_platform.v9\"" :

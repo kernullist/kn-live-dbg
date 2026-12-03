@@ -1105,6 +1105,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 Security 감사 기록 3건을 대조했다. 커널 디버깅 설정은 세 건 모두 꺼짐이었다. VSM·하이퍼바이저 시작 설정은 두 건에서 모두 `Auto`, 한 건에서 모두 `Off`였다. 서버 자체 감사 기록 세 건 중 한 건은 같은 서버에서 수집한 WPR 추적의 컴퓨터 이름과 부팅부터 추적 종료까지의 시간 범위가 일치했다. 나머지 두 건은 그 범위 밖이었다. 디버깅 설정을 켠 경우는 시험 입력에서 검증했다. [부팅 구성 검증 결과](VALIDATION.md#boot-configuration-settings-in-security-audits)
 
+현재 `main`은 Sysmon 이벤트 6에서 드라이버 로드 시각, 파일 이름과 해시, 비동기로 기록한 서명 정보를 읽는다. 원본 컴퓨터와 두 시각을 ETL 부팅 구간과 대조하고, 제공 파일의 전체 SHA-256이 이벤트에 기록된 값과 일치하는지도 확인한다. 로드 시점의 인증서 신뢰와 개별 ETL 로더 기록의 동일성에는 별도 증거가 필요하다. [Sysmon 드라이버 로드 판독](COMMAND_REFERENCE.md#read-a-recorded-sysmon-driver-load)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

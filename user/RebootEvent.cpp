@@ -703,6 +703,13 @@ etl_platform::BcdEvent etl_platform::ReadBcdEvent(const EventSelection& selectio
     });
 }
 
+etl_platform::DriverLoadEvent etl_platform::ReadDriverLoadEvent(const EventSelection& selection)
+{
+    return ReadPlatformEvent<DriverLoadEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, DriverLoadEvent& result) {
+        return ReadManifestRecord(row, result, DecodeDriverLoadXml, CheckDriverLoadProperties, SysmonManifest);
+    });
+}
+
 etl_platform::CiPolicyEvent etl_platform::ReadCiPolicyEvent(const EventSelection& selection)
 {
     return ReadPlatformEvent<CiPolicyEvent>(selection, true, [](const std::wstring&, EVT_HANDLE row, CiPolicyEvent& event) {

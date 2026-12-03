@@ -1,5 +1,8 @@
 #include "../user/RebootEvent.h"
 #include "../user/EtlBootEvent.h"
+#include "../user/ContentHash.h"
+#include <filesystem>
+#include <fstream>
 #include <winevt.h>
 #include <iostream>
 #include <stdexcept>
@@ -262,6 +265,91 @@ namespace
         Check(!record.ReadCompleted(), "timeout cannot establish missing record");
         record.error = ERROR_NO_MORE_ITEMS;
         Check(record.ReadCompleted(), "exhausted archive establishes missing record");
+    }
+
+    void CheckDriverLoads()
+    {
+        using namespace etl_platform;
+        const std::wstring header = L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-Sysmon' Guid='{5770385f-c22a-43e0-bf4c-06f5698ffbd9}'/><EventID>6</EventID><Version>";
+        const std::wstring middle = L"</Version><TimeCreated SystemTime='2024-02-29T12:00:00.1234567Z'/><EventRecordID>5</EventRecordID>"
+            L"<Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>fixture.example</Computer></System><EventData>";
+        const auto property = [](const std::wstring& name, const std::wstring& text) {
+            return L"<Data Name='" + name + L"'>" + text + L"</Data>";
+        };
+        const std::wstring stamp = property(L"UtcTime", L"2024-02-29 12:00:00.123");
+        const std::wstring image = property(L"ImageLoaded", L"C:\\fixture\\sample.sys"), sha(64, L'A');
+        const std::wstring signature = property(L"Signature", L"Fixture publisher"), status = property(L"SignatureStatus", L"Valid");
+        const std::wstring rule = property(L"RuleName", L"fixture"), sequence = property(L"SequenceNumber", L"18446744073709551615");
+        const std::wstring end = L"</EventData></Event>";
+        auto make = [&](unsigned v, const std::wstring& prefix, const std::wstring& suffix, const std::wstring& hashes) {
+            return header + std::to_wstring(v) + middle + prefix + stamp + image +
+                property(L"Hashes", hashes) + property(L"Signed", L"true") + suffix + end;
+        };
+        const auto decode = [](const std::wstring& xml, DriverLoadXml& row) {
+            return DecodeDriverLoadXml(reinterpret_cast<const BYTE*>(xml.data()), static_cast<UINT>(xml.size()*sizeof(wchar_t)), 5, row);
+        };
+        struct Layout { unsigned v; std::wstring prefix, suffix; };
+        DriverLoadXml row;
+        for (const Layout& l : {Layout{2,sequence,signature}, {3,L"",signature}, {3,L"",status+signature},
+            {3,L"",signature+status}, {3,rule,signature+status}, {4,rule,signature+status}})
+        {
+            Check(!decode(make(l.v,l.prefix,l.suffix,L"SHA256="+sha),row), "documented Sysmon driver template");
+            Check(row.loadMillisecond && row.time-*row.loadMillisecond == 4567 && row.xmlHash.size()==64 &&
+                row.imageLeaf==L"sample.sys" && row.hashes.size()==1 && row.hashes[0].second==std::wstring(64,L'a') &&
+                row.signedText==L"true" && row.signature==L"Fixture publisher", "original fields and millisecond precision");
+            Check(row.signatureStatus.has_value()==(l.suffix.find(status)!=l.suffix.npos) &&
+                (!row.signatureStatus || *row.signatureStatus==L"Valid"), "signature field order and absence");
+            std::vector<EVT_VARIANT> native(row.properties.size());
+            for (size_t i=0; i<native.size(); ++i)
+            {
+                if (row.properties[i].first==L"SequenceNumber") { native[i].Type=EvtVarTypeUInt64; native[i].UInt64Val=UINT64_MAX; }
+                else { native[i].Type=EvtVarTypeString; native[i].StringVal=row.properties[i].second.c_str(); }
+            }
+            const auto count=row.PropertyCount();
+            Check(!CheckDriverLoadProperties(row,native.data(),count) && CheckDriverLoadProperties(row,native.data(),count-1), "native driver values");
+            for (auto& prop : native)
+            {
+                const auto saved=prop;
+                prop.Type |= EVT_VARIANT_TYPE_ARRAY;
+                Check(CheckDriverLoadProperties(row,native.data(),count)!=nullptr,"mistyped Sysmon property");
+                prop=saved;
+                if (prop.Type==EvtVarTypeString) { prop.StringVal=L"different"; }
+                else { --prop.UInt64Val; }
+                Check(CheckDriverLoadProperties(row,native.data(),count)!=nullptr,"native Sysmon property differs");
+                prop=saved;
+            }
+        }
+        for (const auto& [value, expected] : std::vector<std::pair<std::wstring,std::wstring>>{
+            {L"-",L"not_recorded"},{sha,L"unlabelled_hash"},{L"sha256="+sha,L"decoded"},
+            {L"SHA256="+sha+L",sha256="+sha,L"duplicate_hash_algorithm"},{L"SHA256="+sha+L",",L"invalid_hash_list"},
+            {L"SHA256="+sha+L",MD5=bad",L"invalid_hash_list"},{L"SHA256="+sha.substr(1),L"invalid_hash_list"},
+            {L"SHA256=xyz",L"invalid_hash_list"},{L"X1=ab,SHA256="+sha,L"decoded"}})
+        {
+            Check(!decode(make(4,rule,signature+status,value),row) && row.hashStatus==expected,"Sysmon hash list classification");
+            if (expected==L"invalid_hash_list" || expected==L"duplicate_hash_algorithm") { Check(row.hashes.empty(),"ambiguous hash list withholds comparison"); }
+        }
+        auto xml=make(4,rule,signature+status,L"SHA256="+sha);
+        Check(!decode(xml,row),"driver source identity control");
+        const auto oldHash=row.xmlHash;
+        auto changed=xml;
+        changed.replace(changed.find(L">fixture<"),9,L">private rule<");
+        Check(!decode(changed,row) && row.xmlHash!=oldHash && row.imageLeaf==L"sample.sys","unreported rule remains bound");
+        for (const auto* bad : {L"2024-02-30 12:00:00.123",L"2024-02-29T12:00:00.123",L"2024-02-29 12:00:00.12Z"})
+        {
+            changed=xml; changed.replace(changed.find(L"2024-02-29 12:00:00.123"),23,bad);
+            Check(!decode(changed,row) && !row.loadMillisecond && row.xmlHash.size()==64,"unknown load time retains archived evidence");
+        }
+        for (const auto& invalid : {make(4,L"",signature+status,sha), make(4,rule,status+signature,sha), make(2,rule,signature,sha),
+            make(3,sequence,signature,sha),make(5,rule,signature+status,sha),make(3,rule,signature+signature,sha)})
+        { Check(decode(invalid,row) && row.xmlHash.empty(),"reject unsupported driver payload"); }
+        for (const auto& [before,after] : std::vector<std::pair<std::wstring,std::wstring>>{{L"5770385f-",L"5770385e-"},
+            {L"Microsoft-Windows-Sysmon/Operational",L"Security"}, {L">6</EventID>",L">7</EventID>"},
+            {L">5</EventRecordID>",L">4</EventRecordID>"},{L"fixture.example",L""},{L"</EventData>",L"x</EventData>"}})
+        {
+            changed=xml; changed.replace(changed.find(before),before.size(),after);
+            Check(decode(changed,row) && row.xmlHash.empty(),"reject different Sysmon identity or data outside a field");
+        }
     }
 
     void CheckBcd()
@@ -628,10 +716,26 @@ namespace
     }
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
     try
     {
+        if (argc == 5 && std::wstring_view(argv[1]) == L"--driver-load-xml")
+        {
+            std::ifstream in(std::filesystem::path(argv[2]), std::ios::binary | std::ios::ate);
+            const std::streamoff size = in.tellg();
+            if (size <= 0 || size > (256 << 10)) { return 2; }
+            std::vector<BYTE> bytes(static_cast<size_t>(size));
+            if (!in.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) { return 2; }
+            const auto hash = ContentHash::File(argv[4]);
+            etl_platform::DriverLoadXml row;
+            if (hash.empty() || etl_platform::DecodeDriverLoadXml(bytes.data(), static_cast<UINT>(size), std::stoull(argv[3]), row)) { return 2; }
+            const auto match = row.MatchesFile(hash);
+            std::wcout << row.version << L" " << row.PropertyCount() << L" " << row.xmlHash << L" " << hash << L" "
+                << (match ? (*match ? L"matched" : L"different") : L"unavailable") << L'\n';
+            return 0;
+        }
+        if (argc != 1) { return 2; }
         for (unsigned v = 2; v <= 10; ++v)
         {
             const auto r = Parse(Replace(L">10</Version>", L">" + std::to_wstring(v) + L"</Version>"), L"dump_stop_unqualified");
@@ -668,6 +772,7 @@ int main()
         CheckWhql();
         CheckWininit();
         CheckBcd();
+        CheckDriverLoads();
         CheckVbsBoot();
         std::cout << checked << " reboot event parser checks passed\n";
         return 0;

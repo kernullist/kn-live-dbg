@@ -7,6 +7,23 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Driver loads recorded by Sysmon
+
+`tools/test-etl-driver-load.py` compares saved event 6 records with native
+Windows Event Log properties and independent TDH reads of the ETL computer
+and clock. The Windows publisher manifest includes six field layouts across
+event versions 2 through 4. The comparison exercises the older UInt64
+sequence, the two orders of the signature fields and layouts that omit the
+signature status. The clock cases cover a millisecond split by either
+endpoint of the captured boot interval. [Microsoft publisher manifest](https://github.com/microsoft/SysmonCommon/blob/6678ccf265e13ea7b849f3ff479e1da5b42cb6e3/manifest.xml) · [Command and output](COMMAND_REFERENCE.md#read-a-recorded-sysmon-driver-load)
+
+For a positive file comparison, the test reads the published six-field
+event XML for the Windows USB scanner driver and hashes the corresponding
+Microsoft PE. A second Windows driver provides the mismatch control.
+The published XML and the two native EVTX archives exercise different
+source formats. The hosted check also reads the runner's Sysmon channel
+when it contains driver load records. [Published event XML](https://github.com/EricZimmerman/evtx/blob/3a133b4e9a809c03bee2bb20e42f4419c3e953f9/evtx/Maps/Microsoft-Windows-Sysmon-Operational_Microsoft-Windows-Sysmon_6.map) · [Microsoft USB scanner reference](https://msdl.microsoft.com/download/symbols/usbscan.sys/57899BE213000/usbscan.sys)
+
 ## Boot configuration settings in Security audits
 
 `tools/test-etl-bcd.py` compares each selected 4826 v0 record with

@@ -831,6 +831,19 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-runtime-probe", {f["rule"] for f in AUDIT.inspect("report.txt", json.dumps(obj).encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", b"Match an archived Kernel-Boot VBS policy to its boot."))
 
+    def test_sysmon_driver_load(self):
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            for name in ("Name='Microsoft-Windows-Sysmon'", 'Guid="{5770385F-C22A-43E0-BF4C-06F5698FFBD9}"'):
+                source = "<e:Event><e:System><e:Provider " + name + "/>"
+                self.assertIn("private-sysmon-event", {f["rule"] for f in AUDIT.inspect("partial.txt", source.encode(encoding))})
+            for field in ("ImageLoaded", "SignatureStatus", "Signature", "Signed", "Hashes"):
+                source = "<Data Name='" + field + "'>example"
+                self.assertIn("private-sysmon-event", {f["rule"] for f in AUDIT.inspect("field.txt", source.encode(encoding))})
+            for value in (dict(schema="kn.etl_platform.v14"), dict(schema="kn.etl_driver_load.v1"),
+                          dict(reported_image_hashes=[]), dict(reported_sha256_matches_reference=False)):
+                self.assertIn("private-runtime-probe", {f["rule"] for f in AUDIT.inspect("report.txt", json.dumps(value).encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Compare a Sysmon driver load with a supplied file."))
+
     def test_boot_configuration_audits(self):
         for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
             for identity in ("Name='Microsoft-Windows-Security-Auditing'", 'Guid="{54849625-5478-4994-A5BA-3E3B0328C30D}"'):

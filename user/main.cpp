@@ -54236,6 +54236,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    --ci-evaluation-evtx <archive> --ci-evaluation-sha256 <sha256> --ci-evaluation-record-id <id> reads a file evaluation and its recorded signatures\n";
         std::wcout << L"    --wininit-evtx <archive> --wininit-sha256 <sha256> --wininit-record-id <id> reads Credential Guard events 13-17; repeat the record ID option to select more\n";
         std::wcout << L"    --bcd-evtx <security-archive> --bcd-sha256 <sha256> --bcd-record-id <id> reads boot configuration settings from Security event 4826\n";
+        std::wcout << L"    --driver-load-evtx <sysmon-archive> --driver-load-sha256 <sha256> --driver-load-record-id <id> reads a driver load and its reported signature; optional --driver-file <file> --driver-sha256 <sha256> compares file bytes\n";
         std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature] [--driver-catalog <cat> --catalog-sha256 <sha256>]]] compares recorded build and version, optional embedded signatures and supplied catalog membership\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";

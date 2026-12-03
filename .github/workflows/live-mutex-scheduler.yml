@@ -226,6 +226,13 @@ jobs:
           python -I -B tools/test-etl-bcd.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --with-kernel --public-corpus "$env:RUNNER_TEMP/etl-system-public" --download
           exit $LASTEXITCODE
 
+      - name: Compare original Sysmon driver load records and supplied file hashes
+        if: inputs.workload == 'etl-ci-policy'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-etl-driver-load.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --xml-reader "$env:RUNNER_TEMP/policy-xml.exe" --etl "$env:RUNNER_TEMP/etl-system-public/taskbar.etl" --corpus "$env:RUNNER_TEMP/etl-driver-load" --download --with-kernel
+          exit $LASTEXITCODE
+
       - name: Compare WHQL boot reports with the recorded computer and boot window
         if: inputs.workload == 'etl-whql'
         shell: pwsh

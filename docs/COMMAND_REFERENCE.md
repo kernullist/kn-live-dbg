@@ -1700,8 +1700,8 @@ command to inspect the Credential Guard configuration and startup records.
 On current `main`, select Windows Security event 4826 version 0 by its
 original EventRecordID. Supply the ETL and Security EVTX with their
 whole-file SHA-256 values. When combining platform sources, place the
-three `--bcd-` options after the other source selections and before
-`--check-platform`.
+three `--bcd-` options after Wininit selections and before a Sysmon driver
+load selection or `--check-platform`.
 
 ```powershell
 $exe = '.\x64\Release\KnLiveDbg.exe'
@@ -1737,6 +1737,53 @@ numbers. A selected Kernel-General or Kernel-Boot record keeps its own
 source and attribution. Event 4826 describes the configuration loaded
 during startup. Debugger attachment at the event or trace end needs a
 separate observation. [Microsoft event 4826](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4826) · [Validation](VALIDATION.md#boot-configuration-settings-in-security-audits)
+
+### Read a recorded Sysmon driver load
+
+On current `main`, supply the ETL, the Sysmon Operational EVTX and the
+original EventRecordID for event 6. The optional driver file is compared
+with the whole-file SHA-256 recorded by Sysmon. Place the load selection
+after other platform sources and before `--check-platform`.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$request = @('--capabilities', '--probe-etl', (Get-Item -LiteralPath .\case.etl).FullName,
+    '--sha256', (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim(), '--platform',
+    '--driver-load-evtx', (Get-Item -LiteralPath .\sysmon.evtx).FullName,
+    '--driver-load-sha256', (Get-Content -LiteralPath .\sysmon.evtx.sha256 -Raw).Trim(),
+    '--driver-load-record-id', (Get-Content -LiteralPath .\sysmon.load.record -Raw).Trim(),
+    '--driver-file', (Get-Item -LiteralPath .\reference.sys).FullName,
+    '--driver-sha256', (Get-Content -LiteralPath .\reference.sys.sha256 -Raw).Trim())
+$platform = (& $exe @request | ConvertFrom-Json).probe.platform
+$load = $platform.source.driver_load_audit
+$load.recorded_event | Select-Object loaded_image_leaf, reported_image_hashes, reported_signed, reported_signature, reported_signature_status
+$load | Select-Object matched_to_trace_window, reported_sha256_matches_reference
+if ($platform.source_evidence_sha256) {
+    (& $exe @request --check-platform $platform.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The v14 report checks the original XML against native Windows Event Log
+properties for the documented layouts of event versions 2 through 4.
+Some older records omit the signature status. The report retains the
+publisher text and its reported status. Sysmon processes signatures
+asynchronously. Trust at load time, a specific ETL loader instance and
+residency at trace end each need additional evidence. [Microsoft Sysmon event 6](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon#event-id-6-driver-loaded)
+
+To associate a record with the capture, the reader checks the recorded
+computer, the event header timestamp and the entire millisecond printed
+in the payload's `UtcTime` against the ETL's boot-to-end interval. A time
+that straddles either endpoint leaves the association unresolved. An
+unrelated ETL still allows inspection of the original record and file
+digest comparison. The original XML digest covers the full image path
+and rule name. The projection shows the image's leaf name.
+
+If an earlier `--driver-name` selection includes a pinned `--driver-file`,
+the load comparison uses that reference. Supply the file once. The report
+records filename agreement and flat SHA-256 agreement independently.
+Missing, unlabelled or ambiguous hashes leave the file comparison
+unresolved. A changed input pin makes replay unavailable. Other
+reproducible partial results can replay with `matched`. [Validation](VALIDATION.md#driver-loads-recorded-by-sysmon)
 
 ### Redirected diagnostics for saved artifacts
 

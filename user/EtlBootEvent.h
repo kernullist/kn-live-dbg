@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct _EVT_VARIANT;
@@ -69,6 +70,8 @@ namespace etl_platform
         L"Microsoft-Windows-Kernel-Boot", L"System", L"{15ca44ff-4d7a-4baa-bba5-0998955e531e}"};
     inline constexpr ManifestProvider SecurityAuditManifest{{0x54849625,0x5478,0x4994,{0xa5,0xba,0x3e,0x3b,0x03,0x28,0xc3,0x0d}},
         L"Microsoft-Windows-Security-Auditing", L"Security", L"{54849625-5478-4994-a5ba-3e3b0328c30d}"};
+    inline constexpr ManifestProvider SysmonManifest{{0x5770385f,0xc22a,0x43e0,{0xbf,0x4c,0x06,0xf5,0x69,0x8f,0xfb,0xd9}},
+        L"Microsoft-Windows-Sysmon", L"Microsoft-Windows-Sysmon/Operational", L"{5770385f-c22a-43e0-bf4c-06f5698ffbd9}"};
     inline constexpr GUID GeneralGuid = {0xa68ca8b7,0x004f,0xd7b6,{0xa6,0x98,0x07,0xe2,0xde,0x0f,0x1f,0x5d}};
     inline constexpr GUID PowerGuid = {0x331c3b3a,0x2005,0x44c2,{0xac,0x5e,0x77,0x22,0x0c,0x37,0xd6,0xb4}};
     enum class WhqlScope { Other, Unresolved, InWindow };
@@ -135,6 +138,38 @@ namespace etl_platform
         std::array<std::wstring, std::size(BcdFields)> tokens;
     };
     using BcdEvent = ArchivedEvent<BcdValues>;
+    struct DriverLoadValues : RecordedEventIdentity
+    {
+        std::wstring xmlHash, imageLeaf, signedText, signature;
+        std::optional<std::wstring> signatureStatus;
+        std::optional<uint64_t> sequence, loadMillisecond;
+        std::vector<std::pair<std::wstring, std::wstring>> hashes;
+        const wchar_t* hashStatus = L"not_recorded";
+        static bool Supports(unsigned id, unsigned v) { return id == 6 && v >= 2 && v <= 4; }
+        std::optional<bool> MatchesFile(std::wstring_view verifiedSha256) const
+        {
+            if (verifiedSha256.empty() || std::wstring_view(hashStatus) != L"decoded") { return {}; }
+            for (const auto& [algorithm, value] : hashes)
+            {
+                if (algorithm == L"SHA256") { return value == verifiedSha256; }
+            }
+            return {};
+        }
+    };
+    struct DriverLoadXml : DriverLoadValues
+    {
+        std::vector<std::pair<std::wstring, std::wstring>> properties;
+        DWORD PropertyCount() const { return static_cast<DWORD>(properties.size()); }
+    };
+    struct DriverLoadEvent : ArchivedEvent<DriverLoadValues>
+    {
+        std::wstring requestedName, referenceExpected, referenceDigest;
+        const wchar_t* referenceStatus = L"not_requested";
+        bool referenceStable = false;
+    };
+    const wchar_t* DecodeDriverLoadXml(const BYTE* xml, UINT size, uint64_t record, DriverLoadXml& fields);
+    const wchar_t* CheckDriverLoadProperties(const DriverLoadXml& xml, const _EVT_VARIANT* values, DWORD count);
+    DriverLoadEvent ReadDriverLoadEvent(const EventSelection& selection);
     struct WhqlHistory
     {
         static constexpr DWORD MaxCandidates = 4096;

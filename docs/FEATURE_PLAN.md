@@ -359,6 +359,11 @@ signing switches, VSM and hypervisor launch settings, and the original
 message IDs. It compares the audit's computer and timestamp with the ETL
 and keeps debugger attachment unresolved. [Recorded boot configuration](COMMAND_REFERENCE.md#read-boot-configuration-settings-from-a-security-audit)
 
+Sysmon's archived driver load event records the image name, configured
+hashes and the signature reported by the provider. The reader compares the
+source's two clocks with the ETL and can check a supplied file against the
+recorded SHA-256. [Recorded Sysmon driver loads](COMMAND_REFERENCE.md#read-a-recorded-sysmon-driver-load)
+
 ## Open engineering work
 
 ## Kernel investigation platform

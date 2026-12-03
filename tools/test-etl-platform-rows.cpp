@@ -372,7 +372,7 @@ namespace
         return 0;
     }
 
-    enum class BootCaseKind { Revision, Policy, Whql, Wininit, VbsBoot, Bcd };
+    enum class BootCaseKind { Revision, Policy, Whql, Wininit, VbsBoot, Bcd, DriverLoad };
     void BootCases(BootCaseKind kind = BootCaseKind::Revision)
     {
         std::vector<std::wstring> names{L"match", L"zero_revision", L"one_tick", L"other_host", L"short_host", L"case",
@@ -384,6 +384,12 @@ namespace
                 L"other_host", L"short_host", L"case", L"mixed_hosts", L"other_logger", L"loss", L"duplicate",
                 L"api_time", L"unterminated", L"skipped", L"private_header", L"rotation", L"width32", L"mixed_width", L"cpu_width"};
             if (kind == BootCaseKind::Policy) { names.push_back(L"nonzero"); }
+            else if (kind == BootCaseKind::DriverLoad)
+            {
+                names.insert(names.end(), {L"straddles_boot", L"straddles_start", L"last_millisecond", L"load_before_boot",
+                    L"header_before_load", L"no_load_time", L"reference_match", L"reference_differs", L"reference_unavailable",
+                    L"no_flat_hash", L"ambiguous_hash", L"other_driver", L"unsigned", L"unknown_signature", L"missing_record", L"no_archive"});
+            }
             else if (kind == BootCaseKind::Bcd)
             { names.insert(names.end(), {L"other_settings", L"unknown_id", L"wrong_domain", L"unparsed_token",
                 L"missing_audit", L"unavailable_archive", L"interrupted_lookup"}); }
@@ -412,6 +418,12 @@ namespace
             api.Version = 10; api.ProviderVersion = 10000; api.NumberOfProcessors = 1; api.PointerSize = narrow ? 4 : 8;
             api.StartTime.QuadPart = 900; api.BootTime.QuadPart = 100;
             api.EndTime.QuadPart = name == L"reversed" ? 899 : 1000;
+            if (kind == BootCaseKind::DriverLoad)
+            {
+                api.BootTime.QuadPart = 1000000 + (name == L"straddles_boot" ? 1 : 0);
+                api.StartTime.QuadPart = 9000000 + (name == L"straddles_start" ? 1 : 0);
+                api.EndTime.QuadPart = api.EndTime.QuadPart * 10000 + (name == L"last_millisecond" ? 9999 : 0);
+            }
             TRACE_LOGFILE_HEADER64 head{};
             head.Version = api.Version; head.ProviderVersion = api.ProviderVersion; head.NumberOfProcessors = 1;
             head.PointerSize = 8; head.StartTime = api.StartTime; head.BootTime = api.BootTime; head.EndTime = api.EndTime;
@@ -460,7 +472,42 @@ namespace
             bool complete = false;
             const uint64_t eventTime = name == L"at_boot" ? 100 : name == L"before_boot" ? 99 : name == L"at_start" ? 900 :
                 name == L"at_end" ? 1000 : name == L"after_end" ? 1001 : 500;
-            if (kind == BootCaseKind::Bcd)
+            if (kind == BootCaseKind::DriverLoad)
+            {
+                etl_platform::DriverLoadEvent load;
+                load.record = 21; load.status = L"read"; load.pinnedAndStable = true;
+                auto& v = load.values.emplace();
+                v.eventId = 6; v.version = 4; v.xmlHash.assign(64, L'd'); v.computer = ev.values->computer;
+                v.loadMillisecond = eventTime * 10000;
+                v.time = *v.loadMillisecond;
+                if (name == L"straddles_boot") { v.loadMillisecond = 1000000; }
+                if (name == L"straddles_start") { v.loadMillisecond = 9000000; v.time = 9010000; }
+                if (name == L"last_millisecond") { v.loadMillisecond = 10000000; v.time = 10009999; }
+                if (name == L"load_before_boot") { v.loadMillisecond = 990000; }
+                if (name == L"header_before_load") { --v.time; }
+                if (name == L"no_load_time") { v.loadMillisecond.reset(); }
+                v.imageLeaf = L"sample.sys"; v.signedText = L"true"; v.signature = L"Fixture"; v.signatureStatus = L"Valid";
+                if (name == L"unsigned") { v.signedText = L"false"; v.signature = L"-"; v.signatureStatus = L"Unavailable"; }
+                if (name == L"unknown_signature") { v.signedText = L"failed"; }
+                v.hashStatus = L"decoded";
+                const std::wstring sha(64, L'a');
+                v.hashes.emplace_back(name == L"no_flat_hash" ? L"IMPHASH" : L"SHA256", name == L"no_flat_hash" ? std::wstring(32, L'a') : sha);
+                if (name == L"ambiguous_hash") { v.hashStatus = L"duplicate_hash_algorithm"; v.hashes.clear(); }
+                if (name == L"other_driver") { load.requestedName = L"other.sys"; }
+                if (name.rfind(L"reference_", 0) == 0 || name == L"no_flat_hash")
+                {
+                    load.requestedName = L"SAMPLE.SYS";
+                    load.referenceExpected = name == L"reference_differs" ? std::wstring(64, L'b') : sha;
+                    load.referenceStable = name != L"reference_unavailable";
+                    if (load.referenceStable) { load.referenceDigest = load.referenceExpected; }
+                    load.referenceStatus = load.referenceStable ? L"read" : L"reference_unavailable";
+                }
+                if (name == L"missing_record") { load.values.reset(); load.status = L"record_not_found"; load.error = ERROR_NO_MORE_ITEMS; }
+                if (name == L"no_archive") { load.values.reset(); load.pinnedAndStable = false; load.status = L"event_source_unavailable"; }
+                std::wcout << name << L' ' << scan.SourceJson(L"fixture", api, coverage, complete, nullptr, nullptr, nullptr,
+                    nullptr, nullptr, nullptr, nullptr, nullptr, &load) << L'\n';
+            }
+            else if (kind == BootCaseKind::Bcd)
             {
                 etl_platform::BcdEvent audit;
                 audit.record = 21;
@@ -590,6 +637,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--boot-cases") { BootCases(); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-cases") { BootCases(BootCaseKind::VbsBoot); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--bcd-cases") { BootCases(BootCaseKind::Bcd); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--driver-load-cases") { BootCases(BootCaseKind::DriverLoad); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--vbs-boot-maps") { return VbsBootMaps(); }
     if (argc == 2 && std::wstring(argv[1]) == L"--wininit-cases") { BootCases(BootCaseKind::Wininit); return 0; }
     if (argc == 2 && std::wstring(argv[1]) == L"--policy-cases") { BootCases(BootCaseKind::Policy); return 0; }
