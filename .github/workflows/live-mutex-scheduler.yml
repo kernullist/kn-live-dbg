@@ -18,12 +18,35 @@ on:
           - directory-rename-delay
           - directory-issuer-builds
           - directory-wait-campaign
+          - pool-lifetimes
 
 permissions:
   contents: read
 
 jobs:
+  pool-lifetimes:
+    if: inputs.workload == 'pool-lifetimes'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build the locked pool lifetime reader
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild unavailable' }
+          & $msbuild tools/TraceProcessorPool/TraceProcessorPool.csproj /restore /t:PackageAdapter /p:Configuration=Release /p:RestoreLockedMode=true /nologo /v:quiet /warnaserror
+          exit $LASTEXITCODE
+      - name: Compare kernel pool lifetimes with observed file work
+        shell: pwsh
+        run: |
+          python -I -B tools/test-pool-lifetimes.py --adapter .build/traceprocessor-pool/TraceProcessorPool.zip
+          exit $LASTEXITCODE
   compare:
+    if: inputs.workload != 'pool-lifetimes'
     runs-on: windows-2025
     timeout-minutes: 45
     steps:

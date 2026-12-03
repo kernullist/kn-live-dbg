@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="KnLiveDbg">
+  <Profiles>
+    <SystemCollector Id="Kernel" Name="KnLiveDbg pool events">
+      <BufferSize Value="256" /><Buffers Value="128" />
+    </SystemCollector>
+    <EventCollector Id="Application" Name="KnLiveDbg workload markers">
+      <BufferSize Value="64" /><Buffers Value="16" />
+    </EventCollector>
+    <SystemProvider Id="PoolEvents">
+      <Keywords><Keyword Value="ProcessThread" /><Keyword Value="Pool" /></Keywords>
+    </SystemProvider>
+    <EventProvider Id="Markers" Name="5e4181bc-8b62-4dfc-aebb-d598a186fa0a" Level="4" />
+    <Profile Id="PoolWorkload.Verbose.File" Name="PoolWorkload" Description="Kernel pool lifetimes and application work markers" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="Kernel"><SystemProviderId Value="PoolEvents" /></SystemCollectorId>
+        <EventCollectorId Value="Application"><EventProviders><EventProviderId Value="Markers" /></EventProviders></EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

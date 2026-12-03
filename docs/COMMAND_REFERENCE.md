@@ -2640,6 +2640,67 @@ edit forms can prompt locally; remote edits require values on the command line.
 Small recognized writes can show backup/restore and verification evidence.
 Do not treat a failed or short backup as a complete restore plan.
 
+### Compare kernel pool lifetimes across repeated work
+
+`!pool tags` gives a system-wide usage snapshot. To follow allocations made
+by a particular workload thread, record the Pool and ProcessThread events
+and the workload markers in the same ETL. The supplied
+[WPR profile](../tools/TraceProcessorPool/PoolWorkload.wprp) enables those
+providers. Start recording before launching the workload so the trace
+contains the process and thread creation events.
+
+The workload uses provider `5e4181bc-8b62-4dfc-aebb-d598a186fa0a` and a
+fresh activity GUID for each run. All markers use version 1, channel 0,
+level 4, opcode 0, task 1 and keyword 1 on the same thread.
+
+| Event ID | When to emit it |
+|---|---|
+| 1 | Begin the warmup on this activity. |
+| 2 | After a unit completes, put its stable input and operation identifier in the related activity GUID. |
+| 3 | End the warmup. |
+| 4 | End each steady round after repeating the warmup's ordered units. Record 3–32 steady rounds. |
+| 5 | Mark completion of the application's cleanup phase. |
+| 6 | End the followup observation. |
+
+Events other than 2 have no related activity ID. Each round supports 1–256
+completed units. The file-work example derives each identifier from the
+file's logical name and the bytes it actually read. Set the minimum
+steady and followup durations for the workload being investigated.
+
+From a Visual Studio developer shell, build the pinned adapter. Set
+`$etl` to the original ETL and `$activity` to the run GUID recorded by the
+workload. The short duration budgets below are for the file-work example.
+
+```powershell
+MSBuild tools/TraceProcessorPool/TraceProcessorPool.csproj /restore /t:PackageAdapter /p:Configuration=Release /p:RestoreLockedMode=true
+if ($LASTEXITCODE) { throw 'Pool reader build failed' }
+$adapter = (Get-Item .build/traceprocessor-pool/TraceProcessorPool.zip).FullName
+$query = @('--etl', $etl, '--sha256', (Get-FileHash $etl).Hash, '--activity', $activity,
+    '--adapter', $adapter, (Get-FileHash $adapter).Hash, '--min-steady-ms', '100', '--min-followup-ms', '75')
+$report = Join-Path '.build' ('pool-' + [guid]::NewGuid().ToString('N') + '.json')
+$receipt = python -I -B tools/measure-pool-lifetimes.py @query --output $report | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Pool study input rejected' }
+python -I -B tools/measure-pool-lifetimes.py @query --check-report $receipt.report_sha256
+```
+
+Read the counts and bytes for each tag and pool type across the recorded
+rounds. The reader takes the process and thread creation records from the
+kernel lifecycle events. It converts marker counters with the trace clock
+and compares them with TraceProcessor's trace-relative allocation and free
+times. Each report retains the cutoffs in both time representations.
+A retention candidate requires growth in outstanding bytes at every
+steady cutoff and an allocation from every steady round with no free in the
+rest of the trace. The report separates frees during cleanup, during
+followup and later in the recording. A warmup plateau retains the warmup
+allocations at the same byte total through the steady cutoffs. Each
+finding applies to the observed thread and duration. Determining that
+memory has become unreachable requires additional application evidence.
+
+Exit code 0 means the study measured the marked work and any supplied
+report digest matched. Code 1 covers partial evidence, an unavailable reader
+or a digest mismatch. Code 2 indicates an input or publication failure.
+The ETL and reports are private. [File-work validation](VALIDATION.md#kernel-pool-lifetimes-across-repeated-file-work)
+
 ## Native investigation
 
 | Question | Commands | Interpretation |

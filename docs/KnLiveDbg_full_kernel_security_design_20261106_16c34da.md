@@ -1014,6 +1014,8 @@ Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/all
 
 memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. workload, allocation lifetime, 정상 cache/warmup, free 상태를 비교하고 충분한 기간과 동일 부하가 확보됐을 때 후보를 좁힌다. WHEA/hardware 오류는 악성코드 탐지와 별도 원인 가설로 보존한다.
 
+커널 풀 수명 보고서는 한 ETL에서 작업 스레드의 생성 시각, 반복 작업의 완료 마커, Microsoft TraceProcessor의 할당·해제 구간을 대조한다. 워밍업과 같은 입력을 같은 순서로 처리한 각 라운드에서 살아 있는 바이트 수와 마지막 관측까지 해제되지 않은 할당을 집계한다. 워밍업부터 유지된 양, 정리 중 해제된 양, 관측 종료 후 같은 추적에서 해제된 양을 따로 볼 수 있다. 후보 판정에는 작업별 최소 관측 기간과 손실 없는 추적이 필요하다. [커널 풀 수명 비교](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work)
+
 ### 17.5. 진단과 탐지의 공동 보고
 
 보고서는 “원인 후보”, “지지 사실”, “반증”, “미관측 범위”, “다음에 필요한 관측”을 갖는다. 보안 사건과 정상 장애가 같은 kernel primitive를 사용하더라도, 악성 의도를 전제하지 않고 동일한 증거에서 서로 다른 가설을 비교한다.

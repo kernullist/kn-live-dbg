@@ -19,6 +19,17 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_pool_lifetime_studies(self):
+        records = [dict(schema="kn.pool_lifetime_" + kind + ".v1") for kind in ("rows", "study", "receipt", "oracle")]
+        records.extend({field: []} for field in ("pool_projection", "pool_row_counts", "outstanding_at_round_end",
+                                                 "no_observed_free_by_birth_round", "round_end_qpc", "round_end_ns",
+                                                 "pool_groups", "pool_clock_rows", "actor_lifecycle_rows", "open_by_birth"))
+        for record in records:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                blob = json.dumps(record).encode(encoding)
+                with self.subTest(record=record, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("copy.txt", blob)})
+
     def test_directory_event_witness(self):
         schemas = ("wait_any", "wait_all", "wait_assessment", "wait_timing", "thread_any_capture", "thread_all_capture",
                    "thread_capture_receipt", "thread_study", "thread_receipt")

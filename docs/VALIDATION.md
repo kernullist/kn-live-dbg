@@ -7,6 +7,30 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Kernel pool lifetimes across repeated file work
+
+Build the Release pool reader as shown in the command reference. From an
+elevated Windows shell, the following test records one private WPR trace.
+Use a new directory with `--keep` to retain the ETL and reports for replay.
+
+```powershell
+python -I -B tools/test-pool-lifetimes.py --adapter .build/traceprocessor-pool/TraceProcessorPool.zip
+```
+
+The file work reads twelve logical inputs during warmup and each of four
+steady rounds. It exercises immediate close, a warmup cache, deferred
+close and retention through the end of tracing. The test also reverses the
+inputs in one steady round, moves a marker to another thread, records work
+from a process that predates the trace, omits an end marker and requests a
+followup longer than the trace. The interval controls independently specify the
+bytes expected at each cutoff and the frees observed after that cutoff.
+[Operator procedure](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work) · [Test](../tools/test-pool-lifetimes.py)
+
+On 2026-12-03 (KST), Windows 11 build 28000 denied the non-elevated WPR
+start with HRESULT 0x80070005. The local check exercised the file
+workloads and the interval controls. A pinned invalid ETL produced a
+reproducible unavailable-reader receipt.
+
 ## Mutex ownership changes on Windows
 
 On Windows build 28000 the x64 Release controller observed one named

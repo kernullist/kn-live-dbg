@@ -274,6 +274,11 @@ interruption and compatibility controls from the design. Synthetic and owned
 user-mode checks never imply native driver, LA57, VTL1, hardware, game or corpus
 validation. Build/toolchain/binary-specific evidence belongs in [validation](VALIDATION.md).
 
+P13 can also replay a phase-marked Windows pool trace. It compares equal
+work on an identified thread, measures surviving allocations from each
+round, and checks for frees after cleanup. The result records the observed
+duration and any missing evidence. [Kernel pool lifetimes](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work)
+
 ## Open engineering work
 
 ## Kernel investigation platform
