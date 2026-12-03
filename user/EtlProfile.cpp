@@ -2155,6 +2155,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
             driver->record = static_cast<ULONG>(record);
             end += 2;
             takeFile(L"--driver-file", L"--driver-sha256", driver->image);
+            if (driver->image && end < args.size() && args[end] == L"--driver-signature") { driver->verifySignature = true; ++end; }
         }
     }
     const bool validPlatform = platform && (args.size() == end || (args.size() == end + 2 && args[end] == L"--check-platform" &&
@@ -2168,7 +2169,7 @@ int RunEtlCapabilityProbe(const std::vector<std::wstring>& args, const std::wstr
                 << L" [--kernel-build [--kernel-image <pe> --image-sha256 <sha256>] [--kernel-pdb <pdb> --pdb-sha256 <sha256>]]"
                 << L" [--cpu-vendor] [--ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id>]"
                 << L" [--whql-evtx <archive> --whql-sha256 <sha256> --whql-record-id <id>]"
-                << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256>]]]"
+                << L" [--driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature]]]]"
                 << L" [--check-platform <source-evidence-sha256>]]\n";
             return 2;
         });

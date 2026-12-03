@@ -606,11 +606,15 @@ DRIVER_METADATA_FIELDS = ("driver_metadata", "requested_driver_name", "requested
                           "selected_loader", "recorded_signature_level", "recorded_signature_type", "merge_debug_identity", "driver_reference",
                           "merge_version", "loader_key_count", "version_resource_status", "fixed_file_version",
                           "recorded_binary_version", "bin_file_version", "first_fixed_version", "conflicting_fixed_version",
-                          "capture_time_driver_sha256", "signer_at_load")
+                          "capture_time_driver_sha256", "signer_at_load", "embedded_signature", "certificate_table_sha256",
+                          "encoded_message_sha256", "signed_content_oid", "signed_image_digest_hex", "computed_image_digest_hex",
+                          "image_digest_matches", "signer_certificate_sha256", "signer_subject_common_name", "cms_signature_valid",
+                          "signed_attribute_layout_valid", "cms_verification_error", "sip_indirect_data_verified", "nested_signatures", "certificate_chain_trust")
 ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.etl_platform.v2", "kn.etl_platform.v3", "kn.etl_platform.v4",
                         "kn.etl_platform.v5", "kn.etl_ci_policy_load.v1", '"ci_policy_load"', '"policy_guid"', '"policy_hash_hex"', '"recorded_time_relation"',
                         "kn.etl_platform.v6", "kn.etl_whql_boot.v1", *('"' + key + '"' for key in WHQL_EVIDENCE_FIELDS),
-                        "kn.etl_platform.v7", "kn.etl_driver_metadata.v1", *('"' + key + '"' for key in DRIVER_METADATA_FIELDS),
+                        "kn.etl_platform.v7", "kn.etl_platform.v8", "kn.etl_driver_metadata.v1", "kn.etl_driver_metadata.v2",
+                        "kn.pe_embedded_signature.v1", *('"' + key + '"' for key in DRIVER_METADATA_FIELDS),
                         "kn.etl_boot_revision.v1", "kn.etl_kernel_build.v1", "kn.etl_cpu_vendor.v1", '"common_vendor_id"', '"vendor_evidence"',
                         '"kernel_loader_records"', '"capture_time_pdb_sha256"',
                         '"single_header_matches_open_trace"', '"expected_source_evidence_sha256"', '"same_recorded_boot_start"', '"servicing_revision_at_boot"')
@@ -1069,7 +1073,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
             marker = re.search(r'(?m)^[ \t]*(?:\{[^\r\n]*?)?"(?:scope"\s*:\s*"saved_(?:etl|dump)_probe"|'
-                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v[1-7]|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v1|dump_capability_probe\.v1)"|'
+                               r'schema"\s*:\s*"kn\.(?:etl_capability_probe\.v[12]|etl_platform\.v[1-8]|etl_boot_revision\.v1|etl_kernel_build\.v1|etl_cpu_vendor\.v1|etl_ci_policy_load\.v1|etl_whql_boot\.v1|etl_driver_metadata\.v[12]|pe_embedded_signature\.v1|dump_capability_probe\.v1)"|'
                                r'(?:single_header_matches_open_trace|expected_source_evidence_sha256|same_recorded_boot_start|servicing_revision_at_boot|kernel_loader_records|capture_time_pdb_sha256|common_vendor_id|vendor_evidence|ci_policy_load|policy_guid|policy_hash_hex|recorded_time_relation|'
                                + "|".join((*WHQL_EVIDENCE_FIELDS, *DRIVER_METADATA_FIELDS)) + r')"\s*:)', text)
             if marker:

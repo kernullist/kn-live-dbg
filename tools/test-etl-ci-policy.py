@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 
@@ -172,16 +173,24 @@ def failure_cases(command, root, other):
 
 
 def guard_outputs(command, root, sources):
-    for i, source in enumerate(sources):
-        target = root / f"output-{i}.tmp"
-        os.link(source, target)
-        before = pin(source)
-        for stream, args, code in (("stdout", command, 2), ("stderr", [*command[:-1], "bad"], 2),
-                                   *(("stdout", [command[0], "--mode", mode, *command[1:]], 5) for mode in ("offline", "observe"))):
-            with target.open("ab") as sink:
-                streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                streams[stream] = sink
-                assert subprocess.run(args, **streams, timeout=60).returncode == code
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        for i, source in enumerate(sources):
+            # Exercise a real hard link even when the input archive lives on another volume.
+            local = Path(work) / f"input-{i}{source.suffix}"
+            target = Path(work) / f"output-{i}.tmp"
+            before = pin(source)
+            shutil.copyfile(source, local)
+            checked = [local if arg == source else arg for arg in command]
+            assert local in checked and pin(local) == before
+            os.link(local, target)
+            assert local.samefile(target)
+            for stream, args, code in (("stdout", checked, 2), ("stderr", [*checked[:-1], "bad"], 2),
+                                       *(("stdout", [checked[0], "--mode", mode, *checked[1:]], 5) for mode in ("offline", "observe"))):
+                with target.open("ab") as sink:
+                    streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    streams[stream] = sink
+                    assert subprocess.run(args, **streams, timeout=60).returncode == code
+                assert pin(local) == before
             assert pin(source) == before
 
 

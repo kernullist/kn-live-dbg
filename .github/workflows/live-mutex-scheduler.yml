@@ -131,7 +131,17 @@ jobs:
         if: inputs.workload == 'etl-driver-metadata'
         shell: pwsh
         run: |
-          python -I -B tools/test-etl-driver-metadata.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --download
+          $cases = Join-Path $env:RUNNER_TEMP 'saved-driver-fixtures'
+          New-Item -ItemType Directory -Force -Path $cases | Out-Null
+          python -I -B tools/test-etl-driver-metadata.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe --corpus $cases --references $cases --download
+          exit $LASTEXITCODE
+
+      - name: Verify the embedded signature and file digest of supplied references
+        if: inputs.workload == 'etl-driver-metadata'
+        shell: pwsh
+        run: |
+          $cases = Join-Path $env:RUNNER_TEMP 'saved-driver-fixtures'
+          python -I -B tools/test-etl-driver-signature.py --exe x64/Release/KnLiveDbg.exe --corpus $cases --references $cases --dual .build/traceevent-switch-test/bin/Dia2Lib.dll --unsigned .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
       - name: Build the owned private ETL recorder

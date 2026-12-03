@@ -1081,6 +1081,8 @@ Windows 11과 Windows Server 2025에서 각각 원본 3085 이벤트 8건을 확
 
 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 공개 ETL과 참조 파일 네 쌍을 대조했다. 빌드 18362의 `partmgr.sys`와 22000의 `volmgr.sys`는 여섯 항목이 모두 일치했다. 두 빌드의 `disk.sys`는 이미지 크기·COFF 타임스탬프·RSDS가 같았지만 체크섬과 파일 버전이 달랐다. 네 쌍의 결과 해시는 각각 두 환경에서 같았다. 종료 시점 로더 행 네 건에는 같은 시각의 버전 기록이 없었다. [개별 드라이버 버전 교차 검증](VALIDATION.md#individual-driver-versions-in-saved-etls)
 
+참조 PE의 내장 서명은 전체 파일 SHA-256을 확인한 뒤 같은 파일 핸들에서 검증한다. 각 PKCS #7 메시지의 이미지 다이제스트를 Windows가 계산한 값과 대조하고, 서명자 식별자에 대응하는 내장 인증서로 메시지 서명을 확인한다. 중첩 서명은 상위 서명자와 연결해 보존한다. 참조 파일의 서명 검증 결과와 ETL의 빌드 대조 결과는 각각 표시한다. 캡처 당시의 서명자, 카탈로그 소속, 인증서 체인과 타임스탬프의 신뢰 여부는 별도 증거가 필요하다. [참조 드라이버의 내장 서명 검증](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

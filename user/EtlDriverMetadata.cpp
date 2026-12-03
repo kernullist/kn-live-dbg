@@ -2,6 +2,7 @@
 #include "EtlKernelPaths.h"
 #include "EtlReferenceBuild.h"
 #include "PeFixedVersion.h"
+#include "PeEmbeddedSignature.h"
 #include "SavedEtlInput.h"
 
 namespace etl_platform
@@ -44,19 +45,22 @@ namespace etl_platform
             uint64_t bytes = 0;
             bool pinned = false;
             ComparedFields comparison;
+            std::optional<pe_signature::Evidence> signature;
             std::wstring Json() const
             {
                 return L"{\"status\":" + Quote(status) + L",\"expected_sha256\":" + Quote(expected) + L",\"supplied_sha256\":" +
                     (digest.empty() ? L"null" : Quote(digest)) + L",\"bytes\":" + (digest.empty() ? L"null" : std::to_wstring(bytes)) +
-                    L",\"pin_revalidated\":" + Bool(pinned) + L",\"pe_fields\":" + fields + L",\"compared_fields\":" + comparison.Json() + L"}";
+                    L",\"pin_revalidated\":" + Bool(pinned) + L",\"pe_fields\":" + fields + L",\"compared_fields\":" + comparison.Json() +
+                    (signature ? L",\"embedded_signature\":" + signature->json : L"") + L"}";
             }
         };
 
         Reference ReadReference(const PinnedFile& pin, const PlatformOrigin& origin, const ImageEvent* image,
-            const BuildEndpoint& endpoint, std::optional<uint64_t> version)
+            const BuildEndpoint& endpoint, std::optional<uint64_t> version, bool verifySignature)
         {
             Reference r;
             r.expected = pin.digest;
+            if (verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
             SavedEtlInput input;
             if (!input.OpenForHandleReads(pin.path, 512ull << 20)) { return r; }
             r.digest = input.File.Sha256;
@@ -67,6 +71,7 @@ namespace etl_platform
             else
             {
                 r.status = L"read";
+                if (verifySignature) { r.signature = pe_signature::Read(input.File, pe); }
                 const auto fixed = pe_version::Read(input.File, pe);
                 const auto cv = ReadReferenceBuild(input.File, pe);
                 const auto lang = [](std::optional<WORD> v) { return v ? std::to_wstring(*v) : L"null"; };
@@ -91,7 +96,11 @@ namespace etl_platform
                 }
             }
             r.pinned = input.Revalidated();
-            if (!r.pinned) { r.status = L"reference_changed"; r.fields = L"null"; r.comparison = {}; }
+            if (!r.pinned)
+            {
+                r.status = L"reference_changed"; r.fields = L"null"; r.comparison = {};
+                if (verifySignature) { r.signature = pe_signature::Evidence{L"null"}; }
+            }
             return r;
         }
     }
@@ -191,16 +200,17 @@ namespace etl_platform
             }
             if (selection.image)
             {
-                const auto ref = ReadReference(*selection.image, origin, selected ? &*selected : nullptr, endpoint, link.version);
+                const auto ref = ReadReference(*selection.image, origin, selected ? &*selected : nullptr, endpoint, link.version, selection.verifySignature);
                 supplied = ref.Json();
                 out.pinsVerified = ref.pinned;
                 if (!ref.pinned) { status = ref.status; }
                 else if (selected && ref.comparison.Disagree()) { status = L"reference_fields_disagree"; }
                 else if (out.qualified) { status = ref.comparison.Agree() ? L"matched_build_and_version" : L"reference_unqualified"; }
-                out.qualified = out.qualified && ref.pinned && ref.comparison.Agree();
+                out.qualified = out.qualified && ref.pinned && ref.comparison.Agree() && (!ref.signature || ref.signature->verified);
             }
         }
-        out.json = L"{\"schema\":\"kn.etl_driver_metadata.v1\",\"status\":" + Quote(status) + L",\"requested_driver_name\":" + Quote(selection.name) +
+        out.json = std::wstring(selection.verifySignature ? L"{\"schema\":\"kn.etl_driver_metadata.v2\"" : L"{\"schema\":\"kn.etl_driver_metadata.v1\"") +
+            L",\"status\":" + Quote(status) + L",\"requested_driver_name\":" + Quote(selection.name) +
             L",\"requested_loader_record\":" + (selection.record ? std::to_wstring(selection.record) : L"null") +
             L",\"candidate_loader_records\":" + ordinals + L",\"same_name_other_pid_records\":" + std::to_wstring(otherPid) +
             L",\"unsupported_loader_rows\":" + std::to_wstring(images.unsupported) + L",\"omitted_loader_rows\":" +

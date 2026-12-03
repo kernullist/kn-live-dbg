@@ -1478,6 +1478,12 @@ class PublicContentTests(unittest.TestCase):
                         dict(recorded_binary_version="1.2.3.4"), dict(bin_file_version="1.2.3.4"),
                         dict(first_fixed_version="0.0.0.0"), dict(conflicting_fixed_version=None), dict(capture_time_driver_sha256=None),
                         dict(signer_at_load=None),
+                        dict(schema="kn.etl_platform.v8"), dict(schema="kn.etl_driver_metadata.v2"), dict(schema="kn.pe_embedded_signature.v1"),
+                        dict(embedded_signature={}), dict(certificate_table_sha256="00"), dict(encoded_message_sha256="01"),
+                        dict(signed_content_oid="1.2.3"), dict(signed_image_digest_hex="02"), dict(computed_image_digest_hex="03"),
+                        dict(image_digest_matches=True), dict(signer_certificate_sha256="04"), dict(signer_subject_common_name="example"),
+                        dict(cms_signature_valid=False), dict(signed_attribute_layout_valid=True), dict(cms_verification_error=1),
+                        dict(sip_indirect_data_verified=False), dict(nested_signatures=[]), dict(certificate_chain_trust=None),
                         dict(capture_time_pdb_sha256=None), dict(schema="kn.etl_boot_revision.v1"), dict(same_recorded_boot_start=False), dict(servicing_revision_at_boot=None),
                         dict(single_header_matches_open_trace=True), dict(expected_source_evidence_sha256=None)):
                 for body in (json.dumps(obj), "console\n" + json.dumps(obj, indent=2)[:-2]):

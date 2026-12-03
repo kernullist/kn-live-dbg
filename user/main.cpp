@@ -54232,7 +54232,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    --cpu-vendor reads the reported vendor identifier for each processor in the saved ETL\n";
         std::wcout << L"    --ci-policy-evtx <archive> --policy-sha256 <sha256> --policy-record-id <id> compares an archived policy load with the ETL\n";
         std::wcout << L"    --whql-evtx <archive> --whql-sha256 <sha256> --whql-record-id <id> reads the WHQL signing requirement recorded for the boot\n";
-        std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256>]] lists loader rows and compares a selected driver's build and version\n";
+        std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature]]] lists loader rows and compares the selected build, version and optional embedded reference signature\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";

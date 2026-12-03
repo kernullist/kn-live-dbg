@@ -1125,6 +1125,67 @@ or unavailable evidence and receipt mismatches. Exit 2 covers syntax and
 output errors. Omitting `--platform` selects the existing v1 probe. The compiled
 support matrix has its own scope. [Support matrix](SUPPORT_MATRIX.md)
 
+### Verify the embedded signature of a driver reference
+
+On current `main`, add `--driver-signature` after the reference PE's
+`--driver-sha256` argument to request a v8 platform report. Use the ETL
+pin, reference pin and selected loader record from your case manifest.
+The two statuses show whether the reference matches the recorded build and
+whether its embedded signatures verify against the supplied file.
+
+```powershell
+$exe = '.\x64\Release\KnLiveDbg.exe'
+$etl = (Get-Item -LiteralPath .\case.etl).FullName
+$pe = (Get-Item -LiteralPath .\driver.pe).FullName
+$tracePin = (Get-Content -LiteralPath .\case.etl.sha256 -Raw).Trim()
+$filePin = (Get-Content -LiteralPath .\driver.pe.sha256 -Raw).Trim()
+$record = [uint32](Get-Content -LiteralPath .\driver.record -Raw)
+$request = @('--capabilities', '--probe-etl', $etl, '--sha256', $tracePin, '--platform',
+    '--driver-name', 'disk.sys', '--driver-record', [string]$record,
+    '--driver-file', $pe, '--driver-sha256', $filePin, '--driver-signature')
+$p = (& $exe @request | ConvertFrom-Json).probe.platform
+$driver = $p.source.driver_metadata
+$signature = $driver.driver_reference.embedded_signature
+$driver.status
+$signature.status
+foreach ($entry in $signature.entries) {
+    $entry.message | Select-Object image_digest_oid, image_digest_matches
+    $entry.message.signers | Select-Object signer_subject_common_name, signer_certificate_sha256, cms_signature_valid
+}
+if ($p.source_evidence_sha256) {
+    (& $exe @request --check-platform $p.source_evidence_sha256 | ConvertFrom-Json).probe.platform.verification
+}
+```
+
+The SHA-256 pin covers the whole supplied PE. Windows calculates the
+Authenticode image digest through the same open file handle. The reader
+also verifies the signed indirect data through the Windows PE subject interface.
+Each message reports its algorithm, signed digest and computed digest. For
+each signer the reader matches the identifier to an embedded certificate,
+preserves its SHA-256 and common name, checks the signed attributes and
+asks Windows to verify the CMS signature. A common name is a label that
+multiple certificates can share. Nested file signatures appear under
+their parent signer. [Windows PE digest calculation](https://learn.microsoft.com/en-us/windows/win32/api/mssip/nf-mssip-cryptsipcreateindirectdata) · [Windows signed-message verification](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-cryptmsgcontrol)
+
+`verified_embedded_signatures` requires every examined file signature
+and image digest to verify, with complete enumeration. A reference with
+a valid signature can still differ from the original ETL record. A
+missing signature, digest mismatch, undecodable entry or verification
+limit makes the platform report partial (exit 1). A stable, correctly
+pinned input can still produce a replayable receipt. A failed input pin
+leaves the receipt unavailable. The certificate chain, trusted timestamp,
+catalog membership and capture-time signer remain unknown.
+
+Full verification requires a terminal, eight-byte-aligned certificate table
+after the image sections. A readable table followed by additional bytes
+retains its entries with partial status. The limits are 8 MiB and 64
+entries. The reader checks PKCS #7 entries
+with revision 2, up to 32 messages, 64 file signers, 128 embedded
+certificates per message and four nested levels below the outer message.
+SHA-1, SHA-256, SHA-384 and SHA-512 identify digest algorithms in the
+report. The recorded algorithm carries no certificate policy decision.
+[Validation](VALIDATION.md#embedded-signatures-of-supplied-driver-files)
+
 ### Read a driver version from a saved ETL
 
 On current `main`, use `--driver-name` to list the original record numbers

@@ -323,6 +323,13 @@ RSDS identity and fixed file version. Capture-time file hashes, signer
 identity and certificate trust remain open.
 [Individual driver metadata](COMMAND_REFERENCE.md#read-a-driver-version-from-a-saved-etl)
 
+The saved-file reader can also verify the embedded signatures of the
+supplied PE, including nested file signatures. It records each signer's
+certificate SHA-256 and compares the signed image digest with the digest
+Windows calculates from that file. Catalog membership, chain and timestamp
+trust, and evidence identifying a signer at load time remain open.
+[Embedded reference signatures](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
+
 ## Open engineering work
 
 ## Kernel investigation platform

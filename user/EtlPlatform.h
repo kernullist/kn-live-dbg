@@ -64,6 +64,7 @@ namespace etl_platform
         std::wstring name;
         ULONG record = 0;
         std::optional<PinnedFile> image;
+        bool verifySignature = false;
     };
 
     struct PlatformComparison

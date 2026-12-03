@@ -7,6 +7,17 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Embedded signatures of supplied driver files
+
+The `etl-driver-metadata` workload also runs
+`tools/test-etl-driver-signature.py`. A separate .NET PEReader and
+SignedCms reader extracts each original certificate table, signed image
+digest, signer certificate and nested message. The comparison uses four
+pinned Microsoft driver files and the dual-signed Dia2Lib assembly from
+the locked TraceEvent dependency. Controls exercise damaged primary and nested signatures,
+changed file data, unsigned inputs, incomplete tables, receipt replay and
+input/output aliases. [Command and output](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
+
 ## Individual driver versions in saved ETLs
 
 `tools/test-etl-driver-metadata.py` compares original loader and merge rows
