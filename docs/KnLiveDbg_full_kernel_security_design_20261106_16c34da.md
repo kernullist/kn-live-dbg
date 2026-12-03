@@ -1000,7 +1000,7 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 이름 변경을 의도적으로 늦추는 시험에서는 두 이벤트의 상태를 읽은 뒤, 이름을 바꿀 스레드가 지연 구간 앞뒤에 파일 열기 마커를 남긴다. 원본 QPC로 잰 구간이 모든 허용 시계 오차에서 발행 스레드의 차단 구간 안에 들어갈 때만 그 시간을 분리한다. 기준·후보에 지정한 지연, 실제 걸린 시간, 그 밖의 차단 시간을 각각 기록한다. 발행 스레드가 먼저 타임아웃한 경우는 귀속할 수 없는 관측으로 남긴다. [제어한 이름 변경 지연](COMMAND_REFERENCE.md#measure-a-controlled-delay-before-a-directory-rename)
 
-2026-12-03(KST) Windows Server 2025에서 지연을 0 ms와 200 ms로 지정한 16개 조건의 17쌍이 모두 첫 수집에서 재현됐다. 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건은 기준과 후보의 실행 순서를 바꿔 두 번 측정했다. 두 쌍에서 후보의 지연 호출은 중앙값 200.5182 ms, 발행 스레드의 차단 시간은 173.66165 ms 길었다. 지연 호출 밖의 차단 시간은 두 쌍 모두 줄었고 감소량의 중앙값은 26.85655 ms였다. 별도 대조군에서는 대기가 이름 변경 전에 타임아웃했고 재생 결과는 차단 시간을 비워 두었다. 제품 빌드 간 성능 회귀는 별도 검증 항목이다. [원본 추적과 대조군 측정값](VALIDATION.md#controlled-delay-before-a-directory-rename)
+2026-12-03(KST) Windows Server 2025에서 지연을 0 ms와 200 ms로 지정한 16개 조건의 17쌍이 모두 첫 수집에서 재현됐다. 기본 알림 API·이벤트 완료·슬롯 1·스택 수집 끔 조건은 기준과 후보의 실행 순서를 바꿔 두 번 측정했다. 두 쌍에서 후보의 지연 호출은 중앙값 200.5182 ms, 발행 스레드의 차단 시간은 173.66165 ms 길었다. 지연 호출 밖의 차단 시간은 두 쌍 모두 줄었고 감소량의 중앙값은 26.85655 ms였다. 별도 대조군에서는 대기가 이름 변경 전에 타임아웃했고 재생 결과는 차단 시간을 비워 두었다. 이 라이브 대기의 빌드 간 성능 회귀는 별도 검증 항목이다. [원본 추적과 대조군 측정값](VALIDATION.md#controlled-delay-before-a-directory-rename)
 
 Microsoft ETW MCP는 2026-07-21 초기 preview로 구조화된 ETL 질의·집계·비교·critical-path 분석을 제시했고, WPA MCP는 2026-07-30 초기 preview를 발표했다. 이 계층을 모두 자체 재구현하기보다, 버전 고정 ETL/TraceProcessor 결과를 KnLiveDbg의 대상·시간·증거 모델에 수용하는 선택적 adapter가 합리적이다. [E02] [E03]
 
@@ -1274,7 +1274,9 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 ### 23.1. 현재 evaluator와 실제 검증의 간격
 
-현재 `evaluate-corpus.py`는 선언된 case와 결과의 scope·leakage·분모를 검사한다. 참조된 artifact를 열거나 ground truth를 인증하거나 collector를 실행하지 않는다. 이 구분을 유지하면서 실제 acquisition·artifact 검증·실행 harness를 추가해야 한다. [R21]
+`evaluate-corpus.py --corpus`는 제출된 사례와 결과에서 평가 범위, 개발·평가 집합 사이의 표본 중복, 지표의 분모를 검사한다. 이 모드에서 원본 해시와 정답은 제출자의 선언이다. `--archive-corpus`는 보관한 원본 바이트를 검사하고, `--owned-module-run`은 수집 당시의 관측 기록과 대상 프로세스의 수명 기록을 다시 대조한다. [R21] [보관 원본 검증](BENCHMARK_CORPUS.md#retain-and-recover-imported-originals) · [자체 Windows 작업 재생](BENCHMARK_CORPUS.md#replay-an-owned-windows-acquisition)
+
+저장 ETL은 Windows에서 `capture-etl-comparison.py`로 판독기를 실행한 뒤, `evaluate-corpus.py --saved-etl-comparison`으로 원본과 각 판독기의 출력을 재생한다. 두 제품 빌드를 비교할 때는 같은 파일의 등록된 이벤트 건수를 Windows 판독기와 대조한다. 허가된 실표본에서의 탐지 성능에는 별도의 정답과 평가 자료가 필요하다. [두 빌드의 측정과 재생](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)
 
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
