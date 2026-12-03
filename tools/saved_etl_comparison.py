@@ -15,9 +15,12 @@ from owned_module_benchmark import PackagePinMismatch, check, decimal, encoded, 
 
 
 MAGIC = b"KNETLBC1"
+BUILD_MAGIC = b"KNETLBB1"
 HEADER = struct.Struct("<8sIQ")
 MAX_ETL = 512 << 20
 MAX_METADATA = 4 << 20
+# Eight pairs of 1 MiB native outputs plus diagnostics and the Windows summary, in base64.
+MAX_BUILD_METADATA = 28 << 20
 MAX_REGISTERED_SLOTS = 32
 MIB = 1 << 20
 DIAGNOSTIC = 64 << 10
@@ -141,13 +144,14 @@ def stream_bytes(stream, size, consume):
     check(not stream.read(1), "unexpected bytes after comparison source")
 
 
-def write_package(path, manifest, source):
+def write_package(path, manifest, source, *, build_comparison=False):
     metadata = encoded(manifest)
     size = manifest["source_bytes"]
-    check(0 < len(metadata) <= MAX_METADATA and 0 < size <= MAX_ETL, "comparison package bounds exceeded")
+    limit = MAX_BUILD_METADATA if build_comparison else MAX_METADATA
+    check(0 < len(metadata) <= limit and 0 < size <= MAX_ETL, "comparison package bounds exceeded")
 
     def write(output):
-        output.write(HEADER.pack(MAGIC, len(metadata), size))
+        output.write(HEADER.pack(BUILD_MAGIC if build_comparison else MAGIC, len(metadata), size))
         output.write(metadata)
         actual = hashlib.sha256()
         source.seek(0)
@@ -387,8 +391,7 @@ def process_state(row):
     return start, end, state, binding
 
 
-def attempt(manifest, role, decode, families=FAMILIES):
-    tool, row = manifest["tools"][role], manifest["attempts"][role]
+def attempt(role, tool, row, pin, size, summary_record, decode, families):
     fields(tool, "before_sha256 after_sha256 expected_sha256", "comparison binary")
     before, after = digest(tool["before_sha256"]), digest(tool["after_sha256"])
     if role == "native" or tool["expected_sha256"] is not None:
@@ -398,7 +401,7 @@ def attempt(manifest, role, decode, families=FAMILIES):
     limit = MIB if role == "native" else DIAGNOSTIC
     stdout, full = original(row["stdout"], limit)
     _, stderr_full = original(row["stderr"], DIAGNOSTIC)
-    summary, summary_full = (original(manifest["summary"], MIB) if role == "tracerpt" and manifest["summary"] is not None else (None, True))
+    summary, summary_full = (original(summary_record, MIB) if role == "tracerpt" and summary_record is not None else (None, True))
     status, counts, stages = state, None, None
     if before != after:
         status = "binary_changed"
@@ -414,7 +417,7 @@ def attempt(manifest, role, decode, families=FAMILIES):
         else:
             try:
                 if role == "native":
-                    counts, stages = native_counts(stdout, decode, manifest["source_sha256"], manifest["source_bytes"], row["exit_code"], families)
+                    counts, stages = native_counts(stdout, decode, pin, size, row["exit_code"], families)
                 else:
                     counts = tracerpt_counts(summary, families)
                 status = "observed" if counts is not None else "source_unavailable"
@@ -422,7 +425,7 @@ def attempt(manifest, role, decode, families=FAMILIES):
                 status = "unqualified_output"
     return dict(status=status, process_state=state, exit_code=row["exit_code"], os_error=row["os_error"],
                 elapsed_ns=str(end - start), binary=tool, image_binding=binding, stdout=extent(row["stdout"], limit), stderr=extent(row["stderr"], DIAGNOSTIC),
-                summary=extent(manifest["summary"], MIB) if role == "tracerpt" else None, native_probe=stages, counts=counts)
+                summary=extent(summary_record, MIB) if role == "tracerpt" else None, native_probe=stages, counts=counts)
 
 
 def adjudicate(manifest, decode, package_pin, ratio):
@@ -446,10 +449,28 @@ def adjudicate(manifest, decode, package_pin, ratio):
     check(type(manifest["os_build"]) is str and re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,6}){2}", manifest["os_build"]), "invalid reader OS build")
     for key in ("tools", "attempts"):
         fields(manifest[key], "native tracerpt", "paired readers")
-    reads = {role: attempt(manifest, role, decode, registered) for role in ROLES}
+    reads = {role: attempt(role, manifest["tools"][role], manifest["attempts"][role], pin, manifest["source_bytes"],
+                           manifest["summary"], decode, registered) for role in ROLES}
     check(decimal(manifest["attempts"]["native"]["ended_ns"]) <= decimal(manifest["attempts"]["tracerpt"]["started_ns"]),
           "reader attempts conflict with registered order")
-    native, external = (reads[role]["counts"] for role in ROLES)
+    families, agreed, comparable = compare_counts(reads["native"]["counts"], reads["tracerpt"]["counts"], registered)
+    evaluation_schema = "kn.etl_reader_evaluation.v2" if include_disk_io else "kn.etl_reader_evaluation.v1"
+    report = dict(schema=evaluation_schema, package_sha256=package_pin, source_sha256=pin,
+                source_bytes=manifest["source_bytes"], config=cfg, config_sha256=manifest["config_sha256"], reader_os_build=manifest["os_build"],
+                layer="independent_comparison", task="saved_etl_descriptor_counts", unit="event_family_in_one_file",
+                artifacts_opened=True, target_probed=False, producer_authenticated=False, ground_truth_authenticated=False,
+                independent_detection_validation=False, overall_ranking=None, readers=reads, families=families,
+                planned_readers=2, observed_readers=sum(r["counts"] is not None for r in reads.values()),
+                agreement_per_planned_family=ratio(agreed, len(registered)), agreement_per_comparable_family=ratio(agreed, comparable))
+    if campaign:
+        report.update(schema="kn.etl_reader_evaluation.v3", registration=manifest["registration"], campaign_plan_checked=False)
+        for role in ROLES:
+            report["readers"][role].update(started_ns=manifest["attempts"][role]["started_ns"],
+                                          ended_ns=manifest["attempts"][role]["ended_ns"])
+    return report
+
+
+def compare_counts(native, external, registered):
     families = {}
     comparable = agreed = 0
     for name in registered:
@@ -469,28 +490,17 @@ def adjudicate(manifest, decode, package_pin, ratio):
             agreed += matches
             status = ("agreed_observed" if nr["decoded"] else "agreed_empty") if matches else "count_disagreement"
         families[name] = dict(verdict=status, native=nr, tracerpt=er)
-    evaluation_schema = "kn.etl_reader_evaluation.v2" if include_disk_io else "kn.etl_reader_evaluation.v1"
-    report = dict(schema=evaluation_schema, package_sha256=package_pin, source_sha256=pin,
-                source_bytes=manifest["source_bytes"], config=cfg, config_sha256=manifest["config_sha256"], reader_os_build=manifest["os_build"],
-                layer="independent_comparison", task="saved_etl_descriptor_counts", unit="event_family_in_one_file",
-                artifacts_opened=True, target_probed=False, producer_authenticated=False, ground_truth_authenticated=False,
-                independent_detection_validation=False, overall_ranking=None, readers=reads, families=families,
-                planned_readers=2, observed_readers=sum(r["counts"] is not None for r in reads.values()),
-                agreement_per_planned_family=ratio(agreed, len(registered)), agreement_per_comparable_family=ratio(agreed, comparable))
-    if campaign:
-        report.update(schema="kn.etl_reader_evaluation.v3", registration=manifest["registration"], campaign_plan_checked=False)
-        for role in ROLES:
-            report["readers"][role].update(started_ns=manifest["attempts"][role]["started_ns"],
-                                          ended_ns=manifest["attempts"][role]["ended_ns"])
-    return report
+    return families, agreed, comparable
 
 
-def replay(stream, expected, decode, ratio):
+def replay(stream, expected, decode, ratio, *, build_pins=None):
     digest(expected)
     header = stream.read(HEADER.size)
     check(len(header) == HEADER.size, "incomplete ETL comparison header")
     magic, meta_size, size = HEADER.unpack(header)
-    check(magic == MAGIC and 0 < meta_size <= MAX_METADATA and 0 < size <= MAX_ETL, "invalid ETL comparison framing")
+    limit = MAX_BUILD_METADATA if magic == BUILD_MAGIC else MAX_METADATA
+    check(magic in (MAGIC, BUILD_MAGIC) and 0 < meta_size <= limit and 0 < size <= MAX_ETL, "invalid ETL comparison framing")
+    check(build_pins is None or magic == BUILD_MAGIC, "expected a two-build acquisition")
     metadata = stream.read(meta_size)
     check(len(metadata) == meta_size, "incomplete ETL comparison metadata")
     package, source = hashlib.sha256(header + metadata), hashlib.sha256()
@@ -503,4 +513,7 @@ def replay(stream, expected, decode, ratio):
     manifest = decode(metadata)
     check(type(manifest) is dict and uint(manifest.get("source_bytes")) == size and manifest.get("source_sha256") == source.hexdigest(),
           "retained ETL differs from original source")
+    if magic == BUILD_MAGIC:
+        from saved_etl_builds import evaluate
+        return evaluate(manifest, decode, expected, build_pins)
     return adjudicate(manifest, decode, expected, ratio)

@@ -305,6 +305,52 @@ detection ground truth require separate evidence. The archive, extracted
 streams, receipt and evaluation report contain private evidence.
 [Two-family validation](VALIDATION.md#saved-etl-reader-comparison-on-2026-11-22) · [Three-family disk I/O validation](VALIDATION.md#disk-io-in-paired-etl-evaluations-on-2026-11-22)
 
+## Compare two KnLiveDbg builds on the same ETL
+
+Use two different Windows executables and retain their SHA-256 values in
+baseline and candidate order. Both builds run the saved ETL capability probe
+on the same read-locked copy. The first pair launches the baseline first.
+Subsequent pairs alternate the order. Windows `tracerpt` then reads the same
+copy once. The default is two pairs and the supported range is 1–8.
+
+```powershell
+$base = '.build/baseline/KnLiveDbg.exe'
+$candidate = 'x64/Release/KnLiveDbg.exe'
+$trace = '.build/control.etl'
+$out = '.build/etl-builds.knbench'
+$basePin = (Get-FileHash -LiteralPath $base).Hash.ToLowerInvariant()
+$candidatePin = (Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant()
+$tracePin = (Get-FileHash -LiteralPath $trace).Hash.ToLowerInvariant()
+$inputs = @('--etl', $trace, '--sha256', $tracePin, '--exe', $candidate, '--exe-sha256', $candidatePin)
+$r = python -B tools/capture-etl-comparison.py @inputs --baseline-exe $base $basePin --build-pairs 2 --output $out | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Build comparison package was not published' }
+$report = python -B tools/evaluate-corpus.py --saved-etl-comparison $out --sha256 $r.package_sha256 --build-sha256 $basePin $candidatePin | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Build comparison replay failed' }
+$report | Select-Object planned_pairs, compared_pairs, changes
+```
+
+Add `--include-disk-io` during acquisition to require the third family.
+Both native probes must agree with Windows on the traversal and every
+registered family before a pair supplies a timing difference. The private
+report retains individual verdicts, elapsed times and launch or timeout
+errors for every attempt. Replay verifies the package, the shared ETL,
+the reader configuration, the recorded order and the two supplied role pins.
+
+`changes` reports candidate minus baseline in nanoseconds, with a signed
+median, direction counts and the number of usable pairs for each metric.
+Elapsed time covers process launch, image verification and waiting for
+completion. CPU time comes from the Windows user and kernel time counters
+on the launched process handle after exit. A failed CPU query retains its
+error and leaves both CPU differences empty for that pair. Repeated reads
+share the host and its file cache. The measured workload includes startup,
+hashing, probing the file and writing the full capability report.
+[Windows process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+
+The standalone recorder publishes after the last attempt. If the supervisor
+exits earlier, the run has no completed package. The reported denominator
+covers the planned pairs in each published package.
+[Two-build measurements on Windows](VALIDATION.md#two-product-builds-reading-the-same-etl-on-2026-12-03)
+
 ## Register a cohort of saved ETLs
 
 Register the source hashes in the order the files will be attempted. A plan

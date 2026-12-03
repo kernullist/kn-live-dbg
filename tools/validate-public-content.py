@@ -46,6 +46,7 @@ WER_EVENT_FIELD = re.compile(
     r'''["']param2["'][^<>]*>\s*(?:[a-z]:[\\/]|\\\\|[^<>\r\n]*\.dmp\b)|'''
     r'''["']param3["'][^<>]*>\s*\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-)''')
 ETL_COMPARISON_SCHEMAS = ("kn.etl_reader_archive.v1", "kn.etl_reader_comparison.v1", "kn.etl_reader_evaluation.v1",
+                          "kn.etl_reader_build_archive.v1", "kn.etl_reader_build_comparison.v1", "kn.etl_reader_build_evaluation.v1",
                           "kn.etl_reader_comparison.v2", "kn.etl_reader_evaluation.v2", "kn.etl_reader_comparison.v3",
                           "kn.etl_reader_evaluation.v3", "kn.etl_reader_plan.v1", "kn.etl_reader_admission.v1",
                           "kn.etl_reader_outcome.v1", "kn.etl_reader_campaign.v1", "kn.etl_reader_campaign_evaluation.v1",
@@ -432,10 +433,13 @@ ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
                           '"admission_sha256"', '"planned_slots"', '"distinct_source_hashes"', '"agreement_per_planned"', '"acquisition"', '"prefix_sha256"', '"observed_sha256"',
                           '"corpus_base64"', '"supplied_source_partition"', '"by_independence_group"', '"sample_family"',
-                          '"agreement_per_planned_group"', '"unselected_eligible_case_ids"')
+                          '"agreement_per_planned_group"', '"unselected_eligible_case_ids"', '"exited_100ns"', '"binary_sha256"',
+                          '"candidate_minus_baseline_ns"', '"binaries"')
 ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("retained_sha256", "byte_count"), ("retained_sha256", "base64"),
     ("before_sha256", "after_sha256", "expected_sha256"), ("verdict", "native", "tracerpt"),
+    ("created_100ns", "exited_100ns", "pid"), ("binary_sha256", "process_times", "role"),
+    ("candidate_minus_baseline_ns", "attempts", "first"), ("source_sha256", "config_sha256", "binaries", "order"),
     ("supported_descriptors", "other_versions"), ("supported_descriptors", "unresolved_opcode_names"),
     ("process_state", "exit_code", "os_error"), ("state", "started_ns", "ended_ns", "os_error"),
     ("plan_sha256", "slot", "ticket", "admission_id"), ("admission_sha256", "tick_ns", "outcome"),
@@ -921,7 +925,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if data.startswith(PRIVATE_ARCHIVE_HEADERS):
         add("private-evidence-bundle")
         return findings
-    if data.startswith((b"KNETLBC1", b"KNCORP1\0")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):
+    if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):
         add("private-benchmark-package")
         return findings
     if any(data.startswith(arch + tag) for arch in (b"x64\0", b"ia32\0", b"arm64\0") for tag in (b"C", b"M", b"G")):

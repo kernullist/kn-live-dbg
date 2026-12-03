@@ -581,9 +581,14 @@ class PublicContentTests(unittest.TestCase):
 
     def test_saved_etl_comparison_archives_and_excerpts(self):
         self.assertEqual(AUDIT.path_rule(".knbench-etl-abc/summary.txt"), "local-state-directory")
-        for item in (b"KNETLBC1", b"KNETLBC1" + bytes(17), b"KNCORP1\0", b"KNCORP1\0" + bytes(12)):
+        for item in (b"KNETLBC1", b"KNETLBC1" + bytes(17), b"KNETLBB1", b"KNETLBB1" + bytes(17), b"KNCORP1\0", b"KNCORP1\0" + bytes(12)):
             self.assertIn("private-benchmark-package", {f["rule"] for f in AUDIT.inspect("renamed.bin", item)})
         for row in (dict(schema="kn.etl_reader_archive.v1"), dict(schema="kn.etl_reader_comparison.v1"),
+                    dict(schema="kn.etl_reader_build_comparison.v1"), dict(schema="kn.etl_reader_build_archive.v1"),
+                    dict(schema="kn.etl_reader_build_evaluation.v1"),
+                    dict(created_100ns="1", exited_100ns="2", pid=7), dict(role="baseline", binary_sha256="b", process_times=None),
+                    dict(candidate_minus_baseline_ns=None, attempts=[1, 2], first="baseline"),
+                    dict(source_sha256="s", config_sha256="c", binaries={}, order=[]),
                     dict(schema="kn.etl_reader_evaluation.v1"), dict(schema="kn.etl_reader_comparison.v2"),
                     dict(schema="kn.etl_reader_evaluation.v2"), dict(retained_sha256="digest", byte_count=17),
                     dict(unresolved_opcode_names=0, supported_descriptors=2), dict(tracerpt=None, verdict="reader_unavailable", native=None),

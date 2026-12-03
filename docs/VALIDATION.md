@@ -4894,6 +4894,55 @@ Both programs use the Windows ETW infrastructure. Authenticated producer
 provenance, heldout detection performance and host-wide safety or overhead
 remain open. [Acquisition and replay commands](BENCHMARK_CORPUS.md#compare-two-readers-on-a-saved-etl)
 
+## Two product builds reading the same ETL on 2026-12-03
+
+On Windows 11 x64 build 28000, two clean source exports were compiled as
+x64 Release with the same Visual Studio 2022 toolchain. The baseline predates
+the disk I/O capability probe. The candidate used the native source from
+`72a287a`. Each acquisition pinned both executable hashes, the installed
+Windows reader and one original ETL. Every pair ran the same capability probe.
+[Baseline source](https://github.com/kernullist/kn-live-dbg/commit/a4bc8dab2aa411d31a4622953841d45299135e9a) · [Candidate source](https://github.com/kernullist/kn-live-dbg/commit/72a287ad6f53e93f2c08a740c866661ed2512588)
+
+Two series each measured all ten pairs on the three complete inputs. On the
+CPU profile, both builds and Windows agreed on 179,474 records, including
+79,528 samples. On the scheduler trace they agreed on 877,318 records,
+18,556 samples and 168,474 context switches. The small control had 23
+records and zero events in the two registered families. The table gives
+median candidate-minus-baseline differences in milliseconds for each file.
+
+| Input | Pairs per series | First elapsed | Final elapsed | Final user CPU | Final kernel CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small control | 2 | +154.91395 | −7.6893 | 0 | 0 |
+| x64 CPU profile | 4 | +3.49795 | +14.3562 | −7.8125 | 0 |
+| Scheduler | 4 | +7.58855 | −187.8331 | +15.625 | +7.8125 |
+
+The candidate took longer in three of four scheduler pairs in the first
+series and in one of four in the final series. These observations cover
+complete process invocations on one host under its prevailing load and file
+cache conditions. [Recorded ETL family counts](#saved-etl-reader-comparison-on-2026-11-22)
+
+Each series retained eight further pairs without a timing difference. Two
+required disk I/O on the CPU trace. The baseline lacked that family and the
+candidate agreed with Windows on a positive count. Two used a clipped ETL
+with incomplete traversal. Two used a 1 ms deadline. Two used an invalid
+baseline executable that returned Windows launch error 216 while the candidate
+and Windows reader completed. Every attempt and the original reader evidence
+remained available on replay.
+
+The first independent check of the Windows summary stopped on extra spacing
+in its event-total label. Reading the label as separate words verified the
+original control package. A separate trial with 8.3 executable paths
+reproduced two image-name mismatches on valid binaries. Launching with the
+normalized paths after locking the originals preserved the image check and
+allowed both pairs to qualify. The Windows regression replayed those pairs
+after removing the input ETL copy. A second call to `GetProcessTimes` on
+each original process handle reproduced all four Windows time values for five
+processes, including the independent reader. [Acquisition and replay commands](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)
+
+Offline compatibility checks reproduced all 19 previously accepted reports
+byte for byte across the three existing package schemas. Another 18 inputs
+produced the same exit code and diagnostic as the prior evaluator.
+
 ## Compiled probe catalog on 2026-11-22
 
 The Release executable declared four probe contracts across 23 of its 61

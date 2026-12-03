@@ -365,9 +365,171 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
 
+class BuildComparisonTests(unittest.TestCase):
+    def acquisition(self, pairs=2):
+        import saved_etl_builds as builds
+        m = manifest()
+        pins = {r: pair.sha(r.encode()) for r in ("baseline", "candidate", "tracerpt")}
+        plan = builds.plan(PIN, m["config_sha256"], pairs, pins)
+        rows = []
+        for i, role in enumerate(plan["order"]):
+            row = copy.deepcopy(m["attempts"]["tracerpt" if role == "tracerpt" else "native"])
+            start = 1000*i + 11
+            length = (100, 104, 98, 101)[i % 4]
+            row.update(started_ns=str(start), ended_ns=str(start+length))
+            times = dict(pid=700+i, win32=0, created_100ns=str(20+i), exited_100ns=str(21+i), kernel_100ns="0", user_100ns=str(i))
+            rows.append(dict(role=role, binary_sha256=pins[role], reader=row, process_times=times))
+        m.update(schema=builds.SCHEMA, plan=plan, plan_sha256=pair.sha(pair.encoded(plan)), attempts=rows,
+                 tools={r: dict(before_sha256=p, after_sha256=p, expected_sha256=p) for r, p in pins.items()})
+        return m
+
+    def result(self, m, pins=None):
+        raw = pair.BUILD_MAGIC + frame(m)[8:]
+        return pair.replay(io.BytesIO(raw), pair.sha(raw), EVALUATOR["decode_document"], EVALUATOR["ratio"], build_pins=pins)
+
+    def test_alternating_order_signed_medians_and_counter_units(self):
+        m = self.acquisition()
+        report = self.result(m, [m["plan"]["binaries"][role] for role in ("baseline", "candidate")])
+        self.assertEqual([p["first"] for p in report["pairs"]], ["baseline", "candidate"])
+        self.assertEqual([p["candidate_minus_baseline_ns"]["elapsed"] for p in report["pairs"]], ["4", "-3"])
+        self.assertEqual(report["changes"]["elapsed"], dict(measured_pairs=2, longer=1, shorter=1, equal=0,
+                                                           median_ns=dict(numerator="1", denominator="2")))
+        self.assertEqual([p["candidate_minus_baseline_ns"]["user_cpu"] for p in report["pairs"]], ["100", "-100"])
+        self.assertEqual(report["changes"]["kernel_cpu"]["equal"], 2)
+        self.assertEqual(report["attempts"][0]["families"]["cpu_profile"]["verdict"], "agreed_observed")
+        self.assertEqual(self.result(self.acquisition(8))["compared_pairs"], 8)
+
+    def test_failures_stay_in_the_denominator(self):
+        for change in ("bad_count", "timeout", "image", "binary", "unavailable_cpu", "oracle_loss"):
+            with self.subTest(change=change):
+                m = self.acquisition()
+                first = m["attempts"][0]
+                if change == "bad_count":
+                    doc = native()
+                    doc["capabilities"][0]["record_evidence"]["decoded"] = 1
+                    first["reader"]["stdout"] = retained(pair.encoded(doc))
+                elif change == "timeout":
+                    first["reader"].update(state="timed_out", exit_code=None)
+                elif change == "image":
+                    first["reader"]["image_binding"]["status"] = "different_path"
+                elif change == "binary":
+                    m["tools"]["candidate"]["after_sha256"] = "0"*64
+                elif change == "unavailable_cpu":
+                    first["process_times"].update(win32=5, created_100ns=None, exited_100ns=None, kernel_100ns=None, user_100ns=None)
+                else:
+                    m["summary"] = retained(external(ROWS, loss=1))
+                result = self.result(m)
+                self.assertEqual(result["planned_pairs"], 2)
+                if change == "unavailable_cpu":
+                    self.assertEqual(result["compared_pairs"], 2)
+                    self.assertEqual(result["changes"]["user_cpu"]["measured_pairs"], 1)
+                    self.assertIsNone(result["pairs"][0]["candidate_minus_baseline_ns"]["kernel_cpu"])
+                else:
+                    self.assertEqual(result["compared_pairs"], 0 if change in ("binary", "oracle_loss") else 1)
+                    self.assertIsNone(result["pairs"][0]["candidate_minus_baseline_ns"])
+
+    def test_reject_reordered_overlapping_reused_or_unbound_attempts(self):
+        for change in ("swapped", "pin", "overlap", "lifetime", "plan", "missing", "same_builds", "framing"):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m = self.acquisition()
+                items = m["attempts"]
+                if change == "swapped":
+                    items[0], items[1] = items[1], items[0]
+                elif change == "pin":
+                    items[0]["binary_sha256"] = items[1]["binary_sha256"]
+                elif change == "overlap":
+                    items[1]["reader"]["started_ns"] = items[0]["reader"]["started_ns"]
+                elif change == "lifetime":
+                    items[1]["process_times"] = items[0]["process_times"]
+                elif change == "plan":
+                    m["plan"]["order"].reverse()
+                    m["plan_sha256"] = pair.sha(pair.encoded(m["plan"]))
+                elif change == "missing":
+                    items.pop()
+                elif change == "same_builds":
+                    m["tools"]["candidate"] = m["tools"]["baseline"]
+                else:
+                    replay(frame(m))
+                    continue
+                self.result(m)
+        m = self.acquisition()
+        with self.assertRaises(ValueError):
+            self.result(m, [m["plan"]["binaries"][r] for r in ("candidate", "baseline")])
+        legacy = frame(manifest())
+        with self.assertRaises(ValueError):
+            pair.replay(io.BytesIO(legacy), pair.sha(legacy), EVALUATOR["decode_document"], EVALUATOR["ratio"],
+                        build_pins=[m["plan"]["binaries"][r] for r in ("baseline", "candidate")])
+        for count in (0, 9):
+            with self.assertRaises(ValueError):
+                self.acquisition(count)
+
+    def test_separate_archive_bounds_and_truncated_output(self):
+        m = self.acquisition()
+        truncated = retained(b"x"*(pair.MIB+1))
+        for item in m["attempts"][:-1]:
+            item["reader"]["stdout"] = truncated
+        self.assertGreater(len(pair.encoded(m)), pair.MAX_METADATA)
+        result = self.result(m)
+        self.assertEqual(result["compared_pairs"], 0)
+        self.assertTrue(all(r["status"] == "retained_output_truncated" for r in result["attempts"][:-1]))
+        with self.assertRaises(ValueError):
+            replay(frame(m))
+        for magic, limit in ((pair.MAGIC, pair.MAX_METADATA), (pair.BUILD_MAGIC, pair.MAX_BUILD_METADATA)):
+            with self.assertRaises(ValueError):
+                replay(pair.HEADER.pack(magic, limit+1, 1))
+
+
 def file_pin(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def live_builds(args):
+    import ctypes
+    from ctypes import wintypes
+    paths = [args.baseline_exe[0], args.exe]
+    pins = [args.baseline_exe[1], args.exe_sha256]
+    paths = [Path(p).resolve(strict=True) for p in paths]
+    assert list(map(file_pin, paths)) == pins and pins[0] != pins[1] and file_pin(args.etl) == args.sha256
+    short_name = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    short_name.argtypes, short_name.restype = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD], wintypes.DWORD
+    short_paths = []
+    for p in paths:
+        buf = ctypes.create_unicode_buffer(32768)
+        n = short_name(str(p), buf, len(buf))
+        if 0 < n < len(buf):
+            short_paths.append(Path(buf.value))
+    spellings = [paths]
+    if len(short_paths) == 2 and short_paths != paths:
+        spellings.append(short_paths)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        source = folder/"original.etl"
+        shutil.copyfile(args.etl, source)
+        selections = []
+        for i, (baseline, candidate) in enumerate(spellings):
+            archive = folder/f"builds-{i}.knbench"
+            capture = invoke("capture-etl-comparison.py", "--etl", source, "--sha256", args.sha256,
+                             "--exe", candidate, "--exe-sha256", pins[1], "--baseline-exe", baseline, pins[0], "--output", archive)
+            assert capture.returncode == 0, capture.stderr
+            selection = ["--saved-etl-comparison", archive, "--sha256", file_pin(archive)]
+            assert selection[-1] == json.loads(capture.stdout)["package_sha256"]
+            selections.append(selection)
+        source.unlink()
+        for selection in selections:
+            result = invoke("evaluate-corpus.py", *selection, "--build-sha256", *pins)
+            assert result.returncode == 0, result.stderr
+            report = json.loads(result.stdout)
+            assert report["compared_pairs"] == report["planned_pairs"] == 2
+            for r in report["attempts"]:
+                assert r["image_binding"]["status"] == "matched" and r["counts"]["records"] == args.expected_records
+                assert r["process_times"]["win32"] == 0
+                if r["role"] != "tracerpt":
+                    assert r["counts"]["families"]["cpu_profile"]["decoded"] == args.expected_cpu
+                    assert r["counts"]["families"]["context_switch"]["decoded"] == args.expected_switches
+            wrong = invoke("evaluate-corpus.py", *selection, "--build-sha256", *reversed(pins))
+            assert wrong.returncode == 2 and not wrong.stdout
+    print("Two-build replay passed with", len(spellings), "verified path spelling(s) after removing the original ETL copy.")
 
 
 def live(args):
@@ -442,4 +604,11 @@ if __name__ == "__main__":
         for key in ("--expected-records", "--expected-cpu", "--expected-switches"):
             parser.add_argument(key, type=int, required=True)
         parser.add_argument("--expected-disk", type=int, help="exercise the registered three-family comparison")
-        live(parser.parse_args())
+        parser.add_argument("--baseline-exe", nargs=2, metavar=("EXE", "SHA256"), help="test both native builds on the same ETL")
+        args = parser.parse_args()
+        if args.baseline_exe:
+            if args.expected_disk is not None:
+                parser.error("--baseline-exe uses the two classic families for this regression")
+            live_builds(args)
+        else:
+            live(args)

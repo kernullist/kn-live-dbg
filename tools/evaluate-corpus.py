@@ -476,9 +476,13 @@ def main():
     parser.add_argument("--observer-key-sha256", help="require Windows I/O observations signed by a second pinned Ed25519 key")
     parser.add_argument("--verification-time", help="publisher metadata verification time in UTC, YYYYMMDDTHHMMSSZ")
     parser.add_argument("--sha256", "--s", help="expected SHA-256 retained from acquisition")
+    parser.add_argument("--build-sha256", nargs=2, metavar=("BASELINE_SHA", "CANDIDATE_SHA"),
+                        help="require both native build identities in that order in a saved ETL build comparison")
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
+    if args.build_sha256 is not None and args.saved_etl_comparison is None:
+        parser.error("--build-sha256 requires --saved-etl-comparison")
     if (args.collector_key_sha256 is None) != (args.capture_nonce is None):
         parser.error("--collector-key-sha256 and --capture-nonce belong together")
     if args.observer_key_sha256 is not None and args.collector_key_sha256 is None:
@@ -492,7 +496,7 @@ def main():
     if args.etl_reader_campaign and (args.sha256 is None or args.plan_sha256 is None or args.results is not None):
         parser.error("--etl-reader-campaign requires --sha256 and --plan-sha256")
     if args.saved_etl_comparison and (args.sha256 is None or args.results is not None or args.plan_sha256 is not None):
-        parser.error("--saved-etl-comparison requires only --sha256")
+        parser.error("--saved-etl-comparison requires --sha256 and accepts neither --results nor --plan-sha256")
     if args.write_archive and not (args.corpus and args.results and args.plan_sha256):
         parser.error("--write-archive requires --corpus, --results and the registered --plan-sha256")
     if (args.original or args.file_list is not None) and not args.write_archive:
@@ -520,7 +524,7 @@ def main():
                 require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "a regular comparison package is required")
                 if not outputs_safe(sys.argv[1:], stream):
                     return 2
-                report = replay(stream, args.sha256, decode_document, ratio)
+                report = replay(stream, args.sha256, decode_document, ratio, build_pins=args.build_sha256)
                 if not outputs_safe(sys.argv[1:], stream):
                     return 2
                 return write_result((json.dumps(report, indent=2, allow_nan=False) + "\n").encode("utf-8"))

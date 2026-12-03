@@ -66,6 +66,14 @@ class WindowsFiles:
             if process_handle is None:
                 self.close(handle)
 
+    def final_process_times(self, child):
+        times = [w.FILETIME() for _ in range(4)]
+        names = ("created_100ns", "exited_100ns", "kernel_100ns", "user_100ns")
+        if not self.process_times(int(child._handle), *(ctypes.byref(t) for t in times)):
+            return dict(pid=child.pid, win32=ctypes.get_last_error(), **dict.fromkeys(names))
+        return dict(pid=child.pid, win32=0, **{name: str(t.dwHighDateTime << 32 | t.dwLowDateTime)
+                                               for name, t in zip(names, times)})
+
     def image_binding(self, pid, pinned, *, process_handle=None):
         import msvcrt
         buf = ctypes.create_unicode_buffer(32768)
@@ -134,10 +142,10 @@ def reader_receipt(attempt):
     return result
 
 
-def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, pinned, *, capture_identity=False):
+def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, pinned, *, capture_identity=False, measure_process=False):
     with tempfile.TemporaryFile(dir=directory) as out, tempfile.TemporaryFile(dir=directory) as err:
         start = time.perf_counter_ns()
-        code = error = binding = identity = None
+        code = error = binding = identity = child = None
         try:
             child = subprocess.Popen([str(program), *arguments], executable=program, cwd=directory,
                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -146,7 +154,8 @@ def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, p
             state, error = "launch_error", getattr(exc, "winerror", None) or exc.errno
         else:
             try:
-                binding = files.image_binding(child.pid, pinned)
+                binding = (files.image_binding(child.pid, pinned, process_handle=int(child._handle)) if measure_process else
+                           files.image_binding(child.pid, pinned))
                 if capture_identity:
                     identity = files.process_identity(child.pid)
                 remaining = max(0, start + timeout_ms * 1_000_000 - time.perf_counter_ns())
@@ -161,6 +170,8 @@ def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, p
         end = time.perf_counter_ns()
         result = dict(state=state, exit_code=code, os_error=error, image_binding=binding, started_ns=str(start), ended_ns=str(end),
                       stdout=record_bytes(out, stdout_limit), stderr=record_bytes(err, DIAGNOSTIC))
+        if measure_process:
+            result["process_times"] = files.final_process_times(child) if child is not None else None
         if capture_identity:
             result["process_identity"] = identity
         return result
