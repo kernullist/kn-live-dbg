@@ -18,6 +18,36 @@ the locked TraceEvent dependency. Controls exercise damaged primary and nested s
 changed file data, unsigned inputs, incomplete tables, receipt replay and
 input/output aliases. [Command and output](COMMAND_REFERENCE.md#verify-the-embedded-signature-of-a-driver-reference)
 
+On 2026-12-04 (KST), Windows 11 build 28000.3501 and Windows Server
+2025 build 26100 ran the x64 Release reader from `358b27e`. Both hosts
+produced the same v8 source evidence SHA-256 for each of five reference
+files. All four driver signatures verified. They shared the signer common
+name `Microsoft Windows` across three distinct certificate SHA-256 values. The
+two `disk.sys` files still differed from their respective ETL records in
+checksum and version. The `partmgr.sys` and `volmgr.sys` files matched all
+six recorded fields. The unrelated Dia2Lib reference had a SHA-1 primary
+signature and a SHA-256 nested signature. Each used a different certificate
+with the common name `Microsoft Corporation`. [Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47165541987)
+
+Both hosts returned partial reports for all four changes to test copies.
+
+| Change | Signed image digest matched the file | CMS signature verified |
+| --- | --- | --- |
+| File description changed | No | Yes |
+| Primary signature damaged | Yes | No |
+| Signed image digest changed | No | No |
+| Nested signature damaged | Yes for both messages | Yes for the primary, no for the nested signer |
+
+Both hosts also checked an unsigned file, ten certificate table boundary
+cases, seven incorrect input pins and 28 attempts to redirect output to
+an input. The hard-link tests use private copies, which lets the fixtures
+and temporary directory reside on different volumes. Windows 11 reproduced
+the preceding reader's v1 through v7 output on the tested inputs. A request
+with seven genuine input files preserved the recorded boot, kernel, CPU,
+CI policy, WHQL and driver evidence. The command example replayed the
+same partial report in PowerShell 5.1 and 7. Certificate chain trust,
+trusted timestamps and the signer at capture time remain unmeasured.
+
 ## Individual driver versions in saved ETLs
 
 `tools/test-etl-driver-metadata.py` compares original loader and merge rows
