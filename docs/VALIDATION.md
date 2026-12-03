@@ -60,6 +60,18 @@ start with HRESULT 0x80070005. The local check exercised the file
 workloads and the interval controls. A pinned invalid ETL produced a
 reproducible unavailable-reader receipt.
 
+## Competing explanations for kernel pool lifetimes
+
+The controlled intervals include two groups with identical per-round
+allocation totals, outstanding bytes and free totals. Swapping the frees
+of two equally sized birth cohorts changes which steady round supplies
+the observed late releases. The checks also cover coincident intervals,
+different enumeration orders, warmup-only allocations and steady
+allocations without a recorded free. On Windows 11 build 28000 the
+non-elevated test exercised these controls and reproduced an archived
+unavailable-reader report with the original adapter.
+[Diagnosis procedure](COMMAND_REFERENCE.md#compare-explanations-for-a-kernel-pool-allocation-group) · [Interval controls](../tools/test_pool_diagnosis.py)
+
 ## Mutex ownership changes on Windows
 
 On Windows build 28000 the x64 Release controller observed one named

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import etl_traceprocessor as sdk
 from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
 from owned_module_benchmark import check, encoded, publish_new, sha
+from pool_lifetime_diagnosis import diagnose
 from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
 
 
@@ -23,6 +24,9 @@ def analyze(args):
     check(activity.int and str(activity) == args.activity.lower(), "expected a nonzero activity GUID")
     minimums = (args.min_steady_ms, args.min_followup_ms)
     check(all(1 <= value <= 2**31-1 for value in minimums), "invalid minimum observation time")
+    group_index = args.diagnose_group
+    detailed = group_index is not None
+    check(not detailed or 0 <= group_index < 256, "group index must be between 0 and 255")
     files = WindowsFiles()
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         held = set()
@@ -35,8 +39,10 @@ def analyze(args):
             files.parents(stack, output.parent, held)
             check(not os.path.lexists(output), "choose a new report")
         exe, image, adapter = sdk.admit(args.adapter, Path(temp), files, stack, held, pool=True)
-        attempt = run_reader(exe, [str(path), source_pin, str(activity), *map(str, minimums)],
-                             Path(temp), 120000, MIB, files, image)
+        arguments = [str(path), source_pin, str(activity), *map(str, minimums)]
+        if detailed:
+            arguments.append(str(group_index))
+        attempt = run_reader(exe, arguments, Path(temp), 120000, MIB, files, image)
         receipt = reader_receipt(attempt)
         rows = None
         if (receipt["state"] == "exited" and receipt["exit_code"] == 0 and
@@ -44,21 +50,28 @@ def analyze(args):
             raw, whole = original(attempt["stdout"], MIB)
             check(whole, "pool projection exceeds byte limit")
             rows = json.loads(raw)
-            check(rows["schema"] == "kn.pool_lifetime_rows.v1" and rows["source_sha256"] == source_pin and
+            row_schema = "kn.pool_lifetime_diagnosis_rows.v1" if detailed else "kn.pool_lifetime_rows.v1"
+            check(rows["schema"] == row_schema and rows["source_sha256"] == source_pin and
                   rows["activity_id"] == str(activity) and (rows["min_steady_ms"], rows["min_followup_ms"]) == minimums and
                   rows["status"] in ("partial", "measured") and (rows["reason"] is None) == (rows["status"] == "measured"),
                   "pool projection does not match the request")
             sdk.verify_modules(rows["loaded_processing_modules"], ("Events", "Memory", "Processes", "Processing"))
+            if detailed:
+                check(type(rows["group_index"]) is int and rows["group_index"] == group_index,
+                      "pool diagnosis group differs from the request")
         status = rows["status"] if rows is not None else "reader_unavailable"
         report = dict(schema="kn.pool_lifetime_study.v1", source_sha256=source_pin, activity_id=str(activity),
                       min_steady_ms=minimums[0], min_followup_ms=minimums[1], adapter=adapter, reader=receipt,
                       status=status, pool_projection=rows)
+        if detailed:
+            report.update(schema="kn.pool_lifetime_diagnosis.v1", group_index=group_index, diagnosis=diagnose(rows))
         data = encoded(report)
         pin = sha(data)
         if args.output:
             check(publish_new(output, lambda f: f.write(data)) == pin, "published pool report differs")
         verification = "written" if args.output else "matched" if expected == pin else "mismatch"
-    result = dict(schema="kn.pool_lifetime_receipt.v1", status=status, report_sha256=pin, verification=verification)
+    receipt_schema = "kn.pool_lifetime_diagnosis_receipt.v1" if detailed else "kn.pool_lifetime_receipt.v1"
+    result = dict(schema=receipt_schema, status=status, report_sha256=pin, verification=verification)
     return result, int(status != "measured" or verification == "mismatch")
 
 
@@ -72,6 +85,8 @@ def main():
     parser.add_argument("--adapter", nargs=2, required=True, metavar=("ZIP", "SHA256"))
     parser.add_argument("--min-steady-ms", type=int, required=True)
     parser.add_argument("--min-followup-ms", type=int, required=True)
+    parser.add_argument("--diagnose-group", type=int, metavar="INDEX",
+                        help="compare explanations for one zero-based group in this activity's pool study")
     dest = parser.add_mutually_exclusive_group(required=True)
     dest.add_argument("--output")
     dest.add_argument("--check-report", metavar="SHA256")

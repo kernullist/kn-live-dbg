@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Web.Script.Serialization;
 
 internal static class PoolWindowTest
 {
@@ -28,8 +29,20 @@ internal static class PoolWindowTest
         return (T)row.GetType().GetProperty(name).GetValue(row, null);
     }
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.SequenceEqual(new[] { "--project-diagnosis" }))
+        {
+            var json = new JavaScriptSerializer();
+            var work = Window().ConvertCuts(t => t * 1000000);
+            var cohort = new PoolCohorts(work, true);
+            foreach (var life in json.Deserialize<long?[][]>(Console.In.ReadToEnd()))
+                cohort.Record(life[0].Value * 1000000, life[1] * 1000000, life[2].Value);
+            Console.WriteLine(json.Serialize(new { selected_group = cohort.Report("Test", 0, true),
+                releases_by_birth_round = cohort.ReleasesByBirthRound() }));
+            return;
+        }
+        Check(args.Length == 0);
         var w = Window();
         Check(w.Coverage(1000, 30, 10) == null && w.Coverage(1000, 31, 10) == "steady_window_too_short");
         Check(w.Coverage(1000, 30, 11) == "followup_too_short" && w.AtBoundary(30));

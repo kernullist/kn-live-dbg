@@ -24,6 +24,7 @@ from owned_module_benchmark import check
 from etl_reader_process import WindowsFiles
 import etl_traceprocessor as sdk
 from saved_etl_comparison import outputs_safe
+from test_pool_diagnosis import check_original, controlled_cases, guide_check
 
 PROFILE = HERE/"TraceProcessorPool"/"PoolWorkload.wprp"
 PROVIDER = uuid.UUID("5e4181bc-8b62-4dfc-aebb-d598a186fa0a")
@@ -178,9 +179,11 @@ def record(root, wpr, activities, denied):
     return source, actors
 
 
-def study(root, source, activity, adapter, label, steady=100, followup=75):
+def study(root, source, activity, adapter, label, steady=100, followup=75, group=None):
     args = [*PYTHON, HERE/"measure-pool-lifetimes.py", "--etl", source, "--sha256", pin(source), "--activity", str(activity),
             "--adapter", adapter, pin(adapter), "--min-steady-ms", str(steady), "--min-followup-ms", str(followup)]
+    if group is not None:
+        args.extend(["--diagnose-group", str(group)])
     target = root/(label+".json")
     receipt = json.loads(run([*args, "--output", target], (0, 1)))
     check(receipt["report_sha256"] == pin(target), "pool report pin mismatch")
@@ -189,7 +192,8 @@ def study(root, source, activity, adapter, label, steady=100, followup=75):
     return report, args, receipt
 
 
-def oracle_check(compiler, source, adapter, projections):
+def oracle_check(compiler, source, adapter, projections, diagnoses):
+    outcomes = {}
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         image, _, _ = sdk.admit((adapter, pin(adapter)), Path(temp), WindowsFiles(), stack, set(), pool=True)
         folder = image.parent
@@ -198,11 +202,13 @@ def oracle_check(compiler, source, adapter, projections):
         run([compiler, "/nologo", "/warnaserror", "/target:exe", "/platform:x64", "/out:"+str(oracle),
              "/r:System.Web.Extensions.dll", *("/r:"+str(p) for p in references), HERE/"TraceProcessorPool/PoolRowOracle.cs"])
         shutil.copyfile(str(image)+".config", str(oracle)+".config")
-        for projection in projections:
+        for mode, projection in projections.items():
             w = projection["work_window"]
             times = [w["begin_qpc"], *w["round_end_qpc"], w["cleanup_complete_qpc"], w["observation_end_qpc"]]
-            data = json.loads(run([oracle, source, str(w["process_id"]), str(w["thread_id"]), ",".join(map(str, times))]))
-            check(data["schema"] == "kn.pool_lifetime_oracle.v1" and
+            report = diagnoses[mode]
+            data = json.loads(run([oracle, source, str(w["process_id"]), str(w["thread_id"]), ",".join(map(str, times)),
+                                   str(report["group_index"])]))
+            check(data["schema"] == "kn.pool_lifetime_diagnosis_oracle.v1" and
                   data["times"] == [w["begin_ns"], *w["round_end_ns"], w["cleanup_complete_ns"], w["observation_end_ns"]],
                   "original counter conversion differs")
             indexed = {(r["tag"], r["pool_type"]):r for r in data["sums"]}
@@ -218,23 +224,62 @@ def oracle_check(compiler, source, adapter, projections):
                        ("freed_during_followup","followup"), ("freed_later_in_trace","late"), ("no_observed_free","open")):
                     value = group[report_field]
                     check([value["count"], value["bytes"]] == raw[source_field], "original release totals differ")
+            selected, = data["diagnosed"]
+            outcomes[mode] = check_original(report, projection, indexed[selected["tag"], selected["pool_type"]], selected)
+            print(mode, "diagnosis group", report["group_index"], "of", len(groups), "steady late/censored", *outcomes[mode],
+                  "states", [h["state"] for h in report["diagnosis"]["hypotheses"]], flush=True)
+    return outcomes
 
 
-def exercise(root, adapter, denied):
+def reference_check(root, reference, source, activity, args, label, candidate):
+    directory, archive = reference
+    settings = list(args[4:])
+    position = settings.index("--adapter") + 1
+    settings[position:position+2] = [archive, pin(archive)]
+    outputs = []
+    for tools in (directory, HERE):
+        cmd = [*PYTHON, tools/"measure-pool-lifetimes.py", *settings]
+        file = root/f"v1-{label}-{len(outputs)}.json"
+        receipt = run([*cmd, "--output", file], (0, 1))
+        replay = run([*cmd, "--check-report", pin(file)], (0, 1))
+        outputs.append((file.read_bytes(), receipt, replay))
+    check(outputs[0] == outputs[1], "v1 report, writing receipt or replay changed")
+    prior = json.loads(outputs[0][0])
+    check(prior["source_sha256"] == pin(source) and prior["activity_id"] == str(activity) and
+          prior["pool_projection"] == candidate["pool_projection"] and prior["status"] == candidate["status"],
+          "candidate adapter changed the v1 projection")
+    print(label, "published v1 report and both receipts byte-identical; candidate reader projection matched", flush=True)
+
+
+def diagnosis_index(mode, groups):
+    def weight(group):
+        if mode == "late":
+            return (group["freed_later_in_trace"]["count"] - group["warmup_still_live_at_last_round"]["count"],
+                    group["freed_later_in_trace"]["bytes"])
+        if mode == "retained":
+            return (group["finding"] == "repeated_retention_candidate", sum(v["bytes"] for v in group["no_observed_free_by_birth_round"][1:]))
+        if mode == "cache":
+            return group["finding"] == "warmup_plateau", group["warmup_still_live_at_last_round"]["bytes"]
+        return group["finding"] == "all_observed_freed", group["freed_by_last_round"]["bytes"]
+    return max(range(len(groups)), key=lambda i: weight(groups[i]))
+
+
+def exercise(root, adapter, denied, reference):
     system = Path(os.environ["SystemRoot"])
     compiler = system/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     tests = root/"pool-tests.exe"
-    run([compiler, "/nologo", "/warnaserror", "/target:exe", "/out:"+str(tests),
+    run([compiler, "/nologo", "/warnaserror", "/target:exe", "/r:System.Web.Extensions.dll", "/out:"+str(tests),
          HERE/"TraceProcessorPool/PoolWindow.cs", HERE/"TraceProcessorPool/PoolWindowTest.cs"])
     print(run([tests]).decode("ascii").strip(), flush=True)
+    controlled_cases(tests)
     activities = {mode:uuid.uuid4() for mode in MODES}
     source, actors = record(root, system/"System32/wpr.exe", activities, denied)
     if denied:
         check(not source.exists(), "denied WPR start produced a trace")
-        oracle_check(compiler, source, adapter, [])
+        oracle_check(compiler, source, adapter, {}, {})
     else:
         print("Original WPR pool ETL bytes", source.stat().st_size, flush=True)
-        eligible = {}
+        eligible, diagnoses = {}, {}
         for mode in MODES:
             report, args, receipt = study(root, source, activities[mode], adapter, mode)
             projection = report["pool_projection"]
@@ -252,6 +297,8 @@ def exercise(root, adapter, denied):
             if mode == "retained":
                 check(json.loads(run([*args, "--check-report", receipt["report_sha256"]]))["verification"] == "matched",
                       "same original did not reproduce")
+            if reference and mode in ("retained", "incomplete"):
+                reference_check(root, reference, source, activities[mode], args, mode, report)
         for mode, projection in eligible.items():
             counts = projection["pool_row_counts"]
             check(sum(v for k,v in counts.items() if k != "total") == counts["total"] and
@@ -265,7 +312,15 @@ def exercise(root, adapter, denied):
             groups = projection["pool_groups"]
             print(mode, "findings", sorted({g["finding"] for g in groups}), "later frees", sum(g["freed_later_in_trace"]["count"] for g in groups),
                   "without observed free", sum(g["no_observed_free"]["count"] for g in groups), flush=True)
-        oracle_check(compiler, source, adapter, eligible.values())
+            index = diagnosis_index(mode, groups)
+            report, cmd, receipt = study(root, source, activities[mode], adapter, "diagnose-"+mode, group=index)
+            check(receipt["schema"] == "kn.pool_lifetime_diagnosis_receipt.v1" and
+                  json.loads(run([*cmd, "--check-report", receipt["report_sha256"]]))["verification"] == "matched",
+                  "same ETL did not reproduce its diagnosis")
+            diagnoses[mode] = report
+        outcomes = oracle_check(compiler, source, adapter, eligible, diagnoses)
+        check(outcomes["late"][0] > 0 and outcomes["retained"][1] > 0, "original steady cohorts did not exercise late and censored lifetimes")
+        guide_check(root, source, activities["retained"], adapter, root/"retained.json", "measured")
         print("All per-round counts and bytes and all five free outcomes match a direct SDK table query for four workers.", flush=True)
         late = sum(g["freed_later_in_trace"]["bytes"] for g in eligible["late"]["pool_groups"])
         retained = sum(g["no_observed_free"]["bytes"] for g in eligible["retained"]["pool_groups"])
@@ -287,6 +342,14 @@ def exercise(root, adapter, denied):
         lost = study(root, altered, activities["retained"], adapter, "declared-loss")[0]["pool_projection"]
         check(lost is not None and lost["reason"] == "trace_loss" and lost["lost_events"] >= 1 and not lost["pool_groups"],
               "a source with declared event loss contributed a pool finding")
+        for label, etl, activity, index, followup, reason in (
+                ("lost", altered, activities["retained"], 0, 75, "trace_loss"),
+                ("short", source, activities["retained"], 0, 60000, "followup_too_short"),
+                ("unknown-group", source, activities["cache"], len(eligible["cache"]["pool_groups"]), 75, "group_not_observed"),
+                ("wrong-actor", source, activities["mixed_actor"], 0, 75, "marker_actor_changed")):
+            report = study(root, etl, activity, adapter, "diagnose-"+label, group=index, followup=followup)[0]
+            check(report["status"] == "partial" and report["diagnosis"]["reason"] == reason and
+                  not report["diagnosis"]["facts"] and not report["diagnosis"]["hypotheses"], "partial source supplied a claim")
 
     # A pinned ordinary file is admissible to the wrapper but cannot yield a measured ETL.
     invalid = root/"invalid.etl"
@@ -295,6 +358,22 @@ def exercise(root, adapter, denied):
     check(failed["status"] == "reader_unavailable" and failed["pool_projection"] is None, "invalid ETL produced a measurement")
     check(json.loads(run([*command, "--check-report", receipt["report_sha256"]], (1,)))["verification"] == "matched",
           "failed reader receipt did not reproduce")
+    if reference:
+        reference_check(root, reference, invalid, activities["cache"], command, "invalid", failed)
+        old_report = study(root, invalid, activities["cache"], reference[1], "unsupported-diagnosis", group=0)[0]
+        check(old_report["status"] == "reader_unavailable" and old_report["reader"]["exit_code"] == 2 and
+              not old_report["diagnosis"]["hypotheses"], "v1 adapter appeared to support diagnosis")
+    if denied:
+        guide_check(root, invalid, activities["cache"], adapter, root/"invalid.json", "reader_unavailable")
+    invalid_detail, detail_cmd, detail_receipt = study(root, invalid, activities["cache"], adapter, "invalid-diagnosis", group=0)
+    check(invalid_detail["diagnosis"]["reason"] == "reader_unavailable" and not invalid_detail["diagnosis"]["hypotheses"] and
+          json.loads(run([*detail_cmd, "--check-report", detail_receipt["report_sha256"]], (1,)))["verification"] == "matched",
+          "unavailable diagnosis changed on replay")
+    check(json.loads(run([*detail_cmd, "--check-report", "0"*64], (1,)))["verification"] == "mismatch", "bad digest matched")
+    for invalid_index in ("-1", "256"):
+        rejected = root/("group-" + invalid_index + ".json")
+        run([*command, "--diagnose-group", invalid_index, "--output", rejected], (2,))
+        check(not rejected.exists(), "invalid index published a diagnosis")
     wrong = list(command)
     wrong[wrong.index("--sha256")+1] = "0"*64
     destination = root/"invalid-pin.json"
@@ -310,15 +389,17 @@ def main():
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--expect-denied", action="store_true")
     parser.add_argument("--keep", type=Path, help="retain private originals in a new directory")
+    parser.add_argument("--v1-reference", nargs=2, type=Path, metavar=("TOOLS", "ZIP"), help="verify reports from the published v1 reader")
     args = parser.parse_args()
     adapter = args.adapter.resolve(strict=True)
+    reference = [p.resolve(strict=True) for p in args.v1_reference] if args.v1_reference else None
     if args.keep:
         folder = args.keep.absolute()
         folder.mkdir()
-        exercise(folder, adapter, args.expect_denied)
+        exercise(folder, adapter, args.expect_denied, reference)
     else:
         with tempfile.TemporaryDirectory() as temp:
-            exercise(Path(temp), adapter, args.expect_denied)
+            exercise(Path(temp), adapter, args.expect_denied, reference)
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ internal static class TraceProcessorPool
     }
 
     private static string Summarize(IReadOnlyList<IPoolAllocationInterval> rows, PoolWindow w, Actor actor,
-                                    Dictionary<string, object> result, string coverage)
+                                    Dictionary<string, object> result, string coverage, int? diagnosisGroup)
     {
         var groups = new Dictionary<Tuple<string,int>, PoolCohorts>();
         int noBirth = 0, outside = 0, different = 0, unattributed = 0, unusable = 0, selected = 0;
@@ -100,7 +100,7 @@ internal static class TraceProcessorPool
             if (!groups.TryGetValue(key, out group))
             {
                 if (groups.Count == MaxGroups) return "group_limit";
-                groups.Add(key, group = new PoolCohorts(w));
+                groups.Add(key, group = new PoolCohorts(w, diagnosisGroup.HasValue));
             }
             group.Record(born.Value, free, size);
             if (row.AllocateTimestamp.Value.IsPartial) ++relativeBirth;
@@ -113,16 +113,28 @@ internal static class TraceProcessorPool
         };
         result["pool_clock_rows"] = new { absent_birth_timestamp = absentBirth, selected_birth_relative_only = relativeBirth,
             selected_free_relative_only = relativeFree };
-        // Bound the three per-round arrays before serializing the entire projection.
-        if (groups.Count * w.Cuts.Count > 4096) return "projection_limit";
         string reason = coverage ?? (unusable > 0 ? "incomplete_target_intervals" :
                         selected == 0 ? "no_qualified_thread_allocations" : null);
-        result["pool_groups"] = groups.OrderBy(x => x.Key.Item1, StringComparer.Ordinal).ThenBy(x => x.Key.Item2)
-            .Select(x => x.Value.Report(x.Key.Item1, x.Key.Item2, reason == null)).ToList();
+        var ordered = groups.OrderBy(x => x.Key.Item1, StringComparer.Ordinal).ThenBy(x => x.Key.Item2);
+        if (diagnosisGroup.HasValue)
+        {
+            result["group_count"] = groups.Count;
+            if (reason != null) return reason;
+            if (diagnosisGroup.Value >= groups.Count) return "group_not_observed";
+            var group = ordered.ElementAt(diagnosisGroup.Value);
+            result["selected_group"] = group.Value.Report(group.Key.Item1, group.Key.Item2, true);
+            result["releases_by_birth_round"] = group.Value.ReleasesByBirthRound();
+        }
+        else
+        {
+            // Bound the three per-round arrays before serializing the entire study.
+            if (groups.Count * w.Cuts.Count > 4096) return "projection_limit";
+            result["pool_groups"] = ordered.Select(x => x.Value.Report(x.Key.Item1, x.Key.Item2, reason == null)).ToList();
+        }
         return reason;
     }
 
-    private static string Analyze(string path, Guid activity, int steadyMs, int followupMs, Dictionary<string, object> result)
+    private static string Analyze(string path, Guid activity, int steadyMs, int followupMs, int? diagnosisGroup, Dictionary<string, object> result)
     {
         string toolkit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wpt");
         var settings = new TraceProcessorSettings { ToolkitPath = toolkit, CatalogPath = Path.Combine(toolkit, "Catalog"),
@@ -168,17 +180,20 @@ internal static class TraceProcessorPool
                 clock_reference_ns = clock.GetRelativeTimestamp(clock.ReferenceValue).Nanoseconds,
                 begin_ns = relative.Begin, round_end_ns = relative.Cuts, cleanup_complete_ns = relative.CleanupComplete,
                 observation_end_ns = relative.End };
-            return Summarize(pool.Result.Intervals, relative, actor, result, relative.Coverage(1000000000L, steadyMs, followupMs));
+            return Summarize(pool.Result.Intervals, relative, actor, result, relative.Coverage(1000000000L, steadyMs, followupMs), diagnosisGroup);
         }
     }
 
     private static int Main(string[] args)
     {
         Guid activity;
-        int steadyMs, followupMs;
-        if (args.Length != 5 || !Guid.TryParseExact(args[2], "D", out activity) || activity == Guid.Empty ||
+        int steadyMs, followupMs, groupIndex = 0;
+        if ((args.Length != 5 && args.Length != 6) || !Guid.TryParseExact(args[2], "D", out activity) || activity == Guid.Empty ||
             !Int32.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out steadyMs) || steadyMs <= 0 ||
-            !Int32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out followupMs) || followupMs <= 0) return 2;
+            !Int32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out followupMs) || followupMs <= 0 ||
+            (args.Length == 6 && (!Int32.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out groupIndex) ||
+                                   groupIndex < 0 || groupIndex >= MaxGroups))) return 2;
+        int? diagnosisGroup = args.Length == 6 ? (int?)groupIndex : null;
         try
         {
             using (var source = new FileStream(args[0], FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -188,11 +203,19 @@ internal static class TraceProcessorPool
                 string pin = BitConverter.ToString(sha.ComputeHash(source)).Replace("-", "").ToLowerInvariant();
                 if (pin != args[1]) return 2;
                 var result = new Dictionary<string, object> {
-                    { "schema", "kn.pool_lifetime_rows.v1" }, { "source_sha256", pin }, { "activity_id", activity },
-                    { "min_steady_ms", steadyMs }, { "min_followup_ms", followupMs }, { "selected_marker_rows", 0 },
-                    { "pool_groups", new object[0] }
+                    { "schema", diagnosisGroup.HasValue ? "kn.pool_lifetime_diagnosis_rows.v1" : "kn.pool_lifetime_rows.v1" },
+                    { "source_sha256", pin }, { "activity_id", activity }, { "min_steady_ms", steadyMs },
+                    { "min_followup_ms", followupMs }, { "selected_marker_rows", 0 }
                 };
-                string reason = Analyze(args[0], activity, steadyMs, followupMs, result);
+                if (diagnosisGroup.HasValue)
+                {
+                    result["group_index"] = groupIndex;
+                    result["group_count"] = null;
+                    result["selected_group"] = null;
+                    result["releases_by_birth_round"] = null;
+                }
+                else result["pool_groups"] = new object[0];
+                string reason = Analyze(args[0], activity, steadyMs, followupMs, diagnosisGroup, result);
                 result["status"] = reason == null ? "measured" : "partial";
                 result["reason"] = reason;
                 Console.WriteLine(new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }.Serialize(result));

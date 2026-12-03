@@ -86,18 +86,58 @@ internal sealed class PoolTotal
     internal void Add(long size) { checked { ++count; bytes += size; } }
 }
 
+internal sealed class PoolIntervalExample
+{
+    public long birth_ns { get; private set; }
+    public long? free_ns { get; private set; }
+    public long bytes { get; private set; }
+    public int matching_rows { get; internal set; }
+
+    internal PoolIntervalExample(long birth, long? free, long size)
+    {
+        birth_ns = birth; free_ns = free; bytes = size; matching_rows = 1;
+    }
+
+    internal int Compare(long birth, long? free, long size)
+    {
+        int order = birth_ns.CompareTo(birth);
+        if (order == 0) order = Nullable.Compare(free_ns, free);
+        return order == 0 ? bytes.CompareTo(size) : order;
+    }
+}
+
+internal sealed class PoolReleaseCell
+{
+    public PoolTotal total { get; private set; }
+    public PoolIntervalExample example { get; private set; }
+
+    internal PoolReleaseCell() { total = new PoolTotal(); }
+
+    internal void Record(long birth, long? free, long size)
+    {
+        total.Add(size);
+        int order = example == null ? 1 : example.Compare(birth, free, size);
+        if (order > 0) example = new PoolIntervalExample(birth, free, size);
+        else if (order == 0) ++example.matching_rows;
+    }
+}
+
 internal sealed class PoolCohorts
 {
+    private const int ByLastRound = 0, DuringCleanup = 1, DuringFollowup = 2, LaterInTrace = 3, NoObservedFree = 4;
+    private static readonly string[] Outcomes = { "freed_by_last_round", "freed_during_cleanup",
+        "freed_during_followup", "freed_later_in_trace", "no_observed_free" };
     private readonly PoolWindow window;
     private readonly PoolTotal[] issued, live, stillOpen;
     private readonly PoolTotal warmAtLast = new PoolTotal();
-    private readonly PoolTotal releasedByLast = new PoolTotal(), inCleanup = new PoolTotal(),
-        inFollowup = new PoolTotal(), afterEnd = new PoolTotal(), noFree = new PoolTotal();
+    private readonly PoolTotal[] releases = Outcomes.Select(name => new PoolTotal()).ToArray();
+    private readonly PoolReleaseCell[,] releaseByBirth;
 
-    internal PoolCohorts(PoolWindow source)
+    internal PoolCohorts(PoolWindow source, bool diagnose = false)
     {
         window = source;
         issued = Totals(); live = Totals(); stillOpen = Totals();
+        if (diagnose) releaseByBirth = new PoolReleaseCell[live.Length, Outcomes.Length];
     }
 
     private PoolTotal[] Totals()
@@ -114,15 +154,32 @@ internal sealed class PoolCohorts
             live[i].Add(size);
         long last = window.Cuts.Last();
         if (cohort == 0 && (!free.HasValue || free.Value > last)) warmAtLast.Add(size);
-        if (!free.HasValue)
+        int outcome;
+        if (!free.HasValue) { stillOpen[cohort].Add(size); outcome = NoObservedFree; }
+        else if (free.Value < last) outcome = ByLastRound;
+        else if (free.Value < window.CleanupComplete) outcome = DuringCleanup;
+        else if (free.Value < window.End) outcome = DuringFollowup;
+        else outcome = LaterInTrace;
+        releases[outcome].Add(size);
+        if (releaseByBirth != null)
         {
-            stillOpen[cohort].Add(size);
-            noFree.Add(size);
+            var cell = releaseByBirth[cohort, outcome];
+            if (cell == null) releaseByBirth[cohort, outcome] = cell = new PoolReleaseCell();
+            cell.Record(birth, free, size);
         }
-        else if (free.Value < last) releasedByLast.Add(size);
-        else if (free.Value < window.CleanupComplete) inCleanup.Add(size);
-        else if (free.Value < window.End) inFollowup.Add(size);
-        else afterEnd.Add(size);
+    }
+
+    internal List<Dictionary<string, PoolReleaseCell>> ReleasesByBirthRound()
+    {
+        var rounds = new List<Dictionary<string, PoolReleaseCell>>();
+        for (int round = 0; round < live.Length; ++round)
+        {
+            var cells = new Dictionary<string, PoolReleaseCell>();
+            for (int i = 0; i < Outcomes.Length; ++i)
+                cells.Add(Outcomes[i], releaseByBirth[round, i] ?? new PoolReleaseCell());
+            rounds.Add(cells);
+        }
+        return rounds;
     }
 
     internal object Report(string tag, int type, bool qualified)
@@ -135,12 +192,13 @@ internal sealed class PoolCohorts
         if (!qualified) finding = "insufficient_coverage";
         else if (increasing) finding = "repeated_retention_candidate";
         else if (plateau) finding = "warmup_plateau";
-        else if (noFree.count == 0) finding = "all_observed_freed";
+        else if (releases[NoObservedFree].count == 0) finding = "all_observed_freed";
         return new {
             tag, pool_type = type, finding, born_by_round = issued, outstanding_at_round_end = live,
             no_observed_free_by_birth_round = stillOpen, warmup_still_live_at_last_round = warmAtLast,
-            freed_by_last_round = releasedByLast, freed_during_cleanup = inCleanup,
-            freed_during_followup = inFollowup, freed_later_in_trace = afterEnd, no_observed_free = noFree
+            freed_by_last_round = releases[ByLastRound], freed_during_cleanup = releases[DuringCleanup],
+            freed_during_followup = releases[DuringFollowup], freed_later_in_trace = releases[LaterInTrace],
+            no_observed_free = releases[NoObservedFree]
         };
     }
 }

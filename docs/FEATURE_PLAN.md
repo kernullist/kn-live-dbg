@@ -279,6 +279,12 @@ work on an identified thread, measures surviving allocations from each
 round, and checks for frees after cleanup. The result records the observed
 duration and any missing evidence. [Kernel pool lifetimes](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work)
 
+For an individual tag and pool type, P13 compares repeated retention,
+warmup and delayed release. Each supporting or contrary fact cites the
+selected group's original observation. The report records the ownership
+and behavioral evidence still needed for causal attribution.
+[Pool diagnosis](COMMAND_REFERENCE.md#compare-explanations-for-a-kernel-pool-allocation-group)
+
 ## Open engineering work
 
 ## Kernel investigation platform

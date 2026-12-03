@@ -2701,6 +2701,50 @@ report digest matched. Code 1 covers partial evidence, an unavailable reader
 or a digest mismatch. Code 2 indicates an input or publication failure.
 The ETL and reports are private. [File-work validation](VALIDATION.md#kernel-pool-lifetimes-across-repeated-file-work)
 
+### Compare explanations for a kernel pool allocation group
+
+Use the original ETL, activity, adapter and durations from the pool study.
+Each index selects one tag and raw pool type in that study's order. The
+diagnosis reads the original intervals again. The following example uses
+`$report` and `$query` from the preceding command and inspects index 0.
+
+```powershell
+$study = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+$i = 0
+foreach ($group in $study.pool_projection.pool_groups) {
+    [pscustomobject]@{ Index = $i; Tag = $group.tag; PoolType = $group.pool_type; Finding = $group.finding }
+    $i++
+}
+$groupIndex = 0
+$detailArgs = $query + @('--diagnose-group', [string]$groupIndex)
+$detailFile = Join-Path '.build' ('pool-diagnosis-' + [guid]::NewGuid().ToString('N') + '.json')
+$detailReceipt = python -I -B tools/measure-pool-lifetimes.py @detailArgs --output $detailFile | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Pool diagnosis input rejected' }
+$detail = Get-Content -LiteralPath $detailFile -Raw | ConvertFrom-Json
+$detail.diagnosis.hypotheses | Format-Table candidate, state, next_observation -Wrap
+python -I -B tools/measure-pool-lifetimes.py @detailArgs --check-report $detailReceipt.report_sha256
+```
+
+Follow a hypothesis's `supporting_facts`, `counterevidence` and
+`unresolved_facts` indices into `diagnosis.facts`. The JSON pointers in
+each fact lead to the original projection in the same report. Round 0 is
+warmup. For each birth round, `releases_by_birth_round` gives the counts
+and bytes freed by the last steady cutoff, during cleanup, during
+followup, later in the trace, or without an observed free. Each nonempty
+cell includes the earliest observed allocation in that cell, using free
+time and size to break ties. Its trace-relative times, size and
+`matching_rows` let a separate query find every interval matching that
+example on the selected thread, tag and pool type.
+
+Repeated growth and later frees can both have support in one group.
+An allocation with no observed free keeps its eventual release open.
+The report identifies the additional observations needed to establish
+object reachability or deliberate resource exhaustion. Loss, insufficient
+duration and an absent group each leave a reason and an empty hypothesis
+list. A reader built before this option returns `reader_unavailable`.
+An ordinary study can still be replayed with its original adapter.
+[Controlled and recorded comparisons](VALIDATION.md#competing-explanations-for-kernel-pool-lifetimes)
+
 ## Native investigation
 
 | Question | Commands | Interpretation |

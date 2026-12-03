@@ -193,6 +193,8 @@ def capture_jws_offset(text: str) -> int | None:
 
 IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
                        "kn.pool_lifetime_rows.v1", "kn.pool_lifetime_study.v1", "kn.pool_lifetime_receipt.v1", "kn.pool_lifetime_oracle.v1",
+                       "kn.pool_lifetime_diagnosis.v1", "kn.pool_lifetime_diagnosis_rows.v1",
+                       "kn.pool_lifetime_diagnosis_receipt.v1", "kn.pool_lifetime_diagnosis_oracle.v1",
                        "kn.io_change_wait_any.v1", "kn.io_change_wait_all.v1", "kn.io_change_wait_assessment.v1", "kn.io_change_wait_timing.v1",
                        "kn.io_change_thread_any_capture.v1", "kn.io_change_thread_all_capture.v1", "kn.io_change_thread_study.v1",
                        "kn.io_change_thread_capture_receipt.v1", "kn.io_change_thread_receipt.v1", "kn.io_rename_actor.v1",
@@ -236,6 +238,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
                      '"pool_projection"', '"pool_row_counts"', '"outstanding_at_round_end"', '"no_observed_free_by_birth_round"',
                      '"round_end_qpc"', '"round_end_ns"', '"pool_groups"', '"pool_clock_rows"', '"actor_lifecycle_rows"', '"open_by_birth"',
+                     '"releases_by_birth_round"', '"birth_ns"', '"free_ns"', '"matching_rows"', '"byBirth"',
                      '"notification_buffer_hex"', '"rename_reference"', '"rename_info_hex"', '"file_id_info_hex"', '"final_name_utf16le"',
                      '"changed_file_id_info_hex"', '"parent_id_info_hex"', '"file_id_le"', '"parent_file_id_le"', '"normalized_name_sha256"', '"rename_actor_sha256"',
                      '"wait_event_handle"', '"thread_reference"', '"file_reference"',
@@ -317,6 +320,7 @@ IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handl
 IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("pool_projection",), ("pool_row_counts",), ("outstanding_at_round_end",), ("no_observed_free_by_birth_round",),
     ("round_end_qpc",), ("round_end_ns",), ("pool_groups",), ("pool_clock_rows",), ("actor_lifecycle_rows",), ("open_by_birth",),
+    ("releases_by_birth_round",), ("birth_ns", "free_ns", "matching_rows"), ("byBirth", "pool_type"),
     ("notification_buffer_hex",), ("rename_info_hex",), ("file_id_info_hex",), ("final_name_utf16le",),
     ("changed_file_id_info_hex",), ("parent_id_info_hex",), ("file_id_le",), ("parent_file_id_le",), ("normalized_name_sha256",),
     ("wait_event_handle",), ("thread_reference", "file_reference"),

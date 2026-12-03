@@ -20,7 +20,10 @@ SPEC.loader.exec_module(AUDIT)
 
 class PublicContentTests(unittest.TestCase):
     def test_pool_lifetime_studies(self):
-        records = [dict(schema="kn.pool_lifetime_" + kind + ".v1") for kind in ("rows", "study", "receipt", "oracle")]
+        records = [dict(schema="kn.pool_lifetime_" + kind + ".v1") for kind in
+                   ("rows", "study", "receipt", "oracle", "diagnosis", "diagnosis_rows", "diagnosis_receipt", "diagnosis_oracle")]
+        records.extend([dict(releases_by_birth_round=[]), dict(birth_ns=1, free_ns=None, matching_rows=1),
+                        dict(byBirth=[], pool_type=0)])
         records.extend({field: []} for field in ("pool_projection", "pool_row_counts", "outstanding_at_round_end",
                                                  "no_observed_free_by_birth_round", "round_end_qpc", "round_end_ns",
                                                  "pool_groups", "pool_clock_rows", "actor_lifecycle_rows", "open_by_birth"))

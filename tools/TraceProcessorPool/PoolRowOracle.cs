@@ -30,6 +30,15 @@ internal static class PoolRowOracle
         return new[] { values.LongCount(), values.Sum(v => v.Size) };
     }
 
+    private static object Cell(IEnumerable<Life> values)
+    {
+        var members = values.ToList();
+        var first = members.GroupBy(x => new { x.Birth, x.Free, x.Size })
+            .OrderBy(x => x.Key.Birth).ThenBy(x => x.Key.Free).ThenBy(x => x.Key.Size).FirstOrDefault();
+        return new { sums = Totals(members), example = first == null ? null :
+            new long?[] { first.Key.Birth, first.Key.Free, first.Key.Size, first.Count() } };
+    }
+
     private static int Main(string[] args)
     {
         int pid = Int32.Parse(args[1]), tid = Int32.Parse(args[2]);
@@ -62,7 +71,9 @@ internal static class PoolRowOracle
                     Tag = r.Tag, Type = (int)r.PoolType.RawType });
             }
         }
-        var sums = covered.GroupBy(x => new { tag = x.Tag, pool_type = x.Type }).Select(g => new {
+        var groups = covered.GroupBy(x => new { tag = x.Tag, pool_type = x.Type })
+            .OrderBy(g => g.Key.tag, StringComparer.Ordinal).ThenBy(g => g.Key.pool_type).ToArray();
+        var sums = groups.Select(g => new {
             g.Key.tag, g.Key.pool_type,
             born = cuts.Select((c, i) => Totals(g.Where(x => x.Birth > times[i] && x.Birth < c))),
             live = cuts.Select(c => Totals(g.Where(x => x.Birth < c && (!x.Free.HasValue || x.Free > c)))),
@@ -72,7 +83,24 @@ internal static class PoolRowOracle
             followup = Totals(g.Where(x => x.Free > release && x.Free < end)),
             late = Totals(g.Where(x => x.Free > end)), open = Totals(g.Where(x => !x.Free.HasValue))
         });
-        Console.WriteLine(new JavaScriptSerializer().Serialize(new { schema = "kn.pool_lifetime_oracle.v1", times, sums }));
+        var json = new JavaScriptSerializer();
+        if (args.Length == 5)
+        {
+            var diagnosed = args[4].Split(',').Select(s => {
+                int index = Int32.Parse(s, CultureInfo.InvariantCulture);
+                var g = groups[index];
+                var byBirth = cuts.Select((c, i) => {
+                    var births = g.Where(x => times[i] < x.Birth && x.Birth < c);
+                    return new[] { Cell(births.Where(x => x.Free < cuts.Last())),
+                        Cell(births.Where(x => x.Free > cuts.Last() && x.Free < release)),
+                        Cell(births.Where(x => x.Free > release && x.Free < end)),
+                        Cell(births.Where(x => x.Free > end)), Cell(births.Where(x => !x.Free.HasValue)) };
+                });
+                return new { index, g.Key.tag, g.Key.pool_type, byBirth };
+            });
+            Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_diagnosis_oracle.v1", times, sums, diagnosed }));
+        }
+        else Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_oracle.v1", times, sums }));
         return 0;
     }
 }
