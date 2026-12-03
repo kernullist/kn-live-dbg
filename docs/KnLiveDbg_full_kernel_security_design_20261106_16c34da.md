@@ -1346,7 +1346,7 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 Windows 이벤트를 평가하는 v3 코퍼스는 EVTX 파일 해시와 원본 `EventRecordID`를 사례별로 등록한다. 재생 시 보관본의 모든 할당 레코드에서 컴퓨터·채널·원래 기록 번호·100ns 단위 시각을 읽어 개발 집합과 평가 집합을 대조한다. 선택하지 않은 이벤트도 양쪽에 있으면 중복 수와 원본 위치를 보고하고 점수 산출을 보류한다. 같은 파티션에서 한 원본을 여러 독립 그룹으로 계산하거나 원본 판독이 불완전한 경우에도 점수를 보류한다. 정답의 진위와 다른 호스트에서 실행한 작업의 계보는 별도 검증 대상이다. [Windows 이벤트의 집합 간 중복 검사](BENCHMARK_CORPUS.md#check-windows-events-across-partitions)
 
-Windows 11·Windows Server 2025·Ubuntu 24.04.5에서 공개 EVTX 두 건의 원본 8개와 1개를 같은 결과로 구분했다. Windows 11에서 Security 기록 30,596건과 그중 다시 내보낸 128건을 서로 다른 파티션에 두자, 등록한 두 이벤트가 달라도 중복 128건을 모두 찾아 점수를 보류했다. 두 채널의 1번 레코드를 한 EVTX로 내보낸 사례에서는 두 원본을 세고 선택 결과를 모호함으로 남겼다. [원본 중복 검증 결과](VALIDATION.md#event-overlap-between-corpus-partitions)
+Windows 11·Windows Server 2025·Ubuntu 24.04.5에서 공개 EVTX 두 건의 원본 8개와 1개를 같은 결과로 구분했다. Windows 11에서 Security 기록 30,596건과 그중 다시 내보낸 128건을 서로 다른 파티션에 두자, 등록한 두 이벤트가 달라도 중복 128건을 모두 찾아 점수를 보류했다. 두 채널의 1번 레코드를 한 EVTX로 내보낸 사례에서는 두 원본을 세고 선택 결과를 모호함으로 남겼다. Windows 확장 경로에서 입력을 읽고 보고서를 별도 파일에 쓸 때도 v1·v2 출력이 이전 버전과 바이트 단위로 일치하도록 수정했다. [원본 중복 검증 결과](VALIDATION.md#event-overlap-between-corpus-partitions)
 
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 

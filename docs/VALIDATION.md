@@ -45,6 +45,20 @@ origins. These checks cover allocated records in clean EVTX 3.1 and 3.2
 files. The source comparison leaves the submitted outcomes and the truth
 labels independently unverified.
 
+Commit `3ad4123` restored redirected reports for Windows extended input paths.
+On Windows 11, v1 and v2 plans in a Unicode directory with spaces each
+returned the same 8,127 bytes as the parent of the feature. Checks on
+stdout and stderr still protected the inputs through their original names
+and hard links, including malformed invocations.
+
+Windows Server 2025 and Ubuntu 24.04.5 passed the 24 evaluator tests and
+the public EVTX comparisons on the corrected commit. On an earlier run
+Ubuntu passed those 24 tests, then GitHub returned HTTP 403 when the
+fixture reader reached the anonymous API rate limit. The final run fetched
+the two EVTX files directly from the pinned revision and checked their Git
+blob IDs and whole-file SHA-256 hashes. The earlier Sysmon reader reproduced
+both original evidence hashes. [Rate-limited run](https://github.com/kernullist/kn-live-dbg/actions/runs/47224734302) · [Final Windows Server and Ubuntu runs](https://github.com/kernullist/kn-live-dbg/actions/runs/47225658889)
+
 ## Driver loads recorded by Sysmon
 
 `tools/test-etl-driver-load.py` compares saved event 6 records with native
