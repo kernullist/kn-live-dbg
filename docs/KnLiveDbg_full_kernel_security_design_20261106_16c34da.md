@@ -1091,6 +1091,8 @@ Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 네 아�
 
 현재 `main`은 Code Integrity 보관본에서 파일 평가(3004·3033·3034·3076·3077)나 서명 상세(3089)의 원본 레코드 번호를 받아 같은 활동 ID의 기록을 대조한다. 서명 수와 인덱스, 검증 오류, 발급자·게시자 정보는 해당 버전의 매니페스트에 기록된 값으로 남긴다. ETL의 컴퓨터 이름과 부팅부터 추적 종료까지의 시간 범위가 맞는지 별도로 판정한다. 일부 레코드만 보관된 경우 남아 있는 원본을 표시한다. 개별 드라이버와 비교할 때는 파일 이름과 전체 파일 SHA-256의 일치 여부를 각각 기록한다. 실제 드라이버 로드 성공과 로드 시점의 서명자는 여전히 별도 증거가 필요하다. [Code Integrity 파일 평가 판독](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation)
 
+2026-12-04 KST에 Windows 11 빌드 28000.3501과 Windows Server 2025 빌드 26100에서 리소스 전용 DLL을 대조했다. 두 환경 모두 일반 자식 프로세스에서는 DLL이 로드됐고, Microsoft 서명만 허용한 자식 프로세스에서는 오류 577과 같은 활동 ID의 3033·3089 기록이 남았다. 서버에서는 두 기록의 시각과 컴퓨터가 직접 수집한 ETL과 일치했다. 별도 보관본에서 서명 상세와 연결된 3004 다섯 건은 모두 실행 파일이었다. 서명 상세만 남은 여덟 건은 원본 채널에서 3002·3005를 찾았지만 파일 판정은 미확정으로 보존했다. 실제 `.sys`의 로드 시점 서명자를 확인할 원본은 아직 확보하지 못했다. [원본 판독과 두 환경의 검증 결과](VALIDATION.md#recorded-code-integrity-file-evaluations)
+
 ### 18.3. 전체 커널 영역의 확대 방식
 
 범용 타입 explorer와 memory search는 새로운 객체를 조사하는 기반이지만, 모든 객체를 자동으로 해석한다는 뜻은 아니다. domain adapter는 required anchors, schema package, iterator invariant, lifecycle scope, proof policy, replay codec, fixture를 하나의 패키지로 갖추게 한다.

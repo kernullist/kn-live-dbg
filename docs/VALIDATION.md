@@ -21,6 +21,33 @@ The hosted `etl-ci-policy` workload performs the attempt during its WPR
 capture. Manifest controls use the installed provider's field definitions.
 [Command and output](COMMAND_REFERENCE.md#read-a-recorded-code-integrity-file-evaluation) · [Windows process signature policy](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_binary_signature_policy)
 
+On 2026-12-04 KST, Windows 11 build 28000.3501 and Windows Server 2025
+build 26100 ran the x64 Release reader from `9ecb17c`. On both hosts the
+control process loaded the resource DLL and the restricted process received
+Windows error 577. Windows recorded a 3033 file decision and a 3089 unsigned
+detail with the same activity ID. Selecting either record reproduced both.
+On Server, both timestamps fell inside the WPR capture and the recorded
+computer matched the original ETL CPU row. Each host passed 214 checks
+against 20 installed manifest templates. Each also detected nine independent
+input-pin failures and protected all nine inputs in 36 output-alias cases.
+[Windows Server validation run](https://github.com/kernullist/kn-live-dbg/actions/runs/47182160650)
+
+A separate Windows 11 archive contained five 3004 file decisions and
+thirteen 3089 signature details. All five file records named executables.
+Each had one detail at index zero, verification error 12 and two 48-byte
+TBS hashes. Eight details had no supported file decision in the export.
+Reading their activities again from the original channel found six 3002
+events and two 3005 events. The reader retained those event IDs and their
+record numbers and left the file evaluation unresolved. Successful kernel
+driver load and the signer at load time still require a driver-specific record.
+The flat-hash comparison for 3076 and 3077 used controlled manifest inputs.
+
+On Windows 11, nine genuine files composed one replayable platform report.
+The documented command ran in PowerShell 5.1 and 7. One report and its
+replay for each of the nine earlier platform versions matched the previous
+executable byte for byte. Thirty concurrent replays of three selections
+preserved their respective receipts and the original archive.
+
 ## Membership in supplied driver catalogs
 
 The `etl-driver-metadata` workload compares the reader with .NET
