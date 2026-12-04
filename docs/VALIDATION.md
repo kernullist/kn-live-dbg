@@ -32,9 +32,32 @@ capture, the journal reconstructed a package that the existing reader could
 open. A second capture could not take over the journal, and Windows denied
 write and delete access to acknowledged records while the collector was live.
 Missing records, substituted reader generations and a rehashed receipt
-naming a different source were rejected. This trial measured collector termination and target
-exit for the standalone image-path reader. Power loss and a driver-backed
-whole-host capture remain unmeasured.
+naming a different source were rejected. A complete source with its receipt
+removed in a replay control recovered zero verified pairs out of one
+source. The first finding was still available.
+
+A second Windows 11 trial restarted the temporary-path image after the
+collector and both enrolled processes had exited. The replacement received
+a different PID and creation time. While it was alive, the original journal
+replayed byte for byte as it had before the restart. A new scan found the
+replacement using its own creation time. Pairing its PID with the old
+creation time yielded an incomplete observation and zero linked findings.
+
+A controlled stop after native exit and before the supervisor published the
+completed checkpoint established the recovery boundary. The last witnessed
+digest still identified a reader with an unknown outcome. The original
+file, pinned separately before the stop, replayed with its finding. That
+checkpoint could not supply the detached publication receipt. Power loss
+and a driver-backed whole-host capture remain unmeasured.
+
+Windows Server 2025 rebuilt the x64 Release reader from `0b8d99e` and
+passed the process-lifetime, latency and interruption suites on the first
+run. They covered the original/receipt pair, the live reader's exit, the
+full v1 reconstruction, a timeout and an actual Windows launch failure.
+On Windows 11, four previously supported package replays matched the parent
+reader's output bytes and exit codes. The documented capture and recovery
+commands also passed in Windows PowerShell 5.1 and PowerShell 7.
+[Windows Server verification](https://github.com/kernullist/kn-live-dbg/actions/runs/47278435985)
 
 ## First hunt finding and capture latency
 
