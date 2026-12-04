@@ -4335,6 +4335,7 @@ help !hunt
 !hunt
 !hunt /deep
 !hunt /quick /burden <pid> <creation-filetime> /json <new-private-report.json>
+!hunt /quick /burden <pid> <creation-filetime> /latency /json <new-private-report.json>
 ```
 
 Default/deep hunt joins user memory, VAD/PTE, thread/APC, driver/service, WFP,
@@ -4354,6 +4355,13 @@ investigations and observed process-hours. A partial scan preserves the
 available findings and time. For repeated checks of the built-in image-path
 rules, run `KnLiveDbg.exe --hunt-process-burden`.
 [Arguments, exit codes and replay](BENCHMARK_CORPUS.md#measure-hunt-investigations-per-observed-process-hour)
+
+`/latency` records the time window of the scan that produced each
+generation's findings and the window in which it published the report.
+Keep the JSON receipt printed by `/json`
+with the original file to measure publication time. The standalone image-path
+reader accepts `--latency` with the same output fields.
+[First finding, capture time and retries](BENCHMARK_CORPUS.md#measure-time-to-the-first-hunt-finding-and-its-capture)
 
 ## KMON
 

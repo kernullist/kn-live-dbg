@@ -28502,6 +28502,7 @@ static void PrintHuntHelp()
     std::wcout << L"!hunt command:\n";
     std::wcout << L"  !hunt [/quick] [/deep] [/summary] [/details] [/pid <n> | /burden <pid> <creation-filetime>] [/limit <n>] [/json <path>]\n";
     std::wcout << L"  /burden   measure findings per observed process-hour for each registered generation (repeatable)\n";
+    std::wcout << L"  /latency  record the observation window and the registered process creation clock with /burden\n";
     std::wcout << L"\n";
     std::wcout << L"options:\n";
     std::wcout << L"  /quick    skip hidden-PTE and disk-vs-live page comparison\n";
@@ -41541,6 +41542,7 @@ static void HandleHuntCommand(
 
         HuntOptions options = {};
         HuntBurdenTargets burdenTargets;
+        bool latency = false;
         std::wstring jsonPath;
         bool summaryOnly = false;
         bool renderDetails = false;
@@ -41602,6 +41604,7 @@ static void HandleHuntCommand(
                 }
                 index += 2;
             }
+            else if (option == L"/latency" && !latency) { latency = true; }
             else if (option == L"/pid")
             {
                 if (index + 1 >= args.size())
@@ -41638,6 +41641,11 @@ static void HandleHuntCommand(
             break;
         }
 
+        if (latency && burdenTargets.empty())
+        {
+            std::wcerr << L"!hunt /latency requires a registered /burden target\n";
+            break;
+        }
         std::unique_ptr<HuntProcessBurden> burden;
         const auto publishHuntJson = [&](const std::wstring& json)
         {
@@ -41647,7 +41655,9 @@ static void HandleHuntCommand(
                 bool written = false;
                 if (burden)
                 {
-                    written = !PublishHuntBurdenReport(jsonPath, json).empty();
+                    std::wstring publication;
+                    written = !PublishHuntBurdenReport(jsonPath, json, latency ? &publication : nullptr).empty();
+                    if (written && latency) { std::wcout << publication << L"\n"; }
                     if (!written) { error = L"could not publish the process burden report to a new file"; }
                 }
                 else { written = WriteUtf8TextFile(jsonPath, json, &error); }
@@ -41675,7 +41685,7 @@ static void HandleHuntCommand(
                 options.FilterPids.push_back(target.first);
                 options.FocusPids.push_back(target.first);
             }
-            burden = std::make_unique<HuntProcessBurden>(burdenTargets, 1, 0, false);
+            burden = std::make_unique<HuntProcessBurden>(burdenTargets, 1, 0, false, latency);
             if (!burden->Enrolled())
             {
                 abortBurden(L"target_enrollment_incomplete");
@@ -54314,7 +54324,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> [--whea [--event-xml <file> --event-sha256 <digest>]] [--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window]]]]   compare saved stop, stack and event evidence\n";
         std::wcout << L"  KnLiveDbg.exe --io-lifecycle [[--event-witness|--change-witness|--basic-change-witness] [--wait-all] | --timed-change-witness | --completion-port] <wait-ms> <local-directory> [directories...]   record up to 8 overlapped directory requests\n";
         std::wcout << L"  KnLiveDbg.exe --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime> [--retain-mutex <existing-name> ...]   capture a Windows wait chain\n";
-        std::wcout << L"  KnLiveDbg.exe --hunt-process-burden <rounds> <pause-ms> <pid> <creation-filetime> [...] [--output <new-file>] [--notify-round]   measure hunt image-path findings\n";
+        std::wcout << L"  KnLiveDbg.exe --hunt-process-burden <rounds> <pause-ms> <pid> <creation-filetime> [...] [--output <new-file>] [--notify-round] [--latency]   measure hunt image-path findings\n";
         std::wcout << L"    --sample-mutex-owners (--retain-mutex <name> | --inherited-mutex <decimal child handle>) ...   sample selected mutex owners around WCT\n";
         std::wcout << L"  KnLiveDbg.exe --wait-objects sample <count> <spacing-ms> | any|all <timeout-ms>   sample or wait on selected events and semaphores\n";
         std::wcout << L"    --event|--semaphore <existing name> or --inherited-event|--inherited-semaphore <decimal child handle>\n";
@@ -54709,9 +54719,10 @@ int wmain(int argc, wchar_t** argv)
         }
         if (argc >= 3 && ToLower(argv[2]) == L"hunt-process-burden")
         {
-            if (argc != 3) { return 2; }
+            const bool latency = argc == 4 && ToLower(argv[3]) == L"--latency";
+            if (argc != 3 && !latency) { return 2; }
             std::wstring control;
-            if (!HuntProcessBurdenSelfTest(&control)) { return 1; }
+            if (!HuntProcessBurdenSelfTest(&control, latency)) { return 1; }
             std::cout << mcpjson::WideToUtf8(control) << std::endl;
             return std::cout ? 0 : 2;
         }

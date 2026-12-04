@@ -1,0 +1,361 @@
+"""Register and time successive KnLiveDbg acquisitions against the same Windows process generations."""
+import argparse
+from contextlib import ExitStack
+import io
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+if getattr(sys.flags, "safe_path", sys.flags.isolated):
+    sys.path.insert(0, str(HERE))
+from etl_reader_process import WindowsFiles, file_hash, run_reader
+from hunt_observation_latency import observations
+from owned_module_benchmark import check, decimal, encoded, fields, identity, publish_new, sha, uint
+import retained_corpus as archive
+from saved_etl_comparison import DIAGNOSTIC, digest, local_path, original, outputs_safe, process_state, record_bytes, write_result
+
+BURDEN = runpy.run_path(str(HERE / "replay-hunt-process-burden.py"))
+DECODE = BURDEN["decode"]
+PLAN_LIMIT, RECEIPT_LIMIT, SOURCE_LIMIT, PACKAGE_LIMIT = 16 << 10, 16 << 10, 8 << 20, 96 << 20
+
+
+def plan(value):
+    fields(value, "schema reader_sha256 targets rounds pause_ms attempt_timeouts_ms", "latency registration")
+    check(value["schema"] == "kn.hunt_observation_plan.v1", "unknown registration")
+    digest(value["reader_sha256"])
+    targets, limits = value["targets"], value["attempt_timeouts_ms"]
+    check(type(targets) is list and 1 <= len(targets) <= 32 and len({identity(t)[0] for t in targets}) == len(targets),
+          "register distinct process generations")
+    check(1 <= uint(value["rounds"], 64), "invalid round count")
+    uint(value["pause_ms"], 60000)
+    check(type(limits) is list and 1 <= len(limits) <= 8 and all(1 <= uint(n, 120000) for n in limits), "invalid attempt deadlines")
+    return value
+
+
+def active_clock():
+    import ctypes as c
+    clock = c.WinDLL("api-ms-win-core-realtime-l1-1-1").QueryUnbiasedInterruptTimePrecise
+    clock.argtypes, clock.restype = [c.POINTER(c.c_ulonglong)], None
+    coarse = c.WinDLL("kernel32").QueryUnbiasedInterruptTime
+    coarse.argtypes, coarse.restype = clock.argtypes, c.c_int
+
+    def read():
+        fine, tick = c.c_ulonglong(), c.c_ulonglong()
+        clock(c.byref(fine))
+        check(coarse(c.byref(tick)) and fine.value and tick.value, "Windows awake clocks unavailable")
+        return [str(fine.value), str(tick.value)]
+    return read
+
+
+def own_reader_lifetime():
+    """Make this capture CLI and its future reader children members of one kill-on-close job."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    k = c.WinDLL("kernel32", use_last_error=True)
+    create, set_info, assign, current, close = (k.CreateJobObjectW, k.SetInformationJobObject, k.AssignProcessToJobObject,
+                                                k.GetCurrentProcess, k.CloseHandle)
+    create.argtypes, create.restype = [w.LPVOID, w.LPCWSTR], w.HANDLE
+    set_info.argtypes, set_info.restype = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD], w.BOOL
+    assign.argtypes, assign.restype = [w.HANDLE, w.HANDLE], w.BOOL
+    current.argtypes, current.restype = [], w.HANDLE
+    close.argtypes = [w.HANDLE]
+
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_longlong), ("job_time", c.c_longlong), ("flags", w.DWORD),
+                    ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active", w.DWORD), ("affinity", c.c_size_t),
+                    ("priority", w.DWORD), ("schedule", w.DWORD)]
+    class Limits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io", c.c_ulonglong * 6), ("memory", c.c_size_t * 4)]
+    limits = Limits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    job = create(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    if not set_info(job, 9, c.byref(limits), c.sizeof(limits)) or not assign(job, current()):
+        error = c.get_last_error()
+        close(job)
+        raise c.WinError(error)
+    # This non-inheritable handle belongs to the CLI process until it exits. Closing
+    # it here would kill the CLI itself. The enrolled targets are outside this job.
+
+
+def capture(args, cfg, raw_plan, output):
+    files, clock = WindowsFiles(), active_clock()
+    program = local_path(args.exe)
+    check(program.suffix.lower() == ".exe", "expected the registered product executable")
+    with ExitStack() as stack:
+        parents = set()
+        files.parents(stack, program.parent, parents)
+        pinned = stack.enter_context(files.hold(program))
+        check(file_hash(pinned) == cfg["reader_sha256"], "registered product SHA-256 mismatch")
+        files.parents(stack, output.parent, parents)
+        check(not output.exists(), "output exists")
+        own_reader_lifetime()
+        targets = [str(part) for pair in cfg["targets"] for part in pair]
+        records = []
+        with tempfile.TemporaryDirectory(prefix="kn-hunt-latency-") as temp:
+            private = Path(temp)
+            for index, deadline in enumerate(cfg["attempt_timeouts_ms"], 1):
+                source = private / f"hunt-{index}.json"
+                arguments = ["--hunt-process-burden", str(cfg["rounds"]), str(cfg["pause_ms"]), *targets,
+                             "--latency", "--notify-round", "--output", str(source)]
+                before = clock()
+                proc = run_reader(program, arguments, private, deadline, RECEIPT_LIMIT, files, pinned, measure_process=True)
+                after = clock()
+                report = reopened_at = None
+                if source.exists():
+                    with files.hold(source) as reopened:
+                        report = record_bytes(reopened, SOURCE_LIMIT)
+                        reopened_at = clock()
+                records.append(dict(attempt=index, timeout_ms=deadline, before=before, after=after,
+                                    reopened_at=reopened_at, process=proc, source=report))
+                if args.notify_attempt:
+                    print("hunt-latency-attempt", index, file=sys.stderr, flush=True)
+            # Keep native originals until the finished package reaches its destination.
+            check(file_hash(pinned) == cfg["reader_sha256"], "product changed during acquisition")
+            package = dict(schema="kn.hunt_observation_study.v1", plan=record_bytes(io.BytesIO(raw_plan), PLAN_LIMIT), attempts=records)
+            result = evaluate(package, args.plan_sha256)
+            data = encoded(package)
+            check(len(data) <= PACKAGE_LIMIT, "recorded study exceeds package limit")
+            pin = publish_new(output, lambda out: out.write(data))
+        return dict(schema="kn.hunt_observation_study_capture.v1", package_sha256=pin, plan_sha256=args.plan_sha256,
+                    attempts=len(records), complete=result["complete"]), int(not result["complete"])
+
+
+def clock_pair(value):
+    check(type(value) is list and len(value) == 2, "missing supervisor clock pair")
+    fine, tick = map(decimal, value)
+    check(fine and tick, "unavailable supervisor clock")
+    return fine, tick
+
+
+def deadline_relation(lower, upper, deadline):
+    if upper <= deadline:
+        return "within_deadline"
+    if lower > deadline:
+        return "after_deadline"
+    return "deadline_inside_window"
+
+
+def assess_attempt(slot, cfg, index, deadline, previous):
+    fields(slot, "attempt timeout_ms before after reopened_at process source", "acquisition attempt")
+    check(uint(slot["attempt"]) == index and uint(slot["timeout_ms"]) == deadline, "attempt differs from registration")
+    before, after = clock_pair(slot["before"]), clock_pair(slot["after"])
+    check(all(p <= b <= a for p, b, a in zip(previous, before, after)), "reversed supervisor clocks")
+    proc = slot["process"]
+    started, ended, state, binding = process_state(proc)
+    output, out_complete = original(proc["stdout"], RECEIPT_LIMIT)
+    error, err_complete = original(proc["stderr"], DIAGNOSTIC)
+    check(err_complete, "truncated round notifications")
+    markers = error.splitlines()
+    expected = [f"hunt-burden-round {n}".encode() for n in range(1, cfg["rounds"] + 1)]
+    match_count = 0
+    for actual, wanted in zip(markers, expected):
+        if actual != wanted:
+            break
+        match_count += 1
+    times = proc["process_times"]
+    if state == "launch_error":
+        check(times is None and slot["source"] is None, "unexpected launched process or capture")
+    else:
+        fields(times, "pid win32 created_100ns exited_100ns kernel_100ns user_100ns", "reader process times")
+        check(uint(times["pid"], 0xffffffff) > 0, "invalid reader PID")
+        values = [times[k] for k in ("created_100ns", "exited_100ns", "kernel_100ns", "user_100ns")]
+        if uint(times["win32"], 0xffffffff):
+            check(values == [None] * 4, "unexpected failed process times")
+        else:
+            created, exited, _, _ = map(decimal, values)
+            check(created and exited, "missing reader process lifetime")
+    raw, whole = original(slot["source"], SOURCE_LIMIT) if slot["source"] is not None else (None, False)
+    check((slot["reopened_at"] is None) == (raw is None), "missing file reopen evidence")
+    reopened = clock_pair(slot["reopened_at"]) if raw is not None else after
+    check(all(a <= r for a, r in zip(after, reopened)), "file reopen precedes process completion")
+    cutoff = before[0] + deadline * 10000
+    entry = dict(attempt=index, timeout_ms=deadline, reader_state=state, reader_exit_code=proc["exit_code"], capture_deadline=None,
+                 reported_rounds=match_count, retained_source_sha256=slot["source"]["original_sha256"] if raw is not None else None)
+    doc = summary = None
+    if state == "timed_out":
+        # The Win32 wait used by subprocess rounds down to whole milliseconds.
+        check(ended - started + 1_000_000 >= deadline * 1_000_000, "timeout before the registered deadline")
+    bound = binding is not None and binding["status"] == "matched" and not times["win32"]
+    successful_exit = state == "exited" and proc["exit_code"] in (0, 1)
+    if successful_exit and bound:
+        check(markers == expected and raw is not None, "acknowledged scan lacks its rounds or source")
+    status = state
+    if state == "exited":
+        status = "reader_error" if bound else "reader_unconfirmed"
+    if raw is not None and not whole:
+        status = "evidence_truncated"
+    if bound and whole:
+        check(markers == expected, "published source lacks its round notifications")
+        receipt = None
+        if output and out_complete:
+            try:
+                receipt = DECODE(output)
+            except ValueError:
+                if successful_exit:
+                    raise
+        if successful_exit:
+            check(receipt is not None and out_complete, "missing completed publication receipt")
+        doc = DECODE(raw)
+        verified = BURDEN["replay"](doc)
+        check(doc["scope"] == "hunt_image_path" and doc["planned_rounds"] == cfg["rounds"] and doc["pause_ms"] == cfg["pause_ms"] and
+              [[t["pid"], t["creation_filetime"]] for t in doc["targets"]] == cfg["targets"], "original differs from registered scan")
+        if successful_exit:
+            check(proc["exit_code"] == int(not verified["complete"]), "exit disagrees with original source")
+        summary = observations(doc, verified, sha(raw), receipt)
+        first = decimal(doc["begin_100ns"])
+        last = decimal(doc["end_100ns"])
+        check(before[0] <= first <= last <= after[0], "native clocks outside the reader lifetime")
+        for batch in doc["rounds"]:
+            w = batch["observation_window"]
+            check(before[1] <= decimal(w["begin_tick_100ns"]) <= decimal(w["end_tick_100ns"]) <= after[1], "native ticks outside the reader lifetime")
+        lower, upper = last, reopened[0]
+        if receipt is not None:
+            published = receipt["publication"]
+            pub_start, pub_end = decimal(published["begin_100ns"]), decimal(published["end_100ns"])
+            pub_lo, pub_hi = decimal(published["begin_tick_100ns"]), decimal(published["end_tick_100ns"])
+            if pub_start and pub_end:
+                check(before[0] <= pub_start <= pub_end <= after[0], "publication outside the reader lifetime")
+                lower, upper = pub_start, pub_end
+            if pub_lo and pub_hi:
+                check(before[1] <= pub_lo <= pub_hi <= after[1], "publication ticks outside the reader lifetime")
+        entry["capture_deadline"] = deadline_relation(lower, upper, cutoff)
+        if successful_exit:
+            status = "recorded" if summary["complete"] else "partial_source"
+            if status == "recorded" and entry["capture_deadline"] != "within_deadline":
+                status = "late_publication" if entry["capture_deadline"] == "after_deadline" else "publication_deadline_unresolved"
+    entry["status"] = status
+    return entry, doc, summary, reopened
+
+
+def from_study(window, offset):
+    return {key: str(offset + decimal(value)) for key, value in window.items()} if window else None
+
+
+def evaluate(package, plan_pin):
+    fields(package, "schema plan attempts", "latency study")
+    check(package["schema"] == "kn.hunt_observation_study.v1", "unrecognized latency study")
+    raw, whole = original(package["plan"], PLAN_LIMIT)
+    check(whole and sha(raw) == digest(plan_pin), "registered plan SHA-256 mismatch")
+    cfg = plan(DECODE(raw))
+    slots, deadlines = package["attempts"], cfg["attempt_timeouts_ms"]
+    check(type(slots) is list and len(slots) == len(deadlines), "missing registered attempts")
+    totals = [dict(pid=pid, creation_filetime=ft, attempts=[], first_finding=None, first_reopened_capture=None,
+                   first_timed_publication=None, unresolved_attempts=[]) for pid, ft in cfg["targets"]]
+    entries, boot, births, previous = [], None, {}, (0, 0)
+    readers = set()
+    complete = True
+    study_start = clock_pair(slots[0]["before"])[0]
+    for i, (slot, timeout) in enumerate(zip(slots, deadlines), 1):
+        entry, doc, result, previous = assess_attempt(slot, cfg, i, timeout, previous)
+        entries.append(entry)
+        complete &= entry["status"] == "recorded"
+        times = slot["process"]["process_times"]
+        if times and not times["win32"]:
+            reader = (times["pid"], times["created_100ns"])
+            check(reader not in readers, "reader process reused across attempts")
+            readers.add(reader)
+        if doc and doc["boot_id"]:
+            check(boot in (None, doc["boot_id"]), "different Windows boots in one study")
+            boot = doc["boot_id"]
+        for j, target in enumerate(totals):
+            row = result["targets"][j] if result is not None else None
+            outcome = row["state"] if row else entry["status"]
+            target["attempts"].append(outcome)
+            if row and row["origin_status"] == "matched":
+                born = doc["targets"][j]["process_birth"]["creation_tick_100ns"]
+                check(births.setdefault(j, born) == born, "generation creation clock changed across attempts")
+            if row and row["first_finding"]:
+                first = row["first_finding"]
+                capture = row["finding_report_publication"]
+                offset = decimal(doc["begin_100ns"]) - study_start
+                if target["first_finding"] is None:
+                    bounds = first["since_enrollment"]
+                    deadline = clock_pair(slot["before"])[0] + timeout * 10000
+                    enrolled = decimal(doc["begin_100ns"])
+                    relation = deadline_relation(enrolled + decimal(bounds["lower_100ns"]), enrolled + decimal(bounds["upper_100ns"]), deadline) if bounds else None
+                    target["first_finding"] = dict(attempt=i, source_sha256=entry["retained_source_sha256"], **first,
+                        deadline_relation=relation, earlier_unresolved_attempts=target["unresolved_attempts"].copy(), since_study_start=from_study(bounds, offset))
+                if target["first_reopened_capture"] is None:
+                    target["first_reopened_capture"] = dict(attempt=i, source_sha256=entry["retained_source_sha256"],
+                        since_study_start=dict(lower_100ns=str(decimal(doc["end_100ns"]) - study_start),
+                                               upper_100ns=str(previous[0] - study_start)))
+                if capture is not None and any(capture.values()) and target["first_timed_publication"] is None:
+                    target["first_timed_publication"] = dict(attempt=i, source_sha256=entry["retained_source_sha256"],
+                        **capture, deadline_relation=entry["capture_deadline"], since_study_start=from_study(capture["since_enrollment"], offset))
+            if outcome not in ("finding_recorded", "no_finding_in_sampled_rounds"):
+                target["unresolved_attempts"].append(i)
+    for target in totals:
+        target["state"] = ("finding_recorded" if target["first_finding"] else "incomplete_observation" if target["unresolved_attempts"]
+                           else "no_finding_in_sampled_rounds")
+    return dict(schema="kn.hunt_observation_study_replay.v1", plan_sha256=plan_pin, reader_sha256=cfg["reader_sha256"],
+                planned_attempts=len(deadlines), attempts=entries, enrolled_targets=len(totals),
+                targets_with_finding=sum(t["first_finding"] is not None for t in totals), targets=totals, complete=bool(complete))
+
+
+def main():
+    if not outputs_safe(sys.argv[1:]):
+        return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    reg = modes.add_parser("register", allow_abbrev=False)
+    reg.add_argument("--reader-sha256", required=True)
+    reg.add_argument("--target", nargs=2, action="append", required=True, metavar=("PID", "CREATION_FILETIME"))
+    reg.add_argument("--rounds", required=True, type=int)
+    reg.add_argument("--pause-ms", required=True, type=int)
+    reg.add_argument("--attempt-timeout-ms", action="append", required=True, type=int)
+    reg.add_argument("--output", required=True)
+    live = modes.add_parser("capture", allow_abbrev=False)
+    for name in ("plan", "plan-sha256", "exe", "output"):
+        live.add_argument("--" + name, required=True)
+    live.add_argument("--notify-attempt", action="store_true")
+    read = modes.add_parser("replay", allow_abbrev=False)
+    for name in ("package", "sha256", "plan-sha256"):
+        read.add_argument("--" + name, required=True)
+    read.add_argument("--get-source", type=int, metavar="ATTEMPT")
+    read.add_argument("--destination")
+    args = parser.parse_args()
+    try:
+        if args.mode == "register":
+            value = plan(dict(schema="kn.hunt_observation_plan.v1", reader_sha256=args.reader_sha256,
+                              targets=[[decimal(p), f] for p, f in args.target], rounds=args.rounds,
+                              pause_ms=args.pause_ms, attempt_timeouts_ms=args.attempt_timeout_ms))
+            pin = publish_new(local_path(args.output), lambda stream: stream.write(encoded(value)))
+            result, status = dict(schema="kn.hunt_observation_registration.v1", plan_sha256=pin), 0
+        elif args.mode == "capture":
+            check(os.name == "nt", "live acquisition requires Windows")
+            raw = archive.document_bytes(args.plan)
+            check(len(raw) <= PLAN_LIMIT and sha(raw) == digest(args.plan_sha256), "registered plan SHA-256 mismatch")
+            result, status = capture(args, plan(DECODE(raw)), raw, local_path(args.output))
+        else:
+            check((args.get_source is None) == (args.destination is None), "source number and destination belong together")
+            with archive.regular_file(args.package) as stream:
+                raw = stream.read(PACKAGE_LIMIT + 1)
+                check(len(raw) <= PACKAGE_LIMIT and sha(raw) == digest(args.sha256), "invalid study size or SHA-256")
+                package = DECODE(raw)
+                result = evaluate(package, args.plan_sha256)
+                result["package_sha256"] = args.sha256
+                status = int(not result["complete"])
+                if args.get_source is not None:
+                    check(1 <= args.get_source <= len(package["attempts"]), "unknown attempt")
+                    entry = package["attempts"][args.get_source - 1]["source"]
+                    check(entry is not None, "attempt has no recorded source")
+                    source, whole = original(entry, SOURCE_LIMIT)
+                    check(whole, "source bytes were truncated")
+                    pin = publish_new(local_path(args.destination), lambda out: out.write(source))
+                    result, status = dict(schema="kn.hunt_observation_recovery.v1", attempt=args.get_source, source_sha256=pin), 0
+        return write_result(encoded(result)) or status
+    except archive.OutputCollision:
+        return 2
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError, OverflowError, RecursionError) as e:
+        if outputs_safe(sys.argv[1:]):
+            print("hunt latency study failed: " + str(e), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

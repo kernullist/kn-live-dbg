@@ -15,7 +15,7 @@ bool AddHuntBurdenTarget(HuntBurdenTargets& targets, const std::wstring& pid, co
 class HuntProcessBurden
 {
 public:
-    HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly);
+    HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly, bool latency = false);
     bool Enrolled() const;
     void Abort(const wchar_t* reason);
     void SampleImagePaths();
@@ -28,6 +28,7 @@ private:
     {
         std::unique_ptr<ObservedProcessHandle> Process;
         std::wstring OpenStatus;
+        std::wstring BirthTelemetry;
         std::wstring LastFence = L"unavailable";
         std::map<std::wstring, size_t> FindingsByClass;
         size_t ObservedRounds = 0;
@@ -45,11 +46,12 @@ private:
     std::wstring Boot;
     std::wstring Failure;
     unsigned PlannedRounds, PauseMs;
-    bool ImagePathOnly, SourceComplete = true;
+    bool ImagePathOnly, Latency, SourceComplete = true;
     uint64_t Begin, End = 0;
+    uint64_t RoundBegin = 0, RoundBeginTick = 0, EndTick = 0;
     std::vector<std::wstring> Rounds;
 };
 
 int RunHuntProcessBurden(const std::vector<std::wstring>& args);
-std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstring& report);
-bool HuntProcessBurdenSelfTest(std::wstring* control = nullptr);
+std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstring& report, std::wstring* publication = nullptr);
+bool HuntProcessBurdenSelfTest(std::wstring* control = nullptr, bool latency = false);

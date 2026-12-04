@@ -1272,6 +1272,9 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.event_alert_burden_plan.v1", "kn.windows_event_subscription.v1",
                                          "kn.event_alert_burden_capture.v1", "kn.event_alert_burden.v1",
                                          "kn.hunt_process_burden.v1", "kn.hunt_process_burden_replay.v1", "kn.hunt_process_burden_capture.v1",
+                                         "kn.hunt_observation_publication.v1", "kn.hunt_observation_latency.v1", "kn.hunt_observation_plan.v1",
+                                         "kn.hunt_observation_registration.v1", "kn.hunt_observation_study.v1", "kn.hunt_observation_study_capture.v1",
+                                         "kn.hunt_observation_study_replay.v1", "kn.hunt_observation_recovery.v1",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)

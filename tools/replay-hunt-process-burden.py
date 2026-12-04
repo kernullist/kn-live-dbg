@@ -23,6 +23,10 @@ def unique(items):
     return obj
 
 
+def decode(raw):
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=lambda _: check(False, "invalid JSON number"))
+
+
 def ratio(n, d):
     return dict(numerator=str(n), denominator=str(d), value=n / d)
 
@@ -192,18 +196,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("report")
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--latency", action="store_true", help="resolve the first linked finding and its observation window")
+    parser.add_argument("--publication", help="detached native publication receipt")
+    parser.add_argument("--publication-sha256", help="independently retained hash of the receipt")
     args = parser.parse_args()
+    if bool(args.publication) != bool(args.publication_sha256) or (args.publication and not args.latency):
+        parser.error("supply --publication and --publication-sha256 together with --latency")
     try:
         pin = digest(args.sha256)
         with archive.regular_file(args.report) as src:
             raw = src.read((128 << 20) + 1)
             check(len(raw) <= 128 << 20 and sha(raw) == pin, "invalid report size or SHA-256")
-            result = replay(json.loads(raw, object_pairs_hook=unique,
-                               parse_constant=lambda _: check(False, "invalid JSON number")))
+            document = decode(raw)
+            result = replay(document)
+            if args.latency:
+                from hunt_observation_latency import observations
+                receipt = None
+                if args.publication:
+                    with archive.regular_file(args.publication) as opened:
+                        data = opened.read(16385)
+                        check(len(data) <= 16384 and sha(data) == digest(args.publication_sha256), "invalid publication receipt or SHA-256")
+                        receipt = decode(data)
+                result = observations(document, result, pin, receipt)
             if not outputs_safe(sys.argv[1:], src):
                 return 2
             result["source_sha256"] = pin
-            return write_result(encoded(result)) or (0 if result["complete"] else 1)
+            return write_result(encoded(result)) or int(not result["complete"])
     except archive.OutputCollision:
         return 2
     except (ValueError, KeyError, TypeError, AttributeError, OSError, OverflowError, RecursionError) as error:

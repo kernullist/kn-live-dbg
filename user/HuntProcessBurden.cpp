@@ -5,6 +5,7 @@
 #include "ContentHash.h"
 #include "ReferenceArtifact.h"
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -24,6 +25,52 @@ namespace
         ULONGLONG now = 0;
         if (read) { read(&now); }
         return now;
+    }
+
+    uint64_t AwakeTick()
+    {
+        ULONGLONG tick = 0;
+        return QueryUnbiasedInterruptTime(&tick) ? tick : 0;
+    }
+
+    std::wstring BirthTelemetry(HANDLE handle)
+    {
+        if (!handle) { return L"{\"status\":\"not_enrolled\"}"; }
+        // Fixed prefix of PROCESS_TELEMETRY_ID_INFORMATION. Variable-length process metadata
+        // follows the header and is never serialized.
+        struct Prefix
+        {
+            ULONG HeaderSize, ProcessId;
+            ULONGLONG StartKey, CreateTime, CreateInterruptTime, CreateUnbiasedInterruptTime;
+        };
+        static_assert(sizeof(Prefix) == 40);
+        using Query = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+        static const auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+        if (!query) { return L"{\"status\":\"api_unavailable\"}"; }
+        constexpr ULONG telemetryClass = 64;
+        constexpr ULONG maxBytes = 1024 * 1024;
+        constexpr LONG lengthMismatch = static_cast<LONG>(0xc0000004u);
+        constexpr LONG tooSmall = static_cast<LONG>(0xc0000023u);
+        constexpr LONG overflow = static_cast<LONG>(0x80000005u);
+        ULONG needed = 0;
+        std::vector<BYTE> buffer;
+        LONG status = query(handle, telemetryClass, nullptr, 0, &needed);
+        for (int retry = 0; retry < 2 && (status == lengthMismatch || status == tooSmall || status == overflow); ++retry)
+        {
+            if (needed < sizeof(Prefix) || needed > maxBytes || needed <= buffer.size()) { break; }
+            buffer.resize(needed);
+            status = query(handle, telemetryClass, buffer.data(), static_cast<ULONG>(buffer.size()), &needed);
+        }
+        if (status < 0) { return L"{\"status\":\"query_failed\",\"nt_status\":" + std::to_wstring(status) + L"}"; }
+        if (needed < sizeof(Prefix) || needed > buffer.size()) { return L"{\"status\":\"invalid_header\"}"; }
+        Prefix header{};
+        std::memcpy(&header, buffer.data(), sizeof(header));
+        if (header.HeaderSize < sizeof(Prefix) || header.HeaderSize > needed) { return L"{\"status\":\"invalid_header\"}"; }
+        std::wostringstream out;
+        out << L"{\"status\":\"returned\",\"header_bytes\":" << header.HeaderSize << L",\"returned_bytes\":" << needed
+            << L",\"pid\":" << header.ProcessId << L",\"creation_filetime\":\"" << header.CreateTime
+            << L"\",\"creation_tick_100ns\":\"" << header.CreateUnbiasedInterruptTime << L"\"}";
+        return out.str();
     }
 
     const wchar_t* SignalState(HANDLE process)
@@ -66,8 +113,8 @@ bool AddHuntBurdenTarget(HuntBurdenTargets& targets, const std::wstring& pidText
     return true;
 }
 
-HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly)
-    : Boot(ObservationBootId()), PlannedRounds(rounds), PauseMs(pauseMs), ImagePathOnly(imagePathOnly)
+HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly, bool latency)
+    : Boot(ObservationBootId()), PlannedRounds(rounds), PauseMs(pauseMs), ImagePathOnly(imagePathOnly), Latency(latency)
 {
     for (const auto& [pid, created] : targets)
     {
@@ -80,13 +127,16 @@ HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned 
             target.OpenStatus = L"generation_unconfirmed";
         }
         else { target.OpenStatus = SignalState(handle.get()); }
+        if (Latency) { target.BirthTelemetry = BirthTelemetry(target.OpenStatus == L"live" ? handle.get() : nullptr); }
         Targets.push_back(std::move(target));
     }
     Begin = AwakeNow(); // All opening handle checks precede the common measurement interval.
+    if (Latency) { RoundBegin = Begin; RoundBeginTick = AwakeTick(); }
 }
 
 void HuntProcessBurden::SampleImagePaths()
 {
+    if (Latency) { RoundBegin = AwakeNow(); RoundBeginTick = AwakeTick(); }
     HuntResult result;
     std::vector<ImageSample> samples;
     for (const auto& target : Targets)
@@ -152,6 +202,7 @@ void HuntProcessBurden::Record(const HuntResult& source)
 void HuntProcessBurden::Fence()
 {
     End = AwakeNow(); // Sample before fencing every held process and before rendering this round.
+    if (Latency) { EndTick = AwakeTick(); }
     for (auto& target : Targets)
     {
         target.LastFence = SignalState(target.Process->get());
@@ -165,6 +216,11 @@ void HuntProcessBurden::RecordRound(const HuntResult& source, const std::vector<
     std::wostringstream out;
     out << L"{\"before_fence_100ns\":\"" << End << L"\",\"source_complete\":" << (source.CoverageComplete ? L"true" : L"false")
         << L",\"source_finding_count\":" << source.Findings.size();
+    if (Latency)
+    {
+        out << L",\"observation_window\":{\"begin_100ns\":\"" << RoundBegin
+            << L"\",\"begin_tick_100ns\":\"" << RoundBeginTick << L"\",\"end_tick_100ns\":\"" << EndTick << L"\"}";
+    }
     if (images) { out << L",\"findings\":" << HuntFindingsJson(source.Findings, true); }
     out << L",\"targets\":[";
     for (size_t i = 0; i < Targets.size(); ++i)
@@ -228,8 +284,9 @@ std::wstring HuntProcessBurden::Finish(bool& complete)
     out << L"{\"schema\":\"kn.hunt_process_burden.v1\",\"scope\":\"" << (ImagePathOnly ? L"hunt_image_path" : L"selected_hunt_findings")
         << L"\",\"incident_key\":\"boot_pid_creation_finding_class\",\"boot_id\":" << mcpjson::Quote(Boot)
         << L",\"clock\":\"QueryUnbiasedInterruptTimePrecise\",\"begin_100ns\":\"" << Begin << L"\",\"end_100ns\":\"" << end
-        << L"\",\"planned_rounds\":" << PlannedRounds << L",\"pause_ms\":" << PauseMs
-        << L",\"capture_failure\":" << (Failure.empty() ? L"null" : mcpjson::Quote(Failure)) << L",\"rounds\":[";
+        << L"\",\"planned_rounds\":" << PlannedRounds << L",\"pause_ms\":" << PauseMs;
+    if (Latency) { out << L",\"birth_clock\":\"ProcessTelemetryIdInformation.CreateUnbiasedInterruptTime\""; }
+    out << L",\"capture_failure\":" << (Failure.empty() ? L"null" : mcpjson::Quote(Failure)) << L",\"rounds\":[";
     for (size_t i = 0; i < Rounds.size(); ++i) { if (i) { out << L","; } out << Rounds[i]; }
     out << L"],\"targets\":[";
     for (size_t i = 0; i < Targets.size(); ++i)
@@ -259,7 +316,9 @@ std::wstring HuntProcessBurden::Finish(bool& complete)
             out << mcpjson::Quote(name) << L":" << count;
             links += count;
         }
-        out << L"}}";
+        out << L"}";
+        if (Latency) { out << L",\"process_birth\":" << target.BirthTelemetry; }
+        out << L"}";
     }
     complete = complete && allTimes && ticks && incidents <= UINT64_MAX / Hour;
     out << L"],\"linked_finding_rows\":" << links << L",\"unbound_finding_rows\":" << unbound
@@ -269,7 +328,7 @@ std::wstring HuntProcessBurden::Finish(bool& complete)
     return out.str();
 }
 
-std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstring& report)
+std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstring& report, std::wstring* publication)
 {
     std::error_code error;
     const auto destination = std::filesystem::absolute(path, error);
@@ -278,14 +337,28 @@ std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstrin
     ContentHash hash;
     if (error || !hash.Add(bytes, utf8.size())) { return {}; }
     const auto digest = hash.Finish();
-    return !digest.empty() && PublishNewArtifactAt(destination.wstring(), bytes, utf8.size()) ? digest : L"";
+    if (digest.empty()) { return {}; }
+    const auto begin = publication ? AwakeNow() : 0;
+    const auto beginTick = publication ? AwakeTick() : 0;
+    if (!PublishNewArtifactAt(destination.wstring(), bytes, utf8.size())) { return {}; }
+    if (publication)
+    {
+        const auto end = AwakeNow();
+        const auto endTick = AwakeTick();
+        std::wostringstream out;
+        out << L"{\"schema\":\"kn.hunt_observation_publication.v1\",\"source_sha256\":" << mcpjson::Quote(digest)
+            << L",\"begin_100ns\":\"" << begin << L"\",\"end_100ns\":\"" << end
+            << L"\",\"begin_tick_100ns\":\"" << beginTick << L"\",\"end_tick_100ns\":\"" << endTick << L"\"}";
+        *publication = out.str();
+    }
+    return digest;
 }
 
 int RunHuntProcessBurden(const std::vector<std::wstring>& args)
 {
     uint64_t rounds = 0, pause = 0;
     HuntBurdenTargets targets;
-    bool notify = false;
+    bool notify = false, latency = false;
     std::wstring path;
     const auto firstFlag = std::find_if(args.begin(), args.end(), [](const auto& arg) { return arg.rfind(L"--", 0) == 0; });
     const auto count = static_cast<size_t>(firstFlag - args.begin());
@@ -298,6 +371,7 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
     for (size_t i = count; i < args.size(); ++i)
     {
         if (!notify && args[i] == L"--notify-round") { notify = true; }
+        else if (!latency && args[i] == L"--latency") { latency = true; }
         else if (path.empty() && args[i] == L"--output" && i + 1 < args.size() && !args[i + 1].empty() && args[i + 1].rfind(L"--", 0) != 0)
         {
             path = args[++i];
@@ -305,7 +379,7 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
         }
         else { return 2; }
     }
-    HuntProcessBurden trial(targets, static_cast<unsigned>(rounds), static_cast<unsigned>(pause), true);
+    HuntProcessBurden trial(targets, static_cast<unsigned>(rounds), static_cast<unsigned>(pause), true, latency);
     for (unsigned i = 0; i < rounds; ++i)
     {
         if (i) { trial.WaitForNextRound(); }
@@ -317,22 +391,25 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
     if (path.empty()) { std::cout << mcpjson::WideToUtf8(report) << std::endl; }
     else
     {
-        const auto digest = PublishHuntBurdenReport(path, report);
+        std::wstring publication;
+        const auto digest = PublishHuntBurdenReport(path, report, latency ? &publication : nullptr);
         if (digest.empty()) { return 2; }
         std::cout << "{\"schema\":\"kn.hunt_process_burden_capture.v1\",\"source_sha256\":\""
-                  << mcpjson::WideToUtf8(digest) << "\",\"complete\":" << (complete ? "true" : "false") << "}" << std::endl;
+                  << mcpjson::WideToUtf8(digest) << "\",\"complete\":" << (complete ? "true" : "false");
+        if (latency) { std::cout << ",\"publication\":" << mcpjson::WideToUtf8(publication); }
+        std::cout << "}" << std::endl;
     }
     if (!std::cout) { return 2; }
     return complete ? 0 : 1;
 }
 
-bool HuntProcessBurdenSelfTest(std::wstring* control)
+bool HuntProcessBurdenSelfTest(std::wstring* control, bool latency)
 {
     const DWORD pid = GetCurrentProcessId();
     const uint64_t created = ReadProcessHandleIdentity(GetCurrentProcess(), pid).Created;
     if (!created) { return false; }
     HuntBurdenTargets targets{{pid, created}};
-    HuntProcessBurden trial(targets, 1, 0, false);
+    HuntProcessBurden trial(targets, 1, 0, false, latency);
     HuntResult scan;
     scan.Schema = L"kn-live-dbg.hunt.v1";
     scan.ModeText = L"self_test";

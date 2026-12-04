@@ -1296,6 +1296,85 @@ Use an independently retained SHA-256 when replaying later. The input pin
 identifies the bytes checked. The local collector supplies the observations.
 [Normal workload and path controls](VALIDATION.md#hunt-investigations-per-observed-process-hour)
 
+## Measure time to the first hunt finding and its capture
+
+Add `/latency` to an interactive `!hunt /burden` scan or `--latency` to
+`--hunt-process-burden`. Each scan records the interval in which it
+produced its finding rows. The reader finds the first round with a
+generation-matched row and retains its original index. Earlier
+incomplete rounds and sampled rounds with no finding stay in the result.
+An older burden report can supply a wider interval from its retained
+round boundaries. Its process creation clock is unknown.
+
+Elapsed time since enrollment uses the precise Windows awake clock.
+For process age, the collector reads the creation tick on the enrolled
+handle, checks its PID and creation FILETIME, and samples the corresponding
+tick clock around the scan. Both clocks exclude system sleep. A process-age
+interval with equal endpoints means the sample fit within one system clock
+tick. A missing or mismatched creation origin withholds that duration.
+[Windows process telemetry](https://learn.microsoft.com/en-us/windows/win32/devnotes/process_telemetry_id_information_type) · [Windows interrupt clock resolution](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttime)
+
+With a new output file, the collector also records when it published
+the exact report bytes. The standalone command includes this window in
+its stdout receipt. Interactive `/latency /json` prints the detached JSON
+receipt on its own line. To examine one saved capture, supply the hashes
+of the source and receipt. Omitting the receipt leaves publication
+timing unknown.
+
+```text
+python -B tools/replay-hunt-process-burden.py <report> --sha256 <report-sha256> --latency --publication <receipt> --publication-sha256 <receipt-sha256>
+```
+
+For a study with retries, register the reader binary, process generations,
+round schedule and each attempt's deadline before capture. This PowerShell
+example observes the shell running it. The first reader has 150 ms for
+two rounds spaced 800 ms apart. The second has ten seconds. Keep the plan
+and package pins for later replay.
+
+```powershell
+function Get-StudyHash([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    finally { $hash.Dispose(); $stream.Dispose() }
+}
+$exe = (Resolve-Path 'x64/Release/KnLiveDbg.exe').Path
+$tool = 'tools/measure-hunt-observation-latency.py'
+$dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($dir)
+$plan = Join-Path $dir 'plan.json'
+$package = Join-Path $dir 'study.json'
+$created = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToFileTimeUtc()
+$registration = python -B $tool register --reader-sha256 (Get-StudyHash $exe) --target $PID $created --rounds 2 --pause-ms 800 --attempt-timeout-ms 150 --attempt-timeout-ms 10000 --output $plan | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or (Get-StudyHash $plan) -ne $registration.plan_sha256) { throw 'Plan registration failed' }
+$capture = python -B $tool capture --plan $plan --plan-sha256 $registration.plan_sha256 --exe $exe --output $package | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or (Get-StudyHash $package) -ne $capture.package_sha256) { throw 'Capture publication failed' }
+python -B $tool replay --package $package --sha256 $capture.package_sha256 --plan-sha256 $registration.plan_sha256
+```
+
+Each attempt starts a new pinned reader. It checks the registered
+processes with the built-in image-path rules. The supervisor keeps round
+notifications, the process outcome, the original published report and
+the time it reopened the file. A notification alone supplies no finding
+rows. A reopened source can establish a finding when a receipt was lost.
+The first reopened capture and the first publication with a timed receipt
+can therefore come from different attempts.
+
+A late publication retains its rows and its deadline status. If the
+deadline falls inside the publication window, timely publication is
+undecided. Exit 0 means all registered attempts supplied complete timing
+and finished publication within their deadlines. Exit 1 preserves a
+partial study, including a timeout followed by a successful retry.
+Exit 2 indicates invalid input or a failed operation. To recover an
+original, append `--get-source <attempt> --destination <new-file>` to
+the replay command. Registration and capture use new destinations.
+The supervisor keeps native originals in its private temporary directory
+until it publishes the package. A forced stop can leave earlier reports
+there. A fresh invocation starts a new study.
+The package holds up to eight attempts, with up to 8 MiB of original
+report bytes per attempt. A truncated report withholds its finding times.
+[Windows timing and timeout verification](VALIDATION.md#first-hunt-finding-and-capture-latency)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

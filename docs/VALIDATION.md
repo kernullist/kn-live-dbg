@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## First hunt finding and capture latency
+
+On 2026-12-04 KST, the x64 Release reader on Windows 11 build 28000.3501
+observed two suspended instances of the same unmodified Windows executable.
+One used the original system path and the other a temporary directory.
+An independent process sampled the Windows awake clock before and after
+creating each instance. Both native creation ticks fell within those
+intervals. Both handles returned the registered PID and creation FILETIME.
+[Reproduction and clock definitions](BENCHMARK_CORPUS.md#measure-time-to-the-first-hunt-finding-and-its-capture)
+
+Three registered readers had deadlines of 800, 9,000 and 150 ms for
+three rounds spaced 650 ms apart. The first and third readers timed out
+after emitting two and one round notifications respectively. The middle
+reader published six linked finding rows for the temporary image and
+three negative samples for the system image. Its first positive round
+and the published file gave the following intervals.
+
+| Origin | First recorded finding | Publication of its original report |
+|---|---:|---:|
+| Process creation, system tick clock | 1.9094880 s at both bounds | 3.3057171–3.3076147 s |
+| First attempt start, precise awake clock | 1.1387366–1.1390036 s | 2.5352154–2.5374618 s |
+
+In the successful attempt, the first finding occurred 0.0003–0.2673 ms
+after enrollment. The supervisor reopened the report by 2.5567325 s
+after the first attempt started. The two timed-out attempts retained
+their place in the result. Their notifications alone could not establish
+whether either target had produced an earlier finding.
+
+Interrupting the supervisor terminated its observed reader. The previous
+reader's original survived in the temporary directory and replayed with
+its finding. Two concurrent retries then started against the same
+destination and one published.
+Controlled full hunt rows verified the same reduction for a driver-format
+report. Four retained inputs produced identical default replay bytes and
+exit codes with the parent and candidate readers. The live timing trial
+exercised the standalone image-path rules. A driver-backed whole-host
+timing run remains open.
+
+A replay control kept an exited reader's original rows when its publication
+fell after the registered deadline. A second control retained a reopened
+source after its publication receipt was lost and took the first timed
+publication from the next reader. The registration, capture and replay
+example also passed in Windows PowerShell 5.1 and PowerShell 7.6.9.
+
 ## Hunt investigations per observed process-hour
 
 On 2026-12-04 KST, the x64 Release reader on Windows 11 build 28000.3501
