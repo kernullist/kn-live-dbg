@@ -47,6 +47,13 @@ matched the parent revision's native formatter byte for byte. The
 documented capture, SHA-256 check and replay passed in Windows PowerShell
 5.1 and PowerShell 7.6.9.
 
+On the same Windows 11 host, 32 held process generations completed all
+64 rounds. Replay confirmed 2,048 observations and the exact sum of
+their observed time. The command rejected a 33rd target. Windows Server
+2025 rebuilt the x64 Release reader and independently reproduced the
+four-process path control, target exit, concurrent publication and
+controlled full-report checks. [Windows Server run for 9adbecf](https://github.com/kernullist/kn-live-dbg/actions/runs/47269889343)
+
 ## Live channel alert burden
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 measured a registered
