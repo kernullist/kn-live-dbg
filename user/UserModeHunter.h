@@ -385,4 +385,7 @@ bool HuntWfpPolicySelfTest();
 bool HuntQosPolicySelfTest();
 bool HuntBindFilterMappingSelfTest();
 bool HuntCloudFilePlaceholderSelfTest();
-std::wstring BuildHuntJson(const HuntResult& result);
+DWORD ReadHuntProcessImagePath(HANDLE process, std::wstring& path);
+void CollectHuntImagePathFindings(HuntProcessRecord& process, HuntResult& result);
+std::wstring HuntFindingsJson(const std::vector<HuntFinding>& findings, bool includeIdentity);
+std::wstring BuildHuntJson(const HuntResult& result, const std::wstring& processBurden = {});

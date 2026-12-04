@@ -277,6 +277,9 @@
     <ClCompile Include="UserModeHunter.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="HuntProcessBurden.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ThreatIntelSubscriber.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -826,6 +829,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UserModeHunter.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="HuntProcessBurden.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ThreatIntelSubscriber.h">

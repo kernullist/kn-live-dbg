@@ -1233,6 +1233,69 @@ lifetime and local file hashes. The offline check covers events delivered
 to this channel. Broader host coverage, process-hours and a deployment-wide
 rate need their own evidence. [Measured Windows workloads](VALIDATION.md#live-channel-alert-burden)
 
+## Measure hunt investigations per observed process-hour
+
+KnLiveDbg can measure the investigations its hunt findings would open for a
+registered set of process generations. Within one trial, findings with the
+same Windows boot, PID, creation FILETIME and finding class open one
+investigation. The original finding rows remain available. Separate
+generations running the same binary count separately. A new class in the
+same process also opens an investigation.
+
+For a running debugger, use the following interactive command. Repeat
+`/burden <pid> <creation-filetime>` for each target. This selects the same
+triage targets as `/pid` and retains the system-wide sources that the hunt
+mode normally collects. The report includes the original `findings` and a
+`process_burden` block indexing rows for the registered targets. A scan
+or enrollment failure can produce a standalone partial receipt. Choose a
+new JSON destination for each measured scan.
+
+```text
+!hunt /quick /burden <pid> <creation-filetime> /json <new-private-report.json>
+```
+
+For repeated image-path checks, the standalone command runs the product's
+built-in process profile and image-path finding rules on the Win32 image
+name returned by each enrolled handle. It accepts 1–32 distinct PIDs,
+1–64 rounds and a pause of 0–60,000 ms. `--notify-round` writes to standard
+error after each completed round. This example monitors the shell running
+it. To observe a cohort, include the other live processes in `$targets`.
+
+```powershell
+$exe = (Resolve-Path 'x64/Release/KnLiveDbg.exe').Path
+$targets = @(Get-Process -Id $PID)
+$pairs = @(foreach ($target in $targets) { [string]$target.Id; [string]$target.StartTime.ToUniversalTime().ToFileTimeUtc() })
+$file = Join-Path ([IO.Path]::GetTempPath()) (([guid]::NewGuid().ToString('N')) + '.json')
+$receipt = & $exe --hunt-process-burden 3 250 @pairs --output $file | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Could not publish the trial' }
+$stream = [IO.File]::OpenRead($file)
+$hash = [Security.Cryptography.SHA256]::Create()
+try { $pin = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+finally { $hash.Dispose(); $stream.Dispose() }
+if ($pin -ne $receipt.source_sha256) { throw 'Published bytes differ from the receipt' }
+python -B tools/replay-hunt-process-burden.py $file --sha256 $pin
+```
+
+The collector checks the PID and creation time on each held process handle
+before the common start tick. It samples the end tick before checking the
+handles again. A generation still live at that final check contributes the
+whole interval to the denominator. Two concurrent generations therefore
+contribute twice the observed awake time. The same clock excludes system
+sleep. These process-hours measure the time enrolled processes were alive
+during collection. The round count describes how often the rule ran.
+[Process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes) · [Win32 image name](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) · [Windows awake clock](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttimeprecise)
+
+Replay checks the original row membership, generation evidence, clock
+intervals and aggregate arithmetic against the pinned private report. An
+early exit retains earlier findings and the verified minimum lifetime.
+A missed round, incomplete source, mismatched generation or unlinked
+finding withholds the cohort rate. A fully observed trial with no findings
+produces zero. The standalone capture and replay exit 0 for a measured
+rate, 1 for partial evidence and 2 for invalid input or failed publication.
+Use an independently retained SHA-256 when replaying later. The input pin
+identifies the bytes checked. The local collector supplies the observations.
+[Normal workload and path controls](VALIDATION.md#hunt-investigations-per-observed-process-hour)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

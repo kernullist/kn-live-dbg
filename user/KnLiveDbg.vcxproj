@@ -199,6 +199,7 @@
     <ClCompile Include="ProcessTriageScanner.cpp" />
     <ClCompile Include="QosPolicyScanner.cpp" />
     <ClCompile Include="UserModeHunter.cpp" />
+    <ClCompile Include="HuntProcessBurden.cpp" />
     <ClCompile Include="ThreatIntelSubscriber.cpp" />
     <ClCompile Include="TiObserverSelfTest.cpp" />
     <ClCompile Include="KmonUserEvidence.cpp" />
@@ -461,6 +462,7 @@
     <ClInclude Include="ProcessTriageScanner.h" />
     <ClInclude Include="QosPolicyScanner.h" />
     <ClInclude Include="UserModeHunter.h" />
+    <ClInclude Include="HuntProcessBurden.h" />
     <ClInclude Include="ThreatIntelSubscriber.h" />
     <ClInclude Include="TiSessionLoss.h" />
     <ClInclude Include="ClrMethodEvent.h" />

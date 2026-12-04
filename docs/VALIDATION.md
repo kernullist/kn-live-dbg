@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Hunt investigations per observed process-hour
+
+On 2026-12-04 KST, the x64 Release reader on Windows 11 build 28000.3501
+sampled the built-in hunt image-path rules seven times while a Python
+process calculated SHA-256 and a Windows PowerShell process compressed
+data with .NET. Both processes stayed alive for the measured 60.0633318
+awake seconds, giving 120.1266636 observed process-seconds. The fourteen
+image observations produced zero finding rows and zero investigations.
+A separate observer checked both image paths, creation times and the
+clock bounds. These numbers describe the two workloads and rules sampled.
+[Capture and replay](BENCHMARK_CORPUS.md#measure-hunt-investigations-per-observed-process-hour)
+
+A path control enrolled four concurrent process generations for three
+rounds. Two suspended instances of the same unchanged Windows executable
+in a temporary directory produced twelve finding rows in one finding
+class. They accounted for two investigations, one per process. An instance
+at its original system path and a Python process produced zero. The
+denominator equaled four times the observed awake interval.
+
+Terminating one process after the first confirmed round retained its two
+earlier rows and its minimum observed lifetime. Replay withheld the cohort
+rate and preserved the other process's measured time. A stale creation
+time also withheld the rate. Replay rejected altered rows, image paths,
+indices and a sequence that reported a live process after its exit.
+Interrupting a collector before publication left its destination free.
+Two retrying collectors reached their first round before one published
+the digest-matched report.
+
+The full hunt report formatter and reader were exercised with controlled
+findings. Two page rows in one class and a row in another class yielded
+two investigations for one process. A foreign finding stayed outside
+the cohort. The live workload measurements above cover the standalone
+image-path command. A live driver-backed `!hunt /burden` run and longer
+workloads with independently classified alerts remain open.
+
+Four default hunt reports, including populated process and finding arrays,
+matched the parent revision's native formatter byte for byte. The
+documented capture, SHA-256 check and replay passed in Windows PowerShell
+5.1 and PowerShell 7.6.9.
+
 ## Live channel alert burden
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 measured a registered

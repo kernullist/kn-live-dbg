@@ -3507,6 +3507,7 @@ static const wchar_t* ProcessHandleSiteName(ProcessHandleSite site)
     case ProcessHandleSite::HandleSnapshotAfter: return L"handle_snapshot_after";
     case ProcessHandleSite::HandleGraphOwner: return L"handle_graph_owner";
     case ProcessHandleSite::DirectImageCapture: return L"direct_image_capture";
+    case ProcessHandleSite::HuntProcessBurden: return L"hunt_process_burden";
     }
     return L"unknown";
 }

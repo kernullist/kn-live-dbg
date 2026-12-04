@@ -10,7 +10,7 @@ enum class ProcessHandleSite
     SelfProbe, IdentityLookup, ObservationSource, TiImageLookup, KmonUserInventory, HuntPublicDetails, HuntPackageIdentity,
     LayoutCollection, LayoutVerification, ImageSweep, ReferenceVerification, PageCapture, DiagnosticIdentity,
     WatchMaintenance, WatchPromotion, LoggingIdentity, LoggingControl,
-    HandleSnapshotBefore, HandleSnapshotAfter, HandleGraphOwner, DirectImageCapture
+    HandleSnapshotBefore, HandleSnapshotAfter, HandleGraphOwner, DirectImageCapture, HuntProcessBurden
 };
 enum class ProcessHandleCall { Open, Duplicate, Close };
 

@@ -98,6 +98,7 @@
 #include "IoLifecycleCapture.h"
 #include "WaitChainCapture.h"
 #include "UserModeHunter.h"
+#include "HuntProcessBurden.h"
 #include "VbsScanner.h"
 #include "WdFilterRuntimeScanner.h"
 #include "WfpScanner.h"
@@ -28499,7 +28500,8 @@ static void PrintDmlProcHelp()
 static void PrintHuntHelp()
 {
     std::wcout << L"!hunt command:\n";
-    std::wcout << L"  !hunt [/quick] [/deep] [/summary] [/details] [/pid <n>] [/limit <n>] [/json <path>]\n";
+    std::wcout << L"  !hunt [/quick] [/deep] [/summary] [/details] [/pid <n> | /burden <pid> <creation-filetime>] [/limit <n>] [/json <path>]\n";
+    std::wcout << L"  /burden   measure findings per observed process-hour for each registered generation (repeatable)\n";
     std::wcout << L"\n";
     std::wcout << L"options:\n";
     std::wcout << L"  /quick    skip hidden-PTE and disk-vs-live page comparison\n";
@@ -30084,6 +30086,7 @@ static int RunConsoleSurfaceSelfTest()
             &context,
             HuntProcessLifecycleSelfTest(),
             L"hunt-process-handle-lifecycle-identity");
+        CheckConsoleSurfaceSelfTest(&context, HuntProcessBurdenSelfTest(), L"hunt-process-burden-generations-and-findings");
         CheckConsoleSurfaceSelfTest(
             &context,
             HuntInjectedModuleSelfTest(),
@@ -41537,6 +41540,7 @@ static void HandleHuntCommand(
         }
 
         HuntOptions options = {};
+        HuntBurdenTargets burdenTargets;
         std::wstring jsonPath;
         bool summaryOnly = false;
         bool renderDetails = false;
@@ -41588,6 +41592,16 @@ static void HandleHuntCommand(
                 jsonPath = args[index + 1];
                 ++index;
             }
+            else if (option == L"/burden")
+            {
+                if (index + 2 >= args.size() || !AddHuntBurdenTarget(burdenTargets, args[index + 1], args[index + 2]))
+                {
+                    std::wcerr << L"!hunt /burden requires a distinct PID and its decimal creation FILETIME (up to 32 targets)\n";
+                    parseOk = false;
+                    break;
+                }
+                index += 2;
+            }
             else if (option == L"/pid")
             {
                 if (index + 1 >= args.size())
@@ -41624,6 +41638,50 @@ static void HandleHuntCommand(
             break;
         }
 
+        std::unique_ptr<HuntProcessBurden> burden;
+        const auto publishHuntJson = [&](const std::wstring& json)
+        {
+            if (structuredJsonOut != nullptr) { *structuredJsonOut = json; }
+            if (!jsonPath.empty())
+            {
+                bool written = false;
+                if (burden)
+                {
+                    written = !PublishHuntBurdenReport(jsonPath, json).empty();
+                    if (!written) { error = L"could not publish the process burden report to a new file"; }
+                }
+                else { written = WriteUtf8TextFile(jsonPath, json, &error); }
+                if (written) { std::wcout << L"json written: " << jsonPath << L"\n"; }
+                else { std::wcerr << L"!hunt json failed: " << error << L"\n"; }
+            }
+            else if (!structuredJsonOut) { std::wcout << json << L"\n"; }
+        };
+        const auto abortBurden = [&](const wchar_t* reason)
+        {
+            if (!burden) { return; }
+            burden->Abort(reason);
+            bool complete = false;
+            publishHuntJson(burden->Finish(complete));
+        };
+        if (!burdenTargets.empty())
+        {
+            if (!options.FilterPids.empty())
+            {
+                std::wcerr << L"!hunt /burden supplies its own target selection; use one target syntax\n";
+                break;
+            }
+            for (const auto& target : burdenTargets)
+            {
+                options.FilterPids.push_back(target.first);
+                options.FocusPids.push_back(target.first);
+            }
+            burden = std::make_unique<HuntProcessBurden>(burdenTargets, 1, 0, false);
+            if (!burden->Enrolled())
+            {
+                abortBurden(L"target_enrollment_incomplete");
+                break;
+            }
+        }
         {
             KernelMonitor& kmon = GetKmonInstance();
                 if (kmon.IsActive())
@@ -41657,6 +41715,7 @@ static void HandleHuntCommand(
                 &processInventoryIncomplete))
         {
             std::wcerr << L"!hunt process inventory failed: " << error << L"\n";
+            abortBurden(L"process_inventory_failed");
             break;
         }
 
@@ -41705,6 +41764,7 @@ static void HandleHuntCommand(
         if (!hunter.Scan(options, &result, &error))
         {
             std::wcerr << L"!hunt failed: " << error << L"\n";
+            abortBurden(L"hunt_scan_failed");
             break;
         }
 
@@ -41717,21 +41777,15 @@ static void HandleHuntCommand(
             result.CoverageComplete = false;
         }
 
-        if (structuredJsonOut != nullptr)
+        if (burden)
         {
-            *structuredJsonOut = BuildHuntJson(result);
+            bool complete = false;
+            burden->Record(result);
+            publishHuntJson(BuildHuntJson(result, burden->Finish(complete)));
         }
-
-        if (!jsonPath.empty())
+        else if (structuredJsonOut || !jsonPath.empty())
         {
-            if (WriteUtf8TextFile(jsonPath, BuildHuntJson(result), &error))
-            {
-                std::wcout << L"json written: " << jsonPath << L"\n";
-            }
-            else
-            {
-                std::wcerr << L"!hunt json failed: " << error << L"\n";
-            }
+            publishHuntJson(BuildHuntJson(result));
         }
 
         PrintHuntResult(result, options.RenderLimit, summaryOnly || !renderDetails);
@@ -54260,6 +54314,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> [--whea [--event-xml <file> --event-sha256 <digest>]] [--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window]]]]   compare saved stop, stack and event evidence\n";
         std::wcout << L"  KnLiveDbg.exe --io-lifecycle [[--event-witness|--change-witness|--basic-change-witness] [--wait-all] | --timed-change-witness | --completion-port] <wait-ms> <local-directory> [directories...]   record up to 8 overlapped directory requests\n";
         std::wcout << L"  KnLiveDbg.exe --wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime> [--retain-mutex <existing-name> ...]   capture a Windows wait chain\n";
+        std::wcout << L"  KnLiveDbg.exe --hunt-process-burden <rounds> <pause-ms> <pid> <creation-filetime> [...] [--output <new-file>] [--notify-round]   measure hunt image-path findings\n";
         std::wcout << L"    --sample-mutex-owners (--retain-mutex <name> | --inherited-mutex <decimal child handle>) ...   sample selected mutex owners around WCT\n";
         std::wcout << L"  KnLiveDbg.exe --wait-objects sample <count> <spacing-ms> | any|all <timeout-ms>   sample or wait on selected events and semaphores\n";
         std::wcout << L"    --event|--semaphore <existing name> or --inherited-event|--inherited-semaphore <decimal child handle>\n";
@@ -54380,6 +54435,10 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--wait-chain")
     {
         return RunWaitChainCapture(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--hunt-process-burden")
+    {
+        return RunHuntProcessBurden(std::vector<std::wstring>(argv + 2, argv + argc));
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--verify-process-image")
     {
@@ -54647,6 +54706,14 @@ int wmain(int argc, wchar_t** argv)
         if (argc >= 3 && ToLower(argv[2]) == L"connect-argv")
         {
             return RunRemoteConnectArgvSelfTest();
+        }
+        if (argc >= 3 && ToLower(argv[2]) == L"hunt-process-burden")
+        {
+            if (argc != 3) { return 2; }
+            std::wstring control;
+            if (!HuntProcessBurdenSelfTest(&control)) { return 1; }
+            std::cout << mcpjson::WideToUtf8(control) << std::endl;
+            return std::cout ? 0 : 2;
         }
         if (argc >= 3 && ToLower(argv[2]) == L"console")
         {

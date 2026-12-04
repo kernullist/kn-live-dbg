@@ -1390,6 +1390,10 @@ P16의 v4 Windows 이벤트 평가는 `--unique-events`로 계층·분할·작�
 
 정상 부하의 채널 경보율은 관측 전에 호스트·채널·공급자·이벤트 ID와 사건 연결 기준을 등록한다. Windows 구독이 실제로 받은 이벤트를 구간 전체의 EVTX와 대조하고, 같은 공급자 활동 ID에 속하는 경보를 조사 사건 한 건으로 센다. 구독 중 측정한 절전 제외 시계의 안쪽·바깥쪽 경계로 관측 호스트 시간과 시간당 사건 수의 범위를 구한다. 원본 누락이나 구독 실패가 있으면 경보율을 보류한다. 연결 키가 없는 경보가 있으면 관측 시간과 미연결 건수를 남긴다. [정상 부하의 조사 경보율 측정](BENCHMARK_CORPUS.md#measure-alert-incidents-per-observed-host-hour)
 
+KnLiveDbg 자체 경보는 조사 대상의 PID와 생성 FILETIME을 먼저 등록한다. 같은 부팅에서 같은 프로세스 세대와 탐지 분류에 속하는 원본 행은 한 사건으로 세고, 동시에 실행된 다른 세대나 다른 분류는 별도 사건으로 센다. 각 프로세스의 핸들로 시작과 끝의 생존을 확인한 뒤 절전을 제외한 관측 시간을 합산해 분모를 구한다. 중도 종료, 세대 불일치, 수집 누락이 있으면 원본 행과 확인된 최소 시간을 남기고 코호트 경보율을 보류한다. [측정과 원본 재생](BENCHMARK_CORPUS.md#measure-hunt-investigations-per-observed-process-hour)
+
+Windows 11에서 SHA-256 계산과 .NET 압축을 동시에 수행한 두 프로세스의 이미지 경로를 7회씩 확인했다. 합산 관측 시간은 120.1266636초였고 조사 사건은 0건이었다. 별도 경로 대조군에서는 임시 위치의 두 프로세스에서 발생한 경보 12행이 조사 2건으로 집계됐다. 드라이버를 사용하는 전체 `!hunt /burden`의 실기 검증과 장시간 정상 부하 평가는 남아 있다. [검증 환경과 범위](VALIDATION.md#hunt-investigations-per-observed-process-hour)
+
 ### 23.3. 동일 조건의 비교 실험
 
 dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으로 비교한다. live 도구는 완전히 같은 순간을 읽을 수 없으므로 재현 가능한 소유 workload나 고정 VM checkpoint·시나리오를 반복하고 그 비동시성 한계를 기록한다.

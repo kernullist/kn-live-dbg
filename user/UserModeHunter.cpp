@@ -6590,12 +6590,7 @@ namespace
                 process->HasSessionId = true;
             }
 
-            std::vector<wchar_t> buffer(32768);
-            DWORD length = static_cast<DWORD>(buffer.size());
-            if (QueryFullProcessImageNameW(handle, 0, buffer.data(), &length) && length != 0)
-            {
-                process->ApiImagePath.assign(buffer.data(), length);
-            }
+            ReadHuntProcessImagePath(handle, process->ApiImagePath);
         } while (false);
     }
 
@@ -28755,7 +28750,86 @@ bool UserModeHunter::Scan(const HuntOptions& options, HuntResult* result, std::w
     return ok;
 }
 
-std::wstring BuildHuntJson(const HuntResult& result)
+DWORD ReadHuntProcessImagePath(HANDLE process, std::wstring& path)
+{
+    std::vector<wchar_t> buffer(32768);
+    DWORD length = static_cast<DWORD>(buffer.size());
+    if (!QueryFullProcessImageNameW(process, 0, buffer.data(), &length)) { return GetLastError(); }
+    if (!length || length >= buffer.size()) { return ERROR_INVALID_DATA; }
+    path.assign(buffer.data(), length);
+    return ERROR_SUCCESS;
+}
+
+void CollectHuntImagePathFindings(HuntProcessRecord& process, HuntResult& result)
+{
+    const auto first = result.Findings.size();
+    ApplyBuiltinProfile(&process);
+    AddIdentityFindings(&result, process);
+    for (size_t i = first; i < result.Findings.size(); ++i)
+    {
+        auto& finding = result.Findings[i];
+        finding.Observation = process.Observation;
+        finding.Observation.Source = L"hunt." + finding.ClassName;
+        AppendObservationEvidence(finding.Observation, &finding.Evidence);
+    }
+}
+
+static std::wstring HuntBurdenIdentityJson(const ObservationIdentity& identity)
+{
+    return L"{\"pid\":" + std::to_wstring(identity.ProcessId) + L",\"boot_id\":\"" + HuntJsonEscape(identity.BootId) +
+        L"\",\"creation_filetime\":\"" + std::to_wstring(identity.CreateTime) + L"\"}";
+}
+
+static void AppendHuntFindingsJson(std::wstringstream& json, const std::vector<HuntFinding>& findings, bool includeIdentity)
+{
+    json << L"[\n";
+    for (size_t index = 0; index < findings.size(); ++index)
+    {
+        const HuntFinding& finding = findings[index];
+        json << L"    {";
+        json << L"\"risk\":\"" << HuntJsonEscape(finding.Risk) << L"\"";
+        json << L",\"confidence\":\"" << HuntJsonEscape(finding.Confidence) << L"\"";
+        json << L",\"class\":\"" << HuntJsonEscape(finding.ClassName) << L"\"";
+        json << L",\"title\":\"" << HuntJsonEscape(finding.Title) << L"\"";
+        json << L",\"pid\":" << finding.ProcessId;
+        if (includeIdentity) { json << L",\"hunt_observation_identity\":" << HuntBurdenIdentityJson(finding.Observation.Identity); }
+        json << L",\"eprocess\":\"" << HuntHex(finding.Eprocess, 16) << L"\"";
+        json << L",\"address\":\"" << HuntHex(finding.Address, 16) << L"\"";
+        json << L",\"image\":\"" << HuntJsonEscape(finding.ImageName) << L"\"";
+        json << L",\"module\":\"" << HuntJsonEscape(finding.ModuleName) << L"\"";
+        json << L",\"reasons\":";
+        AppendJsonStringArray(json, finding.ReasonCodes);
+        json << L",\"evidence\":{";
+        size_t evidenceIndex = 0;
+        for (const auto& item : finding.Evidence)
+        {
+            if (evidenceIndex != 0)
+            {
+                json << L",";
+            }
+            json << L"\"" << HuntJsonEscape(item.first) << L"\":\"" << HuntJsonEscape(item.second) << L"\"";
+            ++evidenceIndex;
+        }
+        json << L"},\"followups\":";
+        AppendJsonStringArray(json, finding.Followups);
+        json << L"}";
+        if (index + 1 != findings.size())
+        {
+            json << L",";
+        }
+        json << L"\n";
+    }
+    json << L"  ]";
+}
+
+std::wstring HuntFindingsJson(const std::vector<HuntFinding>& findings, bool includeIdentity)
+{
+    std::wstringstream json;
+    AppendHuntFindingsJson(json, findings, includeIdentity);
+    return json.str();
+}
+
+std::wstring BuildHuntJson(const HuntResult& result, const std::wstring& processBurden)
 {
     std::wstringstream json;
 
@@ -28763,6 +28837,7 @@ std::wstring BuildHuntJson(const HuntResult& result)
     json << L"  \"schema\":\"" << HuntJsonEscape(result.Schema) << L"\",\n";
     json << L"  \"timestamp_utc\":\"" << HuntJsonEscape(result.TimestampUtc) << L"\",\n";
     json << L"  \"mode\":\"" << HuntJsonEscape(result.ModeText) << L"\",\n";
+    if (!processBurden.empty()) { json << L"  \"process_burden\":" << processBurden << L",\n"; }
     json << L"  \"mapper_watch_id\":\"" << HuntJsonEscape(result.MapperWatchId) << L"\",\n";
     json << L"  \"summary\":{";
     json << L"\"kernel_processes\":" << result.KernelProcessCount;
@@ -28856,43 +28931,9 @@ std::wstring BuildHuntJson(const HuntResult& result)
     AppendJsonStringArray(json, result.Warnings);
     json << L",\n";
 
-    json << L"  \"findings\":[\n";
-    for (size_t index = 0; index < result.Findings.size(); ++index)
-    {
-        const HuntFinding& finding = result.Findings[index];
-        json << L"    {";
-        json << L"\"risk\":\"" << HuntJsonEscape(finding.Risk) << L"\"";
-        json << L",\"confidence\":\"" << HuntJsonEscape(finding.Confidence) << L"\"";
-        json << L",\"class\":\"" << HuntJsonEscape(finding.ClassName) << L"\"";
-        json << L",\"title\":\"" << HuntJsonEscape(finding.Title) << L"\"";
-        json << L",\"pid\":" << finding.ProcessId;
-        json << L",\"eprocess\":\"" << HuntHex(finding.Eprocess, 16) << L"\"";
-        json << L",\"address\":\"" << HuntHex(finding.Address, 16) << L"\"";
-        json << L",\"image\":\"" << HuntJsonEscape(finding.ImageName) << L"\"";
-        json << L",\"module\":\"" << HuntJsonEscape(finding.ModuleName) << L"\"";
-        json << L",\"reasons\":";
-        AppendJsonStringArray(json, finding.ReasonCodes);
-        json << L",\"evidence\":{";
-        size_t evidenceIndex = 0;
-        for (const auto& item : finding.Evidence)
-        {
-            if (evidenceIndex != 0)
-            {
-                json << L",";
-            }
-            json << L"\"" << HuntJsonEscape(item.first) << L"\":\"" << HuntJsonEscape(item.second) << L"\"";
-            ++evidenceIndex;
-        }
-        json << L"},\"followups\":";
-        AppendJsonStringArray(json, finding.Followups);
-        json << L"}";
-        if (index + 1 != result.Findings.size())
-        {
-            json << L",";
-        }
-        json << L"\n";
-    }
-    json << L"  ],\n";
+    json << L"  \"findings\":";
+    AppendHuntFindingsJson(json, result.Findings, !processBurden.empty());
+    json << L",\n";
 
     json << L"  \"cloudfiles_images\":[\n";
     for (size_t index = 0;
@@ -29098,6 +29139,10 @@ std::wstring BuildHuntJson(const HuntResult& result)
         const HuntProcessRecord& process = result.Processes[index];
         json << L"    {";
         json << L"\"pid\":" << process.ProcessId;
+        if (!processBurden.empty())
+        {
+            json << L",\"hunt_observation_identity\":" << HuntBurdenIdentityJson(process.Observation.Identity);
+        }
         json << L",\"eprocess\":\"" << HuntHex(process.Kernel.Eprocess, 16) << L"\"";
         json << L",\"directory_table_base\":\"" << HuntHex(process.Kernel.DirectoryTableBase, 16) << L"\"";
         json << L",\"user_directory_table_base\":\"" << HuntHex(process.Kernel.UserDirectoryTableBase, 16) << L"\"";
