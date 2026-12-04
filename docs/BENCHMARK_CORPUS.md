@@ -923,27 +923,36 @@ retains its SHA-256 separately. Use the following fields.
 
 | Field | Value |
 | --- | --- |
-| `schema` | `kn.windows_event_host_plan.v1` |
+| `schema` | `kn.windows_event_host_plan.v2` |
 | `capture_nonce` | Fresh 32-byte acquisition challenge in lowercase hex. |
 | `reader` | JSON null during collection. For analysis, set it to an object with `key_sha256` and `host_sha256` from the reader's enrollment. |
 | `exports` | Object keyed by export slot. Each value has `key_sha256`, `host_sha256`, `channel`, `first_record_id`, and `last_record_id`. Record numbers are positive unsigned 64-bit decimal strings. Each inclusive range covers up to 8,192 IDs. |
 
-Obtain the expected DNS names and public keys from the operators' enrollment
-records. Each key pin is the SHA-256 of the 32 raw Ed25519 public-key bytes.
+Obtain the expected SMBIOS system UUIDs and public keys from the operators'
+enrollment records. Each key pin is the SHA-256 of the 32 raw Ed25519 public-key bytes.
 Use separate keys for collection and reading, including on a single computer.
-To derive a host pin, hash the ASCII bytes of `kn.windows_event_host.v1`,
-one zero byte, the 32 decoded bytes of the acquisition challenge and the UTF-8
-physical DNS name in lowercase with any trailing dot removed, in that order.
-Windows supplies this name using `ComputerNamePhysicalDnsFullyQualified`.
-These pins identify enrolled names and key holders. Authentication of physical
-hardware or an event's originating computer requires additional evidence.
+To derive `host_sha256`, hash the ASCII bytes of `kn.windows_event_system_uuid.v1`,
+one zero byte, the 32 decoded bytes of the acquisition challenge, and the 16 UUID
+bytes in printed order. Decode those last bytes from the hyphen-free hex digits of
+`Win32_ComputerSystemProduct.UUID`. The capture tool independently reads the type 1
+system UUID through the Windows firmware API. Enrollment requires SMBIOS 2.6 or later
+and one usable UUID. A cloned UUID cannot distinguish two machines. This identifies a
+registered system instance as reported by Windows. Hardware attestation requires
+separate evidence. [Windows system UUID](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-computersystemproduct)
+and [Windows firmware table API](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemfirmwaretable)
+
+The exporter separately signs a digest of its physical DNS name for comparison
+with names recorded inside the events. This digest uses `kn.windows_event_host.v1`,
+the zero byte, the same challenge and the lowercase UTF-8 name with any trailing
+dot removed. Two system instances can share a DNS name. Older v1 host plans
+still verify export bytes and DNS labels and leave the host relation unresolved.
 [Windows computer names](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getcomputernameexw)
 
 Use the Python environment from the signed reader procedure. On the enrolled
 collector, set `$sourcePlan` and `$sourcePlanSha` to the registered plan and
 pin, `$slot` to its selected slot, `$exportKey` to the exporter's private
-PEM file and `$export` to a new path in a private local directory. Windows exports the range
-from the named local channel. The signed receipt includes the selection, OS
+PEM file and `$export` to a new path in a private local directory. Windows exports
+the range from the named local channel. The signed receipt includes the selection, OS
 build, UTC samples, monotonic elapsed time, original digest and Windows error.
 The package retains up to 64 MiB of EVTX. An empty channel selection produces
 a header-only EVTX. A failed API call retains its error without an EVTX.

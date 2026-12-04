@@ -5,6 +5,7 @@ import ctypes
 import io
 import os
 import re
+import uuid
 from xml.etree import ElementTree
 
 try:
@@ -19,8 +20,10 @@ from retained_windows_events import READER_VERSION, allocated_count, event_syste
 from saved_etl_comparison import digest
 
 
-PLAN = "kn.windows_event_host_plan.v1"
-EXPORT = "kn.windows_event_channel_export.v1"
+DNS_PLAN = "kn.windows_event_host_plan.v1"
+DNS_EXPORT = "kn.windows_event_channel_export.v1"
+PLAN = "kn.windows_event_host_plan.v2"
+EXPORT = "kn.windows_event_channel_export.v2"
 MAX_EXPORT = 64 << 20
 MAX_SLOTS = 4096
 
@@ -31,7 +34,7 @@ def read_plan(selection, decode):
     check(sha(raw) == digest(pin), "event host plan pin mismatch")
     plan = decode(raw)
     fields(plan, "schema capture_nonce reader exports", "event host plan")
-    check(plan["schema"] == PLAN, "unsupported event host plan")
+    check(plan["schema"] in (PLAN, DNS_PLAN), "unsupported event host plan")
     digest(plan["capture_nonce"])
     reader = plan["reader"]
     reader_key = None
@@ -63,13 +66,13 @@ def acquisition_plan(plan):
     return canonical(dict(plan, reader=None))
 
 
-def host_digest(dns_name, nonce):
+def dns_digest(dns_name, nonce):
     name = dns_name.rstrip(".").lower().encode("utf-8")
     check(name, "missing physical DNS computer name")
     return sha(b"kn.windows_event_host.v1\0" + bytes.fromhex(nonce) + name)
 
 
-def local_host(nonce):
+def local_dns_name(nonce):
     from ctypes import wintypes as w
     fn = ctypes.WinDLL("kernel32", use_last_error=True).GetComputerNameExW
     fn.argtypes, fn.restype = [ctypes.c_int, w.LPWSTR, ctypes.POINTER(w.DWORD)], w.BOOL
@@ -79,7 +82,41 @@ def local_host(nonce):
     name = ctypes.create_unicode_buffer(size.value)
     if not fn(7, name, ctypes.byref(size)):  # ComputerNamePhysicalDnsFullyQualified
         raise ctypes.WinError(ctypes.get_last_error())
-    return host_digest(name.value, nonce)
+    return dns_digest(name.value, nonce)
+
+
+def system_uuid(raw):
+    check(len(raw) >= 8 and (raw[1], raw[2]) >= (2, 6) and int.from_bytes(raw[4:8], "little") == len(raw) - 8,
+          "missing or unsupported SMBIOS table")
+    offset, identity = 8, None
+    while offset + 4 <= len(raw):
+        kind, size = raw[offset:offset + 2]
+        check(size >= 4 and offset + size <= len(raw), "invalid SMBIOS record")
+        end = raw.find(b"\0\0", offset + size)
+        check(end != -1, "unterminated SMBIOS strings")
+        if kind == 1:
+            check(identity is None and size >= 25, "missing or ambiguous SMBIOS system information")
+            value = raw[offset + 8:offset + 24]
+            check(value not in (bytes(16), b"\xff" * 16), "unavailable SMBIOS system UUID")
+            identity = uuid.UUID(bytes_le=value)
+        if kind == 127:
+            check(identity is not None, "missing SMBIOS system UUID")
+            return identity
+        offset = end + 2
+    raise ValueError("incomplete SMBIOS table")
+
+
+def local_instance(nonce):
+    from ctypes import wintypes as w
+    read = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemFirmwareTable
+    read.argtypes, read.restype = [w.DWORD, w.DWORD, w.LPVOID, w.DWORD], w.UINT
+    provider = int.from_bytes(b"RSMB", "big")
+    size = read(provider, 0, None, 0)
+    check(8 <= size <= 16 << 20, "cannot size the local SMBIOS table")
+    data = ctypes.create_string_buffer(size)
+    check(read(provider, 0, data, size) == size, "cannot read the local SMBIOS table")
+    identity = system_uuid(data.raw)
+    return sha(b"kn.windows_event_system_uuid.v1\0" + bytes.fromhex(nonce) + identity.bytes)
 
 
 def export_query(slot):
@@ -89,7 +126,7 @@ def export_query(slot):
     return f"*[System[(EventRecordID >= {first} and EventRecordID <= {last})]]"
 
 
-def inspect_range(raw, slot, nonce):
+def inspect_range(raw, slot, nonce, dns_pin):
     try:
         import pyevtx
     except (ImportError, OSError):
@@ -116,7 +153,7 @@ def inspect_range(raw, slot, nonce):
             previous = current
             computer, channel = one(system, "Computer"), one(system, "Channel")
             if not len(computer) and computer.text and computer.text.rstrip("."):
-                host_matches += host_digest(computer.text, nonce) == slot["host_sha256"]
+                host_matches += dns_digest(computer.text, nonce) == dns_pin
             if not len(channel) and channel.text:
                 channel_matches += channel.text.casefold() == slot["channel"].casefold()
         check(not log.is_corrupted(), "incomplete event export")
@@ -130,11 +167,12 @@ def read_export(stream, package_pin, plan, acquisition_pin, decode):
     _, envelope, blobs = archive.read(stream, digest(package_pin), acquisition_pin)
     signed = decode(envelope)
     fields(signed, "schema public_key body signature", "signed channel export")
-    check(signed["schema"] == EXPORT and hex_value(signed["public_key"], 64) and hex_value(signed["signature"], 128),
+    schema = EXPORT if plan["schema"] == PLAN else DNS_EXPORT
+    check(signed["schema"] == schema and hex_value(signed["public_key"], 64) and hex_value(signed["signature"], 128),
           "invalid signed channel export")
     body = signed["body"]
     fields(body, "acquisition_plan_sha256 slot capture_nonce host_sha256 os_build method query started_unix_ns ended_unix_ns elapsed_ns "
-                 "artifact_sha256 artifact_bytes win32_error",
+                 "artifact_sha256 artifact_bytes win32_error" + (" dns_name_sha256" if schema == EXPORT else ""),
            "local channel export")
     slot_id = body["slot"]
     check(type(slot_id) is str and slot_id in plan["exports"], "unregistered channel export slot")
@@ -142,7 +180,7 @@ def read_export(stream, package_pin, plan, acquisition_pin, decode):
     public = bytes.fromhex(signed["public_key"])
     check(sha(public) == slot["key_sha256"], "untrusted channel exporter key")
     try:
-        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(signed["signature"]), EXPORT.encode() + b"\0" + canonical(body))
+        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(signed["signature"]), schema.encode() + b"\0" + canonical(body))
     except InvalidSignature:
         raise ValueError("invalid channel export signature") from None
     check((body["acquisition_plan_sha256"], body["capture_nonce"], body["host_sha256"], body["method"], body["query"]) ==
@@ -153,6 +191,7 @@ def read_export(stream, package_pin, plan, acquisition_pin, decode):
     decimal(body["elapsed_ns"])
     length = uint(body["artifact_bytes"], MAX_EXPORT)
     artifact = body["artifact_sha256"]
+    dns_pin = digest(body["dns_name_sha256"]) if schema == EXPORT else slot["host_sha256"]
     if body["win32_error"] is not None:
         check(uint(body["win32_error"], 0xffffffff) > 0 and artifact is None and length == 0 and not blobs,
               "failed channel export claims original bytes")
@@ -160,11 +199,11 @@ def read_export(stream, package_pin, plan, acquisition_pin, decode):
     else:
         check(blobs.keys() == {digest(artifact)} and 0 < length == blobs[artifact][1], "missing or unexpected exported bytes")
         raw, _ = archive.read_small(stream, blobs, artifact, MAX_EXPORT)
-        status, count, host_matches, channel_matches = inspect_range(raw, slot, plan["capture_nonce"])
+        status, count, host_matches, channel_matches = inspect_range(raw, slot, plan["capture_nonce"], dns_pin)
     return dict(slot=slot_id, package_sha256=package_pin, acquisition_plan_sha256=acquisition_pin,
                 exporter_key_sha256=slot["key_sha256"], method=body["method"], query=body["query"],
                 channel=slot["channel"], first_record_id=slot["first_record_id"], last_record_id=slot["last_record_id"],
-                host_sha256=body["host_sha256"], os_build=body["os_build"], artifact_sha256=artifact,
+                host_sha256=body["host_sha256"], dns_name_sha256=dns_pin, os_build=body["os_build"], artifact_sha256=artifact,
                 artifact_bytes=length, win32_error=body["win32_error"], status=status, allocated_records=count,
                 records_naming_export_host=host_matches, records_naming_export_channel=channel_matches,
                 started_unix_ns=body["started_unix_ns"], ended_unix_ns=body["ended_unix_ns"], elapsed_ns=body["elapsed_ns"]), blobs
@@ -208,13 +247,14 @@ def provenance(plan, plan_pin, receipts, body, reader_key, partition, queries, d
             row = slots[names[0]]
             source_status = scanned["status"]
             status = row["status"] if source_status == "read" else source_status
-            if claimed is not None and source_status == "read" and attempts and all(attempts):
+            if plan["schema"] == PLAN and claimed is not None and source_status == "read" and attempts and all(attempts):
                 relation = "same_enrolled_host" if row["host_sha256"] == claimed["host_sha256"] else "different_enrolled_hosts"
         acquired[artifact] = dict(status=status, export_slots=names, reader_host_relation=relation,
                                   registered_reader_queries=len(attempts), matched_reader_queries=sum(attempts))
-    complete = (claimed is not None and len(slots) == len(plan["exports"]) and
+    complete = (plan["schema"] == PLAN and claimed is not None and len(slots) == len(plan["exports"]) and
                 all(row["status"] == "complete" and row["artifact_sha256"] in acquired for row in slots.values()) and
                 all(row["status"] == "complete" and row["reader_host_relation"] is not None for row in acquired.values()))
     return dict(host_plan_sha256=plan_pin, acquisition_plan_sha256=acquisition_pin, reader_host_sha256=claimed["host_sha256"] if claimed else None,
                 exports={name: slots.get(name) for name in sorted(plan["exports"])}, sources=acquired, complete=complete,
+                host_identity_basis="smbios_system_uuid" if plan["schema"] == PLAN else "dns_name_only",
                 earlier_custody_verified=False, event_emitter_authenticated=False)

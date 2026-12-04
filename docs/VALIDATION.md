@@ -26,8 +26,16 @@ Swapping the readers' output between the two files withheld the host relation.
 Missing, untrusted or duplicate export evidence, a changed query and a legacy
 reader without signed host information also prevented a complete provenance
 report. Three earlier signed-run reports and their three ordinary corpus
-reports matched the preceding revision byte for byte. These checks concern export and reading. The historical submission
-and the original event emitter retain their separate evidence requirements.
+reports matched the preceding revision byte for byte. These checks concern
+export and reading. The historical submission and the original event emitter
+retain their separate evidence requirements.
+
+In the first two-host trial, separate Windows Server workers returned the same
+physical DNS name. The test rejected that identifier as proof of distinct
+hosts. Host plan v2 registers the system UUID. On Windows 11, the UUID from the
+raw SMBIOS table matched the independently queried CIM value. Name-only plans
+keep the verified original bytes and leave the host relation unresolved.
+[First two-worker trial](https://github.com/kernullist/kn-live-dbg/actions/runs/47248724054)
 
 ## Maximum record numbers in saved Windows logs
 

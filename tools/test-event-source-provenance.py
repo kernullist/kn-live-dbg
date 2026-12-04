@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from xml.etree import ElementTree as ET
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -26,7 +27,8 @@ import retained_corpus as archive
 HERE = Path(__file__).resolve().parent
 reader = runpy.run_path(str(HERE / "test-event-reader-execution.py"))
 cli, sha, canonical = (reader[k] for k in ("cli", "sha", "canonical"))
-PLAN, EXPORT = "kn.windows_event_host_plan.v1", "kn.windows_event_channel_export.v1"
+PLAN, EXPORT = "kn.windows_event_host_plan.v2", "kn.windows_event_channel_export.v2"
+DNS_PLAN, DNS_EXPORT = "kn.windows_event_host_plan.v1", "kn.windows_event_channel_export.v1"
 
 
 def public(key):
@@ -40,6 +42,14 @@ def pem(root, name, key):
 
 
 def host(nonce):
+    script = "$p=@(Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop); if ($p.Count -ne 1) {throw 'ambiguous system'}; $p[0].UUID"
+    value = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", script], timeout=30).decode().strip()
+    identity = uuid.UUID(value)
+    assert identity.int not in (0, 2**128 - 1)
+    return sha(b"kn.windows_event_system_uuid.v1\0" + bytes.fromhex(nonce) + identity.bytes)
+
+
+def dns_name(nonce):
     script = "$n=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties(); ($n.HostName+'.'+$n.DomainName).TrimEnd('.')"
     dns = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", script], timeout=30).decode().strip().lower()
     return sha(b"kn.windows_event_host.v1\0" + bytes.fromhex(nonce) + dns.encode("utf-8"))
@@ -69,10 +79,13 @@ def signed_export(root, name, plan, slot_id, key, original, edit=None, *, bad_si
     body = dict(acquisition_plan_sha256=sha(raw_plan), slot=slot_id, capture_nonce=plan["capture_nonce"], host_sha256=request["host_sha256"],
                 os_build=26100, method="EvtExportLogLocalChannel", query=query, started_unix_ns="100", ended_unix_ns="102",
                 elapsed_ns="2", artifact_sha256=sha(original.read_bytes()), artifact_bytes=original.stat().st_size, win32_error=None)
+    schema = EXPORT if plan["schema"] == PLAN else DNS_EXPORT
+    if schema == EXPORT:
+        body["dns_name_sha256"] = sha(b"shared DNS label")
     if edit:
         edit(body)
-    signed = dict(schema=EXPORT, public_key=key.public_key().public_bytes_raw().hex(), body=body,
-                  signature=key.sign(EXPORT.encode()+b"\0"+canonical(body)).hex())
+    signed = dict(schema=schema, public_key=key.public_key().public_bytes_raw().hex(), body=body,
+                  signature=key.sign(schema.encode()+b"\0"+canonical(body)).hex())
     if bad_signature:
         signed["signature"] = "00" * 64
     dst = root / (name + ".knbench")
@@ -81,6 +94,20 @@ def signed_export(root, name, plan, slot_id, key, original, edit=None, *, bad_si
 
 
 def portable(root, fixtures):
+    from event_source_provenance import system_uuid
+    sample = uuid.UUID("00112233-4455-6677-8899-aabbccddeeff")
+    info = b"\x01\x19\0\0" + bytes(4) + sample.bytes_le + b"\x06\0\0"
+    end = b"\x7f\x04\xff\xff\0\0"
+    def firmware(records):
+        return b"\0\x03\x02\0" + len(records).to_bytes(4, "little") + records
+    assert system_uuid(firmware(info + end)) == sample
+    for malformed in (info + info + end, info, end, info.replace(sample.bytes_le, bytes(16)) + end,
+                      info.replace(sample.bytes_le, b"\xff"*16) + end, info + end[:-1]):
+        try:
+            system_uuid(firmware(malformed))
+        except ValueError:
+            continue
+        raise AssertionError("accepted missing, duplicate or malformed SMBIOS identity")
     files = dict(reader["fixture"]["AUDITS"]["published_archives"](fixtures, False))
     a, b = files["audit-a"], files["audit-b"]
     selected = reader["fixture"]["split"](a, "18762", b, "24350")
@@ -112,6 +139,7 @@ def portable(root, fixtures):
     report = cli(cmd + eb + ea, 0)
     hosts = report["event_source_provenance"]
     assert hosts["complete"] and not hosts["earlier_custody_verified"] and not hosts["event_emitter_authenticated"]
+    assert hosts["host_identity_basis"] == "smbios_system_uuid"
     assert not report["historical_submission_execution_authenticated"]
     assert [r["allocated_records"] for r in hosts["exports"].values()] == [8, 1]
     assert all(r["records_naming_export_host"] == 0 and r["records_naming_export_channel"] == r["allocated_records"]
@@ -119,6 +147,12 @@ def portable(root, fixtures):
     assert all(r["reader_host_relation"] == "different_enrolled_hosts" for r in hosts["sources"].values())
     assert all(r["matched_reader_queries"] == r["registered_reader_queries"] == 1 for r in hosts["sources"].values())
     assert report == cli(cmd + ea + eb, 0) and reader["types"]["tally"](report) == (1, 1, 0, 0)
+    name = ET.fromstring(xml[0]).findtext("{*}System/{*}Computer").rstrip(".").lower().encode("utf-8")
+    label = sha(b"kn.windows_event_host.v1\0" + bytes.fromhex(plan["capture_nonce"]) + name)
+    same_name = signed_export(root, "matching-name", plan, "a", exporter, a, lambda v: v.update(dns_name_sha256=label))
+    named = cli(cmd + same_name + eb, 0)["event_source_provenance"]
+    assert named["exports"]["a"]["records_naming_export_host"] > 0
+    assert named["sources"][sha(a.read_bytes())]["reader_host_relation"] == "different_enrolled_hosts"
     incomplete = cli(cmd + ea, 1)
     assert not incomplete["scopes"] and not incomplete["event_reader_execution"]["scopes"]
     assert incomplete["event_source_provenance"]["exports"]["b"] is None
@@ -127,6 +161,17 @@ def portable(root, fixtures):
     assert legacy["reader_host_sha256"] is None and not legacy["complete"]
     assert all(r["reader_host_relation"] is None for r in legacy["sources"].values())
     assert cli(base + old, 0) == old_report
+    dns_only = dict(plan, schema=DNS_PLAN, reader=dict(key_sha256=public(verifier), host_sha256=src))
+    dns_flags = plan_args(root, "dns-only", dns_only)
+    dns_body = dict(body, host_enrollment=dict(plan_sha256=dns_flags[-1], host_sha256=src))
+    dns_run = reader["seal_control"](root, cohort, "dns-reader", dns_body, verifier, members, schema="kn.windows_event_reader_execution.v2")
+    name_a = signed_export(root, "dns-a", dns_only, "a", exporter, a)
+    name_b = signed_export(root, "dns-b", dns_only, "b", exporter, b)
+    names = cli(base + dns_run + dns_flags + name_a + name_b, 1)
+    evidence = names["event_source_provenance"]
+    assert evidence["host_identity_basis"] == "dns_name_only" and not evidence["complete"] and not names["scopes"]
+    assert all(s["reader_host_relation"] is None and s["matched_reader_queries"] == 1 for s in evidence["sources"].values())
+    assert cli(["--open-event-export", name_a[1], "--sha256", name_a[2], *dns_flags], 0)["export"]["allocated_records"] == 8
     damaged = root / "changed-bytes.knbench"
     altered = bytearray(eb[1].read_bytes())
     altered[-1] ^= 1
@@ -135,6 +180,7 @@ def portable(root, fixtures):
     for invalid in (ea + ea, selection(eb[1], "0"*64), selection(damaged, sha(altered)),
                     signed_export(root, "wrong-key", plan, "a", verifier, a),
                     signed_export(root, "wrong-source-label", plan, "b", exporter, b, lambda v: v.update(host_sha256=dst)),
+                    signed_export(root, "bad-dns-label", plan, "b", exporter, b, lambda v: v.update(dns_name_sha256="")),
                     signed_export(root, "file-as-channel", plan, "b", exporter, b, lambda v: v.update(method="EvtExportLogFilePath")),
                     signed_export(root, "wrong-query", plan, "b", exporter, b, lambda v: v.update(query="*")),
                     signed_export(root, "invalid-signature", plan, "b", exporter, b, bad_signature=True),
@@ -207,6 +253,7 @@ def acquire(root, channel, transfer=False):
     nonce = secrets.token_hex(32)
     key = Ed25519PrivateKey.generate()
     label = host(nonce)
+    dns = dns_name(nonce)
     key_file = pem(root, "exporter", key)
     if transfer:
         assert re.fullmatch(r"Kn[0-9a-f]{12}", channel)
@@ -234,7 +281,8 @@ def acquire(root, channel, transfer=False):
         bundles[name] = (target, package)
         copy = root / (name + "-exported.evtx")
         verified = cli(["--open-event-export", target, "--sha256", package, *args, "--get-original", report["artifact_sha256"], "--destination", copy], 0)
-        assert verified["export"]["host_sha256"] == label and sha(copy.read_bytes()) == report["artifact_sha256"]
+        assert verified["export"]["host_sha256"] == label and verified["export"]["dns_name_sha256"] == dns
+        assert sha(copy.read_bytes()) == report["artifact_sha256"]
         if transfer:
             original, = events(utility(copy, "/lf:true", "/q:*"))
             controlled(original, channel, i)
@@ -320,8 +368,11 @@ def replay(root, plan, bundles, remote):
     assert not cli(base + run + flags + exports[:3], 1)["event_source_provenance"]["complete"]
     matched = sum(s["matched_reader_queries"] for s in hosts["sources"].values())
     assert matched == sum(s["registered_reader_queries"] for s in hosts["sources"].values()) == 2
+    dns = dns_name(plan["capture_nonce"])
+    shared_names = sum(row["dns_name_sha256"] == dns for row in hosts["exports"].values())
     print(f"Two original channel exports and two later reader processes verified: {relation}. "
-          f"{matched}/2 original queries matched, {typed}/2 events had manifest provider IDs.", flush=True)
+          f"{matched}/2 original queries matched, {typed}/2 events had manifest provider IDs, "
+          f"{shared_names}/2 exports shared the reader's DNS name.", flush=True)
 
 
 def transport(plan, bundles):

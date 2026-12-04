@@ -702,6 +702,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1",
                     "kn.windows_event_reader_execution.v1", "kn.benchmark_event_reader_report.v1", "kn.benchmark_event_reader_capture.v1",
                     "kn.windows_event_host_plan.v1", "kn.windows_event_channel_export.v1", "kn.windows_event_reader_execution.v2",
+                    "kn.windows_event_host_plan.v2", "kn.windows_event_channel_export.v2",
                     "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1", "kn.benchmark_event_provenance_report.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
@@ -772,6 +773,7 @@ EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "r
                           "event_reader_execution", "reader_stdout_matches_evidence", "declared_reader_matches", "reproduced_binary_assessments",
                           "confirmed_submitted_decisions", "historical_submission_execution_authenticated", "successful_process_exits",
                           "event_source_provenance", "reader_host_relation", "acquisition_plan_sha256", "exporter_key_sha256",
+                          "host_identity_basis", "dns_name_sha256",
                           "event_emitter_authenticated", "host_enrollment")
 EVENT_XML_NAMESPACE = "http://schemas.microsoft.com/win/2004/08/events/event"
 EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event\s+[^<>]*?\bxmlns(?::[\w.-]+)?\s*=\s*['"]"""

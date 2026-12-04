@@ -31,7 +31,9 @@ def capture(args, plan_raw, plan):
     name = args.event_source_slot
     check(name in plan["exports"], "unregistered channel export slot")
     slot = plan["exports"][name]
-    host = source.local_host(plan["capture_nonce"])
+    dns = source.local_dns_name(plan["capture_nonce"])
+    instance_plan = plan["schema"] == source.PLAN
+    host = source.local_instance(plan["capture_nonce"]) if instance_plan else dns
     check(host == slot["host_sha256"], "current computer differs from the enrolled exporter host")
     target, key_path = map(local_path, (args.export_event_source, args.native_signing_key))
     files = WindowsFiles()
@@ -64,15 +66,18 @@ def capture(args, plan_raw, plan):
             raw = held.read(length)
             check(len(raw) == length, "incomplete local channel export")
             artifact = sha(raw)
-            status, count, _, _ = source.inspect_range(raw, slot, plan["capture_nonce"])
+            status, count, _, _ = source.inspect_range(raw, slot, plan["capture_nonce"], dns)
             del raw
             members[artifact] = evtx
         body = dict(acquisition_plan_sha256=sha(plan_raw), slot=name, capture_nonce=plan["capture_nonce"], host_sha256=host,
                     os_build=sys.getwindowsversion().build, method="EvtExportLogLocalChannel", query=query,
                     started_unix_ns=str(started), ended_unix_ns=str(ended), elapsed_ns=str(elapsed),
                     artifact_sha256=artifact, artifact_bytes=length, win32_error=error)
-        signed = canonical(dict(schema=source.EXPORT, public_key=public.hex(), body=body,
-                                signature=key.sign(source.EXPORT.encode() + b"\0" + canonical(body)).hex()))
+        schema = source.EXPORT if instance_plan else source.DNS_EXPORT
+        if instance_plan:
+            body["dns_name_sha256"] = dns
+        signed = canonical(dict(schema=schema, public_key=public.hex(), body=body,
+                                signature=key.sign(schema.encode() + b"\0" + canonical(body)).hex()))
         result = archive.seal(target, plan_raw, signed, list(members.values()), members.keys(), require_all=True)
     return dict(schema="kn.windows_event_export_capture.v1", package_sha256=result["package_sha256"],
                 host_plan_sha256=args.event_host_plan[1], acquisition_plan_sha256=body["acquisition_plan_sha256"],

@@ -39,8 +39,8 @@ def capture(args, stream, corpus, cases, originals, declared_config, host_plan=N
                     reader_identity=files.file_identity(image), config_sha256=config, timeout_ms=timeout, sources={}, queries=[])
         schema = SCHEMA
         if host_plan is not None:
-            from event_source_provenance import local_host
-            host = local_host(host_plan["capture_nonce"])
+            from event_source_provenance import PLAN, local_dns_name, local_instance
+            host = (local_instance if host_plan["schema"] == PLAN else local_dns_name)(host_plan["capture_nonce"])
             check(host_plan["reader"] == dict(key_sha256=sha(public), host_sha256=host), "reader differs from the enrolled host or key")
             body["host_enrollment"] = dict(plan_sha256=args.event_host_plan[1], host_sha256=host)
             schema = HOST_SCHEMA
