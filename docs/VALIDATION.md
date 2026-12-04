@@ -53,6 +53,12 @@ one published a complete, replayable package. The documented capture,
 replay and EVTX recovery commands passed on Windows PowerShell 5.1 and
 PowerShell 7.6.9.
 
+On the same date, Windows Server 2025 delivered seven matching events
+across three provider activities in 7.5045675–7.5057565 awake seconds.
+`Get-WinEvent` independently agreed on all seven and their activity
+groups. Ubuntu 24.04.5 replayed the portable signed controls, including
+omitted deliveries and altered signatures. [Windows and Ubuntu run for a8f9eed](https://github.com/kernullist/kn-live-dbg/actions/runs/47264017365)
+
 ## Distinct Windows event counts
 
 On 2026-12-04 KST, replay of a signed Windows 11 Security submission
