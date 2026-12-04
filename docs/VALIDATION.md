@@ -33,6 +33,37 @@ The following reader published a partial source and a matching receipt.
 Two concurrent readers competing for one witness name produced one accepted
 digest, bound to the winner's source, receipt and process generation.
 
+Rehashed controls with a different Windows boot or a changed creation tick
+passed standalone source replay and failed when joined to the study.
+Conflicting stdout bytes also failed the join. A matching prefix from a
+reader with exit code 2 kept the reader error and recovered the native
+receipt independently. Seven ordinary v1 checkpoint prefixes matched the
+previous reader's output bytes and exit codes. The existing package reader
+also replayed a full study produced with the new witness option. The
+operator example passed in Windows PowerShell 5.1 and PowerShell 7.
+
+In a live output-failure control, an observer closed the native reader's
+stdout pipe after the first of two rounds. The reader returned 2. Its
+independent digest still verified the source and receipt after the target
+exited, and standalone replay recovered the finding.
+
+A separate x64 .NET Framework process compiled and invoked arithmetic
+expressions while the same interrupted collection ran. The observer checked
+the cumulative sum after each batch. Batches containing 3,424 expressions
+fell wholly inside the native 90.0346208-second awake interval. All four
+image-path observations were negative, yielding zero linked investigations
+over 90.0346208 observed process-seconds. After the reader, collector and
+managed workload exited, standalone replay verified the source and receipt.
+The host's CLR performance-counter classes returned no per-process rows,
+so the expression count comes from the checked batches. Executable-page coverage and
+long-running game workloads remain open.
+
+Windows Server 2025 built the x64 Release reader from `ad10b93`. The
+process-lifetime, latency, checkpoint recovery and native publication
+suites all passed on the first run, including the independent digest
+race and the partial source after a real timeout.
+[Windows Server verification](https://github.com/kernullist/kn-live-dbg/actions/runs/47282955179)
+
 ## Hunt evidence after collector and target exit
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 study registered three attempts
