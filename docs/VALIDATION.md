@@ -46,6 +46,20 @@ registered launches with zero completed games. The cleanup test stopped
 the supervisor while the game and reader were live and verified that both
 process handles signaled exit.
 
+In a separate matched pair, an independent process opened its own handles
+to the running game and reader and kept them through exit. It queried the
+two PIDs, creation and exit times, user and kernel CPU, all six I/O
+counters and peak working sets. Both PIDs and all 22 measurements matched
+the stored terminal records.
+
+Windows Server 2025 build 26100 rebuilt commit `8267a11` and completed
+both registered pairs with three scans per observed game and a 50 ms
+pause. All four games completed. Six live scans covered 0.2040076
+process-seconds with zero linked investigations. The median engine elapsed
+difference was +0.5 ticks. The same job passed the late-reader, deadline,
+retained-input and supervisor-exit controls, along with the five existing
+hunt and CLR suites. [Hosted verification run](https://github.com/kernullist/kn-live-dbg/actions/runs/47295154064)
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and
