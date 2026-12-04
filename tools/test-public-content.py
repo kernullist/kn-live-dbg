@@ -1276,6 +1276,7 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.hunt_observation_registration.v1", "kn.hunt_observation_study.v1", "kn.hunt_observation_study_capture.v1",
                                          "kn.hunt_observation_study_replay.v1", "kn.hunt_observation_recovery.v1",
                                          "kn.hunt_observation_checkpoint.v1", "kn.hunt_observation_journal_replay.v1", "kn.hunt_observation_journal_extract.v1",
+                                         "kn.hunt_native_publication.v1", "kn.hunt_observation_checkpoint.v2",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)
@@ -1288,6 +1289,8 @@ class PublicContentTests(unittest.TestCase):
     def test_hunt_journal_notifications(self):
         for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
             line = "reader stderr: hunt-journal 5 started 2 " + "a" * 64
+            self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", line.encode(encoding))})
+            line = "hunt-native-publication " + "a" * 64 + " " + "b" * 64
             self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", line.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", b"hunt-journal 5 started 2 <checkpoint-sha256>"))
 

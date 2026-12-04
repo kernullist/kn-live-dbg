@@ -7,6 +7,32 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Native hunt publication before collector completion
+
+On 2026-12-04 KST, a Windows 11 build 28000.3501 trial registered three
+attempts against two process generations. The test held the supervisor
+inside its second reader-start callback. The native x64 Release reader
+continued sampling and published the source, its receipt and a digest
+in an independent directory. An observer used a matching process handle
+to confirm that the reader had exited while the supervisor was still at
+the start checkpoint. It retained the digest, terminated the supervisor
+and closed both target processes before starting recovery.
+
+The second source and the exact receipt bytes matched their pre-stop
+digests. Independent native-report replay reproduced the linked finding
+and publication interval. The checkpoint still had one completed attempt
+out of three. The second reader's exit remained unknown to the supervisor
+and the third attempt had no admission. Recovery from the earlier admission
+checkpoint kept the publisher generation unconfirmed.
+[Capture and recovery commands](BENCHMARK_CORPUS.md#recover-a-native-hunt-publication-before-collector-completion)
+
+The temporary-path image's first positive round contained two linked rows.
+The system-path target had two negative samples. In a separate run against
+a target that had already exited, the timed-out attempt left no witness.
+The following reader published a partial source and a matching receipt.
+Two concurrent readers competing for one witness name produced one accepted
+digest, bound to the winner's source, receipt and process generation.
+
 ## Hunt evidence after collector and target exit
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 study registered three attempts

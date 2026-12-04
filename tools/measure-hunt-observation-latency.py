@@ -97,23 +97,30 @@ def capture(args, cfg, raw_plan, output):
         own_reader_lifetime()
         plan_record = record_bytes(io.BytesIO(raw_plan), PLAN_LIMIT)
         directory = local_path(args.journal) if args.journal is not None else None
+        witness_dir = local_path(args.native_witness_dir) if args.native_witness_dir is not None else None
+        if witness_dir is not None:
+            check(directory is not None and not witness_dir.is_relative_to(directory), "use a witness directory outside the new journal")
+            files.parents(stack, witness_dir, parents)
         writer = None
         if directory is not None:
             files.parents(stack, directory.parent, parents)
             check(directory != output, "journal and package need distinct destinations")
             directory.mkdir()
             files.parents(stack, directory, parents)
-            writer = journal.JournalWriter(directory, plan_record, stack, files)
+            writer = journal.JournalWriter(directory, plan_record, stack, files, native_publications=witness_dir is not None)
         targets = [str(part) for pair in cfg["targets"] for part in pair]
-        records = []
+        records, native_pins = [], []
         previous = (0, 0)
         with tempfile.TemporaryDirectory(prefix="kn-hunt-latency-", dir=directory) as temp:
             private = Path(temp)
             for index, deadline in enumerate(cfg["attempt_timeouts_ms"], 1):
-                source = private / f"hunt-{index}.json"
+                on_started = writer.admit(index, deadline, clock) if writer is not None else None
+                source = journal.native_paths(directory, index)[0] if witness_dir is not None else private / f"hunt-{index}.json"
                 arguments = ["--hunt-process-burden", str(cfg["rounds"]), str(cfg["pause_ms"]), *targets,
                              "--latency", "--notify-round", "--output", str(source)]
-                on_started = writer.admit(index, deadline, clock) if writer is not None else None
+                if witness_dir is not None:
+                    admission = writer.head
+                    arguments.extend(["--witness-publication", admission, str(witness_dir)])
                 before = clock()
                 proc = run_reader(program, arguments, private, deadline, RECEIPT_LIMIT, files, pinned,
                                   measure_process=True, on_started=on_started)
@@ -126,6 +133,8 @@ def capture(args, cfg, raw_plan, output):
                 slot = dict(attempt=index, timeout_ms=deadline, before=before, after=after, reopened_at=reopened_at, process=proc, source=report)
                 if writer is not None:
                     _, _, _, previous = assess_attempt(slot, cfg, index, deadline, previous)
+                    if witness_dir is not None and proc["state"] == "exited" and proc["exit_code"] in (0, 1):
+                        native_pins.append(confirm_native_publication(files, directory, witness_dir, admission, slot))
                     writer.append("completed", index, slot)
                 records.append(slot)
                 if args.notify_attempt:
@@ -141,7 +150,25 @@ def capture(args, cfg, raw_plan, output):
                        attempts=len(records), complete=result["complete"])
         if writer is not None:
             receipt["journal_head_sha256"] = writer.head
+        if witness_dir is not None:
+            receipt["confirmed_native_publications"] = native_pins
         return receipt, int(not result["complete"])
+
+
+def confirm_native_publication(files, directory, witness_dir, admission, slot):
+    number = slot["attempt"]
+    notice = journal.read_bytes(files.hold, witness_dir / (admission + ".hunt-witness"), 256, "native witness")
+    _, descriptor = journal.native_paths(directory, number)
+    raw = journal.read_bytes(files.hold, descriptor, 2 * RECEIPT_LIMIT, "native publication")
+    pin = sha(raw)
+    check(notice == f"hunt-native-publication {admission} {pin}\n".encode("ascii"), "different independent native witness")
+    record, receipt = journal.native_record(raw, pin, admission, DECODE, RECEIPT_LIMIT)
+    proc = slot["process"]
+    times = proc["process_times"]
+    check(slot["source"] is not None and DECODE(receipt)["source_sha256"] == slot["source"]["original_sha256"] and
+          original(proc["stdout"], RECEIPT_LIMIT) == (receipt, True) and times["pid"] == record["reader_pid"] and
+          (times["win32"] or times["created_100ns"] == record["reader_creation_filetime"]), "native witness differs from the collected reader")
+    return dict(attempt=number, admission_sha256=admission, native_publication_sha256=pin)
 
 
 def clock_pair(value):
@@ -157,6 +184,14 @@ def deadline_relation(lower, upper, deadline):
     if lower > deadline:
         return "after_deadline"
     return "deadline_inside_window"
+
+
+def registered_source(raw, cfg):
+    doc = DECODE(raw)
+    verified = BURDEN["replay"](doc)
+    check(doc["scope"] == "hunt_image_path" and doc["planned_rounds"] == cfg["rounds"] and doc["pause_ms"] == cfg["pause_ms"] and
+          [[t["pid"], t["creation_filetime"]] for t in doc["targets"]] == cfg["targets"], "original differs from registered scan")
+    return doc, verified
 
 
 def assess_attempt(slot, cfg, index, deadline, previous):
@@ -219,10 +254,7 @@ def assess_attempt(slot, cfg, index, deadline, previous):
                     raise
         if successful_exit:
             check(receipt is not None and out_complete, "missing completed publication receipt")
-        doc = DECODE(raw)
-        verified = BURDEN["replay"](doc)
-        check(doc["scope"] == "hunt_image_path" and doc["planned_rounds"] == cfg["rounds"] and doc["pause_ms"] == cfg["pause_ms"] and
-              [[t["pid"], t["creation_filetime"]] for t in doc["targets"]] == cfg["targets"], "original differs from registered scan")
+        doc, verified = registered_source(raw, cfg)
         if successful_exit:
             check(proc["exit_code"] == int(not verified["complete"]), "exit disagrees with original source")
         summary = observations(doc, verified, sha(raw), receipt)
@@ -270,11 +302,26 @@ def evaluate(package, plan_pin):
     return summarize(cfg, slots, plan_pin)
 
 
-def summarize(cfg, slots, plan_pin, checkpoints=None):
+def check_origins(origins, doc, summary):
+    if doc is None:
+        return
+    if doc["boot_id"]:
+        check(origins.setdefault("boot_id", doc["boot_id"]) == doc["boot_id"], "different Windows boots in one study")
+    births = origins.setdefault("births", {})
+    for target, row in zip(doc["targets"], summary["targets"]):
+        if row["origin_status"] == "matched":
+            born = target["process_birth"]["creation_tick_100ns"]
+            generation = (target["pid"], target["creation_filetime"])
+            check(births.setdefault(generation, born) == born, "generation creation clock changed across attempts")
+
+
+def summarize(cfg, slots, plan_pin, checkpoints=None, origins=None):
     deadlines = cfg["attempt_timeouts_ms"]
     totals = [dict(pid=pid, creation_filetime=ft, attempts=[], first_finding=None, first_reopened_capture=None,
                    first_timed_publication=None, unresolved_attempts=[]) for pid, ft in cfg["targets"]]
-    entries, boot, births, previous = [], None, {}, (0, 0)
+    if origins is None:
+        origins = {}
+    entries, previous = [], (0, 0)
     readers = set()
     complete = len(slots) == len(deadlines)
     study_start = clock_pair(slots[0]["before"])[0] if slots else None
@@ -292,16 +339,11 @@ def summarize(cfg, slots, plan_pin, checkpoints=None):
             reader = (times["pid"], times["created_100ns"])
             check(reader not in readers, "reader process reused across attempts")
             readers.add(reader)
-        if doc and doc["boot_id"]:
-            check(boot in (None, doc["boot_id"]), "different Windows boots in one study")
-            boot = doc["boot_id"]
+        check_origins(origins, doc, result)
         for j, target in enumerate(totals):
             row = result["targets"][j] if result is not None else None
             outcome = row["state"] if row else entry["status"]
             target["attempts"].append(outcome)
-            if row and row["origin_status"] == "matched":
-                born = doc["targets"][j]["process_birth"]["creation_tick_100ns"]
-                check(births.setdefault(j, born) == born, "generation creation clock changed across attempts")
             if row and row["first_finding"]:
                 first = row["first_finding"]
                 capture = row["finding_report_publication"]
@@ -335,11 +377,62 @@ def summarize(cfg, slots, plan_pin, checkpoints=None):
                 targets_with_finding=sum(t["first_finding"] is not None for t in totals), targets=totals, complete=bool(complete))
 
 
+def recover_native(directory, cfg, row, slot, pin, origins, readers):
+    check("admission_sha256" in row, "attempt was not admitted at this checkpoint")
+    source_path, descriptor = journal.native_paths(directory, row["attempt"])
+    with journal.directory_reader(directory) as open_file:
+        raw = journal.read_bytes(open_file, descriptor, 2 * RECEIPT_LIMIT, "native publication")
+        record, receipt = journal.native_record(raw, pin, row["admission_sha256"], DECODE, RECEIPT_LIMIT)
+        source = journal.read_bytes(open_file, source_path, SOURCE_LIMIT, "native source")
+    start = row["reader_start"]
+    reader_pid, creation = record["reader_pid"], record["reader_creation_filetime"]
+    check(readers.get((reader_pid, creation), row["attempt"]) == row["attempt"], "native publisher belongs to a different attempt")
+    confirmed = False
+    if start is not None:
+        check(start["pid"] == reader_pid and start["creation_filetime"] in (None, creation) and
+              start["image_binding"]["status"] != "different_path", "native publisher differs from the observed start")
+        confirmed = start["creation_filetime"] == creation and start["image_binding"]["status"] == "matched"
+    source_pin = sha(source)
+    doc, verified = registered_source(source, cfg)
+    ack = DECODE(receipt)
+    check(ack["schema"] == "kn.hunt_process_burden_capture.v1" and len(doc["rounds"]) == cfg["rounds"],
+          "missing native capture receipt or registered rounds")
+    summary = observations(doc, verified, source_pin, ack)
+    check_origins(origins, doc, summary)
+    lower, upper = clock_pair(row["admitted_at"]), None
+    if slot is not None:
+        proc = slot["process"]
+        check(proc["state"] != "launch_error" and (slot["source"] is None or slot["source"]["original_sha256"] == source_pin),
+              "native publication conflicts with the completed checkpoint")
+        times = proc["process_times"]
+        check(times["pid"] == reader_pid and (times["win32"] or times["created_100ns"] == creation),
+              "native publisher differs from the completed reader")
+        output, whole = original(proc["stdout"], RECEIPT_LIMIT)
+        check(whole and receipt.startswith(output), "native publication conflicts with the reader's retained stdout")
+        if proc["state"] == "exited" and proc["exit_code"] in (0, 1):
+            check(output == receipt, "native publication differs from acknowledged stdout")
+        confirmed |= not times["win32"] and proc["image_binding"]["status"] == "matched"
+        lower, upper = clock_pair(slot["before"]), clock_pair(slot["after"])
+    timing = ack["publication"]
+    precise = [doc["begin_100ns"], doc["end_100ns"], timing["begin_100ns"], timing["end_100ns"]]
+    ticks = [v for batch in doc["rounds"] for v in (batch["observation_window"]["begin_tick_100ns"], batch["observation_window"]["end_tick_100ns"])]
+    ticks.extend((timing["begin_tick_100ns"], timing["end_tick_100ns"]))
+    for i, values in enumerate((precise, ticks)):
+        for n in map(decimal, values):
+            check(not n or (lower[i] <= n and (upper is None or n <= upper[i])), "native evidence outside the admitted interval")
+    result = dict(attempt=row["attempt"], admission_sha256=row["admission_sha256"], native_publication_sha256=pin,
+                  reader_pid=reader_pid, reader_creation_filetime=creation, publisher_generation_confirmed=bool(confirmed),
+                  publication_receipt_sha256=sha(receipt), observations=summary)
+    return result, source, receipt
+
+
 def recover(args):
     directory = local_path(args.journal)
-    header, cfg, rows, slots = journal.read_study(directory, args.head_sha256, DECODE,
-        lambda record: registered_plan(record, args.plan_sha256), clock_pair)
-    report = summarize(cfg, slots, args.plan_sha256, rows)
+    number = decimal(args.native_publication[0]) if args.native_publication is not None else None
+    header, cfg, rows, slots, readers = journal.read_study(directory, args.head_sha256, DECODE,
+        lambda record: registered_plan(record, args.plan_sha256), clock_pair, number)
+    origins = {}
+    report = summarize(cfg, slots, args.plan_sha256, rows, origins)
     report.update(schema="kn.hunt_observation_journal_replay.v1", capture_id=header["capture_id"],
                   journal_head_sha256=args.head_sha256, completed_attempts=len(slots))
     report["replayable_sources"] = sum(bool(row.get("replayable_source_sha256")) for row in report["attempts"])
@@ -347,6 +440,11 @@ def recover(args):
     originals = sum(slot["source"] is not None for slot in slots)
     pairs = report["verified_publication_receipts"]
     report["checkpointed_pair_recovery"] = dict(numerator=pairs, denominator=originals, value=pairs / originals if originals else None)
+    if number is not None:
+        check(1 <= number <= len(rows), "unknown native publication attempt")
+        native, native_source, native_receipt = recover_native(directory, cfg, rows[number - 1],
+            slots[number - 1] if number <= len(slots) else None, digest(args.native_publication[1]), origins, readers)
+        report["native_publication"] = native
     raw_package = None
     if len(slots) == len(rows):
         package = dict(schema="kn.hunt_observation_study.v1", plan=header["plan"], attempts=slots)
@@ -361,6 +459,8 @@ def recover(args):
     if args.get_package:
         check(raw_package is not None, "package requires every registered outcome")
         artifact, raw = "package", raw_package
+    elif number is not None and extract == number:
+        artifact, raw = ("source", native_source) if args.get_source is not None else ("publication", native_receipt)
     else:
         check(1 <= extract <= len(slots), "attempt has no completed checkpoint")
         row, slot = report["attempts"][extract - 1], slots[extract - 1]
@@ -379,8 +479,11 @@ def recover(args):
             WindowsFiles().parents(stack, destination.parent, set())
         check(not destination.parent.resolve(strict=True).is_relative_to(directory.resolve(strict=True)), "extract outside the journal")
         pin = publish_new(destination, lambda out: out.write(raw))
-    return dict(schema="kn.hunt_observation_journal_extract.v1", journal_head_sha256=args.head_sha256, attempt=extract,
-                artifact=artifact, original_sha256=pin), 0
+    result = dict(schema="kn.hunt_observation_journal_extract.v1", journal_head_sha256=args.head_sha256, attempt=extract,
+                  artifact=artifact, original_sha256=pin)
+    if number is not None and extract == number:
+        result["native_publication_sha256"] = native["native_publication_sha256"]
+    return result, 0
 
 
 def main():
@@ -400,6 +503,7 @@ def main():
         live.add_argument("--" + name, required=True)
     live.add_argument("--notify-attempt", action="store_true")
     live.add_argument("--journal", metavar="NEW_DIRECTORY", help="publish checkpoints and print their digests to stderr")
+    live.add_argument("--native-witness-dir", metavar="DIRECTORY", help="have each publishing reader deposit its digest outside the journal")
     read = modes.add_parser("replay", allow_abbrev=False)
     for name in ("package", "sha256", "plan-sha256"):
         read.add_argument("--" + name, required=True)
@@ -408,6 +512,8 @@ def main():
     restore = modes.add_parser("recover", allow_abbrev=False, help="replay a journal through a previously witnessed checkpoint")
     for name in ("journal", "head-sha256", "plan-sha256"):
         restore.add_argument("--" + name, required=True)
+    restore.add_argument("--native-publication", nargs=2, metavar=("ATTEMPT", "SHA256"),
+                         help="verify an independent native publication alongside the selected checkpoint")
     extract = restore.add_mutually_exclusive_group()
     extract.add_argument("--get-source", type=int, metavar="ATTEMPT")
     extract.add_argument("--get-publication", type=int, metavar="ATTEMPT")

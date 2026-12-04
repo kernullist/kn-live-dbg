@@ -1445,6 +1445,65 @@ publication of the final package itself. The checkpoint files, witness log,
 receipts and original sources contain private investigation evidence.
 [Interrupted capture verification](VALIDATION.md#hunt-evidence-after-collector-and-target-exit)
 
+## Recover a native hunt publication before collector completion
+
+Use `capture --journal <new-directory> --native-witness-dir <existing-directory>`
+to retain a publication even if the collector stops before recording the
+reader's outcome. The witness directory must be outside the journal. The
+reader publishes the native source and a descriptor in the journal, then
+writes the descriptor digest to a new file in the witness directory. The
+file name contains the admission digest. The descriptor binds that admission,
+the reader's PID and creation FILETIME to the exact native receipt bytes.
+The receipt identifies the source file and its publication interval.
+The opt-in capture registers this protocol in a v2 journal header. The
+final study package keeps its v1 format. Ordinary journal captures continue
+to produce v1 checkpoints.
+
+This example reuses the registered two-attempt plan above. The second
+reader has ten seconds. It selects that reader's start checkpoint, even
+when a later completed checkpoint exists. Keep the witness file and the
+checkpoint notices in independent custody for recovery after a stop.
+
+```powershell
+$trial = Join-Path $dir ([guid]::NewGuid().ToString('N'))
+$witnesses = Join-Path $trial 'witnesses'
+[void][IO.Directory]::CreateDirectory($witnesses)
+$journal = Join-Path $trial 'journal'
+$notices = Join-Path $trial 'checkpoints.log'
+$package = Join-Path $trial 'package.json'
+$arguments = '-I -B "{0}" capture --plan "{1}" --plan-sha256 {2} --exe "{3}" --output "{4}" --journal "{5}" --native-witness-dir "{6}"' -f (Resolve-Path $tool).Path,$plan,$registration.plan_sha256,$exe,$package,$journal,$witnesses
+Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -RedirectStandardError $notices -RedirectStandardOutput (Join-Path $trial 'capture.json') -WindowStyle Hidden -Wait
+$n = 2
+$lines = Get-Content -LiteralPath $notices
+$admit = $lines | Where-Object { $_ -match "^hunt-journal \d+ admitted $n [0-9a-f]{64}$" } | Select-Object -Last 1
+$start = $lines | Where-Object { $_ -match "^hunt-journal \d+ started $n [0-9a-f]{64}$" } | Select-Object -Last 1
+if (-not $admit -or -not $start) { throw 'Missing admission or start checkpoint' }
+$admission = ($admit -split ' ')[-1]
+$head = ($start -split ' ')[-1]
+$notice = [IO.File]::ReadAllText((Join-Path $witnesses "$admission.hunt-witness")).Trim()
+if ($notice -notmatch "^hunt-native-publication $admission ([0-9a-f]{64})$") { throw 'Different native witness' }
+$native = $Matches[1]
+$at = @('recover', '--journal', $journal, '--plan-sha256', $registration.plan_sha256, '--head-sha256', $head, '--native-publication', $n, $native)
+python -B $tool @at
+```
+
+`native_publication.observations` contains the source replay with its
+original publication receipt. With a matching reader generation and image
+in the checkpoint, `publisher_generation_confirmed` is true. An admission-only
+checkpoint can corroborate the admission and the native record's contents.
+The publisher generation then remains unconfirmed. Recovery rejects an
+unadmitted attempt, a different observed publisher, or a conflict with a
+checkpointed source or receipt.
+
+Use the preceding `--get-source` and `--get-publication` extraction commands
+with this `$at` and `$n` to reproduce the native timing with the standalone
+reader. Study completion, exit status, unresolved attempts and the
+checkpointed-pair denominator still come from the collector's selected
+checkpoint. A timeout can leave the witness directory empty. A stop
+between the separate file publications can leave a source or descriptor
+without an independent digest.
+[Native publication and supervisor-stop verification](VALIDATION.md#native-hunt-publication-before-collector-completion)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

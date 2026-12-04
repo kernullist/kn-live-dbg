@@ -354,12 +354,40 @@ std::wstring PublishHuntBurdenReport(const std::wstring& path, const std::wstrin
     return digest;
 }
 
+namespace
+{
+    bool NewOutput(const std::wstring& path)
+    {
+        return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+    }
+
+    bool WitnessPublication(const std::wstring& source, const std::wstring& admission, const std::wstring& witness,
+                            const std::wstring& receipt)
+    {
+        const auto reader = ReadProcessHandleIdentity(GetCurrentProcess(), GetCurrentProcessId());
+        if (!reader.Pid || !reader.Created) { return false; }
+        const auto record = L"{\"schema\":\"kn.hunt_native_publication.v1\",\"admission_sha256\":" + mcpjson::Quote(admission) +
+            L",\"reader_pid\":" + std::to_wstring(reader.Pid) + L",\"reader_creation_filetime\":\"" + std::to_wstring(reader.Created) +
+            L"\",\"receipt_utf8\":" + mcpjson::Quote(receipt) + L"}";
+        const auto pin = PublishHuntBurdenReport(source + L".publication.json", record);
+        if (pin.empty() || PublishHuntBurdenReport(witness, L"hunt-native-publication " + admission + L" " + pin + L"\n").empty())
+        {
+            return false;
+        }
+        // Emit exactly the bytes retained in the descriptor, including the Windows line ending.
+        const auto bytes = mcpjson::WideToUtf8(receipt);
+        DWORD written = 0;
+        return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
+            written == bytes.size();
+    }
+}
+
 int RunHuntProcessBurden(const std::vector<std::wstring>& args)
 {
     uint64_t rounds = 0, pause = 0;
     HuntBurdenTargets targets;
     bool notify = false, latency = false;
-    std::wstring path;
+    std::wstring path, admission, witness;
     const auto firstFlag = std::find_if(args.begin(), args.end(), [](const auto& arg) { return arg.rfind(L"--", 0) == 0; });
     const auto count = static_cast<size_t>(firstFlag - args.begin());
     if (count < 4 || count % 2 || !trace_json::Decimal(args[0], &rounds) || !rounds || rounds > 64 ||
@@ -375,9 +403,24 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
         else if (path.empty() && args[i] == L"--output" && i + 1 < args.size() && !args[i + 1].empty() && args[i + 1].rfind(L"--", 0) != 0)
         {
             path = args[++i];
-            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) { return 2; }
+            if (!NewOutput(path)) { return 2; }
+        }
+        else if (admission.empty() && args[i] == L"--witness-publication" && i + 2 < args.size())
+        {
+            admission = args[++i];
+            const auto& directory = args[++i];
+            if (admission.size() != 64 || admission.find_first_not_of(L"0123456789abcdef") != std::wstring::npos ||
+                directory.empty() || directory.rfind(L"--", 0) == 0) { return 2; }
+            witness = (std::filesystem::path(directory) / (admission + L".hunt-witness")).wstring();
         }
         else { return 2; }
+    }
+    if (!admission.empty())
+    {
+        if (!latency || path.empty() || !NewOutput(path + L".publication.json") || !NewOutput(witness)) { return 2; }
+        std::error_code error;
+        const auto output = std::filesystem::absolute(path, error);
+        if (error || std::filesystem::equivalent(output.parent_path(), std::filesystem::path(witness).parent_path(), error) || error) { return 2; }
     }
     HuntProcessBurden trial(targets, static_cast<unsigned>(rounds), static_cast<unsigned>(pause), true, latency);
     for (unsigned i = 0; i < rounds; ++i)
@@ -394,10 +437,13 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
         std::wstring publication;
         const auto digest = PublishHuntBurdenReport(path, report, latency ? &publication : nullptr);
         if (digest.empty()) { return 2; }
-        std::cout << "{\"schema\":\"kn.hunt_process_burden_capture.v1\",\"source_sha256\":\""
-                  << mcpjson::WideToUtf8(digest) << "\",\"complete\":" << (complete ? "true" : "false");
-        if (latency) { std::cout << ",\"publication\":" << mcpjson::WideToUtf8(publication); }
-        std::cout << "}" << std::endl;
+        const auto receipt = L"{\"schema\":\"kn.hunt_process_burden_capture.v1\",\"source_sha256\":" + mcpjson::Quote(digest) +
+            L",\"complete\":" + (complete ? L"true" : L"false") + (latency ? L",\"publication\":" + publication : L"") + L"}";
+        if (!admission.empty())
+        {
+            if (!WitnessPublication(path, admission, witness, receipt + L"\r\n")) { return 2; }
+        }
+        else { std::cout << mcpjson::WideToUtf8(receipt) << std::endl; }
     }
     if (!std::cout) { return 2; }
     return complete ? 0 : 1;

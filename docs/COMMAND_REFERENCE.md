@@ -4370,6 +4370,13 @@ attempts and identify the remaining registered attempts. It can extract
 the original report and its native publication receipt.
 [Recover a hunt study after interruption](BENCHMARK_CORPUS.md#recover-a-hunt-study-after-interruption)
 
+Add `--native-witness-dir <existing-directory>` to the registered journal
+capture to preserve a native publication before the collector can record
+the outcome. The underlying reader accepts `--witness-publication
+<admission-sha256> <witness-directory>` with `--latency` and `--output`.
+It deposits the independent digest before returning its original receipt.
+[Native publication recovery and extraction](BENCHMARK_CORPUS.md#recover-a-native-hunt-publication-before-collector-completion)
+
 ## KMON
 
 `!kmon cases /json` includes an `ordering` block for the local current view:

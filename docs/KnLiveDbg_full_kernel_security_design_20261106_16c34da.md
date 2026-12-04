@@ -1402,6 +1402,8 @@ Windows 11에서 시간 제한이 서로 다른 세 번의 시도 중 두 번째
 
 Windows 11 실측에서 세 시도 중 첫 번째가 완료됐고, 그 원본 한 개와 영수증 한 개를 대상 종료 후 다시 검증했다. 두 번째는 판독기 시작까지만 확인됐고 세 번째는 중단 전 마지막 체크포인트에 승인 기록이 없었다. [중단 전후 대조 결과](VALIDATION.md#hunt-evidence-after-collector-and-target-exit)
 
+판독기가 먼저 끝나고 수집기의 종료 기록이 남지 않은 경우에는 별도 보관한 네이티브 게시 해시를 사용할 수 있다. 판독기가 직접 남긴 기록에서 시도 승인 해시, 판독기 PID·생성 FILETIME, 원래 영수증 바이트와 원본 해시의 연결을 검증한다. 이 자료로 회차별 경보와 게시 시간을 재생해도 수집기가 확인한 완료 수와 미확정 종료 상태는 그대로 유지한다. [완료 체크포인트 전 원본과 영수증 복구](BENCHMARK_CORPUS.md#recover-a-native-hunt-publication-before-collector-completion)
+
 ### 23.3. 동일 조건의 비교 실험
 
 dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으로 비교한다. live 도구는 완전히 같은 순간을 읽을 수 없으므로 재현 가능한 소유 workload나 고정 VM checkpoint·시나리오를 반복하고 그 비동시성 한계를 기록한다.
