@@ -17,17 +17,37 @@ false alerts among those 247 observable negatives. Two genuine System
 events from separate archives shared record number 136. Under one task in
 one partition they counted as two originals. [Replay and denominators](BENCHMARK_CORPUS.md#count-distinct-windows-events)
 
-A signed test reader that misread a single Sysmon record produced eight
-false-positive rows across two family labels. They counted as one alerted
-original. In a separate run, a Windows EVTX re-export of that record had
-different file bytes. Opposing readouts produced one disputed original and
-one observed false alert. Making a required export receipt unavailable
+A controlled, signed reader receipt supplied an incorrect event type for
+one Sysmon record. Eight false-positive rows across two family labels
+counted as one alerted original. In a separate run, a Windows EVTX
+re-export of that record had different file bytes. Comparing an accurate
+XML reading and a deliberately altered one produced one conflicting
+original and one observed false alert. Omitting a required export receipt
 withheld both the submitted and fresh-reader event scores. Changing one
 microsecond in a separately filed submission withheld its event scores.
 Twelve archive reports matched the preceding revision byte for byte, with
 the same exit codes, when the event-count option was omitted. These tests measure
 recorded event types. Incident linkage and observation time for a
 workload-wide alert rate still require separate measurements.
+
+The documented signed replay displayed all 256 originals in Windows
+PowerShell 5.1 and PowerShell 7.6.9. Both shells also displayed the
+registered counts when a mismatched filing withheld the scores. A larger
+registration placed 4,096 case rows and family labels in 512 task and
+partition combinations. Two native processes read the two selected
+originals. Each combination reported eight rows and one distinct event.
+
+Windows Server 2025 build 26100 and Ubuntu 24.04.5 reproduced the
+repeated-alert and conflicting-read cases. In the two-Server trial, a
+collector exported two test-channel records and a second host read both.
+The report counted two distinct originals and kept both source truths
+unknown because the provider supplied no manifest GUID. The same-host
+System control had known truth for both originals. [Windows and Ubuntu verification run](https://github.com/kernullist/kn-live-dbg/actions/runs/47259224563)
+
+An eight-record Sysmon archive and a native re-export of its first and last
+records spanned the same 2,912,186 FILETIME ticks. The re-export omitted
+the only type-6 event. Measuring continuous observation across that interval
+requires evidence of what the collector covered between the endpoints.
 
 ## Original Windows event submissions
 
