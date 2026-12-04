@@ -60,6 +60,13 @@ returned by the process handle. The control accepts the same file under
 a second name and rejects a separate byte-identical copy.
 [Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47287918431)
 
+Windows Server 2025 built the x64 Release reader from `5a902c0`. The
+process-lifetime, latency, recovery, publication and private CLR suites
+passed on the first run of that revision. The CLR suite exercised both
+file identity controls, replay after process exit and interruption while
+the worker and reader were live.
+[Windows Server verification after the image identity fix](https://github.com/kernullist/kn-live-dbg/actions/runs/47289521802)
+
 ## Native hunt publication before collector completion
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 trial registered three
