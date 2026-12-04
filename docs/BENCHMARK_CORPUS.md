@@ -816,6 +816,86 @@ validation failed. These measures cover the event type recorded in the
 supplied bytes. The host, the origin of the reader output and detection
 performance on malicious activity require separate evidence.
 
+## Capture and verify a Windows event reader run
+
+Use a sealed v4 corpus to measure the installed Windows Event Utility on the
+registered events. One Windows process reads each distinct EVTX and record
+number pair. Cases that share a selection refer to the same process. The
+controller restores the EVTX under the name `source.evtx`, verifies its hash
+and holds the file and reader image against writes and deletion. It runs the
+system copy of `wevtutil.exe` in that directory. The exact argument template
+is the following ASCII JSON array, with no trailing newline. Its SHA-256 is
+the reader configuration digest used for comparisons. [Windows Event Utility](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wevtutil)
+
+```text
+["qe","{source}","/lf:true","/q:*[System[EventRecordID={number}]]","/f:xml","/c:2","/uni:true"]
+```
+
+Before collection, the verifier records the source package hash `$packageSha`,
+the registered plan hash `$plan`, a fresh 32-byte challenge `$nonce` in lowercase
+hex, the expected system reader SHA-256 `$readerSha`, and the SHA-256 of the
+controller's 32 raw Ed25519 public-key bytes `$controllerKeySha`. Set `$archive`
+to the source package, `$controllerKey` to the controller's private PEM file,
+and `$run` to a new filename in an existing private local directory. Use a
+Python environment with `tools/requirements-native-event-reader.txt` installed.
+On the collecting Windows host run the following with that interpreter in `$python`.
+
+```powershell
+$base = @('--archive-corpus', $archive, '--sha256', $packageSha, '--plan-sha256', $plan)
+$capture = & $python -B tools/evaluate-corpus.py @base --native-event-capture $run --native-reader-sha256 $readerSha --native-signing-key $controllerKey --capture-nonce $nonce | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Event reader capture failed' }
+if ($capture.controller_key_sha256 -cne $controllerKeySha) { throw 'Unexpected controller key' }
+$capture | Select-Object registered_queries, successful_process_exits, package_sha256
+```
+
+Keep the returned run hash in `$runSha` separately from the file. Each signed
+attempt records the expanded argument digest, process image check, PID,
+creation and exit times, monotonic elapsed time, exit status, and both output
+stream hashes and lengths. Standard output retains up to 1 MiB per query and
+standard error up to 64 KiB. The run includes the reader image, configuration
+and retained stream bytes. A missing original has no process entry. A timeout
+ends the child and records its final exit code. The default deadline is 30,000
+ms per query and `--native-timeout-ms` accepts 1 through 600,000. Capture exit
+0 means all requested processes returned zero with a confirmed image and
+process times. Exit 1 retains the partial run. A hard stop before publication
+can leave `.kn-event-*` working files beside the destination. [Process image query](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew) · [Process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
+
+On the verification host, supply the source and run archives and the pins
+recorded by the verifier. The signing key is needed only during collection.
+
+```powershell
+$base = @('--archive-corpus', $archive, '--sha256', $packageSha, '--plan-sha256', $plan)
+$proof = @('--native-event-run', $run, $runSha, '--native-key-sha256', $controllerKeySha, '--native-reader-sha256', $readerSha, '--capture-nonce', $nonce)
+$report = & $python -B tools/evaluate-corpus.py @base @proof | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid reader run or corpus' }
+$report.event_reader_execution | Select-Object declared_reader_matches, declared_config_matches, reproduced_binary_assessments, confirmed_submitted_decisions
+```
+
+`event_reader_execution.scopes` compares the fresh reader's event types with
+the registered rule applied to the source EVTX by libevtx. These metrics
+include cases without a submission. Top-level `scopes` credits a binary
+submission only when the declared image and configuration match, the child's
+complete stdout matches the submitted XML byte for byte, and the XML binds to
+the selected event. When the XML contradicts the submitted verdict, replay
+scores the observed verdict and records the disagreement. `reader_query` in each case identifies the one-based entry
+in `event_reader_execution.queries`. An empty selection, two XML records,
+truncated stdout or an unconfirmed lifetime cannot supply a binary prediction.
+A failed partition check withholds both sets of scores. Reported latency in
+this mode uses the new attempt. Shared selections reuse that measurement.
+
+Replay exits 0 when the v4 checks pass and every registered binary decision
+is reproduced. Exit 1 returns the disagreements and missing evidence. Invalid
+trust pins, signatures, archive members or arguments produce exit 2. The
+signature authenticates the controller's account of this run. Attribution of
+the historical submission and independent host provenance require separate
+evidence. To recover a retained stream, set `$streamSha` to its
+`retained_sha256` and `$copy` to a new private path.
+
+```powershell
+& $python -B tools/evaluate-corpus.py @base @proof --get-original $streamSha --destination $copy
+if ($LASTEXITCODE -ne 0) { throw 'Reader output recovery failed' }
+```
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

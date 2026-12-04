@@ -1350,6 +1350,8 @@ Windows 11·Windows Server 2025·Ubuntu 24.04.5에서 공개 EVTX 두 건의 원
 
 v4에서는 작업별 공급자 GUID와 이벤트 ID를 평가 전에 고정한다. 정답은 보관한 EVTX에서 읽고, 관측 결과는 같은 원본에 연결된 판독기 XML에서 다시 구한다. 제출한 정답이나 판정을 뒤집으면 보고서에 불일치가 남는다. 판독기 자체가 이벤트 종류를 잘못 읽은 경우에는 오탐과 미탐을 점수에 반영한다. Windows 11에서 두 Security 보관본의 이벤트 256건을 네이티브 판독 결과와 대조해 조건 일치 9건과 불일치 247건을 확인했다. 이 수치는 등록한 이벤트 종류에 대한 비교다. [평가 방법](BENCHMARK_CORPUS.md#adjudicate-a-recorded-windows-event-type) · [원본 대조 실측](VALIDATION.md#event-type-verdicts-from-retained-reader-output)
 
+P16의 `--native-event-capture`는 시스템 `wevtutil.exe`를 실행해 등록한 EVTX와 기록 번호를 조회한다. 수집기는 실행 파일과 인자, 프로세스의 생성·종료 시각, 종료 코드, 표준 출력과 오류를 서명해 보관한다. `--native-event-run`은 검증자가 미리 고정한 공개키와 챌린지로 이 기록을 확인한다. 제출된 판정에는 실행 파일·설정·XML 바이트가 모두 일치한 경우만 반영하고, 새 판독기의 성적은 제출 누락을 포함한 등록 사례 전체에서 계산한다. Windows 11에서 Security 원본 256건을 읽은 프로세스 256개의 수명을 확인했다. 과거 제출 당시의 실행 주체와 호스트 계보는 별도 증거가 필요하다. [판독기 실행과 재생](BENCHMARK_CORPUS.md#capture-and-verify-a-windows-event-reader-run) · [실행 파일을 바꾼 대조 실험](VALIDATION.md#signed-windows-event-reader-executions)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

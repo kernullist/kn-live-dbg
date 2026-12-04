@@ -44,20 +44,22 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Compare registered event origins in retained archives
+      - name: Compare registered events and verify captured reader executions
         shell: pwsh
         run: |
           $venv = Join-Path $env:RUNNER_TEMP 'event-corpus-venv'
           python -m venv $venv
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $python = if ($IsWindows) { Join-Path $venv 'Scripts/python.exe' } else { Join-Path $venv 'bin/python' }
-          & $python -m pip install --only-binary=:all: -r tools/requirements-event-corpus.txt
+          & $python -m pip install --only-binary=:all: -r tools/requirements-native-event-reader.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-corpus-evaluator.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-event-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs') --download
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-event-type-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-event-reader-execution.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
           exit $LASTEXITCODE
   pool-lifetimes:
     if: inputs.workload == 'pool-lifetimes'

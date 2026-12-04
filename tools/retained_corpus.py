@@ -90,7 +90,7 @@ def copy_exact(source, size, *consumers):
         size -= len(block)
 
 
-def seal(destination, corpus, results, originals, allowed, *, with_publisher_files=False):
+def seal(destination, corpus, results, originals, allowed, *, with_publisher_files=False, require_all=False):
     check(len(originals) <= (MAX_ORIGINALS if with_publisher_files else MAX_V1_ORIGINALS), "too many original inputs")
     retained = set()
 
@@ -119,6 +119,8 @@ def seal(destination, corpus, results, originals, allowed, *, with_publisher_fil
             retained.add(pin)
             out.write(OBJECT.pack(digest.digest(), size))
             out.seek(size, os.SEEK_CUR)
+        if require_all:
+            check(retained == allowed, "incomplete capture originals")
         out.seek(0)
         out.write(HEADER.pack(MAGIC, len(corpus), len(results), len(retained)))
 

@@ -700,6 +700,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.benchmark_tuf_reference.v3", "kn.benchmark_publisher_report.v3", "kn.publisher_history_result.v1",
                     "kn.benchmark_corpus.v2", "kn.benchmark_corpus.v3", "kn.benchmark_event_partition_report.v1",
                     "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1",
+                    "kn.windows_event_reader_execution.v1", "kn.benchmark_event_reader_report.v1", "kn.benchmark_event_reader_capture.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
                     "kn.windows_file_read_observation.v1", "kn.windows_file_read_observer_plan.v1", "kn.benchmark_publisher_report.v6",
@@ -765,7 +766,9 @@ EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "r
                           "heldout_distinct_origins", "shared_origin_count", "shared_origin_examples", "development_artifact_sha256",
                           "heldout_artifact_sha256", "different_decoded_xml", "multiple_declared_groups",
                           "event_type_adjudication", "source_event_type", "source_truths_resolved", "binary_assessments_replayed",
-                          "observed_event_type", "observation_verdict", "observed_type_matches_source", "submission_comparison", "submission_vs_source")
+                          "observed_event_type", "observation_verdict", "observed_type_matches_source", "submission_comparison", "submission_vs_source",
+                          "event_reader_execution", "reader_stdout_matches_evidence", "declared_reader_matches", "reproduced_binary_assessments",
+                          "confirmed_submitted_decisions", "historical_submission_execution_authenticated", "successful_process_exits")
 EVENT_XML_NAMESPACE = "http://schemas.microsoft.com/win/2004/08/events/event"
 EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event\s+[^<>]*?\bxmlns(?::[\w.-]+)?\s*=\s*['"]"""
                             + re.escape(EVENT_XML_NAMESPACE) + r"""['"]""")

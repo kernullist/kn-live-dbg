@@ -98,6 +98,14 @@ the retained EVTX and the reader's XML for the same event. It reports label
 and submission disagreements separately and keeps unobservable cases in the
 planned totals. [Event type adjudication](BENCHMARK_CORPUS.md#adjudicate-a-recorded-windows-event-type)
 
+P16 can also run the installed Windows Event Utility against the registered
+EVTX selections. A signed record binds each process to the reader image,
+arguments, exit and original output. The evaluator reports scores for this
+fresh run and checks which submitted XML observations the same reader
+reproduced. Attribution of the historical submission, host provenance and
+detection performance on independently labeled workloads remain open.
+[Reader capture and replay](BENCHMARK_CORPUS.md#capture-and-verify-a-windows-event-reader-run)
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

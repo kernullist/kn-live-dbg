@@ -7,6 +7,41 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Signed Windows event reader executions
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 ran its installed `wevtutil.exe`
+on two public Sysmon selections. A separate invocation produced the expected
+UTF-16 XML for each. The signed capture identified two distinct process
+lifetimes and reproduced both original stdout byte strings. The registered
+event 6 rule scored one true positive and one true negative. A second package
+attributed those same XMLs to an unused executable. It received zero reproduced
+decisions. Changing only the registered configuration also withheld credit.
+The fresh reader's two observations remained available in both controls.
+[Capture and verification commands](BENCHMARK_CORPUS.md#capture-and-verify-a-windows-event-reader-run)
+
+In two previously sealed Security exports, a new process read each of 256
+registered records. All 256 process generations returned zero. The captured
+output and the independent EVTX reader agreed on 9 matches for event 4624
+and 247 other records. The original submissions identified `Get-WinEvent`.
+The new run reproduced zero submissions under that tool identity. Replaying
+the same signed evidence twice produced identical reports. These counts cover
+the registered event types in the two exports.
+
+Two 1 ms deadlines expired on Windows 11. Both children had a recorded exit
+and final code 1. An unreadable log produced a nonzero native exit and a
+recoverable stderr stream. A missing EVTX produced no process. Two concurrent
+256-query captures overlapped at one destination. One published a complete,
+replayable archive and the other returned exit 2. Forcibly stopping the
+controller after a completed read left its private scratch files. The final
+path was still absent and a retry at that path completed all 256 queries.
+
+A 4,096-case control exercised 4,096 families across 512 scopes with two
+shared queries. Both score sets retained every case. Twelve concurrent
+replays agreed byte for byte. Seven reports across v1 through v4 also matched
+the preceding evaluator byte for byte with the new options omitted. Windows
+PowerShell 5.1 and PowerShell 7 ran all three documented command blocks,
+including recovery of the original reader XML.
+
 ## Event type verdicts from retained reader output
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 compared two public Sysmon
@@ -46,8 +81,9 @@ missing-evidence controls. [Windows Server and Ubuntu run](https://github.com/ke
 On Windows 11, `wevtutil qe` also returned UTF-16 XML for both registered
 Sysmon events. A separate control attached those same observations to the
 bytes of a different executable that had never read the events. The type
-scores were identical and the report kept producer execution unverified
-in both cases. Binding a reader process to its recorded output remains open.
+scores were identical and the v4 report kept producer execution unverified
+in both cases. The separately signed reader run above exercises this control
+with a measured process for each query.
 
 ## Event overlap between corpus partitions
 

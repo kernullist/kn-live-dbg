@@ -1,0 +1,2 @@
+-r requirements-event-corpus.txt
+cryptography==50.0.2

@@ -22,6 +22,7 @@ JSON_DELIMITERS = re.compile(rb'\\.|"|[\[\]{}]')
 LAYERS = {"synthetic", "owned_fixture", "authorized_sample", "independent_comparison"}
 OUTCOMES = ("positive", "negative", "abstain", "unavailable", "error", "missing")
 SCOPE_FIELDS = ("layer", "partition", "task", "unit")
+IMPORTED_UNCERTAINTY = "declared_groups_and_imported_assessments_are_not_independently_validated_samples"
 EVENT_CORPUS = "kn.benchmark_corpus.v3"
 EVENT_TYPE_CORPUS = "kn.benchmark_corpus.v4"
 EVENT_CORPORA = (EVENT_CORPUS, EVENT_TYPE_CORPUS)
@@ -188,7 +189,7 @@ def ratio(numerator, denominator):
             "value": numerator / denominator if denominator else None}
 
 
-def summarize(cases, assessments):
+def summarize(cases, assessments, uncertainty=IMPORTED_UNCERTAINTY):
     truth = Counter()
     outcomes = Counter()
     observed_truth = Counter()
@@ -225,7 +226,7 @@ def summarize(cases, assessments):
         "precision_known_truth": ratio(tp, tp + fp),
         "false_positive_rate_observable": ratio(fp, observed_truth["negative"]),
         "uncertainty_interval": None,
-        "uncertainty_reason": "declared_groups_and_imported_assessments_are_not_independently_validated_samples",
+        "uncertainty_reason": uncertainty,
         "reported_latency_us": {
             "known": len(elapsed), "unknown": len(cases) - len(elapsed),
             "includes_failed_attempts": True,
@@ -238,7 +239,7 @@ def summarize(cases, assessments):
     }
 
 
-def comparison_scopes(cases, assessments):
+def comparison_scopes(cases, assessments, uncertainty=IMPORTED_UNCERTAINTY):
     cohorts = defaultdict(list)
     families = defaultdict(list)
     for case in cases.values():
@@ -248,9 +249,9 @@ def comparison_scopes(cases, assessments):
     scopes = []
     for key, selected in sorted(cohorts.items()):
         scope = dict(zip(SCOPE_FIELDS, key))
-        scope["metrics"] = summarize(selected, assessments)
+        scope["metrics"] = summarize(selected, assessments, uncertainty)
         scope["families"] = [
-            {"family": family, "metrics": summarize(families[key + (family,)], assessments)}
+            {"family": family, "metrics": summarize(families[key + (family,)], assessments, uncertainty)}
             for family in sorted({case["family"] for case in selected})
         ]
         scopes.append(scope)
@@ -373,6 +374,13 @@ def retained_command(args, protected):
     from saved_etl_comparison import outputs_safe, write_result
 
     digest(args.plan_sha256, "registered corpus pin")
+    if args.native_event_capture or args.native_event_run:
+        digest(args.capture_nonce, "native event run challenge")
+        if args.native_reader_sha256 is not None:
+            digest(args.native_reader_sha256, "expected native event reader")
+        if args.native_event_run:
+            digest(args.native_key_sha256, "native event controller public key")
+            digest(args.native_event_run[1], "native event run pin")
     if args.trusted_root_sha256 is not None:
         import publisher_truth
         digest(args.trusted_root_sha256, "trusted publisher root")
@@ -388,6 +396,7 @@ def retained_command(args, protected):
     status = 0
     with ExitStack() as inputs:
         stream = None
+        run_stream = None
         if args.write_archive:
             corpus_raw = archive.document_bytes(args.corpus)
             results_raw = archive.document_bytes(args.results)
@@ -406,15 +415,31 @@ def retained_command(args, protected):
         allowed = archive.references(cases, assessments, tool)
         if not args.write_archive:
             require(originals.keys() <= allowed, "unreferenced object in retained corpus")
+        if args.native_event_capture or args.native_event_run:
+            require(corpus["schema"] == EVENT_TYPE_CORPUS, "native event runs require a v4 event type corpus")
+        if args.native_event_run:
+            import event_reader_execution as execution
+            run_path, run_pin = args.native_event_run
+            run_stream = inputs.enter_context(archive.regular_file(run_path))
+            _, signed, run_blobs = archive.read(run_stream, run_pin, corpus_pin)
+            body = execution.verify(decode_document(signed), run_blobs, originals, cases, args.sha256,
+                                    corpus_pin, args.native_key_sha256, args.capture_nonce)
+            require(args.native_reader_sha256 is None or body["reader_sha256"] == args.native_reader_sha256,
+                    "signed run used another reader image")
         if args.write_archive:
             report = archive.seal(args.write_archive, corpus_raw, results_raw, args.original, allowed,
                                   with_publisher_files=corpus["schema"] == "kn.benchmark_corpus.v2")
+        elif args.native_event_capture:
+            require(os.name == "nt", "native event acquisition requires Windows")
+            from capture_event_reader import capture
+            report, status = capture(args, stream, corpus_raw, cases, originals)
         elif args.get_original is not None:
             digest(args.get_original, "original pin")
-            require(args.get_original in originals, "requested original was not retained")
-            extent = originals[args.get_original]
-            archive.restore(stream, args.destination, args.get_original, extent)
-            report = dict(schema="kn.benchmark_original_recovery.v1", package_sha256=args.sha256, corpus_sha256=corpus_pin,
+            source, objects, package = (run_stream, run_blobs, run_pin) if args.native_event_run else (stream, originals, args.sha256)
+            require(args.get_original in objects, "requested original was not retained")
+            extent = objects[args.get_original]
+            archive.restore(source, args.destination, args.get_original, extent)
+            report = dict(schema="kn.benchmark_original_recovery.v1", package_sha256=package, corpus_sha256=corpus_pin,
                           original_sha256=args.get_original, original_bytes=extent[1])
         else:
             scored, coverage = archive.evidence(cases, assessments, tool, originals.keys(), allowed)
@@ -443,6 +468,11 @@ def retained_command(args, protected):
                 if with_types:
                     from event_type_adjudication import adjudicate
                     cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document)
+                    if args.native_event_run:
+                        reproduced, measured = execution.corroborate(report, run_stream, run_blobs, body, scored, run_pin, args.native_key_sha256)
+                        report["event_reader_execution"]["scopes"] = (comparison_scopes(cases, measured,
+                            "registered_groups_are_not_independently_validated_samples") if split_verified else [])
+                        complete = complete and reproduced
                     if not complete:
                         status = 1
             report["scopes"] = comparison_scopes(cases, scored) if split_verified else []
@@ -453,7 +483,7 @@ def retained_command(args, protected):
         else:
             raw = (json.dumps(report, ensure_ascii=True, allow_nan=False, indent=2) + "\n").encode("ascii")
             require(len(raw) <= 16 * 1024 * 1024, "report exceeds 16 MiB")
-        if not outputs_safe(protected, stream):
+        if not outputs_safe(protected, stream) or (run_stream is not None and not outputs_safe((), run_stream)):
             return 2
         return write_result(raw) or status
 
@@ -464,7 +494,8 @@ def main():
                  for arg in sys.argv[1:])
     archive_flags = ("--archive-corpus", "--write-archive", "--original", "--get-original", "--destination", "--file-list",
                      "--trusted-root-sha256", "--verification-time", "--minimum-root-version", "--previous-checkpoint-sha256",
-                     "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256")
+                     "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256", "--native-event-capture",
+                     "--native-event-run", "--native-signing-key", "--native-key-sha256", "--native-reader-sha256", "--native-timeout-ms")
     archived = any(arg.startswith("--") and any(flag.startswith(arg.split("=", 1)[0]) for flag in archive_flags)
                    for arg in sys.argv[1:])
     imported = any(arg.startswith("--c") and "--corpus".startswith(arg.split("=", 1)[0]) for arg in sys.argv[1:])
@@ -512,6 +543,13 @@ def main():
     parser.add_argument("--collector-key-sha256", help="require signed Windows read receipts under this Ed25519 public key hash")
     parser.add_argument("--capture-nonce", help="independently supplied 32-byte hex challenge for the acquisition run")
     parser.add_argument("--observer-key-sha256", help="require Windows I/O observations signed by a second pinned Ed25519 key")
+    native = parser.add_mutually_exclusive_group()
+    native.add_argument("--native-event-capture", type=Path, metavar="NEW_RUN", help="capture signed system wevtutil queries on retained EVTX")
+    native.add_argument("--native-event-run", nargs=2, metavar=("RUN", "SHA256"), help="verify a captured event reader run and its original output")
+    parser.add_argument("--native-reader-sha256", help="expected SHA-256 of the installed system wevtutil.exe")
+    parser.add_argument("--native-signing-key", type=Path, help="controller Ed25519 private key for native event capture")
+    parser.add_argument("--native-key-sha256", help="independently pinned controller public key for native event replay")
+    parser.add_argument("--native-timeout-ms", type=int, help="native query deadline, 1..600000 ms (default 30000)")
     parser.add_argument("--verification-time", help="publisher metadata verification time in UTC, YYYYMMDDTHHMMSSZ")
     parser.add_argument("--sha256", "--s", help="expected SHA-256 retained from acquisition")
     parser.add_argument("--build-sha256", nargs=2, metavar=("BASELINE_SHA", "CANDIDATE_SHA"),
@@ -521,7 +559,19 @@ def main():
     args = parser.parse_args()
     if args.build_sha256 is not None and args.saved_etl_comparison is None and args.etl_reader_campaign is None:
         parser.error("--build-sha256 requires --saved-etl-comparison or --etl-reader-campaign")
-    if (args.collector_key_sha256 is None) != (args.capture_nonce is None):
+    if args.native_event_capture or args.native_event_run:
+        if not args.archive_corpus or args.capture_nonce is None or any(v is not None for v in (
+                args.trusted_root_sha256, args.verification_time, args.minimum_root_version, args.previous_checkpoint_sha256,
+                args.collector_key_sha256, args.observer_key_sha256)):
+            parser.error("native event runs require --archive-corpus and --capture-nonce")
+        if args.native_event_capture and (not args.native_signing_key or not args.native_reader_sha256 or
+                                          args.native_key_sha256 is not None or args.get_original is not None):
+            parser.error("native event capture requires --native-signing-key and --native-reader-sha256")
+        if args.native_event_run and (not args.native_key_sha256 or args.native_signing_key is not None or args.native_timeout_ms is not None):
+            parser.error("native event replay requires --native-key-sha256")
+    elif any(v is not None for v in (args.native_signing_key, args.native_reader_sha256, args.native_key_sha256, args.native_timeout_ms)):
+        parser.error("native reader options require --native-event-capture or --native-event-run")
+    elif (args.collector_key_sha256 is None) != (args.capture_nonce is None):
         parser.error("--collector-key-sha256 and --capture-nonce belong together")
     if args.observer_key_sha256 is not None and args.collector_key_sha256 is None:
         parser.error("--observer-key-sha256 requires the collector key and acquisition challenge")

@@ -34,7 +34,8 @@ class WindowsFiles:
         get_system = api("GetSystemDirectoryW", w.UINT, w.LPWSTR, w.UINT)
         buf = ctypes.create_unicode_buffer(32768)
         check(0 < get_system(buf, len(buf)) < len(buf), "cannot locate Windows system directory")
-        self.tracerpt = Path(buf.value) / "tracerpt.exe"
+        self.system_directory = Path(buf.value)
+        self.tracerpt = self.system_directory / "tracerpt.exe"
 
     def file_identity(self, stream):
         import msvcrt
@@ -142,7 +143,8 @@ def reader_receipt(attempt):
     return result
 
 
-def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, pinned, *, capture_identity=False, measure_process=False):
+def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, pinned, *, capture_identity=False, measure_process=False,
+               report_final_exit=False):
     with tempfile.TemporaryFile(dir=directory) as out, tempfile.TemporaryFile(dir=directory) as err:
         start = time.perf_counter_ns()
         code = error = binding = identity = child = None
@@ -174,4 +176,6 @@ def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, p
             result["process_times"] = files.final_process_times(child) if child is not None else None
         if capture_identity:
             result["process_identity"] = identity
+        if report_final_exit:
+            result["final_exit_code"] = child.returncode if child is not None else None
         return result

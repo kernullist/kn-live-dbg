@@ -1261,7 +1261,9 @@ class PublicContentTests(unittest.TestCase):
 
     def test_registered_event_selections_and_partition_results(self):
         rows = [dict(schema=s) for s in ("kn.benchmark_corpus.v3", "kn.benchmark_event_partition_report.v1",
-                                         "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1")]
+                                         "kn.benchmark_corpus.v4", "kn.benchmark_event_type_report.v1", "kn.windows_event_type.v1",
+                                         "kn.windows_event_reader_execution.v1", "kn.benchmark_event_reader_report.v1",
+                                         "kn.benchmark_event_reader_capture.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)
         for row in rows:
             for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
