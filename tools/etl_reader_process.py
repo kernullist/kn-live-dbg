@@ -1,5 +1,5 @@
 """Pin local Windows files and run the named ETL reader under a deadline."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes as w
 import hashlib
@@ -9,7 +9,34 @@ import subprocess
 import tempfile
 import time
 
-from saved_etl_comparison import DIAGNOSTIC, check, record_bytes
+from saved_etl_comparison import DIAGNOSTIC, check, local_path, record_bytes
+
+
+def clock_reader(dll, name, returns_bool):
+    fn = getattr(dll, name)
+    fn.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
+    fn.restype = ctypes.c_int if returns_bool else None
+
+    def read():
+        tick = ctypes.c_longlong()
+        ok = fn(ctypes.byref(tick))
+        check((not returns_bool or ok) and tick.value > 0, "workload clock unavailable")
+        return tick.value
+    return read
+
+
+def check_running_image(files, proc, pinned):
+    name = ctypes.create_unicode_buffer(32768)
+    size = w.DWORD(len(name))
+    if not files.image_name(int(proc._handle), 0, name, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    path = local_path(name.value)
+    with ExitStack() as stack:
+        files.parents(stack, path.parent, set())
+        opened = stack.enter_context(files.hold(path))
+        expected = files.file_key(pinned)
+        check(any(expected[1]) and files.file_key(opened) == expected,
+              "running process image differs from the pinned file")
 
 
 class WindowsFiles:

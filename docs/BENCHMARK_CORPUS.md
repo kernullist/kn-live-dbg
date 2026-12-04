@@ -1424,6 +1424,74 @@ arithmetic requests. Replay returns 1 and retains the registered denominator.
 A fully matched study returns 0. An invalid input or an acquisition failure
 returns 2. The study directory contains private process, path and address data.
 
+## Measure image-path hunt cost during a Freedoom timedemo
+
+The Windows x64 benchmark plays the built-in two-player DEMO2 from
+Freedoom Phase 2 in Crispy Doom. Both arms use the same IWAD, software
+renderer, dummy SDL video driver, disabled sound and fresh configuration.
+The plan registers every pair before the first launch and alternates which
+arm runs first. Only the observed arm starts KnLiveDbg.
+
+Download the two original ZIP files to one local directory. The benchmark
+checks both release digests before extracting the game. The engine digest is
+`c04feca63c00fd4c381c53cce8444a2bb520020be38368ce80da60484c94f2ab`.
+The game digest is
+`3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59`.
+[Crispy Doom 7.2 Windows build](https://github.com/fabiangreffrath/crispy-doom/releases/tag/crispy-doom-7.2)
+and [Freedoom 0.13.0 release and checksums](https://github.com/freedoom/freedoom/releases/tag/v0.13.0)
+
+```powershell
+$exe = 'x64/Release/KnLiveDbg.exe'
+$assets = Join-Path $env:TEMP ('KnGameAssets-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $assets | Out-Null
+gh release download crispy-doom-7.2 --repo fabiangreffrath/crispy-doom --pattern crispy-doom-7.2.0-win64.zip --dir $assets
+if ($LASTEXITCODE) { throw 'Crispy Doom download failed' }
+gh release download v0.13.0 --repo freedoom/freedoom --pattern freedoom-0.13.0.zip --dir $assets
+if ($LASTEXITCODE) { throw 'Freedoom download failed' }
+$study = Join-Path $env:TEMP ('KnGame-' + [guid]::NewGuid().ToString('N'))
+$capture = python -I -B tools/measure-hunt-game-cost.py capture --exe $exe --assets $assets --directory $study --pairs 2 --rounds 3 --pause-ms 50 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Game study capture failed' }
+python -I -B tools/measure-hunt-game-cost.py replay --directory $study --sha256 $capture.study_sha256
+```
+
+Save the printed study digest separately. Keep the directory private.
+Replay reads the original demo, game logs, terminal process counters, hunt
+and native publication receipt after the processes have exited. It needs
+only the study directory and its digest. Each launch has a 30-second
+deadline by default. An interrupted capture retains its plan and any sealed
+arms. A final study digest is available after all registered arms return.
+
+The original demo contains 5,444 game ticks on MAP10. Replay verifies that
+count against the engine's timedemo completion line and checks the reported
+throughput using the engine's 35 Hz clock. Crispy Doom exits with status
+`0xffffffff` for a completed timedemo and for engine errors. The terminal
+line, map and renderer diagnostics distinguish a completed run.
+[Engine timedemo completion](https://github.com/fabiangreffrath/crispy-doom/blob/crispy-doom-7.2/src/doom/g_game.c#L3624-L3641)
+
+Both arms must witness the renderer expanding its wall-segment array.
+The observed arm starts the reader after that line appears. Replay checks
+the boot and process generation in the native hunt, the scan QPC brackets,
+and a second game-log prefix and liveness sample after the reader exits.
+This places the reader during the rendered demo. The engine reports elapsed
+timedemo ticks and average throughput. Displayed frames, input latency and
+per-frame timing require a separate measurement.
+
+Each matched pair reports the observed value minus its baseline. Game
+metrics include elapsed QPC time from launch through exit, terminal user
+and kernel CPU time, Windows process I/O operations and bytes, peak working
+set and working set at the renderer marker. The marker sample precedes the
+hunt. The reader's own terminal accounting appears on each observed arm.
+I/O counts include file and device activity. Each median has its own count
+of pairs with available counters.
+
+`published_investigations` counts linked investigations in the retained,
+reconciled hunts. `hunt_totals` uses observed arms with a completed demo
+and a complete hunt inside its window. Its exposure is the native reader's
+verified process time. A missing denominator leaves the rate null.
+Capture exits 0 when the study is sealed. Replay exits 0 for a fully
+matched schedule, 1 for an incomplete comparison and 2 for invalid evidence.
+[Measured costs and limits](VALIDATION.md#paired-freedoom-timedemo-cost)
+
 ## Recover a hunt study after interruption
 
 Add `--journal <new-directory>` to a registered image-path capture. Save its

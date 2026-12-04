@@ -713,6 +713,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.hunt_observation_checkpoint.v1", "kn.hunt_observation_journal_replay.v1", "kn.hunt_observation_journal_extract.v1",
                     "kn.hunt_native_publication.v1", "kn.hunt_observation_checkpoint.v2",
                     "kn.hunt_clr_workload.v1", "kn.hunt_clr_workload_replay.v1",
+                    "kn.hunt_game_plan.v1", "kn.hunt_game_arm.v1", "kn.hunt_game_cost.v1", "kn.hunt_game_cost_replay.v1",
                     "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1", "kn.benchmark_event_provenance_report.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",

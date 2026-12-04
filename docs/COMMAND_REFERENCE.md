@@ -4356,6 +4356,11 @@ available findings and time. For repeated checks of the built-in image-path
 rules, run `KnLiveDbg.exe --hunt-process-burden`.
 [Arguments, exit codes and replay](BENCHMARK_CORPUS.md#measure-hunt-investigations-per-observed-process-hour)
 
+The Windows game benchmark measures this image-path reader during a fixed
+Freedoom timedemo. It reports paired game costs, the reader's own process
+counters and the time for which it observed the game generation.
+[Capture and replay a game comparison](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
+
 `/latency` records the time window of the scan that produced each
 generation's findings and the window in which it published the report.
 Keep the JSON receipt printed by `/json`

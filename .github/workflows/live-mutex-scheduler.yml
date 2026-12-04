@@ -207,6 +207,19 @@ jobs:
           python -I -B tools/test-hunt-clr-workload.py --exe x64/Release/KnLiveDbg.exe
           exit $LASTEXITCODE
 
+      - name: Measure image-path hunt cost during a Freedoom timedemo
+        if: inputs.workload == 'hunt-process-burden'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'timedemo-zips')
+          $engine = 'crispy-doom-7.2.0-win64.zip'
+          $game = 'freedoom-0.13.0.zip'
+          Invoke-WebRequest "https://github.com/fabiangreffrath/crispy-doom/releases/download/crispy-doom-7.2/$engine" -OutFile (Join-Path $assets.FullName $engine)
+          Invoke-WebRequest "https://github.com/freedoom/freedoom/releases/download/v0.13.0/$game" -OutFile (Join-Path $assets.FullName $game)
+          python -I -B tools/test-hunt-game-cost.py --exe x64/Release/KnLiveDbg.exe --assets $assets.FullName
+          exit $LASTEXITCODE
+
       - name: Build the independent Windows TDH reader
         if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd

@@ -7,6 +7,45 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Paired Freedoom timedemo cost
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 completed eight registered
+pairs of the Freedoom Phase 2 MAP10 timedemo. Crispy Doom 7.2.0 completed
+all 16 launches with 5,444 game ticks each, 87,104 in total. Four pairs ran
+the baseline first and four ran the observed game first. Their launch-to-exit
+QPC intervals totaled 75.1024097 seconds.
+
+The x64 Release image-path reader sampled each observed game six times with
+a registered 150 ms pause. The original reports and publication receipts
+covered all 48 rounds, 6.6923015 verified process-seconds and zero linked
+investigations. Every reader finished after the game renderer expanded its
+wall-segment array and before the game reported its timedemo result.
+
+| Game metric, observed minus baseline | Median of eight pairs | Smallest to largest |
+| --- | ---: | ---: |
+| Engine elapsed ticks (35 Hz) | +1 | −2 to +46 |
+| Launch-to-exit elapsed time | +37.99 ms | −77.62 to +1,298.11 ms |
+| User CPU time | −23.4375 ms | −234.375 to +187.5 ms |
+| Kernel CPU time | −7.8125 ms | −31.25 to +78.125 ms |
+| Peak working set | +73,728 B | −2,125,824 to +274,432 B |
+| Process I/O bytes read | 0 B | −15,816 to 0 B |
+| Process I/O bytes written | −1 B | −4 to +1 B |
+
+For the eight reader processes, the median launch-to-exit time was
+885.55 ms, including the five pauses. Median user CPU was 15.625 ms,
+kernel CPU 7.8125 ms and peak working set 14,422,016 B. These measurements
+cover one headless, software-rendered demo and one image-path rule set.
+Interactive frame pacing, long sessions, host-wide cost and driver-backed
+hunts remain open. [Acquisition and replay](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
+
+A second schedule placed 15 seconds between two scans. Both games completed,
+but the observed game exited before the second scan. Replay retained the
+published hunt and its one live round. It returned zero matched pairs and
+an unavailable investigation rate. A 50 ms deadline also retained both
+registered launches with zero completed games. The cleanup test stopped
+the supervisor while the game and reader were live and verified that both
+process handles signaled exit.
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and

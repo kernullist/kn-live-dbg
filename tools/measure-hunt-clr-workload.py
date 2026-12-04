@@ -3,7 +3,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import ctypes
-from ctypes import wintypes
 import os
 from pathlib import Path
 import runpy
@@ -17,7 +16,7 @@ from xml.etree.ElementTree import ParseError
 HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
-from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
+from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
 from hunt_clr_workload import adjudicate, settings, PRIVATE_FILE, STUDY
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
@@ -41,19 +40,6 @@ def safe_output(arguments):
     return outputs_safe(paths)
 
 
-def clock_reader(dll, name, returns_bool):
-    fn = getattr(dll, name)
-    fn.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
-    fn.restype = ctypes.c_int if returns_bool else None
-
-    def read():
-        tick = ctypes.c_longlong()
-        ok = fn(ctypes.byref(tick))
-        check((not returns_bool or ok) and tick.value > 0, "workload clock unavailable")
-        return tick.value
-    return read
-
-
 @contextmanager
 def child(argv):
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
@@ -65,20 +51,6 @@ def child(argv):
         proc.wait(15)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             stream.close()
-
-
-def check_running_image(files, proc, pinned):
-    name = ctypes.create_unicode_buffer(32768)
-    size = wintypes.DWORD(len(name))
-    if not files.image_name(int(proc._handle), 0, name, ctypes.byref(size)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    path = local_path(name.value)
-    with ExitStack() as stack:
-        files.parents(stack, path.parent, set())
-        opened = stack.enter_context(files.hold(path))
-        expected = files.file_key(pinned)
-        check(any(expected[1]) and files.file_key(opened) == expected,
-              "running process image differs from the pinned file")
 
 
 def capture(args, directory, exe, files, stack):
