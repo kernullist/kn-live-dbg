@@ -1362,6 +1362,8 @@ Windows Server 2025에서 내보낸 시험 이벤트 두 건을 다른 Windows S
 
 P16의 원 제출 모드는 판정이 비어 있는 v4 보관본을 먼저 등록한다. Windows 판독기의 실제 출력에 등록 규칙을 적용해 사례별 판정과 소요 시간을 만들고, 제출자는 결과 문서와 프로세스 기록을 함께 서명한다. 검증자는 해당 실행의 출력에서 판정을 다시 구해 별도로 보관한 제출 파일과 바이트 단위로 대조한다. 파일이 달라지면 제출 점수를 보류한다. Windows 11에서 Security 기록 256건의 새 제출을 검증해 등록 유형에 일치한 9건과 나머지 247건을 독립 판독과 대조했다. 서명 발급 이전의 제출이나 외부 접수 시각을 귀속하려면 별도 기록이 필요하다. [원 제출의 생성과 검증](BENCHMARK_CORPUS.md#issue-and-verify-the-original-event-submission)
 
+같은 DNS 이름을 쓰고 시스템 UUID가 다른 두 Windows Server에서 수집자와 원 제출 판독자를 구분했다. 두 프로세스의 실행을 확인했고, 공급자 GUID가 없는 두 기록의 유형 판정은 미확인으로 남겼다. 등록 사례 4,096개가 원본 두 건을 공유한 별도 시험에서는 각 사례를 실제 판독 프로세스 두 개 중 하나에 연결했다. [원 제출과 재판독의 실측 결과](VALIDATION.md#original-windows-event-submissions)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

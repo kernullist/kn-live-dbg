@@ -1076,6 +1076,11 @@ Invalid pins, signatures or signed
 decisions inconsistent with the recorded attempts return exit 2. An error
 can have a confirmed process lifetime. A missing original can leave a
 registered query with no process. Both retain their places in the report.
+An authenticated reader can return the wrong type for the right event. Its
+prediction still counts toward the observed false positives or missed positives.
+Case metrics count registered rows. Each row's one-based `submission_query`
+links it to its original process attempt, including when several rows share one
+event.
 
 Supply the host enrollment during capture and the corresponding enrollment
 and channel export receipts during replay to verify the collector and original

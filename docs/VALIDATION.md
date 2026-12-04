@@ -36,6 +36,24 @@ These trials measure the recorded event type and statement of the enrolled
 submitter. Independent detection performance and historical delivery time
 need their own evidence.
 
+Windows Server 2025 build 26100 also produced and independently reproduced
+the three Sysmon assessments. In a separate test two Server workers shared
+a DNS name and reported different enrolled SMBIOS system UUIDs. One worker
+exported two events from its test channel. The other issued a signed submission
+from those originals. Both process lifetimes and both selected records matched.
+The classic provider supplied no manifest GUID, so both submitted rows remained
+unavailable for binary classification. A Windows 11 reader repeated the test
+on the same exports. The Server same-host control produced two bound binary
+decisions, and Ubuntu 24.04.5 passed the portable signed-document checks.
+[Windows and Ubuntu verification run](https://github.com/kernullist/kn-live-dbg/actions/runs/47254624899)
+
+A Windows 11 limit test registered 4,096 case rows over two records, including
+the maximum UInt64 selector. The submission retained exactly two process
+lifetimes, with 2,048 rows referring to each one. In a separate controlled
+reader-error test, eight registered false-positive rows in one development
+group referred to a single selected event. Case counts and distinct reader
+queries are available separately.
+
 ## Signed Windows event collection and reader hosts
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 collector exported two
