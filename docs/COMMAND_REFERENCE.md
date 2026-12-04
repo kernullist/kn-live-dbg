@@ -4377,6 +4377,13 @@ the outcome. The underlying reader accepts `--witness-publication
 It deposits the independent digest before returning its original receipt.
 [Native publication recovery and extraction](BENCHMARK_CORPUS.md#recover-a-native-hunt-publication-before-collector-completion)
 
+For an owned .NET Framework workload, the image-path reader accepts
+`--latency --qpc-windows`. It records QPC brackets around the start of
+the measurement and each image scan boundary. The workload benchmark
+uses those brackets to locate CLR method declarations from a private ETL
+after both processes exit.
+[Capture and replay a CLR workload](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+
 ## KMON
 
 `!kmon cases /json` includes an `ordering` block for the local current view:

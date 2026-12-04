@@ -87,6 +87,34 @@ def relative_times(window, enrolled, born):
     return dict(since_enrollment=interval(start, stop, enrolled), since_process_creation_ticks=interval(low, high, born))
 
 
+def native_qpc(source, windows):
+    if "qpc_clock" not in source:
+        check(all("qpc_window" not in row for row in source["rounds"]), "native QPC clock missing")
+        return None
+    check(source["scope"] == "hunt_image_path" and "birth_clock" in source, "unexpected native QPC clock")
+    clock = source["qpc_clock"]
+    fields(clock, "frequency begin", "native QPC clock")
+    hz = decimal(clock["frequency"])
+    check(hz <= (1 << 63) - 1, "invalid native QPC frequency")
+    anchors = [(decimal(source["begin_100ns"]), clock["begin"])]
+    for record, (start, end, _, _) in zip(source["rounds"], windows):
+        bounds = record["qpc_window"]
+        fields(bounds, "begin end", "native QPC window")
+        anchors.extend(((start, bounds["begin"]), (end, bounds["end"])))
+    points, previous, available = [], 0, bool(hz and windows)
+    for awake, pair in anchors:
+        check(type(pair) is list and len(pair) == 2, "invalid native QPC boundary")
+        lo, hi = map(decimal, pair)
+        check(max(lo, hi) <= (1 << 63) - 1 and (not lo or not hi or lo <= hi), "invalid native QPC bracket")
+        for tick in (lo, hi):
+            if tick:
+                check(previous <= tick, "reversed native QPC sequence")
+                previous = tick
+        points.append((awake, lo, hi))
+        available &= bool(awake and lo and hi)
+    return hz, points, available
+
+
 def observations(document, verified, source_pin, receipt=None):
     rec = document.get("process_burden", document)
     timed = "birth_clock" in rec
@@ -130,9 +158,16 @@ def observations(document, verified, source_pin, receipt=None):
     origins = sum(r["origin_status"] == "matched" for r in rows)
     clocks = bool(windows and begin and all(s and e and lo and hi for s, e, lo, hi in windows))
     complete = bool(verified["complete"] and origins == len(rows) and clocks and (publish is None or all(publish)))
-    return dict(schema="kn.hunt_observation_latency.v1", source_sha256=source_pin, scope=rec["scope"], complete=complete,
+    result = dict(schema="kn.hunt_observation_latency.v1", source_sha256=source_pin, scope=rec["scope"], complete=complete,
                 hunt_mode=verified["hunt_mode"], precise_clock=rec["clock"], process_age_clock=BIRTH_CLOCK if timed else None,
                 sampling_window="native_scan" if timed else "retained_round_envelope",
                 report_publication_witnessed=publish is not None, capture_failure=rec["capture_failure"],
                 planned_rounds=rec["planned_rounds"], recorded_rounds=len(windows), enrolled_targets=len(rows), matched_creation_origins=origins,
                 targets_with_finding=sum(r["first_finding"] is not None for r in rows), targets=rows)
+    native = native_qpc(rec, windows)
+    if native is not None:
+        hz, _, available = native
+        result["qpc_clock"] = dict(frequency=str(hz), available=available, begin=rec["qpc_clock"]["begin"],
+                                   rounds=[r["qpc_window"] for r in rec["rounds"]])
+        result["complete"] = complete and available
+    return result

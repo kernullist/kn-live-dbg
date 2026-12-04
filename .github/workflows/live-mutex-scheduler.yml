@@ -200,6 +200,13 @@ jobs:
           python -I -B tools/test-hunt-native-publication.py --exe x64/Release/KnLiveDbg.exe
           exit $LASTEXITCODE
 
+      - name: Compare private CLR JIT events with image-path hunt rounds
+        if: inputs.workload == 'hunt-process-burden'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-hunt-clr-workload.py --exe x64/Release/KnLiveDbg.exe
+          exit $LASTEXITCODE
+
       - name: Build the independent Windows TDH reader
         if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd

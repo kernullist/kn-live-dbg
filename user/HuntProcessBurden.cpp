@@ -113,8 +113,26 @@ bool AddHuntBurdenTarget(HuntBurdenTargets& targets, const std::wstring& pidText
     return true;
 }
 
-HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly, bool latency)
-    : Boot(ObservationBootId()), PlannedRounds(rounds), PauseMs(pauseMs), ImagePathOnly(imagePathOnly), Latency(latency)
+uint64_t HuntProcessBurden::QpcBracket::ReadAwake(bool bracket)
+{
+    if (!bracket) { return AwakeNow(); }
+    LARGE_INTEGER low{}, high{};
+    const bool before = QueryPerformanceCounter(&low) != FALSE;
+    const auto awake = AwakeNow();
+    const bool after = QueryPerformanceCounter(&high) != FALSE;
+    Before = before && low.QuadPart > 0 ? static_cast<uint64_t>(low.QuadPart) : 0;
+    After = after && high.QuadPart > 0 ? static_cast<uint64_t>(high.QuadPart) : 0;
+    return awake;
+}
+
+std::wstring HuntProcessBurden::QpcBracket::Json() const
+{
+    return L"[\"" + std::to_wstring(Before) + L"\",\"" + std::to_wstring(After) + L"\"]";
+}
+
+HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly,
+                                     bool latency, bool qpcWindows)
+    : Boot(ObservationBootId()), PlannedRounds(rounds), PauseMs(pauseMs), ImagePathOnly(imagePathOnly), Latency(latency), QpcWindows(qpcWindows)
 {
     for (const auto& [pid, created] : targets)
     {
@@ -130,13 +148,15 @@ HuntProcessBurden::HuntProcessBurden(const HuntBurdenTargets& targets, unsigned 
         if (Latency) { target.BirthTelemetry = BirthTelemetry(target.OpenStatus == L"live" ? handle.get() : nullptr); }
         Targets.push_back(std::move(target));
     }
-    Begin = AwakeNow(); // All opening handle checks precede the common measurement interval.
+    LARGE_INTEGER frequency{};
+    if (QpcWindows && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) { Frequency = frequency.QuadPart; }
+    Begin = OriginQpc.ReadAwake(QpcWindows); // All opening handle checks precede the common measurement interval.
     if (Latency) { RoundBegin = Begin; RoundBeginTick = AwakeTick(); }
 }
 
 void HuntProcessBurden::SampleImagePaths()
 {
-    if (Latency) { RoundBegin = AwakeNow(); RoundBeginTick = AwakeTick(); }
+    if (Latency) { RoundBegin = RoundBeginQpc.ReadAwake(QpcWindows); RoundBeginTick = AwakeTick(); }
     HuntResult result;
     std::vector<ImageSample> samples;
     for (const auto& target : Targets)
@@ -201,7 +221,7 @@ void HuntProcessBurden::Record(const HuntResult& source)
 
 void HuntProcessBurden::Fence()
 {
-    End = AwakeNow(); // Sample before fencing every held process and before rendering this round.
+    End = EndQpc.ReadAwake(QpcWindows); // Sample before fencing every held process and before rendering this round.
     if (Latency) { EndTick = AwakeTick(); }
     for (auto& target : Targets)
     {
@@ -222,6 +242,7 @@ void HuntProcessBurden::RecordRound(const HuntResult& source, const std::vector<
             << L"\",\"begin_tick_100ns\":\"" << RoundBeginTick << L"\",\"end_tick_100ns\":\"" << EndTick << L"\"}";
     }
     if (images) { out << L",\"findings\":" << HuntFindingsJson(source.Findings, true); }
+    if (QpcWindows) { out << L",\"qpc_window\":{\"begin\":" << RoundBeginQpc.Json() << L",\"end\":" << EndQpc.Json() << L"}"; }
     out << L",\"targets\":[";
     for (size_t i = 0; i < Targets.size(); ++i)
     {
@@ -286,6 +307,7 @@ std::wstring HuntProcessBurden::Finish(bool& complete)
         << L",\"clock\":\"QueryUnbiasedInterruptTimePrecise\",\"begin_100ns\":\"" << Begin << L"\",\"end_100ns\":\"" << end
         << L"\",\"planned_rounds\":" << PlannedRounds << L",\"pause_ms\":" << PauseMs;
     if (Latency) { out << L",\"birth_clock\":\"ProcessTelemetryIdInformation.CreateUnbiasedInterruptTime\""; }
+    if (QpcWindows) { out << L",\"qpc_clock\":{\"frequency\":\"" << Frequency << L"\",\"begin\":" << OriginQpc.Json() << L"}"; }
     out << L",\"capture_failure\":" << (Failure.empty() ? L"null" : mcpjson::Quote(Failure)) << L",\"rounds\":[";
     for (size_t i = 0; i < Rounds.size(); ++i) { if (i) { out << L","; } out << Rounds[i]; }
     out << L"],\"targets\":[";
@@ -386,7 +408,7 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
 {
     uint64_t rounds = 0, pause = 0;
     HuntBurdenTargets targets;
-    bool notify = false, latency = false;
+    bool notify = false, latency = false, qpcWindows = false;
     std::wstring path, admission, witness;
     const auto firstFlag = std::find_if(args.begin(), args.end(), [](const auto& arg) { return arg.rfind(L"--", 0) == 0; });
     const auto count = static_cast<size_t>(firstFlag - args.begin());
@@ -400,6 +422,7 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
     {
         if (!notify && args[i] == L"--notify-round") { notify = true; }
         else if (!latency && args[i] == L"--latency") { latency = true; }
+        else if (!qpcWindows && args[i] == L"--qpc-windows") { qpcWindows = true; }
         else if (path.empty() && args[i] == L"--output" && i + 1 < args.size() && !args[i + 1].empty() && args[i + 1].rfind(L"--", 0) != 0)
         {
             path = args[++i];
@@ -422,7 +445,8 @@ int RunHuntProcessBurden(const std::vector<std::wstring>& args)
         const auto output = std::filesystem::absolute(path, error);
         if (error || std::filesystem::equivalent(output.parent_path(), std::filesystem::path(witness).parent_path(), error) || error) { return 2; }
     }
-    HuntProcessBurden trial(targets, static_cast<unsigned>(rounds), static_cast<unsigned>(pause), true, latency);
+    if (qpcWindows && !latency) { return 2; }
+    HuntProcessBurden trial(targets, static_cast<unsigned>(rounds), static_cast<unsigned>(pause), true, latency, qpcWindows);
     for (unsigned i = 0; i < rounds; ++i)
     {
         if (i) { trial.WaitForNextRound(); }

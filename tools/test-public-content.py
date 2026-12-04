@@ -1277,6 +1277,7 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.hunt_observation_study_replay.v1", "kn.hunt_observation_recovery.v1",
                                          "kn.hunt_observation_checkpoint.v1", "kn.hunt_observation_journal_replay.v1", "kn.hunt_observation_journal_extract.v1",
                                          "kn.hunt_native_publication.v1", "kn.hunt_observation_checkpoint.v2",
+                                         "kn.hunt_clr_workload.v1", "kn.hunt_clr_workload_replay.v1",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)

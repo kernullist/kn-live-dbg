@@ -1375,6 +1375,54 @@ The package holds up to eight attempts, with up to 8 MiB of original
 report bytes per attempt. A truncated report withholds its finding times.
 [Windows timing and timeout verification](VALIDATION.md#first-hunt-finding-and-capture-latency)
 
+## Compare a private CLR workload with image-path hunt rounds
+
+On x64 Windows with the .NET Framework compiler installed, the workload
+compiles and invokes named arithmetic expressions in its own private ETW
+file session. The controller verifies the running executable and creation
+time through its process handle, checks each arithmetic result and records
+the request and response clocks. It sends one request before the hunt, the
+registered number between successive image-path rounds and one after the
+reader exits. The output directory must be new.
+
+```powershell
+$exe = 'x64/Release/KnLiveDbg.exe'
+$dir = Join-Path $env:TEMP ('KnClr-' + [guid]::NewGuid().ToString('N'))
+$capture = python -I -B tools/measure-hunt-clr-workload.py capture --exe $exe --directory $dir --rounds 3 --pause-ms 1500 --per-gap 4 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'CLR workload capture failed' }
+$pin = $capture.study_sha256
+python -I -B tools/measure-hunt-clr-workload.py replay --exe $exe --directory $dir --sha256 $pin
+```
+
+Keep the printed study digest separately from the directory. Replay checks
+the original ETL, native hunt, publication receipt, workload source, compiled
+workload and the operator-supplied reader binary against the recorded hashes.
+The worker has already exited. A repeat replay needs the same reader and
+the original directory contents.
+
+The ETL header identifies the private run, boot, PID and creation FILETIME.
+Windows `tracerpt` supplies each named JIT start and method load with its raw
+QPC timestamp, method and module IDs, CLR instance, declared start and size.
+The native ETL reader independently counts method loads and checks trace
+coverage. The image-path reader's `--latency --qpc-windows` option brackets
+the common start and each scan boundary with QPC. Replay compares the two
+events with those brackets on the same boot and frequency. The request's
+awake-clock interval supplies a second check on that placement.
+
+`paired_inside` counts pairs inside the hunt's measurement interval.
+`possible_scan_rounds` lists the scans whose time brackets intersect the
+pair. An empty list places the pair between or outside the individual scans.
+Each row retains its state, including missing declarations and uncertain
+boundaries. The comparison covers recorded CLR declarations and the image-path
+rules. It does not measure instruction execution, executable-page coverage
+or process-wide JIT trust.
+
+For the negative control, capture into another new directory with
+`--no-clr-events` and replay using its own digest. The worker still runs the
+arithmetic requests. Replay returns 1 and retains the registered denominator.
+A fully matched study returns 0. An invalid input or an acquisition failure
+returns 2. The study directory contains private process, path and address data.
+
 ## Recover a hunt study after interruption
 
 Add `--journal <new-directory>` to a registered image-path capture. Save its

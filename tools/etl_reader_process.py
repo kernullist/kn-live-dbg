@@ -130,6 +130,38 @@ class WindowsFiles:
                 held.add(parent)
 
 
+def own_reader_lifetime():
+    """Make this capture CLI and its future reader children members of one kill-on-close job."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    k = c.WinDLL("kernel32", use_last_error=True)
+    create, set_info, assign, current, close = (k.CreateJobObjectW, k.SetInformationJobObject, k.AssignProcessToJobObject,
+                                                k.GetCurrentProcess, k.CloseHandle)
+    create.argtypes, create.restype = [w.LPVOID, w.LPCWSTR], w.HANDLE
+    set_info.argtypes, set_info.restype = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD], w.BOOL
+    assign.argtypes, assign.restype = [w.HANDLE, w.HANDLE], w.BOOL
+    current.argtypes, current.restype = [], w.HANDLE
+    close.argtypes = [w.HANDLE]
+
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_longlong), ("job_time", c.c_longlong), ("flags", w.DWORD),
+                    ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active", w.DWORD), ("affinity", c.c_size_t),
+                    ("priority", w.DWORD), ("schedule", w.DWORD)]
+    class Limits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io", c.c_ulonglong * 6), ("memory", c.c_size_t * 4)]
+    limits = Limits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    job = create(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    if not set_info(job, 9, c.byref(limits), c.sizeof(limits)) or not assign(job, current()):
+        error = c.get_last_error()
+        close(job)
+        raise c.WinError(error)
+    # This non-inheritable handle belongs to the CLI process until it exits. Closing
+    # it here would kill the CLI itself.
+
+
 def file_hash(stream):
     stream.seek(0)
     return hashlib.file_digest(stream, "sha256").hexdigest()

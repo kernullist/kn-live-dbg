@@ -786,6 +786,8 @@ KCT는 native x64 후보 prefix와 전체 길이 미확정 범위를 구분한�
 
 .NET과 native game runtime, browser V8 등은 adapter를 분리하고 정확한 버전 지원 범위를 기록한다. 서로 다른 runtime의 예외를 프로세스 이름 기반 allowlist 하나로 합치지 않는다.
 
+x64 .NET Framework 정상 대조군은 산술식을 컴파일·실행하면서 자체 ETL에 각 메서드의 JIT 시작과 로드를 남긴다. 이미지 경로 헌트가 같은 프로세스 세대를 관측하는 동안, 판독기는 각 회차의 시작과 끝에서 QPC를 직접 기록한다. 재생기는 메서드·모듈·CLR 인스턴스와 두 시각을 대조해 전체 헌트 구간에 들어온 선언과 개별 회차에 겹칠 수 있는 선언을 구분한다. 공급자를 끈 대조군에서도 등록한 산술식 수를 분모에 남긴다. [정상 CLR 워크로드 실측 절차](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+
 ### U05. 게임 빌드 manifest에 객체 수명을 추가
 
 이미 있는 `GameBuildManifest` 계열을 다시 만드는 대신, manifest가 설명하는 **객체의 현재 유효성**을 검증하는 adapter를 추가한다. object root와 vptr offset·허용 slot 범위뿐 아니라 object generation, allocator/container membership, destroy/GC 단계, secondary vptr와 상속 subobject 정보를 포함한다. 현재 roadmap도 게임 객체 수명을 별도 미완료 범위로 둔다. [R05]

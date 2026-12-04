@@ -7,6 +7,36 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Private CLR declarations during an image-path hunt
+
+On 2026-12-04 KST, an owned x64 .NET Framework process compiled and
+invoked 194 named arithmetic expressions on Windows 11 build 28000.3501.
+The controller checked every cumulative result. The native reader held
+the matching process generation for 90.0343009 measured process-seconds
+and sampled its image path four times. It linked zero investigations.
+
+After both processes exited, replay read the original private ETL, hunt
+and publication receipt. Each expression had one JIT start and a matching
+method load. Native QPC brackets placed 192 pairs inside the hunt interval,
+one before it and one after it. All 192 fell between individual image
+scans. None of the four scan windows intersected a pair. The registered
+run reported zero lost events and buffers.
+
+The ETL contained 394 records, including 196 CLR method loads. A separate
+x64 decoder compared all 196 ranges with Windows TDH's named properties.
+It reported zero field mismatches. The 194 workload declarations covered
+8, 9 or 11 bytes apiece. The report records declared ranges. This trial
+did not sample instructions or read executable pages.
+
+A disabled-provider trial retained all eight arithmetic requests and
+returned eight unobserved results. Shifting a request's awake timestamps
+into an earlier image scan conflicted with the native QPC bounds and
+withheld that pair from the qualified count. A reversed native boundary
+and an ETL from another process generation failed replay. Four comparisons
+against the preceding reader produced identical stdout, stderr and exit
+status for existing hunt inputs.
+[Capture and replay commands](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+
 ## Native hunt publication before collector completion
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 trial registered three

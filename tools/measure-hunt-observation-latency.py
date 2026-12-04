@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
-from etl_reader_process import WindowsFiles, file_hash, run_reader
+from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime, run_reader
 import hunt_observation_journal as journal
 from hunt_observation_latency import observations
 from owned_module_benchmark import check, decimal, encoded, fields, identity, publish_new, sha, uint
@@ -49,38 +49,6 @@ def active_clock():
         check(coarse(c.byref(tick)) and fine.value and tick.value, "Windows awake clocks unavailable")
         return [str(fine.value), str(tick.value)]
     return read
-
-
-def own_reader_lifetime():
-    """Make this capture CLI and its future reader children members of one kill-on-close job."""
-    import ctypes as c
-    from ctypes import wintypes as w
-    k = c.WinDLL("kernel32", use_last_error=True)
-    create, set_info, assign, current, close = (k.CreateJobObjectW, k.SetInformationJobObject, k.AssignProcessToJobObject,
-                                                k.GetCurrentProcess, k.CloseHandle)
-    create.argtypes, create.restype = [w.LPVOID, w.LPCWSTR], w.HANDLE
-    set_info.argtypes, set_info.restype = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD], w.BOOL
-    assign.argtypes, assign.restype = [w.HANDLE, w.HANDLE], w.BOOL
-    current.argtypes, current.restype = [], w.HANDLE
-    close.argtypes = [w.HANDLE]
-
-    class BasicLimits(c.Structure):
-        _fields_ = [("process_time", c.c_longlong), ("job_time", c.c_longlong), ("flags", w.DWORD),
-                    ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active", w.DWORD), ("affinity", c.c_size_t),
-                    ("priority", w.DWORD), ("schedule", w.DWORD)]
-    class Limits(c.Structure):
-        _fields_ = [("basic", BasicLimits), ("io", c.c_ulonglong * 6), ("memory", c.c_size_t * 4)]
-    limits = Limits()
-    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    job = create(None, None)
-    if not job:
-        raise c.WinError(c.get_last_error())
-    if not set_info(job, 9, c.byref(limits), c.sizeof(limits)) or not assign(job, current()):
-        error = c.get_last_error()
-        close(job)
-        raise c.WinError(error)
-    # This non-inheritable handle belongs to the CLI process until it exits. Closing
-    # it here would kill the CLI itself. The enrolled targets are outside this job.
 
 
 def capture(args, cfg, raw_plan, output):

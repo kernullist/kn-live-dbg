@@ -15,7 +15,8 @@ bool AddHuntBurdenTarget(HuntBurdenTargets& targets, const std::wstring& pid, co
 class HuntProcessBurden
 {
 public:
-    HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly, bool latency = false);
+    HuntProcessBurden(const HuntBurdenTargets& targets, unsigned rounds, unsigned pauseMs, bool imagePathOnly,
+                      bool latency = false, bool qpcWindows = false);
     bool Enrolled() const;
     void Abort(const wchar_t* reason);
     void SampleImagePaths();
@@ -42,11 +43,19 @@ private:
     };
     void RecordRound(const HuntResult& source, const std::vector<ImageSample>* images);
     void Fence();
+    struct QpcBracket
+    {
+        uint64_t Before = 0, After = 0;
+        uint64_t ReadAwake(bool bracket);
+        std::wstring Json() const;
+    };
     std::vector<Target> Targets;
     std::wstring Boot;
     std::wstring Failure;
     unsigned PlannedRounds, PauseMs;
-    bool ImagePathOnly, Latency, SourceComplete = true;
+    bool ImagePathOnly, Latency, QpcWindows, SourceComplete = true;
+    uint64_t Frequency = 0;
+    QpcBracket OriginQpc, RoundBeginQpc, EndQpc;
     uint64_t Begin, End = 0;
     uint64_t RoundBegin = 0, RoundBeginTick = 0, EndTick = 0;
     std::vector<std::wstring> Rounds;
