@@ -1013,6 +1013,79 @@ unresolved. In this opt-in report incomplete provenance withholds both sets
 of scores. Existing corpus and signed-reader replay commands keep their
 original formats. [Validation on saved and live channel exports](VALIDATION.md#signed-windows-event-collection-and-reader-hosts)
 
+## Issue and verify the original event submission
+
+`--event-submission` records the controller that produced the submitted
+decisions. Register a v4 corpus before that run. Its v1 results template has
+an empty `assessments` array, the intended `run_id`, and the SHA-256 digests
+of the installed Windows Event Utility and its exact query configuration.
+Retain the case plan, original EVTX files, extent maps and event-type rules
+with the ordinary `--write-archive` procedure. Give the verifier the plan
+and package pins, the submitter's public-key pin and a fresh challenge through
+the enrollment process. The submitter needs the corresponding private key.
+
+On the submitting Windows host, set `$registration`, `$registrationSha` and
+`$plan` from that registration. Set `$run` to a new private package path,
+`$signingKey` to the submitter's key, `$readerSha` to the registered image
+digest and `$challenge` to the verifier's 32-byte hex challenge.
+
+```powershell
+$base = @('--archive-corpus', $registration, '--sha256', $registrationSha, '--plan-sha256', $plan)
+$issued = & $python -B tools/evaluate-corpus.py @base --event-submission --native-event-capture $run --native-signing-key $signingKey --native-reader-sha256 $readerSha --capture-nonce $challenge | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Original submission could not be issued' }
+$issued | Select-Object package_sha256, results_sha256, submitted_cases, registered_queries, binary_decisions
+```
+
+The controller runs one process per distinct file and record number. Each
+case takes its verdict from that process's stdout and its registered rule.
+Cases can share a process and apply different rules. The result stores
+attempt duration in microseconds, names the executed reader `wevtutil` and
+uses the executable digest as its version identifier. Errors and unavailable
+readings get their own submitted rows. The one signed package contains the
+process evidence and exact v1 results document. Capture exit 1 preserves a
+partial submission. An interrupt before publication can leave working files.
+
+To file the exact results document, set `$controllerKeySha` to the enrolled
+key pin and `$filed` to a new file. Preserve its bytes and SHA-256 in the
+filing system. Reformatting the JSON changes the document digest.
+
+```powershell
+$proof = @('--event-submission', '--native-event-run', $run, $issued.package_sha256, '--native-key-sha256', $controllerKeySha, '--capture-nonce', $challenge)
+& $python -B tools/evaluate-corpus.py @base @proof --get-original $issued.results_sha256 --destination $filed
+if ($LASTEXITCODE -ne 0) { throw 'Signed results recovery failed' }
+```
+
+On the verifying host, use the independently retained run pin in `$proof`
+and the filing system's digest as `$filedSha`. Offline replay checks the
+signature, image, processes, stdout, rules and elapsed times, reconstructs
+every submitted row, and compares the original bytes with the filed copy.
+
+```powershell
+$report = & $python -B tools/evaluate-corpus.py @base @proof --submitted-results $filed $filedSha | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid signed submission, registration or filing pin' }
+$report | Select-Object results_sha256, historical_submission_execution_authenticated
+$report.event_submission | Select-Object registered_queries, confirmed_processes, binary_decisions, bound_binary_decisions, external_submission
+```
+
+`historical_submission_execution_authenticated` requires confirmed process
+lifetimes and matching images for every registered query. Every binary
+decision must bind to its selected original event. When a filed copy is
+supplied it must match exactly. A different valid result document for the same
+corpus with a matching filing pin returns exit 1 and withholds the scores.
+Invalid pins, signatures or signed
+decisions inconsistent with the recorded attempts return exit 2. An error
+can have a confirmed process lifetime. A missing original can leave a
+registered query with no process. Both retain their places in the report.
+
+Supply the host enrollment during capture and the corresponding enrollment
+and channel export receipts during replay to verify the collector and original
+submitter hosts. To measure a later independent repetition, use the recovered
+results document and its retained stdout files in an ordinary v4 archive.
+Run the signed reader procedure with a different key and fresh challenge,
+and compare the two reports' `results_sha256`. The issuance signature covers
+this controller's submission. Delivery time and the identity of a person
+operating the controller require other evidence. [Validation of original submissions](VALIDATION.md#original-windows-event-submissions)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

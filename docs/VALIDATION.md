@@ -7,6 +7,35 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Original Windows event submissions
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 issued a new signed submission
+over 256 previously retained Security records, split evenly between development
+and heldout. The registration contained zero assessments. An independent
+`Get-WinEvent` enumeration found nine records matching the registered type and
+247 others. All 256 submitted decisions matched. The verifier confirmed 256
+distinct reader process lifetimes and recovered the original v1 results document.
+Changing one elapsed time by one microsecond in a separately pinned copy
+preserved the signed original and withheld the filed copy's scores.
+The three documented commands also ran against all 256 cases in Windows
+PowerShell 5.1 and PowerShell 7.6.9. Stopping the submitter after its first
+retained native output left the final path available. Two retries to that path
+published exactly one valid 256-process submission.
+[Issuance and verification commands](BENCHMARK_CORPUS.md#issue-and-verify-the-original-event-submission)
+
+Two published Sysmon selections exercised three cases with two different
+registered type rules. Two actual processes generated all three decisions.
+An ordinary later run using a separate key and challenge reproduced the
+same filed results. Omitting an original left one of two registered queries
+unexecuted. Controlled receipts also exercised a reader that returned the
+wrong event type for the right record, producing one false positive, and
+signed result documents with altered verdicts, evidence or attempt times.
+Nine reports from the preceding revision, including three with host enrollment,
+matched byte for byte with the same exit codes outside submission mode.
+These trials measure the recorded event type and statement of the enrolled
+submitter. Independent detection performance and historical delivery time
+need their own evidence.
+
 ## Signed Windows event collection and reader hosts
 
 On 2026-12-04 KST, a Windows 11 build 28000.3501 collector exported two

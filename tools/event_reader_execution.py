@@ -3,7 +3,7 @@ from collections import defaultdict
 
 from event_type_adjudication import BINARY, read_observation, verdict
 from owned_module_benchmark import check, decimal, fields, sha, uint
-from retained_corpus import MAX_PACKAGE
+from retained_corpus import MAX_DOCUMENT, MAX_PACKAGE
 from saved_etl_builds import validate_times
 from saved_etl_comparison import DIAGNOSTIC, MIB, digest, process_state
 
@@ -17,6 +17,7 @@ except ImportError:
 
 SCHEMA = "kn.windows_event_reader_execution.v1"
 HOST_SCHEMA = "kn.windows_event_reader_execution.v2"
+SUBMISSION_SCHEMA = "kn.windows_event_submission.v1"
 DOMAIN = SCHEMA.encode("ascii") + b"\0"
 EMPTY_OUTPUTS = {sha(b""), sha(b"\xff\xfe")}
 SNAPSHOT_NAME = "source.evtx"
@@ -70,10 +71,11 @@ def output_extent(value, blobs, limit):
     return retained
 
 
-def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin, nonce):
+def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin, nonce, *, submission=False):
     fields(envelope, "schema public_key signature body", "signed event reader run")
     schema = envelope["schema"]
-    check(schema in (SCHEMA, HOST_SCHEMA) and hex_value(envelope["public_key"], 64) and
+    schemas = (SUBMISSION_SCHEMA,) if submission else (SCHEMA, HOST_SCHEMA)
+    check(schema in schemas and hex_value(envelope["public_key"], 64) and
           hex_value(envelope["signature"], 128), "invalid signed event reader run")
     public = bytes.fromhex(envelope["public_key"])
     check(sha(public) == key_pin, "untrusted event reader controller key")
@@ -82,9 +84,10 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
         Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(envelope["signature"]), schema.encode() + b"\0" + canonical(body))
     except InvalidSignature:
         raise ValueError("invalid event reader execution signature") from None
+    extras = {SCHEMA: "", HOST_SCHEMA: " host_enrollment", SUBMISSION_SCHEMA: " host_enrollment results_sha256"}[schema]
     fields(body, "source_package_sha256 corpus_sha256 capture_nonce os_build reader_sha256 reader_identity "
-                 "config_sha256 timeout_ms sources queries" + (" host_enrollment" if schema == HOST_SCHEMA else ""), "event reader execution")
-    if schema == HOST_SCHEMA:
+                 "config_sha256 timeout_ms sources queries" + extras, "event reader execution")
+    if schema == HOST_SCHEMA or body.get("host_enrollment") is not None:
         fields(body["host_enrollment"], "plan_sha256 host_sha256", "signed reader host enrollment")
         digest(body["host_enrollment"]["plan_sha256"])
         digest(body["host_enrollment"]["host_sha256"])
@@ -101,6 +104,10 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
     check(type(sources) is dict and sources.keys() == groups.keys() and type(queries) is list and
           len(queries) == sum(map(len, groups.values())), "incomplete registered query population")
     required = {image, config}
+    if submission:
+        result = digest(body["results_sha256"])
+        check(result in blobs and 0 < blobs[result][1] <= MAX_DOCUMENT, "missing signed submission results")
+        required.add(result)
     generations = set()
     last_end = index = 0
     for pin, numbers in groups.items():
@@ -138,7 +145,7 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
     return body
 
 
-def read_query(attempt, stream, blobs):
+def read_query(attempt, stream, blobs, *, observe=None):
     if attempt is None:
         return "original_missing", None, None
     if attempt["state"] != "exited":
@@ -155,7 +162,17 @@ def read_query(attempt, stream, blobs):
         return "output_over_limit", None, None
     if out["original_sha256"] in EMPTY_OUTPUTS:
         return "no_event", None, None
+    if observe is not None:
+        return observe(out["retained_sha256"])
     return read_observation(stream, blobs, out["retained_sha256"])
+
+
+def query_rows(body, stream=None, blobs=None, *, observe=None):
+    queries = []
+    for row in body["queries"]:
+        status, origin, event_type = read_query(row["attempt"], stream, blobs, observe=observe)
+        queries.append(dict(**row, status=status, observed_origin_sha256=origin, observed_event_type=event_type))
+    return queries
 
 
 def corroborate(report, stream, blobs, body, scored, run_pin, key_pin):
@@ -163,12 +180,9 @@ def corroborate(report, stream, blobs, body, scored, run_pin, key_pin):
     tool = report["tool"]
     image_matches = tool["binary_sha256"] == body["reader_sha256"]
     config_matches = tool["config_sha256"] == body["config_sha256"]
-    queries, by_selector, fresh = [], {}, {}
-    for row in body["queries"]:
-        status, origin, event_type = read_query(row["attempt"], stream, blobs)
-        query = dict(**row, status=status, observed_origin_sha256=origin, observed_event_type=event_type)
-        by_selector[row["artifact_sha256"], row["windows_event_record_id"]] = len(queries)
-        queries.append(query)
+    queries = query_rows(body, stream, blobs)
+    by_selector = {(r["artifact_sha256"], r["windows_event_record_id"]): i for i, r in enumerate(queries)}
+    fresh = {}
     reproduced = confirmed = 0
     for source, case in zip(report["event_partition_check"]["cases"], imported["cases"], strict=True):
         key = case["case_id"]

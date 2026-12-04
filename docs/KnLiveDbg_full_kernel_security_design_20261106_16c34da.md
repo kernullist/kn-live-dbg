@@ -1360,6 +1360,8 @@ P16은 수집 호스트와 나중에 판독한 호스트의 증거를 따로 등
 
 Windows Server 2025에서 내보낸 시험 이벤트 두 건을 다른 Windows Server와 Windows 11에서 각각 다시 읽어 두 기록의 출처가 모두 일치했다. 두 이벤트에 공급자 GUID가 없어 유형 판정은 미확인으로 남았다. [다중 호스트 검증 결과](VALIDATION.md#signed-windows-event-collection-and-reader-hosts)
 
+P16의 원 제출 모드는 판정이 비어 있는 v4 보관본을 먼저 등록한다. Windows 판독기의 실제 출력에 등록 규칙을 적용해 사례별 판정과 소요 시간을 만들고, 제출자는 결과 문서와 프로세스 기록을 함께 서명한다. 검증자는 해당 실행의 출력에서 판정을 다시 구해 별도로 보관한 제출 파일과 바이트 단위로 대조한다. 파일이 달라지면 제출 점수를 보류한다. Windows 11에서 Security 기록 256건의 새 제출을 검증해 등록 유형에 일치한 9건과 나머지 247건을 독립 판독과 대조했다. 서명 발급 이전의 제출이나 외부 접수 시각을 귀속하려면 별도 기록이 필요하다. [원 제출의 생성과 검증](BENCHMARK_CORPUS.md#issue-and-verify-the-original-event-submission)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

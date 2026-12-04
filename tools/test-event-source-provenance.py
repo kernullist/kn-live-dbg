@@ -373,6 +373,23 @@ def replay(root, plan, bundles, remote):
     print(f"Two original channel exports and two later reader processes verified: {relation}. "
           f"{matched}/2 original queries matched, {typed}/2 events had manifest provider IDs, "
           f"{shared_names}/2 exports shared the reader's DNS name.", flush=True)
+    cohort.results["assessments"] = []
+    cohort.replay("submission-registration", 1)
+    registered = cohort.replay_args() + ["--event-submission"]
+    filed_run = root / "issued.knbench"
+    challenge = secrets.token_hex(32)
+    status = 0 if qualified else 1
+    issued = cli(registered + flags + ["--native-event-capture", filed_run, "--native-signing-key", root / "reader.pem",
+                 "--native-reader-sha256", image_pin, "--capture-nonce", challenge], status)
+    signed = registered + ["--native-event-run", filed_run, issued["package_sha256"], "--native-key-sha256", public(verifier),
+                           "--capture-nonce", challenge]
+    document = root / "issued-results.json"
+    cli(signed + ["--get-original", issued["results_sha256"], "--destination", document], 0)
+    issued_report = cli(signed + flags + exports + ["--submitted-results", document, sha(document.read_bytes())], status)
+    assert issued_report["historical_submission_execution_authenticated"] and issued_report["event_source_provenance"]["complete"]
+    assert issued_report["event_submission"]["confirmed_processes"] == 2 and issued_report["event_submission"]["bound_binary_decisions"] == typed
+    assert all(s["reader_host_relation"] == relation for s in issued_report["event_source_provenance"]["sources"].values())
+    print(f"Original signed submission verified on {relation}: 2/2 original processes, {typed}/2 bound binary decisions.", flush=True)
 
 
 def transport(plan, bundles):

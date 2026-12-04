@@ -447,22 +447,41 @@ def retained_command(args, protected):
             require(originals.keys() <= allowed, "unreferenced object in retained corpus")
         if args.native_event_capture or args.native_event_run:
             require(corpus["schema"] == EVENT_TYPE_CORPUS, "native event runs require a v4 event type corpus")
+        if args.event_submission:
+            require(not assessments, "event submission requires a registration without assessments")
         if args.native_event_run:
             import event_reader_execution as execution
             run_path, run_pin = args.native_event_run
             run_stream = inputs.enter_context(archive.regular_file(run_path))
             _, signed, run_blobs = archive.read(run_stream, run_pin, corpus_pin)
             body = execution.verify(decode_document(signed), run_blobs, originals, cases, args.sha256,
-                                    corpus_pin, args.native_key_sha256, args.capture_nonce)
+                                    corpus_pin, args.native_key_sha256, args.capture_nonce, submission=args.event_submission)
             require(args.native_reader_sha256 is None or body["reader_sha256"] == args.native_reader_sha256,
                     "signed run used another reader image")
+            if args.event_submission:
+                import event_submission
+                template_pin = hashlib.sha256(results_raw).hexdigest()
+                results_raw, results, original_queries = event_submission.replay(results, cases, stream, originals, decode_document,
+                                                                                 body, run_stream, run_blobs)
+                assessments = validate_results(results, corpus_pin, cases)
+                tool = results["tool"]
+                allowed = archive.references(cases, assessments, tool)
+                external = None
+                if args.submitted_results:
+                    path, pin = args.submitted_results
+                    digest(pin, "independently retained submission pin")
+                    filed = archive.document_bytes(path)
+                    require(hashlib.sha256(filed).hexdigest() == pin, "submitted results pin mismatch")
+                    validate_results(decode_document(filed), corpus_pin, cases)
+                    external = dict(results_sha256=pin, matches_signed_results=filed == results_raw)
         if args.write_archive:
             report = archive.seal(args.write_archive, corpus_raw, results_raw, args.original, allowed,
                                   with_publisher_files=corpus["schema"] == "kn.benchmark_corpus.v2")
         elif args.native_event_capture:
             require(os.name == "nt", "native event acquisition requires Windows")
             from capture_event_reader import capture
-            report, status = capture(args, stream, corpus_raw, cases, originals, tool["config_sha256"], host_plan)
+            report, status = capture(args, stream, corpus_raw, cases, originals, tool["config_sha256"], host_plan,
+                                     submission_template=results if args.event_submission else None, decode=decode_document)
         elif args.get_original is not None:
             digest(args.get_original, "original pin")
             source, objects, package = (run_stream, run_blobs, run_pin) if args.native_event_run else (stream, originals, args.sha256)
@@ -472,7 +491,11 @@ def retained_command(args, protected):
             report = dict(schema="kn.benchmark_original_recovery.v1", package_sha256=package, corpus_sha256=corpus_pin,
                           original_sha256=args.get_original, original_bytes=extent[1])
         else:
-            scored, coverage = archive.evidence(cases, assessments, tool, originals.keys(), allowed)
+            retained = originals.keys()
+            if args.event_submission:
+                submitted_evidence = {row["evidence_sha256"] for row in assessments.values()}
+                retained = retained | (run_blobs.keys() & (submitted_evidence | {tool["binary_sha256"], tool["config_sha256"]}))
+            scored, coverage = archive.evidence(cases, assessments, tool, retained, allowed)
             report = dict(schema="kn.benchmark_retained_report.v1", corpus_id=corpus["corpus_id"], cohort_id=corpus["cohort_id"],
                           run_id=results["run_id"], environment=corpus["environment"], tool=tool, package_sha256=args.sha256,
                           corpus_sha256=corpus_pin, results_sha256=hashlib.sha256(results_raw).hexdigest(),
@@ -497,18 +520,29 @@ def retained_command(args, protected):
                 status = int(not split_verified)
                 if with_types:
                     from event_type_adjudication import adjudicate
-                    cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document)
-                    if args.native_event_run:
+                    cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document,
+                                                         reader_output=(run_stream, run_blobs) if args.event_submission else None)
+                    if args.event_submission:
+                        authenticated = event_submission.record(report, body, original_queries, run_pin, args.native_key_sha256, template_pin, external)
+                        complete = complete and authenticated
+                        if external is not None and not external["matches_signed_results"]:
+                            split_verified = False
+                        queries = original_queries
+                    elif args.native_event_run:
                         reproduced, measured = execution.corroborate(report, run_stream, run_blobs, body, scored, run_pin, args.native_key_sha256)
-                        if host_plan is not None:
-                            hosts = source_provenance.provenance(host_plan, args.event_host_plan[1], args.event_export, body,
-                                args.native_key_sha256, check, report["event_reader_execution"]["queries"], decode_document)
-                            report.update(schema="kn.benchmark_event_provenance_report.v1", event_source_provenance=hosts)
-                            split_verified = split_verified and hosts["complete"]
-                            complete = complete and hosts["complete"]
+                        queries = report["event_reader_execution"]["queries"]
+                        complete = complete and reproduced
+                    if host_plan is not None:
+                        hosts = source_provenance.provenance(host_plan, args.event_host_plan[1], args.event_export, body,
+                            args.native_key_sha256, check, queries, decode_document)
+                        if not args.event_submission:
+                            report["schema"] = "kn.benchmark_event_provenance_report.v1"
+                        report["event_source_provenance"] = hosts
+                        split_verified = split_verified and hosts["complete"]
+                        complete = complete and hosts["complete"]
+                    if args.native_event_run and not args.event_submission:
                         report["event_reader_execution"]["scopes"] = (comparison_scopes(cases, measured,
                             "registered_groups_are_not_independently_validated_samples") if split_verified else [])
-                        complete = complete and reproduced
                     if not complete:
                         status = 1
             report["scopes"] = comparison_scopes(cases, scored) if split_verified else []
@@ -532,7 +566,8 @@ def main():
                      "--trusted-root-sha256", "--verification-time", "--minimum-root-version", "--previous-checkpoint-sha256",
                      "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256", "--native-event-capture",
                      "--native-event-run", "--native-signing-key", "--native-key-sha256", "--native-reader-sha256", "--native-timeout-ms",
-                     "--event-host-plan", "--export-event-source", "--open-event-export", "--event-source-slot", "--event-export")
+                     "--event-host-plan", "--export-event-source", "--open-event-export", "--event-source-slot", "--event-export",
+                     "--event-submission", "--submitted-results")
     archived = any(arg.startswith("--") and any(flag.startswith(arg.split("=", 1)[0]) for flag in archive_flags)
                    for arg in sys.argv[1:])
     imported = any(arg.startswith("--c") and "--corpus".startswith(arg.split("=", 1)[0]) for arg in sys.argv[1:])
@@ -585,12 +620,15 @@ def main():
     native = parser.add_mutually_exclusive_group()
     native.add_argument("--native-event-capture", type=Path, metavar="NEW_RUN", help="capture signed system wevtutil queries on retained EVTX")
     native.add_argument("--native-event-run", nargs=2, metavar=("RUN", "SHA256"), help="verify a captured event reader run and its original output")
+    parser.add_argument("--event-submission", action="store_true", help="produce or verify the original submission from a registration with no assessments")
+    parser.add_argument("--submitted-results", nargs=2, metavar=("JSON", "SHA256"),
+                        help="compare an independently retained result document with the signed original submission")
     parser.add_argument("--native-reader-sha256", help="expected SHA-256 of the installed system wevtutil.exe")
     parser.add_argument("--native-signing-key", type=Path, help="controller Ed25519 private key for native event capture")
     parser.add_argument("--native-key-sha256", help="independently pinned controller public key for native event replay")
     parser.add_argument("--native-timeout-ms", type=int, help="native query deadline, 1..600000 ms (default 30000)")
     parser.add_argument("--event-host-plan", nargs=2, metavar=("PLAN", "SHA256"), help="independently pinned host enrollment and channel selections")
-    parser.add_argument("--event-source-slot", help="registered export slot to acquire from this Windows host")
+    parser.add_argument("--event-source-slot", "--event-s", help="registered export slot to acquire from this Windows host")
     parser.add_argument("--event-export", action="append", default=[], nargs=2, metavar=("PACKAGE", "SHA256"),
                         help="signed original channel export to compare with the native reader run (repeatable)")
     parser.add_argument("--verification-time", help="publisher metadata verification time in UTC, YYYYMMDDTHHMMSSZ")
@@ -600,6 +638,10 @@ def main():
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
+    if args.event_submission and not (args.native_event_capture or args.native_event_run):
+        parser.error("--event-submission requires --native-event-capture or --native-event-run")
+    if args.submitted_results and not (args.event_submission and args.native_event_run and args.get_original is None):
+        parser.error("--submitted-results requires a signed event submission report")
     exporting = args.export_event_source is not None or args.open_event_export is not None
     if exporting:
         allowed = ({"export_event_source", "event_source_slot", "native_signing_key"} if args.export_event_source else

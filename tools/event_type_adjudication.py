@@ -37,6 +37,10 @@ def read_observation(stream, originals, pin):
     raw, status = read_small(stream, originals, pin, 1 << 20)
     if raw is None:
         return status, None, None
+    return parse_observation(raw)
+
+
+def parse_observation(raw):
     try:
         event = ElementTree.fromstring(raw, parser=ElementTree.XMLParser(target=EventTree()))
         system, number = event_system(event)
@@ -59,13 +63,15 @@ def compare(left, right):
     return "agree" if left == right else "disagree"
 
 
-def adjudicate(report, stream, originals, cases, assessments, decode):
+def adjudicate(report, stream, originals, cases, assessments, decode, *, reader_output=None):
     @cache
     def rule_for(pin):
         return read_rule(stream, originals, pin, decode)
 
     @cache
     def observation_for(pin):
+        if reader_output is not None:
+            return read_observation(*reader_output, pin)
         return read_observation(stream, originals, pin)
 
     tool_retained = all(v == "verified" for v in report["coverage"]["tool_originals"].values())

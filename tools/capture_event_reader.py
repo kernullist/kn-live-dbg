@@ -13,7 +13,7 @@ from retained_corpus import MAX_DOCUMENT, OutputCollision, seal, visit_original
 from saved_etl_comparison import DIAGNOSTIC, MIB, local_path, original, outputs_safe
 
 
-def capture(args, stream, corpus, cases, originals, declared_config, host_plan=None):
+def capture(args, stream, corpus, cases, originals, declared_config, host_plan=None, *, submission_template=None, decode=None):
     check(os.name == "nt", "native event acquisition requires Windows")
     timeout = 30000 if args.native_timeout_ms is None else args.native_timeout_ms
     check(1 <= timeout <= 600000, "event reader timeout must be 1..600000 ms")
@@ -34,6 +34,9 @@ def capture(args, stream, corpus, cases, originals, declared_config, host_plan=N
         check(file_hash(image) == args.native_reader_sha256, "installed event reader differs from its expected SHA-256")
         groups = selections(cases)
         config = capture_config(groups, declared_config)
+        if submission_template is not None:
+            check(submission_template["tool"]["binary_sha256"] == args.native_reader_sha256 and declared_config == config,
+                  "submission reader image or configuration differs from registration")
         body = dict(source_package_sha256=args.sha256, corpus_sha256=args.plan_sha256, capture_nonce=args.capture_nonce,
                     os_build=sys.getwindowsversion().build, reader_sha256=args.native_reader_sha256,
                     reader_identity=files.file_identity(image), config_sha256=config, timeout_ms=timeout, sources={}, queries=[])
@@ -81,11 +84,30 @@ def capture(args, stream, corpus, cases, originals, declared_config, host_plan=N
                                       attempt["image_binding"]["status"] == "matched" and attempt["process_times"]["win32"] == 0)
                     body["queries"].append(dict(artifact_sha256=pin, windows_event_record_id=number, attempt=attempt))
         check(file_hash(image) == args.native_reader_sha256, "event reader image changed during capture")
+        if submission_template is not None:
+            from event_reader_execution import SUBMISSION_SCHEMA, query_rows
+            from event_submission import produce
+            from event_type_adjudication import BINARY, parse_observation
+            schema = SUBMISSION_SCHEMA
+            body.setdefault("host_enrollment", None)
+            queries = query_rows(body, observe=lambda pin: parse_observation(retained[pin].read_bytes()))
+            submission = produce(submission_template, cases, stream, originals, decode, body, queries)
+            raw = canonical(submission)
+            check(len(raw) <= MAX_DOCUMENT, "event submission exceeds 8 MiB")
+            body["results_sha256"] = sha(raw)
+            keep(body["results_sha256"], raw)
+            binary = sum(row["outcome"] in BINARY for row in submission["assessments"])
         envelope = canonical(dict(schema=schema, public_key=public.hex(), body=body,
                                   signature=key.sign(schema.encode() + b"\0" + canonical(body)).hex()))
         check(len(envelope) <= MAX_DOCUMENT, "event reader execution record exceeds 8 MiB")
         receipt = seal(output, corpus, envelope, retained.values(), retained.keys(), require_all=True)
     total = len(body["queries"])
-    return dict(schema="kn.benchmark_event_reader_capture.v1", package_sha256=receipt["package_sha256"],
-                source_package_sha256=args.sha256, corpus_sha256=args.plan_sha256, controller_key_sha256=sha(public),
-                reader_sha256=args.native_reader_sha256, registered_queries=total, successful_process_exits=completed), int(completed != total)
+    report = dict(schema="kn.benchmark_event_reader_capture.v1", package_sha256=receipt["package_sha256"],
+                  source_package_sha256=args.sha256, corpus_sha256=args.plan_sha256, controller_key_sha256=sha(public),
+                  reader_sha256=args.native_reader_sha256, registered_queries=total, successful_process_exits=completed)
+    complete = completed == total
+    if submission_template is not None:
+        report.update(schema="kn.benchmark_event_submission_capture.v1", results_sha256=body["results_sha256"],
+                      submitted_cases=len(cases), binary_decisions=binary)
+        complete = complete and binary == len(cases)
+    return report, int(not complete)
