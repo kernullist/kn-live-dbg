@@ -17,7 +17,8 @@ channel retained its Windows error, and a successful empty selection retained
 its header-only EVTX. Both replayed with exit 1. With two collectors racing
 for one output path, exactly one published a verifiable package. The documented
 capture, original recovery and two-source replay commands matched both records
-in Windows PowerShell 5.1 and PowerShell 7.6.9.
+in Windows PowerShell 5.1 and PowerShell 7.6.9. Both shells also opened the
+error-only receipt and returned its Windows error without creating an EVTX.
 [Collection and replay commands](BENCHMARK_CORPUS.md#trace-a-channel-export-to-its-collector-and-reader)
 
 Controlled receipts over two published Sysmon archives exercised different
@@ -26,16 +27,29 @@ Swapping the readers' output between the two files withheld the host relation.
 Missing, untrusted or duplicate export evidence, a changed query and a legacy
 reader without signed host information also prevented a complete provenance
 report. Three earlier signed-run reports and their three ordinary corpus
-reports matched the preceding revision byte for byte. These checks concern
-export and reading. The historical submission and the original event emitter
-retain their separate evidence requirements.
+reports matched the preceding revision byte for byte. A 4,096-slot plan
+verified its last export. A 4,097-slot plan and an 8,193-record range were rejected.
 
 In the first two-host trial, separate Windows Server workers returned the same
 physical DNS name. The test rejected that identifier as proof of distinct
 hosts. Host plan v2 registers the system UUID. On Windows 11, the UUID from the
 raw SMBIOS table matched the independently queried CIM value. Name-only plans
 keep the verified original bytes and leave the host relation unresolved.
+Replaying the first trial's two signed exports on Windows 11 matched both
+original event identities and withheld both host relations.
 [First two-worker trial](https://github.com/kernullist/kn-live-dbg/actions/runs/47248724054)
+
+In the corrected run, a Windows Server 2025 build 26100 worker wrote two events
+to a dedicated test channel and signed their exports. A second Server 2025 worker
+with a different enrolled system UUID recovered both originals. Its two native
+queries matched the independently decoded event identities. These workers also
+had different DNS names. A separately enrolled Windows 11 reader repeated both
+matches against the same two packages with a fresh challenge. The classic test
+provider supplied no manifest GUID, so both event-type verdicts remained unknown.
+The Server same-host control matched both System records, and Ubuntu 24.04.5
+passed the portable replay tests. These checks establish the enrolled acquisition
+and reading instances. Earlier custody and the event emitter require other evidence.
+[Two-host verification run](https://github.com/kernullist/kn-live-dbg/actions/runs/47250082806)
 
 ## Maximum record numbers in saved Windows logs
 

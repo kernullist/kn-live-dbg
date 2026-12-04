@@ -965,8 +965,9 @@ if ($LASTEXITCODE -gt 1) { throw 'Channel export could not be published' }
 $captured | Select-Object status, allocated_records, win32_error, artifact_sha256, package_sha256
 ```
 
-Keep the package hash outside the package. To recover an exported original,
-set `$evtx` to a new private file and verify the package against the plan.
+Keep the package hash outside the package. Set `$evtx` to a new private file
+and verify the package against the plan. Recovery writes that file when the
+package contains an original. An error-only receipt still reports the Windows error.
 Register this EVTX digest and its selected record number in the v4 corpus.
 Recovery verifies the signature and counts the allocated original records.
 Exit 1 preserves a failed, empty or incomplete selection. An invalid signature,
@@ -974,9 +975,13 @@ pin or record sequence gives exit 2. Retry an interrupted acquisition at a new
 destination. An interrupted process may leave private scratch files.
 
 ```powershell
-$opened = & $python -B tools/evaluate-corpus.py --open-event-export $export --sha256 $captured.package_sha256 @collection --get-original $captured.artifact_sha256 --destination $evtx | ConvertFrom-Json
+$restore = @()
+if ($captured.artifact_sha256) {
+    $restore = @('--get-original', $captured.artifact_sha256, '--destination', $evtx)
+}
+$opened = & $python -B tools/evaluate-corpus.py --open-event-export $export --sha256 $captured.package_sha256 @collection @restore | ConvertFrom-Json
 if ($LASTEXITCODE -gt 1) { throw 'Export verification or recovery failed' }
-$opened.export | Select-Object status, allocated_records, records_naming_export_host, records_naming_export_channel
+$opened.export | Select-Object status, allocated_records, win32_error, records_naming_export_host, records_naming_export_channel
 ```
 
 The verifier can enroll the reader after the export. Keep the acquisition

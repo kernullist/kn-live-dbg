@@ -1358,6 +1358,8 @@ KnLiveDbg 본체도 보관 EVTX의 원래 기록 번호를 양의 64비트 부�
 
 P16은 수집 호스트와 나중에 판독한 호스트의 증거를 따로 등록한다. 수집자는 등록된 Windows 로컬 채널에서 지정한 번호 구간을 내보내고 원본 EVTX와 서명된 결과를 함께 보관한다. 양쪽은 Windows가 보고한 SMBIOS 시스템 UUID의 해시를 별도 키로 서명한다. 수집자의 DNS 이름은 이벤트 본문의 컴퓨터 이름과 대조하는 데 쓴다. 재생 시 원본 바이트와 각 조회의 기록 식별자가 일치해야 두 호스트의 관계를 보고한다. 이름만 등록했거나 수집 증거가 없거나 같은 바이트의 수집 결과가 둘이면 점수를 보류한다. 이 수집 이전의 보관 이력과 이벤트의 실제 발신자 인증에는 별도 증거가 필요하다. [수집·판독 호스트 검증 절차](BENCHMARK_CORPUS.md#trace-a-channel-export-to-its-collector-and-reader)
 
+Windows Server 2025에서 내보낸 시험 이벤트 두 건을 다른 Windows Server와 Windows 11에서 각각 다시 읽어 두 기록의 출처가 모두 일치했다. 두 이벤트에 공급자 GUID가 없어 유형 판정은 미확인으로 남았다. [다중 호스트 검증 결과](VALIDATION.md#signed-windows-event-collection-and-reader-hosts)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위
