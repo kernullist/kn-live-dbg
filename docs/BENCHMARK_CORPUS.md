@@ -1368,12 +1368,82 @@ partial study, including a timeout followed by a successful retry.
 Exit 2 indicates invalid input or a failed operation. To recover an
 original, append `--get-source <attempt> --destination <new-file>` to
 the replay command. Registration and capture use new destinations.
-The supervisor keeps native originals in its private temporary directory
+By default the supervisor keeps native originals in its private temporary directory
 until it publishes the package. A forced stop can leave earlier reports
 there. A fresh invocation starts a new study.
 The package holds up to eight attempts, with up to 8 MiB of original
 report bytes per attempt. A truncated report withholds its finding times.
 [Windows timing and timeout verification](VALIDATION.md#first-hunt-finding-and-capture-latency)
+
+## Recover a hunt study after interruption
+
+Add `--journal <new-directory>` to a registered image-path capture. Save its
+standard error separately from the journal. Each `hunt-journal` line gives
+the sequence, event, attempt and SHA-256 of a checkpoint already published
+to disk. During capture Windows holds acknowledged files against writes and
+deletion. Keep the original plan digest and a checkpoint digest obtained
+during capture. They let a fresh process recover the study up to that event,
+including after the targets exit.
+
+This PowerShell example uses the plan, executable and private directory from
+the preceding example. It gives each capture a new directory and redirects
+the native streams directly to files. The notice log can be read after a
+forced stop even if the final package was never published.
+
+```powershell
+$trial = Join-Path $dir ([guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($trial)
+$journal = Join-Path $trial 'journal'
+$notices = Join-Path $trial 'witness.log'
+$package = Join-Path $trial 'package.json'
+$captureReceipt = Join-Path $trial 'capture.json'
+$arguments = '-I -B "{0}" capture --plan "{1}" --plan-sha256 {2} --exe "{3}" --output "{4}" --journal "{5}"' -f (Resolve-Path $tool).Path,$plan,$registration.plan_sha256,$exe,$package,$journal
+Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -RedirectStandardError $notices -RedirectStandardOutput $captureReceipt -WindowStyle Hidden -Wait
+$last = Get-Content -LiteralPath $notices | Where-Object { $_ -match '^hunt-journal \d+ (registered|admitted|started|completed) \d+ [0-9a-f]{64}$' } | Select-Object -Last 1
+if (-not $last) { throw 'No complete checkpoint notice was retained' }
+$head = ($last -split ' ')[-1]
+$at = @('recover', '--journal', $journal, '--plan-sha256', $registration.plan_sha256, '--head-sha256', $head)
+python -B $tool @at
+```
+
+| State at the supplied checkpoint | Evidence available |
+|---|---|
+| `completed` | The supervisor retained the reader outcome. A timed-out or failed reader can have a completed checkpoint. |
+| `reader_started_outcome_unknown` | Windows created the reader. The start record includes its PID, the available creation time and the image check. |
+| `admitted_outcome_unknown` | The supervisor admitted this attempt. Its reader start has yet to be witnessed. |
+| `no_admission_at_checkpoint` | The attempt occurs later in the plan and has no admission in this prefix. |
+
+The report keeps all registered attempts and both finding and unresolved
+target outcomes. `checkpointed_pair_recovery` counts replayable sources with
+a verified native receipt over completed attempts that retained a source.
+A zero denominator gives `null`. The planned and completed counts also cover
+attempts without a source. A selected digest describes only its prefix.
+Later activity requires a later witnessed digest. A missing or altered
+record before the selected digest makes recovery fail.
+
+For a completed attempt with `publication_receipt_sha256`, use the two
+extraction commands below. Set `$n` to that attempt number. The independent
+reader checks the original file against the exact receipt bytes.
+
+```powershell
+$source = Join-Path $trial 'recovered-source.json'
+$receipt = Join-Path $trial 'recovered-publication.json'
+$s = python -B $tool @at --get-source $n --destination $source | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Could not recover the original source' }
+$p = python -B $tool @at --get-publication $n --destination $receipt | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Could not recover its publication receipt' }
+python -B tools/replay-hunt-process-burden.py $source --sha256 $s.original_sha256 --latency --publication $receipt --publication-sha256 $p.original_sha256
+```
+
+Recovery returns 0 for a complete, timely study, 1 for valid partial
+evidence and 2 on error. A successful extraction to a new file outside the
+journal returns 0. When all attempts have outcomes, the report includes the
+digest of the reconstructed v1 package. Use `--get-package --destination
+<new-file>` to recover those bytes for the existing `replay` command.
+Keep the capture receipt to verify
+publication of the final package itself. The checkpoint files, witness log,
+receipts and original sources contain private investigation evidence.
+[Interrupted capture verification](VALIDATION.md#hunt-evidence-after-collector-and-target-exit)
 
 ## Verify a file against a publisher's release
 

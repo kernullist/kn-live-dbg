@@ -7,6 +7,35 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Hunt evidence after collector and target exit
+
+On 2026-12-04 KST, a Windows 11 build 28000.3501 study registered three attempts
+against two suspended instances of the same Windows executable at its system
+and temporary paths. The first reader finished two rounds. A separate process
+retained the checkpoint digest, hashed the native source and read its
+publication receipt. It then matched the second reader's PID and creation
+time through a live process handle, killed the supervisor and observed that
+reader exit. Both target generations exited before recovery.
+
+A fresh interpreter received only the checkpoint files and the previously
+witnessed digests. One of three attempts had a completed outcome. Its one
+source and one receipt both matched their pre-interruption digests. Independent
+native-report replay reproduced the first positive round's two linked rows
+and its publication interval. The second attempt retained its reader start
+and the third had no admission at the supplied checkpoint. The system-path
+target kept its observed negative rounds and both unresolved attempts.
+[Capture, recovery and independent replay](BENCHMARK_CORPUS.md#recover-a-hunt-study-after-interruption)
+
+Recovery also reproduced a finished v1 package byte for byte, including its
+timeout. When a competing writer claimed the final package path during
+capture, the journal reconstructed a package that the existing reader could
+open. A second capture could not take over the journal, and Windows denied
+write and delete access to acknowledged records while the collector was live.
+Missing records, substituted reader generations and a rehashed receipt
+naming a different source were rejected. This trial measured collector termination and target
+exit for the standalone image-path reader. Power loss and a driver-backed
+whole-host capture remain unmeasured.
+
 ## First hunt finding and capture latency
 
 On 2026-12-04 KST, the x64 Release reader on Windows 11 build 28000.3501

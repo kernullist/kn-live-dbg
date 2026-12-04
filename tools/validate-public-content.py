@@ -710,6 +710,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.hunt_observation_publication.v1", "kn.hunt_observation_latency.v1", "kn.hunt_observation_plan.v1",
                     "kn.hunt_observation_registration.v1", "kn.hunt_observation_study.v1", "kn.hunt_observation_study_capture.v1",
                     "kn.hunt_observation_study_replay.v1", "kn.hunt_observation_recovery.v1",
+                    "kn.hunt_observation_checkpoint.v1", "kn.hunt_observation_journal_replay.v1", "kn.hunt_observation_journal_extract.v1",
                     "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1", "kn.benchmark_event_provenance_report.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
@@ -788,11 +789,13 @@ EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "r
                           "observed_awake_host_hours", "incidents_per_observed_host_hour", "activity_alert_counts",
                           "incidents_per_observed_process_hour", "hunt_observation_identity", "finding_rows_by_class",
                           "since_process_creation_ticks", "creation_tick_100ns", "earlier_unresolved_attempts", "report_publication_witnessed",
+                          "journal_head_sha256", "reconstructed_package_sha256", "replayable_source_sha256", "publication_receipt_sha256", "checkpointed_pair_recovery",
                           "event_emitter_authenticated", "host_enrollment")
 EVENT_XML_NAMESPACE = "http://schemas.microsoft.com/win/2004/08/events/event"
 EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event\s+[^<>]*?\bxmlns(?::[\w.-]+)?\s*=\s*['"]"""
                             + re.escape(EVENT_XML_NAMESPACE) + r"""['"]""")
-RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS)
+RETAINED_MARKERS += tuple(f'"{field}"' for field in EVENT_PARTITION_FIELDS) + ("hunt-journal ",)
+HUNT_JOURNAL_NOTICE = re.compile(r"\bhunt-journal [0-9]{1,2} (?:registered|admitted|started|completed) [0-8] [0-9a-f]{64}\b")
 RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     *((name,) for name in EVENT_PARTITION_FIELDS),
     *((name,) for name in IMAGE_STREAM_FIELDS),
@@ -1105,6 +1108,10 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 view = bom + data
                 break
     for text in text_views(view):
+        if "hunt-journal " in text:
+            notice = HUNT_JOURNAL_NOTICE.search(text)
+            if notice:
+                add("private-evidence-bundle", text.count("\n", 0, notice.start()) + 1)
         if (not binary or view is not data) and EVENT_XML_NAMESPACE in text and EVENT_XML_ROOT.search(text):
             add("private-windows-event-log")
         if (not binary or view is not data) and any(tag in text for tag in ("volume-file", "stream-reference:", ".knstreamref", "compared_file_stream", "retained_callback_file_object", "process-creation-image:", "allocation-query:", "compare_creation_image", "process_creation_image")):

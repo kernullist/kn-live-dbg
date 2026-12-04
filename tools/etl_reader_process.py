@@ -144,7 +144,7 @@ def reader_receipt(attempt):
 
 
 def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, pinned, *, capture_identity=False, measure_process=False,
-               report_final_exit=False):
+               report_final_exit=False, on_started=None):
     with tempfile.TemporaryFile(dir=directory) as out, tempfile.TemporaryFile(dir=directory) as err:
         start = time.perf_counter_ns()
         code = error = binding = identity = child = None
@@ -156,10 +156,13 @@ def run_reader(program, arguments, directory, timeout_ms, stdout_limit, files, p
             state, error = "launch_error", getattr(exc, "winerror", None) or exc.errno
         else:
             try:
-                binding = (files.image_binding(child.pid, pinned, process_handle=int(child._handle)) if measure_process else
+                binding = (files.image_binding(child.pid, pinned, process_handle=int(child._handle)) if measure_process or on_started is not None else
                            files.image_binding(child.pid, pinned))
                 if capture_identity:
                     identity = files.process_identity(child.pid)
+                if on_started is not None:
+                    observed = files.process_identity(child.pid, process_handle=int(child._handle))
+                    on_started(child.pid, observed, binding)
                 remaining = max(0, start + timeout_ms * 1_000_000 - time.perf_counter_ns())
                 code = child.wait(timeout=remaining / 1_000_000_000)
                 state = "exited"

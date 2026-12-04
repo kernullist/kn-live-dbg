@@ -4363,6 +4363,13 @@ with the original file to measure publication time. The standalone image-path
 reader accepts `--latency` with the same output fields.
 [First finding, capture time and retries](BENCHMARK_CORPUS.md#measure-time-to-the-first-hunt-finding-and-its-capture)
 
+The registered image-path study accepts `capture --journal <new-directory>`.
+Save the checkpoint digests printed to standard error. After a collector
+stop, `recover` uses the plan and checkpoint digests to replay completed
+attempts and identify the remaining registered attempts. It can extract
+the original report and its native publication receipt.
+[Recover a hunt study after interruption](BENCHMARK_CORPUS.md#recover-a-hunt-study-after-interruption)
+
 ## KMON
 
 `!kmon cases /json` includes an `ordering` block for the local current view:

@@ -12,10 +12,11 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, file_hash, run_reader
+import hunt_observation_journal as journal
 from hunt_observation_latency import observations
 from owned_module_benchmark import check, decimal, encoded, fields, identity, publish_new, sha, uint
 import retained_corpus as archive
-from saved_etl_comparison import DIAGNOSTIC, digest, local_path, original, outputs_safe, process_state, record_bytes, write_result
+from saved_etl_comparison import DIAGNOSTIC, digest, local_path, original, process_state, record_bytes, write_result
 
 BURDEN = runpy.run_path(str(HERE / "replay-hunt-process-burden.py"))
 DECODE = BURDEN["decode"]
@@ -31,7 +32,7 @@ def plan(value):
           "register distinct process generations")
     check(1 <= uint(value["rounds"], 64), "invalid round count")
     uint(value["pause_ms"], 60000)
-    check(type(limits) is list and 1 <= len(limits) <= 8 and all(1 <= uint(n, 120000) for n in limits), "invalid attempt deadlines")
+    check(type(limits) is list and 1 <= len(limits) <= journal.MAX_ATTEMPTS and all(1 <= uint(n, 120000) for n in limits), "invalid attempt deadlines")
     return value
 
 
@@ -94,35 +95,53 @@ def capture(args, cfg, raw_plan, output):
         files.parents(stack, output.parent, parents)
         check(not output.exists(), "output exists")
         own_reader_lifetime()
+        plan_record = record_bytes(io.BytesIO(raw_plan), PLAN_LIMIT)
+        directory = local_path(args.journal) if args.journal is not None else None
+        writer = None
+        if directory is not None:
+            files.parents(stack, directory.parent, parents)
+            check(directory != output, "journal and package need distinct destinations")
+            directory.mkdir()
+            files.parents(stack, directory, parents)
+            writer = journal.JournalWriter(directory, plan_record, stack, files)
         targets = [str(part) for pair in cfg["targets"] for part in pair]
         records = []
-        with tempfile.TemporaryDirectory(prefix="kn-hunt-latency-") as temp:
+        previous = (0, 0)
+        with tempfile.TemporaryDirectory(prefix="kn-hunt-latency-", dir=directory) as temp:
             private = Path(temp)
             for index, deadline in enumerate(cfg["attempt_timeouts_ms"], 1):
                 source = private / f"hunt-{index}.json"
                 arguments = ["--hunt-process-burden", str(cfg["rounds"]), str(cfg["pause_ms"]), *targets,
                              "--latency", "--notify-round", "--output", str(source)]
+                on_started = writer.admit(index, deadline, clock) if writer is not None else None
                 before = clock()
-                proc = run_reader(program, arguments, private, deadline, RECEIPT_LIMIT, files, pinned, measure_process=True)
+                proc = run_reader(program, arguments, private, deadline, RECEIPT_LIMIT, files, pinned,
+                                  measure_process=True, on_started=on_started)
                 after = clock()
                 report = reopened_at = None
                 if source.exists():
                     with files.hold(source) as reopened:
                         report = record_bytes(reopened, SOURCE_LIMIT)
                         reopened_at = clock()
-                records.append(dict(attempt=index, timeout_ms=deadline, before=before, after=after,
-                                    reopened_at=reopened_at, process=proc, source=report))
+                slot = dict(attempt=index, timeout_ms=deadline, before=before, after=after, reopened_at=reopened_at, process=proc, source=report)
+                if writer is not None:
+                    _, _, _, previous = assess_attempt(slot, cfg, index, deadline, previous)
+                    writer.append("completed", index, slot)
+                records.append(slot)
                 if args.notify_attempt:
                     print("hunt-latency-attempt", index, file=sys.stderr, flush=True)
             # Keep native originals until the finished package reaches its destination.
             check(file_hash(pinned) == cfg["reader_sha256"], "product changed during acquisition")
-            package = dict(schema="kn.hunt_observation_study.v1", plan=record_bytes(io.BytesIO(raw_plan), PLAN_LIMIT), attempts=records)
+            package = dict(schema="kn.hunt_observation_study.v1", plan=plan_record, attempts=records)
             result = evaluate(package, args.plan_sha256)
             data = encoded(package)
             check(len(data) <= PACKAGE_LIMIT, "recorded study exceeds package limit")
             pin = publish_new(output, lambda out: out.write(data))
-        return dict(schema="kn.hunt_observation_study_capture.v1", package_sha256=pin, plan_sha256=args.plan_sha256,
-                    attempts=len(records), complete=result["complete"]), int(not result["complete"])
+        receipt = dict(schema="kn.hunt_observation_study_capture.v1", package_sha256=pin, plan_sha256=args.plan_sha256,
+                       attempts=len(records), complete=result["complete"])
+        if writer is not None:
+            receipt["journal_head_sha256"] = writer.head
+        return receipt, int(not result["complete"])
 
 
 def clock_pair(value):
@@ -236,22 +255,36 @@ def from_study(window, offset):
     return {key: str(offset + decimal(value)) for key, value in window.items()} if window else None
 
 
+def registered_plan(record, plan_pin):
+    raw, whole = original(record, PLAN_LIMIT)
+    check(whole and sha(raw) == digest(plan_pin), "registered plan SHA-256 mismatch")
+    return plan(DECODE(raw))
+
+
 def evaluate(package, plan_pin):
     fields(package, "schema plan attempts", "latency study")
     check(package["schema"] == "kn.hunt_observation_study.v1", "unrecognized latency study")
-    raw, whole = original(package["plan"], PLAN_LIMIT)
-    check(whole and sha(raw) == digest(plan_pin), "registered plan SHA-256 mismatch")
-    cfg = plan(DECODE(raw))
-    slots, deadlines = package["attempts"], cfg["attempt_timeouts_ms"]
-    check(type(slots) is list and len(slots) == len(deadlines), "missing registered attempts")
+    cfg = registered_plan(package["plan"], plan_pin)
+    slots = package["attempts"]
+    check(type(slots) is list and len(slots) == len(cfg["attempt_timeouts_ms"]), "missing registered attempts")
+    return summarize(cfg, slots, plan_pin)
+
+
+def summarize(cfg, slots, plan_pin, checkpoints=None):
+    deadlines = cfg["attempt_timeouts_ms"]
     totals = [dict(pid=pid, creation_filetime=ft, attempts=[], first_finding=None, first_reopened_capture=None,
                    first_timed_publication=None, unresolved_attempts=[]) for pid, ft in cfg["targets"]]
     entries, boot, births, previous = [], None, {}, (0, 0)
     readers = set()
-    complete = True
-    study_start = clock_pair(slots[0]["before"])[0]
+    complete = len(slots) == len(deadlines)
+    study_start = clock_pair(slots[0]["before"])[0] if slots else None
     for i, (slot, timeout) in enumerate(zip(slots, deadlines), 1):
         entry, doc, result, previous = assess_attempt(slot, cfg, i, timeout, previous)
+        if checkpoints is not None:
+            entry.update(checkpoints[i - 1])
+            entry["replayable_source_sha256"] = entry["retained_source_sha256"] if result else None
+            witnessed = result and result["report_publication_witnessed"]
+            entry["publication_receipt_sha256"] = slot["process"]["stdout"]["original_sha256"] if witnessed else None
         entries.append(entry)
         complete &= entry["status"] == "recorded"
         times = slot["process"]["process_times"]
@@ -289,6 +322,11 @@ def evaluate(package, plan_pin):
                         **capture, deadline_relation=entry["capture_deadline"], since_study_start=from_study(capture["since_enrollment"], offset))
             if outcome not in ("finding_recorded", "no_finding_in_sampled_rounds"):
                 target["unresolved_attempts"].append(i)
+    for row in (checkpoints or [])[len(slots):]:
+        entries.append(row)
+        for target in totals:
+            target["attempts"].append(row["checkpoint_state"])
+            target["unresolved_attempts"].append(row["attempt"])
     for target in totals:
         target["state"] = ("finding_recorded" if target["first_finding"] else "incomplete_observation" if target["unresolved_attempts"]
                            else "no_finding_in_sampled_rounds")
@@ -297,8 +335,56 @@ def evaluate(package, plan_pin):
                 targets_with_finding=sum(t["first_finding"] is not None for t in totals), targets=totals, complete=bool(complete))
 
 
+def recover(args):
+    directory = local_path(args.journal)
+    header, cfg, rows, slots = journal.read_study(directory, args.head_sha256, DECODE,
+        lambda record: registered_plan(record, args.plan_sha256), clock_pair)
+    report = summarize(cfg, slots, args.plan_sha256, rows)
+    report.update(schema="kn.hunt_observation_journal_replay.v1", capture_id=header["capture_id"],
+                  journal_head_sha256=args.head_sha256, completed_attempts=len(slots))
+    report["replayable_sources"] = sum(bool(row.get("replayable_source_sha256")) for row in report["attempts"])
+    report["verified_publication_receipts"] = sum(bool(row.get("publication_receipt_sha256")) for row in report["attempts"])
+    originals = sum(slot["source"] is not None for slot in slots)
+    pairs = report["verified_publication_receipts"]
+    report["checkpointed_pair_recovery"] = dict(numerator=pairs, denominator=originals, value=pairs / originals if originals else None)
+    raw_package = None
+    if len(slots) == len(rows):
+        package = dict(schema="kn.hunt_observation_study.v1", plan=header["plan"], attempts=slots)
+        raw_package = encoded(package)
+        check(len(raw_package) <= PACKAGE_LIMIT, "reconstructed study exceeds package limit")
+        report["reconstructed_package_sha256"] = sha(raw_package)
+    extract = args.get_source if args.get_source is not None else args.get_publication
+    requested = args.get_package or extract is not None
+    check(requested == (args.destination is not None), "select an artifact and its new destination together")
+    if not requested:
+        return report, int(not report["complete"])
+    if args.get_package:
+        check(raw_package is not None, "package requires every registered outcome")
+        artifact, raw = "package", raw_package
+    else:
+        check(1 <= extract <= len(slots), "attempt has no completed checkpoint")
+        row, slot = report["attempts"][extract - 1], slots[extract - 1]
+        if args.get_source is not None:
+            check(slot["source"] is not None, "attempt has no retained source")
+            artifact = "source"
+            raw, whole = original(slot["source"], SOURCE_LIMIT)
+        else:
+            check(row["publication_receipt_sha256"] is not None, "attempt has no verified publication receipt")
+            artifact = "publication"
+            raw, whole = original(slot["process"]["stdout"], RECEIPT_LIMIT)
+        check(whole, "original bytes were truncated")
+    destination = local_path(args.destination)
+    with ExitStack() as stack:
+        if os.name == "nt":
+            WindowsFiles().parents(stack, destination.parent, set())
+        check(not destination.parent.resolve(strict=True).is_relative_to(directory.resolve(strict=True)), "extract outside the journal")
+        pin = publish_new(destination, lambda out: out.write(raw))
+    return dict(schema="kn.hunt_observation_journal_extract.v1", journal_head_sha256=args.head_sha256, attempt=extract,
+                artifact=artifact, original_sha256=pin), 0
+
+
 def main():
-    if not outputs_safe(sys.argv[1:]):
+    if not journal.safe_outputs(sys.argv[1:]):
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -313,11 +399,20 @@ def main():
     for name in ("plan", "plan-sha256", "exe", "output"):
         live.add_argument("--" + name, required=True)
     live.add_argument("--notify-attempt", action="store_true")
+    live.add_argument("--journal", metavar="NEW_DIRECTORY", help="publish checkpoints and print their digests to stderr")
     read = modes.add_parser("replay", allow_abbrev=False)
     for name in ("package", "sha256", "plan-sha256"):
         read.add_argument("--" + name, required=True)
     read.add_argument("--get-source", type=int, metavar="ATTEMPT")
     read.add_argument("--destination")
+    restore = modes.add_parser("recover", allow_abbrev=False, help="replay a journal through a previously witnessed checkpoint")
+    for name in ("journal", "head-sha256", "plan-sha256"):
+        restore.add_argument("--" + name, required=True)
+    extract = restore.add_mutually_exclusive_group()
+    extract.add_argument("--get-source", type=int, metavar="ATTEMPT")
+    extract.add_argument("--get-publication", type=int, metavar="ATTEMPT")
+    extract.add_argument("--get-package", action="store_true", help="reconstruct a v1 package when all registered attempts have outcomes")
+    restore.add_argument("--destination")
     args = parser.parse_args()
     try:
         if args.mode == "register":
@@ -331,6 +426,8 @@ def main():
             raw = archive.document_bytes(args.plan)
             check(len(raw) <= PLAN_LIMIT and sha(raw) == digest(args.plan_sha256), "registered plan SHA-256 mismatch")
             result, status = capture(args, plan(DECODE(raw)), raw, local_path(args.output))
+        elif args.mode == "recover":
+            result, status = recover(args)
         else:
             check((args.get_source is None) == (args.destination is None), "source number and destination belong together")
             with archive.regular_file(args.package) as stream:
@@ -352,7 +449,7 @@ def main():
     except archive.OutputCollision:
         return 2
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError, OverflowError, RecursionError) as e:
-        if outputs_safe(sys.argv[1:]):
+        if journal.safe_outputs(sys.argv[1:]):
             print("hunt latency study failed: " + str(e), file=sys.stderr)
         return 2
 
