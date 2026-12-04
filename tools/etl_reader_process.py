@@ -37,7 +37,7 @@ class WindowsFiles:
         self.system_directory = Path(buf.value)
         self.tracerpt = self.system_directory / "tracerpt.exe"
 
-    def file_identity(self, stream):
+    def file_key(self, stream):
         import msvcrt
         class FileId(ctypes.Structure):
             _fields_ = [("volume", ctypes.c_ulonglong), ("identifier", ctypes.c_ubyte * 16)]
@@ -45,11 +45,17 @@ class WindowsFiles:
         data = FileId()
         if not self.info(handle, 18, ctypes.byref(data), ctypes.sizeof(data)):  # FileIdInfo
             raise ctypes.WinError(ctypes.get_last_error())
+        return data.volume, bytes(data.identifier)
+
+    def file_identity(self, stream):
+        import msvcrt
+        volume, identifier = self.file_key(stream)
+        handle = msvcrt.get_osfhandle(stream.fileno())
         name = ctypes.create_unicode_buffer(32768)
         length = self.final_name(handle, name, len(name), 0x9)  # VOLUME_NAME_GUID | FILE_NAME_OPENED
         if not 0 < length < len(name):
             raise ctypes.WinError(ctypes.get_last_error() if length == 0 else 122)
-        return dict(volume_serial=f"{data.volume:016x}", file_id=bytes(data.identifier).hex(),
+        return dict(volume_serial=f"{volume:016x}", file_id=identifier.hex(),
                     file_bytes=os.fstat(stream.fileno()).st_size,
                     opened_path_sha256=hashlib.sha256(name.value.encode("utf-16le", errors="surrogatepass")).hexdigest())
 

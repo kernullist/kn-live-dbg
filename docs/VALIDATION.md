@@ -28,6 +28,17 @@ It reported zero field mismatches. The 194 workload declarations covered
 8, 9 or 11 bytes apiece. The report records declared ranges. This trial
 did not sample instructions or read executable pages.
 
+A second controller ran the same compiled workload through 17 image scans
+with 100 ms pauses and 15 requests per gap. On alternating gaps it scheduled
+the requests for 97 to 112.4 ms after the preceding round notice. It retained
+the actual request clocks and the original ETL and hunt for the same replay
+command. This schedule placed 240 of 242 JIT pairs inside 1.7338367
+observed process-seconds. Request 45 fell inside scan 4 and request 128
+inside scan 10. A separate read of the ETL's raw QPC values put both the
+JIT start and the load strictly between the inner QPC bounds in each case.
+The two outside controls stayed outside. The image-path rules linked zero
+investigations. All 244 method loads in the 490-record ETL agreed with TDH.
+
 A disabled-provider trial retained all eight arithmetic requests and
 returned eight unobserved results. Shifting a request's awake timestamps
 into an earlier image scan conflicted with the native QPC bounds and
@@ -36,6 +47,18 @@ and an ETL from another process generation failed replay. Four comparisons
 against the preceding reader produced identical stdout, stderr and exit
 status for existing hunt inputs.
 [Capture and replay commands](BENCHMARK_CORPUS.md#compare-a-private-clr-workload-with-image-path-hunt-rounds)
+
+The documented example passed on Windows PowerShell 5.1 and PowerShell 7.
+In an interruption test, the controller had both the worker and the hunt
+reader running. Terminating it signaled both process handles and left the
+study unpublished. In the initial Windows Server 2025 run the x64 build
+and four existing hunt suites passed. The new workload stopped at the
+running-image check. A local hard-link control reproduced an image-path
+mismatch with a matching executable. The workload controller now compares
+the volume and 128-bit file ID of the held executable and the image path
+returned by the process handle. The control accepts the same file under
+a second name and rejects a separate byte-identical copy.
+[Initial Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47287918431)
 
 ## Native hunt publication before collector completion
 

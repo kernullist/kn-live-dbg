@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
 CLI = [sys.executable, "-I", "-B", HERE / "measure-hunt-clr-workload.py"]
@@ -58,6 +60,27 @@ def interrupted(exe, directory):
             for h in (worker, reader):
                 if h:
                     kernel.CloseHandle(h)
+
+
+def image_alias(positive, tmp):
+    runner = runpy.run_path(str(CLI[-1]))
+    files = runner["WindowsFiles"]()
+    original, alias, copy = positive / "KnArithmetic.exe", tmp / "other name.exe", tmp / "identical copy.exe"
+    os.link(original, alias)
+    shutil.copyfile(original, copy)
+    with runner["child"]([alias, tmp / "alias.etl", uuid.uuid4().hex, "jit"]) as actor:
+        assert actor.stdout.readline().strip() == b"ready"
+        with files.hold(original) as opened, files.hold(copy) as wrong:
+            runner["check_running_image"](files, actor, opened)
+            try:
+                runner["check_running_image"](files, actor, wrong)
+            except ValueError as error:
+                assert "differs from the pinned file" in str(error)
+            else:
+                raise AssertionError("independent copy was accepted as the running image")
+        actor.stdin.write(b"stop\n")
+        out, err = actor.communicate(timeout=10)
+        assert actor.returncode == 0 and out.strip() == b"stopped 0 0 0" and not err
 
 
 def exercise(exe, tmp):
@@ -163,6 +186,7 @@ def exercise(exe, tmp):
         assert blocked.returncode == 2 and not blocked.stderr
     assert pin(positive / "study.json") == good
     assert read(positive, good, 0) == report
+    image_alias(positive, tmp)
     interrupted(exe, tmp / "interrupted")
 
 

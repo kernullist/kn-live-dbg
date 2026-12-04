@@ -1379,9 +1379,10 @@ report bytes per attempt. A truncated report withholds its finding times.
 
 On x64 Windows with the .NET Framework compiler installed, the workload
 compiles and invokes named arithmetic expressions in its own private ETW
-file session. The controller verifies the running executable and creation
-time through its process handle, checks each arithmetic result and records
-the request and response clocks. It sends one request before the hunt, the
+file session. The controller verifies the running executable's volume and
+file ID and reads its creation time through its process handle. It checks
+each arithmetic result and records the request and response clocks. It
+sends one request before the hunt, the
 registered number between successive image-path rounds and one after the
 reader exits. The output directory must be new.
 

@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import runpy
@@ -66,6 +67,20 @@ def child(argv):
             stream.close()
 
 
+def check_running_image(files, proc, pinned):
+    name = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(name))
+    if not files.image_name(int(proc._handle), 0, name, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    path = local_path(name.value)
+    with ExitStack() as stack:
+        files.parents(stack, path.parent, set())
+        opened = stack.enter_context(files.hold(path))
+        expected = files.file_key(pinned)
+        check(any(expected[1]) and files.file_key(opened) == expected,
+              "running process image differs from the pinned file")
+
+
 def capture(args, directory, exe, files, stack):
     settings(args.rounds, args.pause_ms, args.per_gap)
     own_reader_lifetime()
@@ -109,15 +124,14 @@ def capture(args, directory, exe, files, stack):
             detail = error.strip().decode("ascii", errors="replace")[:80]
             raise ValueError("private CLR trace did not start (" + detail + ")")
         identity = files.process_identity(work.pid, process_handle=int(work._handle))
-        check(identity and files.image_binding(work.pid, binary, process_handle=int(work._handle))["status"] == "matched",
-              "workload image or generation unavailable")
+        check(identity and identity["process_created"] != "0", "cannot read workload process creation time")
+        check_running_image(files, work, binary)
         calculate()
         before = awake()
         command = [args.exe, "--hunt-process-burden", str(args.rounds), str(args.pause_ms), str(work.pid),
                    identity["process_created"], "--latency", "--qpc-windows", "--notify-round", "--output", directory / HUNT]
         with child(command) as reader:
-            check(files.image_binding(reader.pid, exe, process_handle=int(reader._handle))["status"] == "matched",
-                  "unexpected native reader image")
+            check_running_image(files, reader, exe)
             for n in range(1, args.rounds + 1):
                 check(line(reader.stderr, 20 + args.pause_ms/1000) == f"hunt-burden-round {n}".encode(), "missing native round notice")
                 if n != args.rounds:
