@@ -704,7 +704,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.windows_event_host_plan.v1", "kn.windows_event_channel_export.v1", "kn.windows_event_reader_execution.v2",
                     "kn.windows_event_host_plan.v2", "kn.windows_event_channel_export.v2",
                     "kn.windows_event_submission.v1", "kn.benchmark_event_submission_capture.v1", "kn.benchmark_event_submission_report.v1",
-                    "kn.benchmark_unique_events.v1",
+                    "kn.benchmark_unique_events.v1", "kn.event_alert_burden_plan.v1", "kn.windows_event_subscription.v1",
+                    "kn.event_alert_burden_capture.v1", "kn.event_alert_burden.v1",
                     "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1", "kn.benchmark_event_provenance_report.v1",
                     "kn.benchmark_publisher_report.v4", "kn.benchmark_publisher_report.v5",
                     "kn.benchmark_windows_reads.v1", "kn.benchmark_read_capture.v1", "kn.benchmark_read_capture.v2",
@@ -779,6 +780,8 @@ EVENT_PARTITION_FIELDS = ("event_partition_check", "windows_event_record_id", "r
                           "event_submission", "registration_results_sha256", "signed_results_authenticated", "matches_signed_results",
                           "submission_query", "bound_binary_decisions", "unique_event_metrics", "distinct_recorded_events",
                           "repeated_case_rows", "alerted_events_by_truth", "observable_events_by_truth", "false_alerts_per_observable_negative_event",
+                          "subscriber_stream_sha256", "opening_channel_status", "closing_channel_status", "collector_files_sha256",
+                          "observed_awake_host_hours", "incidents_per_observed_host_hour", "activity_alert_counts",
                           "event_emitter_authenticated", "host_enrollment")
 EVENT_XML_NAMESPACE = "http://schemas.microsoft.com/win/2004/08/events/event"
 EVENT_XML_ROOT = re.compile(r"""(?m)(?:^[ \t]*|\?>\s*|-->\s*)<(?:[\w.-]+:)?Event\s+[^<>]*?\bxmlns(?::[\w.-]+)?\s*=\s*['"]"""
@@ -1039,7 +1042,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if data.startswith(PRIVATE_ARCHIVE_HEADERS):
         add("private-evidence-bundle")
         return findings
-    if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):
+    if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0", b"KNEVSUB1")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):
         add("private-benchmark-package")
         return findings
     if any(data.startswith(arch + tag) for arch in (b"x64\0", b"ia32\0", b"arm64\0") for tag in (b"C", b"M", b"G")):

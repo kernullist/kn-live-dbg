@@ -7,6 +7,52 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Live channel alert burden
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 measured a registered
+PowerShell Operational rule while two ordinary Windows PowerShell
+processes calculated a square root. Six matching events from those
+processes carried two distinct activity IDs. Each invocation emitted
+events 40961, 40962 and 53504 under its own activity. An independent
+`Get-WinEvent` reader checked the process IDs, provider, event types and
+activity groups in the recovered EVTX. The channel-wide report also
+counts matching events from other processes running during the trial.
+[Registration and replay](BENCHMARK_CORPUS.md#measure-alert-incidents-per-observed-host-hour)
+
+Two subscriptions also covered the same normal workload for one minute.
+Three Windows PowerShell processes hashed a system DLL, loaded the .NET
+compression assembly and ran a numeric loop. A second reader checked
+each recovered EVTX. An external observer sampled the Windows awake clock
+before launching each collector and after it finished. All four signed
+watermark samples fell inside those independent bounds for each channel.
+
+| Registered channel and rule | Delivered records after anchor | Alert events | Activity incidents | Measured awake seconds |
+|---|---:|---:|---:|---:|
+| PowerShell Operational, 40961 / 40962 / 53504 | 13 | 9 | 3 | 60.0113893–60.0131712 |
+| CodeIntegrity Operational, 3076 / 3077 | 0 | 0 | 0 | 60.0103236–60.0120560 |
+
+Each of the three processes accounted for one PowerShell activity. The Code
+Integrity subscription had the same opening and closing record, matching
+the empty delivery stream. The two intervals overlap on the same machine.
+These results describe the two registered rules during this workload.
+
+Portable signed controls included an eight-record public Sysmon export.
+The opening record was the only type-1 event. The seven subsequent
+records therefore produced a measured zero for that rule. A type-6 rule
+matched one event with no activity ID and retained the time with its
+incident rate unknown. Removing one interior delivery, repeating a
+delivery, shortening the observation or losing subscription status
+withheld the rate. An unavailable Windows channel produced a signed
+failure with no observed host time.
+
+On the classic Windows PowerShell channel, ID 65535 excluded all delivered
+events despite their missing provider GUIDs. ID 400 left a possible match
+undecided and withheld the rate. Terminating an armed collector left the
+output path free. Two collectors then armed against that same path and
+one published a complete, replayable package. The documented capture,
+replay and EVTX recovery commands passed on Windows PowerShell 5.1 and
+PowerShell 7.6.9.
+
 ## Distinct Windows event counts
 
 On 2026-12-04 KST, replay of a signed Windows 11 Security submission

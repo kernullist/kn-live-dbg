@@ -1146,6 +1146,93 @@ Unresolved selectors remain visible as registered rows of unknown identity.
 An investigation-incident rate per host-hour or process-hour also requires
 incident linkage and measured observation time. [Validation of distinct events](VALIDATION.md#distinct-windows-event-counts)
 
+## Measure alert incidents per observed host-hour
+
+`tools/measure-event-alert-burden.py` measures one registered alert rule
+on one local Windows channel. An event from the registered manifest
+provider with a selected event ID raises an alert. Within this observation,
+alerts with the same nonzero provider activity GUID open one investigation.
+This gives the investigation burden for that rule during the measured
+workload. Assessing whether an investigation was a false alarm requires
+workload truth.
+
+Use the pinned dependencies in `tools/requirements-native-event-reader.txt`.
+Save a private JSON registration before capture and retain its SHA-256
+independently as `$planSha`. The registration has these fields.
+
+| Field | Value |
+|---|---|
+| `schema`, `incident_key` | `kn.event_alert_burden_plan.v1`, `provider_activity_id` |
+| `capture_nonce`, `collector_key_sha256`, `host_sha256` | Fresh 32-byte challenge in lowercase hex, SHA-256 of the collector's raw Ed25519 public key, and challenge-bound SMBIOS system UUID digest from [host enrollment](#trace-a-channel-export-to-its-collector-and-reader) |
+| `channel`, `provider_guid` | Local channel name and lowercase hyphenated provider GUID. The PowerShell workload used `Microsoft-Windows-PowerShell/Operational` and `a0c1853b-5c40-4b15-8766-3cf1c58f985a`. |
+| `event_ids`, `duration_ms` | One to 64 distinct event IDs in increasing order, and a positive integer duration up to 86,400,000 ms. The PowerShell trial used `[40961,40962,53504]` and 60,000 ms. |
+
+On the enrolled Windows host, set `$planFile` to that registration,
+`$signingKey` to its collector's private key and `$package` to a new file.
+Start the normal workload after the collector writes `subscription-ready`
+to standard error. The collector signs the subscription evidence and
+reopens the sealed package to check it before returning its receipt.
+
+```powershell
+$issued = & $python -B tools/measure-event-alert-burden.py capture --plan $planFile --plan-sha256 $planSha --signing-key $signingKey --output $package --notify-ready | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Could not produce a signed observation' }
+$issued | Select-Object package_sha256, observation_issue, win32_error
+```
+
+On the verifying host, set `$packageSha` to the independently retained
+package digest. Exit 0 supplies a measured rate. Exit 1 retains partial
+evidence and a reason. Exit 2 indicates invalid inputs or an operation
+that could not be completed.
+
+```powershell
+$base = @('replay', '--package', $package, '--sha256', $packageSha, '--plan-sha256', $planSha)
+$report = & $python -B tools/measure-event-alert-burden.py @base | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid signed observation or input pins' }
+$report | Select-Object observation_issue, subscription_records, alert_events, linked_activity_incidents, unlinked_alert_events
+$report.observed_awake_host_hours
+$report.incidents_per_observed_host_hour
+```
+
+The collector opens a strict, unfiltered Event Log subscription and checks
+the channel status on that handle at both ends. Each watermark reads the
+newest channel record between two Windows unbiased interrupt-clock
+samples. Subtracting the inner and outer clock brackets bounds the
+observed awake host time. The clock excludes sleep and hibernation.
+The registered duration controls the observation's minimum length.
+[Windows event subscriptions](https://learn.microsoft.com/en-us/windows/win32/wes/subscribing-to-events) · [Windows unbiased interrupt time](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttimeprecise)
+
+The first watermark anchors the range. The endpoint is inclusive. The
+verifier reads every allocated EVTX record across both watermarks and
+compares each subsequent original with the subscription XML in arrival
+order. It checks consecutive original record numbers, recorded computer,
+channel, creation FILETIME, provider, event ID and activity ID. A missing
+delivery, channel reset, different export or failed status check withholds
+the time and rate. When the available provider and event ID leave a
+possible match undecided, or an alert lacks an activity ID, the report
+keeps the observed time and withholds the incident rate. A known
+nonmatching ID can exclude a classic event even when it lacks a provider
+GUID. A qualified interval with zero alerts gives a zero rate. A collector
+terminated before publication can leave private scratch files. Only a
+completed, signed package can contribute observed time.
+
+The collector needs a readable initial record. It retains up to 8,192
+subsequent records, up to 1 MiB per XML record and up to 64 MiB each for
+the XML stream and EVTX. To recover the durable log, set `$evtx` to a
+new private file and use the digest in the signed receipt.
+
+```powershell
+if ($report.subscription.export_sha256) {
+    & $python -B tools/measure-event-alert-burden.py @base --get-original $report.subscription.export_sha256 --destination $evtx
+    if ($LASTEXITCODE -ne 0) { throw 'EVTX recovery failed' }
+}
+```
+
+Store the original records and activity IDs privately. The enrolled
+collector attests the clock samples, subscription
+lifetime and local file hashes. The offline check covers events delivered
+to this channel. Broader host coverage, process-hours and a deployment-wide
+rate need their own evidence. [Measured Windows workloads](VALIDATION.md#live-channel-alert-burden)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

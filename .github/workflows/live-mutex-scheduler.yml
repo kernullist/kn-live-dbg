@@ -104,6 +104,8 @@ jobs:
           & $python -B tools/test-event-submission.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-unique-event-metrics.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-event-alert-burden.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
           exit $LASTEXITCODE
       - name: Read the exporting runner's original events on a second Windows host
         if: runner.os == 'Windows' && needs.event-source-export.result == 'success'

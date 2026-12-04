@@ -100,14 +100,21 @@ def event_system(event):
     return system, selector.text
 
 
-def recorded_type(system):
-    """Project only the manifest provider GUID and System/EventID onto the registered task."""
+def recorded_provider(system):
     try:
-        provider, event_id = one(system, "Provider"), one(system, "EventID")
+        provider = one(system, "Provider")
     except ValueError:
         return None
     guid = provider.get("Guid", "").lower()
     if len(provider) or not (guid.startswith("{") and guid.endswith("}") and GUID.fullmatch(guid[1:-1])):
+        return None
+    return guid[1:-1]
+
+
+def recorded_event_id(system):
+    try:
+        event_id = one(system, "EventID")
+    except ValueError:
         return None
     number = (event_id.text or "").strip(" \t\r\n")
     if len(event_id) or not re.fullmatch(r"\+?[0-9]+", number):
@@ -115,7 +122,15 @@ def recorded_type(system):
     number = number.lstrip("+0") or "0"
     if len(number) > 10 or int(number) > 0xffffffff:
         return None
-    return dict(provider_guid=guid[1:-1], event_id=int(number))
+    return int(number)
+
+
+def recorded_type(system):
+    """Project only the manifest provider GUID and System/EventID onto the registered task."""
+    guid, number = recorded_provider(system), recorded_event_id(system)
+    if guid is None or number is None:
+        return None
+    return dict(provider_guid=guid, event_id=number)
 
 
 def select_records(xml_records, requested, observe, *, with_types=False):

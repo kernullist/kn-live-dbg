@@ -28,6 +28,12 @@ MAX_EXPORT = 64 << 20
 MAX_SLOTS = 4096
 
 
+def local_channel(channel):
+    return (type(channel) is str and 0 < len(channel) <= 255 and
+            all(part not in ("", ".", "..") for part in channel.split("/")) and
+            all(ord(ch) >= 32 and not 0xd800 <= ord(ch) <= 0xdfff and ch not in '\\:*?"<>|\x7f' for ch in channel))
+
+
 def read_plan(selection, decode):
     path, pin = selection
     raw = archive.document_bytes(path)
@@ -50,11 +56,7 @@ def read_plan(selection, decode):
         fields(slot, "key_sha256 host_sha256 channel first_record_id last_record_id", "enrolled exporter")
         key, host = digest(slot["key_sha256"]), digest(slot["host_sha256"])
         check(key != reader_key and enrolled.setdefault(key, host) == host, "ambiguous exporter or reader key")
-        channel = slot["channel"]
-        check(type(channel) is str and 0 < len(channel) <= 255 and
-              all(part not in ("", ".", "..") for part in channel.split("/")) and
-              all(ord(ch) >= 32 and not 0xd800 <= ord(ch) <= 0xdfff and ch not in '\\:*?"<>|\x7f' for ch in channel),
-              "expected a local channel name")
+        check(local_channel(slot["channel"]), "expected a local channel name")
         first, last = slot["first_record_id"], slot["last_record_id"]
         check(record_number(first) and record_number(last) and 0 <= int(last) - int(first) < 8192,
               "event export must select 1..8192 positive record IDs")

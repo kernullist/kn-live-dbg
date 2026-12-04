@@ -601,7 +601,8 @@ class PublicContentTests(unittest.TestCase):
 
     def test_saved_etl_comparison_archives_and_excerpts(self):
         self.assertEqual(AUDIT.path_rule(".knbench-etl-abc/summary.txt"), "local-state-directory")
-        for item in (b"KNETLBC1", b"KNETLBC1" + bytes(17), b"KNETLBB1", b"KNETLBB1" + bytes(17), b"KNCORP1\0", b"KNCORP1\0" + bytes(12)):
+        for item in (b"KNETLBC1", b"KNETLBC1" + bytes(17), b"KNETLBB1", b"KNETLBB1" + bytes(17), b"KNCORP1\0", b"KNCORP1\0" + bytes(12),
+                     b"KNEVSUB1", b"KNEVSUB1" + bytes(12)):
             self.assertIn("private-benchmark-package", {f["rule"] for f in AUDIT.inspect("renamed.bin", item)})
         for row in (dict(schema="kn.etl_reader_archive.v1"), dict(schema="kn.etl_reader_comparison.v1"),
                     dict(schema="kn.etl_reader_build_comparison.v1"), dict(schema="kn.etl_reader_build_archive.v1"),
@@ -1268,6 +1269,8 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.windows_event_host_plan.v2", "kn.windows_event_channel_export.v2",
                                          "kn.windows_event_submission.v1", "kn.benchmark_event_submission_capture.v1",
                                          "kn.benchmark_event_submission_report.v1", "kn.benchmark_unique_events.v1",
+                                         "kn.event_alert_burden_plan.v1", "kn.windows_event_subscription.v1",
+                                         "kn.event_alert_burden_capture.v1", "kn.event_alert_burden.v1",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)

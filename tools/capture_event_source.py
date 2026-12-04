@@ -15,9 +15,9 @@ import retained_corpus as archive
 from saved_etl_comparison import local_path, outputs_safe
 
 
-def export_channel(channel, query, path):
+def export_channel(channel, query, path, *, library=None):
     from ctypes import wintypes as w
-    fn = ctypes.WinDLL("wevtapi", use_last_error=True).EvtExportLog
+    fn = (library if library is not None else ctypes.WinDLL("wevtapi", use_last_error=True)).EvtExportLog
     fn.argtypes, fn.restype = [w.HANDLE, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, w.DWORD], w.BOOL
     if not fn(None, channel, query, str(path), 1):  # EvtExportLogChannelPath, local session
         error = ctypes.get_last_error()
