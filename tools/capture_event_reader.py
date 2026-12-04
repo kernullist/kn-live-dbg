@@ -6,14 +6,14 @@ import sys
 import tempfile
 
 from etl_reader_process import WindowsFiles, file_hash, run_reader
-from event_reader_execution import CONFIGURATIONS, DOMAIN, SCHEMA, SNAPSHOT_NAME, canonical, capture_config, query_arguments, selections
+from event_reader_execution import CONFIGURATIONS, HOST_SCHEMA, SCHEMA, SNAPSHOT_NAME, canonical, capture_config, query_arguments, selections
 from file_read_scope import signing_key
 from owned_module_benchmark import check, sha
 from retained_corpus import MAX_DOCUMENT, OutputCollision, seal, visit_original
 from saved_etl_comparison import DIAGNOSTIC, MIB, local_path, original, outputs_safe
 
 
-def capture(args, stream, corpus, cases, originals, declared_config):
+def capture(args, stream, corpus, cases, originals, declared_config, host_plan=None):
     check(os.name == "nt", "native event acquisition requires Windows")
     timeout = 30000 if args.native_timeout_ms is None else args.native_timeout_ms
     check(1 <= timeout <= 600000, "event reader timeout must be 1..600000 ms")
@@ -37,6 +37,13 @@ def capture(args, stream, corpus, cases, originals, declared_config):
         body = dict(source_package_sha256=args.sha256, corpus_sha256=args.plan_sha256, capture_nonce=args.capture_nonce,
                     os_build=sys.getwindowsversion().build, reader_sha256=args.native_reader_sha256,
                     reader_identity=files.file_identity(image), config_sha256=config, timeout_ms=timeout, sources={}, queries=[])
+        schema = SCHEMA
+        if host_plan is not None:
+            from event_source_provenance import local_host
+            host = local_host(host_plan["capture_nonce"])
+            check(host_plan["reader"] == dict(key_sha256=sha(public), host_sha256=host), "reader differs from the enrolled host or key")
+            body["host_enrollment"] = dict(plan_sha256=args.event_host_plan[1], host_sha256=host)
+            schema = HOST_SCHEMA
         stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=output.parent, prefix=".kn-event-")))
         files.parents(stack, stage, parents)
         retained = {args.native_reader_sha256: program}
@@ -74,7 +81,8 @@ def capture(args, stream, corpus, cases, originals, declared_config):
                                       attempt["image_binding"]["status"] == "matched" and attempt["process_times"]["win32"] == 0)
                     body["queries"].append(dict(artifact_sha256=pin, windows_event_record_id=number, attempt=attempt))
         check(file_hash(image) == args.native_reader_sha256, "event reader image changed during capture")
-        envelope = canonical(dict(schema=SCHEMA, public_key=public.hex(), body=body, signature=key.sign(DOMAIN + canonical(body)).hex()))
+        envelope = canonical(dict(schema=schema, public_key=public.hex(), body=body,
+                                  signature=key.sign(schema.encode() + b"\0" + canonical(body)).hex()))
         check(len(envelope) <= MAX_DOCUMENT, "event reader execution record exceeds 8 MiB")
         receipt = seal(output, corpus, envelope, retained.values(), retained.keys(), require_all=True)
     total = len(body["queries"])

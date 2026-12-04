@@ -908,6 +908,97 @@ evidence. To recover a retained stream, set `$streamSha` to its
 if ($LASTEXITCODE -ne 0) { throw 'Reader output recovery failed' }
 ```
 
+## Trace a channel export to its collector and reader
+
+A signed channel export binds the original EVTX bytes to the Windows computer
+and exporter key enrolled for a particular acquisition. A later signed reader
+run identifies which enrolled computer actually returned the selected events.
+The event XML retains its own computer and channel labels, including labels
+from forwarded events. The report counts how many labels match the exporter.
+Evidence of custody before this export, the event emitter's identity and the
+historical submission each require separate verification.
+
+The verifier prepares a private UTF-8 JSON host plan before collection and
+retains its SHA-256 separately. Use the following fields.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `kn.windows_event_host_plan.v1` |
+| `capture_nonce` | Fresh 32-byte acquisition challenge in lowercase hex. |
+| `reader` | JSON null during collection. For analysis, set it to an object with `key_sha256` and `host_sha256` from the reader's enrollment. |
+| `exports` | Object keyed by export slot. Each value has `key_sha256`, `host_sha256`, `channel`, `first_record_id`, and `last_record_id`. Record numbers are positive unsigned 64-bit decimal strings. Each inclusive range covers up to 8,192 IDs. |
+
+Obtain the expected DNS names and public keys from the operators' enrollment
+records. Each key pin is the SHA-256 of the 32 raw Ed25519 public-key bytes.
+Use separate keys for collection and reading, including on a single computer.
+To derive a host pin, hash the ASCII bytes of `kn.windows_event_host.v1`,
+one zero byte, the 32 decoded bytes of the acquisition challenge and the UTF-8
+physical DNS name in lowercase with any trailing dot removed, in that order.
+Windows supplies this name using `ComputerNamePhysicalDnsFullyQualified`.
+These pins identify enrolled names and key holders. Authentication of physical
+hardware or an event's originating computer requires additional evidence.
+[Windows computer names](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getcomputernameexw)
+
+Use the Python environment from the signed reader procedure. On the enrolled
+collector, set `$sourcePlan` and `$sourcePlanSha` to the registered plan and
+pin, `$slot` to its selected slot, `$exportKey` to the exporter's private
+PEM file and `$export` to a new path in a private local directory. Windows exports the range
+from the named local channel. The signed receipt includes the selection, OS
+build, UTC samples, monotonic elapsed time, original digest and Windows error.
+The package retains up to 64 MiB of EVTX. An empty channel selection produces
+a header-only EVTX. A failed API call retains its error without an EVTX.
+[Windows channel export semantics](https://learn.microsoft.com/en-us/windows/win32/api/winevt/nf-winevt-evtexportlog)
+
+```powershell
+$collection = @('--event-host-plan', $sourcePlan, $sourcePlanSha)
+$captured = & $python -B tools/evaluate-corpus.py --export-event-source $export @collection --event-source-slot $slot --native-signing-key $exportKey | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Channel export could not be published' }
+$captured | Select-Object status, allocated_records, win32_error, artifact_sha256, package_sha256
+```
+
+Keep the package hash outside the package. To recover an exported original,
+set `$evtx` to a new private file and verify the package against the plan.
+Register this EVTX digest and its selected record number in the v4 corpus.
+Recovery verifies the signature and counts the allocated original records.
+Exit 1 preserves a failed, empty or incomplete selection. An invalid signature,
+pin or record sequence gives exit 2. Retry an interrupted acquisition at a new
+destination. An interrupted process may leave private scratch files.
+
+```powershell
+$opened = & $python -B tools/evaluate-corpus.py --open-event-export $export --sha256 $captured.package_sha256 @collection --get-original $captured.artifact_sha256 --destination $evtx | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Export verification or recovery failed' }
+$opened.export | Select-Object status, allocated_records, records_naming_export_host, records_naming_export_channel
+```
+
+The verifier can enroll the reader after the export. Keep the acquisition
+challenge and all export slots, set `reader` to its enrolled key and host,
+and pin this analysis plan as `$analysisPlanSha`. The signed acquisition
+binds the canonical plan with `reader` set to null. The signed reader binds
+the full analysis plan and a separate fresh reader challenge. Set `$base`
+to the archive and corpus pins as in the previous section. Supply one
+`--event-export PACKAGE SHA256` pair per acquisition, extending `$originals`
+for a multi-slot plan.
+
+```powershell
+$enrolled = @('--event-host-plan', $analysisPlan, $analysisPlanSha)
+$originals = @('--event-export', $export, $captured.package_sha256)
+$runInfo = & $python -B tools/evaluate-corpus.py @base @enrolled --native-event-capture $run --native-signing-key $controllerKey --native-reader-sha256 $readerSha --capture-nonce $readerNonce | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Enrolled reader capture failed' }
+$proof = @('--native-event-run', $run, $runInfo.package_sha256, '--native-key-sha256', $controllerKeySha, '--native-reader-sha256', $readerSha, '--capture-nonce', $readerNonce)
+$report = & $python -B tools/evaluate-corpus.py @base @enrolled @proof @originals | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid acquisition or reader evidence' }
+$report.event_source_provenance | Select-Object complete, reader_host_sha256, exports, sources
+```
+
+For each retained EVTX, the verifier checks its digest against a unique export
+and compares every registered reader query's output with the independently
+decoded original record identity. Missing slots, repeated acquisitions of the
+same bytes, and reads without matching originals remain visible. An older v1
+reader run can reproduce the event content while leaving the reader host
+unresolved. In this opt-in report incomplete provenance withholds both sets
+of scores. Existing corpus and signed-reader replay commands keep their
+original formats. [Validation on saved and live channel exports](VALIDATION.md#signed-windows-event-collection-and-reader-hosts)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

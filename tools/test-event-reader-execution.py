@@ -40,9 +40,9 @@ def identity(raw, index):
     return dict(volume_serial="a1" * 8, file_id=f"{index:032x}", file_bytes=len(raw), opened_path_sha256=f"{index:064x}")
 
 
-def seal_control(root, cohort, name, body, key, members, *, edit=None):
-    signed = dict(schema="kn.windows_event_reader_execution.v1", body=deepcopy(body), public_key=key.public_key().public_bytes_raw().hex(),
-                  signature=key.sign(b"kn.windows_event_reader_execution.v1\0" + canonical(body)).hex())
+def seal_control(root, cohort, name, body, key, members, *, edit=None, schema="kn.windows_event_reader_execution.v1"):
+    signed = dict(schema=schema, body=deepcopy(body), public_key=key.public_key().public_bytes_raw().hex(),
+                  signature=key.sign(schema.encode() + b"\0" + canonical(body)).hex())
     if edit:
         edit(signed)
     originals = []

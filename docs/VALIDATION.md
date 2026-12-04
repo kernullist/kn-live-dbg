@@ -7,6 +7,28 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Signed Windows event collection and reader hosts
+
+On 2026-12-04 KST, a Windows 11 build 28000.3501 collector exported two
+System records into separate packages. A second Ed25519 key on the same
+computer signed two later reader processes over the recovered EVTX bytes.
+Each output matched the original event identity. An export from an absent
+channel retained its Windows error, and a successful empty selection retained
+its header-only EVTX. Both replayed with exit 1. With two collectors racing
+for one output path, exactly one published a verifiable package. The documented
+capture, original recovery and two-source replay commands matched both records
+in Windows PowerShell 5.1 and PowerShell 7.6.9.
+[Collection and replay commands](BENCHMARK_CORPUS.md#trace-a-channel-export-to-its-collector-and-reader)
+
+Controlled receipts over two published Sysmon archives exercised different
+enrolled host labels and the eight-record and one-record original populations.
+Swapping the readers' output between the two files withheld the host relation.
+Missing, untrusted or duplicate export evidence, a changed query and a legacy
+reader without signed host information also prevented a complete provenance
+report. Three earlier signed-run reports and their three ordinary corpus
+reports matched the preceding revision byte for byte. These checks concern export and reading. The historical submission
+and the original event emitter retain their separate evidence requirements.
+
 ## Maximum record numbers in saved Windows logs
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 ran the previous and updated

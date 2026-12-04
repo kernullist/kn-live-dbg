@@ -369,11 +369,41 @@ def evaluate_campaign(path, snapshot_pin, plan_pin):
     return report
 
 
+def event_export_command(args, protected):
+    import event_source_provenance as source
+    import retained_corpus as archive
+    from saved_etl_comparison import outputs_safe, write_result
+
+    plan = source.read_plan(args.event_host_plan, decode_document)
+    acquisition = source.acquisition_plan(plan)
+    if args.export_event_source:
+        from capture_event_source import capture
+        report, status = capture(args, acquisition, plan)
+    else:
+        with archive.regular_file(args.open_event_export) as stream:
+            row, blobs = source.read_export(stream, args.sha256, plan, hashlib.sha256(acquisition).hexdigest(), decode_document)
+            if args.get_original is not None:
+                digest(args.get_original, "exported EVTX digest")
+                require(args.get_original in blobs, "original is absent from the signed channel export")
+                archive.restore(stream, args.destination, args.get_original, blobs[args.get_original])
+            report = dict(schema="kn.windows_event_export_report.v1", host_plan_sha256=args.event_host_plan[1], export=row)
+            status = int(row["status"] != "complete")
+    if not outputs_safe(protected):
+        return 2
+    return write_result((json.dumps(report, ensure_ascii=True, allow_nan=False) + "\n").encode("ascii")) or status
+
+
 def retained_command(args, protected):
     import retained_corpus as archive
     from saved_etl_comparison import outputs_safe, write_result
 
     digest(args.plan_sha256, "registered corpus pin")
+    host_plan = None
+    if args.event_host_plan:
+        import event_source_provenance as source_provenance
+        host_plan = source_provenance.read_plan(args.event_host_plan, decode_document)
+        require(host_plan["reader"] is not None, "the host plan must enroll the reader for this run")
+        require(args.capture_nonce != host_plan["capture_nonce"], "the enrolled reader requires a separate challenge")
     if args.native_event_capture or args.native_event_run:
         digest(args.capture_nonce, "native event run challenge")
         if args.native_reader_sha256 is not None:
@@ -432,7 +462,7 @@ def retained_command(args, protected):
         elif args.native_event_capture:
             require(os.name == "nt", "native event acquisition requires Windows")
             from capture_event_reader import capture
-            report, status = capture(args, stream, corpus_raw, cases, originals, tool["config_sha256"])
+            report, status = capture(args, stream, corpus_raw, cases, originals, tool["config_sha256"], host_plan)
         elif args.get_original is not None:
             digest(args.get_original, "original pin")
             source, objects, package = (run_stream, run_blobs, run_pin) if args.native_event_run else (stream, originals, args.sha256)
@@ -470,6 +500,12 @@ def retained_command(args, protected):
                     cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document)
                     if args.native_event_run:
                         reproduced, measured = execution.corroborate(report, run_stream, run_blobs, body, scored, run_pin, args.native_key_sha256)
+                        if host_plan is not None:
+                            hosts = source_provenance.provenance(host_plan, args.event_host_plan[1], args.event_export, body,
+                                args.native_key_sha256, check, report["event_reader_execution"]["queries"], decode_document)
+                            report.update(schema="kn.benchmark_event_provenance_report.v1", event_source_provenance=hosts)
+                            split_verified = split_verified and hosts["complete"]
+                            complete = complete and hosts["complete"]
                         report["event_reader_execution"]["scopes"] = (comparison_scopes(cases, measured,
                             "registered_groups_are_not_independently_validated_samples") if split_verified else [])
                         complete = complete and reproduced
@@ -495,7 +531,8 @@ def main():
     archive_flags = ("--archive-corpus", "--write-archive", "--original", "--get-original", "--destination", "--file-list",
                      "--trusted-root-sha256", "--verification-time", "--minimum-root-version", "--previous-checkpoint-sha256",
                      "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256", "--native-event-capture",
-                     "--native-event-run", "--native-signing-key", "--native-key-sha256", "--native-reader-sha256", "--native-timeout-ms")
+                     "--native-event-run", "--native-signing-key", "--native-key-sha256", "--native-reader-sha256", "--native-timeout-ms",
+                     "--event-host-plan", "--export-event-source", "--open-event-export", "--event-source-slot", "--event-export")
     archived = any(arg.startswith("--") and any(flag.startswith(arg.split("=", 1)[0]) for flag in archive_flags)
                    for arg in sys.argv[1:])
     imported = any(arg.startswith("--c") and "--corpus".startswith(arg.split("=", 1)[0]) for arg in sys.argv[1:])
@@ -527,6 +564,8 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--corpus", type=Path)
     source.add_argument("--archive-corpus", type=Path, help="replay imported cases with their retained original bytes")
+    source.add_argument("--export-event-source", type=Path, metavar="NEW_PACKAGE", help="capture a signed export from a registered local Windows channel")
+    source.add_argument("--open-event-export", type=Path, metavar="PACKAGE", help="verify a signed channel export and optionally recover its EVTX")
     source.add_argument("--owned-module-run", type=Path, help="private acquisition package from the native workload")
     source.add_argument("--owned-module-campaign", type=Path, help="frozen private campaign snapshot beside its packages")
     source.add_argument("--saved-etl-comparison", type=Path, help="private acquisition from capture-etl-comparison.py")
@@ -550,6 +589,10 @@ def main():
     parser.add_argument("--native-signing-key", type=Path, help="controller Ed25519 private key for native event capture")
     parser.add_argument("--native-key-sha256", help="independently pinned controller public key for native event replay")
     parser.add_argument("--native-timeout-ms", type=int, help="native query deadline, 1..600000 ms (default 30000)")
+    parser.add_argument("--event-host-plan", nargs=2, metavar=("PLAN", "SHA256"), help="independently pinned host enrollment and channel selections")
+    parser.add_argument("--event-source-slot", help="registered export slot to acquire from this Windows host")
+    parser.add_argument("--event-export", action="append", default=[], nargs=2, metavar=("PACKAGE", "SHA256"),
+                        help="signed original channel export to compare with the native reader run (repeatable)")
     parser.add_argument("--verification-time", help="publisher metadata verification time in UTC, YYYYMMDDTHHMMSSZ")
     parser.add_argument("--sha256", "--s", help="expected SHA-256 retained from acquisition")
     parser.add_argument("--build-sha256", nargs=2, metavar=("BASELINE_SHA", "CANDIDATE_SHA"),
@@ -557,6 +600,19 @@ def main():
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
+    exporting = args.export_event_source is not None or args.open_event_export is not None
+    if exporting:
+        allowed = ({"export_event_source", "event_source_slot", "native_signing_key"} if args.export_event_source else
+                   {"open_event_export", "sha256", "get_original", "destination"}) | {"event_host_plan"}
+        if not args.event_host_plan or any(value != parser.get_default(k) for k, value in vars(args).items() if k not in allowed):
+            parser.error("signed channel exports require --event-host-plan and the options for the selected operation")
+        if args.export_event_source and not (args.event_source_slot and args.native_signing_key):
+            parser.error("--export-event-source requires --event-source-slot and --native-signing-key")
+        if args.open_event_export and not args.sha256:
+            parser.error("--open-event-export requires --sha256")
+    elif args.event_source_slot is not None or (args.event_export and not (args.native_event_run and args.event_host_plan)) or (
+            args.event_host_plan and (not (args.native_event_capture or args.native_event_run) or args.get_original is not None)):
+        parser.error("event host provenance requires a native capture or replay, and --event-export requires replay with a host plan")
     if args.build_sha256 is not None and args.saved_etl_comparison is None and args.etl_reader_campaign is None:
         parser.error("--build-sha256 requires --saved-etl-comparison or --etl-reader-campaign")
     if args.native_event_capture or args.native_event_run:
@@ -569,7 +625,7 @@ def main():
             parser.error("native event capture requires --native-signing-key and --native-reader-sha256")
         if args.native_event_run and (not args.native_key_sha256 or args.native_signing_key is not None or args.native_timeout_ms is not None):
             parser.error("native event replay requires --native-key-sha256")
-    elif any(v is not None for v in (args.native_signing_key, args.native_reader_sha256, args.native_key_sha256, args.native_timeout_ms)):
+    elif not exporting and any(v is not None for v in (args.native_signing_key, args.native_reader_sha256, args.native_key_sha256, args.native_timeout_ms)):
         parser.error("native reader options require --native-event-capture or --native-event-run")
     elif (args.collector_key_sha256 is None) != (args.capture_nonce is None):
         parser.error("--collector-key-sha256 and --capture-nonce belong together")
@@ -589,8 +645,10 @@ def main():
         parser.error("--write-archive requires --corpus, --results and the registered --plan-sha256")
     if (args.original or args.file_list is not None) and not args.write_archive:
         parser.error("--original and --file-list require --write-archive")
-    if (args.get_original is not None or args.destination is not None) and not (args.archive_corpus and args.get_original and args.destination):
-        parser.error("--get-original and --destination belong together with --archive-corpus")
+    if (args.get_original is not None or args.destination is not None) and not (
+            (args.archive_corpus or args.open_event_export) and args.get_original and args.destination):
+        mode = "--open-event-export" if args.open_event_export else "--archive-corpus"
+        parser.error("--get-original and --destination belong together with " + mode)
     if args.archive_corpus and (args.sha256 is None or args.plan_sha256 is None or args.results is not None):
         parser.error("--archive-corpus requires --sha256 and --plan-sha256")
     if args.corpus and (args.results is None or args.sha256 is not None or (args.plan_sha256 is not None and not args.write_archive)):
@@ -600,6 +658,8 @@ def main():
     if args.owned_module_campaign and (args.sha256 is None or args.plan_sha256 is None or args.results is not None):
         parser.error("--owned-module-campaign requires --sha256 and --plan-sha256")
     try:
+        if exporting:
+            return event_export_command(args, protected)
         if args.write_archive or args.archive_corpus:
             args.original.extend(extra_files)
             return retained_command(args, protected)

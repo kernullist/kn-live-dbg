@@ -32,8 +32,46 @@ permissions:
   contents: read
 
 jobs:
-  event-partitions:
+  event-source-export:
     if: inputs.workload == 'event-partitions'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.export.outputs.plan }}
+      plan_sha: ${{ steps.export.outputs.plan_sha }}
+      a: ${{ steps.export.outputs.a }}
+      a_sha: ${{ steps.export.outputs.a_sha }}
+      b: ${{ steps.export.outputs.b }}
+      b_sha: ${{ steps.export.outputs.b_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Export two events from an owned test channel
+        id: export
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $venv = Join-Path $env:RUNNER_TEMP 'event-export-venv'
+          python -m venv $venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --only-binary=:all: -r tools/requirements-native-event-reader.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $log = 'Kn' + [Guid]::NewGuid().ToString('N').Substring(0,12)
+          $source = $log + 'Fixture'
+          if ([Diagnostics.EventLog]::Exists($log) -or [Diagnostics.EventLog]::SourceExists($source)) { throw 'Test channel already exists' }
+          New-EventLog -LogName $log -Source $source
+          try {
+            foreach ($n in 1..2) {
+              Write-EventLog -LogName $log -Source $source -EntryType Information -EventId (300 + $n) -Message "KnLiveDbg export test $n"
+            }
+            & $python -B tools/test-event-source-provenance.py --ci-export $log
+            if ($LASTEXITCODE) { throw 'Signed fixture export failed' }
+          } finally { Remove-EventLog -LogName $log }
+  event-partitions:
+    needs: event-source-export
+    if: always() && !cancelled() && inputs.workload == 'event-partitions'
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +98,22 @@ jobs:
           & $python -B tools/test-event-type-corpus.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $python -B tools/test-event-reader-execution.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -B tools/test-event-source-provenance.py --fixtures (Join-Path $env:RUNNER_TEMP 'event-corpus-inputs')
+          exit $LASTEXITCODE
+      - name: Read the exporting runner's original events on a second Windows host
+        if: runner.os == 'Windows' && needs.event-source-export.result == 'success'
+        shell: pwsh
+        env:
+          KN_EXPORT_PLAN: ${{ needs.event-source-export.outputs.plan }}
+          KN_EXPORT_PLAN_SHA: ${{ needs.event-source-export.outputs.plan_sha }}
+          KN_EXPORT_A: ${{ needs.event-source-export.outputs.a }}
+          KN_EXPORT_A_SHA: ${{ needs.event-source-export.outputs.a_sha }}
+          KN_EXPORT_B: ${{ needs.event-source-export.outputs.b }}
+          KN_EXPORT_B_SHA: ${{ needs.event-source-export.outputs.b_sha }}
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP 'event-corpus-venv/Scripts/python.exe'
+          & $python -B tools/test-event-source-provenance.py --ci-receive
           exit $LASTEXITCODE
   pool-lifetimes:
     if: inputs.workload == 'pool-lifetimes'

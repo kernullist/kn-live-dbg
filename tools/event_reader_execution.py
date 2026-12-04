@@ -16,6 +16,7 @@ except ImportError:
 
 
 SCHEMA = "kn.windows_event_reader_execution.v1"
+HOST_SCHEMA = "kn.windows_event_reader_execution.v2"
 DOMAIN = SCHEMA.encode("ascii") + b"\0"
 EMPTY_OUTPUTS = {sha(b""), sha(b"\xff\xfe")}
 SNAPSHOT_NAME = "source.evtx"
@@ -71,17 +72,22 @@ def output_extent(value, blobs, limit):
 
 def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin, nonce):
     fields(envelope, "schema public_key signature body", "signed event reader run")
-    check(envelope["schema"] == SCHEMA and hex_value(envelope["public_key"], 64) and
+    schema = envelope["schema"]
+    check(schema in (SCHEMA, HOST_SCHEMA) and hex_value(envelope["public_key"], 64) and
           hex_value(envelope["signature"], 128), "invalid signed event reader run")
     public = bytes.fromhex(envelope["public_key"])
     check(sha(public) == key_pin, "untrusted event reader controller key")
     body = envelope["body"]
     try:
-        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(envelope["signature"]), DOMAIN + canonical(body))
+        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(envelope["signature"]), schema.encode() + b"\0" + canonical(body))
     except InvalidSignature:
         raise ValueError("invalid event reader execution signature") from None
     fields(body, "source_package_sha256 corpus_sha256 capture_nonce os_build reader_sha256 reader_identity "
-                 "config_sha256 timeout_ms sources queries", "event reader execution")
+                 "config_sha256 timeout_ms sources queries" + (" host_enrollment" if schema == HOST_SCHEMA else ""), "event reader execution")
+    if schema == HOST_SCHEMA:
+        fields(body["host_enrollment"], "plan_sha256 host_sha256", "signed reader host enrollment")
+        digest(body["host_enrollment"]["plan_sha256"])
+        digest(body["host_enrollment"]["host_sha256"])
     check((body["source_package_sha256"], body["corpus_sha256"], body["capture_nonce"]) ==
           (source_pin, plan_pin, nonce), "event reader run belongs to another package, plan or challenge")
     image = digest(body["reader_sha256"])
