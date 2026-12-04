@@ -50,6 +50,12 @@ comparison with the preceding integer selected the expected XML. Querying
 the adjacent number in that log, or the maximum in the original log, returned
 zero records. The signed configuration identifies which predicate ran.
 
+Windows Server 2025 build 26100 and Ubuntu 24.04.5 passed the corpus checks
+on `5cd61b5`. Windows ran the installed Event Utility, including the present
+and absent maximum-number cases. Ubuntu decoded the controlled EVTX and
+verified independently signed test receipts, including rejection of a changed
+query. [Windows Server and Ubuntu verification](https://github.com/kernullist/kn-live-dbg/actions/runs/47237650534)
+
 ## Event type verdicts from retained reader output
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 compared two public Sysmon
