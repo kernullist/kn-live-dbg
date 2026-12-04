@@ -51,6 +51,21 @@ source after its publication receipt was lost and took the first timed
 publication from the next reader. The registration, capture and replay
 example also passed in Windows PowerShell 5.1 and PowerShell 7.6.9.
 
+A separate Windows 11 trial delayed the supervisor's deadline check
+until the reader exited. Two rounds spaced 500 ms apart produced exit
+code 0. Replay retained the original and classified publication after
+the registered 100 ms deadline. In a forced-stop trial, the source
+matched a digest taken before interruption and still supplied two linked
+rows after both the target and the reader exited. The raw report alone
+could recover neither the detached publication times nor the complete
+attempt history.
+
+Windows Server 2025 rebuilt the same x64 Release source. Its path
+control placed the first finding at 223.9523–225.0193 ms on the
+process-creation clock and 0.0005–0.3839 ms after enrollment. The
+timed retries, reader cleanup and recovery of the earlier original also
+passed. [Windows Server run for 81c8e42](https://github.com/kernullist/kn-live-dbg/actions/runs/47274658590)
+
 ## Hunt investigations per observed process-hour
 
 On 2026-12-04 KST, the x64 Release reader on Windows 11 build 28000.3501
