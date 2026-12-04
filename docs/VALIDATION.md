@@ -35,6 +35,25 @@ comparisons establish what the saved logs contain. Associating either archive
 with a particular dump, host or incident requires separate evidence.
 [Saved reboot commands](COMMAND_REFERENCE.md#compare-a-reboot-event-with-a-saved-dump) · [Saved WER commands](COMMAND_REFERENCE.md#compare-windows-error-reporting-records-across-saved-logs)
 
+In a three-record copy containing two OS starts and the final reboot, the
+boot-window command placed the controlled dump within the previous boot.
+Introducing a gap preserved both starts and left placement unresolved. A
+public VBS boot-policy record at the maximum also retained its native fields.
+Removing its one intervening System record identified the missing number
+`18446744073709551614`. Its original lower-numbered receipt matched across
+the two builds.
+
+On `e3bd75d`, Windows Server 2025 build 26100 ran the signed reader
+against the maximum-number Sysmon copy. Ubuntu 24.04.5 decoded that copy
+with libevtx and replayed the signed portable controls.
+[Windows and Ubuntu event corpus run](https://github.com/kernullist/kn-live-dbg/actions/runs/47240980917)
+
+A separate Windows Server 2025 job built the x64 Release product. The
+Sysmon command read and replayed the maximum record, reported the adjacent
+number absent and reproduced both published receipts from the original logs.
+The reboot clock and cross-channel WER cases above ran on Windows 11.
+[Windows Server product run](https://github.com/kernullist/kn-live-dbg/actions/runs/47240960728)
+
 ## Signed Windows event reader executions
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 ran its installed `wevtutil.exe`
