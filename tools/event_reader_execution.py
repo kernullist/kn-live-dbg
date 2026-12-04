@@ -17,15 +17,33 @@ except ImportError:
 
 SCHEMA = "kn.windows_event_reader_execution.v1"
 DOMAIN = SCHEMA.encode("ascii") + b"\0"
-ARGUMENTS = ["qe", "{source}", "/lf:true", "/q:*[System[EventRecordID={number}]]", "/f:xml", "/c:2", "/uni:true"]
-CONFIG = canonical(ARGUMENTS)
-CONFIG_PIN = sha(CONFIG)
 EMPTY_OUTPUTS = {sha(b""), sha(b"\xff\xfe")}
 SNAPSHOT_NAME = "source.evtx"
 
 
-def query_arguments(number):
-    return [arg.format(source=SNAPSHOT_NAME, number=number) for arg in ARGUMENTS]
+def argument_template(predicate):
+    return ["qe", "{source}", "/lf:true", f"/q:*[System[{predicate}]]", "/f:xml", "/c:2", "/uni:true"]
+
+
+MAX_RECORD = str((1 << 64) - 1)
+NUMERIC_QUERY = argument_template("EventRecordID={number}")
+MAXIMUM_QUERY = argument_template("EventRecordID>18446744073709551614")
+NUMERIC_CONFIG = canonical(NUMERIC_QUERY)
+FULL_WIDTH_CONFIG = canonical(dict(default=NUMERIC_QUERY, uint64_max=MAXIMUM_QUERY))
+NUMERIC_PIN, FULL_WIDTH_PIN = sha(NUMERIC_CONFIG), sha(FULL_WIDTH_CONFIG)
+CONFIGURATIONS = {NUMERIC_PIN: NUMERIC_CONFIG, FULL_WIDTH_PIN: FULL_WIDTH_CONFIG}
+
+
+def capture_config(groups, declared_config):
+    if declared_config == FULL_WIDTH_PIN or any(MAX_RECORD in numbers for numbers in groups.values()):
+        return FULL_WIDTH_PIN
+    return NUMERIC_PIN
+
+
+def query_arguments(config, number):
+    # Windows rejects the maximum numeric literal; quoted equality can silently miss a present record.
+    template = MAXIMUM_QUERY if config == FULL_WIDTH_PIN and number == MAX_RECORD else NUMERIC_QUERY
+    return [arg.format(source=SNAPSHOT_NAME, number=number) for arg in template]
 
 
 def selections(cases):
@@ -67,7 +85,8 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
     check((body["source_package_sha256"], body["corpus_sha256"], body["capture_nonce"]) ==
           (source_pin, plan_pin, nonce), "event reader run belongs to another package, plan or challenge")
     image = digest(body["reader_sha256"])
-    check(body["config_sha256"] == CONFIG_PIN and CONFIG_PIN in blobs and blobs[CONFIG_PIN][1] == len(CONFIG) and
+    config = digest(body["config_sha256"])
+    check(config in CONFIGURATIONS and config in blobs and blobs[config][1] == len(CONFIGURATIONS[config]) and
           image in blobs and blobs[image][1] > 0, "missing or unexpected event reader image or query configuration")
     identity(body["reader_identity"], blobs[image][1])
     check(0 < uint(body["os_build"], 0xffffffff) and 1 <= uint(body["timeout_ms"], 600000), "invalid reader build or deadline")
@@ -75,7 +94,7 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
     sources, queries = body["sources"], body["queries"]
     check(type(sources) is dict and sources.keys() == groups.keys() and type(queries) is list and
           len(queries) == sum(map(len, groups.values())), "incomplete registered query population")
-    required = {image, CONFIG_PIN}
+    required = {image, config}
     generations = set()
     last_end = index = 0
     for pin, numbers in groups.items():
@@ -94,7 +113,7 @@ def verify(envelope, blobs, source_objects, cases, source_pin, plan_pin, key_pin
                 continue
             fields(attempt, "state exit_code final_exit_code os_error image_binding started_ns ended_ns process_times "
                             "arguments_sha256 stdout stderr", "reader attempt")
-            check(attempt["arguments_sha256"] == sha(canonical(query_arguments(number))),
+            check(attempt["arguments_sha256"] == sha(canonical(query_arguments(config, number))),
                   "event reader command differs from its selector")
             start, last, state, _ = process_state(attempt)
             check(start >= last_end, "overlapping serial event reader attempts")

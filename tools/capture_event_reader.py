@@ -6,14 +6,14 @@ import sys
 import tempfile
 
 from etl_reader_process import WindowsFiles, file_hash, run_reader
-from event_reader_execution import CONFIG, CONFIG_PIN, DOMAIN, SCHEMA, SNAPSHOT_NAME, canonical, query_arguments, selections
+from event_reader_execution import CONFIGURATIONS, DOMAIN, SCHEMA, SNAPSHOT_NAME, canonical, capture_config, query_arguments, selections
 from file_read_scope import signing_key
 from owned_module_benchmark import check, sha
 from retained_corpus import MAX_DOCUMENT, OutputCollision, seal, visit_original
 from saved_etl_comparison import DIAGNOSTIC, MIB, local_path, original, outputs_safe
 
 
-def capture(args, stream, corpus, cases, originals):
+def capture(args, stream, corpus, cases, originals, declared_config):
     check(os.name == "nt", "native event acquisition requires Windows")
     timeout = 30000 if args.native_timeout_ms is None else args.native_timeout_ms
     check(1 <= timeout <= 600000, "event reader timeout must be 1..600000 ms")
@@ -32,9 +32,11 @@ def capture(args, stream, corpus, cases, originals):
         key = signing_key(key_stream)
         public = key.public_key().public_bytes_raw()
         check(file_hash(image) == args.native_reader_sha256, "installed event reader differs from its expected SHA-256")
+        groups = selections(cases)
+        config = capture_config(groups, declared_config)
         body = dict(source_package_sha256=args.sha256, corpus_sha256=args.plan_sha256, capture_nonce=args.capture_nonce,
                     os_build=sys.getwindowsversion().build, reader_sha256=args.native_reader_sha256,
-                    reader_identity=files.file_identity(image), config_sha256=CONFIG_PIN, timeout_ms=timeout, sources={}, queries=[])
+                    reader_identity=files.file_identity(image), config_sha256=config, timeout_ms=timeout, sources={}, queries=[])
         stage = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=output.parent, prefix=".kn-event-")))
         files.parents(stack, stage, parents)
         retained = {args.native_reader_sha256: program}
@@ -44,10 +46,10 @@ def capture(args, stream, corpus, cases, originals):
                 with path.open("xb") as destination:
                     destination.write(raw)
                 retained[pin] = path
-        keep(CONFIG_PIN, CONFIG)
+        keep(config, CONFIGURATIONS[config])
         snapshot = stage / SNAPSHOT_NAME
         completed = 0
-        for pin, numbers in selections(cases).items():
+        for pin, numbers in groups.items():
             with ExitStack() as source:
                 if pin in originals:
                     with snapshot.open("xb") as destination:
@@ -61,7 +63,7 @@ def capture(args, stream, corpus, cases, originals):
                 for number in numbers:
                     attempt = None
                     if pin in originals:
-                        argv = query_arguments(number)
+                        argv = query_arguments(config, number)
                         attempt = run_reader(program, argv, stage, timeout, MIB, files, image, measure_process=True, report_final_exit=True)
                         attempt["arguments_sha256"] = sha(canonical(argv))
                         for name, limit in (("stdout", MIB), ("stderr", DIAGNOSTIC)):

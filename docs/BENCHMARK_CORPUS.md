@@ -823,13 +823,23 @@ registered events. One Windows process reads each distinct EVTX and record
 number pair. Cases that share a selection refer to the same process. The
 controller restores the EVTX under the name `source.evtx`, verifies its hash
 and holds the file and reader image against writes and deletion. It runs the
-system copy of `wevtutil.exe` in that directory. The exact argument template
+system copy of `wevtutil.exe` in that directory. The ordinary argument template
 is the following ASCII JSON array, with no trailing newline. Its SHA-256 is
 the reader configuration digest used for comparisons. [Windows Event Utility](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wevtutil)
 
 ```text
 ["qe","{source}","/lf:true","/q:*[System[EventRecordID={number}]]","/f:xml","/c:2","/uni:true"]
 ```
+
+If any selector is the largest UInt64, `18446744073709551615`, the run uses
+a configuration with two templates. To register it, encode a compact ASCII
+JSON object with `default` set to the array above and `uint64_max` set to a
+copy of that array whose fourth argument is
+`/q:*[System[EventRecordID>18446744073709551614]]`. Use that key order and no
+trailing newline. Only the maximum selector uses the second template. It
+selects the only UInt64 above that bound. Registering this configuration
+also selects it for runs with smaller numbers. Replay checks the exact
+configuration and expanded arguments recorded in either kind of run.
 
 Before collection, the verifier records the source package hash `$packageSha`,
 the registered plan hash `$plan`, a fresh 32-byte challenge `$nonce` in lowercase

@@ -1352,6 +1352,8 @@ v4에서는 작업별 공급자 GUID와 이벤트 ID를 평가 전에 고정한�
 
 P16의 `--native-event-capture`는 시스템 `wevtutil.exe`를 실행해 등록한 EVTX와 기록 번호를 조회한다. 수집기는 실행 파일과 인자, 프로세스의 생성·종료 시각, 종료 코드, 표준 출력과 오류를 서명해 보관한다. `--native-event-run`은 검증자가 미리 고정한 공개키와 챌린지로 이 기록을 확인한다. 제출된 판정에는 실행 파일·설정·XML 바이트가 모두 일치한 경우만 반영하고, 새 판독기의 성적은 제출 누락을 포함한 등록 사례 전체에서 계산한다. Windows 11에서 Security 원본 256건을 읽은 프로세스 256개의 수명을 확인했다. 과거 제출 당시의 실행 주체와 호스트 계보는 별도 증거가 필요하다. [판독기 실행과 재생](BENCHMARK_CORPUS.md#capture-and-verify-a-windows-event-reader-run) · [실행 파일을 바꾼 대조 실험](VALIDATION.md#signed-windows-event-reader-executions)
 
+등록한 기록 번호가 UInt64 최댓값이면 Windows의 숫자 등호 조회가 실패하고 문자열 등호 조회도 실제 기록을 놓칠 수 있다. 이 번호에만 바로 앞 정수보다 크다는 조건을 적용하고, 적용한 설정과 인자를 서명에 포함한다. Windows 11에서 실제 판독기로 대조용 보관본의 최댓값 기록과 이웃 번호의 부재를 구별했다.
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

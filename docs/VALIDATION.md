@@ -42,6 +42,14 @@ the preceding evaluator byte for byte with the new options omitted. Windows
 PowerShell 5.1 and PowerShell 7 ran all three documented command blocks,
 including recovery of the original reader XML.
 
+A controlled one-record EVTX retained the Sysmon event and set its original
+record number to the largest UInt64. Windows enumeration and libevtx both
+returned `18446744073709551615`. On Windows 11, numeric XPath equality
+returned error 15001 and quoted equality returned zero records. A strict
+comparison with the preceding integer selected the expected XML. Querying
+the adjacent number in that log, or the maximum in the original log, returned
+zero records. The signed configuration identifies which predicate ran.
+
 ## Event type verdicts from retained reader output
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 compared two public Sysmon

@@ -432,7 +432,7 @@ def retained_command(args, protected):
         elif args.native_event_capture:
             require(os.name == "nt", "native event acquisition requires Windows")
             from capture_event_reader import capture
-            report, status = capture(args, stream, corpus_raw, cases, originals)
+            report, status = capture(args, stream, corpus_raw, cases, originals, tool["config_sha256"])
         elif args.get_original is not None:
             digest(args.get_original, "original pin")
             source, objects, package = (run_stream, run_blobs, run_pin) if args.native_event_run else (stream, originals, args.sha256)

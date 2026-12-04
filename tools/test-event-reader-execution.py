@@ -6,8 +6,11 @@ import json
 import os
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import tempfile
+from xml.etree import ElementTree
+from zlib import crc32
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -211,6 +214,69 @@ def native_failure_cases(root, selections, xml, pem, key, program):
     assert sha(diag.read_bytes()) == pin
 
 
+def full_width_cases(root, selections, key):
+    # The pinned one-record export stores its original EventRecordID once in the allocated payload.
+    src, old_id, partition, group = selections[1]
+    raw = bytearray(src.read_bytes())
+    needle = struct.pack("<Q", int(old_id))
+    chunk = memoryview(raw)[4096:]
+    end = struct.unpack_from("<I", chunk, 48)[0]
+    assert len(chunk) == 65536 and raw.count(needle) == 1 and 512 <= chunk.tobytes().index(needle) < end - 7
+    highest = (1 << 64) - 1
+    struct.pack_into("<Q", raw, raw.index(needle), highest)
+    struct.pack_into("<I", chunk, 52, crc32(chunk[512:end]))
+    struct.pack_into("<I", chunk, 124, crc32(bytes(chunk[:120]) + bytes(chunk[128:512])))
+    wide = root / "maximum-record.evtx"
+    wide.write_bytes(raw)
+    selected = [selections[0], (wide, str(highest), partition, group)]
+    normal = json.loads(CONFIG)
+    upper = normal.copy()
+    upper[3] = "/q:*[System[EventRecordID>18446744073709551614]]"
+    policy = canonical(dict(default=normal, uint64_max=upper))
+    if os.name == "nt":
+        from etl_reader_process import WindowsFiles
+        program = WindowsFiles().system_directory / "wevtutil.exe"
+        # Enumerate the high record without a number predicate to obtain independent expected bytes.
+        observations = [subprocess.check_output([program, "qe", p, "/lf:true", q, "/f:xml", "/c:2", "/uni:true"], timeout=45)
+                        for (p, _, _, _), q in zip(selected, (f"/q:*[System[EventRecordID={selected[0][1]}]]", "/q:*"))]
+    else:
+        program = root / "inert-image.data"
+        observations = [types["reader_xml"](p, n, eid) for (p, n, _, _), eid in zip(selected, (1, 6))]
+    assert ElementTree.fromstring(observations[1]).findtext("{*}System/{*}EventRecordID") == str(highest)
+    cohort = types["TypeCohort"](root, selected, observations)
+    cohort.results["tool"].update(binary_sha256=cohort.retain(program.read_bytes()), config_sha256=cohort.retain(policy))
+    cohort.replay("registered-maximum", 0)
+    body, members = make_control(cohort, observations, program)
+    body["config_sha256"] = sha(policy)
+    del members[sha(CONFIG)]
+    members[sha(policy)] = policy
+    row = next(q for q in body["queries"] if q["windows_event_record_id"] == str(highest))
+    numeric_command = row["attempt"]["arguments_sha256"]
+    row["attempt"]["arguments_sha256"] = sha(canonical([arg.format(source="source.evtx") for arg in upper]))
+    proof = seal_control(root, cohort, "full-width-signed", body, key, members)
+    assert types["tally"](cli(cohort.replay_args() + proof, 0)) == (1, 1, 0, 0)
+    row["attempt"]["arguments_sha256"] = numeric_command
+    assert cli(cohort.replay_args() + seal_control(root, cohort, "wrong-maximum-command", body, key, members), 2)
+    if os.name == "nt":
+        proof, _ = capture(cohort, root, "measured-maximum", root / "controller.pem", key, program)
+        report = cli(cohort.replay_args() + proof, 0)
+        assert report["event_reader_execution"]["confirmed_submitted_decisions"] == 2
+        # Select the adjacent number in the same log. Then select the maximum in the original low-numbered log.
+        cohort.corpus["cases"][1]["windows_event_record_id"] = str(highest - 1)
+        for name in ("adjacent", "absent-maximum"):
+            if name == "absent-maximum":
+                pin = cohort.retain(src.read_bytes())
+                cohort.corpus["cases"][1].update(artifact_sha256=pin, windows_event_record_id=str(highest))
+                cohort.results["assessments"][1]["artifact_sha256"] = pin
+                cohort.results["tool"]["config_sha256"] = cohort.retain(CONFIG)
+            cohort.replay(name, 1)
+            proof, _ = capture(cohort, root, name + "-run", root / "controller.pem", key, program)
+            result = cli(cohort.replay_args() + proof, 1)["event_reader_execution"]
+            assert result["config_sha256"] == sha(policy) and not result["scopes"]
+            assert {q["status"] for q in result["queries"]} == {"read", "no_event"}
+    print("Verified the maximum UInt64 record and its exact selection configuration.", flush=True)
+
+
 def live(root, selections, key):
     from etl_reader_process import WindowsFiles
     program = WindowsFiles().system_directory / "wevtutil.exe"
@@ -284,6 +350,7 @@ def main():
         portable(root, selections, xml, key)
         if os.name == "nt":
             live(root, selections, key)
+        full_width_cases(root, selections, key)
 
 
 if __name__ == "__main__":
