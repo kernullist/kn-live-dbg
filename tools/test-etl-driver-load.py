@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
 CI = runpy.run_path(str(HERE / "test-etl-ci-policy.py"))
+numbers = runpy.run_path(str(HERE / "evtx_record_fixture.py"))
 pin, read, run = CI["pin"], CI["read"], CI["run"]
 CORPUS = {
     "audit-a": ("Defense Evasion/DSE_bypass_BYOV_TDL_dummydriver_sysmon_6_7_13.evtx",
@@ -256,6 +257,18 @@ def main():
                 assert audit["event_status"] == "unsupported_event_template" and audit["record_read_complete"] and audit["recorded_event"] is None
                 assert read(other + ["--check-platform", wrong["source_evidence_sha256"]], (1,))["verification"] == "matched"
                 failure_cases(command, receipt, directory, args.etl, archive, reference)
+            if name == "audit-b":
+                maximum = numbers["MAX_RECORD_ID"]
+                high = directory / "maximum.evtx"
+                numbers["numbered_copy"](archive, high, [(int(row["record"]), maximum)])
+                wide, = native(high)["rows"]
+                assert wide["record"] == str(maximum) and wide["fields"] == row["fields"]
+                _, wide_receipt, selected = compare(args.exe, args.oracle, args.etl, high, wide)
+                assert selected["event_status"] == "read" and wide_receipt != original
+                adjacent = read(CI["request"](args.exe, args.etl) + selection(high, maximum - 1), (1,))
+                audit = adjacent["source"]["driver_load_audit"]
+                assert audit["event_status"] == "record_not_found" and audit["record_read_complete"] and audit["recorded_event"] is None
+                print("Read and replayed the maximum Sysmon record. Its adjacent number was absent.", flush=True)
         if args.with_kernel:
             archive = directory / "runner-driver-load.evtx"
             source = native(archive, export=True)

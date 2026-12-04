@@ -11,6 +11,7 @@ import tempfile
 
 
 triage = runpy.run_path(str(Path(__file__).with_name("test-crash-diagnosis.py")))["triage"]
+numbers = runpy.run_path(str(Path(__file__).with_name("evtx_record_fixture.py")))
 
 
 def digest(path):
@@ -117,8 +118,7 @@ def verify(args, work):
               "stop-field support coexists with contrary recorded order")
     change_id = int(expected["changes"][0]["id"])
     reduced = work / "filtered.evtx"
-    select = f"*[System[(EventRecordID = {change_id} or EventRecordID = {last})]]"
-    subprocess.run(["wevtutil.exe", "epl", log, reduced, "/lf:true", "/q:" + select], check=True, capture_output=True, timeout=30)
+    numbers["export_records"](log, reduced, [change_id, last])
     reduced_pin = digest(reduced)
     _, partial, partial_step = read(reduced, reduced_pin, last, first)
     compare(partial, oracle(reduced, first, last))
@@ -146,8 +146,27 @@ def verify(args, work):
         _, maximum, _ = read(reduced, reduced_pin, last, last - 8191)
         check(maximum["requested_record_ids"] == 8192 and maximum["records_read"] == 2 and
               not maximum["saved_window_complete"], "maximum admitted window preserves missing IDs")
-    _, top, _ = read(reduced, reduced_pin, 2**64 - 1, 2**64 - 2)
-    check(top["requested_record_ids"] == 2 and not top["changes"] and not top["saved_window_complete"], "full-width ID bounds")
+    highest = numbers["MAX_RECORD_ID"]
+    absent, top, _ = read(reduced, reduced_pin, highest, highest - 1)
+    check(absent["reboot_event"]["status"] == "record_not_found" and absent["reboot_event"]["win32_error"] == 259 and
+          top["requested_record_ids"] == 2 and not top["changes"] and not top["saved_window_complete"], "absent maximum ID")
+    high = work / "maximum.evtx"
+    numbers["numbered_copy"](reduced, high, [(change_id, highest - 1), (last, highest)])
+    high_pin = digest(high)
+    wide_report, wide, _ = read(high, high_pin, highest, highest - 1)
+    check(wide_report["reboot_event"]["status"] == report["reboot_event"]["status"] and
+          wide["saved_window_complete"] and wide["requested_record_ids"] == 2, "maximum anchor and complete interval")
+    compare(wide, dict(count=2, scoped=2, changes=[dict(expected["changes"][0], id=str(highest - 1))]))
+    _, endpoint, _ = read(high, high_pin, highest, highest)
+    check(endpoint["saved_window_complete"] and endpoint["records_read"] == 1 and not endpoint["changes"], "lower neighbor excluded")
+    _, gap, _ = read(high, high_pin, highest, highest - 8191)
+    check(gap["requested_record_ids"] == 8192 and gap["records_read"] == 2 and gap["changes"] == wide["changes"] and
+          not gap["saved_window_complete"], "partial window at the largest admitted span")
+    duplicate = work / "duplicate.evtx"
+    numbers["numbered_copy"](reduced, duplicate, [(change_id, highest), (last, highest)])
+    ambiguous, unresolved, _ = read(duplicate, digest(duplicate), highest, highest)
+    check(ambiguous["reboot_event"]["status"] == "ambiguous_record_id" and unresolved["records_read"] == 0 and
+          not unresolved["saved_window_complete"], "duplicate maximum anchor")
     alias = work / "alias"
     os.link(reduced, alias)
     with alias.open("ab") as sink:
@@ -158,7 +177,7 @@ def verify(args, work):
     check(blocked.returncode == 2 and not blocked.stdout and digest(reduced) == reduced_pin, "usage output alias")
     check(digest(log) == original, "original saved log preserved")
     print(f"Verified {expected['count']} contiguous records, {expected['scoped']} in scope, clock-change rows={len(expected['changes'])}, a two-record filtered export, "
-          "the unchanged v4 clock comparison and missing, range and alias cases.")
+          "the unchanged v4 comparison, maximum-ID complete and partial windows, a duplicate anchor and alias cases.")
 
 
 if __name__ == "__main__":

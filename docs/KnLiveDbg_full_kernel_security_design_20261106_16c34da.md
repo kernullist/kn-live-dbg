@@ -1354,6 +1354,8 @@ P16의 `--native-event-capture`는 시스템 `wevtutil.exe`를 실행해 등록�
 
 등록한 기록 번호가 UInt64 최댓값이면 Windows의 숫자 등호 조회가 실패하고 문자열 등호 조회도 실제 기록을 놓칠 수 있다. 이 번호에만 바로 앞 정수보다 크다는 조건을 적용하고, 적용한 설정과 인자를 서명에 포함한다. Windows 11에서 실제 판독기로 대조용 보관본의 최댓값 기록과 이웃 번호의 부재를 구별했다.
 
+KnLiveDbg 본체도 보관 EVTX의 원래 기록 번호를 양의 64비트 부호 없는 정수로 다룬다. 재부팅 시계 이력과 WER 구간의 끝이 최댓값이면 시작 번호의 바로 앞 정수보다 큰 기록을 열거한다. 개별 기록이 중복되면 선택을 보류하고, 중간 번호가 빠지면 읽은 기록과 불완전한 구간을 함께 보고한다. Windows 11에서 Sysmon 단일 조회, 재부팅 이력, System·Application WER 비교를 제품 명령으로 검증했다. [최댓값 조회와 구간 완전성 검증](VALIDATION.md#maximum-record-numbers-in-saved-windows-logs)
+
 `synthetic`, `owned_fixture`, `authorized_sample`, `independent_comparison`을 하나의 탐지율로 합치지 않는다. 같은 계열의 변형·재실행은 independence group으로 묶고, family·group·artifact가 development와 heldout에 걸쳐 누출되지 않게 한다.
 
 ### 23.2. 측정 단위

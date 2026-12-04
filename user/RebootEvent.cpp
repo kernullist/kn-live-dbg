@@ -44,14 +44,28 @@ namespace
         return nullptr;
     }
 
+    std::wstring RecordIdQuery(uint64_t first, uint64_t last, bool quotedId = false)
+    {
+        if (last == UINT64_MAX)
+        {
+            // Windows rejects the maximum numeric literal and quoted equality can miss a stored record.
+            // The admitted first ID is positive, so this includes exactly [first, UINT64_MAX].
+            return L"*[System[EventRecordID > " + std::to_wstring(first - 1) + L"]]";
+        }
+        const auto decimal = std::to_wstring(first);
+        if (first == last)
+        {
+            return L"*[System[EventRecordID=" + (quotedId ? L"'" + decimal + L"'" : decimal) + L"]]";
+        }
+        return L"*[System[(EventRecordID >= " + decimal + L" and EventRecordID <= " + std::to_wstring(last) + L")]]";
+    }
+
     struct SelectedRecord
     {
         EventHandle query{nullptr, EvtClose}, event{nullptr, EvtClose};
         const wchar_t* Open(const std::wstring& path, uint64_t id, std::optional<DWORD>& error, bool quotedId = false, ULONGLONG deadline = 0)
         {
-            const auto decimal = std::to_wstring(id);
-            // The Windows XPath numeric parser rejects some valid UInt64 literals.
-            const auto filter = L"*[System[EventRecordID=" + (quotedId ? L"'" + decimal + L"'" : decimal) + L"]]";
+            const auto filter = RecordIdQuery(id, id, quotedId);
             query.reset(EvtQuery(nullptr, path.c_str(), filter.c_str(), EvtQueryFilePath | EvtQueryForwardDirection));
             if (!query) { error = GetLastError(); return L"event_query_failed"; }
             EVT_HANDLE raw = nullptr;
@@ -433,8 +447,7 @@ namespace
             startTimes.reset(EvtCreateRenderContext(1, &startTime, EvtRenderContextValues));
             if (!startTimes) { startContextError = GetLastError(); }
         }
-        const std::wstring filter = L"*[System[(EventRecordID >= " + std::to_wstring(h.first) +
-            L" and EventRecordID <= " + std::to_wstring(h.last) + L")]]";
+        const auto filter = RecordIdQuery(h.first, h.last);
         EventHandle query(EvtQuery(nullptr, path.c_str(), filter.c_str(), EvtQueryFilePath | EvtQueryForwardDirection), EvtClose);
         if (!query) { h.error = GetLastError(); return; }
         const auto deadline = GetTickCount64() + 15000;
@@ -555,8 +568,7 @@ namespace
         if (report.computer != restart.computer) { span.status = L"different_computer_labels"; return; }
         if (restart.id >= report.id) { span.status = L"record_order_conflict"; return; }
         if (!RebootClockHistory::ValidWindow(restart.id, report.id)) { span.status = L"record_window_limit"; return; }
-        const auto filter = L"*[System[(EventRecordID >= " + std::to_wstring(restart.id) +
-            L" and EventRecordID <= " + std::to_wstring(report.id) + L")]]";
+        const auto filter = RecordIdQuery(restart.id, report.id);
         span.status = L"interval_query_failed";
         EventHandle context(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
         if (!context) { span.error = GetLastError(); return; }

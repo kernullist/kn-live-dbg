@@ -780,7 +780,9 @@ decimal selector in `$recordId`. Keep the XML hash in that assessment's
 `evidence_sha256`. [Windows EventLogRecord.ToXml](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.eventing.reader.eventlogrecord.toxml)
 
 ```powershell
-$records = @(Get-WinEvent -Path $source -FilterXPath "*[System[EventRecordID=$recordId]]" -ErrorAction Stop)
+$number = [uint64]$recordId
+$filter = if ($number -eq [uint64]::MaxValue) { '*[System[EventRecordID>18446744073709551614]]' } else { "*[System[EventRecordID=$number]]" }
+$records = @(Get-WinEvent -Path $source -FilterXPath $filter -MaxEvents 2 -ErrorAction Stop)
 try {
     if ($records.Count -ne 1) { throw 'Expected one original event' }
     Write-NewBytes $observation $utf8.GetBytes($records[0].ToXml())

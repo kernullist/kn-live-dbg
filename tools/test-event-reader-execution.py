@@ -6,11 +6,9 @@ import json
 import os
 from pathlib import Path
 import runpy
-import struct
 import subprocess
 import tempfile
 from xml.etree import ElementTree
-from zlib import crc32
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -19,6 +17,7 @@ import retained_corpus as archive
 
 
 HERE = Path(__file__).resolve().parent
+numbers = runpy.run_path(str(HERE / "evtx_record_fixture.py"))
 types = runpy.run_path(str(HERE / "test-event-type-corpus.py"))
 fixture, cli = types["fixture"], types["cli"]
 CONFIG = b'["qe","{source}","/lf:true","/q:*[System[EventRecordID={number}]]","/f:xml","/c:2","/uni:true"]'
@@ -215,19 +214,10 @@ def native_failure_cases(root, selections, xml, pem, key, program):
 
 
 def full_width_cases(root, selections, key):
-    # The pinned one-record export stores its original EventRecordID once in the allocated payload.
     src, old_id, partition, group = selections[1]
-    raw = bytearray(src.read_bytes())
-    needle = struct.pack("<Q", int(old_id))
-    chunk = memoryview(raw)[4096:]
-    end = struct.unpack_from("<I", chunk, 48)[0]
-    assert len(chunk) == 65536 and raw.count(needle) == 1 and 512 <= chunk.tobytes().index(needle) < end - 7
-    highest = (1 << 64) - 1
-    struct.pack_into("<Q", raw, raw.index(needle), highest)
-    struct.pack_into("<I", chunk, 52, crc32(chunk[512:end]))
-    struct.pack_into("<I", chunk, 124, crc32(bytes(chunk[:120]) + bytes(chunk[128:512])))
+    highest = numbers["MAX_RECORD_ID"]
     wide = root / "maximum-record.evtx"
-    wide.write_bytes(raw)
+    numbers["numbered_copy"](src, wide, [(int(old_id), highest)])
     selected = [selections[0], (wide, str(highest), partition, group)]
     normal = json.loads(CONFIG)
     upper = normal.copy()

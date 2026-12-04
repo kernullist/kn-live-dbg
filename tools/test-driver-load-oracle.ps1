@@ -30,9 +30,11 @@ $rows = @(foreach ($e in (Get-WinEvent -Path $Archive -FilterXPath $filter -Olde
     $data = @($doc.EventData.Data)
     $native = @($e.Properties)
     $ticks = $e.TimeCreated.ToFileTimeUtc()
+    # EventLogRecord exposes the unsigned field through a signed Int64 property.
+    $record = [BitConverter]::ToUInt64([BitConverter]::GetBytes([long]$e.RecordId), 0)
     if ($e.ProviderId -ne $guid -or [guid]$doc.System.Provider.Guid -ne $guid -or $doc.System.Provider.Name -cne $name -or
         $e.LogName -cne $channel -or $doc.System.Channel -cne $channel -or $e.Id -ne 6 -or [int]$doc.System.EventID -ne $e.Id -or
-        $e.Version -ne [int]$doc.System.Version -or $e.RecordId -ne [uint64]$doc.System.EventRecordID -or
+        $e.Version -ne [int]$doc.System.Version -or $record -ne [uint64]$doc.System.EventRecordID -or
         $doc.System.Computer -cne $e.MachineName -or $ticks -ne [DateTimeOffset]::Parse($doc.System.TimeCreated.SystemTime).UtcDateTime.ToFileTimeUtc() -or
         $data.Count -ne $native.Count) { throw 'Original Sysmon metadata differs from the typed record' }
     $fields = [ordered]@{}
@@ -47,7 +49,7 @@ $rows = @(foreach ($e in (Get-WinEvent -Path $Archive -FilterXPath $filter -Olde
     }
     $utc = [DateTimeOffset]::ParseExact($fields.UtcTime,'yyyy-MM-dd HH:mm:ss.fff',
         [Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal)
-    [pscustomobject]@{record=[string]$e.RecordId;version=$e.Version;computer=$e.MachineName;ticks=[string]$ticks;
+    [pscustomobject]@{record=[string]$record;version=$e.Version;computer=$e.MachineName;ticks=[string]$ticks;
         load_ticks=[string]$utc.UtcDateTime.ToFileTimeUtc();fields=$fields;
         xml_hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::Unicode.GetBytes($text))).ToLowerInvariant()}
 })

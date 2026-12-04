@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Maximum record numbers in saved Windows logs
+
+On 2026-12-04 KST, Windows 11 build 28000.3501 ran the previous and updated
+x64 Release readers against the same saved logs. Test copies carried new
+record numbers and recalculated chunk checksums. Unfiltered Windows enumeration
+confirmed the complete event XML for every copy, including each new number.
+At `18446744073709551615`, the preceding Sysmon selector returned
+`record_not_found` for a present event. Its reboot and WER selectors returned
+Windows error 15001. The new selector also read the ten sampled record numbers
+below the maximum, including values on either side of the signed 64-bit boundary.
+
+| Product command | Evidence from the controlled archives |
+| --- | --- |
+| `--capabilities --probe-etl --platform --driver-load-evtx` | Read the Sysmon event at the maximum ID, matched the independent reader's XML digest and native properties, and replayed the receipt. Its adjacent number was absent. Both original public receipts kept their published digests. |
+| `--crash-diagnose --compare-time --clock-history-from` | Read a two-record clock-change and reboot interval ending at the maximum. Selecting only the endpoint excluded the change. A request for 8,192 IDs kept both observations and marked the interval partial. A duplicate maximum left the reboot anchor ambiguous. |
+| `--wer-reports --restart-record` | Read the System and Application reports at the maximum in their respective logs. All three IDs from restart to report were present. With the interior record omitted, the reports still agreed and restart coverage was incomplete. An absent maximum returned `record_not_found` with Windows error 259. |
+
+The original System export yielded 4,020 consecutive records and one clock
+change. The adjacent boot regression covered 585 records and two OS starts.
+Of 87 Application WER records, 46 agreed with the selected System report and
+41 differed. The original restart-to-report interval held 16 records. On
+ordinary record numbers the four v3–v6 crash reports and both WER reports
+matched the previous build byte for byte. Windows PowerShell 5.1 and
+PowerShell 7 ran the four documented reboot examples at the maximum ID. These
+comparisons establish what the saved logs contain. Associating either archive
+with a particular dump, host or incident requires separate evidence.
+[Saved reboot commands](COMMAND_REFERENCE.md#compare-a-reboot-event-with-a-saved-dump) · [Saved WER commands](COMMAND_REFERENCE.md#compare-windows-error-reporting-records-across-saved-logs)
+
 ## Signed Windows event reader executions
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 ran its installed `wevtutil.exe`

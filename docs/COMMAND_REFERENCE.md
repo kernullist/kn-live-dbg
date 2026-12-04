@@ -4679,9 +4679,10 @@ use the record ID from that incident's evidence.
 $dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
 $log = Get-Item -LiteralPath '.\saved-system.evtx'
 $record = Get-WinEvent -FilterHashtable @{Path=$log.FullName; ProviderName='Microsoft-Windows-Kernel-Power'; Id=41} -MaxEvents 1 -ErrorAction Stop
+$recordId = [uint64]([xml]$record.ToXml()).Event.System.EventRecordID
 $dumpPin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
 $logPin = (Get-FileHash -LiteralPath $log.FullName -Algorithm SHA256).Hash
-$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $record.RecordId
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $recordId
 if ($LASTEXITCODE -eq 2) { throw 'Could not read the diagnosis output.' }
 $report = $json | ConvertFrom-Json
 $report.status
@@ -4706,7 +4707,7 @@ Append `--compare-time` to the saved Event 41 command to request
 record as in the preceding example.
 
 ```powershell
-$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $record.RecordId --compare-time
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $recordId --compare-time
 if ($LASTEXITCODE -eq 2) { throw 'Could not read the diagnosis output.' }
 $report = $json | ConvertFrom-Json
 if ($null -eq $report.reboot_timeline) { throw $report.status }
@@ -4729,8 +4730,8 @@ Kernel-Power event. Choose the first ID from the same saved EVTX. The example
 inspects up to the last 8,192 IDs using the dump, log, pins and record above.
 
 ```powershell
-$first = [Math]::Max([long]1, [long]$record.RecordId - 8191)
-$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $record.RecordId --compare-time --clock-history-from $first
+$first = if ($recordId -gt 8191) { $recordId - [uint64]8191 } else { [uint64]1 }
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $recordId --compare-time --clock-history-from $first
 if ($LASTEXITCODE -eq 2) { throw 'Could not read the diagnosis output.' }
 $report = $json | ConvertFrom-Json
 if ($null -eq $report.clock_history) { throw $report.status }
@@ -4755,7 +4756,7 @@ before Event 41. Windows writes the restart event during the following boot.
 [Microsoft's Event 41 guidance](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart)
 
 ```powershell
-$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $record.RecordId --compare-time --clock-history-from $first --boot-window
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --reboot-log $log.FullName --log-sha256 $logPin --record-id $recordId --compare-time --clock-history-from $first --boot-window
 if ($LASTEXITCODE -eq 2) { throw 'Could not read the diagnosis output.' }
 $report = $json | ConvertFrom-Json
 if ($null -eq $report.boot_window) { throw $report.status }
@@ -4781,7 +4782,11 @@ parameters and report ID in the System error report. [Windows reboot events](htt
 
 Set the two file paths and three selected record IDs in the environment
 variables below. Omit `--restart-record` and its argument to compare just
-the two WER records.
+the two WER records. The commands accept positive unsigned 64-bit record
+numbers through `18446744073709551615`. When using PowerShell, take the
+decimal `EventRecordID` from the event XML as in the reboot example.
+The .NET `RecordId` property displays the upper half of this range as
+negative numbers. [Maximum record number checks](VALIDATION.md#maximum-record-numbers-in-saved-windows-logs)
 
 ```powershell
 $systemLog = Get-Item -LiteralPath $env:KN_SYSTEM_EVTX -ErrorAction Stop

@@ -4,8 +4,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
+
+
+numbers = runpy.run_path(str(Path(__file__).with_name("evtx_record_fixture.py")))
 
 
 def digest(path):
@@ -155,13 +159,29 @@ def verify(exe, system, application, work):
     check(absent["application_log"]["report"]["status"] == "record_not_found" and absent["application_log"]["report"]["win32_error"] == 259
           and absent["report_pair"]["same_reported_stop"] is None,
           "missing record")
-    maximum = 2**64 - 1
-    utility = subprocess.run(["wevtutil.exe", "qe", application, "/lf:true", f"/q:*[System[EventRecordID={maximum}]]", "/f:xml"],
-                             capture_output=True, timeout=20)
-    check(not utility.stdout.strip(), "supply an archive without a maximum-width record")
-    wide = run(app_row={"id": maximum}, code=1)["application_log"]["report"]
-    check(wide["wer_record_id"] == str(maximum) and wide["status"] == ("event_query_failed" if utility.returncode else "record_not_found")
-          and wide["win32_error"] == (utility.returncode or 259), "maximum-width lookup preserves the native failure")
+    maximum = numbers["MAX_RECORD_ID"]
+    low_app = work / "one-application.evtx"
+    numbers["export_records"](application, low_app, [int(app["id"])])
+    high_app = work / "maximum-application.evtx"
+    numbers["numbered_copy"](low_app, high_app, [(int(app["id"]), maximum)])
+    missing = run(app_row={"id": maximum}, app_path=low_app, apin=digest(low_app), code=1)["application_log"]["report"]
+    check(missing["wer_record_id"] == str(maximum) and missing["status"] == "record_not_found" and
+          missing["win32_error"] == 259, "missing maximum record in a fully enumerated archive")
+    for interior in (True, False):
+        ids = [first, first + 1, last] if interior else [first, last]
+        new_ids = [maximum - 2, maximum - 1, maximum] if interior else [maximum - 2, maximum]
+        low_sys, high_sys = (work / f"{name}-{len(ids)}.evtx" for name in ("original", "maximum"))
+        numbers["export_records"](system, low_sys, ids)
+        numbers["numbered_copy"](low_sys, high_sys, list(zip(ids, new_ids)))
+        wide = run(app_row={"id": maximum}, report=maximum, anchor=maximum - 2, sys_path=high_sys, spin=digest(high_sys),
+                   app_path=high_app, apin=digest(high_app), code=0 if interior else 1)
+        check_row(wide["system_log"]["report"], dict(sys, id=str(maximum)))
+        check_row(wide["application_log"]["report"], dict(app, id=str(maximum)))
+        observed = wide["restart_interval"]
+        check_row(observed["restart"], dict(restart, id=str(maximum - 2)))
+        check(wide["report_pair"] == full["report_pair"] and observed["records_read"] == observed["classified_records"] == len(ids)
+              and observed["restart_report_corroborated"] == interior and
+              observed["coverage"] == (span["coverage"] if interior else lost["coverage"]), "complete and gapped maximum-ID WER intervals")
     shared = run(app_row=sys, app_path=system, apin=sys_pin, code=1)
     check(shared["report_pair"]["status"] == "shared_archive_input" and shared["application_log"]["report"]["status"] == "different_event_source",
           "same saved archive used for both channels")
@@ -181,7 +201,7 @@ def verify(exe, system, application, work):
         check(good.returncode == bad.returncode == 2 and digest(dropped) == gap_pin, "redirected inputs protected")
     check(sys_pin == digest(system) and app_pin == digest(application), "original archives preserved")
     print(f"{matched} matching and {len(rows['application']) - matched} contrary Application records. "
-          f"{span['records_read']} System records between selected endpoints, including both. Gap and alias controls passed.")
+          f"{span['records_read']} System records between selected endpoints, including both. Maximum-ID, gap and alias controls passed.")
 
 
 if __name__ == "__main__":
