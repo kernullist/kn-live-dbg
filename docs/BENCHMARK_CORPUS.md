@@ -1091,6 +1091,61 @@ and compare the two reports' `results_sha256`. The issuance signature covers
 this controller's submission. Delivery time and the identity of a person
 operating the controller require other evidence. [Validation of original submissions](VALIDATION.md#original-windows-event-submissions)
 
+## Count distinct Windows events
+
+Add `--unique-events` to a v4 archive replay to count how many original
+events raised an alert within each layer, partition and registered task.
+The ordinary `scopes` table counts registered case rows. In the additional
+`unique_event_metrics` table, selections from different EVTX exports or
+family labels can refer to the same event. The verifier joins them by the
+recorded computer, channel, original record number and creation FILETIME.
+One original evaluated under two tasks contributes once to each task.
+
+This example uses the signed submission and independent filing from the
+preceding section. For an ordinary v4 archive use `@base --unique-events`.
+For a signed repetition include the repeat's existing proof options.
+
+```powershell
+$report = & $python -B tools/evaluate-corpus.py @base @proof --submitted-results $filed $filedSha --unique-events | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid event replay inputs' }
+$units = $report.unique_event_metrics
+$units.scopes | Select-Object layer, partition, task, registered_case_rows, distinct_recorded_events, repeated_case_rows, unresolved_case_rows
+if ($units.scores_available) {
+    $units.scopes | Select-Object layer, partition, task,
+        @{Name='FalseAlerts'; Expression={$_.submitted.alerted_events_by_truth.negative}},
+        @{Name='ObservableNegatives'; Expression={$_.submitted.observable_events_by_truth.negative}},
+        @{Name='ConflictingEvents'; Expression={$_.submitted.consensus.outcomes.conflicting}}
+}
+```
+
+The numerator of `false_alerts_per_observable_negative_event` counts
+known-negative originals with at least one scored positive read. Its
+denominator counts known-negative originals with a scored positive,
+negative or evidence-backed abstention. Eight false-positive rows for one
+original therefore contribute one false alert. A later negative read of the
+same original leaves that alert in the numerator. The report also gives
+the counts of observable and alerted originals with positive or unknown
+source truth.
+
+The `consensus` table credits a binary decision when every registered row
+for the original has that scored outcome. Both binary outcomes on one
+original give `conflicting`. Other combinations, including a positive read
+followed by a missing attempt, give `incomplete`. End-to-end recall keeps
+all known-positive originals in its denominator. Observable-scope recall
+uses the observable positive originals. Precision uses positive consensus
+decisions with known truth. A zero denominator gives a null ratio value.
+If source truth differs between rows, including when one extent is
+unverified, the original enters the unknown-truth count.
+
+`submitted` uses the enclosing report's assessment basis. A signed
+repetition also supplies `fresh_reader` for the newly executed queries.
+Exit 1 retains incomplete evidence or disagreement. When partition
+verification, required host receipts or the supplied filing comparison
+fails, `scores_available` is false and the decision tables are null.
+Unresolved selectors remain visible as registered rows of unknown identity.
+An investigation-incident rate per host-hour or process-hour also requires
+incident linkage and measured observation time. [Validation of distinct events](VALIDATION.md#distinct-windows-event-counts)
+
 ## Verify a file against a publisher's release
 
 For a case with task `publisher-target-bytes-match` and unit `case`, the

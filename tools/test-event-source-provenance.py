@@ -155,6 +155,9 @@ def portable(root, fixtures):
     assert named["sources"][sha(a.read_bytes())]["reader_host_relation"] == "different_enrolled_hosts"
     incomplete = cli(cmd + ea, 1)
     assert not incomplete["scopes"] and not incomplete["event_reader_execution"]["scopes"]
+    units = cli(cmd + ea + ["--unique-events"], 1)["unique_event_metrics"]
+    assert not units["scores_available"] and not units["complete"]
+    assert all(s["submitted"] is None and s["fresh_reader"] is None for s in units["scopes"])
     assert incomplete["event_source_provenance"]["exports"]["b"] is None
     assert incomplete["event_source_provenance"]["sources"][sha(b.read_bytes())]["status"] == "missing_receipt"
     legacy = cli(base + old + enroll + ea + eb, 1)["event_source_provenance"]
@@ -385,7 +388,11 @@ def replay(root, plan, bundles, remote):
                            "--capture-nonce", challenge]
     document = root / "issued-results.json"
     cli(signed + ["--get-original", issued["results_sha256"], "--destination", document], 0)
-    issued_report = cli(signed + flags + exports + ["--submitted-results", document, sha(document.read_bytes())], status)
+    issued_report = cli(signed + flags + exports + ["--submitted-results", document, sha(document.read_bytes()), "--unique-events"], status)
+    units = issued_report["unique_event_metrics"]
+    assert units["scores_available"] and units["complete"] == qualified
+    assert sum(s["distinct_recorded_events"] for s in units["scopes"]) == 2
+    assert sum(s["submitted"]["source_truth"]["unknown"] for s in units["scopes"]) == 2 - typed
     assert issued_report["historical_submission_execution_authenticated"] and issued_report["event_source_provenance"]["complete"]
     assert issued_report["event_submission"]["confirmed_processes"] == 2 and issued_report["event_submission"]["bound_binary_decisions"] == typed
     assert all(s["reader_host_relation"] == relation for s in issued_report["event_source_provenance"]["sources"].values())

@@ -1267,7 +1267,7 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.windows_event_channel_export.v1", "kn.windows_event_reader_execution.v2",
                                          "kn.windows_event_host_plan.v2", "kn.windows_event_channel_export.v2",
                                          "kn.windows_event_submission.v1", "kn.benchmark_event_submission_capture.v1",
-                                         "kn.benchmark_event_submission_report.v1",
+                                         "kn.benchmark_event_submission_report.v1", "kn.benchmark_unique_events.v1",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)

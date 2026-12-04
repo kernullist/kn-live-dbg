@@ -7,6 +7,28 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Distinct Windows event counts
+
+On 2026-12-04 KST, replay of a signed Windows 11 Security submission
+identified 256 distinct originals. Independent `Get-WinEvent` enumeration
+agreed on all 256 identities and on the registered event-type verdicts.
+Nine originals matched the rule, 247 did not, and the reader raised zero
+false alerts among those 247 observable negatives. Two genuine System
+events from separate archives shared record number 136. Under one task in
+one partition they counted as two originals. [Replay and denominators](BENCHMARK_CORPUS.md#count-distinct-windows-events)
+
+A signed test reader that misread a single Sysmon record produced eight
+false-positive rows across two family labels. They counted as one alerted
+original. In a separate run, a Windows EVTX re-export of that record had
+different file bytes. Opposing readouts produced one disputed original and
+one observed false alert. Making a required export receipt unavailable
+withheld both the submitted and fresh-reader event scores. Changing one
+microsecond in a separately filed submission withheld its event scores.
+Twelve archive reports matched the preceding revision byte for byte, with
+the same exit codes, when the event-count option was omitted. These tests measure
+recorded event types. Incident linkage and observation time for a
+workload-wide alert rate still require separate measurements.
+
 ## Original Windows event submissions
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 issued a new signed submission

@@ -40,11 +40,12 @@ def registration(root, selected, program, *, shared=False, omit=()):
 def fixture_submission(root, cohort, image, xml, key, name, outcomes, edit=None):
     body, objects = reader["make_control"](cohort, xml, image)
     binary = sha(image.read_bytes())
+    stdout = {(q["artifact_sha256"], q["windows_event_record_id"]): q["attempt"]["stdout"]["original_sha256"] for q in body["queries"]}
     results = dict(schema="kn.benchmark_results.v1", corpus_sha256=cohort.plan, run_id=cohort.results["run_id"],
                    tool=dict(name="wevtutil", version=binary, binary_sha256=binary, config_sha256=sha(reader["CONFIG"])),
                    assessments=[dict(case_id=c["id"], artifact_sha256=c["artifact_sha256"], holes_sha256=c["holes_sha256"],
-                                     outcome=outcome, evidence_sha256=sha(raw), elapsed_us=9)
-                                for c, raw, outcome in zip(cohort.corpus["cases"], xml, outcomes, strict=True)])
+                                     outcome=outcome, evidence_sha256=stdout[c["artifact_sha256"], c["windows_event_record_id"]], elapsed_us=9)
+                                for c, outcome in zip(cohort.corpus["cases"], outcomes, strict=True)])
     if edit:
         edit(results)
     raw = canonical(results)

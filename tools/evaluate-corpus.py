@@ -439,6 +439,8 @@ def retained_command(args, protected):
         corpus, results = decode_document(corpus_raw), decode_document(results_raw)
         cases = validate_corpus(corpus)
         event_cohort = corpus["schema"] in EVENT_CORPORA
+        if args.unique_events:
+            require(corpus["schema"] == EVENT_TYPE_CORPUS, "--unique-events requires a v4 event type corpus")
         require(not (event_cohort and args.trusted_root_sha256), "publisher file verification requires a file corpus")
         assessments = validate_results(results, corpus_pin, cases)
         tool = results["tool"]
@@ -520,6 +522,7 @@ def retained_command(args, protected):
                 status = int(not split_verified)
                 if with_types:
                     from event_type_adjudication import adjudicate
+                    measured = None
                     cases, scored, complete = adjudicate(report, stream, originals, cases, assessments, decode_document,
                                                          reader_output=(run_stream, run_blobs) if args.event_submission else None)
                     if args.event_submission:
@@ -543,6 +546,11 @@ def retained_command(args, protected):
                     if args.native_event_run and not args.event_submission:
                         report["event_reader_execution"]["scopes"] = (comparison_scopes(cases, measured,
                             "registered_groups_are_not_independently_validated_samples") if split_verified else [])
+                    if args.unique_events:
+                        from unique_event_metrics import measure
+                        units = measure(cases, check["cases"], split_verified, scored, measured, SCOPE_FIELDS, ratio)
+                        report["unique_event_metrics"] = units
+                        complete = complete and units["complete"]
                     if not complete:
                         status = 1
             report["scopes"] = comparison_scopes(cases, scored) if split_verified else []
@@ -567,7 +575,7 @@ def main():
                      "--collector-key-sha256", "--capture-nonce", "--observer-key-sha256", "--native-event-capture",
                      "--native-event-run", "--native-signing-key", "--native-key-sha256", "--native-reader-sha256", "--native-timeout-ms",
                      "--event-host-plan", "--export-event-source", "--open-event-export", "--event-source-slot", "--event-export",
-                     "--event-submission", "--submitted-results")
+                     "--event-submission", "--submitted-results", "--unique-events")
     archived = any(arg.startswith("--") and any(flag.startswith(arg.split("=", 1)[0]) for flag in archive_flags)
                    for arg in sys.argv[1:])
     imported = any(arg.startswith("--c") and "--corpus".startswith(arg.split("=", 1)[0]) for arg in sys.argv[1:])
@@ -621,6 +629,7 @@ def main():
     native.add_argument("--native-event-capture", type=Path, metavar="NEW_RUN", help="capture signed system wevtutil queries on retained EVTX")
     native.add_argument("--native-event-run", nargs=2, metavar=("RUN", "SHA256"), help="verify a captured event reader run and its original output")
     parser.add_argument("--event-submission", action="store_true", help="produce or verify the original submission from a registration with no assessments")
+    parser.add_argument("--unique-events", action="store_true", help="count alerts and agreement per distinct recorded event and task during v4 archive replay")
     parser.add_argument("--submitted-results", nargs=2, metavar=("JSON", "SHA256"),
                         help="compare an independently retained result document with the signed original submission")
     parser.add_argument("--native-reader-sha256", help="expected SHA-256 of the installed system wevtutil.exe")
@@ -638,6 +647,8 @@ def main():
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
+    if args.unique_events and (not args.archive_corpus or args.native_event_capture or args.get_original is not None):
+        parser.error("--unique-events requires --archive-corpus report replay")
     if args.event_submission and not (args.native_event_capture or args.native_event_run):
         parser.error("--event-submission requires --native-event-capture or --native-event-run")
     if args.submitted_results and not (args.event_submission and args.native_event_run and args.get_original is None):
