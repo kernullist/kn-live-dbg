@@ -7811,6 +7811,35 @@ can keep unload pending while the driver owns a registration. Both optional
 MSVC AddressSanitizer runs stopped during Windows interceptor initialization
 before the first test case.
 
+## Native HTTPS and MCP receipt recovery
+
+On 2026-12-07 KST, a disposable Windows Server 2025 x64 machine ran
+the Release console built from `965ffa0`. HTTP.sys had an exact binding
+for `127.0.0.1` with legacy TLS disabled. An independent client
+negotiated TLS 1.3 and compared the peer certificate byte for byte with
+the one issued for that address. With the binding absent, or with legacy
+TLS allowed on the exact binding, the listener exited before creating
+its journal. The console SHA-256 was
+`09a8b90c9fb63df88ce5800a435246636566f0155f553ec3b9a589498785d6ca`.
+[Windows native TLS run](https://github.com/kernullist/kn-live-dbg/actions/runs/47801949935)
+
+Two clients initialized separate sessions with their assigned bearers.
+The first queried synthetic retained timeline data and read its
+`succeeded` receipt with scope `https_observe_source`. The second
+received `not_retained` for the same operation ID. After a graceful
+restart under the same Windows account and journal unlock, both clients
+opened fresh sessions. The first saw `recovered: true` and the second
+again received `not_retained`. An unknown bearer, plain HTTP, an
+unexpected Host and a browser Origin were rejected.
+[Native listener test](../tools/test-mcp-observe-tls.py)
+
+The clients trusted the fixture CA through a separate certificate file.
+Cleanup verified removal of the HTTP.sys binding, the two test
+certificates from the machine's personal store, the test directory and
+the console process. The fixture CA was absent from trusted roots.
+The client, journal and server all ran on one VM. Cross-host access and
+recovery remain unverified. [HTTPS client setup](MCP_SETUP.md#connect-a-retained-evidence-client-over-https)
+
 ## Separate MCP evidence and operation access, 2026-11-18
 
 Windows x64 build 28000.3501 ran Release binary SHA-256

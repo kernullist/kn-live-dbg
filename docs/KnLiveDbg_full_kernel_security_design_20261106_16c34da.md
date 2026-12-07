@@ -1179,7 +1179,9 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 ### 19.6. 암호화된 원격 전송과 작업 결과
 
-현재 MCP의 operation ledger는 실제 개선이다. 그러나 256개 memory-only metadata, shared password/session, payload 미보존, restart 소멸, no-TLS라는 범위가 남아 있다. [R19]
+설계 기준 커밋 `16c34da`의 MCP는 한 세션의 공유 암호를 사용했다. 작업 메타데이터를 메모리에 최대 256개 보관했고, 재시작하면 기록이 사라졌다. 이 버전의 전송은 평문 HTTP였고 작업 원문을 보존하지 않았다. [R19]
+
+2026-12-07(KST)에는 Windows Server 2025의 루프백에서 보관 증거 조회용 MCP 리스너에 TLS 1.3으로 연결했다. 한 클라이언트가 조회를 마친 뒤 리스너를 재시작하고 같은 자격으로 새 세션을 열자 완료 영수증을 복구했다. 다른 클라이언트는 재시작 전후 모두 같은 작업 ID에 대해 `not_retained`를 받았다. 다른 호스트에서의 접속과 복구는 별도 검증이 필요하다. [네이티브 HTTPS와 영수증 복구](VALIDATION.md#native-https-and-mcp-receipt-recovery)
 
 제안은 local named pipe/stdio와 인증된 TLS remote를 분리하고, 원격 principal별로 target session·operation·evidence 접근 범위를 지정하는 것이다. explicit LAN 사용성을 유지하더라도 평문으로 자동 downgrade하지 않는다. 역할은 조사 read, collect, export, lab mutation으로 나눈다.
 
