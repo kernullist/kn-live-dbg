@@ -92,6 +92,12 @@ pairs. In the other two, the scanner exited during the reader's three
 rounds. The retained reports identified one and two live rounds.
 [Covered-volume verification, first attempt](https://github.com/kernullist/kn-live-dbg/actions/runs/47741229210/attempts/1)
 
+An independent repeat of that commit verified all four exclusions on
+the runner's temporary folders. Its covered volume completed two of two
+pairs with 48 archives and 4,608 loose CSV files per arm. Six rounds
+covered 0.3109191 client process-seconds with zero investigations. The
+interrupted scanner produced event 1002. [Second attempt](https://github.com/kernullist/kn-live-dbg/actions/runs/47741229210/attempts/2)
+
 Two further Windows Server schedules matched two of three pairs and
 three of three pairs with the original event trigger. In the incomplete
 arm, the provider start reached the controller about 1.11 s into a
@@ -104,6 +110,26 @@ appeared 0.073 to 0.373 s after launch. The provider start became visible
 folder started both readers on confirmed read progress. Two of two pairs
 qualified, all six rounds fell within the source scans and no
 investigations were recorded over 0.3197871 client process-seconds.
+Another four-pair v3 study used 16 archives per arm and matched two
+pairs. One excluded observer lost its client before the third round.
+The other observed three live rounds, but its controller interval
+extended 69 ms past the provider finish. Replay preserved both reports.
+
+The first Windows Server run of `371b09e` completed four covered scans
+with 64 archives and 6,144 loose CSV files per arm. Both observers
+started on service read progress. The first launch was requested 56 ms
+into a 14.97 s scan. Its native reader found the client had exited and
+recorded zero live rounds. The other reader completed all three rounds
+inside its scan. One of two pairs qualified.
+[Covered-volume run with read-progress admission](https://github.com/kernullist/kn-live-dbg/actions/runs/47744212970/attempts/1)
+
+A second run of the same commit confirmed four excluded scans with zero
+matched pairs. All four scans on the covered volume completed and both
+pairs qualified. Both observers started on service reads and completed
+six rounds in total over 0.3115274 client process-seconds, with zero
+investigations. The median scan-duration difference was +82.002 ms.
+The service reported event 1002 for the separate interrupted scan.
+[Covered-volume repeat](https://github.com/kernullist/kn-live-dbg/actions/runs/47744212970/attempts/2)
 
 ## Paired Freedoom timedemo cost
 
