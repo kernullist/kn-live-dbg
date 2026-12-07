@@ -390,8 +390,9 @@ seconds and recorded 3,594.7669934 verified process-seconds with zero
 linked investigations. The original timestamps put 63 checks fully
 inside 29 map intervals. The last interval, MAP10 to MAP22, contained
 none. The study therefore retained **0 of 1 pairs** for the cost
-comparison and reported no elapsed-time difference or paired incident
-rate. These scripted runs on a shared host did not measure input or
+comparison. The observed game also failed its coverage requirement, so
+the investigation rate had no eligible exposure. These scripted runs on
+a shared host did not measure input or
 display latency, or the cost of a driver-wide hunt.
 
 The baseline checkpoint replayed identically twice while the second
@@ -401,6 +402,58 @@ collector had exited at final verification. Two recovery attempts found
 zero registered graphics sessions. The final study SHA-256 was
 `27939ec4809a6812e39cb3291f90a577ede7b4d179181274edd880b16a08f49e`.
 [Registered rotation procedure](BENCHMARK_CORPUS.md#compare-an-image-path-hunt-across-successive-freedoom-maps)
+
+### One-hour confirmation with 59-second sampling
+
+A separately registered pair on the same Windows 11 host put the
+observed game first. Both games followed the same four-map sequence
+with the software renderer. The plan registered 30 intervals, 64 native
+reads in the observed game and a 59-second pause between reads.
+The plan SHA-256 was
+`e4a1b4f25aaa2194b5c5ac03a4b8a3e31f6a7eed65aca4103824040b4c97ebb0`.
+[Capture parameters and one-hour criteria](BENCHMARK_CORPUS.md#compare-an-image-path-hunt-across-successive-freedoom-maps)
+
+Both games reached 31 map entries and the pair met the registered timing
+and coverage criteria. Two independent observers followed each game from
+its first entry. One bracketed the log lines using QPC. The other also
+read the Windows clock that excludes time asleep. The table rounds the
+elapsed bounds outward and the independent minima down.
+
+| Game, in run order | First to last entry (s) | Independent QPC minimum (s) | Awake time minimum (s) | Game user CPU (s) | Game kernel CPU (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Image-path hunt enabled | 3,806.842–3,806.908 | 3,806.631 | 3,806.286 | 87.59375 | 4.84375 |
+| Baseline | 3,782.970–3,783.037 | 3,782.542 | 3,780.626 | 89.265625 | 3.984375 |
+
+In this pair the observed game took **23.805–23.937 seconds longer**
+from the first entry to the last. It used 1.671875 seconds less user CPU
+and 0.859375 seconds more kernel CPU. The two games recorded the same I/O
+operation and byte counts over that span. These measurements cover one scripted
+pair on a shared host. Interactive input, frame presentation and
+driver-wide collection require separate measurements.
+
+All 64 reads fell fully inside the 30 observed intervals. Each interval
+contained one to three reads. The reader held the same process generation
+for 3,721.1180117 verified process-seconds, including the pauses. Summing
+the 64 acquisition windows from their QPC brackets gave 44.014–44.046 ms.
+The native record contained zero linked investigations. The rate for this
+game was 0 per observed process-hour. The record replayed while the game
+was still alive, after its 30th map entry.
+
+The first checkpoint replayed identically twice while the baseline
+game was running. It already contained the observed exposure and count.
+The paired cost was still unavailable. Five checks on disposable copies
+rejected a wrong checkpoint digest, a native record, receipt or arm from
+the preceding study, and a missing receipt. Restoring the original bytes
+reproduced the checkpoint output.
+
+The replayer from the registered source revision `965ffa04` reproduced
+the final report and the live checkpoint byte for byte. Substituting the
+preceding study's baseline on a copy caused full replay to reject the
+pair. The original observed checkpoint still replayed. Separate process
+handles agreed on terminal CPU, I/O and peak working set for both games
+and the reader. Both games, the reader and the collector had exited.
+Two recovery passes found zero registered graphics sessions. The final
+study SHA-256 was `582342c77daf64cdb9435ec7f5af61060cb139be1fb0b24460cfc4248c0ec71b`.
 
 ## Private CLR declarations during an image-path hunt
 

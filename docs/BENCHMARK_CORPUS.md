@@ -1628,6 +1628,15 @@ first. For a headless process-cost study, use `--renderer dummy` and omit
 both graphics decoder arguments and `--window-ms` from capture. Replay
 of that study needs only its directory and original digest.
 
+The one-hour confirmation used `--renderer dummy --pairs 1 --map-intervals 30
+--rounds 64 --pause-ms 59000 --timeout-ms 4400000` with a new study
+directory and checkpoint log. It required the lower elapsed bound between
+the first and last entries to reach 3,600 seconds in each game, plus at
+least 3,600 verified process-seconds in the observed game. Check those
+durations from the original clocks. Map transitions vary, so also check
+which whole reads fall inside each registered interval.
+[One-hour confirmation](VALIDATION.md#one-hour-confirmation-with-59-second-sampling)
+
 Replay brackets each complete map-entry line in the game's original
 diagnostic between two performance-counter reads. It checks that each
 snapshot came from the same live game generation and reconciles it with
