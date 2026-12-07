@@ -4433,6 +4433,17 @@ the private-store suite passed 787. The Release console SHA-256 was
 `15fd0b45b0ceb2978ac11fb226d5bbe5bfd329ecfa27ccd65bf76cd35c2292dd`.
 [Windows certificate, proxy and provider tests](https://github.com/kernullist/kn-live-dbg/actions/runs/47797777478)
 
+Windows 11 build 28000.3501 repeated the HTTP comparison with synthetic
+credentials. The receiver at `127.0.0.1` saw both the completion and the
+catalog refresh from each build. Using `localhost`, it saw both requests
+from the preceding build and zero from the updated one. The updated build
+also delivered both requests to `[::1]` and rejected URLs containing a
+user name and password before sending a request. Status and preview both
+showed the default HTTPS address and model for `cloud`, `cheap`,
+`deepseek` and `chatgpt`. The local test executable SHA-256 values were
+`7c7aef069366900ce807758e178fe22bb0be68cb01704923e82326de22000a91`
+(preceding) and `d5dc0175428e7b362b0930f7a5865d968e34a3c4e2ffe847f74fa8ec71b0e09f` (updated).
+
 ## Minimized IRP disclosure on 2026-11-23
 
 The preceding x64 Release CLI (`7d3fd43cffdf`) replayed an owned pending IRP

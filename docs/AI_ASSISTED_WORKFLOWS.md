@@ -17,13 +17,13 @@ ai test
 ai save
 ```
 
-| Preset | Configured transport | Code default |
+| Preset | Default connection | Default model |
 | --- | --- | --- |
-| `cloud` | OpenRouter HTTP | `anthropic/claude-opus-5` |
-| `cheap` | OpenRouter HTTP | `openai/gpt-oss-120b` |
-| `deepseek` | DeepSeek HTTP | `deepseek-chat` |
+| `cloud` | OpenRouter over HTTPS | `anthropic/claude-opus-5` |
+| `cheap` | OpenRouter over HTTPS | `openai/gpt-oss-120b` |
+| `deepseek` | DeepSeek over HTTPS | `deepseek-chat` |
 | `private` | External Codex CLI process | CLI configuration/default |
-| `chatgpt` | Codex OAuth HTTP | `gpt-5.5` |
+| `chatgpt` | Codex subscription over HTTPS with OAuth | `gpt-5.5` |
 | `off` | Disabled | None |
 
 These are defaults in this source version, not a current model-availability or
@@ -61,6 +61,7 @@ invalid URL and omit query and fragment values from displayed URLs.
 Codex subscription authentication
 can also contact its HTTPS token endpoint when the configured completion
 URL passes this check. Evidence-transfer previews show both routes.
+[Provider routing checks on Windows](VALIDATION.md#https-for-ai-provider-requests)
 
 Older versions saved an `offline` selection as
 `local-only`. To adopt the stronger policy on an existing installation, set
