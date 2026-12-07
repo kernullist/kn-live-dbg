@@ -1416,7 +1416,11 @@ v3 계획에서는 검사 클라이언트가 열린 뒤 같은 Defender 서비�
 
 T30의 정상 게임 비교는 Freedoom Phase 2의 같은 두 플레이어 데모를 소프트웨어 렌더러로 반복 재생한다. 기준 실행과 이미지 경로 헌트를 켠 실행의 순서를 번갈아 배치한다. 각 실행에서 원본의 5,444틱을 완주했는지 확인하고, 헌트가 렌더링 시작 뒤 게임 종료 전에 끝났음을 확인한 쌍에서 게임의 소요 시간·CPU·작업 집합·I/O 차이를 구한다. 판독기의 비용과 실제 관측 시간도 따로 기록한다. 장시간 대화형 플레이와 화면 갱신 지연은 후속 측정 범위다. [실행 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo) · [검증 결과](VALIDATION.md#paired-freedoom-timedemo-cost)
 
-정상 속도 재생에서는 게임이 렌더링을 보고한 뒤에도 해당 프로세스가 살아 있는 구간을 정한다. 프레임 제출은 프로세스 ID·스왑 체인·원시 QPC로 Windows 원본 이벤트와 대조하고, 같은 스왑 체인에서 양쪽 제출이 모두 구간 안에 있는 간격을 집계한다. Windows Server의 Direct3D 11 재생에서는 10초 동안 제출 간격 349개를 확인했다. 같은 데모의 SDL 더미 렌더러에서는 DXGI·D3D9 제출 이벤트가 관측되지 않아 간격을 산출할 수 없었다. 화면 표시 시각과 헌트의 영향은 각각 별도의 근거가 필요하다. [프레임 제출 원본과 대조군](VALIDATION.md#frame-submissions-during-paced-freedoom-playback)
+정상 속도 재생에서는 게임이 렌더링을 보고한 뒤에도 해당 프로세스가 살아 있는 구간을 정한다. 프레임 제출은 프로세스 ID·스왑 체인·원시 QPC로 Windows 원본 이벤트와 대조하고, 같은 스왑 체인에서 양쪽 제출이 모두 구간 안에 있는 간격을 집계한다. Windows Server의 예비 재생에서는 10초 동안 제출 간격 349개를 확인했다. 같은 데모의 SDL 더미 렌더러에서는 DXGI·D3D9 제출 이벤트가 관측되지 않아 간격을 산출할 수 없었다. [프레임 제출 원본과 대조군](VALIDATION.md#frame-submissions-during-paced-freedoom-playback)
+
+T30의 짝비교는 같은 데모에서 헌트를 켠 실행과 끈 실행의 순서를 번갈아 배치한다. SDL이 실제 선택한 렌더러를 게임 로그에서 확인하고, ETL의 시작·종료 표식 사이에 고정한 구간에서 프레임을 대조한다. 관측 실행은 같은 게임 세대에 대한 네이티브 판독기가 구간 안에서 끝나야 한다. 표시 지연은 PresentMon이 해당 프레임에 연결한 시각이 Windows 원본 VSync·HSync 이벤트 한 건과 일치할 때 집계한다. 두 지표의 유효 쌍 수를 따로 기록하고 표본이 없으면 값을 비운다. [수집과 재생 방법](BENCHMARK_CORPUS.md#compare-paced-freedoom-frames-with-and-without-an-image-path-hunt) · [관측 결과](VALIDATION.md#paired-image-path-hunts-during-paced-freedoom)
+
+2026-12-07 Windows Server 2025의 Direct3D 11 비교에서는 등록한 2쌍 모두에서 제출 간격을 얻었다. 네 실행의 15초 구간에서 총 2,096개 간격을 대조했고, 헌트를 켠 경우와 끈 경우의 중앙값 차이는 두 쌍의 중앙값으로 +0.043475ms였다. 표시 시각이 확인된 쌍은 0/2였다. 실제 모니터에서의 표시 지연과 장시간 대화형 플레이는 후속 측정 범위다.
 
 dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으로 비교한다. live 도구는 완전히 같은 순간을 읽을 수 없으므로 재현 가능한 소유 workload나 고정 VM checkpoint·시나리오를 반복하고 그 비동시성 한계를 기록한다.
 

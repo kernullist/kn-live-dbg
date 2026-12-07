@@ -28,6 +28,7 @@ on:
           - etl-driver-metadata
           - event-partitions
           - hunt-process-burden
+          - game-frames
 
 permissions:
   contents: read
@@ -172,6 +173,44 @@ jobs:
           & $msbuild user/KnLiveDbg.vcxproj /nologo /v:quiet /clp:ErrorsOnly /m:4 /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$($PWD.Path)/"
           exit $LASTEXITCODE
 
+      - name: Build the independent graphics event reader
+        if: inputs.workload == 'game-frames'
+        shell: cmd
+        run: |
+          call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /W4 /WX /EHsc /O2 /Fe:"%RUNNER_TEMP%\game-frame-source.exe" /Fo:"%RUNNER_TEMP%\game-frame-source.obj" tools\game-frame-source.cpp /link advapi32.lib tdh.lib
+
+      - name: Check graphics clocks against six published reference traces
+        if: inputs.workload == 'game-frames'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gold = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'graphics-gold')
+          $base = 'https://raw.githubusercontent.com/GameTechDev/PresentMon/95d0312ab564d89f4b98278a3501ba347259f6cb/Tests/Gold'
+          foreach ($case in 0..5) {
+            foreach ($file in @("test_case_${case}.etl", "test_case_${case}_v1.csv")) {
+              Invoke-WebRequest "$base/$file" -OutFile (Join-Path $gold.FullName $file)
+            }
+          }
+          python -I -B tools/test-game-frame-sources.py --source-reader "$env:RUNNER_TEMP\game-frame-source.exe" --gold $gold.FullName
+          exit $LASTEXITCODE
+
+      - name: Compare submitted and displayed frames during paced Freedoom playback
+        if: inputs.workload == 'game-frames'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'frame-inputs')
+          $engine = 'crispy-doom-7.2.0-win64.zip'
+          $game = 'freedoom-0.13.0.zip'
+          $decoder = Join-Path $assets.FullName 'PresentMon-2.6.1-x64.exe'
+          Invoke-WebRequest "https://github.com/fabiangreffrath/crispy-doom/releases/download/crispy-doom-7.2/$engine" -OutFile (Join-Path $assets.FullName $engine)
+          Invoke-WebRequest "https://github.com/freedoom/freedoom/releases/download/v0.13.0/$game" -OutFile (Join-Path $assets.FullName $game)
+          Invoke-WebRequest 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe' -OutFile $decoder
+          python -I -B tools/test-hunt-game-frames.py --exe x64/Release/KnLiveDbg.exe --assets $assets.FullName --source-reader "$env:RUNNER_TEMP\game-frame-source.exe" --presentmon $decoder
+          exit $LASTEXITCODE
+
       - name: Check hunt findings against observed process lifetimes
         if: inputs.workload == 'hunt-process-burden'
         shell: pwsh
@@ -238,7 +277,7 @@ jobs:
           }
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
+        if: inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -247,7 +286,7 @@ jobs:
           exit /b %errorlevel%
 
       - name: Build the locked Microsoft TraceEvent switch reader
-        if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql'
+        if: inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'

@@ -219,6 +219,61 @@ investigations. The attempt to start a file-backed ETW session returned
 Windows error 5 before provider registration. Frame timings for this
 observed game remain unavailable.
 
+## Paired image-path hunts during paced Freedoom
+
+On 2026-12-07 KST, Windows Server 2025 played four complete MAP10 demos.
+SDL reported `direct3d11` in all four game logs. The renderer diagnostic
+appeared 100.43–100.60 s after launch. Each subsequent 15-second window
+contained 525 verified submissions on one swap chain and 524 consecutive
+intervals. Across all four windows the Windows reader and PresentMon
+matched 2,100 submissions, with zero unmatched starts or inconsistent
+intervals. The image-path reader completed six rounds across its two
+games, recorded 4.0035354 process-seconds and linked zero investigations.
+[Counterbalanced Windows Server run](https://github.com/kernullist/kn-live-dbg/actions/runs/47754700193)
+
+| Pair and playback order | Baseline median / p95 (ms) | Hunt median / p95 (ms) | Hunt minus baseline median / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 1, hunt then baseline | 28.65480 / 30.1300 | 28.68925 / 30.4213 | +0.03445 / +0.2913 |
+| 2, baseline then hunt | 28.63620 / 30.1346 | 28.68870 / 30.0013 | +0.05250 / −0.1333 |
+
+The median paired difference was +0.043475 ms for the submission median
+and +0.0790 ms for its p95. Neither pair yielded a display-sync delay.
+The display pass reported no display time for any of the 2,100
+submissions, so replay returned exit 1 with both submission comparisons
+available. These two pairs cover one paced demo and one virtual runner.
+
+The same job retained both game launches at a 75 ms deadline. In a
+separate software-rendered pair, the three-round reader finished after
+the registered 250 ms window and the comparison remained unavailable.
+Terminating the collector while the game and reader were live ended both
+actors and the worker stopped its ETW session. Terminating the worker as
+well left an orphan that the recovery command closed. A second recovery
+confirmed absence. An earlier implementation had mistaken a retained
+handle to an exited collector for a live process.
+[Earlier recovery failure](https://github.com/kernullist/kn-live-dbg/actions/runs/47753448195) · [Final recovery and failure controls](https://github.com/kernullist/kn-live-dbg/actions/runs/47754700193)
+
+On 2026-12-07 KST the x64 native reader processed six original Intel
+graphics traces. Among 1,486 v1 reference rows, it verified 1,387
+successful graphics calls and left 99 unmatched. Within the 1,387
+verified calls, the published display delay landed on 1,233 original
+VSync events, 17 HSync events and 38 flip events. The reference marked
+99 of the verified calls dropped. The 1,250 sync events supplied the
+display-delay distribution. Controlled changes to the clock, markers,
+frame duration, adjacent submission, endpoint multiplicity and window
+boundary withdrew the affected samples.
+[Pinned traces and reference CSVs](https://github.com/GameTechDev/PresentMon/tree/95d0312ab564d89f4b98278a3501ba347259f6cb/Tests/Gold)
+
+The two production PresentMon passes also ran offline on these originals.
+For one reference process in case 2 they matched 54 VSyncs, two flips
+and one dropped frame. For a process in case 3 they matched one VSync
+and 17 HSyncs. These checks exercise display timing on traces with a
+recorded sync endpoint.
+[Reproduce the decoder checks](BENCHMARK_CORPUS.md#compare-paced-freedoom-frames-with-and-without-an-image-path-hunt)
+
+A Windows 11 account without graphics-session access received Win32
+error 5 on all four registered arms before any game launched. Replay
+retained both pairs, with zero measured pairs and null timing deltas.
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and

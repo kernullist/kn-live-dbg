@@ -4361,6 +4361,14 @@ Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.
 [Capture and replay a game comparison](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
 
+For normal-speed playback, `tools/measure-hunt-game-frames.py capture`
+compares the same Direct3D 11 demo with the image-path reader enabled
+and disabled. Its `replay` command checks original graphics events
+and reports separate pair counts for application submission intervals
+and OS display-sync delays. Its `recover` command closes an orphaned
+study session using the original plan digest.
+[Capture, replay and recover a paced frame study](BENCHMARK_CORPUS.md#compare-paced-freedoom-frames-with-and-without-an-image-path-hunt)
+
 The Defender benchmark starts an ordinary custom scan and queries its
 `MpCmdRun.exe` client. It compares the reader's interval with the
 service's original scan events and measures the engine through Windows

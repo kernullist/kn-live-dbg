@@ -1492,6 +1492,109 @@ Capture exits 0 when the study is sealed. Replay exits 0 for a fully
 matched schedule, 1 for an incomplete comparison and 2 for invalid evidence.
 [Measured costs and limits](VALIDATION.md#paired-freedoom-timedemo-cost)
 
+## Compare paced Freedoom frames with and without an image-path hunt
+
+The Windows x64 collector plays Crispy Doom's built-in Freedoom Phase 2
+DEMO2 at normal speed. A pair uses the same demo, renderer and window
+length. Each game gets fresh configuration and runs to exit. Only the
+observed arm runs the image-path reader. The plan fixes the order before
+the first game starts and reverses it on each successive pair. The
+default two pairs take about eleven minutes of playback.
+
+Use the two ZIP files from the preceding timedemo procedure and the x64
+console executable from PresentMon 2.6.1. Run the following in a PowerShell
+with the x64 Visual C++ build environment loaded. The collector verifies
+the original ZIP files and PresentMon digest. Save both receipt digests
+separately from the private study directory.
+[Game ZIPs and digests](#measure-image-path-hunt-cost-during-a-freedoom-timedemo) · [PresentMon 2.6.1 release](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1)
+
+```powershell
+$exe = 'x64/Release/KnLiveDbg.exe'
+$assets = 'C:\bench\game-inputs'
+$pm = Join-Path $assets 'PresentMon-2.6.1-x64.exe'
+if (!(Test-Path -LiteralPath $pm)) {
+    gh release download v2.6.1 --repo GameTechDev/PresentMon --pattern PresentMon-2.6.1-x64.exe --dir $assets
+    if ($LASTEXITCODE) { throw 'PresentMon download failed' }
+}
+$source = Join-Path $assets 'game-frame-source.exe'
+$obj = Join-Path $assets 'game-frame-source.obj'
+cl /nologo /std:c++17 /W4 /WX /EHsc /O2 "/Fe:$source" "/Fo:$obj" tools/game-frame-source.cpp /link advapi32.lib tdh.lib
+if ($LASTEXITCODE) { throw 'Graphics source reader build failed' }
+$study = Join-Path $env:TEMP ('KnFrames-' + [guid]::NewGuid().ToString('N'))
+$frames = @('--source-reader', $source, '--presentmon', $pm, '--directory', $study)
+$capture = python -I -B tools/measure-hunt-game-frames.py capture @frames --exe $exe --assets $assets --pairs 2 --rounds 3 --pause-ms 1000 --window-ms 15000 --timeout-ms 210000 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Frame study capture failed' }
+python -I -B tools/measure-hunt-game-frames.py replay @frames --sha256 $capture.study_sha256
+```
+
+Each arm requests its own Windows graphics ETW session before launching
+the game. A denied session leaves that arm in the registered count.
+The collector waits for MAP10 and the game's wall-segment diagnostic,
+enables the presentation providers and allows one second of warm-up.
+The first QPC sample after the opening ETW marker starts the fixed window.
+The collector witnesses the game still running across both markers,
+allows half a second for trailing events and then stops its session.
+For an observed arm the reader, all registered rounds and its live-game
+exit witness must fit inside the same window. Frame statistics cover the
+whole window. The hunt's verified exposure is the time its native rounds
+actually observed the game generation. Replay checks the renderer
+that SDL recorded, the game and reader generations, ETL clock, marker
+bytes, loss counters and final session query. A software control can be
+registered with `--renderer dummy`.
+
+* **Submission interval** measures elapsed time between consecutive
+  verified Present starts on the game's single DXGI swap chain. The Windows
+  reader checks the caller, flags, successful return and API duration
+  against PresentMon's submission-only pass. Both starts must be inside
+  the window. Missing or inconsistent calls leave the arm unqualified.
+* **Display-sync delay** measures the time from a verified Present start
+  to a VSync or HSync event in the same window. PresentMon's display pass
+  must identify the frame and its delay must land on one original kernel
+  sync event. The result includes a count of witnessed frames. Dropped
+  frames, flips, queue completions, missing times and endpoints after the
+  window have separate counts. Optical panel response and input-to-photon
+  latency require their own measurements.
+
+Every pair reports the observed median and nearest-rank p95 minus the
+corresponding baseline statistic. The summary takes the median of those
+paired differences. Submission and display delay each have a denominator.
+Capture exits 0 after sealing the study, including a schedule with denied
+arms. Replay exits 0 when every pair yields both metrics, 1 when either
+comparison is incomplete, and 2 when an original or its digest fails
+validation. The JSON from exit 1 includes every verified comparison.
+
+If the collector terminates, its process job ends the game and reader.
+Its graphics worker stops the session when the command pipe closes. If
+the worker also terminates, recover using the SHA-256 of the original
+`plan.json`. Recovery checks the collector's process generation and
+verifies the session name, GUID and ETL path before stopping it. To retain
+the digest before capture returns, read it in a second terminal after
+`plan.json` appears and save it outside the study directory. The same
+recovery command can be run again to verify session absence.
+
+```powershell
+$planPin = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $study 'plan.json')).Hash.ToLowerInvariant()
+# Retain $planPin when the plan is published. Use that value after an interruption.
+python -I -B tools/measure-hunt-game-frames.py recover --directory $study --plan-sha256 $planPin
+```
+
+The ETLs can contain graphics events from other processes. Replay selects
+the registered game. Keep the originals, process records, hunt receipts
+and registered executables private. Replay runs both decoders offline.
+To exercise the display path on a host without a display-sync source,
+place the six `test_case_*.etl` files and their `_v1.csv` references
+from the pinned Intel revision in a directory and run the source checks.
+[Original trace and CSV directory](https://github.com/GameTechDev/PresentMon/tree/95d0312ab564d89f4b98278a3501ba347259f6cb/Tests/Gold)
+
+```powershell
+$gold = 'C:\bench\graphics-gold'
+python -I -B tools/test-game-frame-sources.py --gold $gold --source-reader $source --presentmon $pm
+```
+
+The manual `game-frames` workload builds the native
+reader and runs the paired study on Windows Server 2025.
+[Measured frame intervals and display coverage](VALIDATION.md#paired-image-path-hunts-during-paced-freedoom)
+
 ## Measure image-path hunt cost during a Defender custom scan
 
 This Windows comparison runs Microsoft Defender Antivirus against a private

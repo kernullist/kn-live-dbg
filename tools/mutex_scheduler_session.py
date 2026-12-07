@@ -70,6 +70,10 @@ class Buffer(ct.Structure):
 
 
 class Session:
+    mode = SYSTEM_SEQUENTIAL
+    buffer_kb = 64
+    file_mb = 64
+
     def __init__(self, folder, identity, enable_flags=PROCESS_THREAD_CSWITCH_DISPATCHER):
         self.identity = identity
         self.enable_flags = enable_flags
@@ -94,8 +98,8 @@ class Session:
         )
         buf = Buffer(self.identity)
         buf.p.node.clock, buf.p.node.flags = 1, 0x20000  # QPC, WNODE_FLAG_TRACED_GUID
-        buf.p.mode, buf.p.enable = SYSTEM_SEQUENTIAL, self.enable_flags
-        buf.p.buffer_kb, buf.p.file_mb, buf.p.flush = 64, 64, 1
+        buf.p.mode, buf.p.enable = self.mode, self.enable_flags
+        buf.p.buffer_kb, buf.p.file_mb, buf.p.flush = self.buffer_kb, self.file_mb, 1
         buf.p.min_buffers, buf.p.max_buffers = min_buffers, max_buffers
         buf.file = str(self.path)
         return self.start_api(ct.byref(self.handle), self.name, ct.byref(buf.p))
@@ -110,7 +114,7 @@ class Session:
             bytes(buf.p.node.guid) == self.identity.bytes_le
             and buf.name == self.name
             and os.path.normcase(buf.file) == os.path.normcase(str(self.path))
-            and buf.p.mode & SYSTEM_SEQUENTIAL == SYSTEM_SEQUENTIAL
+            and buf.p.mode & self.mode == self.mode
             and buf.p.enable & self.enable_flags == self.enable_flags
             and buf.p.node.context
             and (not handle or handle == buf.p.node.context),
