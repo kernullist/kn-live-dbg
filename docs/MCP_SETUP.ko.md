@@ -3,8 +3,10 @@
 [English](MCP_SETUP.md) · [도구 목록](MCP_TOOL_REFERENCE.md) · [구조](MCP_SERVER_DESIGN.ko.md)
 
 MCP 서버는 분석 대상 PC의 관리자 KnLiveDbg 프로세스 안에서 동작한다.
-HTTP `/mcp`와 세션 비밀번호를 사용하며 기본 주소는 모든 인터페이스의
+공유 비밀번호 리스너는 HTTP `/mcp`를 사용하며 기본값은 모든 인터페이스의
 **51766** 포트다. 같은 PC에서만 접속하려면 `--loopback`을 사용한다.
+현재 `main`에서는 보관 증거를 조회하는 클라이언트마다 별도의 bearer를 배정하고
+HTTPS로 연결할 수 있다. [보관 증거를 HTTPS로 조회하기](#보관-증거를-https로-조회하기)
 MCP 프로토콜 **2025-06-18**, 서버 버전 **0.1.0**은 프로그램 릴리즈 버전과 별개다.
 
 ## 시작과 종료
@@ -20,7 +22,7 @@ mcp on --loopback
 출력된 주소 중 클라이언트가 접근할 수 있는 IP를 선택한다.
 
 ```text
-mcp on [port] [--observe [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -76,10 +78,22 @@ SSL을 지원하는 환경에서 다음 명령을 stdio 브리지로 등록한�
 & .\tools\mcp-bridge.ps1 -TlsEndpoint 'https://192.0.2.10:51766/mcp'
 ```
 
-브리지는 서버 인증서와 IP 주소를 확인한 뒤에만 bearer를 전달하며 리디렉션을 거절한다.
-출처, 대상 세션, 조회 한도와 영수증 권한은 HTTPS에도 적용된다. 영수증을 보관하려면
-HTTPS 전용 `--journal` 디렉터리를 사용한다. 재시작 후 같은 전송 방식, Windows 계정,
-디렉터리, 잠금 해제 비밀번호와 주체 권한으로 다시 열 수 있다.
+브리지는 서버 인증서와 IP 주소를 확인한 뒤 bearer를 전달하며 리디렉션을 거절한다.
+위 예제의 `evidence` 권한으로는 `timeline.query`를 호출할 수 있다. 결과에서 작업 ID는
+생략되고 `operations.get`은 거부된다. HTTPS에서도 출처, 대상 세션과 조회 한도가 적용된다.
+
+클라이언트가 증거와 영수증을 모두 읽어야 한다면 `both`를 부여하고 처음 실행할 때부터
+전용 저널을 연다. 다음 예제는 루프백 주소에 바인딩한 인증서를 사용한다.
+
+```text
+mcp on 51766 --observe --tls --bind 127.0.0.1 --principal <지문> ti --principal-access <지문> both --journal "case operations"
+```
+
+`timeline.query`가 반환한 작업 ID를 보관한다. 재시작한 뒤 같은 Windows 계정, 잠금 해제
+비밀번호, 출처 권한으로 같은 HTTPS 저널을 연다. 클라이언트는 원래 bearer로 접속해
+`operations.get`에 보관한 ID를 전달한다. 영수증만 조회할 때는 운영자가 해당 주체의
+권한을 `operations`로 지정할 수 있다. 같은 출처를 배정받은 다른 주체는 자신의 영수증만
+조회할 수 있다. [클라이언트별 권한](MCP_SERVER_DESIGN.ko.md#증거와-작업-기록의-조회-권한)
 
 ## 쓰기 권한
 

@@ -3,8 +3,10 @@
 [한국어](MCP_SETUP.ko.md) · [Tool catalog](MCP_TOOL_REFERENCE.md) · [Design](MCP_SERVER_DESIGN.md)
 
 KnLiveDbg hosts MCP inside the elevated controller on the analysis target.
-Clients connect to HTTP `/mcp` with a session password. The default bind is all
-interfaces on **51766**; `--loopback` limits it to the local machine.
+The shared-password listener uses HTTP `/mcp` and defaults to all interfaces on
+port **51766**. Use `--loopback` for a local connection. On current main,
+clients that read retained evidence can use HTTPS and individual bearers.
+[Scoped HTTPS setup](#connect-a-retained-evidence-client-over-https)
 The server advertises protocol **2025-06-18** and server version **0.1.0**;
 these are independent of the application release version.
 
@@ -22,7 +24,7 @@ For a separate lab client, `mcp on` binds all adapters; select a reachable targe
 IP from the startup output. The grammar is:
 
 ```text
-mcp on [port] [--observe [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
+mcp on [port] [--observe [--tls] [--principal <fingerprint> <source> | --principal-target <fingerprint> ti <boot-id> <pid> <create-filetime>]... [--principal-access <fingerprint> <evidence|operations|both>]... [--target-ttl <seconds>] [--journal <directory>] | --allow-write] [--loopback] [--bind <addr>]
 mcp status
 mcp off
 ```
@@ -128,9 +130,25 @@ bridge uses the platform trust roots.
 ```
 
 The bridge verifies the certificate and IP before sending the bearer. It refuses redirects.
-The target handle, source grant, query budget and receipt permissions also apply over HTTPS.
-Use a dedicated directory for `--journal`. Restart the listener with the same transport,
-directory, Windows user, journal unlock and principal grant to recover a receipt.
+In the example, `evidence` permits `timeline.query`. Its result omits the operation
+ID and that client cannot call `operations.get`. The source grant, target handle
+and query budget also apply over HTTPS.
+
+For a client that needs both the evidence and its receipt, select `both` and open
+a dedicated journal on the first run. This example uses a certificate bound to
+the loopback address.
+
+```text
+mcp on 51766 --observe --tls --bind 127.0.0.1 --principal <fingerprint> ti --principal-access <fingerprint> both --journal "case operations"
+```
+
+Keep the operation ID returned by `timeline.query`. To recover it after a
+restart, reopen the HTTPS journal under the same Windows account with the
+same unlock password and source grant. The client uses its original bearer
+and calls `operations.get` with the saved ID. For receipt lookup alone the
+operator can assign `operations` to that same principal. A second principal
+granted the same source can read only its own receipts.
+[Permission details](MCP_SERVER_DESIGN.md#evidence-and-operation-permissions)
 
 ### Choose evidence or operation access
 

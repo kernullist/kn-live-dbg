@@ -7840,6 +7840,16 @@ the console process. The fixture CA was absent from trusted roots.
 The client, journal and server all ran on one VM. Cross-host access and
 recovery remain unverified. [HTTPS client setup](MCP_SETUP.md#connect-a-retained-evidence-client-over-https)
 
+A subsequent Windows Server 2025 run exercised three HTTPS clients. A
+client with `evidence` received retained rows without an operation ID.
+The test obtained the ID from the local dispatch queue. The listener
+denied the client's lookup of its own receipt. After restart with
+`operations`, that same client recovered the receipt by ID,
+could not start a new query, and received `not_retained` for a different
+client's operation under the same source. The console parser also
+accepted the documented evidence-only and journal commands, including
+the quoted directory name. [HTTPS permission tests](https://github.com/kernullist/kn-live-dbg/actions/runs/47807845790)
+
 ## Separate MCP evidence and operation access, 2026-11-18
 
 Windows x64 build 28000.3501 ran Release binary SHA-256

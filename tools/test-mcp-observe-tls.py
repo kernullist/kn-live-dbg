@@ -141,17 +141,33 @@ def exercise_client(directory, openssl):
     print("verified TLS stdio session and retained reads; untrusted CA, wrong IP, ten redirects and off-scope requests denied")
 
 
+def retained_query(server, client):
+    with ThreadPoolExecutor(1) as pool:
+        query = pool.submit(client.request, rpc("tools/call", {"name": "timeline.query", "arguments": {}}))
+        phase, identity = server.cmd("queued").split()
+        assert phase == "queued" and server.cmd("dispatch") == "dispatched " + identity
+        assert server.cmd("return") == "returned"
+        result = query.result(timeout=45)["result"]
+        assert not result["isError"]
+        return identity, result
+
+
+def lookup_message(identity):
+    return rpc("tools/call", {"name": "operations.get", "arguments": {"operation_id": identity}})
+
+
 def exercise_product(exe, directory, native_port, ca):
     recovery = subprocess.run([exe, "--self-test", "mcp-journal-transport-fixture", directory],
                               input=secrets.token_urlsafe(32) + "\n", text=True, capture_output=True, timeout=30)
     assert recovery.returncode == 0 and "transport journal isolation and recovery passed" in recovery.stdout
     print("native TLS and loopback journals recovered source and target receipts only in their original transport")
-    token, other = secrets.token_hex(32), secrets.token_hex(32)
-    fingerprints = [hashlib.sha256(key.encode()).hexdigest() for key in (token, other)]
+    token, other, reader_token = (secrets.token_hex(32) for _ in range(3))
+    fingerprints = [hashlib.sha256(key.encode()).hexdigest() for key in (token, other, reader_token)]
     password = secrets.token_urlsafe(32)
-    grants = list(zip(fingerprints, ["alpha", "beta"]))
+    grants = list(zip(fingerprints, ["alpha", "beta", "alpha"]))
+    access = [(fingerprints[0], "both"), (fingerprints[2], "evidence")]
     root = directory / "journal"
-    server = fixture["Listener"](exe, root, password, grants=grants, tls=True, port=native_port)
+    server = fixture["Listener"](exe, root, password, grants=grants, access=access, tls=True, port=native_port)
     try:
         marker = server.lines.get(timeout=30)
         if native_port is None:
@@ -161,10 +177,10 @@ def exercise_product(exe, directory, native_port, ca):
             return
         assert marker == "ready", marker
         url = f"https://127.0.0.1:{native_port}/mcp"
-        alice, bob = (ObserveClient(url, key, ca) for key in (token, other))
-        for client in (alice, bob):
+        alice, bob, reader = (ObserveClient(url, key, ca) for key in (token, other, reader_token))
+        for client in (alice, bob, reader):
             assert "result" in client.request(rpc("initialize"))
-        assert alice.session != bob.session
+        assert len({alice.session, bob.session, reader.session}) == 3
         assert "error" in ObserveClient(url, secrets.token_hex(32), ca).request(rpc("initialize"))
         clear = http.client.HTTPConnection("127.0.0.1", native_port, timeout=5)
         try:
@@ -176,7 +192,7 @@ def exercise_product(exe, directory, native_port, ca):
             clear.close()
         caps = alice.request(rpc("resources/read", {"uri": "kn://capabilities"}))
         policy = json.loads(caps["result"]["contents"][0]["text"])
-        assert policy["transport"] == "https" and policy["evidence_source"] == "alpha"
+        assert policy["transport"] == "https" and policy["evidence_source"] == "alpha" and policy["observe_access"] == "both"
         for extra in ({"Origin": "https://127.0.0.1"}, {"Host": "example.invalid"}):
             conn = http.client.HTTPSConnection("127.0.0.1", native_port, context=alice.context, timeout=5)
             try:
@@ -184,21 +200,25 @@ def exercise_product(exe, directory, native_port, ca):
                 assert conn.getresponse().status in (400, 403, 404)
             finally:
                 conn.close()
-        with ThreadPoolExecutor(1) as pool:
-            query = pool.submit(alice.request, rpc("tools/call", {"name": "timeline.query", "arguments": {}}))
-            queued = server.cmd("queued")
-            identity = queued.split()[1]
-            assert server.cmd("dispatch") == "dispatched " + identity and server.cmd("return") == "returned"
-            result = query.result(timeout=45)["result"]
-            assert not result["isError"] and result["_meta"]["knlivedbg/operation"]["operation_id"] == identity
-        lookup = rpc("tools/call", {"name": "operations.get", "arguments": {"operation_id": identity}})
+        identity, result = retained_query(server, alice)
+        assert result["_meta"]["knlivedbg/operation"]["operation_id"] == identity
+        lookup = lookup_message(identity)
         receipt = alice.request(lookup)["result"]["structuredContent"]
         assert receipt["state"] == "succeeded" and receipt["journal"]["approved_scope"] == "https_observe_source"
         assert bob.request(lookup)["result"]["structuredContent"]["state"] == "not_retained"
+        reader_id, evidence = retained_query(server, reader)
+        assert evidence["structuredContent"]["schema"] == "kn.mcp_source_timeline.v1"
+        assert "_meta" not in evidence and reader_id not in json.dumps(evidence) and reader_id != identity
+        reader_lookup = lookup_message(reader_id)
+        denied = reader.request(reader_lookup)["result"]
+        assert denied["isError"] and denied["structuredContent"]["status"] == "blocked_by_policy"
+        assert "_meta" not in denied and reader_id not in json.dumps(denied)
         print("verified native HTTP.sys TLS, scoped evidence, receipt isolation and Host/Origin rejection")
     finally:
         server.close()
-    restarted = fixture["Listener"](exe, root, password, grants=grants, tls=True, port=native_port)
+    restarted = fixture["Listener"](exe, root, password, grants=grants,
+                                    access=[(fingerprints[0], "both"), (fingerprints[2], "operations")],
+                                    tls=True, port=native_port)
     try:
         assert restarted.lines.get(timeout=30) == "ready"
         for key, expected in ((token, "succeeded"), (other, "not_retained")):
@@ -209,6 +229,14 @@ def exercise_product(exe, directory, native_port, ca):
             if key == token:
                 assert receipt["journal"]["recovered"] and receipt["journal"]["approved_scope"] == "https_observe_source"
         print("native TLS restart recovered the original principal's receipt")
+        receipts = ObserveClient(url, reader_token, ca)
+        assert "result" in receipts.request(rpc("initialize"))
+        own = receipts.request(reader_lookup)["result"]["structuredContent"]
+        assert own["state"] == "succeeded" and own["journal"]["recovered"] and own["journal"]["approved_access"] == "evidence"
+        assert receipts.request(lookup)["result"]["structuredContent"]["state"] == "not_retained"
+        blocked = receipts.request(rpc("tools/call", {"name": "timeline.query", "arguments": {}}))["result"]
+        assert blocked["isError"] and blocked["structuredContent"]["status"] == "blocked_by_policy"
+        print("verified HTTPS evidence-only query, operations-only recovery by its owner, and same-source receipt isolation")
     finally:
         restarted.close()
 

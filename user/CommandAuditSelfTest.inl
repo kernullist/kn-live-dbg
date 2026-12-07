@@ -702,6 +702,16 @@ static int RunCommandAuditSelfTest()
         !commandinput::ParseListenerOptions({L"--tls", L"--tls", L"--observe", L"--principal", fingerprint, L"ti"}, 0, false, 51766, &listen, &error) &&
         !commandinput::ParseListenerOptions({L"--tls", L"--observe", L"--allow-write", L"--principal", fingerprint, L"ti"}, 0, false, 51766, &listen, &error) &&
         !commandinput::ParseListenerOptions({L"--tls"}, 0, true, 51767, &listen, &error), L"TLS requires scoped read access and a single MCP listener option");
+    const auto scopedTlsCommand = [&](const std::wstring& address, const std::wstring& options) {
+        return commandinput::ParseListenerOptions(Split(L"mcp on 51766 --observe --tls --bind " + address +
+            L" --principal " + fingerprint + L" ti --principal-access " + fingerprint + L" " + options), 2, false, 1, &listen, &error) &&
+            listen.Port == 51766 && listen.BindAddress == address && listen.ObserveOnly && listen.Tls && !listen.AllowWrite &&
+            listen.Principals.size() == 1 && listen.Principals[0].Source == L"ti" && listen.Principals[0].Fingerprint == fingerprint;
+    };
+    check(scopedTlsCommand(L"192.0.2.10", L"evidence") && listen.OperationJournalDirectory.empty() &&
+        listen.Principals[0].ReadsEvidence() && !listen.Principals[0].ReadsOperations(), L"documented HTTPS evidence reader");
+    check(scopedTlsCommand(L"127.0.0.1", L"both --journal \"case operations\"") && listen.OperationJournalDirectory == L"case operations" &&
+        listen.Principals[0].ReadsEvidence() && listen.Principals[0].ReadsOperations(), L"documented HTTPS journal and receipt reader");
     check(commandinput::ParseListenerOptions({L"--principal-access", secondFingerprint, L"operations", L"--observe",
         L"--principal", fingerprint, L"first", L"--principal", secondFingerprint, L"second",
         L"--principal-access", fingerprint, L"evidence"}, 0, false, 51766, &listen, &error) && listen.Principals.size() == 2 &&
