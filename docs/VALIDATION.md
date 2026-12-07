@@ -184,6 +184,41 @@ difference was +0.5 ticks. The same job passed the late-reader, deadline,
 retained-input and supervisor-exit controls, along with the five existing
 hunt and CLR suites. [Hosted verification run](https://github.com/kernullist/kn-live-dbg/actions/runs/47295154064)
 
+## Frame submissions during paced Freedoom playback
+
+On 2026-12-07 KST, a Windows Server 2025 runner replayed the same Freedoom
+Phase 2 MAP10 demo at normal speed with the SDL dummy and Direct3D 11
+renderers. Both game processes exited normally after about 157 seconds.
+The controller witnessed the renderer's wall-segment diagnostic and a
+further ten seconds of live gameplay in each process. The DXGI and D3D9
+providers recorded zero presentation starts for the dummy game, leaving
+its submission interval unavailable. [Paced playback and raw event comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/47749240201) · [Collection and comparison code used for this run](https://github.com/kernullist/kn-live-dbg/blob/7dbf681acbdea0d1413e8ea6bac35c85a3a4b138/tools/probe-game-frame-source.py)
+
+PresentMon 2.6.1 reported 5,482 submissions from the Direct3D 11 game.
+All 5,482 matched a captured DXGI start by process ID, swap chain and
+raw performance counter. The Windows reader found 5,484 starts in total.
+In the ten-second window, 350 submissions on one swap chain formed 349
+complete intervals. Their median was 28.6561 ms and their 95th
+percentile was 30.0627 ms. The capture measured application submissions.
+Display timing and the effect of enabling a hunt require separate
+measurements. An earlier 35-second run produced 1,219 submissions and
+ended before the gameplay diagnostic appeared. It supplied no
+intervals for that window. [Short playback control](https://github.com/kernullist/kn-live-dbg/actions/runs/47748660804)
+
+Six published Intel traces provided an independent reference. The v2
+decoder reproduced all 1,448 reference rows. Of 1,486 v1 rows, 1,391
+identified DXGI or D3D9. Each matched an original start and its measured
+time inside the API agreed with the Windows start/stop pair within
+0.000001 ms. The other 95 rows identified their runtime as `Other`.
+[Intel's pinned ETLs and reference CSVs](https://github.com/GameTechDev/PresentMon/tree/95d0312ab564d89f4b98278a3501ba347259f6cb/Tests/Gold)
+
+A separate Windows 11 headless playback exited normally after 162.023 s.
+After the game reported rendering, the native reader completed three
+image-path checks over 2.0355865 client process-seconds and linked zero
+investigations. The attempt to start a file-backed ETW session returned
+Windows error 5 before provider registration. Frame timings for this
+observed game remain unavailable.
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and
