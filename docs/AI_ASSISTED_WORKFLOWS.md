@@ -50,7 +50,19 @@ It permits the external CLI used by `private`. That child can contact a
 remote service. KnLiveDbg sends the UTF-8 request through the child's
 standard input with `codex exec -`. The child's command line contains the
 model option when configured. KnLiveDbg creates no prompt file. The
-external CLI controls its own logging and retention. Older versions saved an `offline` selection as
+external CLI controls its own logging and retention.
+
+With `allow-remote`, provider requests and OpenRouter catalog refreshes
+require HTTPS. For a local HTTP endpoint, specify `127.0.0.1` or `[::1]`
+explicitly. KnLiveDbg connects directly to that address and port. Use
+HTTPS for `localhost` or any other host name. The runtime rejects URLs
+with an embedded user name or password. Status and preview identify an
+invalid URL and omit query and fragment values from displayed URLs.
+Codex subscription authentication
+can also contact its HTTPS token endpoint when the configured completion
+URL passes this check. Evidence-transfer previews show both routes.
+
+Older versions saved an `offline` selection as
 `local-only`. To adopt the stronger policy on an existing installation, set
 `offline` explicitly and check for a process environment override.
 An absent policy defaults to `allow-remote`. An empty or unrecognized

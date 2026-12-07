@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -148,6 +149,52 @@ def check_saved_protection(exe, root, config, key, run):
     print("AI settings verified private empty staging, encrypted ACL/stream preservation, blocked publication and retry")
 
 
+def check_http_destinations(port, receiver, run, observed):
+    before = observed()
+    for host in ("localhost", "127.0.0.2", "127.1"):
+        overrides = {"KNLIVEDBG_AI_BASE_URL": f"http://{host}:{port}"}
+        for provider in ("openrouter", "deepseek", "openai-codex-subscription"):
+            commands = ("send", "refresh") if provider == "openrouter" else ("send",)
+            for row in run(provider, *commands, overrides=overrides):
+                assert not row["ok"] and "requires HTTPS" in row["error"] and "AI: invalid endpoint" in row["health"], (provider, host, row)
+    for scheme in ("http", "https"):
+        overrides = {"KNLIVEDBG_AI_BASE_URL": f"{scheme}://fixture:owned-secret@127.0.0.1:{port}"}
+        for row in run("openrouter", "send", "refresh", overrides=overrides):
+            assert not row["ok"] and "embedded credentials" in row["error"] and "owned-secret" not in row["error"]
+        info, = run("openrouter", "inspect-url", overrides=overrides)
+        assert all("(invalid provider URL)" in text and "owned-secret" not in text for text in info.values())
+    info, = run("openrouter", "inspect-url", overrides={"KNLIVEDBG_AI_BASE_URL": "https://example.invalid/v1?detail=private-fixture#fragment"})
+    assert all("https://example.invalid/v1 (query or fragment omitted)" in text and "private-fixture" not in text for text in info.values())
+    # Destination admission precedes the OAuth credential lookup or refresh.
+    row, = run("openai-codex-subscription", "send", overrides={
+        "KNLIVEDBG_AI_BASE_URL": f"http://localhost:{port}", "KNLIVEDBG_CODEX_ACCESS_TOKEN": ""})
+    assert not row["ok"] and "requires HTTPS" in row["error"]
+    assert observed() == before
+
+    class IPv6Loopback(http.server.HTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = IPv6Loopback(("::1", 0), receiver)
+    except OSError as error:
+        if error.winerror not in (10047, 10049):
+            raise
+        print("IPv6 loopback unavailable on this host")
+        return
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            sent, catalog = run("openrouter", "send", "refresh", overrides={
+                "KNLIVEDBG_AI_BASE_URL": f"http://[::1]:{server.server_port}"})
+            assert sent["ok"] and catalog["ok"]
+            assert observed() == (before[0], [*before[1], ("POST", "/v1/chat/completions"), ("GET", "/models")])
+        finally:
+            server.shutdown()
+            thread.join()
+    print("Verified direct IPv6 loopback POST/GET and rejection of plaintext names and embedded credentials")
+
+
 def exercise(exe, root):
     config = root / "settings.env"
     calls = root / "cli.calls"
@@ -190,10 +237,12 @@ def exercise(exe, root):
     })
     settings_key = "KNLIVEDBG_AI_REMOTE_POLICY"
 
-    def run(provider, *commands, policy=None):
+    def run(provider, *commands, policy=None, overrides=None):
         settings = dict(env, KNLIVEDBG_AI_PROVIDER=provider)
         if policy is not None:
             settings[settings_key] = policy
+        if overrides:
+            settings.update(overrides)
         proc = subprocess.run([exe, "--policy", config, *commands], cwd=root, env=settings,
                               capture_output=True, timeout=35, check=True)
         return [json.loads(line) for line in proc.stdout.splitlines()]
@@ -264,6 +313,7 @@ def exercise(exe, root):
             assert missing["ok"] and missing["policy"] == "allow-remote" and not missing["source"]
             assert observed() == ([b"exec"] * 3, before[1])
             print(f"AI policy verified with {len(observed()[0])} owned CLI starts and {len(http_calls)} loopback requests")
+            check_http_destinations(server.server_port, Receiver, run, observed)
         finally:
             server.shutdown()
             thread.join()

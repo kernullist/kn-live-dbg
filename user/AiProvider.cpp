@@ -18,6 +18,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 static const wchar_t* kDefaultCodexBaseUrl = L"https://chatgpt.com/backend-api/codex";
@@ -1541,6 +1542,44 @@ bool AiProviderRuntime::HttpResponseBodySelfTest()
     return true;
 }
 
+static bool ParseAiHttpDestination(const std::wstring& url, URL_COMPONENTS& parts, std::wstring* error)
+{
+    parts = {};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwSchemeLength = parts.dwHostNameLength = parts.dwUrlPathLength = static_cast<DWORD>(-1);
+    parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (url.empty() || url.size() > MAXDWORD ||
+        std::any_of(url.begin(), url.end(), [](wchar_t c) { return c < 32 || c == 127; }) ||
+        !WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), ICU_REJECT_USERPWD, &parts) || !parts.dwHostNameLength)
+    {
+        if (error) { *error = L"Invalid AI provider URL or embedded credentials"; }
+        return false;
+    }
+    const std::wstring_view host(parts.lpszHostName, parts.dwHostNameLength);
+    const bool loopback = host == L"127.0.0.1" || host == L"::1" || host == L"[::1]";
+    if (parts.nScheme != INTERNET_SCHEME_HTTPS && !(parts.nScheme == INTERNET_SCHEME_HTTP && loopback))
+    {
+        if (error) { *error = L"AI provider requires HTTPS or HTTP on an explicit numeric loopback address"; }
+        return false;
+    }
+    return true;
+}
+
+static bool CheckAiBaseUrl(const std::wstring& baseUrl, std::wstring* error)
+{
+    if (baseUrl.empty()) { return true; }
+    URL_COMPONENTS parts{};
+    return ParseAiHttpDestination(EnsureScheme(baseUrl, L"https"), parts, error);
+}
+
+static std::wstring DescribeAiBaseUrl(const std::wstring& baseUrl)
+{
+    if (baseUrl.empty()) { return L"(default)"; }
+    if (!CheckAiBaseUrl(baseUrl, nullptr)) { return L"(invalid provider URL)"; }
+    const auto extra = baseUrl.find_first_of(L"?#");
+    return extra == std::wstring::npos ? baseUrl : baseUrl.substr(0, extra) + L" (query or fragment omitted)";
+}
+
 static bool HttpRequest(
     const wchar_t* method,
     const std::wstring& url,
@@ -1555,7 +1594,6 @@ static bool HttpRequest(
     HINTERNET connect = nullptr;
     HINTERNET request = nullptr;
     HttpAsyncState* async = nullptr;
-    std::wstring mutableUrl = url;
 
     do
     {
@@ -1564,19 +1602,9 @@ static bool HttpRequest(
             break;
         }
 
-        URL_COMPONENTS parts = {};
-        parts.dwStructSize = sizeof(parts);
-        parts.dwSchemeLength = static_cast<DWORD>(-1);
-        parts.dwHostNameLength = static_cast<DWORD>(-1);
-        parts.dwUrlPathLength = static_cast<DWORD>(-1);
-        parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-
-        if (!WinHttpCrackUrl(mutableUrl.data(), static_cast<DWORD>(mutableUrl.size()), 0, &parts))
+        URL_COMPONENTS parts{};
+        if (!ParseAiHttpDestination(url, parts, error))
         {
-            if (error != nullptr)
-            {
-                *error = L"WinHttpCrackUrl failed";
-            }
             break;
         }
 
@@ -1591,7 +1619,9 @@ static bool HttpRequest(
             path = L"/";
         }
 
-        session = WinHttpOpen(L"KnLiveDbg/ai", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        // A permitted plaintext loopback request must also connect directly to that host.
+        const DWORD accessType = parts.nScheme == INTERNET_SCHEME_HTTP ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_DEFAULT_PROXY;
+        session = WinHttpOpen(L"KnLiveDbg/ai", accessType,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
         if (session == nullptr)
         {
@@ -3044,7 +3074,7 @@ std::wstring AiProviderRuntime::StatusText() const
 
     stream << L"ai provider: " << ProviderName() << L"\n";
     stream << L"model: " << (settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
-    stream << L"base url: " << (settings_.BaseUrl.empty() ? L"(default)" : settings_.BaseUrl) << L"\n";
+    stream << L"base url: " << DescribeAiBaseUrl(settings_.BaseUrl) << L"\n";
     stream << L"remote policy: " << RemotePolicyName();
     if (!settings_.RemotePolicySource.empty())
     {
@@ -3081,6 +3111,9 @@ std::wstring AiProviderRuntime::HealthText() const
 
     std::wstring state = L"ready";
     std::wstring next;
+    std::wstring endpointError;
+    if (settings_.Provider == AiProviderKind::OpenAICodex || settings_.Provider == AiProviderKind::DeepSeek ||
+        settings_.Provider == AiProviderKind::OpenRouter) { CheckAiBaseUrl(settings_.BaseUrl, &endpointError); }
     if (settings_.Provider == AiProviderKind::Disabled)
     {
         state = L"off";
@@ -3094,6 +3127,11 @@ std::wstring AiProviderRuntime::HealthText() const
     {
         state = L"blocked";
         next = settings_.RemotePolicy == AiRemotePolicy::Offline ? L"ai use off" : L"ai use private   or   ai config policy allow-remote";
+    }
+    else if (!endpointError.empty())
+    {
+        state = L"invalid endpoint";
+        next = endpointError + L". Use ai config base-url <url>";
     }
     else if (missingKey)
     {
@@ -3424,11 +3462,7 @@ bool AiProviderRuntime::RefreshCloudModels(std::wstring* error)
             url = kDefaultOpenRouterBaseUrl;
         }
 
-        url = Trim(url);
-        while (!url.empty() && url.back() == L'/')
-        {
-            url.pop_back();
-        }
+        url = EnsureScheme(url, L"https");
 
         std::wstring lowered = ToLowerString(url);
         const wchar_t* suffixes[] = { L"/chat/completions", L"/models" };
@@ -3535,7 +3569,7 @@ std::wstring AiProviderRuntime::PreviewText(const AiCompletionRequest& request) 
     stream << L"AI request preview\n";
     stream << L"provider: " << ProviderName() << L"\n";
     stream << L"model: " << (settings_.Model.empty() ? L"(default)" : settings_.Model) << L"\n";
-    stream << L"base url: " << (settings_.BaseUrl.empty() ? L"(default)" : settings_.BaseUrl) << L"\n";
+    stream << L"base url: " << DescribeAiBaseUrl(settings_.BaseUrl) << L"\n";
     stream << L"remote policy: " << RemotePolicyName() << L"\n";
     stream << L"credential: " << CredentialStatus() << L"\n";
     stream << L"system-bytes: " << WideToUtf8(request.System).size() << L"\n";
@@ -3560,16 +3594,11 @@ bool AiProviderRuntime::DisclosureDestination(std::wstring* destination, std::ws
     const auto controls = [](const std::wstring& value) {
         return std::any_of(value.begin(), value.end(), [](wchar_t c) { return c < 32 || c == 127; });
     };
-    if (url.empty() || url.size() > 4096 || mcpjson::SanitizeUtf16(url) != url || controls(url))
+    if (url.size() > 4096 || mcpjson::SanitizeUtf16(url) != url)
         { return fail(L"invalid disclosure destination"); }
-    URL_COMPONENTS parts{}; parts.dwStructSize = sizeof(parts);
-    parts.dwHostNameLength = parts.dwUserNameLength = parts.dwPasswordLength = parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0, &parts) || parts.dwUserNameLength || parts.dwPasswordLength || parts.dwExtraInfoLength)
-        { return fail(L"disclosure destination cannot contain credentials, query or fragment"); }
-    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-    const bool loopback = host == L"127.0.0.1" || host == L"::1" || host == L"[::1]";
-    if (parts.nScheme != INTERNET_SCHEME_HTTPS && !(parts.nScheme == INTERNET_SCHEME_HTTP && loopback))
-        { return fail(L"evidence disclosure requires HTTPS or an explicit numeric loopback HTTP fixture"); }
+    URL_COMPONENTS parts{};
+    if (!ParseAiHttpDestination(url, parts, error)) { return false; }
+    if (parts.dwExtraInfoLength) { return fail(L"disclosure destination cannot contain a query or fragment"); }
     if (settings_.Model.empty() || settings_.Model.size() > 256 || settings_.ReasoningEffort.size() > 64 ||
         mcpjson::SanitizeUtf16(settings_.Model) != settings_.Model || controls(settings_.Model) ||
         mcpjson::SanitizeUtf16(settings_.ReasoningEffort) != settings_.ReasoningEffort || controls(settings_.ReasoningEffort))
@@ -3589,8 +3618,10 @@ bool AiProviderRuntime::DisclosureDestination(std::wstring* destination, std::ws
     *destination = L"{\"provider\":" + mcpjson::Quote(ProviderName()) + L",\"endpoint\":" + mcpjson::Quote(url) +
         L",\"model\":" + mcpjson::Quote(settings_.Model) + L",\"reasoning_effort\":" + mcpjson::Quote(settings_.ReasoningEffort) +
         L",\"oauth_token_endpoint\":" + (settings_.Provider == AiProviderKind::OpenAICodex ? mcpjson::Quote(kCodexOAuthTokenUrl) : L"null") +
+        L",\"oauth_network_route\":" + (settings_.Provider == AiProviderKind::OpenAICodex ? L"\"os_proxy_and_dns_configuration\"" : L"null") +
         L",\"redirects_permitted\":false,\"implicit_windows_authentication\":false,\"automatic_cookies\":false,"
-        L"\"network_route\":\"os_proxy_and_dns_configuration\",\"scope\":\"one_logical_completion\"}";
+        L"\"network_route\":" + (parts.nScheme == INTERNET_SCHEME_HTTP ? L"\"direct_numeric_loopback\"" : L"\"os_proxy_and_dns_configuration\"") +
+        L",\"scope\":\"one_logical_completion\"}";
     // Never display or persist credential material or this private binding.
     *binding = DisclosureTextSha256(*destination + L"\n" + mcpjson::Quote(settings_.ApiKey) + L"\n" + mcpjson::Quote(*access) +
         L"\n" + mcpjson::Quote(*refresh) + L"\n" + std::to_wstring(settings_.TimeoutSeconds));
@@ -4070,6 +4101,10 @@ bool AiProviderRuntime::CompleteWithOpenAICodex(const AiCompletionRequest& reque
 
     do
     {
+        // Reject the configured recipient before a missing access token could trigger a refresh.
+        const std::wstring url = CodexApiUrl(settings_.BaseUrl);
+        URL_COMPONENTS parts{};
+        if (!ParseAiHttpDestination(url, parts, error)) { break; }
         std::wstring access;
         std::wstring refresh;
         std::wstring source;
@@ -4106,7 +4141,7 @@ bool AiProviderRuntime::CompleteWithOpenAICodex(const AiCompletionRequest& reque
 
         std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\nAuthorization: Bearer " + access + L"\r\nOriginator: codex_cli_rs\r\n";
         HttpResult result = {};
-        if (!HttpPost(CodexApiUrl(settings_.BaseUrl), headers, body.str(), settings_.TimeoutSeconds, &result, error))
+        if (!HttpPost(url, headers, body.str(), settings_.TimeoutSeconds, &result, error))
         {
             break;
         }
@@ -4118,7 +4153,7 @@ bool AiProviderRuntime::CompleteWithOpenAICodex(const AiCompletionRequest& reque
             {
                 headers = L"Content-Type: application/json\r\nAccept: application/json\r\nAuthorization: Bearer " + refreshed + L"\r\nOriginator: codex_cli_rs\r\n";
                 result = {};
-                if (!HttpPost(CodexApiUrl(settings_.BaseUrl), headers, body.str(), settings_.TimeoutSeconds, &result, error))
+                if (!HttpPost(url, headers, body.str(), settings_.TimeoutSeconds, &result, error))
                 {
                     break;
                 }

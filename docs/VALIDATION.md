@@ -4355,6 +4355,31 @@ without reading a long request. A handle opened before termination
 confirmed the same child exited. No file name changed in the watched
 temporary directory.
 
+## HTTPS for AI provider requests
+
+On 2026-12-07 KST, a Windows Server 2025 x64 receiver compared an
+OpenRouter completion and catalog refresh from two Release runtimes.
+With `965ffa0`, it received both requests over HTTP at `localhost` and
+both at `127.0.0.1`. With the updated runtime it received zero at
+`localhost` and both at the numeric address. An IPv6 receiver at
+`[::1]` also received the POST and GET. The OpenRouter, DeepSeek and
+Codex subscription tests rejected plaintext host names. The subscription
+rejected that destination even when it had no access token. The tests
+used synthetic input and credentials. [Provider tests](../tools/test-ai-offline-policy.py)
+
+The TLS receiver got four requests across an explicit HTTPS URL and a
+host name with the scheme omitted. An untrusted CA, a certificate for
+another host and removal of the temporary CA each produced zero HTTP
+messages. With a static WinHTTP proxy pointing at a second local
+receiver, the preceding runtime sent both requests for a reserved test
+name to the proxy. The updated runtime rejected that name and delivered
+both numeric-loopback requests directly to the first receiver. After
+cleanup, WinHTTP reported the original proxy configuration and the
+temporary CA was absent. The disclosure suite passed 586 checks and
+the private-store suite passed 787. The Release console SHA-256 was
+`15fd0b45b0ceb2978ac11fb226d5bbe5bfd329ecfa27ccd65bf76cd35c2292dd`.
+[Windows certificate, proxy and provider tests](https://github.com/kernullist/kn-live-dbg/actions/runs/47797777478)
+
 ## Minimized IRP disclosure on 2026-11-23
 
 The preceding x64 Release CLI (`7d3fd43cffdf`) replayed an owned pending IRP

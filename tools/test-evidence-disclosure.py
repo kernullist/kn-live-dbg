@@ -473,9 +473,18 @@ def main():
                 check(result["outcome"] == "not_dispatched" and result["audit"], "consumed denial recorded")
         for provider in ("openrouter", "deepseek", "openai-codex-subscription"):
             before = len(requests)
-            result = run("--ai", base, "send", overrides={"KNLIVEDBG_AI_PROVIDER": provider})[-1]
+            sent = run("--ai", base, "send", overrides={"KNLIVEDBG_AI_PROVIDER": provider})
+            destination = sent[0]["destination"]
+            check(destination["network_route"] == "direct_numeric_loopback" and
+                  destination["oauth_network_route"] == ("os_proxy_and_dns_configuration" if provider == "openai-codex-subscription" else None),
+                  "review records completion and OAuth routes for " + provider)
+            result = sent[-1]
             check(result["completed"] and result["audit"] and not result["reused"] and len(requests) == before + 1,
                   "one approved completion: " + provider + ": " + result.get("error", ""))
+        before = len(requests)
+        preview = run("--ai", base, "preview", overrides={"KNLIVEDBG_AI_BASE_URL": "https://example.invalid"})[0]
+        check(preview["destination"]["network_route"] == "os_proxy_and_dns_configuration" and len(requests) == before,
+              "HTTPS destination preview records OS routing without contacting the provider")
         before = len(requests)
         p = start("--ai", base, "intent_hold")
         review = observed(p)
