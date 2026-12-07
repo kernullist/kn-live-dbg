@@ -33,11 +33,16 @@ static int RunPolicyTest(const wchar_t* settings, int count, wchar_t** commands)
         if (action == L"load") { ok = ai.LoadDotEnvFiles({settings}, nullptr, &error); }
         else if (action == L"save") { ok = ai.SaveToDotEnv(nullptr, &error); }
         else if (action == L"refresh") { ok = ai.RefreshCloudModels(&error); }
-        else if (action == L"send")
+        else if (action == L"send" || action == L"send-long" || action == L"send-invalid")
         {
             AiCompletionRequest request;
             request.Origin = AiRequestOrigin::OperatorText;
             request.Prompt = L"synthetic-operator-only";
+            if (action == L"send-long")
+            {
+                request.Prompt = L"owned input \"start\"\r\n" + std::wstring(256 * 1024, L'\uac00') + L"\nend";
+            }
+            if (action == L"send-invalid") { request.Prompt.assign(1, static_cast<wchar_t>(0xd800)); }
             AiCompletionResponse response{};
             ok = ai.Complete(request, &response, &error);
         }

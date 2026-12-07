@@ -1,0 +1,150 @@
+"""Check operator input custody and pipe lifetimes using a disposable external CLI."""
+import argparse
+import ctypes as ct
+from ctypes import wintypes as w
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def creation_filetime(handle):
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    times = [w.FILETIME() for _ in range(4)]
+    kernel.GetProcessTimes.argtypes = [w.HANDLE] + [ct.POINTER(w.FILETIME)] * 4
+    assert kernel.GetProcessTimes(handle, *map(ct.byref, times))
+    return times[0].dwHighDateTime * 2**32 + times[0].dwLowDateTime
+
+
+def child_main():
+    root = Path.cwd()
+    mode = os.environ["KN_TEST_INPUT_MODE"]
+    kernel = ct.WinDLL("kernel32")
+    kernel.GetCommandLineW.restype = ct.c_wchar_p
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    row = dict(pid=os.getpid(), birth=creation_filetime(kernel.GetCurrentProcess()), argv=sys.argv[1:],
+               text_in_command="synthetic-operator-only" in kernel.GetCommandLineW(),
+               temp_files=sorted(p.name for p in Path(os.environ["TEMP"]).iterdir()))
+    (root / "opened.new").write_text(json.dumps(row), encoding="utf-8")
+    os.replace(root / "opened.new", root / "opened.json")
+    if mode == "unread":
+        time.sleep(60)
+    elif mode == "closed":
+        sys.stdin.close()
+    else:
+        # Fill the stdout pipe before reading any stdin.
+        sys.stdout.buffer.write(b"z" * 131072)
+        sys.stdout.buffer.flush()
+        data = sys.stdin.buffer.read()
+        marker = b"## Operator request\n\n"
+        payload = data[data.index(marker) + len(marker):]
+        receipt = dict(length=len(data), payload=sha256(payload).hexdigest())
+        (root / "received.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+
+def exercise(exe, root):
+    k = ct.WinDLL("kernel32", use_last_error=True)
+
+    def api(name, result, *args):
+        fn = getattr(k, name)
+        fn.restype, fn.argtypes = result, list(args)
+        return fn
+
+    watch = api("FindFirstChangeNotificationW", w.HANDLE, w.LPCWSTR, w.BOOL, w.DWORD)
+    close_watch = api("FindCloseChangeNotification", w.BOOL, w.HANDLE)
+    wait = api("WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+    open_process = api("OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+    close = api("CloseHandle", w.BOOL, w.HANDLE)
+    directory = root / "windows-temp"
+    directory.mkdir()
+    sentinel = directory / "existing"
+    sentinel.write_bytes(b"owned sentinel")
+
+    def notification():
+        handle = watch(str(directory), False, 1)
+        assert handle != w.HANDLE(-1).value
+        return handle
+
+    signal = notification()
+    try:
+        probe = directory / "creation-control"
+        probe.write_bytes(b"")
+        probe.unlink()
+        assert wait(signal, 2000) == 0
+    finally:
+        assert close_watch(signal)
+
+    launcher = f"import runpy\nrunpy.run_path({str(Path(__file__).resolve())!r}, run_name='cli_fixture')\n"
+    (root / "exec").write_text(launcher, encoding="utf-8")
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith(
+        ("KNLIVEDBG_", "KERNFORGE_", "OPENAI_", "OPENROUTER_", "DEEPSEEK_", "CODEX_", "PYTHON"))}
+    env.update(KNLIVEDBG_AI_PROVIDER="openai-codex-cli", KNLIVEDBG_CODEX_CLI_PATH=sys.executable,
+               KNLIVEDBG_AI_MODEL="default", TEMP=str(directory), TMP=str(directory), USERPROFILE=str(root),
+               PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+    opened, received = root / "opened.json", root / "received.json"
+    for mode, action in (("offline", "send-long"), ("invalid", "send-invalid"), ("read", "send"), ("model", "send"), ("read", "send-long"),
+                         ("closed", "send-long"), ("unread", "send-long")):
+        opened.unlink(missing_ok=True)
+        received.unlink(missing_ok=True)
+        settings = dict(env, KN_TEST_INPUT_MODE=mode, KNLIVEDBG_AI_REMOTE_POLICY="offline" if mode == "offline" else "local-only",
+                        KNLIVEDBG_AI_TIMEOUT_SECONDS="2" if mode == "unread" else "15")
+        if mode == "model":
+            settings["KNLIVEDBG_AI_MODEL"] = "fixture-model"
+        signal = notification()
+        child_handle = None
+        try:
+            with subprocess.Popen([exe, "--policy", root / "settings.env", action], cwd=root, env=settings,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runtime:
+                try:
+                    if mode == "unread":
+                        deadline = time.monotonic() + 8
+                        while not opened.exists() and runtime.poll() is None and time.monotonic() < deadline:
+                            time.sleep(.015)
+                        started = json.loads(opened.read_bytes())
+                        child_handle = open_process(0x101000, False, started["pid"])
+                        assert child_handle and wait(child_handle, 0) == 258
+                        assert creation_filetime(child_handle) == started["birth"]
+                    output, errors = runtime.communicate(timeout=25)
+                finally:
+                    if runtime.poll() is None:
+                        runtime.kill()
+                assert runtime.returncode == 0 and not errors, (mode, runtime.returncode, errors[:160])
+            result = json.loads(output)
+            expect_input = mode in ("read", "model")
+            assert result["ok"] == expect_input and wait(signal, 100) == 258, mode
+            if mode in ("offline", "invalid"):
+                reason = "offline" if mode == "offline" else "UTF-8"
+                assert not opened.exists() and reason in result["error"]
+                continue
+            start = json.loads(opened.read_bytes())
+            arguments = ["-c", "model=fixture-model", "-"] if mode == "model" else ["-"]
+            assert start["argv"] == arguments and not start["text_in_command"] and start["temp_files"] == ["existing"]
+            if expect_input:
+                text = "synthetic-operator-only" if action == "send" else 'owned input "start"\r\n' + "가" * (256 * 1024) + "\nend"
+                data = json.loads(received.read_bytes())
+                assert data["payload"] == sha256((text + "\n").encode("utf-8")).hexdigest()
+                assert data["length"] > len(text.encode("utf-8"))
+            else:
+                assert not received.exists()
+                if mode == "unread":
+                    assert "timed out" in result["error"] and wait(child_handle, 3000) == 0
+        finally:
+            if child_handle:
+                assert close(child_handle)
+            assert close_watch(signal)
+        assert sentinel.read_bytes() == b"owned sentinel"
+    print("External CLI verified UTF-8 stdin, stdout backpressure, early close, timeout cleanup and zero temp name changes")
+
+
+if __name__ == "cli_fixture":
+    child_main()
+elif __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", required=True, type=Path)
+    exe = parser.parse_args().exe.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="kn-ai-stdin-") as owned:
+        exercise(exe, Path(owned))

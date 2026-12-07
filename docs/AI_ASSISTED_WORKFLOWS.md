@@ -47,7 +47,10 @@ local catalog with `ai models` and review the active policy with
 
 `local-only` blocks KnLiveDbg's provider HTTP requests and catalog refresh.
 It permits the external CLI used by `private`. That child can contact a
-remote service. Older versions saved an `offline` selection as
+remote service. KnLiveDbg sends the UTF-8 request through the child's
+standard input with `codex exec -`. The child's command line contains the
+model option when configured. KnLiveDbg creates no prompt file. The
+external CLI controls its own logging and retention. Older versions saved an `offline` selection as
 `local-only`. To adopt the stronger policy on an existing installation, set
 `offline` explicitly and check for a process environment override.
 An absent policy defaults to `allow-remote`. An empty or unrecognized

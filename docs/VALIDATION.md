@@ -4290,6 +4290,34 @@ missing settings name with a retained recovery copy, and an output that
 would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
 original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
 
+## External CLI operator input
+
+The external Codex CLI receives UTF-8 operator requests through standard
+input. A Windows file-name notification registered before dispatch watches
+the fixture's private temporary directory. The child records its actual
+arguments and hashes the bytes it reads after writing 128 KiB to its
+output pipe. Separate cases close the input early or leave it unread. A
+process handle bound to the child's PID and creation time checks that the
+timeout ends the child. [Operator input test](../tools/test-ai-cli-input.py)
+
+On 2026-12-07 KST, Windows Server 2025 compared the same fixture against
+the transport at `7285f9c` and its replacement. With the preceding
+transport, the short request appeared in the child's command line and
+the long request created one prompt file visible to the child. The new
+transport delivered both through standard input. The fixture recovered
+the expected hashes, including 262,144 Korean characters, quotes and
+line endings. Neither request created a prompt file with the new
+transport. A local executable stood in for the provider. With an explicit
+model, the child received the selected model and the standard-input
+argument. An unpaired UTF-16 surrogate failed before a child started.
+[Comparison using both transports](https://github.com/kernullist/kn-live-dbg/actions/runs/47788119927)
+
+The same tests passed on Windows 11 build 28000.3501. A separate case
+terminated the test parent while its child held the input pipe open
+without reading a long request. A handle opened before termination
+confirmed the same child exited. No file name changed in the watched
+temporary directory.
+
 ## Minimized IRP disclosure on 2026-11-23
 
 The preceding x64 Release CLI (`7d3fd43cffdf`) replayed an owned pending IRP

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -321,25 +322,26 @@ static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* outpu
     return ok;
 }
 
-static std::string WideToUtf8(const std::wstring& value)
+static std::string WideToUtf8(const std::wstring& value, DWORD conversionFlags = 0)
 {
     std::string result;
 
     do
     {
-        if (value.empty())
+        if (value.empty() || value.size() > static_cast<size_t>(INT_MAX))
         {
             break;
         }
 
-        int required = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+        int required = WideCharToMultiByte(CP_UTF8, conversionFlags, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
         if (required <= 0)
         {
             break;
         }
 
         result.resize(required);
-        WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), &result[0], required, nullptr, nullptr);
+        if (WideCharToMultiByte(CP_UTF8, conversionFlags, value.data(), static_cast<int>(value.size()), result.data(),
+            required, nullptr, nullptr) != required) { result.clear(); }
     } while (false);
 
     return result;
@@ -2338,81 +2340,27 @@ static std::wstring QuoteCommandLineArg(const std::wstring& value)
     return result;
 }
 
-static bool WriteUtf8File(const std::wstring& path, const std::wstring& text)
+static bool FeedProcessInput(HANDLE& pipe, const std::string& input, size_t& position, std::wstring* error)
 {
-    bool ok = false;
-    HANDLE file = INVALID_HANDLE_VALUE;
-
-    do
+    if (pipe == INVALID_HANDLE_VALUE) { return true; }
+    if (position < input.size())
     {
-        file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
-        {
-            break;
-        }
-
-        std::string bytes = WideToUtf8(text);
+        // The write end is nonblocking. A full pipe can accept zero bytes.
+        const auto chunk = static_cast<DWORD>((std::min)(input.size() - position, size_t{4096}));
         DWORD written = 0;
-        if (!bytes.empty() && !WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr))
+        if (!WriteFile(pipe, input.data() + position, chunk, &written, nullptr))
         {
-            break;
+            if (error) { *error = L"Could not deliver the operator request to process standard input"; }
+            return false;
         }
-
-        ok = written == bytes.size();
-    } while (false);
-
-    if (file != INVALID_HANDLE_VALUE)
-    {
-        CloseHandle(file);
+        position += written;
     }
-
-    return ok;
-}
-
-static bool CreatePromptArgument(const std::wstring& prompt, std::wstring* argument, std::wstring* tempFile, std::wstring* error)
-{
-    bool ok = false;
-
-    do
+    if (position == input.size())
     {
-        if (argument == nullptr || tempFile == nullptr)
-        {
-            break;
-        }
-
-        if (prompt.size() <= 1024)
-        {
-            *argument = prompt;
-            ok = true;
-            break;
-        }
-
-        wchar_t tempPath[MAX_PATH] = {};
-        wchar_t tempName[MAX_PATH] = {};
-        if (GetTempPathW(MAX_PATH, tempPath) == 0 || GetTempFileNameW(tempPath, L"kna", 0, tempName) == 0)
-        {
-            if (error != nullptr)
-            {
-                *error = L"failed to allocate temporary Codex CLI prompt file";
-            }
-            break;
-        }
-
-        if (!WriteUtf8File(tempName, prompt + L"\n"))
-        {
-            if (error != nullptr)
-            {
-                *error = L"failed to write temporary Codex CLI prompt file";
-            }
-            break;
-        }
-
-        *tempFile = tempName;
-        *argument = L"Read the complete KnLiveDbg AI request from this file, follow it, and return the final answer: " + *tempFile;
-        ok = true;
-    } while (false);
-
-    return ok;
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+    }
+    return true;
 }
 
 static bool ReadPipeAvailable(HANDLE pipe, std::string* output, size_t maxBytes,
@@ -2467,6 +2415,7 @@ static bool ReadPipeAvailable(HANDLE pipe, std::string* output, size_t maxBytes,
 
 static bool RunProcessCapture(
     const std::wstring& commandLine,
+    const std::string& standardInput,
     uint32_t timeoutSeconds,
     std::wstring* output,
     uint32_t* exitCode,
@@ -2477,6 +2426,7 @@ static bool RunProcessCapture(
     HANDLE readPipe = INVALID_HANDLE_VALUE;
     HANDLE writePipe = INVALID_HANDLE_VALUE;
     HANDLE input = INVALID_HANDLE_VALUE;
+    HANDLE inputWriter = INVALID_HANDLE_VALUE;
     HANDLE process = nullptr;
     HANDLE thread = nullptr;
     HANDLE job = nullptr;
@@ -2504,8 +2454,14 @@ static bool RunProcessCapture(
             }
             break;
         }
-        input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-            &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD writeMode = PIPE_NOWAIT;
+        if (!CreatePipe(&input, &inputWriter, &sa, 65536) ||
+            !SetHandleInformation(inputWriter, HANDLE_FLAG_INHERIT, 0) ||
+            !SetNamedPipeHandleState(inputWriter, &writeMode, nullptr, nullptr))
+        {
+            if (error) { *error = L"Could not create process standard input"; }
+            break;
+        }
         job = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -2570,17 +2526,22 @@ static bool RunProcessCapture(
         }
         CloseHandle(writePipe);
         writePipe = INVALID_HANDLE_VALUE;
+        CloseHandle(input);
+        input = INVALID_HANDLE_VALUE;
         const ULONGLONG started = GetTickCount64();
         const ULONGLONG timeoutMs = static_cast<ULONGLONG>((std::max)(timeoutSeconds, 1u)) * 1000;
         std::string bytes;
+        size_t sent = 0;
         for (;;)
         {
+            const size_t before = sent;
+            if (!FeedProcessInput(inputWriter, standardInput, sent, error)) { break; }
             bool drained = false;
             if (!ReadPipeAvailable(readPipe, &bytes, maxOutputBytes, &drained, error))
             {
                 break;
             }
-            const DWORD waitResult = WaitForSingleObject(process, 10);
+            const DWORD waitResult = WaitForSingleObject(process, sent == before ? 10 : 0);
             if (waitResult == WAIT_FAILED)
             {
                 if (error != nullptr)
@@ -2598,6 +2559,11 @@ static bool RunProcessCapture(
                 }
                 if (drained)
                 {
+                    if (sent != standardInput.size())
+                    {
+                        if (error) { *error = L"Process exited before the operator request could be delivered"; }
+                        break;
+                    }
                     DWORD processExit = 0;
                     if (!GetExitCodeProcess(process, &processExit))
                     {
@@ -2653,6 +2619,10 @@ static bool RunProcessCapture(
     {
         CloseHandle(input);
     }
+    if (inputWriter != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(inputWriter);
+    }
     if (writePipe != INVALID_HANDLE_VALUE)
     {
         CloseHandle(writePipe);
@@ -2676,7 +2646,7 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     std::wstring output;
     std::wstring error;
     uint32_t code = 0;
-    if (!RunProcessCapture(shell + L"\"echo capture-ok& exit /b 7\"", 5, &output, &code, &error) ||
+    if (!RunProcessCapture(shell + L"\"echo capture-ok& exit /b 7\"", {}, 5, &output, &code, &error) ||
         output != L"capture-ok" || code != 7)
     {
         return false;
@@ -2684,13 +2654,13 @@ bool AiProviderRuntime::ProcessCaptureSelfTest()
     // Reach the byte boundary in a few dozen writes even on a busy host.
     // The independent no-output case below exercises the deadline.
     const std::wstring flood = L"\"for /L %n in (0,0,1) do @echo " + std::wstring(2048, L'x') + L"\"";
-    if (RunProcessCapture(shell + flood, 5,
+    if (RunProcessCapture(shell + flood, {}, 5,
         &output, &code, &error, 64 * 1024) || error != L"Process output exceeded capture limit")
     {
         return false;
     }
     const ULONGLONG started = GetTickCount64();
-    return !RunProcessCapture(shell + L"\"for /L %n in (0,0,1) do @rem\"", 1,
+    return !RunProcessCapture(shell + L"\"for /L %n in (0,0,1) do @rem\"", {}, 1,
         &output, &code, &error) && error == L"Codex CLI timed out" &&
         GetTickCount64() - started < 5000;
 }
@@ -3951,14 +3921,13 @@ void AiProviderRuntime::LoadCredentials()
 bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request, AiCompletionResponse* response, std::wstring* error) const
 {
     bool ok = false;
-    std::wstring tempFile;
 
     do
     {
-        std::wstring rendered = RenderPrompt(request);
-        std::wstring promptArg;
-        if (!CreatePromptArgument(rendered, &promptArg, &tempFile, error))
+        const auto input = WideToUtf8(RenderPrompt(request), WC_ERR_INVALID_CHARS);
+        if (input.empty())
         {
+            if (error) { *error = L"Could not encode the operator request as UTF-8"; }
             break;
         }
 
@@ -3969,12 +3938,11 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
             commandLine += L" -c ";
             commandLine += QuoteCommandLineArg(L"model=" + settings_.Model);
         }
-        commandLine += L" ";
-        commandLine += QuoteCommandLineArg(promptArg);
+        commandLine += L" -";
 
         std::wstring output;
         uint32_t exitCode = 1;
-        if (!RunProcessCapture(commandLine, settings_.TimeoutSeconds, &output, &exitCode, error))
+        if (!RunProcessCapture(commandLine, input, settings_.TimeoutSeconds, &output, &exitCode, error))
         {
             break;
         }
@@ -3997,11 +3965,6 @@ bool AiProviderRuntime::CompleteWithCodexCli(const AiCompletionRequest& request,
         response->StatusCode = 0;
         ok = true;
     } while (false);
-
-    if (!tempFile.empty())
-    {
-        DeleteFileW(tempFile.c_str());
-    }
 
     return ok;
 }
