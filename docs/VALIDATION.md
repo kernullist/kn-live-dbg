@@ -365,6 +365,43 @@ The desktop timestamps therefore supply no game-frame identity for the
 display-delay comparison.
 [Desktop composition timing API](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo)
 
+### One-hour software-rendered rotation on Windows 11
+
+On 2026-12-07 KST, Windows 11 build 28000.3501 ran one registered pair
+of Freedoom games, baseline first. Each game used the SDL software
+renderer and reached 31 map entries over 30 intervals. Both exceeded
+the registered one-hour threshold between the first and last entries.
+The collector bracketed each entry with two reads of the game log.
+The table rounds those QPC bounds outward.
+
+| Game | First to last map entry (s) | Separate map observer, minimum (s) | Game user CPU (s) | Game kernel CPU (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 3,782.404–3,782.477 | 3,709.960 | 114.65625 | 4.625 |
+| Image-path hunt enabled | 3,807.830–3,808.045 | 3,807.717 | 107.9375 | 4.953125 |
+
+An independent Windows clock that excludes time asleep covered at least
+3,186.111 seconds of the baseline. Its observer attached after the
+first five map entries. It covered at least 3,807.207 seconds of the
+second game. Separate handles to the second game and its reader matched
+the collector's terminal CPU, I/O and peak working-set readings.
+
+The native reader completed 64 checks at a requested interval of 57
+seconds and recorded 3,594.7669934 verified process-seconds with zero
+linked investigations. The original timestamps put 63 checks fully
+inside 29 map intervals. The last interval, MAP10 to MAP22, contained
+none. The study therefore retained **0 of 1 pairs** for the cost
+comparison and reported no elapsed-time difference or paired incident
+rate. These scripted runs on a shared host did not measure input or
+display latency, or the cost of a driver-wide hunt.
+
+The baseline checkpoint replayed identically twice while the second
+game was running. The native receipt also replayed while that game
+was alive, after its 29th entry. Both games, the native reader and the
+collector had exited at final verification. Two recovery attempts found
+zero registered graphics sessions. The final study SHA-256 was
+`27939ec4809a6812e39cb3291f90a577ede7b4d179181274edd880b16a08f49e`.
+[Registered rotation procedure](BENCHMARK_CORPUS.md#compare-an-image-path-hunt-across-successive-freedoom-maps)
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and
