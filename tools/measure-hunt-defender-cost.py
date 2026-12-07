@@ -3,8 +3,10 @@ import argparse
 from contextlib import ExitStack
 import ctypes as c
 from ctypes import wintypes as w
+from itertools import islice
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,8 +19,8 @@ HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
-from hunt_defender_cost import (CHANNEL, COUNTERS, EVENTS, LIMITS, benign_archive, event, matches_resource, review,
-                                schedule, service_key, slot, summarize, verify_archive)
+from hunt_defender_cost import (CHANNEL, COUNTERS, EVENTS, LIMITS, benign_archive, csv_document, event, loose_documents,
+                                matches_resource, review, schedule, service_key, slot, summarize, verify_archive)
 from hunt_workload_process import BURDEN, ProcessSamples, finish, launch, read_original, run_reader, store
 from owned_module_benchmark import check, encoded, sha
 from retained_windows_events import NS, event_system
@@ -140,17 +142,20 @@ class ScanLog:
                 return error
 
 
-def originals(path, corpus, files, *, check_documents=False):
-    check({p.name for p in path.iterdir()} == corpus.keys(), "scan resource membership changed")
-    for name, pin in corpus.items():
+def originals(path, plan, files, *, check_documents=False):
+    expected = set(plan["corpus"])
+    expected.update(name for name, _, _ in loose_documents(plan))
+    check({p.name for p in path.iterdir()} == expected, "scan resource membership changed")
+    for name, pin in plan["corpus"].items():
         raw = read_original(files, path / name, 1 << 20, pin)
         if check_documents:
             verify_archive(raw, int(name[13:16]))
+    for name, i, j in loose_documents(plan):
+        check(read_original(files, path / name, 8192) == csv_document(i, j), "loose CSV differs from registered contents")
 
 
 def measure(path, arm, before, exe, pinned, files, samples, counters, api, plan):
     root = path / "corpus"
-    current = ScanLog(api, root)
     cli = local_path(before["image"]).with_name("MpCmdRun.exe")
     utc = clock_reader(c.WinDLL("kernel32"), "GetSystemTimePreciseAsFileTime", False)
 
@@ -161,6 +166,13 @@ def measure(path, arm, before, exe, pinned, files, samples, counters, api, plan)
         files.parents(scope, cli.parent, set())
         program = scope.enter_context(files.hold(cli))
         cli_pin = file_hash(program)
+        # Defender can emit a completed custom scan for an excluded folder. Check only this arm's owned input.
+        try:
+            policy = subprocess.run([cli, "-CheckExclusion", "-Path", root], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            policy = None
+        current = ScanLog(api, root)
         out = scope.enter_context((path / "client.stdout.log").open("xb"))
         err = scope.enter_context((path / "client.stderr.log").open("xb"))
         pre = counters.sample(samples.qpc)
@@ -193,9 +205,10 @@ def measure(path, arm, before, exe, pinned, files, samples, counters, api, plan)
         if current.closing is None:
             time.sleep(.08)
     export_error = current.retain(path)
-    originals(root, plan["corpus"], files)
+    originals(root, plan, files)
     return dict(state="exited" if state == "exited" else "client_timed_out", before=before, after=service(files),
-                watermark=current.watermark, export_error=export_error, client_sha256=cli_pin, client=accounting, client_exit_code=code,
+                watermark=current.watermark, export_error=export_error, folder_check_exit=policy, client_sha256=cli_pin,
+                client=accounting, client_exit_code=code,
                 client_qpc=[str(start), str(end)], engine_samples=[pre, post], reader=reader, reader_marks=marks), bool(current.closing)
 
 
@@ -210,6 +223,8 @@ def capture(args, directory, files, stack):
     plan = dict(schema="kn.defender_scan_plan.v1", run=uuid.uuid4().hex, root=str(directory), pairs=args.pairs,
                 rounds=args.rounds, pause_ms=args.pause_ms, timeout_ms=args.timeout_ms, qpc_hz=str(samples.hz),
                 os_build=sys.getwindowsversion().build, reader_sha256=file_hash(pinned), corpus={k: sha(v) for k, v in packages.items()})
+    if args.loose_csv:
+        plan.update(schema="kn.defender_scan_plan.v2", layout="archives_and_csv")
     order = schedule(plan)
     own_reader_lifetime()
     directory.mkdir()
@@ -220,6 +235,9 @@ def capture(args, directory, files, stack):
         root.mkdir(parents=True)
         for name, data in packages.items():
             store(root / name, data)
+        for name, i, j in loose_documents(plan):
+            with (root / name).open("xb") as document:
+                document.write(csv_document(i, j))
     api = Channel(files.system_directory / "wevtapi.dll")
     counters = EngineCounters(stack, files.system_directory)
     stopped, pins = None, []
@@ -236,10 +254,11 @@ def capture(args, directory, files, stack):
                 else:
                     with ExitStack() as inputs:
                         files.parents(inputs, path / "corpus", set())
-                        for name, pin in plan["corpus"].items():
-                            held = inputs.enter_context(files.hold(path / "corpus" / name))
-                            check(file_hash(held) == pin, "scan input changed before launch")
-                        originals(path / "corpus", plan["corpus"], files)
+                        for name in plan["corpus"]:
+                            inputs.enter_context(files.hold(path / "corpus" / name))
+                        for name, _, _ in loose_documents(plan):
+                            inputs.enter_context(files.hold(path / "corpus" / name))
+                        originals(path / "corpus", plan, files)
                         row, terminal = measure(path, arm, before, exe, pinned, files, samples, counters, api, plan)
                         if not terminal:
                             stopped = "previous_scan_unconfirmed"
@@ -269,7 +288,7 @@ def replay(args, directory, files):
             row = get(path / "arm.json", 16384, pin)
             check(row["schema"] == "kn.defender_scan_arm.v1" and type(row["pair"]) is int and
                   (row["plan_sha256"], row["pair"], row["arm"]) == (study["plan_sha256"], n, arm), "arm differs from scan registration")
-            originals(path / "corpus", plan["corpus"], files, check_documents=index == 0)
+            originals(path / "corpus", plan, files, check_documents=index == 0)
             present = {name for name in LIMITS if (path/name).exists()}
             check(type(row["logs"]) is dict and row["logs"].keys() == present, "scan artifact membership mismatch")
             raw = {k: read_original(files, path/k, LIMITS[k], v) for k, v in row["logs"].items()}
@@ -280,22 +299,41 @@ def replay(args, directory, files):
             previous = end
         stopped |= row["state"] in ("acquisition_error", "unavailable") or "finish.xml" not in raw
         rows.append(review(plan, row, raw, scans, processes))
-    return dict(study_sha256=args.sha256, archives_per_scan=len(plan["corpus"]), **summarize(plan, rows))
+    result = dict(study_sha256=args.sha256, archives_per_scan=len(plan["corpus"]), **summarize(plan, rows))
+    if "layout" in plan:
+        result["loose_csv_per_scan"] = len(plan["corpus"])*96
+    return result
 
 
 def safe_output(argv):
+    if not any(stat.S_ISREG(os.fstat(s.fileno()).st_mode) for s in (sys.stdout, sys.stderr) if s is not None):
+        return True
     paths = list(argv)
     for i, arg in enumerate(argv):
         key, eq, val = arg.partition("=")
         if key != "--directory" or not eq and i+1 == len(argv):
             continue
-        base = Path(val if eq else argv[i+1])
+        try:
+            base = local_path(val if eq else argv[i+1])
+        except (ValueError, OSError):
+            return False
         paths.extend(base/name for name in ("study.json", "plan.json"))
         for n in range(1, 17):
             for arm in ("idle", "observe"):
                 path = base / slot(n, arm)
                 paths.extend(path/name for name in ("arm.json", *LIMITS))
-                paths.extend(path/"corpus"/f"observations-{j:03}.zip" for j in range(64))
+                corpus = path / "corpus"
+                try:
+                    if corpus.exists():
+                        with ExitStack() as scope:
+                            if os.name == "nt":
+                                WindowsFiles().parents(scope, corpus, set())
+                            entries = list(islice(corpus.iterdir(), 64*97 + 1))
+                            if len(entries) > 64*97:
+                                return False
+                            paths.extend(entries)
+                except (ValueError, OSError):
+                    return False
     return outputs_safe(list(map(str, paths)))
 
 
@@ -311,6 +349,7 @@ def main():
             p.add_argument("--exe", required=True, help="local x64 KnLiveDbg executable")
             p.add_argument("--pairs", type=int, default=2)
             p.add_argument("--archives", type=int, default=32, help="96 ordinary CSV documents per archive")
+            p.add_argument("--loose-csv", action="store_true", help="also scan the same registered CSV documents as loose files")
             p.add_argument("--rounds", type=int, default=3)
             p.add_argument("--pause-ms", type=int, default=50)
             p.add_argument("--timeout-ms", type=int, default=30000, help="measurement deadline per arm")

@@ -57,8 +57,14 @@ def verify_archive(data, i):
 
 
 def schedule(plan):
-    fields(plan, "schema run root pairs rounds pause_ms timeout_ms qpc_hz os_build reader_sha256 corpus", "scan plan")
-    check(plan["schema"] == "kn.defender_scan_plan.v1" and re.fullmatch("[0-9a-f]{32}", plan["run"]) and
+    keys = "schema run root pairs rounds pause_ms timeout_ms qpc_hz os_build reader_sha256 corpus"
+    if plan["schema"] == "kn.defender_scan_plan.v2":
+        fields(plan, keys + " layout", "scan plan")
+        check(plan["layout"] == "archives_and_csv", "unknown scan input layout")
+    else:
+        fields(plan, keys, "scan plan")
+        check(plan["schema"] == "kn.defender_scan_plan.v1", "unknown scan plan")
+    check(re.fullmatch("[0-9a-f]{32}", plan["run"]) and
           PureWindowsPath(plan["root"]).is_absolute() and 1 <= uint(plan["pairs"], 16) and 1 <= uint(plan["rounds"], 32) and
           50 <= uint(plan["timeout_ms"], 120000) and decimal(plan["qpc_hz"]) and uint(plan["os_build"], 0xffffffff),
           "invalid Defender scan registration")
@@ -70,6 +76,13 @@ def schedule(plan):
     for pin in corpus.values():
         digest(pin)
     return [(n, arm) for n in range(1, plan["pairs"] + 1) for arm in arm_order(plan["run"], "defender", n)]
+
+
+def loose_documents(plan):
+    if plan.get("layout") == "archives_and_csv":
+        for i in range(len(plan["corpus"])):
+            for j in range(96):
+                yield f"reading-{i:03}-{j:03}.csv", i, j
 
 
 def slot(n, arm):
@@ -224,7 +237,12 @@ def review(plan, row, raw, seen_scans, seen_processes):
     result["scan_inside_client"] = (born <= opening["clock"] <= closing["clock"] <= exited) if completed else None
     result["stable_service"] = before == after and same_generation is not False
     result["within_deadline"] = (end-start)*1000 <= plan["timeout_ms"]*hz
-    ready = (completed and state == "exited" and type(row["client_exit_code"]) is int and row["client_exit_code"] == 0 and
+    policy = row.get("folder_check_exit")
+    if "folder_check_exit" in row:
+        if policy is not None:
+            uint(policy, 0xffffffff)
+        result["folder_exclusion"] = {0: "excluded", 1: "not_excluded"}.get(policy, "unknown")
+    ready = (completed and policy != 0 and state == "exited" and type(row["client_exit_code"]) is int and row["client_exit_code"] == 0 and
              result["scan_inside_client"] and result["stable_service"] and result["within_deadline"])
     reader = row["reader"]
     if reader is None:

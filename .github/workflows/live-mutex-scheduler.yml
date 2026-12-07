@@ -230,8 +230,12 @@ jobs:
           $python = Join-Path $venv 'Scripts/python.exe'
           & $python -m pip install --only-binary=:all: -r tools/requirements-native-event-reader.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python -I -B tools/test-hunt-defender-cost.py --exe x64/Release/KnLiveDbg.exe --allow-inactive-service
-          exit $LASTEXITCODE
+          & $python -I -B tools/test-hunt-defender-cost.py --exe x64/Release/KnLiveDbg.exe --allow-inactive-service --allow-excluded-fixture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $service = Get-Service WinDefend -ErrorAction SilentlyContinue
+          if ($service -and $service.Status -eq 'Running' -and (Get-MpComputerStatus).AntivirusEnabled) {
+            & ./tools/test-hunt-defender-volume.ps1 -Python $python -Exe x64/Release/KnLiveDbg.exe
+          }
 
       - name: Build the independent Windows TDH reader
         if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'

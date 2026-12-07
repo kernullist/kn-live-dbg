@@ -15,7 +15,9 @@ folder contained identical copies of 48 ZIP archives with 96 ordinary CSV
 documents apiece. The platform was 4.18.26100.4, engine 1.1.26100.4 and
 security intelligence 1.463.642.0 in all 12 arms. Replay verified the
 archive inputs and the start and finish records for every scan in its
-own EVTX.
+own EVTX. The six-pair study predates the recorded folder exclusion
+field. A later check of a retained folder returned access denied under
+the account that collected these scans.
 
 The provider's 12 scan intervals totaled 179.1203596 seconds. During
 the six observed scans, KnLiveDbg completed 30 image-path checks of the
@@ -42,6 +44,35 @@ cover one custom-scan workload and the image-path rules. Full driver
 hunts, other security products, real-time protection workloads and
 per-file scan coverage require separate evidence.
 [Acquisition, comparison rules and replay](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan)
+
+Windows' event decoder independently read all 12 retained EVTX files and
+reproduced the scan durations and all six paired differences. In a separate
+run with eight seconds between reader rounds, both scans finished. The
+reader recorded one live round before its client exited. Replay retained
+that publication, counted zero matched pairs and left the investigation
+rate empty. A 50 ms measurement deadline also retained two completed
+scans with zero matched pairs.
+
+The interruption test held live handles to the scanner and reader before
+terminating their supervisor. Both handles signaled exit. The same
+Defender service process reported cancellation (event 1002) for that
+scan ID. The interrupted collection left its plan and no final study.
+Offline controls excluded a changed engine start time even with the
+same PID. When the start counter was missing, the comparison retained
+the scan duration and left the engine costs empty.
+
+The documented PowerShell 5.1 example installed its dependencies in a
+fresh environment and completed four scans in two matched pairs. The
+six image-path rounds covered 0.3173512 client process-seconds with
+zero linked investigations.
+
+The initial Windows Server 2025 run rebuilt `81a6847` and passed the
+existing hunt, CLR and game suites. Defender reported four completed
+scans on the runner, but no image-path reader completed during those
+scans. A separate runner check confirmed a scan exclusion on the native
+temporary fixture. Capture now records the exclusion status of its
+generated folder. [Initial verification](https://github.com/kernullist/kn-live-dbg/actions/runs/47737294786)
+and [owned-folder check](https://github.com/kernullist/kn-live-dbg/actions/runs/47739079547).
 
 ## Paired Freedoom timedemo cost
 

@@ -1527,6 +1527,18 @@ the scan. If its terminal record cannot be confirmed, subsequent slots are
 reported as unissued. An inactive antivirus is recorded at admission.
 [Microsoft Defender command-line reference](https://learn.microsoft.com/en-us/defender-endpoint/command-line-arguments-microsoft-defender-antivirus)
 
+Add `--loose-csv` to materialize each archive member as a separate CSV in
+the same folder. The v2 plan registers both representations before launch.
+Capture holds the files during the scan. Replay verifies the names and
+contents of every loose document against the registered archive workload.
+Archive-only v1 studies retain their original replay format.
+
+Before each scan the client checks the exclusion status of its own input
+folder. A confirmed exclusion leaves the scan events and any reader output
+in the report and excludes that arm from paired costs and the investigation
+rate. An unprivileged check can return an unknown status. A folder result
+describes the folder at the time of the check. [Microsoft's exclusion check](https://learn.microsoft.com/en-us/defender-endpoint/configure-exclusions-microsoft-defender-antivirus)
+
 Replay checks the Defender Operational channel's start and terminal records
 against a separate decoder of the original EVTX. It matches the registered
 folder, scan GUID, service PID, provider, host, record order and product

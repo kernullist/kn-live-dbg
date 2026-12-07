@@ -1410,6 +1410,8 @@ Windows 11 실측에서 세 시도 중 첫 번째가 완료됐고, 그 원본 �
 
 T30의 정상 보안 제품 비교는 Microsoft Defender Antivirus에 같은 CSV 묶음의 사용자 지정 검사를 요청한다. 시작·완료 이벤트의 검사 ID와 대상 폴더를 원본 EVTX에서 확인하고, 그 구간에 검사 요청 클라이언트를 관측한 실행을 기준 실행과 짝짓는다. 서비스 엔진의 CPU·I/O·작업 집합은 Windows 성능 카운터에서, 클라이언트와 관측기의 비용은 각 프로세스에서 측정한다. 관측 시간 초과·서비스 중단·정의 버전 변경·원본 누락은 등록한 분모에 남기고 지표별로 비교할 수 있었던 쌍 수를 표시한다. [측정 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan) · [검증 결과](VALIDATION.md#paired-microsoft-defender-custom-scans)
 
+각 실행은 자체 생성한 폴더가 Defender 검사 제외 대상인지 기록한다. 제외가 확인되면 완료 이벤트가 있어도 비용 비교와 사건률 계산에서 뺀다. v2 계획은 ZIP과 같은 문서의 개별 CSV 파일을 함께 등록해 두 형태의 원본을 재생할 수 있다.
+
 T30의 정상 게임 비교는 Freedoom Phase 2의 같은 두 플레이어 데모를 소프트웨어 렌더러로 반복 재생한다. 기준 실행과 이미지 경로 헌트를 켠 실행의 순서를 번갈아 배치한다. 각 실행에서 원본의 5,444틱을 완주했는지 확인하고, 헌트가 렌더링 시작 뒤 게임 종료 전에 끝났음을 확인한 쌍에서 게임의 소요 시간·CPU·작업 집합·I/O 차이를 구한다. 판독기의 비용과 실제 관측 시간도 따로 기록한다. 장시간 대화형 플레이와 화면 갱신 지연은 후속 측정 범위다. [실행 방법](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo) · [검증 결과](VALIDATION.md#paired-freedoom-timedemo-cost)
 
 dump 분석은 같은 dump와 같은 hole map, 동일 symbol/reference 조건으로 비교한다. live 도구는 완전히 같은 순간을 읽을 수 없으므로 재현 가능한 소유 workload나 고정 VM checkpoint·시나리오를 반복하고 그 비동시성 한계를 기록한다.
