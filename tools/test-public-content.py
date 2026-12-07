@@ -519,6 +519,22 @@ class PublicContentTests(unittest.TestCase):
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 self.assertIn("private-evidence-bundle", {row["rule"] for row in AUDIT.inspect("renamed.txt", raw.encode(encoding))})
 
+    def test_local_model_reviews_and_explanations(self):
+        rows = [dict(schema=s) for s in ("kn.offline_evidence_review.v1", "kn.offline_evidence_request.v1",
+                                         "kn.offline_evidence_explanation.v1", "kn.offline_inference.v1")]
+        rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
+                     dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
+                     dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example")])
+        for row in rows:
+            for document in (row, dict(outer=[row])):
+                raw = json.dumps(document)
+                for text in (raw, "console output\n" + raw[:-1]):
+                    for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                        self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.txt", text.encode(encoding))},
+                                      (row, text, encoding))
+        ordinary = json.dumps(dict(worker_sha256="w", model_sha256="m")).encode()
+        self.assertFalse(AUDIT.inspect("build-inputs.txt", ordinary))
+
     def test_rotation_inventories_and_exports(self):
         for filename in ("source.knetlset", "source.knetlset.pending-1", "controller.knetlowner"):
             self.assertIsNotNone(AUDIT.path_rule(filename))

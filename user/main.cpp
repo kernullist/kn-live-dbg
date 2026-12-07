@@ -29016,6 +29016,7 @@ static void PrintAiHelp()
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
+    std::wcout << L"  For an image or IRP count package use --offline ai preview, then --offline ai explain with the review SHA-256.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
     std::wcout << L"  ai plan remains an explicit command-proposal override. Default ai <goal> no longer auto-builds that plan.\n";
@@ -54196,7 +54197,8 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
             {
                 if (i + 1 < argc && _wcsicmp(argv[i], L"--offline") == 0 && _wcsicmp(argv[i + 1], L"!timeline") == 0)
                     { return code; }
-                if (i + 1 < argc && _wcsicmp(argv[i], L"ai") == 0 && _wcsicmp(argv[i + 1], L"infer") == 0)
+                if (i + 1 < argc && _wcsicmp(argv[i], L"ai") == 0 &&
+                    (_wcsicmp(argv[i + 1], L"infer") == 0 || _wcsicmp(argv[i + 1], L"preview") == 0 || _wcsicmp(argv[i + 1], L"explain") == 0))
                     { return code; }
                 if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
                     _wcsicmp(argv[i], L"--etl-switches") == 0 ||
@@ -54325,6 +54327,8 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    --driver-load-evtx <sysmon-archive> --driver-load-sha256 <sha256> --driver-load-record-id <id> reads a driver load and its reported signature; optional --driver-file <file> --driver-sha256 <sha256> compares file bytes\n";
         std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature] [--driver-catalog <cat> --catalog-sha256 <sha256>]]] compares recorded build and version, optional embedded signatures and supplied catalog membership\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256> (prompt on stdin)\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai preview <model.gguf> <model-sha256> <worker-sha256> <private-package>\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai explain <model.gguf> <model-sha256> <worker-sha256> <private-package> <review-sha256>\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";

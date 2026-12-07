@@ -1,4 +1,5 @@
 #include "EvidencePrivacy.h"
+#include "ReferenceArtifact.h"
 #include "AnalystSnapshot.h"
 #include "ContentHash.h"
 #include "McpJson.h"
@@ -63,35 +64,38 @@ namespace
         if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(bytes.data())->User.Sid, &value)) { return false; }
         Local owner(value, &LocalFree); *text = value; return true;
     }
-    Handle OpenObject(const fs::path& path, DWORD extra = 0, bool pinDirectory = false)
+    Handle OpenObject(const fs::path& path, DWORD extra = 0, bool pinDirectory = false, bool residentOnly = false)
     {
         // Metadata-only handles do not participate in Windows share-access
         // exclusion. FILE_LIST_DIRECTORY / FILE_READ_DATA makes the pin effective.
         return Own(CreateFileW(Native(path).c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL | extra | (pinDirectory ? FILE_READ_DATA : 0),
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | (residentOnly ? FILE_FLAG_OPEN_NO_RECALL : 0), nullptr));
     }
-    bool Attributes(HANDLE file, bool directory, bool efs)
+    bool Attributes(HANDLE file, bool directory, bool efs, bool residentOnly = false)
     {
         BY_HANDLE_FILE_INFORMATION info{};
-        return file != nullptr && GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        constexpr DWORD deferred = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+        return file != nullptr && (!residentOnly || IsLocalFileDevice(file)) &&
+            GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+            (!residentOnly || !(info.dwFileAttributes & deferred)) &&
             (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
             ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == directory &&
             (!efs || (info.dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED) != 0) && (directory || info.nNumberOfLinks == 1);
     }
-    bool Pin(const fs::path& path, std::vector<Handle>* handles)
+    bool Pin(const fs::path& path, std::vector<Handle>* handles, bool residentOnly = false)
     {
         auto current = path.root_path();
-        auto root = OpenObject(current, 0, true);
-        if (!Attributes(root.get(), true, false)) { return false; }
+        auto root = OpenObject(current, 0, true, residentOnly);
+        if (!Attributes(root.get(), true, false, residentOnly)) { return false; }
         handles->push_back(std::move(root));
         size_t depth = 0;
         for (const auto& part : path.relative_path())
         {
             if (++depth > 128) { return false; }
             current /= part;
-            auto directory = OpenObject(current, 0, true);
-            if (!Attributes(directory.get(), true, false)) { return false; }
+            auto directory = OpenObject(current, 0, true, residentOnly);
+            if (!Attributes(directory.get(), true, false, residentOnly)) { return false; }
             handles->push_back(std::move(directory));
         }
         return true;
@@ -157,7 +161,7 @@ namespace
         const std::string text(bytes.begin(), bytes.end()); *json = mcpjson::Utf8ToWide(text); *hash = ContentHash::Bytes(bytes);
         return !hash->empty() && mcpjson::WideToUtf8(*json) == text && mcpjson::ValidateDocument(*json);
     }
-    bool Audit(const fs::path& root, EvidencePrivacyReport* report)
+    bool Audit(const fs::path& root, EvidencePrivacyReport* report, bool residentOnly)
     {
         const auto start = GetTickCount64();
         // Depth-first traversal holds every active directory through enumeration,
@@ -174,12 +178,12 @@ namespace
                 // Iterator names are joined to the validated local path, not
                 // interpreted as independent roots or followed through reparse points.
                 const auto child = path / it->path().filename();
-                auto object = OpenObject(child, 0, true);
+                auto object = OpenObject(child, 0, true, residentOnly);
                 FILE_ATTRIBUTE_TAG_INFO tag{};
                 if (!object || !GetFileInformationByHandleEx(object.get(), FileAttributeTagInfo, &tag, sizeof(tag)))
                     { report->Issue = L"privacy_object_unavailable"; return false; }
                 const bool directory = (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if (!Attributes(object.get(), directory, report->EfsRequired) || !PrivateAcl(object.get(), report->OwnerSid, false, directory))
+                if (!Attributes(object.get(), directory, report->EfsRequired, residentOnly) || !PrivateAcl(object.get(), report->OwnerSid, false, directory))
                     { report->Issue = L"privacy_object_policy_mismatch"; return false; }
                 ++report->CheckedEntries;
                 if (directory && !self(self, child, depth + 1)) { return false; }
@@ -201,7 +205,7 @@ struct EvidencePrivacyGuard::Impl
 };
 EvidencePrivacyGuard::EvidencePrivacyGuard() : Data(std::make_unique<Impl>()) {}
 EvidencePrivacyGuard::~EvidencePrivacyGuard() = default;
-bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePrivacyReport* report)
+bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePrivacyReport* report, bool residentOnly)
 {
     EvidencePrivacyReport out;
     const auto fail = [&](const wchar_t* issue)
@@ -217,14 +221,16 @@ bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePr
     try
     {
         fs::path path;
-        if (!Resolve(root, &path) || !Pin(path, &Data->Directories)) { return fail(L"privacy_requires_pinned_local_root"); }
+        if (!Resolve(root, &path) || (residentOnly && GetDriveTypeW(path.root_path().c_str()) != DRIVE_FIXED) ||
+            !Pin(path, &Data->Directories, residentOnly)) { return fail(L"privacy_requires_pinned_local_root"); }
         out.RootPath = path.wstring();
         if (!CurrentSid(&out.OwnerSid) || !Identity(Data->Directories.back().get(), &out.RootIdentity)) { return fail(L"privacy_principal_or_identity_unavailable"); }
         const auto policyPath = path / L"store.knprivacy";
         Data->Policy = Own(CreateFileW(Native(policyPath).c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
-            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (residentOnly ? FILE_FLAG_OPEN_NO_RECALL : 0), nullptr));
         std::wstring json;
-        if (!Data->Policy || !ReadPolicy(Data->Policy.get(), &json, &out.PolicySha256) || !mcpjson::GetString(json, L"policy", &out.Policy))
+        if (!Data->Policy || (residentOnly && !IsResidentLocalReadFile(Data->Policy.get())) ||
+            !ReadPolicy(Data->Policy.get(), &json, &out.PolicySha256) || !mcpjson::GetString(json, L"policy", &out.Policy))
             { return fail(L"private_store_policy_unavailable"); }
         out.EfsRequired = out.Policy == L"kn.current_principal_efs.v1";
         if ((!out.EfsRequired && out.Policy != L"kn.current_principal_acl.v1") || PolicyJson(out) != json)
@@ -234,7 +240,7 @@ bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePr
             !Attributes(Data->Policy.get(), false, out.EfsRequired) || !PrivateAcl(Data->Policy.get(), out.OwnerSid, false))
             { return fail(L"private_store_root_or_policy_protection_mismatch"); }
         out.RootAclVerified = true; out.CheckedEntries = audit ? 0 : 1;
-        if (audit && !Audit(path, &out)) { const auto issue = out.Issue; return fail(issue.c_str()); }
+        if (audit && !Audit(path, &out, residentOnly)) { const auto issue = out.Issue; return fail(issue.c_str()); }
         Data->OwnerSid = out.OwnerSid; Data->EfsRequired = out.EfsRequired;
         out.Status = L"ready"; if (report) { *report = out; } return true;
     }

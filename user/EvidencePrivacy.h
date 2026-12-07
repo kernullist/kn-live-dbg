@@ -24,7 +24,7 @@ public:
     ~EvidencePrivacyGuard();
     EvidencePrivacyGuard(const EvidencePrivacyGuard&) = delete;
     EvidencePrivacyGuard& operator=(const EvidencePrivacyGuard&) = delete;
-    bool Open(const std::wstring& root, bool audit, EvidencePrivacyReport* report);
+    bool Open(const std::wstring& root, bool audit, EvidencePrivacyReport* report, bool residentOnly = false);
     bool CheckFile(HANDLE file) const;
 private:
     struct Impl;

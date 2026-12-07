@@ -29,6 +29,7 @@ bool ProjectImageDisclosure(const ImageRecipeReplay& replay, const std::wstring&
 std::wstring ProjectIrpDisclosure(const PendingIrpReplay& replay, const std::wstring& originalReport, const std::wstring& id);
 bool ParseMinimizedIrpFacts(const std::wstring& json, DisclosureFactsIdentity* identity);
 bool ParseDisclosureFacts(const std::wstring& json, DisclosureFactsIdentity* identity);
+const wchar_t* DisclosureExplanationInstructions(DisclosureFamily family);
 std::wstring DisclosureTextSha256(const std::wstring& text);
 std::wstring NewDisclosureId();
 
@@ -44,7 +45,7 @@ EvidenceDisclosurePackage PrepareImageDisclosure(const std::wstring& source, con
     bool efs = true, const std::function<void(const wchar_t*)>& observer = {});
 EvidenceDisclosurePackage PrepareIrpDisclosure(const std::wstring& source, const std::wstring& newRoot,
     bool efs = true, const std::function<void(const wchar_t*)>& observer = {});
-EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root);
+EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root, bool residentOnly = false);
 std::wstring EvidenceDisclosurePackageJson(const EvidenceDisclosurePackage& package);
 
 // These are private local audit records. A caller must obtain exact operator

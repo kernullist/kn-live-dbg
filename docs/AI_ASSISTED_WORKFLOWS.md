@@ -124,6 +124,46 @@ the reply as text. It creates no prompt file, transcript, evidence or command
 plan. The local runtime cache holds executable code. Terminal capture, shell
 redirection and operating-system paging or dumps have their own retention.
 
+### Explain a reviewed image or IRP package locally
+
+Prepare a private package with `--offline !kmon redact-image` or `redact-irp`.
+The package contains historical counts and a private manifest linking those
+counts to the original replay. Choose the same approved model and worker as
+for operator text. From the directory containing `KnLiveDbg.exe`, inspect the
+exact input that the worker would receive.
+
+```powershell
+$package = Read-Host 'Private disclosure package directory'
+$localInputs = @($modelPath, $modelSha256, $workerSha256, $package)
+$json = & .\KnLiveDbg.exe --offline ai preview @localInputs
+if ($LASTEXITCODE -ne 0) { throw 'Local evidence preview failed' }
+$review = $json | ConvertFrom-Json
+$review.request.prompt
+$review.review_sha256
+```
+
+Preview verifies the package and both file hashes without starting a worker.
+The review digest covers the worker, model, private manifest, facts and exact
+prompt. After reviewing the displayed text, enter the digest to run inference.
+
+```powershell
+$approvedReview = Read-Host 'Approved review SHA-256'
+& .\KnLiveDbg.exe --offline ai explain @localInputs $approvedReview
+```
+
+The broker reopens the private package, checks its access policy, verifies the
+same digest and holds the files through inference. Only the family-specific
+instructions and validated counts enter the worker's input pipe. The original
+capture can be offline. The output records the reviewed facts, their hashes
+and a separate model response with `model_claims_verified` set to `false`.
+The local review is repeatable for identical inputs. It grants no HTTP
+transfer. To keep a copy, select a new local output file outside the package.
+The broker checks a redirected file before starting inference and again before
+writing the result. It refuses nonempty files and hard links. Shells that
+truncate on redirection can change a file before the program starts. Keep
+saved previews, requests and generated responses private.
+[Local evidence checks](VALIDATION.md#local-explanations-of-reviewed-evidence)
+
 ## Investigate
 
 ```text

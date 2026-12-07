@@ -1,5 +1,6 @@
 #include "OfflineModel.h"
 #include "OfflineModelProtocol.h"
+#include "EvidenceDisclosure.h"
 #include "ParserWorkerProcess.h"
 #include "ReferenceArtifact.h"
 #include "RuntimeCapabilities.h"
@@ -126,15 +127,52 @@ namespace
             DistinctLocalFileHandles(worker.File.Handle(), output) &&
             (GetFileType(input) != FILE_TYPE_DISK || DistinctLocalFileHandles(input, output));
     }
+
+    std::wstring VolumePath(HANDLE file)
+    {
+        std::wstring path(32768, L'\0');
+        const DWORD length = GetFinalPathNameByHandleW(file, path.data(), static_cast<DWORD>(path.size()), VOLUME_NAME_GUID);
+        if (!length || length >= path.size()) { return {}; }
+        path.resize(length);
+        return path;
+    }
+
+    bool AcceptEvidenceOutput(HANDLE output, const std::wstring& root)
+    {
+        if (GetFileType(output) != FILE_TYPE_DISK) { return true; } // Already qualified by AcceptOutput.
+        BY_HANDLE_FILE_INFORMATION info{};
+        constexpr DWORD excluded = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
+            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        if (!GetFileInformationByHandle(output, &info) || info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow ||
+            (info.dwFileAttributes & excluded))
+            { return false; }
+        const auto directory = CreateFileW((L"\\\\?\\" + root).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+        if (directory == INVALID_HANDLE_VALUE) { return false; }
+        std::unique_ptr<void, decltype(&CloseHandle)> lease(directory, CloseHandle);
+        auto prefix = VolumePath(directory);
+        const auto sink = VolumePath(output);
+        if (prefix.empty() || sink.empty() || sink.find(L':') != std::wstring::npos) { return false; }
+        prefix += L'\\';
+        if (sink.size() < prefix.size()) { return true; }
+        const int length = static_cast<int>(prefix.size());
+        const int order = CompareStringOrdinal(prefix.data(), length, sink.data(), length, TRUE);
+        return order == CSTR_LESS_THAN || order == CSTR_GREATER_THAN;
+    }
 }
 
 int RunOfflineModelCommand(const std::vector<std::wstring>& args)
 {
     using namespace offline_model;
-    if (args.size() != 5 || _wcsicmp(args[1].c_str(), L"infer") != 0)
-    { return Fail(L"usage: --offline ai infer <model.gguf> <model-sha256> <worker-sha256> (prompt on stdin)", 2); }
+    const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;
+    const bool preview = args.size() == 6 && _wcsicmp(args[1].c_str(), L"preview") == 0;
+    const bool explain = args.size() == 7 && _wcsicmp(args[1].c_str(), L"explain") == 0;
+    if (!infer && !preview && !explain)
+    { return Fail(L"usage: --offline ai infer|preview|explain <model.gguf> <model-sha256> <worker-sha256> [<private-package> [<review-sha256>]]", 2); }
     std::wstring modelHash = args[3], workerHash = args[4];
     if (!NormalizeDigest(modelHash) || !NormalizeDigest(workerHash)) { return Fail(L"expected two SHA-256 digests", 2); }
+    std::wstring confirmation = explain ? args[6] : L"";
+    if (explain && !NormalizeDigest(confirmation)) { return Fail(L"expected a review SHA-256", 2); }
     ApprovedArtifact model, worker;
     wchar_t controller[32768]{};
     const DWORD length = GetModuleFileNameW(nullptr, controller, static_cast<DWORD>(std::size(controller)));
@@ -143,11 +181,41 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     { return Fail(L"worker unavailable or SHA-256 mismatch"); }
     if (!model.Open(args[2], modelHash, 512ull * 1024 * 1024)) { return Fail(L"model unavailable or SHA-256 mismatch"); }
     symbol_artifacts::Directories profile;
-    if (!PinLocalProfile(profile)) { return Fail(L"worker profile must reside on a fixed local volume"); }
+    if (!preview && !PinLocalProfile(profile)) { return Fail(L"worker profile must reside on a fixed local volume"); }
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
-    if (!AcceptOutput(input, GetStdHandle(STD_OUTPUT_HANDLE), model, worker)) { return Fail(L"output must be local and distinct from inputs"); }
+    const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!AcceptOutput(input, output, model, worker)) { return Fail(L"output must be local and distinct from inputs"); }
     std::string prompt;
-    if (!ReadOperatorInput(input, prompt)) { return Fail(L"expected 1 to 8192 bytes of local UTF-8 input", 2); }
+    EvidenceDisclosurePackage package;
+    std::wstring reviewHash;
+    if (infer)
+    {
+        if (!ReadOperatorInput(input, prompt)) { return Fail(L"expected 1 to 8192 bytes of local UTF-8 input", 2); }
+    }
+    else
+    {
+        std::filesystem::path localRoot;
+        if (!symbol_artifacts::LocalRoot(args[5], &localRoot)) { return Fail(L"expected a fixed local evidence package"); }
+        package = LoadEvidenceDisclosure(localRoot.wstring(), true);
+        DisclosureFactsIdentity identity;
+        if (package.Status != L"ready" || !package.Lease || !ParseDisclosureFacts(package.Facts, &identity))
+            { return Fail(L"expected a resident, private and manifest-bound disclosure package"); }
+        if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
+        const std::wstring inputText = std::wstring(DisclosureExplanationInstructions(identity.Family)) + L"\n\n" + package.Facts;
+        prompt = mcpjson::WideToUtf8(inputText);
+        if (prompt.empty() || prompt.size() > MaxInputBytes) { return Fail(L"evidence exceeds the worker input limit"); }
+        const auto reviewed = L"{\"schema\":\"kn.offline_evidence_request.v1\",\"worker_sha256\":" + mcpjson::Quote(workerHash) +
+            L",\"model_sha256\":" + mcpjson::Quote(modelHash) + L",\"manifest_sha256\":" + mcpjson::Quote(package.ManifestSha256) +
+            L",\"facts_sha256\":" + mcpjson::Quote(package.FactsSha256) + L",\"prompt\":" + mcpjson::Quote(inputText) + L"}";
+        reviewHash = DisclosureTextSha256(reviewed);
+        if (reviewHash.empty()) { return Fail(L"could not bind evidence review"); }
+        if (preview)
+        {
+            return WriteCapabilityJson(L"{\"schema\":\"kn.offline_evidence_review.v1\",\"review_sha256\":" +
+                mcpjson::Quote(reviewHash) + L",\"request\":" + reviewed + L"}") ? 0 : 3;
+        }
+        if (confirmation != reviewHash) { return Fail(L"review SHA-256 does not match this evidence request"); }
+    }
     ParserWorkerRequest request;
     request.Executable = worker.File.Path;
     request.ExpectedExecutableSha256 = workerHash;
@@ -172,5 +240,10 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
         L",\"model_sha256\":" + mcpjson::Quote(modelHash) + L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
         L",\"generated_tokens\":" + std::to_wstring(reply.GeneratedTokens) + L",\"stop\":\"" +
         (reply.ReachedTokenLimit ? L"token_limit" : L"end_of_generation") + L"\",\"text\":" + QuoteModelText(text) + L"}";
-    return WriteCapabilityJson(json) ? 0 : 3;
+    if (infer) { return WriteCapabilityJson(json) ? 0 : 3; }
+    // Another writer can change the caller's output file while the worker is running.
+    if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
+    return WriteCapabilityJson(L"{\"schema\":\"kn.offline_evidence_explanation.v1\",\"review_sha256\":" + mcpjson::Quote(reviewHash) +
+        L",\"manifest_sha256\":" + mcpjson::Quote(package.ManifestSha256) + L",\"facts_sha256\":" + mcpjson::Quote(package.FactsSha256) +
+        L",\"facts\":" + package.Facts + L",\"model_claims_verified\":false,\"inference\":" + json + L"}") ? 0 : 3;
 }

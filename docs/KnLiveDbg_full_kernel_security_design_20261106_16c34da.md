@@ -1150,7 +1150,9 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 개발 버전의 `ai config policy offline`은 AI 공급자 HTTP 요청, 모델 목록 갱신, 외부 Codex CLI 실행을 차단한다. 이전 버전에서 `offline`을 선택하고 저장한 설정에는 `local-only`가 기록돼 있으므로 명시적으로 바꿔야 한다. [AI 정책 설정](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
 
-`KnLiveDbg.exe --offline ai infer`는 운영자가 승인한 GGUF와 워커의 SHA-256을 확인한 뒤 CPU에서 텍스트를 생성한다. 워커는 네트워크 권한이 없는 AppContainer와 프로세스 하나만 허용하는 Job에서 실행된다. 모델은 읽기 전용 핸들로, 질문은 표준 입력 파이프로 전달한다. 응답은 JSON으로 반환하며 질문과 응답을 조사 기록에 자동 저장하지 않는다. 대화형 조사 계획과 보존 증거를 이 경로에 연결하는 작업은 남아 있다. [로컬 모델 실행](AI_ASSISTED_WORKFLOWS.md#run-a-local-model) [Windows 검증 범위](VALIDATION.md#isolated-local-model-inference)
+`KnLiveDbg.exe --offline ai infer`는 운영자가 승인한 GGUF와 워커의 SHA-256을 확인한 뒤 CPU에서 텍스트를 생성한다. 워커는 네트워크 권한이 없는 AppContainer와 프로세스 하나만 허용하는 Job에서 실행된다. 모델은 읽기 전용 핸들로, 질문은 표준 입력 파이프로 전달한다. 응답은 JSON으로 반환하며 질문과 응답을 조사 기록에 자동 저장하지 않는다. [로컬 모델 실행](AI_ASSISTED_WORKFLOWS.md#run-a-local-model) [Windows 검증 범위](VALIDATION.md#isolated-local-model-inference)
+
+이미지 비교와 IRP 관측의 비공개 요약 패키지는 `--offline ai preview`에서 모델에 전달될 지시문과 수치를 검토할 수 있다. `--offline ai explain`은 검토 해시가 모델·워커·매니페스트·요약·프롬프트와 모두 일치할 때만 실행한다. 결과에는 검증한 요약과 모델의 설명이 구분되어 있으며 모델의 주장은 미검증으로 표시된다. 대화형 조사 계획과 다른 증거 유형의 연동은 남아 있다. [보존 증거의 로컬 분석](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
 
 외부 CLI를 허용한 세션에서는 운영자 요청을 자식의 표준 입력으로 전달한다. KnLiveDbg가 생성하는 자식 명령줄과 임시 파일에는 프롬프트를 기록하지 않는다. 외부 CLI 자체의 로그 및 보존은 해당 프로그램의 설정에 따른다. [외부 AI 입력 검증](VALIDATION.md#external-cli-operator-input)
 

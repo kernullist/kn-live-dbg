@@ -8,10 +8,12 @@ import http.server
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 
 MODEL = "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d"
@@ -25,6 +27,226 @@ def digest(path):
 
 def different(pin):
     return ("0" if pin[0] != "0" else "1") + pin[1:]
+
+
+def wait_for_owned_worker(broker):
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class ProcessEntry(c.Structure):
+        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD), ("heap", c.c_size_t),
+                    ("module", w.DWORD), ("threads", w.DWORD), ("parent", w.DWORD), ("priority", w.LONG),
+                    ("flags", w.DWORD), ("name", w.WCHAR * 260)]
+
+    api = c.WinDLL("kernel32", use_last_error=True)
+    api.CreateToolhelp32Snapshot.argtypes, api.CreateToolhelp32Snapshot.restype = [w.DWORD, w.DWORD], w.HANDLE
+    api.Process32FirstW.argtypes = api.Process32NextW.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
+    api.CloseHandle.argtypes = [w.HANDLE]
+    deadline = time.monotonic() + 30
+    while broker.poll() is None and time.monotonic() < deadline:
+        snapshot = api.CreateToolhelp32Snapshot(2, 0)
+        if snapshot == c.c_void_p(-1).value:
+            raise c.WinError(c.get_last_error())
+        try:
+            entry = ProcessEntry()
+            entry.size = c.sizeof(entry)
+            more = api.Process32FirstW(snapshot, c.byref(entry))
+            while more:
+                if entry.parent == broker.pid and entry.name.casefold() == "worker.exe":
+                    return
+                more = api.Process32NextW(snapshot, c.byref(entry))
+        finally:
+            api.CloseHandle(snapshot)
+        time.sleep(0.01)
+    raise AssertionError("did not observe the model worker under the test's broker")
+
+
+def exercise_evidence(root, args, exe, worker, env, infer):
+    import ctypes
+
+    model = args.model.resolve(strict=True)
+    worker_pin = args.worker_sha256.lower()
+    witness = b"operator stdin outside the reviewed evidence request"
+    inspect_public = runpy.run_path(str(Path(__file__).with_name("validate-public-content.py")))["inspect"]
+
+    def canonical(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+    def call(arguments, *, data=witness, stdout=subprocess.PIPE):
+        return subprocess.run([exe, "--offline", *arguments], cwd=root, env=env, input=data,
+                              stdout=stdout, stderr=subprocess.PIPE, timeout=95)
+
+    def ok(result):
+        assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr)
+        return json.loads(result.stdout)
+
+    def denied(result, reason):
+        assert result.returncode == 1 and not result.stdout and reason in result.stderr, (result.returncode, result.stderr)
+
+    def evidence(action, package, *approval, pin=worker_pin, stdout=subprocess.PIPE):
+        return call(["ai", action, model, MODEL, pin, package, *approval], stdout=stdout)
+
+    packages = {}
+    retained_irp = root / "owned-private-original.knirp"
+    shutil.copyfile(args.irp, retained_irp)
+    for family, original in (("image", args.image.resolve(strict=True)), ("irp", retained_irp)):
+        package = root / (family + " review")
+        notice = ok(call(["!kmon", "redact-" + family, original, package, "/acl-only", "/json"]))
+        assert notice["status"] == "ready"
+        if family == "irp":
+            retained_irp.unlink()
+        facts_path = package / "facts.knshare"
+        manifest_path = package / "redaction.knredact"
+        manifest = json.loads(manifest_path.read_bytes())
+        before = {path.name: digest(path) for path in package.iterdir()}
+        review = ok(evidence("preview", package))
+        assert review["schema"] == "kn.offline_evidence_review.v1"
+        request = review["request"]
+        assert set(request) == {"schema", "worker_sha256", "model_sha256", "manifest_sha256", "facts_sha256", "prompt"}
+        assert request["schema"] == "kn.offline_evidence_request.v1"
+        assert (request["worker_sha256"], request["model_sha256"]) == (worker_pin, MODEL)
+        assert (request["facts_sha256"], request["manifest_sha256"]) == (digest(facts_path), digest(manifest_path))
+        approval = review["review_sha256"]
+        assert hashlib.sha256(canonical(request)).hexdigest() == approval
+        instruction, facts = request["prompt"].split("\n\n")
+        assert ("image-comparison facts" if family == "image" else "IRP observation counts") in instruction
+        assert facts.encode() == facts_path.read_bytes() and json.loads(facts) == notice["facts"]
+        assert not any(s in request["prompt"] for s in (manifest["source_file_sha256"], manifest["source_path"], witness.decode()))
+
+        result = ok(evidence("explain", package, approval.upper()))
+        assert result["schema"] == "kn.offline_evidence_explanation.v1" and result["model_claims_verified"] is False
+        assert result["facts"] == notice["facts"] and result["review_sha256"] == approval
+        assert (result["facts_sha256"], result["manifest_sha256"]) == (digest(facts_path), digest(manifest_path))
+        assert result["inference"] == ok(infer(request["prompt"].encode())) and result["inference"]["text"]
+        assert {path.name: digest(path) for path in package.iterdir()} == before
+        for private in (review, request, result, result["inference"]):
+            assert "private-evidence-bundle" in {row["rule"] for row in inspect_public("renamed.txt", canonical(private))}
+        packages[family] = (package, approval, request["prompt"])
+        print(f"{family} approved evidence matched direct greedy inference, {result['inference']['generated_tokens']} generated tokens")
+
+    image_root, image_approval, _ = packages["image"]
+    irp_root, irp_approval, _ = packages["irp"]
+    denied(evidence("explain", image_root, irp_approval), b"review SHA-256 does not match")
+    denied(evidence("explain", irp_root, different(irp_approval)), b"review SHA-256 does not match")
+    other_model = root / "second approved file.gguf"
+    other_model.write_bytes(b"owned alternate artifact for review only")
+    alternate = [other_model, digest(other_model), worker_pin, irp_root]
+    assert ok(call(["ai", "preview", *alternate]))["review_sha256"] != irp_approval
+    denied(call(["ai", "explain", *alternate, irp_approval]), b"review SHA-256 does not match")
+    missing = evidence("explain", irp_root)
+    assert missing.returncode == 2 and not missing.stdout
+    result_path = root / "selected evidence output.json"
+    with result_path.open("xb") as destination:
+        result = evidence("preview", irp_root, stdout=destination)
+    assert result.returncode == 0 and json.loads(result_path.read_bytes())["review_sha256"] == irp_approval
+    saved = root / "selected explanation.json"
+    with saved.open("xb") as destination:
+        result = evidence("explain", irp_root, irp_approval, stdout=destination)
+    assert result.returncode == 0 and json.loads(saved.read_bytes())["review_sha256"] == irp_approval
+    shared = root / "concurrent output.txt"
+    marker = b"text supplied by another writer"
+    with shared.open("xb") as destination:
+        with subprocess.Popen([exe, "--offline", "ai", "explain", model, MODEL, worker_pin, irp_root, irp_approval],
+                              cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=destination, stderr=subprocess.PIPE) as broker:
+            wait_for_owned_worker(broker)
+            with shared.open("ab") as writer:
+                writer.write(marker)
+            _, error = broker.communicate(timeout=95)
+            assert broker.returncode == 1 and b"empty output file outside" in error, (broker.returncode, error)
+    assert shared.read_bytes() == marker
+    print("Verified that a second writer's bytes survive when the output changes during inference")
+    initial = result_path.read_bytes()
+    with result_path.open("ab") as destination:
+        denied(evidence("explain", image_root, image_approval, stdout=destination), b"empty output file outside")
+        for action in ("preview", "explain"):
+            result = call(["ai", action, model, MODEL, worker_pin, image_root, "--mode", "offline"], stdout=destination)
+            assert result.returncode == 2
+    assert result_path.read_bytes() == initial
+    inside = irp_root / "operator output.txt"
+    with inside.open("xb") as destination:
+        denied(evidence("preview", irp_root, stdout=destination), b"empty output file outside")
+    assert inside.read_bytes() == b""
+    link_target = root / "existing empty file.txt"
+    link_target.touch()
+    outside_alias = root / "output alias.txt"
+    os.link(link_target, outside_alias)
+    with outside_alias.open("ab") as destination:
+        denied(evidence("preview", irp_root, stdout=destination), b"empty output file outside")
+    assert link_target.read_bytes() == b""
+
+    api = ctypes.windll.kernel32
+    offline_output = root / "deferred output.txt"
+    offline_output.touch()
+    flags = api.GetFileAttributesW(str(offline_output))
+    with offline_output.open("ab") as destination:
+        assert flags != -1 and api.SetFileAttributesW(str(offline_output), flags | 0x1000)
+        try:
+            denied(evidence("preview", irp_root, stdout=destination), b"empty output file outside")
+        finally:
+            assert api.SetFileAttributesW(str(offline_output), flags)
+    assert not offline_output.read_bytes()
+
+    facts_path = irp_root / "facts.knshare"
+    manifest_path = irp_root / "redaction.knredact"
+    original_manifest, original_facts = manifest_path.read_bytes(), facts_path.read_bytes()
+    try:
+        manifest = json.loads(original_manifest)
+        manifest["created_filetime"] = str(int(manifest["created_filetime"]) + 1)
+        manifest_path.write_bytes(canonical(manifest))
+        assert ok(evidence("preview", irp_root))["review_sha256"] != irp_approval
+        denied(evidence("explain", irp_root, irp_approval), b"review SHA-256 does not match")
+        injected = dict(json.loads(original_facts), source_text="unreviewed fixture text")
+        facts_path.write_bytes(canonical(injected))
+        manifest["facts_sha256"] = digest(facts_path)
+        manifest_path.write_bytes(canonical(manifest))
+        denied(evidence("preview", irp_root), b"manifest-bound disclosure package")
+    finally:
+        facts_path.write_bytes(original_facts)
+        manifest_path.write_bytes(original_manifest)
+    for path in (facts_path, manifest_path, irp_root / "store.knprivacy", inside):
+        flags = api.GetFileAttributesW(str(path))
+        assert flags != -1 and not flags & 0x1000
+        assert api.SetFileAttributesW(str(path), flags | 0x1000)
+        try:
+            assert api.GetFileAttributesW(str(path)) & 0x1000
+            denied(evidence("preview", irp_root), b"manifest-bound disclosure package")
+        finally:
+            assert api.SetFileAttributesW(str(path), flags)
+    assert ok(evidence("preview", irp_root))["review_sha256"] == irp_approval
+    if args.efs:
+        encrypted = root / "encrypted image review"
+        notice = ok(call(["!kmon", "redact-image", args.image.resolve(strict=True), encrypted, "/json"]))
+        for entry in (encrypted, *encrypted.iterdir()):
+            flags = api.GetFileAttributesW(str(entry))
+            assert flags != -1 and flags & 0x4000, entry
+        approved = ok(evidence("preview", encrypted))
+        response = ok(evidence("explain", encrypted, approved["review_sha256"]))
+        assert response["facts"] == notice["facts"]
+        assert response["inference"] == ok(infer(approved["request"]["prompt"].encode()))
+        print("Verified default EFS on the package and each file and reproduced its local explanation")
+
+    worker.write_bytes(b"owned non-executable preview fixture" + os.urandom(32))
+    try:
+        fixture_pin = digest(worker)
+        key = hashlib.sha256(f"worker.exe:{fixture_pin}\n".encode("utf-16-le")).hexdigest()
+        cache = Path(os.environ["LOCALAPPDATA"]) / "KnLiveDbgParserRuntime-v1" / key
+        assert not cache.exists()
+        assert ok(evidence("preview", irp_root, pin=fixture_pin))["request"]["worker_sha256"] == fixture_pin
+        assert not cache.exists()
+    finally:
+        shutil.copyfile(args.worker, worker)
+    shutil.copyfile(args.probe, worker)
+    try:
+        pin = digest(worker)
+        for package, old_approval, expected_prompt in packages.values():
+            denied(evidence("explain", package, old_approval, pin=pin), b"review SHA-256 does not match")
+            peer = ok(evidence("preview", package, pin=pin))
+            assert peer["request"]["prompt"] == expected_prompt and peer["review_sha256"] != old_approval
+            reply = ok(evidence("explain", package, peer["review_sha256"], pin=pin))
+            assert reply["inference"]["text"] == hashlib.sha256(expected_prompt.encode()).hexdigest()
+    finally:
+        shutil.copyfile(args.worker, worker)
+    print("Verified actual worker input for both families, stale approvals, private package integrity, resident files and output custody")
 
 
 def exercise(root, args):
@@ -64,9 +286,16 @@ def exercise(root, args):
         assert b"--offline ai infer <model.gguf> <model-sha256> <worker-sha256>" in help_text.stdout
         inventory = subprocess.run([exe, "--mode", "offline", "--capabilities"], cwd=root, env=env,
                                    check=True, capture_output=True, timeout=10)
-        rows = [r for r in json.loads(inventory.stdout)["capabilities"]
-                if r["domain"] == "ai" and r["operation"] == "offline_inference"]
-        assert len(rows) == 1 and rows[0]["backend"] == "local_cpu" and rows[0]["availability"] == "not_probed"
+        capabilities = json.loads(inventory.stdout)["capabilities"]
+        operations = ["offline_inference"]
+        if args.image:
+            syntax = b" <model.gguf> <model-sha256> <worker-sha256> <private-package>"
+            assert b"--offline ai preview" + syntax in help_text.stdout
+            assert b"--offline ai explain" + syntax + b" <review-sha256>" in help_text.stdout
+            operations.append("offline_evidence_explanation")
+        for operation in operations:
+            rows = [r for r in capabilities if r["domain"] == "ai" and r["operation"] == operation]
+            assert len(rows) == 1 and rows[0]["backend"] == "local_cpu" and rows[0]["availability"] == "not_probed"
 
         def run(data=QUESTION, model=source, model_hash=MODEL, worker_hash=worker_pin, *, stdin=None, stdout=subprocess.PIPE):
             return subprocess.run([exe, "--offline", "ai", "infer", model, model_hash, worker_hash],
@@ -157,6 +386,8 @@ def exercise(root, args):
                 denied(run(data, worker_hash=probe_pin), 1, why)
             shutil.copyfile(args.worker, worker)
             print("Verified private pipe input, cache contents, terminal escaping, both stop reasons and eight rejected replies")
+        if args.image:
+            exercise_evidence(root, args, exe, worker, env, run)
         assert not received and digest(source) == MODEL and digest(worker) == worker_pin
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", receiver.server_port, timeout=5)) as control:
             control.request("GET", "/listener-control")
@@ -170,6 +401,13 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--worker-sha256", required=True)
     parser.add_argument("--probe", type=Path, help="optional separately built KnOfflineModelProbe.exe")
+    parser.add_argument("--image", type=Path, help="replayable native image recipe, slice or sweep for evidence checks")
+    parser.add_argument("--irp", type=Path, help="native raw v2 IRP capture for evidence checks")
+    parser.add_argument("--efs", action="store_true", help="also exercise the default encrypted package on an EFS-capable volume")
     parsed = parser.parse_args()
+    if (bool(parsed.image) != bool(parsed.irp)) or (parsed.image and not parsed.probe):
+        parser.error("supply --image, --irp and --probe together for evidence checks")
+    if parsed.efs and not parsed.image:
+        parser.error("--efs requires the image and IRP evidence fixtures")
     with tempfile.TemporaryDirectory(prefix="kn-offline-model-") as directory:
         exercise(Path(directory), parsed)

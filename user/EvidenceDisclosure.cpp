@@ -1,5 +1,6 @@
 #include "EvidenceDisclosure.h"
 #include "EvidencePrivacy.h"
+#include "ReferenceArtifact.h"
 #include "ImageVerificationRecipe.h"
 #include "ImageClaimPublication.h"
 #include "ImageScopeClaimPublication.h"
@@ -29,12 +30,13 @@ namespace
     {
         for (auto& c : text) { if (c >= L'A' && c <= L'Z') { c += L'a' - L'A'; } } return text;
     }
-    Handle Read(const fs::path& path, size_t maximum, std::wstring* text, std::wstring* digest)
+    Handle Read(const fs::path& path, size_t maximum, std::wstring* text, std::wstring* digest, bool residentOnly = false)
     {
         auto file = Own(CreateFileW(Native(path).c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ, nullptr,
-            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (residentOnly ? FILE_FLAG_OPEN_NO_RECALL : 0), nullptr));
         BY_HANDLE_FILE_INFORMATION info{}; LARGE_INTEGER size{};
-        if (!file || GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info) ||
+        if (!file || (residentOnly && !IsResidentLocalReadFile(file.get())) ||
+            GetFileType(file.get()) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.get(), &info) ||
             (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 || info.nNumberOfLinks != 1 ||
             !GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || static_cast<uint64_t>(size.QuadPart) > maximum) { return Own(INVALID_HANDLE_VALUE); }
         std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart)); DWORD read = 0;
@@ -101,17 +103,17 @@ public:
     std::wstring Root, FactsSha, ManifestSha, Id;
 };
 
-EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root)
+EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root, bool residentOnly)
 {
     EvidenceDisclosurePackage result;
     const auto fail = [&](const wchar_t* issue) { result.Status = L"denied"; result.Issue = issue; result.Lease.reset(); return result; };
     try
     {
         auto lease = std::make_shared<EvidenceDisclosureLease>(); EvidencePrivacyReport privacy;
-        if (!lease->Privacy.Open(root, true, &privacy)) { return fail(L"disclosure_requires_valid_private_root"); }
+        if (!lease->Privacy.Open(root, true, &privacy, residentOnly)) { return fail(L"disclosure_requires_valid_private_root"); }
         result.Root = privacy.RootPath;
-        lease->FactsFile = Read(fs::path(result.Root) / L"facts.knshare", 4096, &result.Facts, &result.FactsSha256);
-        lease->ManifestFile = Read(fs::path(result.Root) / L"redaction.knredact", 256 * 1024, &result.Manifest, &result.ManifestSha256);
+        lease->FactsFile = Read(fs::path(result.Root) / L"facts.knshare", 4096, &result.Facts, &result.FactsSha256, residentOnly);
+        lease->ManifestFile = Read(fs::path(result.Root) / L"redaction.knredact", 256 * 1024, &result.Manifest, &result.ManifestSha256, residentOnly);
         DisclosureFactsIdentity facts; Manifest manifest;
         if (!lease->FactsFile || !lease->ManifestFile || !lease->Privacy.CheckFile(lease->FactsFile.get()) ||
             !lease->Privacy.CheckFile(lease->ManifestFile.get()) || !ParseDisclosureFacts(result.Facts, &facts) || !Parse(result.Manifest, &manifest) ||

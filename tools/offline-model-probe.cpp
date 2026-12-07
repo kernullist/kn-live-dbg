@@ -1,6 +1,7 @@
 // Test-only peer for the local inference broker. Built separately from the model runtime.
 #include "../user/OfflineModelProtocol.h"
 #include "../user/ParserWorkerProcess.h"
+#include "../user/ContentHash.h"
 #include <charconv>
 #include <filesystem>
 #include <string_view>
@@ -49,7 +50,17 @@ int main(int argc, char** argv)
     offline_model::Reply frame;
     frame.PromptTokens = frame.GeneratedTokens = 1;
     std::string answer = "test text\x1b[2J\xc2\x9b\xe2\x80\xae";
-    if (input == "bad-utf8") { answer.assign(1, static_cast<char>(0xff)); }
+    if (input.rfind("Explain only the supplied minimized historical image-comparison facts.", 0) == 0 ||
+        input.rfind("Explain the supplied historical IRP observation counts.", 0) == 0)
+    {
+        ContentHash hash;
+        if (!hash.Add(reinterpret_cast<const uint8_t*>(input.data()), input.size())) { return 2; }
+        const auto digest = hash.Finish();
+        if (digest.size() != 64) { return 2; }
+        answer.clear();
+        for (const auto digit : digest) { answer.push_back(static_cast<char>(digit)); }
+    }
+    else if (input == "bad-utf8") { answer.assign(1, static_cast<char>(0xff)); }
     else if (input == "bad-count") { frame.GeneratedTokens = offline_model::MaxGeneratedTokens + 1; }
     else if (input == "wrong-stop") { frame.ReachedTokenLimit = 1; }
     else if (input == "token-limit") { frame.GeneratedTokens = offline_model::MaxGeneratedTokens; frame.ReachedTokenLimit = 1; }

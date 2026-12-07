@@ -37,6 +37,11 @@ To generate text from an approved local GGUF, use the standalone command
 `KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>`
 and enter the question on standard input. [Local model setup, output and limits](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
 
+For historical image or IRP counts, `--offline ai preview` takes the model,
+both approved digests and a private disclosure directory. `--offline ai explain`
+takes the same arguments followed by the reviewed SHA-256. The result includes
+the original minimized facts alongside the model's advisory text. [Review and run a local explanation](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
+
 `KnLiveDbg.exe --mode observe --capabilities --probe --allow-residency` reads
 one known 32-byte range in its own process. The consent flag allows the read
 to affect page residency. The report includes the process generation, the read

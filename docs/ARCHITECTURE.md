@@ -1024,6 +1024,19 @@ authentication. All packages, previews and transfer records remain private,
 including renamed JSON and pending files. Approved recipient disclosure does not
 make an artifact safe for public publication.
 
+### Local inference on a private disclosure package
+
+`--offline ai preview` audits the package on a fixed local volume and rejects
+reparse points and files marked for recall. It returns the SHA-256 of the
+canonical UTF-8 request containing the worker, model, manifest and facts
+digests and the exact prompt. After the operator reviews it, `--offline ai explain`
+reconstructs that request and checks the digest. The controller keeps the
+files open, gives the worker a read-only model handle and sends only the
+family instructions and canonical facts on the input pipe. The same digest
+can be used again for unchanged inputs. The response includes the validated
+counts and marks the model's interpretation as unverified.
+[Local evidence workflow](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
+
 ## Replayed image sweep graph
 
 `!kmon graph <sweep.knsweep> /json` projects a successful original-policy replay

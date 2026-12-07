@@ -7,6 +7,49 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local explanations of reviewed evidence
+
+On 2026-12-07 KST, a non-elevated Windows 11 x64 console on build 28000.3501
+used SmolLM2 135M Instruct Q4_K_M to explain two private packages. The Release
+controller SHA-256 was `dd64ad4e0b26a0e31e2708ea82f42011e504fa06ed2a011cd835572472486ddd`
+and the CPU worker SHA-256 was `17fe310a0c97f50b9e604bfa29f1c05b67951546a24801f05517d550a69ce101`.
+One package came from a replayed image comparison with changed bytes. The
+other came from a raw v2 IRP recording whose source copy was removed after the counts were
+derived. For each package, the test independently computed the review SHA-256,
+matched the prompt to the exact bytes in `facts.knshare`, and sent that prompt
+directly to `ai infer`. The direct response and the reviewed response agreed
+on text, token counts and stop reason. Both reached the 96-token limit. The
+test verified the input and delivery of the response. The factual accuracy
+of generated prose remains unmeasured. [Evidence review commands](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
+
+A separately approved test worker hashed the bytes received on its input pipe.
+The hash matched the displayed prompt for both families. The previous approval
+failed after changing the package, manifest, model or worker. Preview rejected
+an extra facts field even after its manifest digest had been updated. The test
+covered ACL-only stores and an image package using the default EFS policy.
+Windows reported encryption on the directory and each file. Files
+marked offline and hard-linked output files were refused. The configured
+loopback provider received zero inference requests and answered an independent
+control request. Package contents were unchanged after successful inference.
+[End-to-end test](../tools/test-offline-inference.py)
+
+In a separate run, a second writer added text to the selected output file
+after Windows reported the test broker's worker had started. An intermediate
+build accepted that destination. The final build refused delivery and the
+file retained exactly the second writer's text. Saving to a fresh empty file
+succeeded. At the end of testing there were zero model workers and zero
+outstanding profile receipts.
+
+The Release console passed 3,111 command checks. The same disclosure code
+passed 1,006 existing checks. The private-store
+harness passed 787 checks each in Release and with Clang 23.1.7 AddressSanitizer,
+including EFS and four interruption checkpoints. The 100 public-content tests
+cover renamed, nested and truncated review records, including UTF-16 output.
+To repeat the end-to-end test, add `--image <native-slice.knslice>` and
+`--irp <native-capture.knirp>` to the model test command below. Include
+`--efs` on an EFS-capable test volume.
+[Private-store harness](../tools/validate-evidence-privacy.ps1) · [Disclosure harness](../tools/validate-evidence-disclosure.ps1)
+
 ## Isolated local model inference
 
 On 2026-12-07 KST, a non-elevated Windows 11 x64 console on build 28000.3501
