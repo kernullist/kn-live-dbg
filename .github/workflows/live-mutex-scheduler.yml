@@ -220,6 +220,19 @@ jobs:
           python -I -B tools/test-hunt-game-cost.py --exe x64/Release/KnLiveDbg.exe --assets $assets.FullName
           exit $LASTEXITCODE
 
+      - name: Compare registered Defender custom scans and retain service availability
+        if: inputs.workload == 'hunt-process-burden'
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'defender-scan-venv'
+          python -m venv $venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --only-binary=:all: -r tools/requirements-native-event-reader.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -I -B tools/test-hunt-defender-cost.py --exe x64/Release/KnLiveDbg.exe --allow-inactive-service
+          exit $LASTEXITCODE
+
       - name: Build the independent Windows TDH reader
         if: inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd

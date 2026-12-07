@@ -73,10 +73,7 @@ def one(parent, name):
     return values[0]
 
 
-def origin(system, number):
-    computer, channel = one(system, "Computer"), one(system, "Channel")
-    if any(len(node) or not node.text or not node.text.strip() for node in (computer, channel)):
-        raise ValueError("missing event source")
+def event_filetime(system):
     match = STAMP.fullmatch(one(system, "TimeCreated").get("SystemTime", ""))
     if match is None:
         raise ValueError("invalid original time")
@@ -84,7 +81,14 @@ def origin(system, number):
     delta = datetime.fromisoformat(match[1]) - datetime(1601, 1, 1)
     if delta.days < 0 or fraction[7:] != "00":
         raise ValueError("time outside FILETIME precision")
-    ticks = (delta.days * 86400 + delta.seconds) * 10_000_000 + int(fraction[:7])
+    return (delta.days * 86400 + delta.seconds) * 10_000_000 + int(fraction[:7])
+
+
+def origin(system, number):
+    computer, channel = one(system, "Computer"), one(system, "Channel")
+    if any(len(node) or not node.text or not node.text.strip() for node in (computer, channel)):
+        raise ValueError("missing event source")
+    ticks = event_filetime(system)
     fields = [computer.text.casefold(), channel.text.casefold(), number, str(ticks)]
     raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return sha256(b"kn.windows-event-origin.v1\0" + raw).hexdigest()

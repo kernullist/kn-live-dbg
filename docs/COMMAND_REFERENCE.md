@@ -4361,6 +4361,11 @@ Freedoom timedemo. It reports paired game costs, the reader's own process
 counters and the time for which it observed the game generation.
 [Capture and replay a game comparison](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-freedoom-timedemo)
 
+The Defender benchmark starts an ordinary custom scan and queries its
+`MpCmdRun.exe` client. It compares the reader's interval with the
+service's original scan events and measures the engine through Windows
+performance counters. [Capture and replay a Defender comparison](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan)
+
 `/latency` records the time window of the scan that produced each
 generation's findings and the window in which it published the report.
 Keep the JSON receipt printed by `/json`

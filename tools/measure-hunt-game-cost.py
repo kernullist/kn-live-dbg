@@ -1,11 +1,8 @@
 """Measure the cost of an image-path hunt during a pinned Freedoom timedemo on Windows."""
 import argparse
-from contextlib import ExitStack, contextmanager
-import ctypes
-from ctypes import wintypes
+from contextlib import ExitStack
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import time
@@ -15,11 +12,12 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
-from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
+from etl_reader_process import WindowsFiles, check_running_image, file_hash, own_reader_lifetime
 from hunt_game_cost import (BURDEN, DEMO_SHA, ENGINE, GAME, LOG_LIMITS, PACKAGES, demo_from_wad, game_ticks,
                             rendering, review_arm, schedule, summarize)
-from owned_module_benchmark import IO_FIELDS, check, encoded, publish_new, sha
-from saved_etl_comparison import digest, local_path, outputs_safe, write_result
+from hunt_workload_process import ProcessSamples, finish, launch, read_original, run_reader, store
+from owned_module_benchmark import check, encoded, sha
+from saved_etl_comparison import local_path, outputs_safe, write_result
 
 
 VIDEO = b"force_software_renderer 1\nfullscreen 0\nwindow_width 640\nwindow_height 480\n"
@@ -41,17 +39,6 @@ def safe_output(arguments):
                 for arm in ("idle", "observe"):
                     paths.extend(base / f"{pair:02}-{arm}" / name for name in (ARM, *LOG_LIMITS))
     return outputs_safe(list(map(str, paths)))
-
-
-def store(path, data):
-    return publish_new(path, lambda f: f.write(data))
-
-
-def read_original(files, path, limit, pin=None):
-    with files.hold(path) as opened:
-        data = opened.read(limit + 1)
-    check(len(data) <= limit and (pin is None or sha(data) == digest(pin)), "size or digest mismatch for " + path.name)
-    return data
 
 
 def extract_game(assets, runtime, files, stack):
@@ -78,77 +65,11 @@ def extract_game(assets, runtime, files, stack):
     return held["crispy-doom.exe"], demo
 
 
-class ProcessSamples:
-    class Memory(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD), ("peak", ctypes.c_size_t),
-                    ("working_set", ctypes.c_size_t), ("other", ctypes.c_size_t * 6)]
-
-    def __init__(self):
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.qpc = clock_reader(kernel, "QueryPerformanceCounter", True)
-        self.hz = clock_reader(kernel, "QueryPerformanceFrequency", True)()
-        self.io = kernel.GetProcessIoCounters
-        self.io.argtypes, self.io.restype = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_ulonglong * 6)], wintypes.BOOL
-        self.memory = kernel.K32GetProcessMemoryInfo
-        self.memory.argtypes = [wintypes.HANDLE, ctypes.POINTER(self.Memory), wintypes.DWORD]
-        self.memory.restype = wintypes.BOOL
-
-    def memory_bytes(self, process, field):
-        value = self.Memory()
-        value.cb = ctypes.sizeof(value)
-        if self.memory(int(process._handle), ctypes.byref(value), value.cb) and getattr(value, field):
-            return str(getattr(value, field))
-        return None
-
-    def terminal(self, files, process):
-        row = files.final_process_times(process)
-        check(row.pop("win32") == 0, "terminal process accounting unavailable")
-        values = (ctypes.c_ulonglong * 6)()
-        ok = self.io(int(process._handle), ctypes.byref(values))
-        row["io"] = dict(zip(IO_FIELDS, map(str, values))) if ok else None
-        row["peak_working_set_bytes"] = self.memory_bytes(process, "peak")
-        return row
-
-
-@contextmanager
-def launch(command, cwd, stdout, stderr, env=None):
-    child = subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL,
-                             creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        yield child
-    finally:
-        if child.poll() is None:
-            child.kill()
-        child.wait()
-
-
-def finish(child, deadline):
-    try:
-        child.wait(max(0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait()
-        return "timed_out"
-    return "exited"
-
-
 def diagnostic(path):
     with path.open("rb") as source:
         data = source.read(LOG_LIMITS["game.stderr.log"] + 1)
     check(len(data) <= LOG_LIMITS["game.stderr.log"], "game diagnostic exceeded its limit")
     return data
-
-
-def run_reader(exe, pinned, files, samples, child, generation, path, plan, deadline):
-    command = [exe, "--hunt-process-burden", str(plan["rounds"]), str(plan["pause_ms"]), str(child.pid), generation,
-               "--latency", "--qpc-windows", "--output", path / "hunt.json"]
-    with (path / "receipt.json").open("xb") as out, (path / "reader.stderr.log").open("xb") as err:
-        begin = samples.qpc()
-        with launch(command, path, out, err) as proc:
-            check_running_image(files, proc, pinned)
-            state = finish(proc, deadline)
-            end = samples.qpc()
-            return dict(state=state, exit_code=proc.returncode, process=samples.terminal(files, proc), qpc=[str(begin), str(end)])
 
 
 def run_arm(arm, path, runtime, engine, exe, pinned, files, samples, plan, env):

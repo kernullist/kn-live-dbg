@@ -1,16 +1,13 @@
 """Reconcile a paired Freedoom timedemo with its original engine output and native hunt."""
-from pathlib import Path
 import re
-import runpy
 from statistics import median
 import struct
 
-from hunt_observation_latency import observations
+from hunt_workload_process import BURDEN, process_cost, hunt_result
 from owned_module_benchmark import IO_FIELDS, arm_order, check, decimal, fields, sha, uint
 from saved_etl_comparison import digest
 
 
-BURDEN = runpy.run_path(str(Path(__file__).with_name("replay-hunt-process-burden.py")))
 ENGINE = "crispy-doom-7.2.0-win64.zip"
 GAME = "freedoom-0.13.0.zip"
 PACKAGES = {ENGINE: (9924686, "c04feca63c00fd4c381c53cce8444a2bb520020be38368ce80da60484c94f2ab"),
@@ -75,50 +72,6 @@ def engine_result(stdout, stderr, ticks):
     return dict(gametics=gametics, realtics=realtics, gametics_per_second=fps)
 
 
-def process_cost(record, seen):
-    fields(record, "pid created_100ns exited_100ns user_100ns kernel_100ns io peak_working_set_bytes", "terminal process")
-    identity = (uint(record["pid"], 0xffffffff), decimal(record["created_100ns"]))
-    check(identity[0] > 4 and identity[1] and identity not in seen, "missing or reused process generation")
-    seen.add(identity)
-    # UTC can be adjusted. QPC measures elapsed time, FILETIME binds the handle to the launch.
-    check(decimal(record["exited_100ns"]) > 0, "missing terminal process time")
-    counters = {k: decimal(record[k]) for k in ("user_100ns", "kernel_100ns")}
-    if record["io"] is None:
-        counters.update(dict.fromkeys(IO_FIELDS))
-    else:
-        fields(record["io"], " ".join(IO_FIELDS), "I/O counters")
-        counters.update({k: decimal(record["io"][k]) for k in IO_FIELDS})
-    peak = record["peak_working_set_bytes"]
-    counters["peak_working_set_bytes"] = None if peak is None else decimal(peak)
-    return counters
-
-
-def hunt_result(plan, row, raw, launch_tick, done_tick):
-    reader = row["reader"]
-    if reader is None or reader["state"] != "exited" or reader["exit_code"] not in (0, 1):
-        return None
-    if not raw.get("hunt.json") or not raw.get("receipt.json") or raw.get("reader.stderr.log") != b"":
-        return None
-    source = BURDEN["decode"](raw["hunt.json"])
-    receipt = BURDEN["decode"](raw["receipt.json"])
-    pin = sha(raw["hunt.json"])
-    verified = BURDEN["replay"](source)
-    latency = observations(source, verified, pin, receipt)
-    target, = source["targets"]
-    check(receipt["schema"] == "kn.hunt_process_burden_capture.v1" and reader["exit_code"] == int(not verified["complete"]) and
-          (source["scope"], source["planned_rounds"], source["pause_ms"], target["pid"], target["creation_filetime"]) ==
-          ("hunt_image_path", plan["rounds"], plan["pause_ms"], row["game"]["pid"], row["game"]["created_100ns"]),
-          "hunt does not identify the registered game and schedule")
-    clock = latency.get("qpc_clock")
-    if clock and clock["available"]:
-        check(clock["frequency"] == plan["qpc_hz"] and
-              launch_tick <= decimal(clock["begin"][0]) <= decimal(clock["rounds"][-1]["end"][1]) <= done_tick,
-              "native scan outside the witnessed reader interval")
-    return dict(complete=bool(latency["complete"] and clock and clock["available"]), capture_failure=source["capture_failure"],
-                boot_id=source["boot_id"], rounds=target["observed_rounds"], exposure_100ns=int(target["verified_minimum_100ns"]),
-                investigations=verified["linked_investigations"], finding_rows=verified["linked_finding_rows"])
-
-
 def review_arm(plan, row, raw, ticks, seen, previous):
     pair, arm = row["pair"], row["arm"]
     check(type(row["state"]) is str and row["state"] in ("acquisition_error", "exited", "timed_out"), "invalid game outcome")
@@ -157,7 +110,7 @@ def review_arm(plan, row, raw, ticks, seen, previous):
         check(tick <= launch < exit_tick <= stop <= end and offset <= stop_offset and type(after["live"]) is bool,
               "invalid post-reader witness")
         result["reader_cost"]["launch_to_exit_ns"] = (exit_tick - launch) * 10**9 // int(plan["qpc_hz"])
-        native = hunt_result(plan, row, raw, launch, exit_tick)
+        native = hunt_result(plan, reader, row["game"], raw, launch, exit_tick, "game")
         if native is not None:
             native["finished_during_rendered_demo"] = after["live"] and rendering(raw["game.stderr.log"][:stop_offset])
             result["hunt"] = native

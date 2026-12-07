@@ -7,6 +7,42 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Paired Microsoft Defender custom scans
+
+On 2026-12-07 KST, Microsoft Defender Antivirus on Windows 11 build
+28000.3501 completed 12 custom scans in six counterbalanced pairs. Each
+folder contained identical copies of 48 ZIP archives with 96 ordinary CSV
+documents apiece. The platform was 4.18.26100.4, engine 1.1.26100.4 and
+security intelligence 1.463.642.0 in all 12 arms. Replay verified the
+archive inputs and the start and finish records for every scan in its
+own EVTX.
+
+The provider's 12 scan intervals totaled 179.1203596 seconds. During
+the six observed scans, KnLiveDbg completed 30 image-path checks of the
+matching `MpCmdRun.exe` generations and recorded zero linked investigations
+over 5.3958339 verified client process-seconds. Each reader interval fell
+inside its corresponding Defender scan. Three pairs ran the baseline
+first and three ran the observed arm first.
+
+| Observed minus baseline | Median of six pairs | Smallest to largest |
+| --- | ---: | ---: |
+| Defender scan elapsed time | +3.1581 s | −6.2316 to +5.3403 s |
+| Client process lifetime | +2.9749 s | −6.1700 to +5.3943 s |
+| Engine user CPU in the sampled interval | +406.25 ms | −1,640.625 to +2,375 ms |
+| Engine kernel CPU in the sampled interval | +148.4375 ms | −453.125 to +703.125 ms |
+| Engine working-set change | +727,040 B | −36,007,936 to +16,293,888 B |
+
+The raw engine I/O counters increased by 25,682,101 bytes read and
+11,682 bytes written in every arm. The paired differences for both
+metrics were zero. Windows denied a query-only process handle to
+`MsMpEng.exe` on this host. Windows performance counters supplied the
+engine measurements, which can include other activity in the same
+service. Scan elapsed time varied in both directions. These samples
+cover one custom-scan workload and the image-path rules. Full driver
+hunts, other security products, real-time protection workloads and
+per-file scan coverage require separate evidence.
+[Acquisition, comparison rules and replay](BENCHMARK_CORPUS.md#measure-image-path-hunt-cost-during-a-defender-custom-scan)
+
 ## Paired Freedoom timedemo cost
 
 On 2026-12-04 KST, Windows 11 build 28000.3501 completed eight registered

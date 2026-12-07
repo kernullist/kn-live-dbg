@@ -1492,6 +1492,75 @@ Capture exits 0 when the study is sealed. Replay exits 0 for a fully
 matched schedule, 1 for an incomplete comparison and 2 for invalid evidence.
 [Measured costs and limits](VALIDATION.md#paired-freedoom-timedemo-cost)
 
+## Measure image-path hunt cost during a Defender custom scan
+
+This Windows comparison runs Microsoft Defender Antivirus against a private
+folder of ordinary CSV files in ZIP archives. Each arm gets a new folder
+with the same archive bytes. The plan fixes the number of pairs, the files,
+the reader binary and the scan cadence before the first launch. Baseline
+and observed arms alternate which runs first. The observed arm queries the
+image path of its own `MpCmdRun.exe` client after Defender reports that
+the custom scan has started.
+
+Use the x64 Release reader and the repository's EVTX dependencies. The
+following commands create a Python environment and a new private study.
+
+```powershell
+$venv = Join-Path $env:TEMP ('KnDefenderEnv-' + [guid]::NewGuid().ToString('N'))
+python -m venv $venv
+if ($LASTEXITCODE) { throw 'Python environment creation failed' }
+$python = Join-Path $venv 'Scripts/python.exe'
+& $python -m pip install --only-binary=:all: -r tools/requirements-native-event-reader.txt
+if ($LASTEXITCODE) { throw 'EVTX reader installation failed' }
+$study = Join-Path $env:TEMP ('KnDefenderScan-' + [guid]::NewGuid().ToString('N'))
+$capture = & $python -I -B tools/measure-hunt-defender-cost.py capture --exe x64/Release/KnLiveDbg.exe --directory $study --pairs 2 --archives 32 --rounds 3 --pause-ms 50 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Defender study capture failed' }
+& $python -I -B tools/measure-hunt-defender-cost.py replay --directory $study --sha256 $capture.study_sha256
+```
+
+Retain the study digest separately. Replay reads the saved files after the
+clients exit. It checks all 96 CSV documents per registered archive and
+matches each arm's copy by SHA-256. The scan client comes from the running
+service's platform directory. The CLI requests a custom scan only for its
+owned folder. A short measurement deadline permits the client to finish
+the scan. If its terminal record cannot be confirmed, subsequent slots are
+reported as unissued. An inactive antivirus is recorded at admission.
+[Microsoft Defender command-line reference](https://learn.microsoft.com/en-us/defender-endpoint/command-line-arguments-microsoft-defender-antivirus)
+
+Replay checks the Defender Operational channel's start and terminal records
+against a separate decoder of the original EVTX. It matches the registered
+folder, scan GUID, service PID, provider, host, record order and product
+version. A completed custom scan identifies the folder. The event supplies
+no per-file decision or count of archive entries inspected. A competing
+start for the same folder prevents attribution. A changed service PID,
+a different recorded process start time or a change in product, engine
+or signature version excludes the affected pair.
+[Defender scan events](https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus)
+
+The native publication receipt identifies the original image-path hunt.
+Its PID and creation FILETIME must match the client, and its scan windows
+must fit inside the reader's QPC interval. The controller brackets its
+precise UTC readings with QPC. The interval must agree within 2 ms, and
+the final reading must precede the provider's completion time by at least
+2 ms. The investigation rate uses verified client process-seconds in
+qualified observed arms. Missing exposure leaves the rate null.
+
+Each pair reports observed minus baseline. Defender's event timestamps
+measure scan elapsed time. Terminal client and reader handles supply their
+own CPU, memory and I/O accounting. Raw Windows performance counters for
+`MsMpEng` supply service CPU, I/O bytes and working-set change across the
+controller's two collection calls. PID and raw process start must agree
+at both ends. These counters include other work in the service during
+the same interval. A missing counter leaves its cost empty. Each median
+reports how many pairs supplied that metric.
+[Windows raw counter API](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetrawcountervalue)
+
+Capture exits 0 when all registered outcomes have been sealed. Replay
+exits 0 for a fully matched schedule, 1 for an incomplete comparison
+and 2 for invalid input. Keep the directory private. Its events and
+original logs include local paths and Windows identities.
+[Measured costs and limits](VALIDATION.md#paired-microsoft-defender-custom-scans)
+
 ## Recover a hunt study after interruption
 
 Add `--journal <new-directory>` to a registered image-path capture. Save its
