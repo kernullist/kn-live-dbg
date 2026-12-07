@@ -99,6 +99,7 @@
 #include "WaitChainCapture.h"
 #include "UserModeHunter.h"
 #include "HuntProcessBurden.h"
+#include "OfflineModel.h"
 #include "VbsScanner.h"
 #include "WdFilterRuntimeScanner.h"
 #include "WfpScanner.h"
@@ -29014,6 +29015,7 @@ static void PrintAiHelp()
     std::wcout << L"  Cheap tools run after a short preview. hunt.run, payload.scan, snapshot.capture, and kpage.list deep wait for ai go.\n";
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
+    std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
     std::wcout << L"  ai plan remains an explicit command-proposal override. Default ai <goal> no longer auto-builds that plan.\n";
@@ -54194,6 +54196,8 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
             {
                 if (i + 1 < argc && _wcsicmp(argv[i], L"--offline") == 0 && _wcsicmp(argv[i + 1], L"!timeline") == 0)
                     { return code; }
+                if (i + 1 < argc && _wcsicmp(argv[i], L"ai") == 0 && _wcsicmp(argv[i + 1], L"infer") == 0)
+                    { return code; }
                 if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
                     _wcsicmp(argv[i], L"--etl-switches") == 0 ||
                     _wcsicmp(argv[i], L"--etl-disk-io") == 0 || _wcsicmp(argv[i], L"--etl-hard-faults") == 0 ||
@@ -54320,6 +54324,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    --bcd-evtx <security-archive> --bcd-sha256 <sha256> --bcd-record-id <id> reads boot configuration settings from Security event 4826\n";
         std::wcout << L"    --driver-load-evtx <sysmon-archive> --driver-load-sha256 <sha256> --driver-load-record-id <id> reads a driver load and its reported signature; optional --driver-file <file> --driver-sha256 <sha256> compares file bytes\n";
         std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature] [--driver-catalog <cat> --catalog-sha256 <sha256>]]] compares recorded build and version, optional embedded signatures and supplied catalog membership\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256> (prompt on stdin)\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";
@@ -54483,6 +54488,7 @@ int wmain(int argc, wchar_t** argv)
     {
         // Return before any driver service, symbol engine, or live monitor is constructed.
         const std::vector<std::wstring> args(argv + 2, argv + argc);
+        if (!args.empty() && ToLower(args.front()) == L"ai") { return RunOfflineModelCommand(args); }
         if (!args.empty() && ToLower(args.front()) == L"!diff") { return RunSavedSnapshotDiff(args); }
         if (!args.empty() && ToLower(args.front()) == L"!timeline")
         {

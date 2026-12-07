@@ -4,10 +4,12 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct ParserWorkerRequest
 {
+    static constexpr size_t MaxInputBytes = 8192;
     std::wstring Executable;
     std::vector<std::wstring> Arguments;
     // At most three approved regular files. The runner reopens each read-only,
@@ -22,6 +24,10 @@ struct ParserWorkerRequest
     // opt into a larger bounded frame, never more than 32 MiB.
     size_t OutputLimit = 2 * 1024 * 1024;
     const std::atomic<bool>* Cancellation = nullptr;
+    // Pin the standalone runtime before copying it into the code cache. In
+    // this mode no adjacent DLL is admitted. Empty input preserves NUL stdin.
+    std::wstring ExpectedExecutableSha256;
+    std::string_view StandardInput;
 };
 
 struct ParserWorkerResult

@@ -22,6 +22,9 @@
     <ClCompile Include="AiCapabilityCatalog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="OfflineModel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ImageProcessMappings.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -427,6 +430,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="AiCapabilityCatalog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="OfflineModel.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="OfflineModelProtocol.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="AnalystSnapshot.h">

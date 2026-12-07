@@ -410,24 +410,27 @@ namespace parser_sandbox
     public:
         std::wstring Executable;
         HANDLE Provider = INVALID_HANDLE_VALUE;
-        bool Prepare(const std::wstring& executable, HANDLE provider, const std::wstring& userSid)
+        bool Prepare(const std::wstring& executable, HANDLE provider, const std::wstring& userSid, const std::wstring& expectedExecutable = {})
         {
             OwnerSid = userSid;
             Sources.push_back(std::make_unique<SchemaArtifact>()); Names.push_back(L"worker.exe");
             if (!Sources.back()->Open(executable, 512ull * 1024 * 1024) || !Sources.back()->PinPath()) { return FailWin32(ERROR_INVALID_DATA); }
+            if (!expectedExecutable.empty() && Sources.back()->Sha256 != expectedExecutable) { return FailWin32(ERROR_INVALID_DATA); }
             if (provider != INVALID_HANDLE_VALUE)
             {
                 Sources.push_back(std::make_unique<SchemaArtifact>()); Names.push_back(L"msdia140.dll");
                 if (!Sources.back()->OpenHandle(provider, 64ull * 1024 * 1024) || !Sources.back()->PinPath()) { return FailWin32(ERROR_INVALID_DATA); }
             }
-            const auto asan = std::filesystem::path(executable).parent_path() / L"clang_rt.asan_dynamic-x86_64.dll";
-            const auto attributes = GetFileAttributesW(asan.c_str());
-            if (attributes != INVALID_FILE_ATTRIBUTES)
+            if (expectedExecutable.empty())
             {
-                Sources.push_back(std::make_unique<SchemaArtifact>()); Names.push_back(asan.filename().wstring());
-                if (!Sources.back()->Open(asan.wstring(), 64ull * 1024 * 1024) || !Sources.back()->PinPath()) { return FailWin32(ERROR_INVALID_DATA); }
+                const auto asan = std::filesystem::path(executable).parent_path() / L"clang_rt.asan_dynamic-x86_64.dll";
+                if (GetFileAttributesW(asan.c_str()) != INVALID_FILE_ATTRIBUTES)
+                {
+                    Sources.push_back(std::make_unique<SchemaArtifact>()); Names.push_back(asan.filename().wstring());
+                    if (!Sources.back()->Open(asan.wstring(), 64ull * 1024 * 1024) || !Sources.back()->PinPath()) { return FailWin32(ERROR_INVALID_DATA); }
+                }
+                else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) { return false; }
             }
-            else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) { return false; }
             ContentHash key;
             for (size_t i = 0; i < Sources.size(); ++i)
             {

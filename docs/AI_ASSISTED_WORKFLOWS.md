@@ -43,7 +43,8 @@ does not roll back the changed in-memory session.
 `ai config policy offline` blocks AI provider HTTP requests, OAuth refresh,
 model catalog refresh and the external Codex CLI. You can still inspect the
 local catalog with `ai models` and review the active policy with
-`ai config policy status`. This version has no local model for inference.
+`ai config policy status`. The standalone offline command can generate text
+with a model you provision and approve locally. [Run a local model](#run-a-local-model)
 
 `local-only` blocks KnLiveDbg's provider HTTP requests and catalog refresh.
 It permits the external CLI used by `private`. That child can contact a
@@ -81,6 +82,47 @@ If the settings name is missing while its previous copy is present,
 the runtime treats the settings as unreadable until the file is recovered.
 The remote console can read the active policy. Changing it requires the local
 console.
+
+## Run a local model
+
+Current `main` supports CPU inference with a separately built `KnOfflineModel.exe`
+and a local decoder-only GGUF with a supported chat template. The worker embeds
+llama.cpp. Build it from a clean checkout of the pinned revision in an x64
+Visual Studio developer shell with CMake and Ninja on `PATH`. [Pinned llama.cpp source](https://github.com/ggml-org/llama.cpp/tree/1579b02545274244eb159d204218d8dfab37baf0)
+
+```powershell
+cmake -S user/offline-model -B .build/offline-model -G Ninja -DCMAKE_BUILD_TYPE=Release -DKN_LLAMA_SOURCE=C:/src/llama.cpp
+cmake --build .build/offline-model --target KnOfflineModel
+```
+
+Place the resulting `.build/offline-model/KnOfflineModel.exe` beside `KnLiveDbg.exe`.
+Choose the model and obtain both expected SHA-256 values from your approved
+build or artifact records. The tested `SmolLM2-135M-Instruct-Q4_K_M.gguf` has
+SHA-256 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`.
+Provision these files before running the command. [Tested GGUF revision](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c)
+
+```powershell
+$modelPath = Read-Host 'Local GGUF path'
+$modelSha256 = Read-Host 'Approved model SHA-256'
+$workerSha256 = Read-Host 'Approved worker SHA-256'
+& .\KnLiveDbg.exe --offline ai infer $modelPath $modelSha256 $workerSha256
+```
+
+Type one question and press Enter. A caller can also send 1–8,192 UTF-8 bytes
+through a local pipe closed at end of input or redirect a local UTF-8 file.
+The model and worker must reside on fixed local volumes. The broker verifies
+both hashes, gives the worker a read-only model handle, and sends the question
+over a private pipe. It checks the Windows AppContainer token and network
+isolation before starting inference. The job allows one process and up to
+512 MiB. The worker has a 60-second deadline, a 1,536-token context, and a
+96-token generation limit. A model that cannot run within these limits fails
+the request. [Windows confinement checks](VALIDATION.md#isolated-local-model-inference)
+
+On success, stdout contains a single `kn.offline_inference.v1` JSON record with
+the text, token counts, stop reason and both artifact hashes. The console treats
+the reply as text. It creates no prompt file, transcript, evidence or command
+plan. The local runtime cache holds executable code. Terminal capture, shell
+redirection and operating-system paging or dumps have their own retention.
 
 ## Investigate
 

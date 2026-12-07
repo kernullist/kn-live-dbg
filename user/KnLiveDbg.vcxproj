@@ -200,6 +200,7 @@
     <ClCompile Include="QosPolicyScanner.cpp" />
     <ClCompile Include="UserModeHunter.cpp" />
     <ClCompile Include="HuntProcessBurden.cpp" />
+    <ClCompile Include="OfflineModel.cpp" />
     <ClCompile Include="ThreatIntelSubscriber.cpp" />
     <ClCompile Include="TiObserverSelfTest.cpp" />
     <ClCompile Include="KmonUserEvidence.cpp" />
@@ -463,6 +464,8 @@
     <ClInclude Include="QosPolicyScanner.h" />
     <ClInclude Include="UserModeHunter.h" />
     <ClInclude Include="HuntProcessBurden.h" />
+    <ClInclude Include="OfflineModel.h" />
+    <ClInclude Include="OfflineModelProtocol.h" />
     <ClInclude Include="ThreatIntelSubscriber.h" />
     <ClInclude Include="TiSessionLoss.h" />
     <ClInclude Include="ClrMethodEvent.h" />

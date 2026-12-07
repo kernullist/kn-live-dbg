@@ -3017,10 +3017,12 @@ and [mandatory integrity model](https://learn.microsoft.com/en-us/windows/win32/
 The parent supplies only OS-derived SystemRoot/WINDIR and the profile's
 LOCALAPPDATA. Windows adds profile-local TEMP/TMP during AppContainer creation,
 as described in the [AppContainer launch contract](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer).
-Handle
-inheritance is limited to three approved read-only artifact copies, one output
-pipe and a NUL input handle; controller,
-token and credential environment handles/values are not forwarded.
+The child inherits up to three approved read-only artifact handles, an output
+pipe and standard input. Parser requests use a NUL input handle. The standalone
+model worker takes up to 8,192 bytes through an anonymous input pipe. Its caller
+pins the worker SHA-256, and its code cache admits only that executable. The
+parent closes the pipe after delivering the prompt. Controller handles, token
+handles and credential environment variables stay in the parent. [Local model worker](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
 
 Before resuming the suspended child, the parent verifies its actual token,
 AppContainer SID, empty capability set and assignment to the exact job. It also

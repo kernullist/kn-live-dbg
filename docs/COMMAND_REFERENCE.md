@@ -33,6 +33,10 @@ A restricted launch that rejects a saved ETL reader emits its decision to
 a pipe or console. If standard output is a disk file, it returns the denial
 or syntax exit code without writing to an input through a hard link.
 
+To generate text from an approved local GGUF, use the standalone command
+`KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>`
+and enter the question on standard input. [Local model setup, output and limits](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
+
 `KnLiveDbg.exe --mode observe --capabilities --probe --allow-residency` reads
 one known 32-byte range in its own process. The consent flag allows the read
 to affect page residency. The report includes the process generation, the read

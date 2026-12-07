@@ -275,7 +275,7 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
 {
     ParserWorkerResult result;
     const auto started = GetTickCount64();
-    Handle job, token, input, outputRead, outputWrite;
+    Handle job, token, input, inputWrite, outputRead, outputWrite;
     Desktop desktop;
     std::vector<HANDLE> inherited;
     std::array<Handle, 3> files;
@@ -293,6 +293,8 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
         if (request.Executable.empty() || request.Executable.size() > 30000 ||
             request.Executable.find(L'\0') != std::wstring::npos || request.TimeoutMs > 60000 ||
             request.OutputLimit == 0 || request.OutputLimit > 32 * 1024 * 1024 || request.ReadOnlyFiles.size() > files.size() ||
+            request.StandardInput.size() > ParserWorkerRequest::MaxInputBytes || (!request.StandardInput.empty() && request.ExpectedExecutableSha256.empty()) ||
+            (!request.ExpectedExecutableSha256.empty() && request.ProviderFileIndex != SIZE_MAX) ||
             (request.ProviderFileIndex != SIZE_MAX && request.ProviderFileIndex >= request.ReadOnlyFiles.size()))
         {
             result.Status = L"invalid_request";
@@ -353,7 +355,7 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
         }
         result.Status = L"runtime_configuration_failed";
         if (!runtime.Prepare(request.Executable, request.ProviderFileIndex == SIZE_MAX ? INVALID_HANDLE_VALUE :
-            files[request.ProviderFileIndex].Value, userSid)) { result.Error = GetLastError(); break; }
+            files[request.ProviderFileIndex].Value, userSid, request.ExpectedExecutableSha256)) { result.Error = GetLastError(); break; }
         if (request.ProviderFileIndex != SIZE_MAX)
         {
             const auto i = request.ProviderFileIndex;
@@ -388,7 +390,18 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
             result.Error = GetLastError();
             break;
         }
-        input.Reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr));
+        if (request.StandardInput.empty())
+        {
+            input.Reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr));
+        }
+        else
+        {
+            DWORD mode = PIPE_NOWAIT;
+            if (!CreatePipe(&input.Value, &inputWrite.Value, &security, ParserWorkerRequest::MaxInputBytes) ||
+                !SetHandleInformation(inputWrite.Value, HANDLE_FLAG_INHERIT, 0) ||
+                !SetNamedPipeHandleState(inputWrite.Value, &mode, nullptr, nullptr))
+            { result.Error = GetLastError(); break; }
+        }
         if (!input.Valid())
         {
             result.Error = GetLastError();
@@ -469,6 +482,7 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
         child.Thread.Reset(info.hThread);
         result.ProcessId = info.dwProcessId;
         outputWrite.Reset();
+        input.Reset();
         Handle childToken; BOOL assigned = FALSE;
         result.Status = L"sandbox_token_failed";
         if (!OpenProcessToken(child.Process.Value, TOKEN_QUERY, &childToken.Value)) { result.Error = GetLastError(); break; }
@@ -491,12 +505,22 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
             result.Error = GetLastError();
             break;
         }
+        size_t delivered = 0;
         for (;;)
         {
             if (cancelled() || GetTickCount64() - started >= request.TimeoutMs)
             {
                 result.Status = cancelled() ? L"cancelled" : L"timeout";
                 break;
+            }
+            if (inputWrite.Valid())
+            {
+                DWORD written = 0;
+                const auto count = static_cast<DWORD>((std::min)(request.StandardInput.size() - delivered, size_t{4096}));
+                if (!WriteFile(inputWrite.Value, request.StandardInput.data() + delivered, count, &written, nullptr))
+                { result.Status = L"input_delivery_failed"; result.Error = GetLastError(); break; }
+                delivered += written;
+                if (delivered == request.StandardInput.size()) { inputWrite.Reset(); }
             }
             DWORD available = 0;
             if (!PeekNamedPipe(outputRead.Value, nullptr, 0, nullptr, &available, nullptr) && GetLastError() != ERROR_BROKEN_PIPE)
@@ -539,6 +563,7 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
                 {
                     continue;
                 }
+                if (delivered != request.StandardInput.size()) { result.Status = L"input_delivery_failed"; break; }
                 result.Status = GetExitCodeProcess(child.Process.Value, &result.ExitCode) && result.ExitCode == ERROR_SUCCESS ?
                     L"exited" : L"worker_failed";
                 break;

@@ -114,6 +114,9 @@ namespace
     }
 }
 
+bool IsLocalFileDevice(HANDLE file) { return OnLocalDevice(file); }
+bool IsResidentLocalReadFile(HANDLE file) { return ResidentLocalDiskFile(file); }
+
 bool DistinctLocalFileHandles(HANDLE input, HANDLE output)
 {
     FILE_ID_INFO sourceId{}, sinkId{};

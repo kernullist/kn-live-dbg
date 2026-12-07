@@ -20,6 +20,9 @@ struct RetainedReferenceArtifact
 
 // Compare open file identities without reopening either name or querying a remote filesystem.
 bool DistinctLocalFileHandles(HANDLE input, HANDLE output);
+// Inspect the actual inherited device before accessing a pipe or resident file.
+bool IsLocalFileDevice(HANDLE file);
+bool IsResidentLocalReadFile(HANDLE file);
 
 // Leases local regular files, denies writes/deletes, and checks content on reuse.
 class ReferenceArtifact

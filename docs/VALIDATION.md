@@ -7,6 +7,58 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Isolated local model inference
+
+On 2026-12-07 KST, a non-elevated Windows 11 x64 console on build 28000.3501
+ran `--offline ai infer` with the SmolLM2 135M Instruct Q4_K_M GGUF. The
+Release controller SHA-256 was `eac9b78d7e30fa84687f31d009ecb0b6055b3074eb6044d2f7fa9c12c32c21d4`.
+The CPU worker built with MSVC 14.44.35207 and llama.cpp revision
+`1579b02545274244eb159d204218d8dfab37baf0` had SHA-256
+`17fe310a0c97f50b9e604bfa29f1c05b67951546a24801f05517d550a69ce101`.
+Its direct import table listed KERNEL32, USER32 and ADVAPI32. The model
+was 105,454,432 bytes. [Model and build instructions](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
+
+The model answered two independently supplied capital-city questions. It
+produced Paris in seven tokens and Tokyo in eight, both after 24 input tokens
+including the chat template. The Paris response also matched with a console
+line and with a redirected input file. The configured loopback provider received
+zero requests. File substitutions, a conflicting writer, a directory junction,
+malformed input and excess input tokens all failed. A redirected hard-link
+alias retained its original bytes on rejection, including with a misplaced
+`--mode`. [End-to-end test](../tools/test-offline-inference.py)
+
+A separately approved test worker received the complete 8,192-byte prompt on
+stdin. It checked that the marker was absent from its command line, the provider
+key was absent from its environment and an adjacent test DLL was absent from
+its code directory. The broker escaped terminal and bidirectional controls,
+recognized both stop reasons and suppressed output on eight malformed or failed
+replies. The shared worker's 65 Release checks passed, including child-process
+and memory limits, IPv4/IPv6 TCP and UDP delivery controls, timeout, cancellation
+and parent exit. The application left no running test worker or outstanding
+profile receipt. This run covered operator text and one model. Investigation
+accuracy, retained evidence inputs and host-wide data retention remain unmeasured.
+[Worker controls](../tools/validate-parser-worker.ps1)
+
+The same Windows 11 machine passed all 65 worker checks with Clang 23.1.7
+AddressSanitizer and its matching runtime using default interception. The
+installed MSVC 14.44 AddressSanitizer runtime stopped during interceptor
+initialization, before the test program entered `main`. The Release console
+also passed 3,111 command checks. [LLVM 23.1.7](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7)
+
+On GitHub-hosted Windows Server 2025 build 26100, the shared worker exited with
+`0xc0000142` during startup. Four fresh runners compared the preceding `ff3e023`
+with this change in Release and AddressSanitizer builds. All four recorded the
+same startup status, 33 passed checks and 23 failed checks. Local inference on
+that Server configuration remains unverified. [Hosted comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/47823449104)
+
+To repeat the model and protocol checks with the setup above, run these commands
+from the repository root with the paths and approved worker digest for your build.
+
+```powershell
+cmake --build .build/offline-model --target KnOfflineModelProbe
+python -I -B tools/test-offline-inference.py --exe x64/Release/KnLiveDbg.exe --worker .build/offline-model/KnOfflineModel.exe --worker-sha256 $workerSha256 --model $modelPath --probe .build/offline-model/KnOfflineModelProbe.exe
+```
+
 ## Paired Microsoft Defender custom scans
 
 On 2026-12-07 KST, Microsoft Defender Antivirus on Windows 11 build
