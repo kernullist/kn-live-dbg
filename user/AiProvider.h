@@ -17,7 +17,8 @@ enum class AiProviderKind
 enum class AiRemotePolicy
 {
     AllowRemote,
-    LocalOnly
+    LocalOnly,
+    Offline
 };
 
 struct AiProviderSettings
@@ -84,6 +85,7 @@ public:
 
     std::wstring ProviderName() const;
     std::wstring RemotePolicyName() const;
+    const wchar_t* ProviderBlockReason(AiProviderKind provider) const;
     std::wstring CredentialStatus() const;
     std::wstring StatusText() const;
     std::wstring HealthText() const;
@@ -117,10 +119,11 @@ private:
 
     AiProviderSettings settings_;
     std::vector<ConfigEntry> dotEnvValues_;
+    std::wstring unreadableDotEnv_;
 
     void ApplyProviderDefaults(bool preserveModel);
     void LoadCredentials();
-    std::wstring ConfigValue(const wchar_t* name, std::wstring* source) const;
+    std::wstring ConfigValue(const wchar_t* name, std::wstring* source, bool keepEmpty = false) const;
     bool ResolveCodexTokens(std::wstring* accessToken, std::wstring* refreshToken, std::wstring* source) const;
 
     bool CompleteWithCodexCli(const AiCompletionRequest& request, AiCompletionResponse* response, std::wstring* error) const;

@@ -37,3 +37,7 @@ EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, b
     const std::function<void(const wchar_t*)>& observer = {});
 EvidencePrivacyReport InspectEvidencePrivacy(const std::wstring& root, bool audit = false);
 std::wstring EvidencePrivacyJson(const EvidencePrivacyReport& report);
+
+// Creates an empty, exclusively opened file with a protected operator/SYSTEM
+// DACL. The caller owns the handle. An encryption requirement fails closed.
+HANDLE CreatePrivateSettingsFile(const std::wstring& path, bool requireEncryption);

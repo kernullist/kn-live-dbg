@@ -4248,6 +4248,48 @@ The public-content scanner passed 41 tests. A comparison with the preceding
 Windows scanner preserved 1,242 prior rejections across 2,517 names and
 accepted all 883 tracked paths. This validation used synthetic packages.
 
+## Offline AI transport policy
+
+On 2026-12-07 KST, Windows Server 2025 x64 ran the Release console and
+the provider runtime with a local HTTP receiver and a disposable CLI.
+Under `offline`, the receiver recorded zero requests and the CLI recorded
+zero starts. With transmission permitted, the receiver recorded one
+completion each from the OpenRouter, DeepSeek and Codex OAuth routes and
+one catalog GET. The OAuth route used a fixture access token. The CLI ran
+three times across the `local-only`, environment override and default-policy
+controls. In a separate run with the same operator text and disposable
+CLI, the preceding runtime at `82679d7` started it once under `offline`.
+The updated runtime recorded zero starts. Both started the CLI once under
+`local-only`. [Windows transport tests](https://github.com/kernullist/kn-live-dbg/actions/runs/47776759126), [previous and updated runtimes](https://github.com/kernullist/kn-live-dbg/actions/runs/47778358094)
+
+The test saved `offline`, reopened it in a new process and checked an
+unrelated setting. It also read UTF-8 and both byte orders of BOM-marked
+UTF-16, including duplicate policy keys with different casing. Empty and
+unknown values in the environment and file selected `offline`. A locked
+file, an oversized file and malformed text blocked sending and saving.
+Independent reads found the original bytes in each case. A policy change
+after disclosure approval produced a local `not_dispatched` outcome.
+[Configure the AI policy](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
+
+On Windows 11, replacing an owned EFS-encrypted settings file with the
+previous `MoveFileExW` sequence lost its protected DACL and encryption.
+With `ReplaceFileW`, the same user's ordered access rules, DACL protection,
+EFS attribute and named stream survived the replacement. Windows can mark
+the descriptor as auto-inherited during the merge. A reader that held the
+original without delete sharing produced Windows error 32, and a retry
+after the reader closed preserved the original file ID in the backup.
+[Windows file replacement semantics](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+
+The Windows Server 2025 Release runtime created empty staging files with
+only the operator and SYSTEM granted access. Encrypted staging had the
+EFS attribute before the first settings write. A fresh save and a
+protected encrypted replacement both reopened in a separate process.
+The existing file retained its access rules, EFS and named stream. The
+tests also checked overlapping saves, retry after a sharing conflict, a
+missing settings name with a retained recovery copy, and an output that
+would exceed the 1 MiB read limit. The neighboring `.tmp` file kept its
+original bytes. [Release runtime, storage and disclosure checks](https://github.com/kernullist/kn-live-dbg/actions/runs/47782768108)
+
 ## Minimized IRP disclosure on 2026-11-23
 
 The preceding x64 Release CLI (`7d3fd43cffdf`) replayed an owned pending IRP

@@ -5,12 +5,14 @@
 #include <Windows.h>
 #include <winhttp.h>
 #include "EvidenceDisclosure.h"
+#include "EvidencePrivacy.h"
 #include "McpJson.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 #include <iomanip>
 #include <sstream>
@@ -20,6 +22,7 @@
 static const wchar_t* kDefaultCodexBaseUrl = L"https://chatgpt.com/backend-api/codex";
 static const wchar_t* kDefaultDeepSeekBaseUrl = L"https://api.deepseek.com";
 static const wchar_t* kDefaultOpenRouterBaseUrl = L"https://openrouter.ai/api/v1";
+static constexpr wchar_t kRemotePolicyVariable[] = L"KNLIVEDBG_AI_REMOTE_POLICY";
 static const wchar_t* kCodexOAuthTokenUrl = L"https://auth.openai.com/oauth/token";
 static const wchar_t* kCodexOAuthClientId = L"app_EMoamEEZ73f0CkXaXp7hrann";
 
@@ -77,59 +80,46 @@ static std::wstring ToLowerString(const std::wstring& value)
     return result;
 }
 
-static bool NormalizeRemotePolicyName(const std::wstring& value, AiRemotePolicy* policy, std::wstring* normalized)
+static bool ParseRemotePolicy(const std::wstring& value, AiRemotePolicy& policy)
 {
-    bool ok = false;
-    std::wstring text = ToLowerString(Trim(value));
-
-    do
+    const auto text = ToLowerString(Trim(value));
+    if (text == L"allow" || text == L"allow-remote" || text == L"remote" || text == L"online")
     {
-        if (policy == nullptr)
-        {
-            break;
-        }
-
-        if (text.empty() || text == L"allow" || text == L"allow-remote" || text == L"remote" || text == L"online")
-        {
-            *policy = AiRemotePolicy::AllowRemote;
-            if (normalized != nullptr)
-            {
-                *normalized = L"allow-remote";
-            }
-            ok = true;
-        }
-        else if (text == L"local" || text == L"local-only" || text == L"offline" || text == L"block-remote")
-        {
-            *policy = AiRemotePolicy::LocalOnly;
-            if (normalized != nullptr)
-            {
-                *normalized = L"local-only";
-            }
-            ok = true;
-        }
-    } while (false);
-
-    return ok;
-}
-
-static bool IsRemoteNetworkProvider(AiProviderKind provider)
-{
-    bool remote = false;
-
-    if (provider == AiProviderKind::OpenAICodex ||
-        provider == AiProviderKind::DeepSeek ||
-        provider == AiProviderKind::OpenRouter)
-    {
-        remote = true;
+        policy = AiRemotePolicy::AllowRemote;
+        return true;
     }
-
-    return remote;
+    if (text == L"local" || text == L"local-only" || text == L"block-remote")
+    {
+        policy = AiRemotePolicy::LocalOnly;
+        return true;
+    }
+    if (text == L"offline")
+    {
+        policy = AiRemotePolicy::Offline;
+        return true;
+    }
+    return false;
 }
 
-static std::wstring GetEnvString(const wchar_t* name)
+const wchar_t* AiProviderRuntime::ProviderBlockReason(AiProviderKind provider) const
+{
+    if (provider == AiProviderKind::Disabled || settings_.RemotePolicy == AiRemotePolicy::AllowRemote)
+    {
+        return nullptr;
+    }
+    if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly)
+    {
+        return provider == AiProviderKind::CodexCli ? nullptr : L"AI provider is blocked by local-only policy";
+    }
+    return L"AI provider is blocked by offline policy";
+}
+
+static std::wstring GetEnvString(const wchar_t* name, bool* present = nullptr)
 {
     std::wstring value;
+    SetLastError(ERROR_SUCCESS);
     DWORD required = GetEnvironmentVariableW(name, nullptr, 0);
+    if (present) { *present = required != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND; }
 
     do
     {
@@ -211,10 +201,29 @@ static std::wstring UserProfilePath()
     return profile;
 }
 
-static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* output)
+static constexpr size_t kMaxSettingsBytes = 1024 * 1024;
+struct SettingsFileVersion
+{
+    FILE_ID_INFO Id{};
+    DWORD Attributes = 0;
+};
+static bool IsMissingSettingsFile(const std::wstring& path, DWORD openError)
+{
+    if (openError != ERROR_FILE_NOT_FOUND && openError != ERROR_PATH_NOT_FOUND) { return false; }
+    // A partially completed Windows replacement can leave the prior policy
+    // under its recovery name. Do not select the absent-file default then.
+    WIN32_FIND_DATAW found{};
+    const auto search = FindFirstFileW((path + L".kn-ai-*.previous").c_str(), &found);
+    if (search != INVALID_HANDLE_VALUE) { FindClose(search); return false; }
+    const auto result = GetLastError();
+    return result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND;
+}
+static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* output, bool* missing = nullptr,
+    SettingsFileVersion* version = nullptr)
 {
     bool ok = false;
     HANDLE file = INVALID_HANDLE_VALUE;
+    if (missing) { *missing = false; }
 
     do
     {
@@ -223,25 +232,27 @@ static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* outpu
             break;
         }
 
-        // This helper only reads credential/.env files. Reject reparse points
-        // (symlinks/junctions) at the path so a planted link cannot redirect
-        // the read to an arbitrary file and have its contents treated as an
-        // access token or provider configuration.
-        DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES &&
-            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+        {
+            const auto error = GetLastError();
+            if (missing) { *missing = IsMissingSettingsFile(path, error); }
+            break;
+        }
+        FILE_ATTRIBUTE_TAG_INFO info{};
+        if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandleEx(file, FileAttributeTagInfo, &info, sizeof(info)) ||
+            (info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
         {
             break;
         }
-
-        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
+        if (version)
         {
-            break;
+            if (!GetFileInformationByHandleEx(file, FileIdInfo, &version->Id, sizeof(version->Id))) { break; }
+            version->Attributes = info.FileAttributes;
         }
 
         LARGE_INTEGER size = {};
-        if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || size.QuadPart > 1024 * 1024)
+        if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 || static_cast<ULONGLONG>(size.QuadPart) > kMaxSettingsBytes)
         {
             break;
         }
@@ -253,7 +264,7 @@ static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* outpu
         {
             break;
         }
-        bytes.resize(read);
+        if (read != bytes.size()) { break; }
         if (bytes.empty())
         {
             output->clear();
@@ -261,9 +272,28 @@ static bool ReadTextFileUtf8OrWide(const std::wstring& path, std::wstring* outpu
             break;
         }
 
+        const bool little = bytes.compare(0, 2, "\xff\xfe") == 0;
+        if (little || bytes.compare(0, 2, "\xfe\xff") == 0)
+        {
+            if ((bytes.size() % 2) != 0) { break; }
+            std::wstring text;
+            text.reserve(bytes.size()/2 - 1);
+            for (size_t i = 2; i < bytes.size(); i += 2)
+            {
+                const unsigned low = static_cast<unsigned char>(bytes[little ? i : i+1]);
+                const unsigned high = static_cast<unsigned char>(bytes[little ? i+1 : i]);
+                text.push_back(static_cast<wchar_t>(low | (high << 8)));
+            }
+            if (text.find(L'\0') != std::wstring::npos || mcpjson::SanitizeUtf16(text) != text) { break; }
+            *output = std::move(text);
+            ok = true;
+            break;
+        }
+        if (bytes.find('\0') != std::string::npos) { break; }
         int required = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
         if (required <= 0)
         {
+            if (bytes.compare(0, 3, "\xef\xbb\xbf") == 0) { break; }
             required = MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
             if (required <= 0)
             {
@@ -487,7 +517,7 @@ static bool ParseDotEnvLine(const std::wstring& line, std::wstring* name, std::w
             break;
         }
 
-        *name = parsedName;
+        *name = _wcsicmp(parsedName.c_str(), kRemotePolicyVariable) == 0 ? kRemotePolicyVariable : parsedName;
         *value = DecodeQuotedDotEnvValue(text.substr(equals + 1));
         ok = true;
     } while (false);
@@ -2034,75 +2064,77 @@ static std::wstring EncodeDotEnvValue(const std::wstring& value)
     return encoded;
 }
 
-static bool WriteTextFileUtf8(const std::wstring& path, const std::wstring& text, std::wstring* error)
+using SettingsHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+static SettingsHandle OwnSettingsHandle(HANDLE file)
 {
-    bool ok = false;
-    HANDLE file = INVALID_HANDLE_VALUE;
+    return {file == INVALID_HANDLE_VALUE ? nullptr : file, &CloseHandle};
+}
 
-    do
+static SettingsHandle OpenMatchingSettingsFile(const std::wstring& path, const FILE_ID_INFO& expected)
+{
+    auto file = OwnSettingsHandle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    FILE_ID_INFO id{};
+    if (!file || !GetFileInformationByHandleEx(file.get(), FileIdInfo, &id, sizeof(id)) ||
+        id.VolumeSerialNumber != expected.VolumeSerialNumber || std::memcmp(&id.FileId, &expected.FileId, sizeof(id.FileId)) != 0)
     {
-        if (path.empty())
-        {
-            if (error != nullptr)
-            {
-                *error = L".env path is empty";
-            }
-
-            break;
-        }
-
-        DWORD attributes = GetFileAttributesW(path.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES &&
-            (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-        {
-            if (error != nullptr)
-            {
-                *error = L".env path is a reparse point";
-            }
-
-            break;
-        }
-
-        std::string bytes = WideToUtf8(text);
-        file = CreateFileW(
-            path.c_str(),
-            GENERIC_WRITE,
-            0,
-            nullptr,
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr);
-        if (file == INVALID_HANDLE_VALUE)
-        {
-            if (error != nullptr)
-            {
-                *error = L"failed to write " + path;
-            }
-
-            break;
-        }
-
-        DWORD written = 0;
-        if (!WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
-            written != bytes.size())
-        {
-            if (error != nullptr)
-            {
-                *error = L"failed to write " + path;
-            }
-
-            break;
-        }
-
-        ok = true;
-    } while (false);
-
-    if (file != INVALID_HANDLE_VALUE)
-    {
-        CloseHandle(file);
+        file.reset();
     }
+    return file;
+}
 
-    return ok;
+static bool RemoveSettingsFile(HANDLE file)
+{
+    FILE_DISPOSITION_INFO remove{TRUE};
+    return file && SetFileInformationByHandle(file, FileDispositionInfo, &remove, sizeof(remove));
+}
+
+static bool PublishSettings(const std::wstring& path, const std::wstring& text, const SettingsFileVersion* original, std::wstring* error)
+{
+    const auto fail = [&](const std::wstring& reason) { if (error) { *error = reason; } return false; };
+    const auto bytes = WideToUtf8(text);
+    if (bytes.empty() || bytes.size() > kMaxSettingsBytes) { return fail(L"encoded AI settings exceed the readable size or cannot be encoded"); }
+    const auto id = NewDisclosureId();
+    if (id.empty()) { return fail(L"could not allocate an AI settings staging name"); }
+    const auto scratch = path + L".kn-ai-" + id;
+    const auto backup = scratch + L".previous";
+    auto file = OwnSettingsHandle(CreatePrivateSettingsFile(scratch, original && (original->Attributes & FILE_ATTRIBUTE_ENCRYPTED)));
+    if (!file) { return fail(L"could not create a protected AI settings file"); }
+    FILE_ID_INFO stagingId{};
+    DWORD written = 0;
+    if (!GetFileInformationByHandleEx(file.get(), FileIdInfo, &stagingId, sizeof(stagingId)) ||
+        !WriteFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+        written != bytes.size() || !FlushFileBuffers(file.get()))
+    {
+        const bool removed = RemoveSettingsFile(file.get());
+        return fail(removed ? L"could not write and flush AI settings" : L"could not remove incomplete AI settings at " + scratch);
+    }
+    file.reset(); // ReplaceFile opens the replacement with exclusive sharing.
+    const bool published = original ? ReplaceFileW(path.c_str(), scratch.c_str(), backup.c_str(), 0, nullptr, nullptr) != FALSE
+                                    : MoveFileExW(scratch.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!published)
+    {
+        const DWORD code = GetLastError();
+        // Windows can move the original to the backup before reporting this error.
+        // Restore only our original file, without replacing a newly created name.
+        if (original && code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2)
+        {
+            auto prior = OpenMatchingSettingsFile(backup, original->Id);
+            if (!prior || !MoveFileExW(backup.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH))
+            {
+                return fail(L"AI settings recovery requires inspecting " + backup + L" and " + scratch);
+            }
+        }
+        auto staged = OpenMatchingSettingsFile(scratch, stagingId);
+        if (!RemoveSettingsFile(staged.get())) { return fail(L"save failed with AI settings staging file at " + scratch); }
+        return fail(L"could not publish AI settings (Windows error " + std::to_wstring(code) + L")");
+    }
+    if (original)
+    {
+        auto prior = OpenMatchingSettingsFile(backup, original->Id);
+        if (!RemoveSettingsFile(prior.get())) { return fail(L"AI settings were published with previous settings retained at " + backup); }
+    }
+    return true;
 }
 
 static std::string UrlEncodeUtf8(const std::wstring& value)
@@ -2695,7 +2727,7 @@ const AiProviderSettings& AiProviderRuntime::Settings() const
     return settings_;
 }
 
-std::wstring AiProviderRuntime::ConfigValue(const wchar_t* name, std::wstring* source) const
+std::wstring AiProviderRuntime::ConfigValue(const wchar_t* name, std::wstring* source, bool keepEmpty) const
 {
     std::wstring value;
 
@@ -2711,8 +2743,9 @@ std::wstring AiProviderRuntime::ConfigValue(const wchar_t* name, std::wstring* s
             break;
         }
 
-        value = GetEnvString(name);
-        if (!value.empty())
+        bool present = false;
+        value = GetEnvString(name, &present);
+        if (!value.empty() || (keepEmpty && present))
         {
             if (source != nullptr)
             {
@@ -2745,6 +2778,7 @@ bool AiProviderRuntime::LoadDotEnvFiles(const std::vector<std::wstring>& paths, 
 
     dotEnvValues_.clear();
     settings_.DotEnvPath.clear();
+    unreadableDotEnv_.clear();
 
     do
     {
@@ -2757,9 +2791,12 @@ bool AiProviderRuntime::LoadDotEnvFiles(const std::vector<std::wstring>& paths, 
             }
 
             std::wstring text;
-            if (!ReadTextFileUtf8OrWide(path, &text))
+            bool missing = false;
+            if (!ReadTextFileUtf8OrWide(path, &text, &missing))
             {
-                continue;
+                if (missing) { continue; }
+                unreadableDotEnv_ = path;
+                break;
             }
 
             size_t offset = 0;
@@ -2830,7 +2867,7 @@ bool AiProviderRuntime::LoadDotEnvFiles(const std::vector<std::wstring>& paths, 
     }
     if (!loaded && error != nullptr)
     {
-        error->clear();
+        *error = unreadableDotEnv_.empty() ? L"" : L"could not read AI settings from " + unreadableDotEnv_;
     }
 
     return loaded;
@@ -2850,21 +2887,18 @@ void AiProviderRuntime::ReloadFromEnvironment()
     }
 
     std::wstring policySource;
-    std::wstring policyText = ConfigValue(L"KNLIVEDBG_AI_REMOTE_POLICY", &policySource);
-    if (!policyText.empty())
+    const auto policyText = ConfigValue(kRemotePolicyVariable, &policySource, true);
+    settings_.RemotePolicySource = policySource;
+    settings_.RemotePolicy = AiRemotePolicy::AllowRemote;
+    if (!policySource.empty() && !ParseRemotePolicy(policyText, settings_.RemotePolicy))
     {
-        AiRemotePolicy policy = AiRemotePolicy::AllowRemote;
-        std::wstring normalized;
-        if (NormalizeRemotePolicyName(policyText, &policy, &normalized))
-        {
-            settings_.RemotePolicy = policy;
-            settings_.RemotePolicySource = policySource;
-        }
+        settings_.RemotePolicy = AiRemotePolicy::Offline;
+        settings_.RemotePolicySource += L" (invalid value, using offline)";
     }
-    else
+    else if (policySource.empty() && !unreadableDotEnv_.empty())
     {
-        settings_.RemotePolicy = AiRemotePolicy::AllowRemote;
-        settings_.RemotePolicySource.clear();
+        settings_.RemotePolicy = AiRemotePolicy::Offline;
+        settings_.RemotePolicySource = L"unreadable settings file " + unreadableDotEnv_;
     }
 
     settings_.Model = ConfigValue(L"KNLIVEDBG_AI_MODEL", nullptr);
@@ -2905,19 +2939,15 @@ bool AiProviderRuntime::SetProvider(const std::wstring& provider, std::wstring* 
             break;
         }
 
+        if (const auto reason = ProviderBlockReason(kind))
+        {
+            if (error) { *error = reason; }
+            break;
+        }
         if (settings_.Provider == kind)
         {
             LoadCredentials();
             ok = true;
-            break;
-        }
-
-        if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly && IsRemoteNetworkProvider(kind))
-        {
-            if (error != nullptr)
-            {
-                *error = L"provider is blocked by local-only AI remote policy";
-            }
             break;
         }
 
@@ -2951,21 +2981,21 @@ bool AiProviderRuntime::SetRemotePolicy(const std::wstring& policy, std::wstring
 {
     bool ok = false;
     AiRemotePolicy parsed = AiRemotePolicy::AllowRemote;
-    std::wstring normalized;
 
     do
     {
-        if (!NormalizeRemotePolicyName(policy, &parsed, &normalized))
+        if (!ParseRemotePolicy(policy, parsed))
         {
             if (error != nullptr)
             {
-                *error = L"usage: ai config policy <allow-remote|local-only>";
+                *error = L"usage: ai config policy <allow-remote|local-only|offline>";
             }
             break;
         }
 
         settings_.RemotePolicy = parsed;
         settings_.RemotePolicySource = L"session";
+        LoadCredentials();
         ok = true;
     } while (false);
 
@@ -2999,18 +3029,17 @@ std::wstring AiProviderRuntime::ProviderName() const
 
 std::wstring AiProviderRuntime::RemotePolicyName() const
 {
-    std::wstring name = L"allow-remote";
-
-    if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly)
+    switch (settings_.RemotePolicy)
     {
-        name = L"local-only";
+    case AiRemotePolicy::AllowRemote: return L"allow-remote";
+    case AiRemotePolicy::LocalOnly: return L"local-only";
+    default: return L"offline";
     }
-
-    return name;
 }
 
 std::wstring AiProviderRuntime::CredentialStatus() const
 {
+    if (settings_.RemotePolicy == AiRemotePolicy::Offline) { return L"unused under offline policy"; }
     std::wstring status = L"not required";
 
     if (settings_.Provider == AiProviderKind::DeepSeek || settings_.Provider == AiProviderKind::OpenRouter)
@@ -3071,9 +3100,7 @@ std::wstring AiProviderRuntime::StatusText() const
 std::wstring AiProviderRuntime::HealthText() const
 {
     std::wstringstream stream;
-    const bool remoteBlocked =
-        settings_.RemotePolicy == AiRemotePolicy::LocalOnly &&
-        IsRemoteNetworkProvider(settings_.Provider);
+    const auto blocked = ProviderBlockReason(settings_.Provider);
     const bool missingKey =
         (settings_.Provider == AiProviderKind::DeepSeek ||
          settings_.Provider == AiProviderKind::OpenRouter) &&
@@ -3087,16 +3114,16 @@ std::wstring AiProviderRuntime::HealthText() const
     if (settings_.Provider == AiProviderKind::Disabled)
     {
         state = L"off";
-        next = L"ai use cloud";
-        if (settings_.DotEnvPath.empty())
+        next = settings_.RemotePolicy == AiRemotePolicy::Offline ? L"ai models" : L"ai use cloud";
+        if (settings_.DotEnvPath.empty() && settings_.RemotePolicy != AiRemotePolicy::Offline)
         {
             next += L"  (put .env next to KnLiveDbg.exe, not the repo root)";
         }
     }
-    else if (remoteBlocked)
+    else if (blocked)
     {
         state = L"blocked";
-        next = L"ai use private   or   ai config policy allow-remote";
+        next = settings_.RemotePolicy == AiRemotePolicy::Offline ? L"ai use off" : L"ai use private   or   ai config policy allow-remote";
     }
     else if (missingKey)
     {
@@ -3187,12 +3214,11 @@ bool AiProviderRuntime::ApplyUse(
             }
         }
 
-        if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly &&
-            IsRemoteNetworkProvider(target.Provider))
+        if (const auto reason = ProviderBlockReason(target.Provider))
         {
             if (error != nullptr)
             {
-                *error = L"blocked by local-only policy. use: ai use private";
+                *error = reason;
             }
 
             break;
@@ -3251,8 +3277,23 @@ bool AiProviderRuntime::SaveToDotEnv(std::wstring* savedPath, std::wstring* erro
             path = JoinPath(exeDir, L".env");
         }
 
+        // Serialize the supported writer from its original read through publication.
+        // The kernel removes this empty lock on close, including process termination.
+        auto saveLock = OwnSettingsHandle(CreateFileW((path + L".kn-ai-save.lock").c_str(), DELETE, 0, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+        if (!saveLock)
+        {
+            if (error) { *error = L"AI settings are busy or the save lock could not be created"; }
+            break;
+        }
         std::wstring existing;
-        (void)ReadTextFileUtf8OrWide(path, &existing);
+        bool missing = false;
+        SettingsFileVersion original;
+        if (!ReadTextFileUtf8OrWide(path, &existing, &missing, &original) && !missing)
+        {
+            if (error) { *error = L"could not read existing AI settings from " + path; }
+            break;
+        }
 
         std::wstring providerValue = ProviderName();
         if (providerValue == L"disabled")
@@ -3263,7 +3304,7 @@ bool AiProviderRuntime::SaveToDotEnv(std::wstring* savedPath, std::wstring* erro
         std::vector<std::pair<std::wstring, std::wstring>> updates;
         updates.push_back({ L"KNLIVEDBG_AI_PROVIDER", providerValue });
         updates.push_back({ L"KNLIVEDBG_AI_MODEL", settings_.Model });
-        updates.push_back({ L"KNLIVEDBG_AI_REMOTE_POLICY", RemotePolicyName() });
+        updates.push_back({ kRemotePolicyVariable, RemotePolicyName() });
 
         std::vector<bool> written(updates.size(), false);
         std::wstring output;
@@ -3348,20 +3389,8 @@ bool AiProviderRuntime::SaveToDotEnv(std::wstring* savedPath, std::wstring* erro
             output += L"\n";
         }
 
-        const std::wstring tmpPath = path + L".tmp";
-        if (!WriteTextFileUtf8(tmpPath, output, error))
+        if (!PublishSettings(path, output, missing ? nullptr : &original, error))
         {
-            break;
-        }
-
-        if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        {
-            DeleteFileW(tmpPath.c_str());
-            if (error != nullptr)
-            {
-                *error = L"failed to replace " + path;
-            }
-
             break;
         }
 
@@ -3396,6 +3425,7 @@ bool AiProviderRuntime::SaveToDotEnv(std::wstring* savedPath, std::wstring* erro
 
         settings_.DotEnvPath = path;
         settings_.DotEnvWritePath = path;
+        unreadableDotEnv_.clear();
         ok = true;
     } while (false);
 
@@ -3408,11 +3438,11 @@ bool AiProviderRuntime::RefreshCloudModels(std::wstring* error)
 
     do
     {
-        if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly)
+        if (settings_.RemotePolicy != AiRemotePolicy::AllowRemote)
         {
             if (error != nullptr)
             {
-                *error = L"ai models refresh is blocked by local-only policy";
+                *error = L"ai models refresh is blocked by " + RemotePolicyName() + L" policy";
             }
 
             break;
@@ -3513,7 +3543,7 @@ std::wstring AiProviderRuntime::AuthHelpText() const
     stream << L"  .env file is loaded only from the executable directory\n";
     stream << L"  Prefer: ai use cloud | ai use grok | ai models refresh\n";
     stream << L"  KNLIVEDBG_AI_PROVIDER=openai-codex-cli|openai-codex-subscription|deepseek|openrouter\n";
-    stream << L"  KNLIVEDBG_AI_REMOTE_POLICY=allow-remote|local-only\n";
+    stream << L"  KNLIVEDBG_AI_REMOTE_POLICY=allow-remote|local-only|offline\n";
     stream << L"  KNLIVEDBG_AI_MODEL=<model>\n";
     stream << L"  KNLIVEDBG_AI_BASE_URL=<provider base url>\n";
     stream << L"  KNLIVEDBG_DEEPSEEK_API_KEY or DEEPSEEK_API_KEY\n";
@@ -3549,7 +3579,11 @@ bool AiProviderRuntime::DisclosureDestination(std::wstring* destination, std::ws
     std::wstring* access, std::wstring* refresh, std::wstring* error) const
 {
     const auto fail = [&](const wchar_t* issue) { if (error) { *error = issue; } return false; };
-    if (settings_.RemotePolicy != AiRemotePolicy::AllowRemote) { return fail(L"evidence disclosure is blocked by local-only policy"); }
+    if (settings_.RemotePolicy != AiRemotePolicy::AllowRemote)
+    {
+        if (error) { *error = L"evidence disclosure is blocked by " + RemotePolicyName() + L" policy"; }
+        return false;
+    }
     if (settings_.Provider != AiProviderKind::OpenAICodex && settings_.Provider != AiProviderKind::DeepSeek && settings_.Provider != AiProviderKind::OpenRouter)
         { return fail(L"minimized evidence requires an HTTP provider; external CLI egress and file access are not confined"); }
     const auto url = settings_.Provider == AiProviderKind::OpenAICodex ? CodexApiUrl(settings_.BaseUrl) : OpenAICompatibleUrl(settings_.Provider, settings_.BaseUrl);
@@ -3704,11 +3738,11 @@ bool AiProviderRuntime::Complete(const AiCompletionRequest& request, AiCompletio
             break;
         }
 
-        if (settings_.RemotePolicy == AiRemotePolicy::LocalOnly && IsRemoteNetworkProvider(settings_.Provider))
+        if (const auto reason = ProviderBlockReason(settings_.Provider))
         {
             if (error != nullptr)
             {
-                *error = L"AI provider is blocked by local-only remote policy";
+                *error = reason;
             }
             break;
         }
@@ -3882,6 +3916,8 @@ void AiProviderRuntime::LoadCredentials()
 {
     settings_.ApiKey.clear();
     settings_.ApiKeySource.clear();
+
+    if (settings_.RemotePolicy == AiRemotePolicy::Offline) { return; }
 
     if (settings_.Provider == AiProviderKind::DeepSeek)
     {

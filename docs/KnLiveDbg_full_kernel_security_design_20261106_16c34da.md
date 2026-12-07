@@ -1148,6 +1148,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 현재 `private` preset은 외부 CLI를 사용하며 `local-only`가 그 자식 프로세스의 네트워크를 차단하는 계약은 아니다. 이 상태를 문서에 명시한 점은 유지해야 한다. [R20]
 
+개발 버전의 `ai config policy offline`은 AI 공급자 HTTP 요청, 모델 목록 갱신, 외부 Codex CLI 실행을 차단한다. 이전 버전에서 `offline`을 선택하고 저장한 설정에는 `local-only`가 기록돼 있으므로 명시적으로 바꿔야 한다. 로컬 모델을 격리해 실행하는 단계는 남아 있다. [AI 정책 설정](AI_ASSISTED_WORKFLOWS.md#configure-a-provider)
+
 실제 `offline_inference` 모드는 로컬 모델 provider, 네트워크 egress 차단, child 제한, 승인된 모델·runtime artifact, 민감 데이터 보존 정책을 포함해야 한다. 클라우드 분석은 artifact 자체가 아니라 필요한 최소 facts·redacted byte summary만 내보내는 별도 승인 경로로 둔다. 모델 제품명이나 구독 종류를 보안 속성으로 사용하지 않는다.
 
 ### 19.4. 네 가지 운영 모드

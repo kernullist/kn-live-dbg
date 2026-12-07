@@ -40,10 +40,31 @@ changes merge the provider/model/policy into that file while preserving other
 keys. Base URL, effort and timeout can also be configured there. A save failure
 does not roll back the changed in-memory session.
 
-`allow-remote` is the default. `local-only` blocks this process's HTTP provider
-calls and model refresh. It still permits the external CLI used by `private`;
-that CLI can itself contact a remote service. The preset name and policy do not
-guarantee offline inference or no network egress by child processes.
+`ai config policy offline` blocks AI provider HTTP requests, OAuth refresh,
+model catalog refresh and the external Codex CLI. You can still inspect the
+local catalog with `ai models` and review the active policy with
+`ai config policy status`. This version has no local model for inference.
+
+`local-only` blocks KnLiveDbg's provider HTTP requests and catalog refresh.
+It permits the external CLI used by `private`. That child can contact a
+remote service. Older versions saved an `offline` selection as
+`local-only`. To adopt the stronger policy on an existing installation, set
+`offline` explicitly and check for a process environment override.
+An absent policy defaults to `allow-remote`. An empty or unrecognized
+configured value selects `offline` and is flagged in `ai config status`.
+The policy key in `.env` accepts either letter case. UTF-8 and BOM-marked
+UTF-16 files are supported. If the settings file exists but cannot be read,
+the runtime uses `offline` unless the process environment supplies a policy.
+A failed read also prevents saving over the existing settings.
+Each save writes a new file restricted to the current Windows user and
+SYSTEM. An encrypted settings file also requires encrypted staging.
+Replacing an existing file preserves its DACL, encryption and named streams.
+If another save is in progress, retry after it finishes. A recovery error
+identifies the retained files in the local console.
+If the settings name is missing while its previous copy is present,
+the runtime treats the settings as unreadable until the file is recovered.
+The remote console can read the active policy. Changing it requires the local
+console.
 
 ## Investigate
 
@@ -123,10 +144,9 @@ may refresh and retry the same logical completion; exactly-once delivery and
 recipient retention are not established.
 
 Only HTTP providers with `allow-remote` support this evidence route. Remote console
-approval, nested AI plans and external CLI evidence transfer are blocked. The
-`private` preset remains an external CLI, not offline inference. Operator-authored
-prompts are still intentionally sent to their selected provider; this does not
-sanitize text pasted by an operator or confine other applications. The returned
+approval, nested AI plans and external CLI evidence transfer are blocked.
+Operator-authored prompts, including pasted text, reach the selected provider
+when the active policy permits its transport. The returned
 explanation is advisory and never parsed as an executable plan. Packages and
 transfer records remain private even after approval. See the
 [architecture and trust limits](ARCHITECTURE.md#minimized-image-disclosure).

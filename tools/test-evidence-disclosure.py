@@ -462,13 +462,14 @@ def main():
             check(outcome["completed"] and outcome["audit"] and not outcome["reused"] and len(requests) == before + 1, "one reviewed IRP request")
             active["root"] = base
         for mode in ("raw", "unknown", "forged", "forged_package", "preview", "wrong_id", "facts_changed", "system_changed",
-                     "destination_changed", "cancel", "model_before", "key_before", "intent_collision", "model_after", "key_after", "payload_after"):
+                     "destination_changed", "cancel", "model_before", "key_before", "offline_before", "intent_collision",
+                     "model_after", "key_after", "offline_after", "payload_after"):
             before = len(requests)
             result = run("--ai", base, mode)[-1]
             check(not result.get("completed", False) and len(requests) == before, "no network before valid review: " + mode)
             if mode in ("raw", "unknown"):
                 check("unreviewed collected output" in result["error"], "origin guard precedes transport resolution")
-            if mode in ("model_after", "key_after", "payload_after"):
+            if mode in ("model_after", "key_after", "offline_after", "payload_after"):
                 check(result["outcome"] == "not_dispatched" and result["audit"], "consumed denial recorded")
         for provider in ("openrouter", "deepseek", "openai-codex-subscription"):
             before = len(requests)
@@ -542,6 +543,11 @@ def main():
                 check(b"\x1b" not in p.stderr, "provider errors cannot inject terminal controls")
                 if active["mode"] == "terminal_error":
                     check(b"\\u001b" in p.stderr, "provider error control is displayed as escaped data")
+                if parts[:2] == ("--self-test", "ai-disclosure") and expected == 0:
+                    check(p.stderr.count(b"AI transport policy changes require the local console") == 2 and
+                          b"ai models refresh is blocked by offline policy" in p.stderr and
+                          b"ai remote policy: offline" in p.stdout and b"transport: blocked" in p.stdout and
+                          b"sending smoke request..." not in p.stdout, "console policy setters, status and blocked transport")
                 return p.stdout.decode("utf-8")
             target = root / "cli 한글 package"
             report = json.loads(cli("--offline", "!kmon", "redact-image", sources[0], target, "/acl-only", "/json"))

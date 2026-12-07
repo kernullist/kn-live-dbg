@@ -36,6 +36,8 @@ $batch = Join-Path $output 'compile.cmd'
 Set-Content -LiteralPath $batch -Value (@('@echo off', $command, 'exit /b %errorlevel%') -join [Environment]::NewLine) -Encoding ascii
 & $batch
 if ($LASTEXITCODE -ne 0) { throw "Evidence disclosure compilation failed: $LASTEXITCODE" }
+& python -I -B (Join-Path $PSScriptRoot 'test-ai-offline-policy.py') --exe $exe
+if ($LASTEXITCODE -ne 0) { throw "AI transport policy validation failed: $LASTEXITCODE" }
 $oracleArgs = @((Join-Path $PSScriptRoot 'test-evidence-disclosure.py'), '--exe', $exe, '--output', $output,
     '--slices', $ImageSliceFixtures, '--recipes', $ImageRecipeFixtures)
 if (-not [string]::IsNullOrWhiteSpace($Cli)) { $oracleArgs += @('--cli', (Resolve-Path -LiteralPath $Cli).Path) }

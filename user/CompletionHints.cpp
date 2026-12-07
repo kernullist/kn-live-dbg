@@ -1032,7 +1032,7 @@ namespace
         { L"config", L"ai config [status|provider|policy|model|...]", L"advanced provider setup" },
         { L"providers", L"ai providers", L"compatibility: list providers" },
         { L"provider", L"ai provider <name>", L"compatibility: select a provider" },
-        { L"policy", L"ai policy <allow-remote|local-only>", L"compatibility: remote policy" },
+        { L"policy", L"ai policy <allow-remote|local-only|offline>", L"compatibility: remote policy" },
         { L"model", L"ai model <model>", L"compatibility: set the model" },
         { L"base-url", L"ai base-url <url>", L"compatibility: set the API base URL" },
         { L"effort", L"ai effort <minimal|low|medium|high|xhigh>", L"compatibility: reasoning effort" },
@@ -1061,7 +1061,7 @@ namespace
         { L"status", L"ai config status", L"loaded .env, provider, policy, credentials" },
         { L"providers", L"ai config providers", L"list built-in providers" },
         { L"provider", L"ai config provider <name>", L"select the provider" },
-        { L"policy", L"ai config policy <allow-remote|local-only|status>", L"allow or block HTTP providers" },
+        { L"policy", L"ai config policy <allow-remote|local-only|offline|status>", L"set allowed AI transports" },
         { L"model", L"ai config model <model>", L"set model; Tab lists curated/live OpenRouter IDs" },
         { L"base-url", L"ai config base-url <url>", L"set the API base URL" },
         { L"effort", L"ai config effort <level>", L"reasoning effort" },
@@ -1230,6 +1230,7 @@ namespace
     {
         { L"allow-remote", nullptr, L"allow HTTP providers" },
         { L"local-only", nullptr, L"block remote HTTP providers" },
+        { L"offline", nullptr, L"block AI HTTP requests and external AI processes" },
         { L"status", nullptr, L"print the current remote policy" },
         { L"help", nullptr, L"show policy usage" },
     };
@@ -1749,7 +1750,7 @@ namespace
         SCOPE(L"share", L"ai share preview <root> | send <review-id> confirm | cancel", L"review minimized evidence and approve once", kAiShareTokens),
         SCOPE(L"config", L"ai config [status|provider|policy|model|test|...]", L"advanced provider setup", kAiConfigTokens),
         SCOPE(L"config-provider", L"ai config provider <name|off>", L"select the AI provider", kAiProviderNameTokens),
-        SCOPE(L"config-policy", L"ai config policy <allow-remote|local-only|status>", L"allow or block HTTP providers", kAiPolicyTokens),
+        SCOPE(L"config-policy", L"ai config policy <allow-remote|local-only|offline|status>", L"set allowed AI transports", kAiPolicyTokens),
         SCOPE(L"config-effort", L"ai config effort <minimal|low|medium|high|xhigh>", L"reasoning effort", kAiEffortTokens),
         SCOPE(L"config-model", L"ai config model <model>", L"set a cloud or native model id", kHelpOnlyTokens),
         SCOPE(L"use", L"ai use <preset|model> [model]", L"pick a preset or cloud model", kAiUseTokens),
@@ -1769,7 +1770,7 @@ namespace
         SCOPE(L"transcript-redact", L"ai transcript redact on|off", L"toggle path/token redaction", kAiTranscriptRedactTokens),
         SCOPE(L"audit", L"ai audit <path>|status|off", L"record write-like command decisions", kAiAuditTokens),
         SCOPE(L"provider", L"ai provider <name|off>", L"compatibility: select a provider", kAiProviderNameTokens),
-        SCOPE(L"policy", L"ai policy <allow-remote|local-only|status>", L"compatibility: remote policy", kAiPolicyTokens),
+        SCOPE(L"policy", L"ai policy <allow-remote|local-only|offline|status>", L"compatibility: remote policy", kAiPolicyTokens),
         SCOPE(L"effort", L"ai effort <minimal|low|medium|high|xhigh>", L"compatibility: reasoning effort", kAiEffortTokens),
     };
 

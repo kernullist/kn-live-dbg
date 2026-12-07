@@ -29013,7 +29013,7 @@ static void PrintAiHelp()
     std::wcout << L"  Exact read-only command lines after ai or ai chat still run as evidence.\n";
     std::wcout << L"  Cheap tools run after a short preview. hunt.run, payload.scan, snapshot.capture, and kpage.list deep wait for ai go.\n";
     std::wcout << L"  Collected stdout/stderr is kept local. Use offline !kmon redact-image or redact-irp, then ai share preview/send.\n";
-    std::wcout << L"  Operator-authored prompts still go to the selected provider. private/local-only external CLI is not offline inference.\n";
+    std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
     std::wcout << L"  ai plan remains an explicit command-proposal override. Default ai <goal> no longer auto-builds that plan.\n";
@@ -29083,7 +29083,7 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai config [status]\n";
         std::wcout << L"  ai config providers\n";
         std::wcout << L"  ai config provider <openai-codex-cli|openai-codex-subscription|deepseek|openrouter|off>\n";
-        std::wcout << L"  ai config policy <allow-remote|local-only|status>\n";
+        std::wcout << L"  ai config policy <allow-remote|local-only|offline|status>\n";
         std::wcout << L"  ai config model <model>\n";
         std::wcout << L"  ai config base-url <url>\n";
         std::wcout << L"  ai config effort <minimal|low|medium|high|xhigh>\n";
@@ -29107,8 +29107,8 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
     else if (name == L"policy")
     {
         std::wcout << L"ai policy:\n";
-        std::wcout << L"  ai policy <allow-remote|local-only|status>\n";
-        std::wcout << L"  local-only blocks remote API providers.\n";
+        std::wcout << L"  ai policy <allow-remote|local-only|offline|status>\n";
+        std::wcout << L"  local-only permits the external CLI. offline blocks AI HTTP requests, model refresh and external AI processes.\n";
     }
     else if (name == L"model")
     {
@@ -31269,6 +31269,8 @@ static int RunConsoleSurfaceSelfTest()
             CheckCompletionCandidate(&context, {L"ai", L"use"}, L"anthropic/claude-opus-5", L"ai-use-opus5-completion");
             CheckCompletionCandidate(&context, {L"ai", L"use"}, L"x-ai/grok-4.6", L"ai-use-grok46-completion");
             CheckCompletionCandidate(&context, {L"ai", L"models"}, L"refresh", L"ai-models-refresh-completion");
+            CheckCompletionCandidate(&context, {L"ai", L"config", L"policy"}, L"offline", L"ai-config-offline-policy-completion");
+            CheckCompletionCandidate(&context, {L"ai", L"policy"}, L"offline", L"ai-offline-policy-completion");
             CheckCompletionCandidate(&context, {L"ai", L"config", L"model"}, L"openai/gpt-5.6-sol", L"ai-config-model-sol-completion");
             CheckCompletionCandidate(&context, {L"ai", L"show"}, L"evidence", L"ai-show-evidence-completion");
             CheckCompletionCandidate(&context, {L"ai", L"playbook"}, L"hidden", L"ai-playbook-hidden-completion");
@@ -31353,6 +31355,7 @@ static int RunConsoleSurfaceSelfTest()
                         aiHelp.find(L"Collected stdout/stderr is kept local") != std::wstring::npos &&
                         aiHelp.find(L"ai share preview/send") != std::wstring::npos &&
                         aiHelp.find(L"external CLI is not offline inference") != std::wstring::npos &&
+                        aiHelp.find(L"offline blocks all configured AI transports") != std::wstring::npos &&
                         aiHelp.find(L"ai \xC228\xC740 \xD504\xB85C\xC138\xC2A4") != std::wstring::npos &&
                         aiHelp.find(L"no longer auto-builds") != std::wstring::npos,
                     L"ai-help-covers-go-evidence-and-local-first");
@@ -48852,6 +48855,29 @@ static void PersistAiSettings(AiProviderRuntime& ai)
     }
 }
 
+static void HandleAiPolicyCommand(const std::vector<std::wstring>& args, size_t valueIndex, AiProviderRuntime& ai)
+{
+    if (args.size() == valueIndex || (args.size() == valueIndex + 1 && ToLower(args[valueIndex]) == L"status"))
+    {
+        std::wcout << L"ai remote policy: " << ai.RemotePolicyName() << L"\n";
+        return;
+    }
+    if (g_RemoteOriginActive.load())
+    {
+        std::wcerr << L"AI transport policy changes require the local console\n";
+        return;
+    }
+    if (args.size() != valueIndex + 1)
+    {
+        std::wcerr << L"usage: ai config policy <allow-remote|local-only|offline|status>\n";
+        return;
+    }
+    std::wstring error;
+    if (!ai.SetRemotePolicy(args[valueIndex], &error)) { std::wcerr << error << L"\n"; return; }
+    PersistAiSettings(ai);
+    std::wcout << ai.HealthText();
+}
+
 static void HandleAiUseCommand(const std::vector<std::wstring>& args, AiProviderRuntime& ai)
 {
     do
@@ -48899,7 +48925,6 @@ static void HandleAiModelsCommand(const std::vector<std::wstring>& args, AiProvi
             }
 
             std::wstring error;
-            std::wcout << L"ai models refresh: fetching OpenRouter catalog...\n";
             if (!ai.RefreshCloudModels(&error))
             {
                 std::wcerr << L"ai models refresh failed: " << error << L"\n";
@@ -48956,6 +48981,11 @@ static void HandleAiConfigTestCommand(const std::vector<std::wstring>& args, AiP
         std::wcout << L"  model: " << (ai.Settings().Model.empty() ? L"(default)" : ai.Settings().Model) << L"\n";
         std::wcout << L"  remote policy: " << ai.RemotePolicyName() << L"\n";
         std::wcout << L"  credential: " << ai.CredentialStatus() << L"\n";
+        if (const auto reason = ai.ProviderBlockReason(ai.Settings().Provider))
+        {
+            std::wcout << L"  transport: blocked\n  " << reason << L"\n";
+            break;
+        }
         std::wcout << L"  sending smoke request...\n";
 
         AiCompletionResponse response = {};
@@ -49038,21 +49068,7 @@ static void HandleAiConfigCommand(
         }
         else if (setting == L"policy")
         {
-            if (args.size() < 4 || ToLower(args[3]) == L"status")
-            {
-                std::wcout << L"ai remote policy: " << ai.RemotePolicyName() << L"\n";
-                break;
-            }
-
-            std::wstring error;
-            if (!ai.SetRemotePolicy(args[3], &error))
-            {
-                std::wcerr << L"ai config policy failed: " << error << L"\n";
-                break;
-            }
-
-            PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            HandleAiPolicyCommand(args, 3, ai);
         }
         else if (setting == L"model")
         {
@@ -49739,21 +49755,7 @@ static void HandleAiCommand(
         }
         else if (action == L"policy")
         {
-            if (args.size() < 3 || ToLower(args[2]) == L"status")
-            {
-                std::wcout << L"ai remote policy: " << ai.RemotePolicyName() << L"\n";
-                break;
-            }
-
-            std::wstring error;
-            if (!ai.SetRemotePolicy(args[2], &error))
-            {
-                std::wcerr << L"ai policy failed: " << error << L"\n";
-                break;
-            }
-
-            PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            HandleAiPolicyCommand(args, 2, ai);
         }
         else if (action == L"model")
         {
@@ -50203,9 +50205,13 @@ static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::w
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
         !ParseUnsigned(portText, 10, &port) || port == 0 || port > 65535) { return 2; }
+    wchar_t directory[MAX_PATH + 1]{}, config[MAX_PATH + 1]{};
+    const DWORD length = GetTempPathW(_countof(directory), directory);
+    if (!length || length >= _countof(directory) || !GetTempFileNameW(directory, L"kna", 0, config)) { return 2; }
+    struct TempConfig { const wchar_t* Path; ~TempConfig() { DeleteFileW(Path); } } tempConfig{config};
     AiProviderRuntime ai; std::wstring error;
+    if (!ai.LoadDotEnvFiles({config}, nullptr, &error)) { return 2; }
     if (!ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return 2; }
-    ai.SetRemotePolicy(L"allow-remote", &error);
     ai.SetBaseUrl(L"http://127.0.0.1:" + std::to_wstring(port)); ai.SetModel(L"synthetic-model"); ai.SetReasoningEffort(L"");
     const auto package = LoadEvidenceDisclosure(root);
     if (package.Status != L"ready") { return 1; }
@@ -50233,6 +50239,18 @@ static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::w
     HandleAiChatCommand({L"ai", L"chat", question}, state, dbgeng, device, service, symbols, ai, aiState);
     ExplainAiCapturedTools(question, L"synthetic-private-canary", L"synthetic-private-canary stdout", L"synthetic-private-canary stderr",
         state, symbols, ai, aiState);
+    HandleAiCommand({L"ai", L"config", L"policy", L"offline"}, state, dbgeng, device, service, symbols, ai, aiState);
+    std::wstring saved;
+    if (ai.Settings().RemotePolicy != AiRemotePolicy::Offline || !ReadAnalystSnapshot(config, &saved, &error) ||
+        saved.find(L"KNLIVEDBG_AI_REMOTE_POLICY=offline") == std::wstring::npos) { return 1; }
+    g_RemoteOriginActive.store(true);
+    HandleAiCommand({L"ai", L"config", L"policy", L"allow-remote"}, state, dbgeng, device, service, symbols, ai, aiState);
+    HandleAiCommand({L"ai", L"policy", L"local-only"}, state, dbgeng, device, service, symbols, ai, aiState);
+    HandleAiCommand({L"ai", L"policy", L"status"}, state, dbgeng, device, service, symbols, ai, aiState);
+    g_RemoteOriginActive.store(false);
+    if (ai.Settings().RemotePolicy != AiRemotePolicy::Offline) { return 1; }
+    HandleAiCommand({L"ai", L"models", L"refresh"}, state, dbgeng, device, service, symbols, ai, aiState);
+    HandleAiCommand({L"ai", L"test"}, state, dbgeng, device, service, symbols, ai, aiState);
     std::wcout << L"[ai.disclosure.handlers] completed; independent loopback oracle must verify wire counts and absence of canaries\n";
     return 0;
 }

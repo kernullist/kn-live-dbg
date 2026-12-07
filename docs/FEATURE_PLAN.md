@@ -464,9 +464,10 @@ records bounded six-control passes, with background image work and layout/captur
 failures still present. Earlier 13-control and vctip observations identify their
 own binaries; they are not fresh validation of the newer implementation.
 
-The current `private` AI preset invokes an external CLI; it is not an offline
-inference guarantee. A genuinely local/offline provider contract remains
-separate from blocking KnLiveDbg's own HTTP requests.
+The `offline` AI policy blocks provider HTTP requests, catalog refresh and
+external AI processes. The `private` preset can still start an external CLI
+under `local-only`. Running an approved local model with enforced egress,
+child-process and retention controls remains open.
 
 ## Validation rules
 

@@ -1,5 +1,6 @@
 #include "../user/AiProvider.h"
 #include "../user/EvidenceDisclosure.h"
+#include "../user/EvidencePrivacy.h"
 #include "../user/ImageVerificationRecipe.h"
 #include "../user/PendingIrpEvidence.h"
 #include "../user/AnalystSnapshot.h"
@@ -18,10 +19,53 @@ static std::wstring ReadText(const wchar_t* path)
     if (!ReadAnalystSnapshot(path, &text, nullptr)) { return L""; }
     return text;
 }
+
+// Test only the provider runtime. The caller supplies a disposable config and owned transports.
+static int RunPolicyTest(const wchar_t* settings, int count, wchar_t** commands)
+{
+    AiProviderRuntime ai;
+    ai.LoadDotEnvFiles({settings}, nullptr, nullptr);
+    for (int i = 0; i < count; ++i)
+    {
+        const std::wstring action = commands[i];
+        std::wstring error;
+        bool ok = false;
+        if (action == L"load") { ok = ai.LoadDotEnvFiles({settings}, nullptr, &error); }
+        else if (action == L"save") { ok = ai.SaveToDotEnv(nullptr, &error); }
+        else if (action == L"refresh") { ok = ai.RefreshCloudModels(&error); }
+        else if (action == L"send")
+        {
+            AiCompletionRequest request;
+            request.Origin = AiRequestOrigin::OperatorText;
+            request.Prompt = L"synthetic-operator-only";
+            AiCompletionResponse response{};
+            ok = ai.Complete(request, &response, &error);
+        }
+        else if (action == L"policy" && i+1 < count) { ok = ai.SetRemotePolicy(commands[++i], &error); }
+        else if (action == L"provider" && i+1 < count) { ok = ai.SetProvider(commands[++i], &error); }
+        else if (action == L"use" && i+1 < count) { ok = ai.ApplyUse(commands[++i], L"", &error); }
+        else if (action == L"catalog") { ok = !ai.ModelsText(L"").empty(); }
+        else { return 2; }
+        Print(L"{\"ok\":" + B(ok) + L",\"policy\":" + mcpjson::Quote(ai.RemotePolicyName()) +
+              L",\"provider\":" + mcpjson::Quote(ai.ProviderName()) + L",\"source\":" + mcpjson::Quote(ai.Settings().RemotePolicySource) +
+              L",\"has_key\":" + B(!ai.Settings().ApiKey.empty()) + L",\"health\":" + mcpjson::Quote(ai.HealthText()) +
+              L",\"error\":" + mcpjson::Quote(error) + L"}");
+    }
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc < 3) { return 2; }
     const std::wstring action = argv[1];
+    if (action == L"--create-private-settings" && argc == 4)
+    {
+        const std::wstring mode = argv[3];
+        if (mode != L"efs" && mode != L"acl") { return 2; }
+        const auto file = CreatePrivateSettingsFile(argv[2], mode == L"efs");
+        return file != INVALID_HANDLE_VALUE && CloseHandle(file) ? 0 : 1;
+    }
+    if (action == L"--policy" && argc >= 4) { return RunPolicyTest(argv[2], argc-3, argv+3); }
     if ((action == L"--prepare" || action == L"--prepare-irp") && (argc == 5 || argc == 6))
     {
         const auto prepare = action == L"--prepare-irp" ? PrepareIrpDisclosure : PrepareImageDisclosure;
@@ -88,6 +132,7 @@ int wmain(int argc, wchar_t** argv)
     if (mode == L"system_changed") { review.System += L"changed"; }
     if (mode == L"destination_changed") { review.Destination += L" "; }
     if (mode == L"model_before") { ai.SetModel(L"changed-model"); }
+    if (mode == L"offline_before") { ai.SetRemotePolicy(L"offline", &error); }
     if (mode == L"key_before")
     {
         SetEnvironmentVariableW(L"KNLIVEDBG_OPENROUTER_API_KEY", L"changed-synthetic-key"); ai.ReloadFromEnvironment();
@@ -106,6 +151,7 @@ int wmain(int argc, wchar_t** argv)
             std::string resume; std::getline(std::cin, resume);
         }
         if (mode == L"model_after") { ai.SetModel(L"changed-model"); }
+        if (mode == L"offline_after") { ai.SetRemotePolicy(L"offline", &error); }
         if (mode == L"key_after")
         {
             SetEnvironmentVariableW(L"KNLIVEDBG_OPENROUTER_API_KEY", L"changed-synthetic-key"); ai.ReloadFromEnvironment();

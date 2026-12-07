@@ -109,7 +109,7 @@ namespace
         if (!birth || !nonzero) { return false; }
         *value = std::to_wstring(id.VolumeSerialNumber) + L":" + hex + L":" + std::to_wstring(birth); return true;
     }
-    bool PrivateAcl(HANDLE file, const std::wstring& principal, bool root, bool directory = false)
+    bool PrivateAcl(HANDLE file, const std::wstring& principal, bool protectedOwner, bool directory = false)
     {
         PSID user = nullptr;
         if (!ConvertStringSidToSidW(principal.c_str(), &user)) { return false; }
@@ -120,10 +120,10 @@ namespace
         Local sdOwner(sd, &LocalFree);
         SECURITY_DESCRIPTOR_CONTROL control = 0; DWORD revision = 0;
         if (!sd || !acl || !IsValidAcl(acl) || !owner || !IsValidSid(owner) ||
-            !GetSecurityDescriptorControl(sd, &control, &revision) || (root && (control & SE_DACL_PROTECTED) == 0)) { return false; }
+            !GetSecurityDescriptorControl(sd, &control, &revision) || (protectedOwner && (control & SE_DACL_PROTECTED) == 0)) { return false; }
         // Elevated Windows creators may assign Administrators as a child's owner.
         // Administrators/SYSTEM are inside this OS access-control trust boundary.
-        if (!EqualSid(owner, user) && (root || (!IsWellKnownSid(owner, WinBuiltinAdministratorsSid) && !IsWellKnownSid(owner, WinLocalSystemSid)))) { return false; }
+        if (!EqualSid(owner, user) && (protectedOwner || (!IsWellKnownSid(owner, WinBuiltinAdministratorsSid) && !IsWellKnownSid(owner, WinLocalSystemSid)))) { return false; }
         bool haveUser = false, haveSystem = false;
         if (acl->AceCount == 0 || acl->AceCount > 2) { return false; }
         for (DWORD i = 0; i < acl->AceCount; ++i)
@@ -138,7 +138,7 @@ namespace
             if (!IsValidSid(sid) || GetLengthSid(sid) > ace->Header.AceSize - offsetof(ACCESS_ALLOWED_ACE, SidStart)) { return false; }
             const bool allowedUser = EqualSid(sid, user) != FALSE, allowedSystem = IsWellKnownSid(sid, WinLocalSystemSid) != FALSE;
             if (!allowedUser && !allowedSystem) { return false; }
-            if ((root || directory) && (ace->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) { return false; }
+            if (directory && (ace->Header.AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)) { return false; }
             haveUser |= allowedUser; haveSystem |= allowedSystem;
         }
         return haveUser && haveSystem;
@@ -230,7 +230,7 @@ bool EvidencePrivacyGuard::Open(const std::wstring& root, bool audit, EvidencePr
         if ((!out.EfsRequired && out.Policy != L"kn.current_principal_acl.v1") || PolicyJson(out) != json)
             { return fail(L"private_store_policy_principal_or_identity_mismatch"); }
         if (!Attributes(Data->Directories.back().get(), true, out.EfsRequired) ||
-            !PrivateAcl(Data->Directories.back().get(), out.OwnerSid, true) ||
+            !PrivateAcl(Data->Directories.back().get(), out.OwnerSid, true, true) ||
             !Attributes(Data->Policy.get(), false, out.EfsRequired) || !PrivateAcl(Data->Policy.get(), out.OwnerSid, false))
             { return fail(L"private_store_root_or_policy_protection_mismatch"); }
         out.RootAclVerified = true; out.CheckedEntries = audit ? 0 : 1;
@@ -273,7 +273,7 @@ EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, b
         if (!CreateDirectoryW(Native(temporary).c_str(), &sa)) { out.Issue = L"private_store_creation_failed"; return out; }
         out.TemporaryDirectory = temporary.wstring();
         auto directory = OpenObject(temporary, DELETE);
-        if (!Attributes(directory.get(), true, false) || !PrivateAcl(directory.get(), out.OwnerSid, true) || !Identity(directory.get(), &out.RootIdentity))
+        if (!Attributes(directory.get(), true, false) || !PrivateAcl(directory.get(), out.OwnerSid, true, true) || !Identity(directory.get(), &out.RootIdentity))
             { out.Issue = L"private_store_initial_protection_failed"; return out; }
         if (observer) { observer(L"private_root_created"); }
         directory.reset(); // EncryptFile requires exclusive access; no evidence is present yet.
@@ -281,7 +281,7 @@ EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, b
             { out.Issue = L"efs_initialization_failed_" + std::to_wstring(GetLastError()); return out; }
         directory = OpenObject(temporary, DELETE);
         std::wstring identity;
-        if (!Attributes(directory.get(), true, efs) || !PrivateAcl(directory.get(), out.OwnerSid, true) ||
+        if (!Attributes(directory.get(), true, efs) || !PrivateAcl(directory.get(), out.OwnerSid, true, true) ||
             !Identity(directory.get(), &identity) || identity != out.RootIdentity)
             { out.Issue = L"private_store_identity_or_encryption_changed"; return out; }
         if (observer) { observer(L"private_root_protected"); }
@@ -315,7 +315,7 @@ EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, b
             if ((publicationError != ERROR_ACCESS_DENIED && publicationError != ERROR_SHARING_VIOLATION) ||
                 GetTickCount64() >= publicationDeadline || GetFileAttributesW(targetName.c_str()) != INVALID_FILE_ATTRIBUTES)
                 { out.Issue = L"private_store_publication_failed_" + std::to_wstring(publicationError); return out; }
-            if (!Attributes(directory.get(), true, efs) || !PrivateAcl(directory.get(), out.OwnerSid, true))
+            if (!Attributes(directory.get(), true, efs) || !PrivateAcl(directory.get(), out.OwnerSid, true, true))
                 { out.Issue = L"private_store_protection_changed_before_publication"; return out; }
             if (!observedContention && observer) { observer(L"private_root_publication_blocked"); }
             observedContention = true;
@@ -331,6 +331,26 @@ EvidencePrivacyReport InitializeEvidencePrivateStore(const std::wstring& root, b
 EvidencePrivacyReport InspectEvidencePrivacy(const std::wstring& root, bool audit)
 {
     EvidencePrivacyGuard guard; EvidencePrivacyReport out; guard.Open(root, audit, &out); return out;
+}
+HANDLE CreatePrivateSettingsFile(const std::wstring& path, bool requireEncryption)
+{
+    std::wstring sid;
+    if (!CurrentSid(&sid)) { return INVALID_HANDLE_VALUE; }
+    const auto sddl = L"O:" + sid + L"D:P(A;;FA;;;" + sid + L")" + (sid == L"S-1-5-18" ? L"" : L"(A;;FA;;;SY)");
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &raw, nullptr)) { return INVALID_HANDLE_VALUE; }
+    Local descriptor(raw, &LocalFree);
+    SECURITY_ATTRIBUTES security{sizeof(security), raw, FALSE};
+    auto file = Own(CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE,
+        0, &security, CREATE_NEW, requireEncryption ? FILE_ATTRIBUTE_ENCRYPTED : FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) { return INVALID_HANDLE_VALUE; }
+    if (!Attributes(file.get(), false, requireEncryption) || !PrivateAcl(file.get(), sid, true))
+    {
+        FILE_DISPOSITION_INFO remove{TRUE};
+        SetFileInformationByHandle(file.get(), FileDispositionInfo, &remove, sizeof(remove));
+        return INVALID_HANDLE_VALUE;
+    }
+    return file.release();
 }
 std::wstring EvidencePrivacyJson(const EvidencePrivacyReport& r)
 {
