@@ -26,7 +26,7 @@ try {
     if ($part.DiskNumber -ne $disk.Number -or !$part.DriveLetter -or $part.IsBoot -or $part.IsSystem) { throw 'Unexpected new partition' }
     $null = Format-Volume -Partition $part -FileSystem NTFS -NewFileSystemLabel 'KnScanFixture' -Confirm:$false
     $root = "$($part.DriveLetter):\"
-    & $Python -I -B (Join-Path $PSScriptRoot 'test-hunt-defender-cost.py') --exe $Exe --scratch-parent $root --loose-csv --require-covered-folder
+    & $Python -I -B (Join-Path $PSScriptRoot 'test-hunt-defender-cost.py') --exe $Exe --scratch-parent $root --archives 64 --loose-csv --service-read-start --require-covered-folder
     if ($LASTEXITCODE) { throw 'Covered-volume scan verification failed' }
 } finally {
     if ($attached) { Dismount-DiskImage -ImagePath $image }

@@ -17,17 +17,38 @@ from xml.etree import ElementTree as ET
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles
-from hunt_defender_cost import COUNTERS, NS, benign_archive, engine_delta, event, scan_source, verify_archive
+from hunt_defender_cost import COUNTERS, NS, benign_archive, engine_delta, event, scan_source, service_read_progress, verify_archive
 
 CLI = [sys.executable, "-I", "-B", HERE / "measure-hunt-defender-cost.py"]
+
+
+def scan_diagnostics(directory, report):
+    details = []
+    for row in report["arms"]:
+        folder = directory / f"{row['pair']:02}-{row['arm'][0]}"
+        arm = json.loads((folder/"arm.json").read_bytes())
+        entry = {key: row[key] for key in ("arm", "scan_state", "within_deadline", "stable_service", "scan_inside_client", "reader_exit_code")}
+        entry["duration_100ns"] = row["metrics"]["scan_elapsed_100ns"]
+        entry["start_signal"] = row.get("start_signal")
+        marks = arm.get("reader_marks")
+        if marks and row["scan_state"] == "completed":
+            entry["notice_delay_100ns"] = int(marks[0][1]) - event((folder/"start.xml").read_bytes())["clock"]
+            entry["remaining_100ns"] = event((folder/"finish.xml").read_bytes())["clock"] - int(marks[1][1])
+        if row["hunt"] is not None:
+            native = json.loads((folder/"hunt.json").read_bytes())
+            target, = native["targets"]
+            entry.update({key: target[key] for key in ("opening", "closing", "open_win32_error", "observed_rounds")})
+            entry["failure"] = native["capture_failure"]
+            entry["image_statuses"] = [batch["targets"][0]["image_status"] for batch in native["rounds"]]
+            entry["inside_scan"] = row["hunt"]["inside_provider_scan"]
+        details.append(entry)
+    return details
 
 
 def run(args, code=0, message=None):
     proc = subprocess.run([*CLI, *args], capture_output=True, timeout=360)
     if args[0] == "replay" and code == 0 and proc.returncode == 1:
-        arms = json.loads(proc.stdout)["arms"]
-        raise AssertionError([dict(arm=r["arm"], scan=r["scan_state"], duration_100ns=r["metrics"]["scan_elapsed_100ns"],
-                                   reader=r["reader_state"], reader_exit=r["reader_exit_code"]) for r in arms])
+        raise AssertionError(scan_diagnostics(Path(args[args.index("--directory")+1]), json.loads(proc.stdout)))
     assert proc.returncode == code, (proc.returncode, proc.stderr, proc.stdout[:450])
     if code == 2:
         assert not proc.stdout and (message is None or message.encode() in proc.stderr), proc.stderr
@@ -76,9 +97,13 @@ def offline_controls():
     metrics, generation, stable = engine_delta([start, end], 80, 20, 49)
     assert stable and generation == 80 and metrics["engine_user_100ns"] == 10 and metrics["engine_read_bytes"] is None
     assert metrics["engine_working_set_change_bytes"] == -10
+    assert not service_read_progress(start, end, 80)
+    end["values"]["read_bytes"] = dict(type=COUNTERS["read_bytes"][1], value="81")
+    assert service_read_progress(start, end, 80)
     end["values"]["instance_start"]["value"] = "81"
     metrics, generation, stable = engine_delta([start, end], 80, 20, 49)
     assert stable is False and generation is None and all(v is None for v in metrics.values())
+    assert not service_read_progress(start, end, 80)
 
 
 def competing_start(folder, row, other):
@@ -101,7 +126,7 @@ def competing_start(folder, row, other):
             raise AssertionError("unrelated scan source was accepted")
 
 
-def interrupted(files, exe, client, folder, archives, loose):
+def interrupted(files, exe, client, folder, archives, options):
     from capture_event_burden import Channel, handle
     from hunt_defender_cost import CHANNEL
     helpers = runpy.run_path(str(HERE / "test-hunt-observation-recovery.py"))
@@ -112,7 +137,7 @@ def interrupted(files, exe, client, folder, archives, loose):
     # Start the job-owning CPython process directly with the same environment as the Windows venv launcher.
     env = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
     args = [sys._base_executable, *CLI[1:], "capture", "--directory", folder, "--exe", exe, "--pairs", "1", "--archives", str(archives),
-            "--rounds", "2", "--pause-ms", "7500", "--timeout-ms", "60000", *loose]
+            "--rounds", "2", "--pause-ms", "7500", "--timeout-ms", "60000", *options]
     with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
         reader = scanner = None
         try:
@@ -125,11 +150,18 @@ def interrupted(files, exe, client, folder, archives, loose):
                 time.sleep(.025)
             assert owner.poll() is None, (owner.returncode, owner.stderr.read(512))
             assert reader and scanner and all(win.WaitForSingleObject(h, 0) == 258 for h in (reader, scanner))
-            with handle(api.query(None, CHANNEL, query, 0x101), api.close) as result:
-                opening = ET.fromstring(api.read(result, 1000))
-                scan_id = opening.find(f"{NS}EventData/{NS}Data[@Name='Scan ID']").text
-                service_pid = int(opening.find(f"{NS}System/{NS}Execution").get("ProcessID"))
-            if loose:
+            raw = None
+            until = time.monotonic() + 10
+            while raw is None and time.monotonic() < until:
+                with handle(api.query(None, CHANNEL, query, 0x101), api.close) as result:
+                    raw = api.read(result, 0)
+                if raw is None:
+                    time.sleep(.035)
+            assert raw and all(win.WaitForSingleObject(h, 0) == 258 for h in (reader, scanner))
+            opening = ET.fromstring(raw)
+            scan_id = opening.find(f"{NS}EventData/{NS}Data[@Name='Scan ID']").text
+            service_pid = int(opening.find(f"{NS}System/{NS}Execution").get("ProcessID"))
+            if "--loose-csv" in options:
                 try:
                     with (resource/"reading-000-000.csv").open("r+b"):
                         pass
@@ -181,8 +213,9 @@ def exercise(exe, tmp, args):
     assert active in (b"active", b"inactive")
     path = tmp / "registered scans"
     loose = ["--loose-csv"] if args.loose_csv else []
+    options = [*loose, *(["--service-read-start"] if args.service_read_start else [])]
     command = ["capture", "--exe", exe, "--directory", path, "--pairs", "2", "--archives",
-               str(args.archives) if active == b"active" else "1", "--timeout-ms", "60000", *loose]
+               str(args.archives) if active == b"active" else "1", "--timeout-ms", "60000", *options]
     prefix = perf(files) if active == b"active" else None
     acquired = run(command, 0)
     assert acquired["study_sha256"] == pin(path/"study.json") and acquired["plan_sha256"] == pin(path/"plan.json")
@@ -215,6 +248,9 @@ def exercise(exe, tmp, args):
     assert prefix["IDProcess"] == suffix["IDProcess"] and prefix["ElapsedTime"] == suffix["ElapsedTime"]
     assert report["completed_scans"] == 4 and report["matched_pairs"] == 2 and report["published_hunts"] == 2
     coverage = sorted({r["folder_exclusion"] for r in report["arms"]})
+    signals = [r.get("start_signal", "event") for r in report["arms"] if r["arm"] == "observe"]
+    if args.service_read_start:
+        assert "service_read" in signals
     if args.require_covered_folder:
         assert coverage == ["not_excluded"], coverage
     assert report["hunt_totals"]["rounds"] == 6 and report["hunt_totals"]["exposure_100ns"] >= 2000000
@@ -272,6 +308,11 @@ def exercise(exe, tmp, args):
     excluded = edit(row, 1)
     assert excluded["completed_scans"] == 4 and excluded["matched_pairs"] == 1
     assert excluded["arms"][index]["hunt"]["inside_provider_scan"] and not excluded["arms"][index]["qualified"]
+    if original.get("start_signal", {}).get("kind") == "service_read":
+        row = deepcopy(original)
+        first, last = row["start_signal"]["samples"]
+        last["values"]["read_bytes"] = deepcopy(first["values"]["read_bytes"])
+        edit(row, 2, "service-read trigger")
     competing_start(path/"01-o", original, path/"02-o")
     row = deepcopy(original)
     row["engine_samples"][1]["values"]["instance_start"] = None
@@ -281,6 +322,10 @@ def exercise(exe, tmp, args):
     row["engine_samples"][1]["values"]["instance_start"]["value"] = "1"
     assert not edit(row, 1)["arms"][index]["stable_service"]
     row["engine_samples"][0]["values"]["instance_start"]["value"] = "1"
+    if row.get("start_signal", {}).get("kind") == "service_read":
+        edit(row, 2, "different engine generation")
+        for sample in row["start_signal"]["samples"]:
+            sample["values"]["instance_start"]["value"] = "1"
     assert edit(row, 1)["matched_pairs"] == 1
     if loose:
         document = folder/"corpus"/"reading-000-000.csv"
@@ -310,13 +355,14 @@ def exercise(exe, tmp, args):
 
     short = tmp / "deadline"
     receipt = run(["capture", "--exe", exe, "--directory", short, "--pairs", "1", "--archives",
-                   str(args.archives if loose else 12), "--timeout-ms", "50", *loose], 0)
+                   str(args.archives if loose else 12), "--timeout-ms", "50", *options], 0)
     expired = run(["replay", "--directory", short, "--sha256", receipt["study_sha256"]], 1)
     assert expired["registered_pairs"] == 1 and expired["matched_pairs"] == 0 and expired["deadline_exceeded_arms"] == 2
     assert expired["completed_scans"] == 2 and expired["incidents_per_observed_client_hour"] is None
-    terminal = interrupted(files, exe, Path(original["before"]["image"]).with_name("MpCmdRun.exe"), tmp/"interruption", args.archives, loose)
+    terminal = interrupted(files, exe, Path(original["before"]["image"]).with_name("MpCmdRun.exe"), tmp/"interruption", args.archives, options)
     return dict(host="active", registered_pairs=2, matched_pairs=report["matched_pairs"], completed_scans=report["completed_scans"],
-                **report["hunt_totals"], folder_exclusion=coverage, loose_csv_per_scan=report.get("loose_csv_per_scan", 0), interrupted_service_terminal=terminal,
+                **report["hunt_totals"], folder_exclusion=coverage, observer_starts=signals,
+                loose_csv_per_scan=report.get("loose_csv_per_scan", 0), interrupted_service_terminal=terminal,
                 median_scan_delta_100ns=report["delta_summary"]["scan_elapsed_100ns"]["median"])
 
 
@@ -330,6 +376,7 @@ if __name__ == "__main__":
     parser.add_argument("--scratch-parent", type=Path, help="existing local parent for the disposable test inputs")
     parser.add_argument("--archives", type=int, default=48)
     parser.add_argument("--loose-csv", action="store_true")
+    parser.add_argument("--service-read-start", action="store_true")
     args = parser.parse_args()
     offline_controls()
     with tempfile.TemporaryDirectory(dir=args.scratch_parent) as directory:

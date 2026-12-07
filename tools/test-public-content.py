@@ -1279,7 +1279,8 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.hunt_native_publication.v1", "kn.hunt_observation_checkpoint.v2",
                                          "kn.hunt_clr_workload.v1", "kn.hunt_clr_workload_replay.v1",
                                          "kn.hunt_game_plan.v1", "kn.hunt_game_arm.v1", "kn.hunt_game_cost.v1", "kn.hunt_game_cost_replay.v1",
-                                         "kn.defender_scan_plan.v1", "kn.defender_scan_plan.v2", "kn.defender_scan_arm.v1", "kn.defender_scan_study.v1", "kn.defender_scan_replay.v1",
+                                         "kn.defender_scan_plan.v1", "kn.defender_scan_plan.v2", "kn.defender_scan_plan.v3",
+                                         "kn.defender_scan_arm.v1", "kn.defender_scan_study.v1", "kn.defender_scan_replay.v1",
                                          "kn.windows_event_export_capture.v1", "kn.windows_event_export_report.v1",
                                          "kn.benchmark_event_provenance_report.v1")]
         rows.extend({field: "private"} for field in AUDIT.EVENT_PARTITION_FIELDS)

@@ -58,7 +58,11 @@ def verify_archive(data, i):
 
 def schedule(plan):
     keys = "schema run root pairs rounds pause_ms timeout_ms qpc_hz os_build reader_sha256 corpus"
-    if plan["schema"] == "kn.defender_scan_plan.v2":
+    if plan["schema"] == "kn.defender_scan_plan.v3":
+        fields(plan, keys + " layout start_trigger", "scan plan")
+        check(plan["layout"] in ("archives", "archives_and_csv") and plan["start_trigger"] == "event_or_service_read",
+              "unknown scan layout or start trigger")
+    elif plan["schema"] == "kn.defender_scan_plan.v2":
         fields(plan, keys + " layout", "scan plan")
         check(plan["layout"] == "archives_and_csv", "unknown scan input layout")
     else:
@@ -197,6 +201,15 @@ def engine_delta(pair, pid, start, end):
     return blank, first["instance_start"], True
 
 
+def service_read_progress(first, last, pid):
+    if first is None or last is None:
+        return False
+    left, right = decimal(first["qpc"][1]), decimal(last["qpc"][0])
+    check(left <= right, "overlapping service-read samples")
+    costs, _, stable = engine_delta([first, last], pid, left, right)
+    return stable is True and (costs["engine_read_bytes"] or 0) > 0
+
+
 def review(plan, row, raw, seen_scans, seen_processes):
     state = row["state"]
     check(state in ("exited", "client_timed_out", "unavailable", "acquisition_error", "not_run"), "unknown scan outcome")
@@ -245,12 +258,32 @@ def review(plan, row, raw, seen_scans, seen_processes):
     ready = (completed and policy != 0 and state == "exited" and type(row["client_exit_code"]) is int and row["client_exit_code"] == 0 and
              result["scan_inside_client"] and result["stable_service"] and result["within_deadline"])
     reader = row["reader"]
+    signal = None
+    if "start_trigger" in plan:
+        gate = row["start_signal"]
+        if gate is not None:
+            signal = gate["kind"]
+            if signal == "service_read":
+                fields(gate, "kind samples", "service-read trigger")
+                first, last = gate["samples"]
+                bound = decimal(row["reader_marks"][0][0]) if reader else end
+                check(start <= decimal(first["qpc"][0]) and decimal(last["qpc"][1]) <= bound and
+                      service_read_progress(first, last, before[0]), "unverified service-read trigger")
+                check(instance is None or decimal(first["values"]["instance_start"]["value"]) == instance,
+                      "service-read trigger belongs to a different engine generation")
+            else:
+                fields(gate, "kind", "event trigger")
+                check(signal == "event" and opening is not None, "missing provider start trigger")
+        check(reader is None or signal is not None, "reader without an admission signal")
+        result["start_signal"] = signal
+    else:
+        check("start_signal" not in row, "unregistered scan start trigger")
     if reader is None:
         check(row["reader_marks"] is None and not ({"receipt.json", "hunt.json", "reader.stderr.log"} & raw.keys()),
               "unexpected native hunt evidence")
         result["qualified"] = ready and row["arm"] == "idle"
         return result
-    check(row["arm"] == "observe" and opening is not None, "observer without a registered scan start")
+    check(row["arm"] == "observe" and (opening is not None or signal == "service_read"), "observer without a registered scan start")
     first, last = [list(map(decimal, mark)) for mark in row["reader_marks"]]
     a, b = map(decimal, reader["qpc"])
     check(start <= first[0] <= first[2] <= a < b <= last[0] <= last[2] <= end, "reader outside controller QPC boundaries")

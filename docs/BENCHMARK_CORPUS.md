@@ -1498,7 +1498,7 @@ This Windows comparison runs Microsoft Defender Antivirus against a private
 folder of ordinary CSV files in ZIP archives. Each arm gets a new folder
 with the same archive bytes. The plan fixes the number of pairs, the files,
 the reader binary and the scan cadence before the first launch. Baseline
-and observed arms alternate which runs first. The observed arm queries the
+and observed arms alternate which runs first. By default the observed arm queries the
 image path of its own `MpCmdRun.exe` client after Defender reports that
 the custom scan has started.
 
@@ -1532,6 +1532,16 @@ the same folder. The v2 plan registers both representations before launch.
 Capture holds the files during the scan. Replay verifies the names and
 contents of every loose document against the registered archive workload.
 Archive-only v1 studies retain their original replay format.
+
+With `--service-read-start`, the v3 plan also permits a live service read
+to start the observer while its client is running. Both arms collect two
+Windows counter samples after the scanner opens. The PID and process
+start must match and cumulative read bytes must increase. The first
+available signal wins. An unavailable read counter leaves the event
+trigger in effect. Other service activity can advance this counter, so
+the paired cost and investigation rate still require the full reader
+interval inside the independently retained Defender scan. Replay checks
+the counter types, process generation and QPC sample order.
 
 Before each scan the client checks the exclusion status of its own input
 folder. A confirmed exclusion leaves the scan events and any reader output

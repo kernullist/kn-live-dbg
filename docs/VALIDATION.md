@@ -64,7 +64,16 @@ the scan duration and left the engine costs empty.
 The documented PowerShell 5.1 example installed its dependencies in a
 fresh environment and completed four scans in two matched pairs. The
 six image-path rounds covered 0.3173512 client process-seconds with
-zero linked investigations.
+zero linked investigations. A PowerShell 7 run returned an incomplete
+comparison despite four provider completions. A fresh run matched both
+pairs and verified six rounds over 0.4360308 client process-seconds
+with zero linked investigations.
+
+On Windows 11, the v2 test used six archives and 576 loose CSV files
+in each folder. Four scans yielded two matched pairs. An independent
+write-open of a loose CSV failed while the scanner and reader were live.
+Replay rejected a changed CSV and an output stream redirected into the
+retained input.
 
 The initial Windows Server 2025 run rebuilt `81a6847` and passed the
 existing hunt, CLR and game suites. Defender reported four completed
@@ -73,6 +82,28 @@ scans. A separate runner check confirmed a scan exclusion on the native
 temporary fixture. Capture now records the exclusion status of its
 generated folder. [Initial verification](https://github.com/kernullist/kn-live-dbg/actions/runs/47737294786)
 and [owned-folder check](https://github.com/kernullist/kn-live-dbg/actions/runs/47739079547).
+
+The first run of `f47f665` independently confirmed exclusions for four
+completed scans. On a new covered volume, another four scans lasted
+6.83 to 10.32 seconds. Both readers published output, and one reported
+an incomplete observation. The two-pair check failed. A separate
+Windows 11 sample with 16 archives matched two of four registered
+pairs. In the other two, the scanner exited during the reader's three
+rounds. The retained reports identified one and two live rounds.
+[Covered-volume verification, first attempt](https://github.com/kernullist/kn-live-dbg/actions/runs/47741229210/attempts/1)
+
+Two further Windows Server schedules matched two of three pairs and
+three of three pairs with the original event trigger. In the incomplete
+arm, the provider start reached the controller about 1.11 s into a
+5.51 s scan. The scanner had already exited by the time the native
+reader checked its handle. [Native enrollment timings](https://github.com/kernullist/kn-live-dbg/actions/runs/47742871862)
+
+In three Windows 11 timing checks, read progress from the bound service
+appeared 0.073 to 0.373 s after launch. The provider start became visible
+1.088 to 1.404 s after launch. A v3 run with 576 loose documents per
+folder started both readers on confirmed read progress. Two of two pairs
+qualified, all six rounds fell within the source scans and no
+investigations were recorded over 0.3197871 client process-seconds.
 
 ## Paired Freedoom timedemo cost
 

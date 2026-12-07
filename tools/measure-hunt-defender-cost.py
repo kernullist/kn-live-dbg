@@ -20,7 +20,7 @@ if getattr(sys.flags, "safe_path", sys.flags.isolated):
     sys.path.insert(0, str(HERE))
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
 from hunt_defender_cost import (CHANNEL, COUNTERS, EVENTS, LIMITS, benign_archive, csv_document, event, loose_documents,
-                                matches_resource, review, schedule, service_key, slot, summarize, verify_archive)
+                                matches_resource, review, schedule, service_key, service_read_progress, slot, summarize, verify_archive)
 from hunt_workload_process import BURDEN, ProcessSamples, finish, launch, read_original, run_reader, store
 from owned_module_benchmark import check, encoded, sha
 from retained_windows_events import NS, event_system
@@ -183,12 +183,20 @@ def measure(path, arm, before, exe, pinned, files, samples, counters, api, plan)
             check_running_image(files, child, program)
             identity = files.process_identity(child.pid, process_handle=int(child._handle))
             check(identity and identity["process_created"] != "0", "missing custom-scan client generation")
-            reader = marks = None
-            while current.opening is None and child.poll() is None and time.monotonic() < deadline:
+            reader = marks = gate = None
+            first_sample = counters.sample(samples.qpc) if "start_trigger" in plan else None
+            while child.poll() is None and time.monotonic() < deadline:
                 current.pull()
-                if not current.opening:
-                    time.sleep(.04)
-            if arm == "observe" and current.opening and current.closing is None and child.poll() is None and time.monotonic() < deadline:
+                if current.opening is not None:
+                    gate = dict(kind="event")
+                    break
+                if first_sample is not None:
+                    last_sample = counters.sample(samples.qpc)
+                    if service_read_progress(first_sample, last_sample, before["pid"]):
+                        gate = dict(kind="service_read", samples=[first_sample, last_sample])
+                        break
+                time.sleep(.04)
+            if arm == "observe" and gate and current.closing is None and child.poll() is None and time.monotonic() < deadline:
                 first = mark()
                 reader = run_reader(exe, pinned, files, samples, child, identity["process_created"], path, plan, deadline)
                 marks = [first, mark()]
@@ -206,10 +214,13 @@ def measure(path, arm, before, exe, pinned, files, samples, counters, api, plan)
             time.sleep(.08)
     export_error = current.retain(path)
     originals(root, plan, files)
-    return dict(state="exited" if state == "exited" else "client_timed_out", before=before, after=service(files),
+    row = dict(state="exited" if state == "exited" else "client_timed_out", before=before, after=service(files),
                 watermark=current.watermark, export_error=export_error, folder_check_exit=policy, client_sha256=cli_pin,
                 client=accounting, client_exit_code=code,
-                client_qpc=[str(start), str(end)], engine_samples=[pre, post], reader=reader, reader_marks=marks), bool(current.closing)
+                client_qpc=[str(start), str(end)], engine_samples=[pre, post], reader=reader, reader_marks=marks)
+    if "start_trigger" in plan:
+        row["start_signal"] = gate
+    return row, bool(current.closing)
 
 
 def capture(args, directory, files, stack):
@@ -225,6 +236,8 @@ def capture(args, directory, files, stack):
                 os_build=sys.getwindowsversion().build, reader_sha256=file_hash(pinned), corpus={k: sha(v) for k, v in packages.items()})
     if args.loose_csv:
         plan.update(schema="kn.defender_scan_plan.v2", layout="archives_and_csv")
+    if args.service_read_start:
+        plan.update(schema="kn.defender_scan_plan.v3", layout=plan.get("layout", "archives"), start_trigger="event_or_service_read")
     order = schedule(plan)
     own_reader_lifetime()
     directory.mkdir()
@@ -300,7 +313,7 @@ def replay(args, directory, files):
         stopped |= row["state"] in ("acquisition_error", "unavailable") or "finish.xml" not in raw
         rows.append(review(plan, row, raw, scans, processes))
     result = dict(study_sha256=args.sha256, archives_per_scan=len(plan["corpus"]), **summarize(plan, rows))
-    if "layout" in plan:
+    if plan.get("layout") == "archives_and_csv":
         result["loose_csv_per_scan"] = len(plan["corpus"])*96
     return result
 
@@ -350,6 +363,7 @@ def main():
             p.add_argument("--pairs", type=int, default=2)
             p.add_argument("--archives", type=int, default=32, help="96 ordinary CSV documents per archive")
             p.add_argument("--loose-csv", action="store_true", help="also scan the same registered CSV documents as loose files")
+            p.add_argument("--service-read-start", action="store_true", help="also admit on verified read progress by the live service")
             p.add_argument("--rounds", type=int, default=3)
             p.add_argument("--pause-ms", type=int, default=50)
             p.add_argument("--timeout-ms", type=int, default=30000, help="measurement deadline per arm")
