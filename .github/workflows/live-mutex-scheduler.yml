@@ -29,6 +29,7 @@ on:
           - event-partitions
           - hunt-process-burden
           - game-frames
+          - game-rotation
 
 permissions:
   contents: read
@@ -155,7 +156,7 @@ jobs:
   compare:
     if: inputs.workload != 'pool-lifetimes' && inputs.workload != 'event-partitions'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.workload == 'game-rotation' && 70 || 45 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -174,7 +175,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build the independent graphics event reader
-        if: inputs.workload == 'game-frames'
+        if: inputs.workload == 'game-frames' || inputs.workload == 'game-rotation'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -197,7 +198,9 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Compare submitted and displayed frames during paced Freedoom playback
-        if: inputs.workload == 'game-frames'
+        if: inputs.workload == 'game-frames' || inputs.workload == 'game-rotation'
+        env:
+          GAME_WORKLOAD: ${{ inputs.workload }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -208,7 +211,8 @@ jobs:
           Invoke-WebRequest "https://github.com/fabiangreffrath/crispy-doom/releases/download/crispy-doom-7.2/$engine" -OutFile (Join-Path $assets.FullName $engine)
           Invoke-WebRequest "https://github.com/freedoom/freedoom/releases/download/v0.13.0/$game" -OutFile (Join-Path $assets.FullName $game)
           Invoke-WebRequest 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe' -OutFile $decoder
-          python -I -B tools/test-hunt-game-frames.py --exe x64/Release/KnLiveDbg.exe --assets $assets.FullName --source-reader "$env:RUNNER_TEMP\game-frame-source.exe" --presentmon $decoder
+          $test = if ($env:GAME_WORKLOAD -eq 'game-rotation') { 'tools/test-hunt-game-rotation.py' } else { 'tools/test-hunt-game-frames.py' }
+          python -I -B $test --exe x64/Release/KnLiveDbg.exe --assets $assets.FullName --source-reader "$env:RUNNER_TEMP\game-frame-source.exe" --presentmon $decoder
           exit $LASTEXITCODE
 
       - name: Check hunt findings against observed process lifetimes
@@ -277,7 +281,7 @@ jobs:
           }
 
       - name: Build the independent Windows TDH reader
-        if: inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
+        if: inputs.workload != 'game-rotation' && inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-kernel-build' && inputs.workload != 'etl-cpu-vendor' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql' && inputs.workload != 'etl-driver-metadata'
         shell: cmd
         run: |
           call "%KN_TEST_VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
@@ -286,7 +290,7 @@ jobs:
           exit /b %errorlevel%
 
       - name: Build the locked Microsoft TraceEvent switch reader
-        if: inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql'
+        if: inputs.workload != 'game-rotation' && inputs.workload != 'game-frames' && inputs.workload != 'hunt-process-burden' && inputs.workload != 'etl-platform' && inputs.workload != 'etl-boot-revision' && inputs.workload != 'etl-ci-policy' && inputs.workload != 'etl-whql'
         shell: pwsh
         run: |
           $msbuild = Join-Path $env:KN_TEST_VS 'MSBuild\Current\Bin\amd64\MSBuild.exe'

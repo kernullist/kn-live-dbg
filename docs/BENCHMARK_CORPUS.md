@@ -1595,6 +1595,93 @@ The manual `game-frames` workload builds the native
 reader and runs the paired study on Windows Server 2025.
 [Measured frame intervals and display coverage](VALIDATION.md#paired-image-path-hunts-during-paced-freedoom)
 
+## Compare an image-path hunt across successive Freedoom maps
+
+One game process plays the built-in demo sequence at normal speed. The
+default comparison follows MAP03 → MAP10 → MAP22 → MAP23 → MAP03 in
+each of four games. The second pair reverses the order of the baseline
+and observed runs. The game continues through its title and credit
+screens between demos. The collector stops its own game on the final
+registered map entry. Map-to-map elapsed time includes those screens.
+[Crispy Doom demo sequence](https://github.com/fabiangreffrath/crispy-doom/blob/crispy-doom-7.2/src/doom/d_main.c)
+
+The following commands use the x64 reader built from the current source
+tree and the game ZIPs and graphics decoders from the preceding
+procedure. In PowerShell, capture the checkpoint digests
+in a new file alongside the private study directory. Allow about
+35 minutes of playback for the default four games, plus time for replay.
+[Inputs and decoder build](#compare-paced-freedoom-frames-with-and-without-an-image-path-hunt)
+
+```powershell
+$study = Join-Path $env:TEMP ('KnRotation-' + [guid]::NewGuid().ToString('N'))
+$journal = "$study-receipts.txt"
+$rotation = @('--directory', $study, '--source-reader', $source, '--presentmon', $pm)
+$ticket = python -I -B tools/measure-hunt-game-rotation.py capture @rotation --exe $exe --assets $assets --checkpoint-log $journal --pairs 2 --map-intervals 4 --rounds 45 --pause-ms 10000 --window-ms 12000 --timeout-ms 650000 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Game rotation capture failed' }
+python -I -B tools/measure-hunt-game-rotation.py replay @rotation --sha256 $ticket.study_sha256
+```
+
+The plan fixes the binaries, four original demos, pair order, map count,
+reader cadence and per-map graphics window before the first launch.
+`--map-intervals` accepts 2 through 32 successive entries after the
+first. For a headless process-cost study, use `--renderer dummy` and omit
+both graphics decoder arguments and `--window-ms` from capture. Replay
+of that study needs only its directory and original digest.
+
+Replay brackets each complete map-entry line in the game's original
+diagnostic between two performance-counter reads. It checks that each
+snapshot came from the same live game generation and reconciles it with
+the counters on the terminated process handle. Each interval reports
+user and kernel CPU time, I/O counters, the change in working set and
+the increase in the process's lifetime peak between samples. A missing counter stays
+null. The observed-minus-baseline time range uses the earliest possible
+observed duration minus the latest baseline duration for its lower end
+and the latest observed duration minus the earliest baseline duration
+for its upper end. The range reflects timing uncertainty in the log reads.
+
+The observed game must contain every registered native round. At least
+one whole round must fit between the upper bound of one map entry and
+the lower bound of the next, and the reader must finish by the
+earliest possible last entry. Replay shows the number of rounds assigned
+to each interval and how many could not be assigned. The investigation
+rate uses only verified exposure in qualified observed games. A native
+enrollment failure with an unavailable boot identity stays in the report
+with zero attributed rounds. A conflicting boot identity invalidates
+the evidence.
+
+With graphics enabled, each map gets its own ETW session. A submission
+comparison needs one verified DXGI stream in both runs and a whole
+native round inside the observed window. A display-delay comparison
+also needs a matching OS sync event. The report counts complete
+rotation pairs, paired submission windows and paired display windows
+independently. In an interrupted interval, `pending_interval` retains the
+last witnessed map and any graphics admission result. Keep the ETLs,
+process records, native receipts and checkpoint digests private.
+
+Capture exits 0 after publishing the final study. Replay exits 0 when
+all requested comparisons are available, 1 with partial measurements,
+and 2 on an invalid original or digest. After an interruption, use a
+checkpoint digest the collector emitted while running. The collector
+flushes each digest to the new external file supplied with
+`--checkpoint-log`, or prints it to standard error when the argument is
+omitted. For example,
+checkpoint 2 covers the first two finished games. Slots beyond that
+checkpoint have status `outside_checkpoint`. Recovery verifies that the
+registered collector exited and checks each named ETW session against
+its original GUID and file path. It can be repeated to verify absence.
+
+```powershell
+$entry = (Select-String -LiteralPath $journal -Pattern 'game-rotation-checkpoint 2 ([0-9a-f]{64}) ([0-9a-f]{64})' | Select-Object -First 1).Matches[0]
+$planPin = $entry.Groups[1].Value
+$checkpointPin = $entry.Groups[2].Value
+python -I -B tools/measure-hunt-game-rotation.py replay @rotation --checkpoint 2 --sha256 $checkpointPin
+python -I -B tools/measure-hunt-game-rotation.py recover --directory $study --plan-sha256 $planPin
+```
+
+The manual `game-rotation` workflow exercises the four-map comparison
+and interruption controls on Windows Server 2025.
+[Measured rotation coverage](VALIDATION.md#image-path-hunts-across-successive-freedoom-maps)
+
 ## Measure image-path hunt cost during a Defender custom scan
 
 This Windows comparison runs Microsoft Defender Antivirus against a private

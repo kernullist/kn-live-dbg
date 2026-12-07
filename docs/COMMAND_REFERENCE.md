@@ -4369,6 +4369,15 @@ and OS display-sync delays. Its `recover` command closes an orphaned
 study session using the original plan digest.
 [Capture, replay and recover a paced frame study](BENCHMARK_CORPUS.md#compare-paced-freedoom-frames-with-and-without-an-image-path-hunt)
 
+`tools/measure-hunt-game-rotation.py capture` follows successive maps in
+one game process per run. Its `replay` command accepts the final study
+digest or a numbered checkpoint and its digest. It reports map-to-map
+elapsed time bounds, process counters and the native hunt rounds inside
+each interval. With graphics enabled, it also reports submission and
+display coverage for paired windows. Use `recover` with the original
+plan digest after collector exit to check or close its ETW sessions.
+[Run and recover a multi-map comparison](BENCHMARK_CORPUS.md#compare-an-image-path-hunt-across-successive-freedoom-maps)
+
 The Defender benchmark starts an ordinary custom scan and queries its
 `MpCmdRun.exe` client. It compares the reader's interval with the
 service's original scan events and measures the engine through Windows

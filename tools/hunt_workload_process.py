@@ -49,14 +49,17 @@ class ProcessSamples:
             return str(getattr(value, field))
         return None
 
-    def terminal(self, files, process):
+    def accounting(self, files, process):
         row = files.final_process_times(process)
-        check(row.pop("win32") == 0, "terminal process accounting unavailable")
+        check(row.pop("win32") == 0, "process accounting unavailable")
         values = (ctypes.c_ulonglong * 6)()
         ok = self.io(int(process._handle), ctypes.byref(values))
         row["io"] = dict(zip(IO_FIELDS, map(str, values))) if ok else None
         row["peak_working_set_bytes"] = self.memory_bytes(process, "peak")
         return row
+
+    def terminal(self, files, process):
+        return self.accounting(files, process)
 
 
 @contextmanager
@@ -81,13 +84,22 @@ def finish(child, deadline):
     return "exited"
 
 
-def run_reader(exe, pinned, files, samples, child, generation, path, plan, deadline):
+def run_reader(exe, pinned, files, samples, child, generation, path, plan, deadline, cancel=None):
     command = [exe, "--hunt-process-burden", str(plan["rounds"]), str(plan["pause_ms"]), str(child.pid), generation,
                "--latency", "--qpc-windows", "--output", path / "hunt.json"]
     with (path / "receipt.json").open("xb") as out, (path / "reader.stderr.log").open("xb") as err:
         begin = samples.qpc()
         with launch(command, path, out, err) as proc:
             check_running_image(files, proc, pinned)
+            if cancel is not None:
+                while not cancel.is_set() and time.monotonic() < deadline:
+                    try:
+                        proc.wait(min(.25, max(0, deadline-time.monotonic())))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                if cancel.is_set():
+                    deadline = time.monotonic()
             state = finish(proc, deadline)
             end = samples.qpc()
             return dict(state=state, exit_code=proc.returncode, process=samples.terminal(files, proc), qpc=[str(begin), str(end)])
@@ -100,6 +112,10 @@ def process_cost(record, seen):
     seen.add(identity)
     # UTC can be adjusted. QPC measures elapsed time, FILETIME binds the handle to the launch.
     check(decimal(record["exited_100ns"]) > 0, "missing terminal process time")
+    return accounting_values(record)
+
+
+def accounting_values(record):
     counters = {k: decimal(record[k]) for k in ("user_100ns", "kernel_100ns")}
     if record["io"] is None:
         counters.update(dict.fromkeys(IO_FIELDS))

@@ -85,19 +85,25 @@ def wait_until(child, clock, tick, deadline):
         time.sleep(min(0.05, remaining))
 
 
+def paced_command(runtime, work, renderer, *, rotation=False):
+    software = renderer == "dummy"
+    (work / "game.cfg").write_bytes(b"")
+    (work / "video.cfg").write_bytes(b"fullscreen 0\nwindow_width 640\nwindow_height 480\ngrabmouse 0\n"
+                                     b"show_endoom 0\nforce_software_renderer " + (b"1\n" if software else b"0\n"))
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("SDL_", "DOOMWAD"))}
+    env.update(SDL_VIDEODRIVER="dummy" if software else "windows", SDL_AUDIODRIVER="dummy", SDL_LOGGING="render=info",
+               SDL_RENDER_DRIVER="software" if software else "direct3d11")
+    playback = [] if rotation else ["-playdemo", "demo2"]
+    cmd = [runtime / "crispy-doom.exe", "-iwad", runtime / "freedoom2.wad", *playback,
+           "-window", "-nosound", "-nojoy", "-nomouse", "-nogui", "-noautoload", "-config", work / "game.cfg",
+           "-extraconfig", work / "video.cfg", "-savedir", work]
+    return cmd, env
+
+
 def play(row, path, runtime, engine, exe, pinned, files, clock, plan, request):
     with tempfile.TemporaryDirectory(dir=runtime) as temp:
         work = Path(temp)
-        software = plan["renderer"] == "dummy"
-        (work / "game.cfg").write_bytes(b"")
-        (work / "video.cfg").write_bytes(b"fullscreen 0\nwindow_width 640\nwindow_height 480\ngrabmouse 0\n"
-                                         b"show_endoom 0\nforce_software_renderer " + (b"1\n" if software else b"0\n"))
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("SDL_", "DOOMWAD"))}
-        env.update(SDL_VIDEODRIVER="dummy" if software else "windows", SDL_AUDIODRIVER="dummy", SDL_LOGGING="render=info",
-                   SDL_RENDER_DRIVER="software" if software else "direct3d11")
-        cmd = [runtime / "crispy-doom.exe", "-iwad", runtime / "freedoom2.wad", "-playdemo", "demo2",
-               "-window", "-nosound", "-nojoy", "-nomouse", "-nogui", "-noautoload", "-config", work / "game.cfg",
-               "-extraconfig", work / "video.cfg", "-savedir", work]
+        cmd, env = paced_command(runtime, work, plan["renderer"])
         source = path / "game.stderr.log"
         with (path / "game.stdout.log").open("xb") as out, source.open("xb") as err:
             start = clock.qpc()

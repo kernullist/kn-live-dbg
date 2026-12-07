@@ -305,17 +305,20 @@ def review_arm(plan, pin, slot, row, raw, seen, previous, decode):
                      not window[0] <= launch < done <= post <= window[1]):
         result["reason"] = "reader_outside_window_or_incomplete"
         return result, end
+    result["submission"], result["display_sync"] = eligible_stream(plan["renderer"], graphics)
+    result["reason"] = "verified" if result["submission"] else "submission_unavailable"
+    return result, end
+
+
+def eligible_stream(renderer, graphics):
     streams = graphics["streams"]
-    if (plan["renderer"] != "direct3d11" or len(streams) != 1 or streams[0]["runtime"] != "DXGI" or
+    if (renderer != "direct3d11" or len(streams) != 1 or streams[0]["runtime"] != "DXGI" or
             graphics["source_calls_without_submission"] or streams[0]["unmatched"] or
             streams[0]["inconsistent_intervals"] or not streams[0]["submission"]["samples"]):
-        result["reason"] = "submission_unavailable"
-        return result, end
+        return None, None
     stream = streams[0]
-    result.update(reason="verified", submission=stream["submission"])
-    if stream["display_sync"]["samples"] and not graphics["display_rows_without_submission"]:
-        result["display_sync"] = stream["display_sync"]
-    return result, end
+    synced = stream["display_sync"]["samples"] and not graphics["display_rows_without_submission"]
+    return stream["submission"], stream["display_sync"] if synced else None
 
 
 def compare(plan, arms):

@@ -274,6 +274,97 @@ A Windows 11 account without graphics-session access received Win32
 error 5 on all four registered arms before any game launched. Replay
 retained both pairs, with zero measured pairs and null timing deltas.
 
+## Image-path hunts across successive Freedoom maps
+
+On 2026-12-07 KST, each Windows Server 2025 study ran four Direct3D 11
+games through MAP03 → MAP10 → MAP22 → MAP23 → MAP03. The first and last
+entries were about 479 seconds apart. Each observed game completed 45
+native image-path checks. In all three studies
+the four successive intervals contained 9, 17, 8 and 11 checks in each
+observed game, with one whole check inside each 12-second graphics window.
+
+| Windows Server study | Verified submissions | Consecutive intervals | Paired submission / display windows | Median change in submission median (ms) | Verified process-seconds | Run |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| Initial comparison | 6,735 | 6,719 | 8/8 · 0/8 | −0.01105 | 880.0689426 | [Capture and replay](https://github.com/kernullist/kn-live-dbg/actions/runs/47761701262) |
+| Recovery controls | 6,737 | 6,721 | 8/8 · 0/8 | +0.00615 | 880.0719414 | [Capture, replay and worker interruption](https://github.com/kernullist/kn-live-dbg/actions/runs/47762855131) |
+| Final candidate | 6,739 | 6,723 | 8/8 · 0/8 | −0.008225 | 880.0728871 | [Final crossed pairs and failure controls](https://github.com/kernullist/kn-live-dbg/actions/runs/47765146639) |
+
+Each row compares the window medians within the same map ordinal and
+pair before taking the median of those differences. In the final study
+the median change in the window p95 was +0.05665 ms. The two final
+rotation elapsed differences ranged from −54.6304 to +48.7365 ms
+and from −59.3801 to +43.9167 ms after propagating the map-entry
+timing bounds. All three studies recorded zero linked investigations.
+The recovery test terminated
+the graphics worker while the game and reader were live. Both child
+processes ended. Two recovery calls confirmed absence of the orphaned
+map session while an independently owned control session stayed live.
+
+On 2026-12-07 KST, four Windows 11 games using SDL's software renderer
+reached MAP03, MAP10 and MAP22 in that order. Each process stayed alive
+across both transitions. The baseline ran first in pair 1 and last in
+pair 2. The native reader completed 32 image-path rounds in each
+observed game. The MAP03 and MAP10 intervals contained 14 and 18 rounds
+in the first game, and 12 and 20 in the second. All 64 rounds could be
+assigned to an interval. The two observed games contributed 435.5508614
+verified process-seconds and zero linked investigations.
+
+| Windows 11 pair | Baseline MAP03 to MAP22 (s) | Observed MAP03 to MAP22 (s) | Observed minus baseline (s) |
+| --- | ---: | ---: | ---: |
+| 1 | 271.3356–271.4036 | 270.2194–270.3705 | −1.1841 to −0.9652 |
+| 2 | 286.8624–286.9429 | 255.7532–255.8705 | −31.1896 to −30.9920 |
+
+The table rounds each timing range outward. Each bound comes from the
+two reads bracketing a map-entry diagnostic. The two pairs describe
+these four runs on a shared host. The study registered process costs
+only. Its first pair was independently replayable from checkpoint 2
+while the remaining games were still running.
+
+The original four demos contain 2,664, 5,444, 2,743 and 4,662 game
+tics respectively. Demo 3 also contains 197 bytes after its command
+terminator. Replay checked the whole original file. Changing a game
+generation or the owned stop code invalidated a resealed arm. Widening
+a map's timing uncertainty until it contained every round of an
+interval withdrew that comparison. Withholding an I/O snapshot left
+its cost missing and preserved the other comparisons. A controlled
+copy reproducing the native reader's missing-boot enrollment result
+initially prevented replay of the study. After correction, replay retained the failed
+enrollment and zero attributed rounds. A conflicting boot identity
+still invalidated the evidence.
+
+On the same Windows 11 account, the 75 ms deadline expired before the
+first map in both games. With a 26-second deadline both games entered
+MAP03, both graphics-session requests returned Win32 5, and the native
+reader timed out. Replay retained the pending map and both registered
+runs. In a separate interruption test the first game exited with an
+externally assigned code. The collector sealed that exit, started the
+next game and was then terminated. Its job ended the live game.
+Checkpoint 1 recovered the first exit and preserved the second game's
+unknown status at that checkpoint.
+
+A further software-rendered pair finished both transitions with the
+graphics decoders registered. All four requests for ETW returned
+Win32 5. The process comparison qualified, with 28 rounds, 175.7036626
+verified process-seconds and zero investigations. Submission and
+display comparisons both remained at 0/2. An independent Windows
+process held a handle to the baseline game and took 1,360 samples.
+Its readings bracketed all 27 cumulative counters at the three map
+entries and matched all 11 terminal values. The three live working-set
+snapshots were read separately because the working set can shrink.
+The checkpoint-file example also ran in Windows PowerShell 5.1 and
+PowerShell 7.6.
+[Reproduce the measurement and recovery](BENCHMARK_CORPUS.md#compare-an-image-path-hunt-across-successive-freedoom-maps)
+
+After the games exited on Windows 11, a separate process made 100
+successful DXGI vertical-blank waits on the attached output. Across
+those reads, the desktop compositor reported 76 distinct vertical-blank
+timestamps and zero nonzero displayed-frame timestamps. Supplying the
+test process's own window handle returned `E_INVALIDARG`. Windows
+requires a null window handle for this query starting with Windows 8.1.
+The desktop timestamps therefore supply no game-frame identity for the
+display-delay comparison.
+[Desktop composition timing API](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo)
+
 ## Private CLR declarations during an image-path hunt
 
 On 2026-12-04 KST, an owned x64 .NET Framework process compiled and

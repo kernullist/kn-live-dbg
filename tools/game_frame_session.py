@@ -56,7 +56,7 @@ class GraphicsSession(Session):
     file_mb = 128
 
     def __init__(self, root, run, slot):
-        check(re.fullmatch(r"[0-9]{2}-(idle|observe)", slot) and re.fullmatch("[0-9a-f]{32}", run),
+        check(re.fullmatch(r"[0-9]{2}-(idle|observe)(?:-m[0-9]{3})?", slot) and re.fullmatch("[0-9a-f]{32}", run),
               "invalid graphics session slot")
         identity = uuid.uuid5(uuid.UUID(hex=run), slot)
         super().__init__(root / slot, identity, enable_flags=0)
