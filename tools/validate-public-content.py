@@ -213,6 +213,7 @@ def capture_jws_offset(text: str) -> int | None:
 
 
 IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
+                       "kn.io_lifetime_investigation.v1", "kn.io_lifetime_claim_proposal.v1",
                        "kn.pool_lifetime_rows.v1", "kn.pool_lifetime_study.v1", "kn.pool_lifetime_receipt.v1", "kn.pool_lifetime_oracle.v1",
                        "kn.pool_lifetime_diagnosis.v1", "kn.pool_lifetime_diagnosis_rows.v1",
                        "kn.pool_lifetime_diagnosis_receipt.v1", "kn.pool_lifetime_diagnosis_oracle.v1",
@@ -257,6 +258,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_thread_wait_capture.v1", "kn.io_thread_wait_capture_receipt.v1", "kn.io_thread_waits.v1", "kn.io_thread_waits_receipt.v1",
                        "kn.io_thread_wait_witness.v1")
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
+                     'kn.io_lifetime_claim_policy.v1', '"evidence_lines"', '"disputed_wait_lines"', '"packet_correspondence"',
                      '"pool_projection"', '"pool_row_counts"', '"outstanding_at_round_end"', '"no_observed_free_by_birth_round"',
                      '"round_end_qpc"', '"round_end_ns"', '"pool_groups"', '"pool_clock_rows"', '"actor_lifecycle_rows"', '"open_by_birth"',
                      '"releases_by_birth_round"', '"birth_ns"', '"free_ns"', '"matching_rows"', '"byBirth"',
@@ -366,6 +368,8 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
 IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handle|directory_handle|returned_port|created_event|operation_event|checked_event|witness_handle|wait_input)"'
                            r'[ \t]*:[ \t]*"[1-9][0-9]{0,19}(?:"|$)')
 IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
+    ("policy", "generation", "receipt_sha256"), ("kind", "generation", "evidence_lines"),
+    ("conflicting_generations", "disputed_wait_lines"), ("cancellation_bound", "packet_correspondence"),
     ("pool_projection",), ("pool_row_counts",), ("outstanding_at_round_end",), ("no_observed_free_by_birth_round",),
     ("round_end_qpc",), ("round_end_ns",), ("pool_groups",), ("pool_clock_rows",), ("actor_lifecycle_rows",), ("open_by_birth",),
     ("releases_by_birth_round",), ("birth_ns", "free_ns", "matching_rows"), ("byBirth", "pool_type"),

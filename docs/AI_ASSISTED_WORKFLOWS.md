@@ -370,6 +370,21 @@ or model. The checker takes no further samples and does not call the
 model. A ready slot can lose to an earlier slot in a wait-any array.
 A timeout leaves the selected slot unknown.
 
+## Check a directory notification result
+
+Use the [saved request checker](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request)
+to review one generation with `--investigate`. Check the issuer, receipt,
+coverage and missing observations before accepting a proposed explanation.
+The same directory can appear several times in one run.
+
+For example, after a wait-all timeout one request may have completed
+while another was still pending. Check each post-wait probe separately.
+Compare `cancellation_accepted`, `final_io_succeeded` and `final_io_aborted`
+before describing the outcome. A successful cancellation call alone leaves
+both final claims open. The offline `--check-claims` path checks a typed
+proposal against the original records without starting a model, opening a
+watched directory or sending commands to the console.
+
 ## Review minimized image evidence
 
 ```text

@@ -1168,6 +1168,10 @@ Question
 
 `--check-claims`는 원본 파일과 발행 스레드, 슬롯 번호가 일치하는 제안에서 각 판정에 필요한 근거 ID를 검증한다. 반환값이 기록되기 전에 끝난 파일로 대기 결과를 확정하지 않는다. 시간 초과로 대기가 끝나도 개별 슬롯의 준비 여부는 반환값만으로 알 수 없다. 사후 표본이 예상과 일치해도 다른 참여자의 동작을 배제하지 않는다. [실행 예](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims) [판정 기준](ARCHITECTURE.md#claims-about-a-recorded-event-or-semaphore) [검증 결과](VALIDATION.md#event-and-semaphore-claim-checks)
 
+디렉터리 변경 통지는 `replay-io-lifecycle.py --generation N --investigate`로 원래 계획의 N번째 요청을 확인한다. 같은 디렉터리를 여러 번 지정해도 요청마다 근거 ID가 다르다. `kn.io_lifetime_claim_policy.v1`은 제출과 취소 호출의 반환값, 개별 대기 결과, 최종 I/O 결과, 핸들 정리를 구분한다. 전체 대기가 시간 초과되면 각 요청의 후속 관측을 따로 검증한다. 완료 포트 기록에서는 해당 요청에 연결된 패킷과 최종 결과가 일치해야 완료 주장을 판정한다.
+
+`--check-claims`는 원본 해시, 수집 실행과 발행 스레드, 요청 번호 및 근거 ID를 다시 확인한다. 누락된 순번 이후의 기록은 근거에서 제외한다. 예산을 초과하면 판정을 보류하고, 기록된 경로나 명령으로 추가 수집을 시작하지 않는다. [실행 예](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request) [판정 기준](ARCHITECTURE.md#claims-about-a-directory-request) [검증 범위](VALIDATION.md#directory-request-claim-checks)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

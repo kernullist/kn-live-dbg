@@ -7,6 +7,45 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Directory request claim checks
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10
+with the [development console](#restricted-launch-and-inference-output).
+The [claim suite](../tools/test-io-lifecycle-claims.py) passed 10 tests.
+The existing [lifecycle](../tools/test-io-lifecycle.py) and
+[completion-port](../tools/test-io-completion-port.py) suites passed
+18 and 9 tests respectively. Windows PowerShell 5.1 and PowerShell 7
+ran the [capture and proposal examples](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request)
+in private temporary directories.
+
+The fixtures captured 11 event-based journal formats and a completion-port
+journal. One change completed two requests on the same directory. Another
+change arrived after an observed timeout and the final query succeeded.
+The checker rejected citations copied to the other generation. Replacing
+a packet key, operation address, port or byte count in a test copy
+withheld both completion verdicts. A replay with a missing sequence
+retained an earlier verified probe and reported partial coverage.
+
+The [event witness](../tools/test-io-event-witness.py),
+[issuing thread](../tools/test-io-thread-waits.py) and
+[port thread](../tools/test-io-port-thread-waits.py) checks passed.
+The claim reader also checked 18 generations from the six event witness
+runs. In the mixed wait-all run, the post-wait probes found one completed
+request and one pending request after the same timeout.
+
+Separate replay controls checked 766 generation selections on journal
+prefixes and 690 after removing a record. They compared wait selection
+against 64 cases of manual-reset signal states and returns, varied
+cancellation, event and final results in 72 cases, and checked 128
+combinations of matching and conflicting port observations. These
+counts describe constructed cases. They do not measure field error
+rates, establish cancellation causality or identify kernel requests.
+No driver was loaded for these checks.
+
+```powershell
+python -I -B tools/test-io-lifecycle-claims.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
 ## Event and semaphore claim checks
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the

@@ -266,7 +266,7 @@ def validate_record(r, previous_tick, port=False, *, wait_all=False, events=Fals
                 uint(error)
 
 
-def read_journal_stream(stream, pin, *, port=False, event_lines=None):
+def read_journal_stream(stream, pin, *, port=False, event_lines=None, cite_all=False):
     check(type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin), "invalid SHA-256")
     raw = stream.read(CHANGE_JOURNAL_LIMIT + 1)
     check(len(raw) <= CHANGE_JOURNAL_LIMIT and hashlib.sha256(raw).hexdigest() == pin, "capture size or SHA-256 mismatch")
@@ -289,7 +289,7 @@ def read_journal_stream(stream, pin, *, port=False, event_lines=None):
             check(changes or len(raw) <= 128 * 1024, "capture size exceeds schema limit")
         validate_record(r, previous_tick, port, wait_all=wait_all, events=events, changes=changes, basic=schema in BASIC_SCHEMAS,
                         timed=schema in TIMED_SCHEMAS, results=schema in RESULT_SCHEMAS)
-        if events and event_lines is not None:
+        if (events or cite_all) and event_lines is not None:
             event_lines.append(dict(line=index+1, kind=r["kind"], generation=r["generation"],
                                     byte_offset=offset, byte_length=len(line)+1, line_sha256=hashlib.sha256(line+b"\n").hexdigest()))
         offset += len(line)+1
@@ -641,7 +641,7 @@ def observe_wait_all(wait, line, active):
                 conflict_evidence_lines=conflicts)
 
 
-def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
+def assess(rows, gaps, tail, pin, timing, *, event_lines=None, wait_disputes=None):
     p = rows[0]
     wait_all = p["schema"] in WAIT_ALL_SCHEMAS
     limit = gaps[0]["next_line"] - 1 if gaps else len(rows)
@@ -745,6 +745,8 @@ def assess(rows, gaps, tail, pin, timing, *, event_lines=None):
             disputed.setdefault(line, [])
             if group:
                 group.update(qualified_signaled_generations=[], possible_unsignaled_generations=None)
+    if wait_disputes is not None:
+        wait_disputes.update(disputed)
     result = timing_report(rows[:limit], assessment, disputed) if timing else assessment
     if events:
         result["event_waits"] = proofs
@@ -917,12 +919,12 @@ def outputs_distinct(arguments, opened=None):
         return False
     try:
         sinks = [os.fstat(s.fileno()) for s in (sys.stdout, sys.stderr) if s is not None]
+        sinks = [s for s in sinks if stat.S_ISREG(s.st_mode)]
+        if not sinks:
+            return True
+        if opened is not None and any(os.path.samestat(os.fstat(opened.fileno()), s) for s in sinks):
+            return False
     except (OSError, ValueError):
-        return False
-    sinks = [s for s in sinks if stat.S_ISREG(s.st_mode)]
-    if not sinks:
-        return True
-    if opened is not None and any(os.path.samestat(os.fstat(opened.fileno()), s) for s in sinks):
         return False
     # Invalid grammar can reach argparse's help/error output before there is a
     # parsed journal. Cover literal positional names and --option=value syntax.
@@ -939,17 +941,63 @@ def outputs_distinct(arguments, opened=None):
     return True
 
 
+def investigate(args, records, lines):
+    policy = runpy.run_path(str(Path(__file__).with_name("io_lifecycle_claims.py")))
+    rows = records[0]
+    plan = rows[0]
+    mode = "port" if args.completion_port else "wait_all" if plan["schema"] in WAIT_ALL_SCHEMAS else "wait_any"
+    generation = args.generation[0]
+    check(1 <= generation <= plan["requests"], "generation outside the original plan")
+    budget = uint(args.max_lines[0], 128) if args.max_lines else 128
+    proposal = proposal_hash = None
+    if args.check_claims:
+        check(sys.stdin is not None, "expected a proposal on standard input")
+        limit = policy["MAX_PROPOSAL"]
+        data = sys.stdin.buffer.read(limit + 1)
+        check(0 < len(data) <= limit, "invalid proposal size")
+        proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
+        proposal_hash = hashlib.sha256(data).hexdigest()
+    report, claims = policy["prepare"](plan, args.sha256, generation, mode, len(rows), budget, proposal, proposal_hash)
+    if len(rows) > budget:
+        return report
+    disputes = {}
+    view = (assess_port(*records, args.sha256) if args.completion_port else
+            assess(*records, args.sha256, False, event_lines=lines, wait_disputes=disputes))
+    prefix = view["qualified_prefix_lines"]
+    return policy["evaluate"](report, claims, view, rows[:prefix], lines[:prefix], disputes)
+
+
 def main():
-    if not outputs_distinct(sys.argv[1:]):
+    # Protect proposal bytes even when argparse prints usage or rejects the command.
+    options = [arg.split("=", 1)[0] for arg in sys.argv[1:]]
+    proposal_input = sys.stdin if "--check-claims" in options else None
+    if not outputs_distinct(sys.argv[1:], proposal_input):
         return 2
-    parser = argparse.ArgumentParser(description=__doc__)
+    # Preserve legacy option abbreviations (including --c for --completion-port).
+    # Investigation commands require exact names before reading standard input.
+    extended = any(s in options for s in ("--investigate", "--check-claims", "--generation", "--max-lines", "--help", "-h"))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=not extended)
     parser.add_argument("journal", type=Path)
-    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--sha256", action="append", required=True)
     view = parser.add_mutually_exclusive_group()
     view.add_argument("--timing", action="store_true", help="bound private event signals and account for shared wait calls")
     view.add_argument("--completion-port", action="store_true", help="compare dequeued I/O packets with the original per-handle results")
+    if extended:
+        action = parser.add_mutually_exclusive_group()
+        action.add_argument("--investigate", action="store_true", help="evaluate recorded directory request claims")
+        action.add_argument("--check-claims", action="store_true", help="check a UTF-8 proposal from standard input")
+        parser.add_argument("--generation", type=int, action="append", help="one-based request in the original plan")
+        parser.add_argument("--max-lines", type=int, action="append", help="investigation budget in committed lines (0 to 128)")
     args = parser.parse_args()
     try:
+        checking = extended and (args.investigate or args.check_claims)
+        if checking:
+            check(not args.timing and args.generation and len(args.generation) == len(args.sha256) == 1 and
+                  len(args.max_lines or []) <= 1 and options.count("--investigate") + options.count("--check-claims") == 1,
+                  "expected one action, one generation and one digest without timing")
+        elif extended:
+            check(not (args.generation or args.max_lines), "expected --investigate or --check-claims")
+        args.sha256 = args.sha256[-1]
         check(stat.S_ISREG(args.journal.stat().st_mode), "a regular I/O journal is required")
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(args.journal, flags), "rb") as stream:
@@ -957,14 +1005,24 @@ def main():
             if not outputs_distinct(sys.argv[1:], stream):
                 return 2
             lines = []
-            records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines)
+            records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines, cite_all=checking)
+            if checking:
+                report = investigate(args, records, lines)
+                if not outputs_distinct(sys.argv[1:], stream) or not outputs_distinct(sys.argv[1:], proposal_input):
+                    return 2
+                data = memoryview((json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii"))
+                while data:
+                    written = os.write(sys.stdout.fileno(), data)
+                    check(written > 0, "short investigation write")
+                    data = data[written:]
+                return int(report["status"] != "evaluated" or report["replay_status"] != "complete")
             report = (assess_port(*records, args.sha256) if args.completion_port else
                       assess(*records, args.sha256, args.timing, event_lines=lines))
             if not outputs_distinct(sys.argv[1:], stream):
                 return 2
             print(json.dumps(report, separators=(",", ":"), allow_nan=False), flush=True)
     except (OSError, ValueError, RecursionError) as exc:
-        if outputs_distinct(sys.argv[1:]):
+        if outputs_distinct(sys.argv[1:], proposal_input):
             print(f"I/O lifecycle replay failed: {exc}", file=sys.stderr)
         return 2
     return 0

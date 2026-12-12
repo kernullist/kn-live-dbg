@@ -935,6 +935,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_io_lifecycle_journals_and_reports(self):
         for schema in ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
+                       "kn.io_lifetime_investigation.v1", "kn.io_lifetime_claim_proposal.v1",
                        "kn.io_lifetime_port.v1", "kn.io_lifetime_port_assessment.v1",
                        "kn.io_lifetime_wait_all.v1", "kn.io_lifetime_wait_all_assessment.v1", "kn.io_lifetime_wait_all_timing.v1",
                        "kn.io_thread_wait_all_capture.v1", "kn.io_thread_wait_all_study.v1"):
@@ -948,6 +949,10 @@ class PublicContentTests(unittest.TestCase):
 
     def test_io_timing_detached_evidence(self):
         for row in (dict(evidence_line=3, tick_field="start", tick_ms="20"),
+                    dict(policy="kn.io_lifetime_claim_policy.v1", generation=1, receipt_sha256="a"*64),
+                    dict(kind="result", generation=1, evidence_lines=[1, 9]),
+                    dict(conflicting_generations=[], disputed_wait_lines=[6]),
+                    dict(cancellation_bound=True, packet_correspondence="packet_and_result_agree"),
                     dict(end_tick_ms="42", evidence_line=8, start_tick_ms="37"),
                     dict(clear_or_submission_from_line=11, signal_by_line=6),
                     dict(proven_precedences=[], possible_latest_generations=[1, 2]),

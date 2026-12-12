@@ -1596,6 +1596,55 @@ with a KMON snapshot still require another source.
 
 [Capture and replay a request](COMMAND_REFERENCE.md#trace-an-io-request-through-completion)
 
+#### Claims about a directory request
+
+`kn.io_lifetime_claim_policy.v1` checks one generation from one original
+plan. The receipt pins the entire journal. The issuer identifies the
+run and the process and thread IDs with their creation times. A proposal
+must match the receipt, issuer, one-based generation and policy. The
+reader validates the file and proposal before it compares the committed
+line count to the budget. An over-budget plan returns no observations,
+decisions or proposal checks.
+
+Within budget, replay stops joining evidence at the first missing
+sequence. Each entry in `sources` records the one-based line number,
+zero-based byte offset, length and SHA-256 including the original line
+ending and any initial BOM. The fact ID is the SHA-256 of the compact
+ASCII JSON array `["kn.io_lifetime_fact.v1", receipt_sha256, fact]`
+with sorted keys and the fact's own `id` omitted. The generation in
+each fact keeps even two requests on the same directory distinct.
+The checker reproduces these facts from the journal. Every decisive
+claim requires all its witness groups and excludes unrelated IDs.
+
+| Claim | Decisive observations |
+| --- | --- |
+| `request_admitted` | The recorded admission stage was ready or the provider declined the directory. |
+| `submission_accepted` | The submission call succeeded or failed after admission and issue. |
+| `pending_at_initial_probe` | The first query returned incomplete, or a signaled event accompanied a known terminal result. |
+| `cancellation_accepted` | The cancellation call for that request succeeded or failed. An absent call leaves this unknown. |
+| `final_io_succeeded`, `final_io_aborted` | The private event was signaled and the final query confirmed success, abort or a required enumeration. Enumeration refutes both claims. A probe alone cannot establish either final claim. |
+| `both_closes_succeeded` | The collector attempted both closes. An error on either refutes this claim. |
+| `selected_on_last_wait` | The last recorded wait containing this generation selected it. A successful wait-all selects every member. Another wait-any winner or a timeout refutes selection on that call. |
+| `pending_at_post_wait_probe` | A qualified wait-all return and the subsequent per-request probe establish the probe result. The state at the return can differ. |
+| `packet_dequeued_during_monitor` | A matched completion packet and confirmed final result establish the phase. A drain packet refutes the monitor claim. |
+
+Wait claims apply to event waits. The packet claim applies to a
+[completion-port journal](#completion-port-request-lifetimes). In that
+mode both final claims also require agreement between the matched packet
+and the final result. A cancellation argument mismatch leaves the
+cancellation claim open. Conflicting operation identities prevent
+combining observations for the affected generation. Shared wait
+disputes, failed waits and failed event witness checks withhold the
+selection verdict. A later signal cannot identify what woke a thread
+or establish that cancellation caused the outcome.
+
+Complete coverage requires the entire plan, a known result and both
+closes for every request, with no disputed or failed wait. A port
+capture must also pass its port and packet checks. Partial coverage
+preserves individually established facts. The checker takes no new
+observations and makes no kernel IRP association.
+[Run a request investigation](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request)
+
 #### Completion-port request lifetimes
 
 The directory provider can associate each retained overlapped directory

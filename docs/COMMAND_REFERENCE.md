@@ -2421,6 +2421,61 @@ ends the qualified prefix. Later records remain visible under
 a directory was unavailable or a request's final outcome is unknown.
 [Request identity and state transitions](ARCHITECTURE.md#directory-io-request-lifetimes)
 
+### Check claims about a saved directory request
+
+Use the original `$file` and `$pin` from the [capture example](#trace-an-io-request-through-completion).
+Select a one-based generation in argument order. A directory that failed
+admission still occupies its place. For a journal collected with
+`--completion-port`, append that flag to `$replay`. Event and wait-all
+journals select their own rules. Use `--timing` in a separate invocation.
+
+```powershell
+$replay = @('-I', '-B', 'tools/replay-io-lifecycle.py', $file, '--sha256', $pin, '--generation', '1')
+$text = python @replay --investigate --max-lines 128
+if ($LASTEXITCODE -ne 0) { throw 'Review the replay status and coverage before proceeding' }
+$review = $text | ConvertFrom-Json
+$review.hypotheses | Format-Table claim, verdict
+```
+
+A quiet directory usually produces a successful cancellation call and
+an aborted I/O result. The following proposal asks about the final
+result. It needs a separate citation for admission, submission and the
+confirmed result. A completion-port journal also requires a packet.
+
+```powershell
+$claim = $review.hypotheses | Where-Object claim -eq 'final_io_aborted'
+if ($claim.verdict -ne 'supported') { throw 'This capture did not establish an aborted result' }
+$ids = @(foreach ($group in $claim.required_evidence_groups) { $group[0] })
+$proposal = [ordered]@{
+    schema = 'kn.io_lifetime_claim_proposal.v1'
+    policy = $review.policy
+    receipt_sha256 = $review.receipt_sha256
+    issuer = $review.issuer
+    generation = $review.generation
+    claims = @(@{ claim = $claim.claim; verdict = 'supported'; evidence_ids = $ids })
+}
+$checked = $proposal | ConvertTo-Json -Depth 8 -Compress | python @replay --check-claims
+if ($LASTEXITCODE -ne 0) { throw 'Inspect the proposal checks and replay coverage' }
+($checked | ConvertFrom-Json).proposal_checks | Format-Table claim, proposed_verdict, result
+```
+
+Submit one UTF-8 object of at most 32 KiB on standard input. Each
+claim can appear once with a `supported` or `refuted` verdict and 1–32
+distinct lowercase SHA-256 IDs. Cite every required group and omit
+unrelated IDs. The checker reads the original journal again. Keep the
+proposal, journal and `kn.io_lifetime_investigation.v1` output private.
+Use separate output destinations. Shell redirection can truncate a
+file before Python starts.
+
+The line budget is 0–128, default 128. It counts all committed records,
+including any beyond a sequence gap. Exit 0 means a complete replay
+with every submitted claim verified. Other hypotheses can still be
+inconclusive. Exit 1 returns JSON for partial coverage, a rejected
+proposal or a deferred investigation. A verified observation can coexist
+with partial coverage. Exit 2 indicates invalid input or an I/O error.
+[Claim rules](ARCHITECTURE.md#claims-about-a-directory-request) ·
+[Validation](VALIDATION.md#directory-request-claim-checks)
+
 ### Wait for all directory notifications
 
 Use `KnLiveDbg.exe --io-lifecycle --wait-all <wait-ms> <local-directory> [directories...]`
