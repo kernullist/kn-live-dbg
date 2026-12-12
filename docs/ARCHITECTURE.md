@@ -2222,6 +2222,44 @@ within its traversal. The report preserves both sides when evidence is incomplet
 The checker takes its operations from the built-in policy and emits the hash of
 the exact submitted proposal bytes. [Command and proposal example](COMMAND_REFERENCE.md#check-a-proposed-wait-claim)
 
+### Claims about one recorded mutex
+
+`kn.mutex_claim_policy.v1` uses the same fact digest and citation rules as
+[wait investigations](#evidence-checked-wait-investigations). Each fact
+includes the zero-based selection and a pointer to its original roster
+entry. A named owner selection links to the retained object through its
+`name_slot`. An inherited selection has no such link. A matching thread ID
+or an owner shared by two mutexes cannot supply it.
+
+The checker first replays the entire capture within the view budget. It
+keeps only qualified sightings of the requested primary thread generation
+on the selected mutex. Round, query and sample indices in these facts
+start at zero. Each claim uses the following witnesses.
+
+| Claim | Evidence required |
+|---|---|
+| `primary_wait_on_selected_mutex_observed` | One [qualified sighting](COMMAND_REFERENCE.md#observe-a-wait-on-an-existing-named-mutex) of the primary waiter |
+| `primary_wait_owner_identified` | A sighting with a generation-bound WCT owner |
+| `primary_wait_in_consecutive_rounds` | A sighting in each round of the first qualifying adjacent pair |
+| `generation_bound_owner_sampled` | One PSS sample with a bound owner |
+| `abandoned_mutex_reported` | One qualified PSS report of abandonment |
+| `selected_mutex_state_change_observed` | One [change record](#mutex-owner-observations-around-wct) citing both ordered observations |
+| `same_owner_at_all_recorded_pss_samples` | All samples must identify the same process and thread generations. A report of no owner or abandonment refutes agreement. Otherwise the first bound sample and one different bound owner refute it. |
+| `first_primary_wait_owner_matches_both_samples` | The first qualifying sighting in recorded query and node order and the same round's two PSS samples must all identify owners. Both samples must agree with the WCT owner. Any disagreement in that triple refutes the claim. |
+
+The first three claims apply to retained names. The remaining five require
+an owner capture. For the three-way comparison the earlier sample must
+end strictly before the query starts and the later sample must start
+strictly after the query ends. A missing owner or a tied boundary leaves
+the claim inconclusive even if a later triple agrees. A missing sample
+also prevents a positive all-samples verdict. Decisive counterevidence
+still counts.
+
+The report lists unmet prerequisites. It cannot establish continuous
+waiting, continuous ownership, direct transfer, the exact time of a
+change or deadlock. It does not combine captures or start another
+observation. [Review one selection](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture)
+
 ## Opened file objects in saved ETLs
 
 For one original FileIo transfer or flush, the offline reader holds the ETL

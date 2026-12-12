@@ -1240,6 +1240,12 @@ class PublicContentTests(unittest.TestCase):
 
     def test_wait_investigation_exports(self):
         samples = (dict(schema="kn.wait_claim_proposal.v1"), dict(schema="kn.wait_investigation.v1"),
+                   dict(schema="kn.mutex_claim_proposal.v1"), dict(schema="kn.mutex_investigation.v1"),
+                   dict(mutex_slot=0, selection_evidence="/owner_observation/selections/0"),
+                   dict(mutex_slot=2, kind="mutex_state_change", evidence=["/owner_observation/selections/2"]),
+                   dict(mutex_slot=2, candidate="primary_wait_owner_identified", unobserved=[]),
+                   dict(primary_mutex_waits=3, primary_waits_with_owner=3),
+                   dict(policy="kn.mutex_claim_policy.v1", mutex_slot=1, receipt_sha256="a" * 64),
                    dict(schema="kn.retained_mutex_waits.v1"), dict(schema="kn.retained_mutex_assessment.v1"),
                    dict(requested_utf16le="7800"), dict(native_name_utf16le="7800"), dict(node=1, name_utf16le="7800"),
                    dict(query_index=0, mutex_node=1, retained_slots=[2]), dict(query_index=1, mutex_node=3, reason="unavailable"),

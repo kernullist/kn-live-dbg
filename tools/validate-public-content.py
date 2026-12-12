@@ -438,8 +438,10 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1",
                      "kn.retained_mutex_waits.v1", "kn.retained_mutex_assessment.v1",
                      "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1",
+                     "kn.mutex_investigation.v1", "kn.mutex_claim_proposal.v1",
                      "kn.wait_objects.v1", "kn.wait_object_assessment.v1", "kn.wait_object_slot.v1", "kn.wait_object_slot_check.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
+                     '"mutex_slot"', '"primary_mutex_waits"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
                      '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
                      '"same_objects"', '"outstanding_interval_qpc"', '"held_from"', '"attempt"', '"comparison"',
@@ -455,6 +457,8 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"current_count"', '"manual_reset"', '"native_satisfied_slots"', '"wait_all"', '"call_relation"', '"evidence_lines"',
                      '"comparison_indices"', '"first_observation"', '"line_sha256"', '"selected_by_wait"', '"matched"', '"json_pointer"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
+    ("mutex_slot", "selection_evidence"), ("mutex_slot", "kind", "evidence"), ("mutex_slot", "policy", "receipt_sha256"),
+    ("mutex_slot", "candidate", "unobserved"), ("primary_mutex_waits", "primary_waits_with_owner"),
     ("current_count", "maximum_count"), ("manual_reset", "signaled"), ("native_satisfied_slots", "effects"),
     ("wait_all", "timeout_ms", "slots"), ("slot", "action", "evidence_lines"), ("slot", "property", "evidence_lines"),
     ("call_relation", "intent_line", "return_line"),

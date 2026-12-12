@@ -78,6 +78,63 @@ def streaming(args, handles):
             thread.join(timeout=10)
 
 
+MUTEX_POLICY = "kn.mutex_claim_policy.v1"
+READER = TEST["READER"]
+WAITED = "primary_wait_on_selected_mutex_observed"
+IDENTIFIED = "primary_wait_owner_identified"
+REPEATED = "primary_wait_in_consecutive_rounds"
+SAMPLED = "generation_bound_owner_sampled"
+ABANDONED = "abandoned_mutex_reported"
+CHANGED = "selected_mutex_state_change_observed"
+STABLE = "same_owner_at_all_recorded_pss_samples"
+BRACKET = "first_primary_wait_owner_matches_both_samples"
+
+
+def claim_cli(raw, *options, proposal=None, code=0):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "보관 기록.json"
+        path.write_bytes(raw)
+        cmd = [sys.executable, "-I", "-B", READER, path, "--sha256", hashlib.sha256(raw).hexdigest(), *options]
+        result = subprocess.run(cmd, input=proposal, capture_output=True, timeout=45)
+        assert result.returncode == code and path.read_bytes() == raw, (result.returncode, result.stderr)
+        if code == 2:
+            assert not result.stdout and result.stderr and b"Traceback" not in result.stderr
+            return
+        assert not result.stderr, result.stderr
+        report = json.loads(result.stdout)
+        assert report["receipt_sha256"] == hashlib.sha256(raw).hexdigest()
+        if proposal is not None:
+            assert report["proposal_sha256"] == hashlib.sha256(proposal).hexdigest()
+        return report
+
+
+def mutex_report(raw, slot=0):
+    return claim_cli(raw, "--investigate", "--mutex-slot", str(slot))
+
+
+def verdicts(report):
+    return {h["claim"]: h["verdict"] for h in report["hypotheses"]}
+
+
+def proposal_for(report, *claims):
+    rows = []
+    for name in claims:
+        h = next(h for h in report["hypotheses"] if h["claim"] == name)
+        ids = [group[0] for group in h["required_evidence_groups"]]
+        assert ids
+        rows.append(dict(claim=name, verdict=h["verdict"], evidence_ids=ids))
+    return dict(schema="kn.mutex_claim_proposal.v1", policy=MUTEX_POLICY, receipt_sha256=report["receipt_sha256"],
+                target=report["target"], mutex_slot=report["mutex_slot"], claims=rows)
+
+
+def checked(raw, proposal, *options, code=0):
+    report = claim_cli(raw, "--check-claims", *options, proposal=encode(proposal), code=code)
+    if report:
+        assert report["status"] == ("evaluated" if not code else "rejected")
+        assert len(report["proposal_checks"]) == len(proposal["claims"])
+        return [row["result"] for row in report["proposal_checks"]]
+
+
 class OwnerHistory(unittest.TestCase):
     def test_named_mutex_wct_and_originals(self):
         with TEST["one_way"]() as (a, b):
@@ -189,6 +246,15 @@ class OwnerHistory(unittest.TestCase):
         self.assertFalse(history["continuous_ownership_established"])
         self.assertFalse(history["direct_transfer_established"])
         self.assertFalse(history["exact_change_time_established"])
+        for slot in (0, 1):
+            report = mutex_report(raw, slot)
+            self.assertEqual(verdicts(report), {WAITED: "inconclusive", IDENTIFIED: "inconclusive", REPEATED: "inconclusive",
+                             SAMPLED: "supported", ABANDONED: "supported", CHANGED: "supported", STABLE: "refuted", BRACKET: "inconclusive"})
+            # Release and reacquisition between samples 1 and 2 were invisible.
+            changes = [(f["earlier_sample"], f["later_sample"]) for f in report["facts"] if f["kind"] == "mutex_state_change"]
+            self.assertEqual(changes, [(3, 4), (5, 6), (7, 8)])
+            self.assertFalse(report["continuous_ownership_established"] or report["direct_transfer_established"])
+            self.assertEqual(checked(raw, proposal_for(report, CHANGED, ABANDONED, STABLE)), ["verified"] * 3)
 
     def test_inherited_handle_rights_and_types(self):
         with TEST["one_way"]() as (a, b), ExitStack() as stack:
@@ -255,6 +321,10 @@ class OwnerHistory(unittest.TestCase):
             self.assertEqual([item["owner"] for item in s["slots"]], [owner, owner])
         self.assertEqual([(c["slot"], c["relation"]) for c in history["wct_comparisons"]],
                          [(0, "same_owner_at_three_observations")] * 3)
+        named, inherited = [mutex_report(raw, slot) for slot in (0, 1)]
+        self.assertEqual((verdicts(named)[BRACKET], verdicts(inherited)[BRACKET]), ("supported", "inconclusive"))
+        self.assertEqual((verdicts(inherited)[WAITED], verdicts(inherited)[STABLE]), ("inconclusive", "supported"))
+        self.assertEqual(checked(raw, proposal_for(inherited, STABLE)), ["verified"])
 
     def test_denied_type_query_preserves_named_wct(self):
         adv = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -360,6 +430,15 @@ class OwnerHistory(unittest.TestCase):
                 actor.command("exit")
                 actor.finish()
 
+        final = mutex_report(raw, 15)
+        self.assertEqual(len(final["facts"]), 16)
+        self.assertTrue(all(f["owner"] == owners[15] for f in final["facts"]))
+        packet = proposal_for(final, STABLE)
+        self.assertEqual(len(packet["claims"][0]["evidence_ids"]), 16)
+        self.assertEqual(checked(raw, packet), ["verified"])
+        packet["claims"][0]["evidence_ids"].pop(7)
+        self.assertEqual(checked(raw, packet, code=1), ["missing_required_witness"])
+
     def test_snapshot_and_generation_boundaries(self):
         with TEST["one_way"]() as (a, b):
             raw = capture(TEST["paired"](a, b, 2), "--retain-mutex", b.name)
@@ -407,6 +486,172 @@ class OwnerHistory(unittest.TestCase):
             replay(encode(malformed))
         with self.assertRaises(ValueError):
             TEST["REPLAY"]["replay_stream"](io.BytesIO(raw + b" "), hashlib.sha256(raw).hexdigest(), False)
+
+
+class MutexClaimTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Materialize the files once. The replay commands run after both actors exit.
+        with TEST["one_way"]() as (a, b):
+            names = [b.name, b.name.removeprefix("Local\\"), name()]
+            selection = [part for n in names for part in ("--retain-mutex", n)]
+            roots = TEST["paired"](a, b)
+            cls.primary, cls.owner = identity(a.identity), identity(b.identity)
+            cls.raw = capture(roots, *selection)
+            cls.single = capture(a.identity, *selection)
+            cls.named = subprocess.check_output(list(map(str, [EXE, "--wait-chain", *roots, *selection])), timeout=45)
+            cls.plain = subprocess.check_output(list(map(str, [EXE, "--wait-chain", *a.identity])), timeout=45)
+        cls.report = mutex_report(cls.raw)
+
+    def test_wait_and_owner_evidence(self):
+        doc, report = json.loads(self.raw), self.report
+        self.assertEqual((report["schema"], report["policy"], report["target"]), ("kn.mutex_investigation.v1", MUTEX_POLICY, self.primary))
+        self.assertEqual(report["selection_evidence"], "/owner_observation/selections/0")
+        self.assertEqual((report["plan"]["evaluated_views"], report["plan"]["max_additional_observations"]), (6, 0))
+        self.assertEqual(report["selection_coverage"], dict(primary_mutex_waits=3, primary_waits_with_owner=3,
+                         owner_samples=6, bound_owner_samples=6, ownerless_reports=0, unavailable_samples=0, state_changes=0))
+        self.assertEqual(verdicts(report), {WAITED: "supported", IDENTIFIED: "supported", REPEATED: "supported", SAMPLED: "supported",
+                                            ABANDONED: "inconclusive", CHANGED: "inconclusive", STABLE: "supported", BRACKET: "supported"})
+        self.assertEqual([m["candidate"] for m in report["missing_observations"]], [ABANDONED, CHANGED])
+        self.assertFalse(report["continuous_wait_established"] or report["continuous_ownership_established"])
+        self.assertEqual(len(report["facts"]), 9)
+        for row in report["facts"]:
+            data = {k: v for k, v in row.items() if k != "id"}
+            payload = json.dumps(["kn.wait_fact.v1", report["receipt_sha256"], data], sort_keys=True, separators=(",", ":"))
+            self.assertEqual(row["id"], hashlib.sha256(payload.encode("ascii")).hexdigest())
+            self.assertIn(report["selection_evidence"], row["evidence"])
+            self.assertNotIn("/mutex_observation/objects/1", row["evidence"])
+            for pointer in row["evidence"]:
+                self.assertIsNotNone(TEST["original"](doc, pointer))
+            if row["kind"] == "primary_mutex_wait":
+                self.assertEqual((row["waiter"], row["observed_owner"]), (self.primary, self.owner))
+            else:
+                self.assertEqual((row["state"], row["owner"]), ("owned", self.owner))
+        ids = [f["id"] for f in report["facts"]]
+        witnesses = {h["claim"]: h["required_evidence_groups"] for h in report["hypotheses"]}
+        self.assertEqual(witnesses[BRACKET], [[ids[0]], [ids[3]], [ids[4]]])
+        self.assertEqual(witnesses[REPEATED], [[ids[0]], [ids[1]]])
+        self.assertEqual(witnesses[STABLE], [[i] for i in ids[3:]])
+        packet = proposal_for(report, WAITED, IDENTIFIED, REPEATED, SAMPLED, STABLE, BRACKET)
+        self.assertEqual(checked(self.raw, packet, "--policy", MUTEX_POLICY, "--mutex-slot", "0"), ["verified"] * 6)
+
+        retained = mutex_report(self.named)
+        self.assertEqual(retained["selection_coverage"], dict(primary_mutex_waits=3, primary_waits_with_owner=3))
+        self.assertEqual(verdicts(retained), {WAITED: "supported", IDENTIFIED: "supported", REPEATED: "supported"})
+        self.assertEqual(retained["selection_evidence"], "/mutex_observation/objects/0")
+        self.assertEqual(checked(self.named, proposal_for(retained, REPEATED)), ["verified"])
+        single = verdicts(mutex_report(self.single))
+        self.assertEqual((single[WAITED], single[IDENTIFIED], single[STABLE], single[BRACKET]),
+                         ("supported", "inconclusive", "supported", "inconclusive"))
+        missing = mutex_report(self.raw, 2)
+        self.assertEqual(set(verdicts(missing).values()), {"inconclusive"})
+        self.assertEqual(missing["owner_coverage"]["generation_bound_owners"], 12)
+        self.assertEqual(missing["selection_coverage"], dict(primary_mutex_waits=0, primary_waits_with_owner=0,
+                         owner_samples=6, bound_owner_samples=0, ownerless_reports=0, unavailable_samples=6, state_changes=0))
+
+    def test_citation_and_scope_controls(self):
+        packet = proposal_for(self.report, BRACKET)
+        other = mutex_report(self.raw, 1)
+        self.assertTrue({r["id"] for r in self.report["facts"]}.isdisjoint(r["id"] for r in other["facts"]))
+        self.assertEqual(checked(self.raw, dict(packet, mutex_slot=1), code=1), ["citation_outside_decisive_evidence"])
+        row = packet["claims"][0]
+        for ids, reason in ((row["evidence_ids"][:-1], "missing_required_witness"),
+                            (row["evidence_ids"] + [self.report["facts"][-1]["id"]], "citation_outside_decisive_evidence")):
+            amended = dict(packet, claims=[dict(row, evidence_ids=ids)])
+            self.assertEqual(checked(self.raw, amended, code=1), [reason])
+        for claim in (dict(row, verdict="refuted"), dict(row, claim=CHANGED)):
+            self.assertEqual(checked(self.raw, dict(packet, claims=[claim]), code=1), ["verdict_not_established"])
+        stale = self.raw + b" "
+        checked(stale, packet, code=2)
+        self.assertEqual(checked(stale, dict(packet, receipt_sha256=hashlib.sha256(stale).hexdigest()), code=1),
+                         ["citation_outside_decisive_evidence"])
+        for update in (dict(mutex_slot=True), dict(mutex_slot=-1), dict(mutex_slot=3), dict(mutex_slot="0"),
+                       dict(policy="kn.wait_process_claim_policy.v1"), dict(schema="kn.wait_claim_proposal.v1"),
+                       dict(target=self.owner), dict(command="ignored"), dict(claims=[row, row])):
+            checked(self.raw, dict(packet, **update), code=2)
+        checked(self.raw, packet, "--mutex-slot", "1", code=2)
+        checked(self.raw, packet, "--policy", "kn.wait_claim_policy.v2", code=2)
+        claim_cli(self.raw, "--check-claims", proposal=encode(packet).replace(b'"mutex_slot":0', b'"mutex_slot":1,"mutex_slot":0'), code=2)
+        self.assertEqual(checked(self.raw, packet), ["verified"])
+
+    def test_incomplete_and_disagreeing_samples(self):
+        # Change one recorded generation, keeping the numeric IDs intact.
+        doc = json.loads(self.raw)
+        actor = doc["owner_observation"]["rounds"][0]["after"]["actors"][0]["thread"]
+        actor["created"] = str(int(actor["created"]) + 1)
+        conflict = encode(doc)
+        report = mutex_report(conflict)
+        self.assertEqual([verdicts(report)[k] for k in (STABLE, BRACKET, CHANGED)], ["refuted", "refuted", "supported"])
+        packet = proposal_for(report, STABLE, BRACKET, CHANGED)
+        self.assertEqual(checked(conflict, packet), ["verified"] * 3)
+        packet["claims"][0]["evidence_ids"].pop()
+        self.assertEqual(checked(conflict, packet, code=1), ["missing_required_witness", "verified", "verified"])
+
+        for fault in ("unbound", "missing_clock", "no_owner", "untagged", "partial"):
+            doc = json.loads(self.raw)
+            phase = doc["owner_observation"]["rounds"][0]["after"]
+            observation = phase["observation"]
+            if fault == "unbound":
+                phase["actors"][0]["thread"]["after"]["result"] = 0
+            elif fault == "missing_clock":
+                observation["end_qpc"] = None
+            elif fault == "no_owner":
+                observation["entries"][0]["mutant"] = dict(owner_pid=0, owner_tid=0, abandoned=False)
+            elif fault == "untagged":
+                observation["entries"][0] = None
+            else:
+                observation["walk_win32"] = 5
+            v = verdicts(mutex_report(encode(doc)))
+            self.assertEqual(v[BRACKET], "inconclusive", fault)
+            self.assertEqual(v[STABLE], "refuted" if fault == "no_owner" else "inconclusive", fault)
+            self.assertEqual(v[ABANDONED], "inconclusive", fault)
+        doc = json.loads(self.raw)
+        doc["mutex_observation"]["queries"][2]["mutex_nodes"][0]["name_utf16le"] = None
+        self.assertEqual(verdicts(mutex_report(encode(doc)))[REPEATED], "inconclusive")
+
+        # A shared clock tick does not establish a strictly earlier snapshot.
+        doc = json.loads(self.raw)
+        tick = doc["rounds"][0]["begin_qpc"]
+        doc["owner_observation"]["rounds"][0]["before"]["observation"]["end_qpc"] = tick
+        doc["mutex_observation"]["queries"][0]["begin_qpc"] = tick
+        doc["rounds"][0]["views"][0]["timing"]["begin"] = tick
+        tied = verdicts(mutex_report(encode(doc)))
+        self.assertEqual((tied[STABLE], tied[BRACKET]), ("supported", "inconclusive"))
+
+    def test_owner_and_name_indices_can_differ(self):
+        # Insert another selection with the same sampled owner, but no name.
+        doc = json.loads(self.raw)
+        history = doc["owner_observation"]
+        selections = history["selections"]
+        selections.insert(0, dict(selections[0], source="inherited", name_slot=None, input_win32=0))
+        for row in history["rounds"]:
+            for phase in ("before", "after"):
+                for kind in ("discovery", "observation"):
+                    entries = row[phase][kind]["entries"]
+                    entries.insert(0, entries[0])
+        raw = encode(doc)
+        inherited = verdicts(mutex_report(raw, 0))
+        self.assertEqual((inherited[STABLE], inherited[WAITED]), ("supported", "inconclusive"))
+        by_name = mutex_report(raw, 1)
+        self.assertEqual(verdicts(by_name)[BRACKET], "supported")
+        for row in by_name["facts"]:
+            self.assertIn("/owner_observation/selections/1", row["evidence"])
+            self.assertIn("/mutex_observation/objects/0", row["evidence"])
+            self.assertNotIn("/mutex_observation/objects/1", row["evidence"])
+
+    def test_budget_and_slot_admission(self):
+        for opts in (["--investigate", "--mutex-slot", "3"], ["--investigate", "--policy", MUTEX_POLICY],
+                     ["--investigate", "--mutex-slot", "0", "--policy", "kn.wait_process_claim_policy.v1"],
+                     ["--investigate", "--mutex-slot", "0", "--mutex-slot", "1"], ["--mutex-slot", "0"]):
+            claim_cli(self.raw, *opts, code=2)
+        claim_cli(self.plain, "--investigate", "--mutex-slot", "0", code=2)
+        packet = proposal_for(self.report, BRACKET)
+        for op, data in (("--investigate", None), ("--check-claims", encode(packet))):
+            r = claim_cli(self.raw, op, "--max-views", "5", "--mutex-slot", "0", proposal=data, code=1)
+            self.assertEqual((r["status"], r["stop_reason"], r["plan"]["evaluated_views"]), ("deferred", "view_budget_exceeded", 0))
+            self.assertIsNone(r["selection_coverage"])
+            self.assertFalse(r["selection_evidence"] or r["target"] or r["facts"] or r["hypotheses"] or r["proposal_checks"])
+        self.assertEqual(checked(self.raw, packet, "--max-views", "6"), ["verified"])
 
 
 if __name__ == "__main__":

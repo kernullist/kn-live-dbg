@@ -7,6 +7,37 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Claims about one recorded mutex
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10
+with the [wait replayer](../tools/replay-wait-chain.py) and the
+[development console](#restricted-launch-and-inference-output) as the
+capture producer. The [owner tests](../tools/test-mutex-owner-history.py)
+passed 13 cases, including five focused on claim verification. The
+[command examples](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture)
+reproduced verified proposals for a single view, paired views and a retained
+name without owner snapshots in Windows PowerShell 5.1 and PowerShell 7.
+
+Two owned processes supplied the original observations. Separate controls
+covered an inherited mutex with the same owner as a named mutex, different
+owners, abandonment, release and reacquisition between samples, and 16
+selections over eight rounds. A claim about all 16 samples of slot 15
+verified with all citations and failed when one was removed. A failed
+selection had zero bound owners even when other selections had 12 bound
+samples. Altered copies tested changed creation times, an incomplete first
+comparison, equal clock readings and distinct name and owner indices.
+The replayer left uninterrupted ownership and direct transfer unproven.
+
+The WCT, two-process, retained-name and synchronous message suites passed
+21, 10, 8 and 5 tests respectively. Across 32 legacy calls on four saved
+inputs, the console output, errors and exit codes matched the replayer at
+`02bbc59`. Redirecting either output stream to a hard link of the input
+or proposal preserved the file. A read-only output returned 3, and the
+next check reproduced the original bytes. The public-content checker
+flagged actual reports and proposals in four text encodings. These
+checks cover the recorded samples on one host. They cannot establish
+the collector's identity or what happened between samples.
+
 ## Restricted launch and inference output
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

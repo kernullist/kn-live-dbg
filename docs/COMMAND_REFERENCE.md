@@ -3607,6 +3607,61 @@ Exit 2 indicates invalid input or an input/output file collision. Exit 3 indicat
 a report write failure. Keep captures, proposals and reports private.
 [Evidence semantics](ARCHITECTURE.md#evidence-checked-wait-investigations)
 
+### Check a selected mutex in a saved wait capture
+
+On current `main`, use `--mutex-slot N` with `--investigate` to check one
+recorded selection. Use the original private `$file` and its separately
+retained lowercase SHA-256 `$pin`. In a [named mutex capture](#observe-a-wait-on-an-existing-named-mutex),
+count from zero in `mutex_observation.objects`. In an
+[owner capture](#sample-mutex-owners-around-a-wait-query), count from zero
+in `owner_observation.selections`, including inherited and failed selections.
+
+```powershell
+$slot = 0
+$reader = @('-I', '-B', 'tools/replay-wait-chain.py', $file, '--sha256', $pin, '--mutex-slot', $slot)
+$record = python @reader --investigate --max-views 16
+if ($LASTEXITCODE -ne 0) { throw 'Cannot evaluate this selection' }
+$review = $record | ConvertFrom-Json
+$review.selection_coverage
+$review.hypotheses | Select-Object claim, verdict
+```
+
+The private `kn.mutex_investigation.v1` report identifies the roster entry in
+`selection_evidence`. Its `selection_coverage` counts only that slot.
+`retained_mutex_coverage` and `owner_coverage`, when present, cover the
+entire file. The report checks three wait claims. Owner captures add five
+claims about samples, changes and agreement with the first qualified wait.
+Read the [claim rules](ARCHITECTURE.md#claims-about-one-recorded-mutex)
+before interpreting a match.
+
+To recheck a verdict, submit a private `kn.mutex_claim_proposal.v1` on
+standard input. This example selects one decided claim and takes one
+citation from every required group.
+
+```powershell
+$claim = $review.hypotheses | Where-Object { $_.verdict -in @('supported', 'refuted') } | Select-Object -First 1
+if ($null -ne $claim) {
+    $ids = @(foreach ($group in $claim.required_evidence_groups) { $group[0] })
+    $proposal = [ordered]@{
+        schema = 'kn.mutex_claim_proposal.v1'
+        policy = 'kn.mutex_claim_policy.v1'
+        receipt_sha256 = $pin
+        target = $review.target
+        mutex_slot = $slot
+        claims = @(@{ claim = $claim.claim; verdict = $claim.verdict; evidence_ids = $ids })
+    }
+    $proposal | ConvertTo-Json -Depth 8 -Compress | python @reader --check-claims
+    if ($LASTEXITCODE -ne 0) { throw 'Mutex claim did not verify' }
+}
+```
+
+The [wait proposal limits and exit codes](#check-a-proposed-wait-claim)
+apply. The checker reads the policy and slot from the proposal. Explicit
+`--policy` and `--mutex-slot` arguments must match it. Each slot is local
+to the pinned capture. Even two names for the same mutex have distinct
+evidence IDs. Keep reports and proposals private.
+[Windows validation](VALIDATION.md#claims-about-one-recorded-mutex)
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

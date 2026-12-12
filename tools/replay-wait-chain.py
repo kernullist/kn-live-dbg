@@ -927,6 +927,20 @@ OBSERVED_CYCLES = (CYCLE, OTHER_CYCLE)
 INVESTIGATION_POLICY = "kn.wait_claim_policy.v1"
 MESSAGE_POLICY = "kn.wait_claim_policy.v2"
 PROCESS_POLICY = "kn.wait_process_claim_policy.v1"
+MUTEX_POLICY = "kn.mutex_claim_policy.v1"
+# Each named prerequisite is an observation, never a command to run.
+MUTEX_WAIT_CLAIMS = {
+    "primary_wait_on_selected_mutex_observed": "generation_bound_primary_wait_on_retained_name",
+    "primary_wait_owner_identified": "generation_bound_wct_owner_for_primary_wait",
+    "primary_wait_in_consecutive_rounds": "primary_wait_in_two_adjacent_recorded_rounds",
+}
+MUTEX_OWNER_CLAIMS = {
+    "generation_bound_owner_sampled": "pss_sample_with_bound_owner",
+    "abandoned_mutex_reported": "pss_sample_reporting_abandonment",
+    "selected_mutex_state_change_observed": "different_qualified_states_in_ordered_samples",
+    "same_owner_at_all_recorded_pss_samples": "complete_owner_roster_or_decisive_counterexample",
+    "first_primary_wait_owner_matches_both_samples": "bound_wct_owner_and_two_ordered_bound_owner_samples",
+}
 PEER_WAIT = "selected_peer_wait_path_observed"
 PEER_CYCLE = "reciprocal_peer_paths_in_overlapping_calls"
 PEER_REPEAT = "reciprocal_peer_paths_in_consecutive_rounds"
@@ -1004,9 +1018,16 @@ def wait_hypotheses(facts, claims):
     return hypotheses
 
 
-def proposal_rows(proposal, digest, policy, claim_names):
-    fields(proposal, "schema policy receipt_sha256 target claims", "proposal")
-    check(proposal["schema"] == "kn.wait_claim_proposal.v1" and proposal["policy"] == policy,
+def proposal_rows(proposal, digest, policy, claim_names, mutex_slot=None):
+    expected = "schema policy receipt_sha256 target claims"
+    if policy == MUTEX_POLICY:
+        fields(proposal, expected + " mutex_slot", "mutex proposal")
+        check(uint(proposal["mutex_slot"], LIMIT - 1) == mutex_slot, "proposal targets another mutex slot")
+        schema = "kn.mutex_claim_proposal.v1"
+    else:
+        fields(proposal, expected, "proposal")
+        schema = "kn.wait_claim_proposal.v1"
+    check(proposal["schema"] == schema and proposal["policy"] == policy,
           "unsupported wait proposal schema or policy")
     check(proposal["receipt_sha256"] == digest, "proposal is outside the pinned capture")
     requested_generation(proposal["target"], "proposal target")
@@ -1487,7 +1508,110 @@ def mutex_assessment(capture, base, wct, digest):
     return result
 
 
-def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None):
+def mutex_roster(capture, slot):
+    """Resolve only the explicit roster index. Never align named and inherited slots by position."""
+    uint(slot, LIMIT - 1)
+    owners = capture["schema"] == MUTEX_OWNERS
+    section, key = ("owner_observation", "selections") if owners else ("mutex_observation", "objects")
+    obj = capture.get(section)
+    rows = obj.get(key) if type(obj) is dict else None
+    check(type(rows) is list and slot < len(rows) <= LIMIT, "mutex slot outside the recorded selection")
+    return f"/{section}/{key}/{slot}"
+
+
+def selected_mutex_facts(capture, assessment, digest, target, slot, pointer):
+    owners = assessment.get("owner_history")
+    name_slot = capture["owner_observation"]["selections"][slot]["name_slot"] if owners else slot
+    facts = []
+
+    def add(kind, evidence, **details):
+        # Even aliases of the same named object are separate review scopes.
+        facts.append(dict(kind=kind, mutex_slot=slot, evidence=list(dict.fromkeys([pointer, *evidence])), **details))
+
+    for sight in assessment.get("sightings", []):
+        if name_slot not in sight["retained_slots"] or sight["waiter"] != target:
+            continue
+        query = sight["query_index"]
+        evidence = [p for p in sight["evidence"] if not p.startswith("/mutex_observation/objects/") or
+                    p == f"/mutex_observation/objects/{name_slot}"]
+        add("primary_mutex_wait", evidence, query_index=query, mutex_node=sight["mutex_node"],
+            round=query // 2, query_qpc=sight["query_qpc"], waiter=target, observed_owner=sight["observed_owner"])
+
+    if owners:
+        for index, sample in enumerate(owners["samples"]):
+            selected = sample["slots"][slot]
+            add("mutex_owner_sample", selected["evidence"], sample_index=index, round=sample["round"],
+                phase=sample["phase"], sample_qpc=sample["sample_qpc"], state=selected["state"], owner=selected["owner"])
+        for change in owners["changes"]:
+            if change["slot"] == slot:
+                add("mutex_state_change", change["evidence"], earlier_sample=change["earlier_sample"],
+                    later_sample=change["later_sample"], outer_qpc=change["outer_qpc"])
+    return bound_facts(capture, dict(receipt_sha256=digest, facts=facts))
+
+
+def mutex_hypotheses(facts, owners):
+    """An inner group lists alternatives. A proposal must witness every outer group."""
+    decisions = []
+
+    def decide(name, groups, *, refuted=False):
+        ids = [[row["id"] for row in group] for group in groups]
+        witnesses = [item for group in ids for item in group]
+        decisive = bool(ids) and all(ids)
+        verdict = ("refuted" if refuted else "supported") if decisive else "inconclusive"
+        decisions.append(dict(claim=name, verdict=verdict, supporting_facts=[] if refuted else witnesses,
+                              counterevidence=witnesses if refuted else [], required_evidence_groups=ids if decisive else []))
+
+    waits = [f for f in facts if f["kind"] == "primary_mutex_wait"]
+    with_owner = [w for w in waits if w["observed_owner"] is not None]
+    coverage = dict(primary_mutex_waits=len(waits), primary_waits_with_owner=len(with_owner))
+    decide("primary_wait_on_selected_mutex_observed", [waits])
+    decide("primary_wait_owner_identified", [with_owner])
+    by_round = {}
+    for w in waits:
+        by_round.setdefault(w["round"], []).append(w)
+    # Select the first qualifying pair. Two views of one round cannot corroborate one another.
+    adjacent = next(([rows, by_round[i + 1]] for i, rows in by_round.items() if i + 1 in by_round), [])
+    decide("primary_wait_in_consecutive_rounds", adjacent)
+    if not owners:
+        return decisions, coverage
+
+    samples = [f for f in facts if f["kind"] == "mutex_owner_sample"]
+    bound = [s for s in samples if s["state"] == "owned"]
+    ownerless = [s for s in samples if s["state"] in ("abandoned_reported", "no_owner_reported")]
+    changes = [f for f in facts if f["kind"] == "mutex_state_change"]
+    coverage.update(owner_samples=len(samples), bound_owner_samples=len(bound), ownerless_reports=len(ownerless),
+                    unavailable_samples=len(samples) - len(bound) - len(ownerless), state_changes=len(changes))
+    decide("generation_bound_owner_sampled", [bound])
+    decide("abandoned_mutex_reported", [[s for s in ownerless if s["state"] == "abandoned_reported"]])
+    decide("selected_mutex_state_change_observed", [changes])
+
+    # A missing sample cannot establish agreement. An explicit absence or a pair
+    # of different generations can still refute it even with other samples missing.
+    claim = "same_owner_at_all_recorded_pss_samples"
+    different = [s for s in bound[1:] if s["owner"] != bound[0]["owner"]]
+    if ownerless:
+        decide(claim, [ownerless], refuted=True)
+    elif different:
+        decide(claim, [[bound[0]], different], refuted=True)
+    else:
+        decide(claim, [[s] if s["state"] == "owned" else [] for s in samples])
+
+    # Never skip an incomplete first sighting in favour of a later, better one.
+    groups, different_owner = [], False
+    if waits and waits[0]["observed_owner"] is not None:
+        wait = waits[0]
+        i = 2 * wait["round"]
+        left, right = samples[i:i + 2]
+        if left["state"] == right["state"] == "owned":
+            start, end = map(qpc, wait["query_qpc"])
+            if qpc(left["sample_qpc"][1]) < start and end < qpc(right["sample_qpc"][0]):
+                groups = [[wait], [left], [right]]
+                different_owner = not (left["owner"] == wait["observed_owner"] == right["owner"])
+    decide("first_primary_wait_owner_matches_both_samples", groups, refuted=different_owner)
+    return decisions, coverage
+
+
+def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, policy=None, mutex_slot=None):
     original = capture
     retained = type(capture) is dict and capture.get("schema") in (RETAINED_MUTEX, MUTEX_OWNERS)
     if retained:
@@ -1495,12 +1619,23 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
     required = recorded_view_count(capture)
     if policy is None:
         default_policy = PROCESS_POLICY if capture["schema"] in PROCESS_SCHEMAS else MESSAGE_POLICY
+        if mutex_slot is not None:
+            default_policy = MUTEX_POLICY
         policy = proposal.get("policy") if proposal is not None else default_policy
-    check(type(policy) is str and policy in CLAIM_POLICIES, "unsupported wait investigation policy")
-    check((capture["schema"] in PROCESS_SCHEMAS) == (policy == PROCESS_POLICY), "wait policy does not match capture scope")
-    claims = CLAIM_POLICIES[policy]
-    claim_names = [row[0] for row in claims]
-    rows = proposal_rows(proposal, digest, policy, claim_names) if proposal is not None else []
+    if policy == MUTEX_POLICY:
+        check(retained, "mutex policy requires a retained mutex or owner capture")
+        if mutex_slot is None and proposal is not None:
+            mutex_slot = proposal.get("mutex_slot")
+        selection = mutex_roster(original, mutex_slot)
+        owners = original["schema"] == MUTEX_OWNERS
+        needs = {**MUTEX_WAIT_CLAIMS, **(MUTEX_OWNER_CLAIMS if owners else {})}
+        claim_names = list(needs)
+    else:
+        check(mutex_slot is None, "mutex slot requires the mutex policy")
+        check(type(policy) is str and policy in CLAIM_POLICIES, "unsupported wait investigation policy")
+        check((capture["schema"] in PROCESS_SCHEMAS) == (policy == PROCESS_POLICY), "wait policy does not match capture scope")
+        claim_names = [row[0] for row in CLAIM_POLICIES[policy]]
+    rows = proposal_rows(proposal, digest, policy, claim_names, mutex_slot) if proposal is not None else []
     target_pointer = "/rounds/0/views/0/receipt/requested" if capture["schema"] in SERIES_SCHEMAS else "/requested"
     target = original_value(capture, target_pointer)
     requested_generation(target)
@@ -1512,12 +1647,18 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
     plan = dict(goal="check_competing_wait_explanations_for_the_primary_thread", allowed_source=original["schema"],
                 operation="replay_retained_wct", hypotheses=claim_names,
                 stop_conditions=["view_budget_exceeded", "pinned_source_exhausted", "proposal_not_verified"], max_capture_bytes=limit,
-                max_views=view_budget, max_claims=len(claims), max_evidence_ids_per_claim=MAX_CITATIONS,
+                max_views=view_budget, max_claims=len(claim_names), max_evidence_ids_per_claim=MAX_CITATIONS,
                 max_proposal_bytes=PROPOSAL_LIMIT, capture_bytes=size, required_views=required, evaluated_views=0)
     report = dict(schema="kn.wait_investigation.v1", policy=policy, receipt_sha256=digest,
                   plan=plan, target=None, target_evidence=None, proposal_sha256=proposal_sha256, facts=[], hypotheses=[], coverage=None, unclassified_views=[],
                   missing_observations=[], proposal_checks=[], status="deferred", stop_reason="view_budget_exceeded",
                   collector_authenticated=False, deadlock_established=False, cause_of_hang_established=False)
+    if policy == MUTEX_POLICY:
+        plan.update(goal="check_recorded_waits_and_ownership_for_one_mutex", operation="replay_retained_mutex",
+                    mutex_slot=mutex_slot, max_additional_observations=0, max_owner_samples=16 if owners else 0)
+        report.update(schema="kn.mutex_investigation.v1", mutex_slot=mutex_slot, selection_evidence=None, selection_coverage=None,
+                      continuous_ownership_established=False, continuous_wait_established=False,
+                      direct_transfer_established=False, exact_change_time_established=False)
     if required > view_budget:
         return report
     assessment = assessment_for(capture, digest, message_waits=policy != INVESTIGATION_POLICY)
@@ -1529,15 +1670,23 @@ def investigate(capture, digest, size, view_budget, proposal, proposal_sha256, p
             report["owner_coverage"] = augmented["owner_history"]["coverage"]
     diagnosis = diagnose(capture, assessment)
     check(target == diagnosis["primary"], "unresolved primary identity")
-    facts = bound_facts(original, diagnosis)
-    hypotheses = wait_hypotheses(facts, claims)
+    if policy == MUTEX_POLICY:
+        facts = selected_mutex_facts(original, augmented, digest, target, mutex_slot, selection)
+        hypotheses, report["selection_coverage"] = mutex_hypotheses(facts, owners)
+        report["selection_evidence"] = selection
+        missing = [dict(candidate=h["claim"], mutex_slot=mutex_slot, unobserved=[needs[h["claim"]]]) for h in hypotheses
+                   if h["verdict"] == "inconclusive"]
+    else:
+        facts = bound_facts(original, diagnosis)
+        hypotheses = wait_hypotheses(facts, CLAIM_POLICIES[policy])
+        missing = [dict(candidate=c["candidate"], unobserved=c["unobserved"], next_observation=c["next_observation"])
+                   for c in diagnosis["candidates"]]
     checks = check_proposed(rows, hypotheses)
     rejected = any(row["result"] != "verified" for row in checks)
     report.update(target=target, target_evidence=target_pointer, facts=facts, hypotheses=hypotheses, coverage=diagnosis["coverage"],
                   unclassified_views=diagnosis["unclassified_views"], proposal_checks=checks,
                   status="rejected" if rejected else "evaluated", stop_reason="proposal_not_verified" if rejected else "pinned_source_exhausted",
-                  missing_observations=[dict(candidate=c["candidate"], unobserved=c["unobserved"], next_observation=c["next_observation"])
-                                        for c in diagnosis["candidates"]])
+                  missing_observations=missing)
     plan["evaluated_views"] = required
     return report
 
@@ -1646,7 +1795,7 @@ def run_investigation(args):
             proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object)
             check(type(proposal) is dict, "expected a typed claim proposal")
             proposal_sha = hashlib.sha256(data).hexdigest()
-        report = investigate(capture, args.sha256, size, budget, proposal, proposal_sha, args.policy)
+        report = investigate(capture, args.sha256, size, budget, proposal, proposal_sha, args.policy, args.mutex_slot)
         payload = memoryview((json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii"))
         try:
             while payload:
@@ -1668,9 +1817,14 @@ def main():
     modes.add_argument("--investigate", action="store_true", help="evaluate bounded wait claims and emit their original evidence IDs")
     modes.add_argument("--check-claims", action="store_true", help="verify a typed claim proposal from standard input")
     parser.add_argument("--max-views", type=int, help="maximum recorded root views to evaluate, from 0 to 16")
-    parser.add_argument("--policy", choices=tuple(CLAIM_POLICIES), help="wait investigation policy to apply or require")
+    parser.add_argument("--policy", choices=(*CLAIM_POLICIES, MUTEX_POLICY), help="wait investigation policy to apply or require")
+    parser.add_argument("--mutex-slot", type=int, action="append", metavar="N",
+                        help="check one zero-based owner selection or retained mutex slot in the pinned capture")
     args = parser.parse_args()
     try:
+        if args.mutex_slot is not None:
+            check(len(args.mutex_slot) == 1 and (args.investigate or args.check_claims), "expected one investigation mutex slot")
+            args.mutex_slot = args.mutex_slot[0]
         if args.investigate or args.check_claims:
             return run_investigation(args)
         check(args.max_views is None and args.policy is None, "view budget and policy require an investigation")

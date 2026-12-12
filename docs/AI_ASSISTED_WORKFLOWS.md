@@ -354,6 +354,14 @@ locally without calling the configured model or the interactive command
 dispatcher. The operator selects the capture's filesystem location.
 [Run the checker and build a proposal](COMMAND_REFERENCE.md#check-a-proposed-wait-claim)
 
+For a [recorded mutex selection](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture),
+use `--investigate --mutex-slot N`. Review the primary thread, selection
+pointer and missing observations. An analyst or model can submit verdicts
+for that selection using `kn.mutex_claim_proposal.v1`. The checker replays
+one local file and verifies the cited observations. It starts no collector
+or model. Agreement at every sample leaves ownership between samples
+unknown.
+
 ## Review minimized image evidence
 
 ```text

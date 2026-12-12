@@ -1160,6 +1160,10 @@ Question
 
 운영자는 `/check-claims`로 새 제안을 제출할 수 있다. 검증기는 검토 해시와 영수증 해시가 모두 일치하는지 확인하고, 재생으로 얻은 판정과 해당 주장에 필요한 근거 ID 전체를 대조한다. 원래 요약의 인용이나 다른 관측에서 나온 근거로는 새 제안을 검증할 수 없다. [명령과 제안 형식](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up) [후속 판정 검증](VALIDATION.md#follow-up-claim-resolution)
 
+보관된 뮤텍스 관측에는 `kn.mutex_claim_policy.v1`을 적용할 수 있다. `replay-wait-chain.py --investigate --mutex-slot N`은 파일의 SHA-256과 요청한 프로세스·스레드의 생성 시각, 선택 번호를 기준으로 대기 가설 세 개를 판정한다. 소유자 표본을 기록한 파일은 상태 변화와 소유자 일치 여부 등 다섯 개를 더 판정한다. 제안 검증은 선택한 항목의 원본 관측을 다시 읽고 판정에 필요한 근거가 모두 인용됐는지 확인한다.
+
+첫 대기 조회의 소유자와 전후 표본을 비교하려면 세 관측 모두에서 소유자를 식별하고 시간 순서를 확인해야 한다. 첫 조회의 근거가 부족하면 뒤의 조회로 대체하지 않는다. 모든 표본의 소유자가 일치해도 표본 사이의 해제와 재획득 여부는 알 수 없다. [판정 기준](ARCHITECTURE.md#claims-about-one-recorded-mutex) [실행 예](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture) [검증 결과](VALIDATION.md#claims-about-one-recorded-mutex)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
