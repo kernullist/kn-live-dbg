@@ -1164,6 +1164,10 @@ Question
 
 첫 대기 조회의 소유자와 전후 표본을 비교하려면 세 관측 모두에서 소유자를 식별하고 시간 순서를 확인해야 한다. 첫 조회의 근거가 부족하면 뒤의 조회로 대체하지 않는다. 모든 표본의 소유자가 일치해도 표본 사이의 해제와 재획득 여부는 알 수 없다. [판정 기준](ARCHITECTURE.md#claims-about-one-recorded-mutex) [실행 예](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture) [검증 결과](VALIDATION.md#claims-about-one-recorded-mutex)
 
+이벤트와 세마포어의 보관 기록은 `replay-wait-objects.py --slot N --investigate`로 검증한다. `kn.wait_object_claim_policy.v1`은 지정한 슬롯의 최초 준비 상태, 모든 예정 표본의 준비 여부, 인접한 표본의 변화를 판정한다. 수집기가 대기를 요청한 기록에는 대기 성공, 슬롯 선택, 신호나 카운트 소비, 대기 동작만으로 예상한 상태와 사후 표본의 일치 여부를 추가한다.
+
+`--check-claims`는 원본 파일과 발행 스레드, 슬롯 번호가 일치하는 제안에서 각 판정에 필요한 근거 ID를 검증한다. 반환값이 기록되기 전에 끝난 파일로 대기 결과를 확정하지 않는다. 시간 초과로 대기가 끝나도 개별 슬롯의 준비 여부는 반환값만으로 알 수 없다. 사후 표본이 예상과 일치해도 다른 참여자의 동작을 배제하지 않는다. [실행 예](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims) [판정 기준](ARCHITECTURE.md#claims-about-a-recorded-event-or-semaphore) [검증 결과](VALIDATION.md#event-and-semaphore-claim-checks)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

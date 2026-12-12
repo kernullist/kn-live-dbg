@@ -7,6 +7,40 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Event and semaphore claim checks
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the
+[wait object suite](../tools/test-wait-objects.py) with Python 3.12.10
+and the [development console](#restricted-launch-and-inference-output).
+All 19 tests passed. Windows PowerShell 5.1 and PowerShell 7 ran the
+[capture, replay and proposal examples](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims)
+using that binary and private temporary files.
+
+The owned fixtures distinguished a ready but unselected event from the
+winner of a wait-any call. A successful wait-all consumed a semaphore
+permit and an auto-reset signal. The manual-reset event stayed signaled.
+A timeout left the selected slot unknown. In a separate run a
+[second reader](../tools/io-wait-state-oracle.cs) observed the issuing
+thread waiting before the test released three permits. The successful
+call consumed one. The count went from zero to two, refuting the
+prediction that the wait alone explained the change.
+
+The tests covered 16 slots with eight snapshots, conflicting object
+properties, a reused name, a missing return, a gap in sequence numbers,
+and proposals at 32 KiB and one byte over. The checker rejected citations
+for another slot, an earlier serialization or an incomplete set of
+observations. A partial replay retained exit 1 even for a verified claim.
+Output aliases left the original journal and proposal intact. A fresh
+request succeeded after an output failure.
+
+A separate calculation checked 5,544 verdicts in 792 synthetic histories
+with varied signal states, counts, return codes and clock availability.
+Across 61 legacy replay calls, output bytes, errors and exit codes matched
+the reader at `9be0ddc`. The public-content checks identified reports and
+proposals in four text encodings. This validation covers one Windows build
+and test-owned objects. The recorded state cannot identify an external
+actor or rule out changes between observations.
+
 ## Claims about one recorded mutex
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10

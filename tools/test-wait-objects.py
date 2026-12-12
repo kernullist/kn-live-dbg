@@ -64,6 +64,30 @@ def action_names(view):
     return [(e["slot"], e["action"]) for e in view["wait"]["effects"]]
 
 
+FIRST = "first_snapshot_ready"
+EVERY = "ready_at_every_planned_snapshot"
+CHANGE = "change_between_adjacent_snapshots"
+SATISFIED = "wait_satisfied"
+SELECTED = "slot_selected_by_wait"
+CONSUMED = "wait_consumed_signal_or_permit"
+PREDICTED = "slot_matches_wait_only_transition"
+
+
+def verdicts(report):
+    return {h["claim"]: h["verdict"] for h in report["hypotheses"]}
+
+
+def proposal(report, *names):
+    claims = []
+    for name in names:
+        finding = next(h for h in report["hypotheses"] if h["claim"] == name)
+        groups = finding["required_evidence_groups"]
+        assert groups
+        claims.append(dict(claim=name, verdict=finding["verdict"], evidence_ids=[group[0] for group in groups]))
+    return dict(schema="kn.wait_object_claim_proposal.v1", policy="kn.wait_object_claim_policy.v1",
+                receipt_sha256=report["receipt_sha256"], issuer=report["issuer"], slot=report["slot"], claims=claims)
+
+
 class WaitObjects(unittest.TestCase):
     def owned(self, handle):
         self.assertTrue(handle)
@@ -125,6 +149,28 @@ class WaitObjects(unittest.TestCase):
 
     def cli(self, path, *opts):
         return subprocess.run([sys.executable, "-B", str(CLI), str(path), *opts], capture_output=True, timeout=45)
+
+    def investigate(self, raw, slot=0, *options, packet=None, code=0):
+        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+            path = Path(tmp) / "호출 기록.jsonl"
+            path.write_bytes(raw)
+            mode = "--investigate" if packet is None else "--check-claims"
+            data = encode([packet]) if isinstance(packet, dict) else packet
+            args = [sys.executable, "-B", CLI, path, "--sha256", pin(raw), "--slot", str(slot), mode, *options]
+            result = subprocess.run(args, input=data, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(path.read_bytes(), raw)
+            if code == 2:
+                self.assertFalse(result.stdout)
+                self.assertNotIn(b"Traceback", result.stderr)
+                return
+            self.assertFalse(result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["schema"], "kn.wait_object_investigation.v1")
+            self.assertEqual(report["policy"], "kn.wait_object_claim_policy.v1")
+            self.assertEqual((report["receipt_sha256"], report["slot"]), (pin(raw), slot))
+            self.assertEqual(report["proposal_sha256"], pin(data) if data is not None else None)
+            return report
 
     def test_passive_preserves_aliases_event_signals_and_counts(self):
         sem, sn = self.make("semaphore", 3, 7)
@@ -197,6 +243,13 @@ class WaitObjects(unittest.TestCase):
         self.assertEqual(self.permits(sem), 2)
         self.assertEqual(view["observed_changes"], [dict(slot=0, property="current_count", before=0, after=2,
             from_qpc=view["snapshots"][0]["begin_qpc"], through_qpc=view["snapshots"][1]["end_qpc"], evidence_lines=[3, 6])])
+        report = self.investigate(raw)
+        self.assertEqual(verdicts(report), {FIRST: "refuted", EVERY: "refuted", CHANGE: "supported", SATISFIED: "supported",
+                                           SELECTED: "supported", CONSUMED: "supported", PREDICTED: "refuted"})
+        self.assertEqual(report["wait_only_prediction"]["comparison"], "initially_not_ready")
+        self.assertFalse(report["external_actor_identified"])
+        check = self.investigate(raw, packet=proposal(report, CONSUMED, PREDICTED))
+        self.assertEqual([item["result"] for item in check["proposal_checks"]], ["verified", "verified"])
 
     def test_sample_changes_and_unobserved_round_trip(self):
         sem, sn = self.make("semaphore", 1, 5)
@@ -211,7 +264,8 @@ class WaitObjects(unittest.TestCase):
                 self.assertEqual(single(sem, 0), 0)
                 self.assertEqual(self.add_permits(sem, 1), 2)
             actions.append((begin, qpc()))
-        view = assess(self.run_capture(["sample", 3, 900, "--semaphore", sn], on_record=change, save="changes"))
+        raw = self.run_capture(["sample", 3, 900, "--semaphore", sn], on_record=change, save="changes")
+        view = assess(raw)
         samples = view["snapshots"]
         self.assertEqual([s["slots"][0]["state"]["current_count"] for s in samples], [1, 3, 3])
         for i, (begin, end) in enumerate(actions):
@@ -219,6 +273,13 @@ class WaitObjects(unittest.TestCase):
             self.assertLess(end, int(samples[i+1]["begin_qpc"]))
         self.assertEqual(view["observed_changes"], [dict(slot=0, property="current_count", before=1, after=3,
             from_qpc=samples[0]["begin_qpc"], through_qpc=samples[1]["end_qpc"], evidence_lines=[3, 4])])
+        report = self.investigate(raw)
+        self.assertEqual(verdicts(report), {FIRST: "supported", EVERY: "supported", CHANGE: "supported"})
+        self.assertFalse(report["continuous_readiness_established"])
+        self.assertIsNone(report["wait_only_prediction"])
+        packet = proposal(report, CHANGE, EVERY)
+        self.assertEqual([len(c["evidence_ids"]) for c in packet["claims"]], [2, 3])
+        self.assertEqual(self.investigate(raw, packet=packet)["status"], "evaluated")
 
     def test_alias_wrong_type_rights_and_partial_admission(self):
         sem, sn = self.make("semaphore", 2, 5)
@@ -235,8 +296,12 @@ class WaitObjects(unittest.TestCase):
                  (["--semaphore", sn, "--event", sn+"-missing"], [])]
         for index, (args, inherited) in enumerate(cases):
             with self.subTest(index=index):
-                view = assess(self.run_capture(["any", 0, *args], code=1, passed=inherited))
+                raw = self.run_capture(["any", 0, *args], code=1, passed=inherited)
+                view = assess(raw)
                 self.assertEqual((view["status"], view["wait"]["status"], view["wait"]["intent_line"]), ("partial", "skipped", None))
+                report = self.investigate(raw, code=1)
+                self.assertEqual(report["coverage"]["wait_status"], "skipped")
+                self.assertEqual([verdicts(report)[key] for key in (SATISFIED, SELECTED, CONSUMED, PREDICTED)], ["inconclusive"] * 4)
         partial = assess(self.run_capture(["sample", 1, 0, "--semaphore", sn, "--event", sn+"-missing"], code=1))
         self.assertEqual([s["status"] for s in partial["snapshots"][0]["slots"]], ["observed", "no_handle"])
         partial = assess(self.run_capture(["sample", 1, 0, "--inherited-semaphore", sync_only], code=1, passed=[sync_only]))
@@ -246,11 +311,21 @@ class WaitObjects(unittest.TestCase):
     def test_sixteen_slots_eight_samples(self):
         objects = [self.make("semaphore", i, 17) for i in range(16)]
         selectors = [v for _, n in objects for v in ("--semaphore", n)]
-        view = assess(self.run_capture(["sample", 8, 0, *selectors], save="maximum"))
+        raw = self.run_capture(["sample", 8, 0, *selectors], save="maximum")
+        view = assess(raw)
         self.assertEqual(len(view["comparisons"]), 120)
         self.assertEqual(len(view["snapshots"]), 8)
         for sample in view["snapshots"]:
             self.assertEqual([s["state"]["current_count"] for s in sample["slots"]], list(range(16)))
+        report = self.investigate(raw, 15)
+        self.assertEqual(verdicts(report), {FIRST: "supported", EVERY: "supported", CHANGE: "inconclusive"})
+        self.assertEqual(report["coverage"]["qualified_snapshots"], 8)
+        packet = proposal(report, EVERY)
+        self.assertEqual(len(packet["claims"][0]["evidence_ids"]), 8)
+        self.assertEqual(self.investigate(raw, 15, packet=packet)["status"], "evaluated")
+        packet["claims"][0]["evidence_ids"].pop(3)
+        missing = self.investigate(raw, 15, packet=packet, code=1)
+        self.assertEqual(missing["proposal_checks"][0]["result"], "missing_required_witness")
         for args in (["sample", 9, 0, *selectors], ["any", 30001, *selectors], ["all", 0, *selectors, "--event", "overflow"],
                      ["sample", 1, 0, "--inherited-event", 0], ["any", 0, "--event", ""]):
             self.assertFalse(self.run_capture(args, code=2))
@@ -273,6 +348,11 @@ class WaitObjects(unittest.TestCase):
         self.assertEqual((conflict["property"], conflict["first_observation"], conflict["other_observation"]), ("maximum_count", [3, 0], [3, 2]))
         self.assertEqual(view["snapshots"][1]["slots"][2]["state"]["maximum_count"], 7)
         self.assertEqual(view["status"], "partial")
+        for conflicting in (inconsistent, rows):
+            report = self.investigate(encode(conflicting), 1, code=1)
+            self.assertEqual(set(verdicts(report).values()), {"inconclusive"})
+            self.assertTrue(report["coverage"]["alias_conflicts"])
+            self.assertEqual(len(report["facts"]), 2)
         for r in rows[2:4]:
             r["objects"][2]["state"].update(maximum_count=5, current_count=1)
         self.assertEqual(assess(encode(rows))["status"], "complete")  # Per-handle reads can bracket a concurrent release.
@@ -351,6 +431,9 @@ class WaitObjects(unittest.TestCase):
             run = subprocess.run([sys.executable, "-B", CLI, path, "--help"], stdout=sink, stderr=sink, timeout=45)
         self.assertEqual(run.returncode, 2)
         self.assertEqual(path.read_bytes(), raw)
+        report = self.investigate(raw)
+        self.assertEqual(verdicts(report)[CONSUMED], "supported")
+        self.assertEqual(report["facts"][0]["state"]["current_count"], 1)
         self.assertEqual(self.permits(replacement), 3)
 
     def test_slot_citations_resolve_in_original_bytes(self):
@@ -444,6 +527,162 @@ class WaitObjects(unittest.TestCase):
             view = READ(source, pin(source), 0)
             self.assertEqual((view["status"], view["wait_status"], view["selected_by_wait"], view["effect"]),
                              ("complete", outcome, None, None))
+
+    def test_wait_claims_keep_readiness_selection_and_effect_separate(self):
+        sem, sn = self.make("semaphore", 3, 4)
+        auto, an = self.make("auto", True)
+        manual, mn = self.make("manual", True)
+        slots = ["--semaphore", sn, "--event", an, "--event", mn]
+        one = self.run_capture(["any", 0, *slots])
+        all_ready = self.run_capture(["all", 0, *slots])
+        timeout = self.run_capture(["all", 0, *slots])
+        self.assertEqual((self.permits(sem), single(auto, 0), single(manual, 0)), (1, 258, 0))
+
+        report = self.investigate(one, 1)
+        self.assertEqual(verdicts(report), {FIRST: "supported", EVERY: "supported", CHANGE: "inconclusive",
+                         SATISFIED: "supported", SELECTED: "refuted", CONSUMED: "refuted", PREDICTED: "supported"})
+        self.assertEqual(report["wait_only_prediction"]["slot_action"], "not_selected")
+        actions = ("semaphore_decrement", "auto_event_reset", "manual_event_satisfied")
+        for slot, action in enumerate(actions):
+            result = self.investigate(all_ready, slot)
+            v = verdicts(result)
+            self.assertEqual((v[SELECTED], v[SATISFIED], v[PREDICTED]), ("supported",) * 3)
+            self.assertEqual(v[CONSUMED], "refuted" if slot == 2 else "supported")
+            self.assertEqual(result["wait_only_prediction"]["slot_action"], action)
+            self.assertEqual(result["wait_only_prediction"]["expected_after"], result["facts"][1]["state"])
+            self.assertFalse(result["wait_only_cause_established"])
+            self.assertEqual(result["coverage"]["wait_status"], "satisfied")
+            blocked = self.investigate(timeout, slot)
+            b = verdicts(blocked)
+            self.assertEqual(b[FIRST], "refuted" if slot == 1 else "supported")
+            self.assertEqual(b[SATISFIED], "refuted")
+            self.assertEqual([b[k] for k in (SELECTED, CONSUMED, PREDICTED)], ["inconclusive"] * 3)
+            self.assertEqual(self.investigate(timeout, slot, packet=proposal(blocked, SATISFIED))["status"], "evaluated")
+
+    def test_claim_proof_bytes_and_rejections(self):
+        _, sn = self.make("semaphore", 1, 4)
+        _, en = self.make("auto", True)
+        original = self.run_capture(["all", 0, "--semaphore", sn, "--event", en])
+        raw = b"\xef\xbb\xbf" + b"".join(b" " + line + b" \r\n" for line in original.splitlines())
+        report = self.investigate(raw)
+        self.assertNotIn("name_utf16le", json.dumps(report))
+        self.assertEqual(report["sources"], READ(raw, pin(raw), 0)["sources"])
+        for part in report["sources"]:
+            at = part["byte_offset"]
+            chunk = raw[at:at + part["byte_length"]]
+            self.assertEqual((pin(chunk), chunk), (part["line_sha256"], raw.splitlines(keepends=True)[part["line"] - 1]))
+        for fact in report["facts"]:
+            body = {key: value for key, value in fact.items() if key != "id"}
+            self.assertEqual(fact["id"], pin(encode([["kn.wait_object_fact.v1", pin(raw), body]])))
+        before, after, returned = [f["id"] for f in report["facts"]]
+        self.assertEqual([f["evidence_lines"] for f in report["facts"]], [[1, 2, 3], [1, 2, 6], [1, 2, 3, 4, 5]])
+        packet = proposal(report, PREDICTED, CHANGE, SELECTED, CONSUMED, EVERY)
+        self.assertEqual([r["evidence_ids"] for r in packet["claims"]],
+                         [[before, returned, after], [before, after], [returned], [before, returned], [after]])
+        self.assertEqual(self.investigate(raw, packet=packet)["status"], "evaluated")
+        self.investigate(original, packet=packet, code=2)
+        stale = self.investigate(original, packet=dict(packet, receipt_sha256=pin(original)), code=1)
+        self.assertEqual({r["result"] for r in stale["proposal_checks"]}, {"citation_outside_decisive_evidence"})
+        crossed = self.investigate(raw, 1, packet=dict(packet, slot=1), code=1)
+        self.assertEqual(crossed["proposal_checks"][0]["result"], "citation_outside_decisive_evidence")
+
+        mixed = copy.deepcopy(packet)
+        mixed["claims"][0]["evidence_ids"].remove(returned)
+        mixed["claims"][1]["verdict"] = "refuted"
+        mixed["claims"][2]["evidence_ids"].append(before)
+        rejected = self.investigate(raw, packet=mixed, code=1)
+        self.assertEqual([c["result"] for c in rejected["proposal_checks"]],
+                         ["missing_required_witness", "verdict_not_established", "citation_outside_decisive_evidence", "verified", "verified"])
+        first = packet["claims"][0]
+        for update in (dict(slot=True), dict(slot=1), dict(slot=-1), dict(command="ignored"), dict(policy="unknown"),
+                       dict(issuer=dict(packet["issuer"], thread_created="1")), dict(schema="kn.wait_claim_proposal.v1"),
+                       dict(claims=[first, first]), dict(claims=[dict(first, evidence_ids=[before, before])]),
+                       dict(claims=[dict(first, claim="unknown")]), dict(claims=[dict(first, verdict="inconclusive")])):
+            self.investigate(raw, packet=dict(packet, **update), code=2)
+        data = encode([packet])
+        for malformed in (b"null", b"[]", b"\xff", data.replace(b'"slot":0', b'"slot":1,"slot":0'), data.ljust(32769)):
+            self.investigate(raw, packet=malformed, code=2)
+        self.assertEqual(self.investigate(raw, packet=data.ljust(32768))["status"], "evaluated")
+
+    def test_claims_respect_commit_boundaries(self):
+        _, sn = self.make("semaphore", 1, 5)
+        raw = self.run_capture(["all", 0, "--semaphore", sn])
+        lines = raw.splitlines(keepends=True)
+        packet = proposal(self.investigate(raw), SELECTED)
+        for opts in (("--max-lines", "-1"), ("--max-lines", "33"), ("--slot", "1"), ("--sha256", pin(raw)),
+                     ("--check-report", pin(raw)), ("--check-claims",)):
+            self.investigate(raw, 0, *opts, code=2)
+        for budget in (0, 7):
+            deferred = self.investigate(raw, 0, "--max-lines", str(budget), packet=packet, code=1)
+            self.assertEqual((deferred["status"], deferred["plan"]["evaluated_lines"]), ("deferred", 0))
+            self.assertFalse(deferred["facts"] or deferred["issuer"] or deferred["sources"] or deferred["proposal_checks"])
+        self.assertEqual(self.investigate(raw, 0, "--max-lines", "8", packet=packet)["status"], "evaluated")
+
+        for i in range(1, len(lines)):
+            partial = b"".join(lines[:i]) + b'{"kind":'
+            r = self.investigate(partial, code=1)
+            self.assertEqual((r["replay_status"], r["plan"]["evaluated_lines"]), ("partial", i))
+            self.assertEqual(verdicts(r)[SELECTED], "supported" if i >= 5 else "inconclusive")
+            self.assertEqual(verdicts(r)[PREDICTED], "supported" if i >= 6 else "inconclusive")
+        gap = b"".join(lines[:4] + lines[5:])
+        r = self.investigate(gap, code=1)
+        self.assertEqual((r["plan"]["committed_lines"], r["plan"]["evaluated_lines"]), (7, 4))
+        self.assertEqual(r["coverage"]["missing_sequences"], [[4, 4]])
+        self.assertEqual(verdicts(r)[SELECTED], "inconclusive")
+        self.assertEqual(self.investigate(gap, 0, "--max-lines", "4", code=1)["status"], "deferred")
+        r = self.investigate(gap, packet=proposal(r, FIRST), code=1)
+        self.assertEqual((r["status"], r["proposal_checks"][0]["result"]), ("evaluated", "verified"))
+
+        rows = [json.loads(line) for line in lines]
+        rows[5]["objects"][0]["state"]["current_count"] = 2
+        contrary = self.investigate(encode(rows))
+        self.assertEqual(verdicts(contrary)[PREDICTED], "refuted")
+        self.assertEqual(contrary["wait_only_prediction"]["comparison"], "different")
+        rows[5]["objects"][0]["state"]["maximum_count"] += 1
+        conflict = self.investigate(encode(rows), code=1)
+        self.assertEqual(verdicts(conflict), {FIRST: "inconclusive", EVERY: "inconclusive", CHANGE: "inconclusive",
+                         SATISFIED: "supported", SELECTED: "supported", CONSUMED: "inconclusive", PREDICTED: "inconclusive"})
+        rows = [json.loads(line) for line in lines]
+        rows[4]["begin_qpc"] = None
+        untimed = self.investigate(encode(rows), code=1)
+        self.assertEqual((verdicts(untimed)[CONSUMED], verdicts(untimed)[PREDICTED]), ("supported", "inconclusive"))
+        self.assertEqual(untimed["wait_only_prediction"]["comparison"], "order_unconfirmed")
+        rows[4]["begin_qpc"] = rows[3]["qpc"] = rows[2]["qpc"] = rows[2]["end_qpc"]
+        tied = self.investigate(encode(rows))
+        self.assertEqual(verdicts(tied)[PREDICTED], "inconclusive")
+        for result, error in ((0xffffffff, 6), (128, None)):
+            rows[4].update(result=result, win32=error)
+            uncertain = verdicts(self.investigate(encode(rows), code=1))
+            self.assertEqual([uncertain[k] for k in (SATISFIED, SELECTED, CONSUMED, PREDICTED)], ["inconclusive"] * 4)
+
+    def test_claim_file_identity_and_retry(self):
+        _, name = self.make("auto", True)
+        raw = self.run_capture(["any", 0, "--event", name])
+        packet = encode([proposal(self.investigate(raw), PREDICTED)])
+        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+            source, request = (Path(tmp) / n for n in ("capture", "proposal"))
+            source.write_bytes(raw)
+            request.write_bytes(packet)
+            args = [sys.executable, "-B", CLI, source, "--sha256", pin(raw), "--slot", "0", "--check-claims"]
+            for original in (source, request):
+                alias = original.with_suffix(".copy")
+                alias.hardlink_to(original)
+                for channel in ("stdout", "stderr"):
+                    for tail in ([], ["--help"], ["--invalid"]):
+                        with alias.open("ab", buffering=0) as sink, request.open("rb") as proposal_file:
+                            pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            pipes[channel] = sink
+                            result = subprocess.run([*args, *tail], stdin=proposal_file, **pipes, timeout=30)
+                            self.assertEqual(result.returncode, 2)
+                            self.assertEqual(proposal_file.tell(), 0)
+                        self.assertEqual((source.read_bytes(), request.read_bytes()), (raw, packet))
+            blocked = Path(tmp) / "readonly"
+            blocked.touch()
+            with blocked.open("rb") as sink:
+                denied = subprocess.run(args, input=packet, stdout=sink, stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual((denied.returncode, blocked.read_bytes()), (2, b""))
+            result = subprocess.run(args, input=packet, capture_output=True, check=True, timeout=30)
+            self.assertEqual(json.loads(result.stdout)["proposal_checks"][0]["result"], "verified")
 
     def test_check_saved_slot_report(self):
         name = "Local\\KnWaitObjects-" + uuid.uuid4().hex

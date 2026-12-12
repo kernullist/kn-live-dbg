@@ -9,12 +9,14 @@ import sys
 
 from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
+from wait_object_claims import MAX_PROPOSAL, finish_investigation, plan_investigation
 
 
 DWORD = 0xffffffff
 TIMEOUT = 258
 NO_MORE_ITEMS = 259
 LIMIT = 128 * 1024
+MAX_LINES = 32
 SCHEMA = "kn.wait_objects.v1"
 COMMON = "schema run seq kind qpc "
 EXTRA = dict(plan="mode samples spacing_ms timeout_ms pid process_created tid thread_created qpc_hz boot_id selectors",
@@ -49,7 +51,7 @@ def token(value):
 def read(raw, pin):
     check(len(raw) <= LIMIT and hashlib.sha256(raw).hexdigest() == digest(pin), "journal size or SHA-256 mismatch")
     *lines, tail = raw.split(b"\n")
-    check(1 <= len(lines) <= 32 and len(tail) <= 24576, "missing plan or oversized journal")
+    check(1 <= len(lines) <= MAX_LINES and len(tail) <= 24576, "missing plan or oversized journal")
     prefix, missing = [], []
     last_seq, last_tick = -1, 0
     for i, data in enumerate(lines):
@@ -291,8 +293,11 @@ def slot_report(raw, rows, view, slot):
                 missing_sequences=view["missing_sequences"], trailing_bytes=view["trailing_bytes"], sources=sources)
 
 
-def assess(raw, pin, slot=None):
-    rows, missing, total, tail = read(raw, pin)
+def issuing_thread(plan):
+    return {k: plan[k] for k in ("run", "pid", "process_created", "tid", "thread_created", "qpc_hz", "boot_id")}
+
+
+def replay(raw, pin, slot, rows, missing, total, tail):
     p = rows[0]
     slots = plan_fields(p)
     if slot is not None:
@@ -368,37 +373,79 @@ def assess(raw, pin, slot=None):
                 (passive or (wait.get("begin_qpc") is not None and wait.get("end_qpc") is not None)))
     view = dict(schema="kn.wait_object_assessment.v1", receipt_sha256=pin, status="complete" if complete else "partial",
                 journal_complete=ended, qualified_prefix_lines=len(rows), committed_lines=total, missing_sequences=missing,
-                trailing_bytes=tail, issuer={k:p[k] for k in ("run", "pid", "process_created", "tid", "thread_created", "qpc_hz", "boot_id")},
+                trailing_bytes=tail, issuer=issuing_thread(p),
                 mode=p["mode"], selectors=slots, admissions=admissions, comparisons=comparisons, snapshots=samples,
                 wait=wait, observed_changes=[change for change in transitions if change["slot"] not in disputed],
                 property_conflicts=conflicts, alias_conflicts=aliases, close_win32=closing)
     return view if slot is None else slot_report(raw, rows, view, slot)
 
 
+def assess(raw, pin, slot=None):
+    return replay(raw, pin, slot, *read(raw, pin))
+
+
+def investigate(raw, pin, slot, budget, checking):
+    journal = read(raw, pin)
+    rows, _, committed, _ = journal
+    plan = rows[0]
+    uint(slot, len(plan_fields(plan)) - 1)
+    uint(budget, MAX_LINES)
+    proposal = proposal_hash = None
+    if checking:
+        check(sys.stdin is not None, "expected a proposal on standard input")
+        data = sys.stdin.buffer.read(MAX_PROPOSAL + 1)
+        check(0 < len(data) <= MAX_PROPOSAL, "invalid proposal size")
+        proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
+        proposal_hash = sha(data)
+    report, proposed = plan_investigation(pin, plan, issuing_thread(plan), slot, committed, budget, proposal, proposal_hash)
+    if committed > budget:
+        return report
+    view = replay(raw, pin, None, *journal)
+    return finish_investigation(report, proposed, plan, slot_report(raw, rows, view, slot), view["wait"])
+
+
 def main():
-    if not outputs_safe(sys.argv[1:]):
+    # argparse can print usage before a proposal on stdin is read.
+    proposal_input = sys.stdin if any(a.split("=", 1)[0] == "--check-claims" for a in sys.argv[1:]) else None
+    if not outputs_safe(sys.argv[1:], proposal_input):
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("journal")
-    parser.add_argument("--sha256", required=True)
-    parser.add_argument("--slot", type=int, help="report one zero-based slot with byte ranges in the original journal")
-    parser.add_argument("--check-report", help="compare the reproduced slot report with its saved SHA-256")
+    parser.add_argument("--sha256", action="append", required=True)
+    parser.add_argument("--slot", type=int, action="append", help="report one zero-based slot with byte ranges in the original journal")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check-report", help="compare the reproduced slot report with its saved SHA-256")
+    modes.add_argument("--investigate", action="store_true", help="evaluate historical claims about the selected slot")
+    modes.add_argument("--check-claims", action="store_true", help="verify a UTF-8 proposal from standard input against the selected slot")
+    parser.add_argument("--max-lines", type=int, action="append", help="investigation budget in committed lines (0 to 32)")
     args = parser.parse_args()
     try:
-        path, pin = local_path(args.journal), digest(args.sha256.lower())
+        investigation = args.investigate or args.check_claims
+        if investigation:
+            check(len(args.sha256) == 1 and args.slot and len(args.slot) == 1, "expected one journal digest and one slot")
+        if args.max_lines:
+            check(investigation and len(args.max_lines) == 1, "expected one investigation line budget")
+        slot = args.slot[-1] if args.slot else None
+        path, pin = local_path(args.journal), digest(args.sha256[-1].lower())
         expected = digest(args.check_report.lower()) if args.check_report is not None else None
-        check(expected is None or args.slot is not None, "a saved slot report requires --slot")
+        check(expected is None or slot is not None, "a saved slot report requires --slot")
         check(stat.S_ISREG(path.stat().st_mode), "regular journal required")
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
             if not outputs_safe(sys.argv[1:], stream):
                 return 2
             check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "regular journal required")
-            report = assess(stream.read(LIMIT+1), pin, args.slot)
+            raw = stream.read(LIMIT+1)
+            if investigation:
+                budget = args.max_lines[0] if args.max_lines else MAX_LINES
+                report = investigate(raw, pin, slot, budget, args.check_claims)
+                ok = report["status"] == "evaluated" and report["replay_status"] == "complete"
+                return write_result(encoded(report)) or int(not ok)
+            report = assess(raw, pin, slot)
             payload = encoded(report)
             if expected is not None:
                 actual = sha(payload)
-                result = dict(schema="kn.wait_object_slot_check.v1", receipt_sha256=pin, slot=args.slot,
+                result = dict(schema="kn.wait_object_slot_check.v1", receipt_sha256=pin, slot=slot,
                               report_sha256=actual, matched=expected == actual, status=report["status"])
                 return write_result(encoded(result)) or int(not result["matched"] or report["status"] != "complete")
             return write_result(payload) or int(report["status"] != "complete")

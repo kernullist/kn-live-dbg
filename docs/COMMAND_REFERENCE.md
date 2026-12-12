@@ -3413,6 +3413,65 @@ leave a ready slot unselected. A group timeout leaves `selected_by_wait`
 null for every slot. A matching partial report returns exit 1 with
 `matched` set to true. A digest mismatch also returns 1 and sets it to false.
 
+### Verify event and semaphore claims
+
+On current `main`, use `--slot N --investigate` to check one event or
+semaphore after the collector has exited. Use the [original journal and
+pin](#observe-events-and-semaphore-counts). In that example slot 1 is the
+semaphore. The output is a private `kn.wait_object_investigation.v1` report.
+
+```powershell
+$slot = 1
+$replay = @('-B', 'tools/replay-wait-objects.py', $file, '--sha256', $pin, '--slot', $slot)
+$result = python @replay --investigate --max-lines 32
+if ($LASTEXITCODE -ne 0) { throw 'Expected a complete journal for this example' }
+$review = $result | ConvertFrom-Json
+$review.hypotheses | Select-Object claim, verdict
+$review.wait_only_prediction
+```
+
+A passive journal supports three questions about the sampled values.
+A wait journal adds four about the native result and its effect. A
+`wait_only_prediction` of `matches` means the two samples are consistent
+with the wait acting alone on that slot. Other actions could have cancelled
+out between samples. [Witness rules](ARCHITECTURE.md#claims-about-a-recorded-event-or-semaphore)
+
+To recheck the semaphore result, send a UTF-8 proposal on standard input.
+The example asks whether the wait consumed a permit. It uses the earlier
+sample and the return record as independent requirements.
+
+```powershell
+$claim = $review.hypotheses | Where-Object claim -eq 'wait_consumed_signal_or_permit'
+if ($claim.verdict -ne 'supported') { throw 'The expected evidence is missing' }
+$ids = @(foreach ($group in $claim.required_evidence_groups) { $group[0] })
+$proposal = [ordered]@{
+    schema = 'kn.wait_object_claim_proposal.v1'
+    policy = 'kn.wait_object_claim_policy.v1'
+    receipt_sha256 = $review.receipt_sha256
+    issuer = $review.issuer
+    slot = $slot
+    claims = @(@{ claim = $claim.claim; verdict = 'supported'; evidence_ids = $ids })
+}
+$checked = $proposal | ConvertTo-Json -Compress -Depth 8 | python @replay --check-claims
+if ($LASTEXITCODE -ne 0) { throw 'The proposed wait effect did not verify' }
+($checked | ConvertFrom-Json).proposal_checks
+```
+
+Each proposal can be up to 32 KiB. Submit each claim once with a
+`supported` or `refuted` verdict and 1–32 distinct IDs. Include at
+least one ID per required group and no unrelated IDs. The checker
+replays the original bytes and validates the issuer, slot and citations.
+
+`--max-lines` accepts 0–32 and defaults to 32. The budget counts all
+newline-terminated records, including those beyond a gap. When the count
+exceeds the budget, the report says `deferred` and contains no facts or
+decisions. Otherwise, only the consecutive prefix contributes evidence.
+Exit 0 requires complete replay and successful checks of all submitted
+claims. Exit 1 covers deferral, a rejected claim or partial replay.
+Check `replay_status` even when individual claims verify. Exit 2 covers
+invalid inputs, output collisions and write failures. Keep the journal,
+report and proposal private. [Validation](VALIDATION.md#event-and-semaphore-claim-checks)
+
 ### Measure overlapping mutex waits and their outcomes
 
 Use `tools/measure-mutex-waits.py` to compare an original WCT series with

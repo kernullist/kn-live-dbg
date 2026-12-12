@@ -1254,6 +1254,12 @@ class PublicContentTests(unittest.TestCase):
                    dict(schema="kn.mutex_owner_waits.v1"), dict(schema="kn.mutex_owner_assessment.v1"),
                    dict(schema="kn.wait_objects.v1"), dict(schema="kn.wait_object_assessment.v1"),
                    dict(schema="kn.wait_object_slot.v1"), dict(schema="kn.wait_object_slot_check.v1"),
+                   dict(schema="kn.wait_object_investigation.v1"), dict(schema="kn.wait_object_claim_proposal.v1"),
+                   dict(policy="kn.wait_object_claim_policy.v1", slot=0, receipt_sha256="a" * 64),
+                   dict(slot=0, kind="slot_snapshot", evidence_lines=[1, 2, 3]),
+                   dict(slot_action="semaphore_decrement", expected_after=None, comparison="initially_not_ready"),
+                   dict(planned_snapshots=2, recorded_snapshots=1, qualified_snapshots=1),
+                   dict(claim="slot_selected_by_wait", required_observation="successful_return_with_ordered_operands"),
                    dict(line_sha256="a"*64, byte_offset=16, json_pointer="/objects/0"),
                    dict(selected_by_wait=None, wait_status="timeout"), dict(slot=0, report_sha256="b"*64, matched=True),
                    dict(json_pointer="/comparisons/1", slots=[0, 2], relation="same", native=dict(same=True, win32=0)),
@@ -1298,6 +1304,7 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("transcript.txt", text.encode(encoding))})
                 self.assertTrue(AUDIT.inspect("renamed.log", ("banner\n" + json.dumps([obj])[:-1]).encode(encoding)))
         self.assertFalse(AUDIT.inspect("manual.md", b"Use kn.wait_investigation.v1 to check evidence_ids."))
+        self.assertFalse(AUDIT.inspect("manual.md", b"The kn.wait_object_investigation.v1 report checks slot_selected_by_wait."))
 
     def test_retained_corpus_private_records(self):
         for row in (dict(schema="kn.benchmark_retention.v1"), dict(schema="kn.benchmark_retained_report.v1"),

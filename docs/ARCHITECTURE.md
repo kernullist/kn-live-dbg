@@ -2120,6 +2120,48 @@ native return can establish selection even when conflicting type information
 leaves the effect unknown.
 [Verify a slot report](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait)
 
+### Claims about a recorded event or semaphore
+
+`kn.wait_object_claim_policy.v1` evaluates one slot of one pinned journal.
+Replay checks the issuing process and thread generations, the handle
+roster, comparison results, call operands and the return record. It uses
+only the contiguous prefix of complete lines. A later record cannot fill
+an earlier gap. A partial journal can still prove a claim about a recorded
+snapshot or return.
+
+Every fact names its slot and cites one-based `evidence_lines` in the
+[slot report](COMMAND_REFERENCE.md#verify-one-slot-in-a-saved-wait). The
+investigation preserves that report's `sources` table, including byte
+offsets, lengths, hashes and JSON pointers. The evidence ID hashes the
+ASCII JSON array `["kn.wait_object_fact.v1", receipt_sha256, fact]` with
+SHA-256. Use the field order in the report, omit the fact's `id`, omit
+optional whitespace and include one final LF. The journal digest binds
+all bytes, including any incomplete final record.
+
+| Claim | Rule and required citations |
+|---|---|
+| `first_snapshot_ready` | The first snapshot shows a signaled event or positive semaphore count. An observed reset event or zero count refutes readiness. |
+| `ready_at_every_planned_snapshot` | Cite every scheduled snapshot, including both before and after for an active wait. One observed nonready state refutes the claim. |
+| `change_between_adjacent_snapshots` | Cite both observations of the first adjacent pair with different signal states or counts. Equal samples leave intervening changes unknown. |
+| `wait_satisfied` | A successful native return supports this claim. A timeout refutes it. |
+| `slot_selected_by_wait` | A successful wait-all selects every slot. A successful wait-any selects the returned index and rules out the others. |
+| `wait_consumed_signal_or_permit` | Cite the initial snapshot and return. Successful selection resets an auto-reset event or consumes one semaphore permit. A manual-reset event or an unselected slot refutes consumption. |
+| `slot_matches_wait_only_transition` | Cite both snapshots and the return. The call must be strictly bracketed by the samples on the performance counter. Compare the final state with the prediction for this slot. |
+
+Only an active wait has the last four claims. A timeout settles the
+group outcome and leaves slot selection and effects unknown. A skipped,
+failed or unrecorded call settles none of the four. Conflicting object
+properties or alias comparisons withhold state and effect verdicts for
+the disputed slots. The recorded native return can still prove selection.
+
+The prediction leaves an unselected slot unchanged. For a selected slot,
+it starts from a ready state and applies only the documented wait effect.
+A selected slot that was initially unready must have changed before
+the wait could succeed. A matching prediction allows other actions
+between snapshots. No verdict establishes continuous readiness, an
+exclusive cause or the identity of an external actor.
+[Verify a proposal](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims)
+
 ### Cooperative mutex lifetimes
 
 A cooperative acquisition retains two newly created local mutexes until

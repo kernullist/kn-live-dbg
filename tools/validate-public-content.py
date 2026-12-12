@@ -439,8 +439,10 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.retained_mutex_waits.v1", "kn.retained_mutex_assessment.v1",
                      "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1",
                      "kn.mutex_investigation.v1", "kn.mutex_claim_proposal.v1",
+                     "kn.wait_object_investigation.v1", "kn.wait_object_claim_proposal.v1",
                      "kn.wait_objects.v1", "kn.wait_object_assessment.v1", "kn.wait_object_slot.v1", "kn.wait_object_slot_check.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
+                     '"slot_action"', '"planned_snapshots"', '"required_observation"', 'kn.wait_object_claim_policy.v1',
                      '"mutex_slot"', '"primary_mutex_waits"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
                      '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
@@ -457,6 +459,9 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"current_count"', '"manual_reset"', '"native_satisfied_slots"', '"wait_all"', '"call_relation"', '"evidence_lines"',
                      '"comparison_indices"', '"first_observation"', '"line_sha256"', '"selected_by_wait"', '"matched"', '"json_pointer"')
 WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
+    ("slot", "kind", "evidence_lines"), ("slot_action", "expected_after", "comparison"),
+    ("slot", "policy", "receipt_sha256"), ("planned_snapshots", "recorded_snapshots", "qualified_snapshots"),
+    ("claim", "required_observation"),
     ("mutex_slot", "selection_evidence"), ("mutex_slot", "kind", "evidence"), ("mutex_slot", "policy", "receipt_sha256"),
     ("mutex_slot", "candidate", "unobserved"), ("primary_mutex_waits", "primary_waits_with_owner"),
     ("current_count", "maximum_count"), ("manual_reset", "signaled"), ("native_satisfied_slots", "effects"),

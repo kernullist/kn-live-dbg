@@ -362,6 +362,14 @@ one local file and verifies the cited observations. It starts no collector
 or model. Agreement at every sample leaves ownership between samples
 unknown.
 
+For a [recorded event or semaphore](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims),
+select the original journal and a zero-based slot. Use `--investigate`
+to compare snapshot readiness, the wait result and the expected state
+after the call. Use `--check-claims` to check a proposal from an analyst
+or model. The checker takes no further samples and does not call the
+model. A ready slot can lose to an earlier slot in a wait-any array.
+A timeout leaves the selected slot unknown.
+
 ## Review minimized image evidence
 
 ```text
