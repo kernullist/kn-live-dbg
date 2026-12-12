@@ -2,31 +2,18 @@
 #include "PendingIrpEvidence.h"
 #include "PendingIrpClaims.h"
 #include "BoundedObservationJson.h"
-#include <optional>
 
 using namespace bounded_observation_json;
 namespace
 {
-    struct ClaimCounts
-    {
-        uint64_t Possible = 0, Emitted = 0, Omitted = 0;
-        uint64_t Supported = 0, Contradicted = 0, Unfulfilled = 0, NotApplicable = 0;
-    };
-    struct IrpFacts
-    {
-        std::wstring Id;
-        uint64_t Supplied = 0, Visited = 0, Inspected = 0, Requests = 0, Unstable = 0;
-        bool Reference = false, Qualified = false, Complete = false;
-        std::optional<ClaimCounts> Claims;
-    };
-    bool ReadCounts(const std::wstring& totals, const std::wstring& states, ClaimCounts& c)
+    bool ReadCounts(const std::wstring& totals, const std::wstring& states, MinimizedIrpClaimCounts& c)
     {
         return Number(totals, L"claims_possible", &c.Possible) && Number(totals, L"claims_emitted", &c.Emitted) &&
             Number(totals, L"claims_omitted", &c.Omitted) && Number(states, L"supported", &c.Supported) &&
             Number(states, L"contradicted", &c.Contradicted) && Number(states, L"unfulfilled", &c.Unfulfilled) &&
             Number(states, L"not_applicable", &c.NotApplicable);
     }
-    std::wstring Json(const IrpFacts& f)
+    std::wstring Json(const MinimizedIrpFacts& f)
     {
         if (f.Id.size() != 32 || f.Id.find_first_not_of(L"0123456789abcdef") != std::wstring::npos ||
             f.Supplied > 16384 || f.Visited > f.Supplied || f.Visited > 128 || f.Inspected > 256 ||
@@ -59,7 +46,7 @@ namespace
 std::wstring ProjectIrpDisclosure(const PendingIrpReplay& replay, const std::wstring& originalReport, const std::wstring& id)
 {
     if (replay.Status != L"replayed" || !replay.SummaryMatched) { return {}; }
-    IrpFacts f;
+    MinimizedIrpFacts f;
     f.Id = id; f.Supplied = replay.SuppliedThreads;
     const auto& r = replay.Recomputed;
     f.Visited = r.ThreadsVisited; f.Inspected = r.IrpsInspected; f.Requests = r.Requests.size(); f.Unstable = r.UnstableObservations;
@@ -77,12 +64,12 @@ std::wstring ProjectIrpDisclosure(const PendingIrpReplay& replay, const std::wst
     return Json(f);
 }
 
-bool ParseMinimizedIrpFacts(const std::wstring& json, DisclosureFactsIdentity* identity)
+bool ParseMinimizedIrpFacts(const std::wstring& json, MinimizedIrpFacts* facts)
 {
     IndexedObject root;
     std::wstring counts;
-    IrpFacts f;
-    if (!identity || json.size() > 4096 || !root.Parse(json)) { return false; }
+    MinimizedIrpFacts f;
+    if (!facts || json.size() > 4096 || !root.Parse(json)) { return false; }
     f.Id = root.String(L"redaction_id");
     if (!Number(json, L"supplied_threads", &f.Supplied) || !Number(json, L"threads_visited", &f.Visited) ||
         !Number(json, L"irps_inspected", &f.Inspected) || !Number(json, L"requests_retained", &f.Requests) ||
@@ -90,6 +77,6 @@ bool ParseMinimizedIrpFacts(const std::wstring& json, DisclosureFactsIdentity* i
         !Boolean(json, L"qualified_replay", &f.Qualified) || !Boolean(json, L"complete_for_supplied_inventory", &f.Complete) ||
         !root.Raw(L"recorded_claims", &counts) || (counts != L"null" && !ReadCounts(counts, counts, f.Claims.emplace())) ||
         Json(f) != json) { return false; }
-    *identity = {std::move(f.Id), DisclosureFamily::Irp, f.Claims.has_value()};
+    *facts = std::move(f);
     return true;
 }

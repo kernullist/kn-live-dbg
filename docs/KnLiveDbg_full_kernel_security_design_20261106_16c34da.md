@@ -1138,6 +1138,10 @@ Question
 
 계획의 동작 가능성·권한·수집 비용은 deterministic planner가 확인하고, claim 판정은 해당 proof policy가 한다. LLM은 설명과 다음 조사 제안을 맡는다. 중요한 것은 “AI가 스스로 많이 실행하는가”가 아니라 **사용자의 목표를 증거와 예산 안에서 끝까지 검증하는가**다.
 
+개발 버전의 `--offline ai investigate`는 보관된 비공개 요약 패키지 하나에서 이미지 비교 가설 3개 또는 IRP 관측 가설 5개를 판정한다. 비교한 일부 구간에서 차이가 없더라도 미관측 구간이 남으면 전체 일치는 미확정이다. 수집 당시 주장 보고서가 없는 경우에도 생략·반박 건수에 대한 판정을 보류한다.
+
+`--offline ai check-claims`는 분석가나 모델이 제안한 판정과 근거 ID를 대조한다. 근거 ID에는 매니페스트와 요약의 SHA-256, 요약 안의 필드 위치가 반영된다. 같은 패키지에서 필요한 근거를 모두 인용하고 판정이 일치한 주장만 검증을 통과한다. 이 검사는 모델의 자유 서술과 독립적으로 실행된다. [제안 형식과 실행 예](COMMAND_REFERENCE.md#check-claims-against-private-package-counts) [판정과 반례 검증](VALIDATION.md#historical-image-and-irp-claim-checks)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.

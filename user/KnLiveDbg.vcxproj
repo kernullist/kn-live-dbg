@@ -167,6 +167,7 @@
     <ClCompile Include="EvidencePrivacy.cpp" />
     <ClCompile Include="EvidenceDisclosure.cpp" />
     <ClCompile Include="EvidenceDisclosureFacts.cpp" />
+    <ClCompile Include="DisclosureInvestigation.cpp" />
     <ClCompile Include="IrpDisclosureFacts.cpp" />
     <ClCompile Include="EvidenceGraph.cpp" />
     <ClCompile Include="EvidenceGraphQuery.cpp" />

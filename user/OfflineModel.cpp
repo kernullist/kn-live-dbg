@@ -118,13 +118,12 @@ namespace
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(), static_cast<int>(prompt.size()), nullptr, 0) > 0;
     }
 
-    bool AcceptOutput(HANDLE input, HANDLE output, const ApprovedArtifact& model, const ApprovedArtifact& worker)
+    bool AcceptLocalOutput(HANDLE input, HANDLE output)
     {
         DWORD mode = 0;
         if (GetConsoleMode(output, &mode)) { return true; }
         if (GetFileType(output) == FILE_TYPE_PIPE) { return IsLocalFileDevice(output); }
-        return GetFileType(output) == FILE_TYPE_DISK && DistinctLocalFileHandles(model.File.Handle(), output) &&
-            DistinctLocalFileHandles(worker.File.Handle(), output) &&
+        return GetFileType(output) == FILE_TYPE_DISK && IsLocalFileDevice(output) &&
             (GetFileType(input) != FILE_TYPE_DISK || DistinctLocalFileHandles(input, output));
     }
 
@@ -139,7 +138,7 @@ namespace
 
     bool AcceptEvidenceOutput(HANDLE output, const std::wstring& root)
     {
-        if (GetFileType(output) != FILE_TYPE_DISK) { return true; } // Already qualified by AcceptOutput.
+        if (GetFileType(output) != FILE_TYPE_DISK) { return true; } // Already qualified by AcceptLocalOutput.
         BY_HANDLE_FILE_INFORMATION info{};
         constexpr DWORD excluded = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
             FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
@@ -159,16 +158,50 @@ namespace
         const int order = CompareStringOrdinal(prefix.data(), length, sink.data(), length, TRUE);
         return order == CSTR_LESS_THAN || order == CSTR_GREATER_THAN;
     }
+
+    int OpenDisclosure(const std::wstring& name, EvidenceDisclosurePackage& package)
+    {
+        std::filesystem::path localRoot;
+        if (!symbol_artifacts::LocalRoot(name, &localRoot)) { return Fail(L"expected a fixed local evidence package"); }
+        package = LoadEvidenceDisclosure(localRoot.wstring(), true);
+        if (package.Status != L"ready" || !package.Lease)
+            { return Fail(L"expected a resident, private and manifest-bound disclosure package"); }
+        return 0;
+    }
+
+    int RunInvestigation(const std::wstring& root, bool check)
+    {
+        const auto input = GetStdHandle(STD_INPUT_HANDLE);
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (!AcceptLocalOutput(input, output)) { return Fail(L"output must be local and distinct from inputs"); }
+        std::wstring proposal;
+        if (check)
+        {
+            std::string bytes;
+            if (!ReadOperatorInput(input, bytes)) { return Fail(L"expected a 1 to 8192 byte UTF-8 proposal", 2); }
+            proposal = mcpjson::Utf8ToWide(bytes);
+        }
+        EvidenceDisclosurePackage package;
+        if (const auto error = OpenDisclosure(root, package)) { return error; }
+        bool verified = false;
+        const auto report = InvestigateDisclosure(package, check ? &proposal : nullptr, &verified);
+        if (report.empty()) { return Fail(L"invalid disclosure investigation or mismatched claim proposal", 2); }
+        if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
+        if (!WriteCapabilityJson(report)) { return 3; }
+        return check && !verified ? 1 : 0;
+    }
 }
 
 int RunOfflineModelCommand(const std::vector<std::wstring>& args)
 {
     using namespace offline_model;
+    if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0) { return RunInvestigation(args[2], false); }
+    if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"check-claims") == 0) { return RunInvestigation(args[2], true); }
     const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;
     const bool preview = args.size() == 6 && _wcsicmp(args[1].c_str(), L"preview") == 0;
     const bool explain = args.size() == 7 && _wcsicmp(args[1].c_str(), L"explain") == 0;
     if (!infer && !preview && !explain)
-    { return Fail(L"usage: --offline ai infer|preview|explain <model.gguf> <model-sha256> <worker-sha256> [<private-package> [<review-sha256>]]", 2); }
+    { return Fail(L"usage: --offline ai investigate|check-claims <private-package> or infer|preview|explain <model.gguf> <model-sha256> <worker-sha256> [<private-package> [<review-sha256>]]", 2); }
     std::wstring modelHash = args[3], workerHash = args[4];
     if (!NormalizeDigest(modelHash) || !NormalizeDigest(workerHash)) { return Fail(L"expected two SHA-256 digests", 2); }
     std::wstring confirmation = explain ? args[6] : L"";
@@ -184,7 +217,9 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     if (!preview && !PinLocalProfile(profile)) { return Fail(L"worker profile must reside on a fixed local volume"); }
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!AcceptOutput(input, output, model, worker)) { return Fail(L"output must be local and distinct from inputs"); }
+    if (!AcceptLocalOutput(input, output) || (GetFileType(output) == FILE_TYPE_DISK &&
+        (!DistinctLocalFileHandles(model.File.Handle(), output) || !DistinctLocalFileHandles(worker.File.Handle(), output))))
+        { return Fail(L"output must be local and distinct from inputs"); }
     std::string prompt;
     EvidenceDisclosurePackage package;
     std::wstring reviewHash;
@@ -194,11 +229,9 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     }
     else
     {
-        std::filesystem::path localRoot;
-        if (!symbol_artifacts::LocalRoot(args[5], &localRoot)) { return Fail(L"expected a fixed local evidence package"); }
-        package = LoadEvidenceDisclosure(localRoot.wstring(), true);
+        if (const auto error = OpenDisclosure(args[5], package)) { return error; }
         DisclosureFactsIdentity identity;
-        if (package.Status != L"ready" || !package.Lease || !ParseDisclosureFacts(package.Facts, &identity))
+        if (!ParseDisclosureFacts(package.Facts, &identity))
             { return Fail(L"expected a resident, private and manifest-bound disclosure package"); }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
         const std::wstring inputText = std::wstring(DisclosureExplanationInstructions(identity.Family)) + L"\n\n" + package.Facts;

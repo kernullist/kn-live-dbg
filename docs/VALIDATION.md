@@ -7,6 +7,63 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Historical image and IRP claim checks
+
+On 2026-12-12 KST, the Windows 11 x64 Release console on build 28000.3501
+checked packages prepared by both the preceding `d524b84` console and the
+new console. The new executable had SHA-256
+`8ef6eafe6f38cd8a7ff7136cdf4456f562393e22ecb886d926b672eac8475344`.
+Each run exercised eight image and five IRP packages, including an EFS
+directory. All 49 verdicts per run agreed with the expected fixture outcomes.
+Python recomputed the file hashes, resolved the field pointers and reproduced
+each evidence ID. The checker ran without a model worker. The test listener
+received only its final control request. [Native claim checks](../tools/test-disclosure-claims.py)
+
+Two sweeps each compared 4,096 of 8,192 bytes. Zero differences left the
+whole-extent match inconclusive. One difference refuted it. The IRP tests
+covered a missing original report, a report with zero claims and a report
+with 196 possible claims, 92 emitted and 104 omitted. The last report
+contained 29 contradictions. Removing the test's IRP originals after
+publication preserved each package's results.
+
+The checker rejected 26 invalid proposals per run, including duplicate keys,
+a command field after a valid claim and a proposal over the 8,192-byte limit.
+It also refused offline files, hard-linked output, a nonempty file and a
+destination inside the package. Separate checks
+covered an opposite verdict, an incomplete citation, IDs from another
+package, and a changed manifest with identical facts. The documented
+PowerShell example verified the first decisive claim from a partial sweep.
+The local model workflow returned the same package hashes and facts as the
+checker. Submitting its full free-text explanation as a proposal failed.
+[Proposal example](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
+
+The Release console passed 3,111 command checks. The existing disclosure
+harness passed 1,121 checks with the console, including 19 requests to the
+owned loopback provider for its separate transport tests. The evidence
+supports statements about these historical packages. Accuracy of arbitrary
+model prose and the authenticity of the original collector remain unmeasured.
+[Disclosure regression suite](../tools/validate-evidence-disclosure.ps1)
+
+For a separate memory check, a Clang 23 AddressSanitizer build of the
+offline command path matched all 130 Release responses across 42 packages.
+With LLD's identical code folding enabled, the sanitizer flagged a two-byte
+read at the start of a two-byte empty wide string. A standalone two-file
+program using only the standard library reproduced the warning. Relinking
+the same objects with `/OPT:REF /OPT:NOICF` cleared the warning in both
+programs. The 130 comparisons used that setting and also passed on a
+separate build with `/OPT:NOREF /OPT:NOICF`.
+
+To repeat the native claim checks, use the fixture directories from
+[`validate-image-slice.ps1`](../tools/validate-image-slice.ps1) and
+[`validate-irp-binding.ps1`](../tools/validate-irp-binding.ps1) as
+`$slices` and `$irps`. Set `$cli` to the console under test. Add
+`--previous-cli` with the path to the prior console to check its packages.
+
+```powershell
+$publisher = Join-Path $irps 'irp-binding-selftest.exe'
+python -I -B tools/test-disclosure-claims.py --exe $cli --slices $slices --irps $irps --irp-publisher $publisher --efs
+```
+
 ## Local explanations of reviewed evidence
 
 On 2026-12-07 KST, a non-elevated Windows 11 x64 console on build 28000.3501

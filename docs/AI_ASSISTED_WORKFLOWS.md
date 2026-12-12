@@ -164,6 +164,24 @@ truncate on redirection can change a file before the program starts. Keep
 saved previews, requests and generated responses private.
 [Local evidence checks](VALIDATION.md#local-explanations-of-reviewed-evidence)
 
+### Check claims against an image or IRP package
+
+Use `--offline ai investigate <private-package>` to see what the historical
+counts establish. The command works without a model. Its report includes
+the same facts and manifest hashes as the local explanation, so you can
+check that both results refer to the same package.
+
+For example, if a sweep compared half the requested extent and found no
+differences, the report refutes a difference in the compared bytes and leaves
+a match across the whole extent inconclusive. A single difference against a
+qualified reference refutes the whole-extent match even with a gap.
+
+An analyst or model can propose a verdict for a listed claim and cite the
+evidence IDs. `--offline ai check-claims` recomputes every verdict and checks
+the citations. The check covers the submitted structured claims. Free-form
+model output retains its unverified status. Keep proposals and results private.
+[Build and check a proposal](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
+
 ## Investigate
 
 ```text

@@ -88,7 +88,13 @@ bool ParseDisclosureFacts(const std::wstring& json, DisclosureFactsIdentity* ide
 {
     if (!identity || json.size() > 4096) { return false; }
     const auto schema = Field(json, L"schema");
-    if (schema == L"kn.minimized_irp_facts.v1") { return ParseMinimizedIrpFacts(json, identity); }
+    if (schema == L"kn.minimized_irp_facts.v1")
+    {
+        MinimizedIrpFacts irp;
+        if (!ParseMinimizedIrpFacts(json, &irp)) { return false; }
+        *identity = {std::move(irp.Id), DisclosureFamily::Irp, irp.Claims.has_value()};
+        return true;
+    }
     MinimizedImageFacts image;
     if (schema != L"kn.minimized_image_facts.v1" || !ParseMinimizedImageFacts(json, &image)) { return false; }
     *identity = {std::move(image.Id), DisclosureFamily::Image, false};

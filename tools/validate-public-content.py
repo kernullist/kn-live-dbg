@@ -331,15 +331,18 @@ STORE_RETENTION_FIELDS = tuple(frozenset(fields) for fields in (
     ("collection_id", "routine_paths", "exclusive_routine_bytes"), ("routine_named_bytes_before", "routine_named_bytes_after"),
     ("routine_named_byte_target", "exclusive_byte_limit", "catalog_sha256")))
 COLLECTION_RETENTION_CLASSES = ("first_observation", "observation_gap", "unclassified", "routine_only", "empty")
-LOCAL_MODEL_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_request.v1", "kn.offline_evidence_explanation.v1", "kn.offline_inference.v1")
+OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_request.v1", "kn.offline_evidence_explanation.v1",
+                      "kn.offline_inference.v1", "kn.disclosure_investigation.v1", "kn.disclosure_claim_proposal.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
-                      '"worker_sha256"', '"model_claims_verified"', *LOCAL_MODEL_SCHEMAS)
+                      '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"', *OFFLINE_AI_SCHEMAS)
 DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("recorded_claims", "requests_retained", "qualified_replay"), ("original_capture_sha256", "recorded_claim_sha256", "source_semantic_sha256"),
     ("claims_possible", "claims_emitted", "supported", "not_applicable"),
     ("worker_sha256", "model_sha256", "facts_sha256", "prompt"), ("manifest_sha256", "facts_sha256", "model_claims_verified"),
-    ("worker_sha256", "model_sha256", "generated_tokens", "text")))
+    ("worker_sha256", "model_sha256", "generated_tokens", "text"),
+    ("manifest_sha256", "facts_sha256", "claims"), ("manifest_sha256", "facts_sha256", "hypotheses"),
+    ("claim", "proposed_verdict", "result")))
 IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handle|directory_handle|returned_port|created_event|operation_event|checked_event|witness_handle|wait_input)"'
                            r'[ \t]*:[ \t]*"[1-9][0-9]{0,19}(?:"|$)')
 IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
@@ -1018,7 +1021,7 @@ def detached_evidence_line(text: str) -> int | None:
     if any(tag in text for tag in STORE_RETENTION_MARKERS):
         patterns.append((NESTED_EVIDENCE_OBJECT_START, STORE_RETENTION_FIELDS, ()))
     if any(tag in text for tag in DISCLOSURE_MARKERS):
-        patterns.append((NESTED_EVIDENCE_OBJECT_START, DISCLOSURE_FIELDS, LOCAL_MODEL_SCHEMAS))
+        patterns.append((NESTED_EVIDENCE_OBJECT_START, DISCLOSURE_FIELDS, OFFLINE_AI_SCHEMAS))
     if any(tag in text for tag in READY_ORIGIN_MARKERS):
         patterns.append((NESTED_EVIDENCE_OBJECT_START, READY_ORIGIN_FIELDS, ("kn.etl_switches.v5", *ACTIVITY_WAITS_SCHEMAS)))
     if any(tag in text for tag in DISK_IO_MARKERS):
@@ -1218,7 +1221,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                     "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",
                     "kn.evidence_gc_policy.v1", "kn.evidence_gc_policy.v2", "kn.evidence_retirement_policy.v1", "kn.evidence_retirement_policy.v2", "kn.evidence_retirement.v1", "kn.evidence_retirement.v2", "kn.evidence_collection_retention.v1", "kn.evidence_retirement_result.v1", "kn.evidence_gc_operation.v1", "kn.evidence_gc_intent.v1", "kn.evidence_gc_receipt.v1", "kn.evidence_gc_result.v1", "kn.image_retention.v1", "kn.evidence_private_store.v1", "kn.evidence_privacy.v1",
-                    "kn.minimized_image_facts.v1", "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v1", "kn.redaction_manifest.v2", "kn.disclosure_package.v1", "kn.disclosure_review.v1", "kn.disclosure_transfer_intent.v1", "kn.disclosure_transfer_result.v1", *LOCAL_MODEL_SCHEMAS,
+                    "kn.minimized_image_facts.v1", "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v1", "kn.redaction_manifest.v2", "kn.disclosure_package.v1", "kn.disclosure_review.v1", "kn.disclosure_transfer_intent.v1", "kn.disclosure_transfer_result.v1", *OFFLINE_AI_SCHEMAS,
                     "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                     "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",
                     "kn.image_sweep.v1", "kn.image_sweep_replay.v1", "kn.image_sweep_proof.v1", "kn.image_sweep_graph.v1",

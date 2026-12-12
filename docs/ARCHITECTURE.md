@@ -1037,6 +1037,40 @@ can be used again for unchanged inputs. The response includes the validated
 counts and marks the model's interpretation as unverified.
 [Local evidence workflow](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
 
+### Historical package claim policy
+
+`kn.disclosure_claim_policy.v1` evaluates one validated package per invocation.
+The controller loads the same resident private store as local inference. The
+only observations available to the checker are the canonical historical counts
+and qualification flags. The checker stops after three image hypotheses or
+five IRP hypotheses. It issues no new queries or provider requests.
+
+| Claim | Decision from the package |
+| --- | --- |
+| `difference_in_compared_bytes` | Requires a nonempty comparison and a known change count. A positive count supports the claim and zero refutes it. |
+| `recorded_extent_fully_compared` | Requires a nonzero extent. Any excluded, unreadable or unobserved bytes refute full coverage. |
+| `qualified_match_across_recorded_extent` | Requires a qualified reference and a known comparison. A difference refutes the claim. Support requires complete coverage with zero differences. |
+| `supplied_inventory_marked_complete` | Uses the recorded completeness flag for the supplied thread inventory, with both thread counts and replay qualification. |
+| `requests_retained` | Tests whether the capture retained at least one request among the inspected IRPs. |
+| `unstable_observations_recorded` | Tests whether the reported instability count is positive. |
+| `original_claims_omitted` | Tests the original report's omitted count against its possible and emitted counts. |
+| `contradiction_in_emitted_claims` | Tests whether any emitted claim was contradicted. |
+
+Missing prerequisites produce `inconclusive`. A null `recorded_claims` leaves
+both report claims inconclusive. An empty recorded report refutes both. These
+decisions concern the historical package. They establish no continuous
+coverage, collector authentication, malicious intent or request lifetime.
+
+The `kn.disclosure_investigation.v1` report maps each evidence ID to a JSON
+pointer relative to `facts`. The ID is SHA-256 over four UTF-8 strings joined
+by a single LF, with no trailing newline. In order these are
+`kn.disclosure_fact.v1`, the manifest SHA-256, the facts SHA-256 and the
+pointer. Digests use lowercase hexadecimal. The proposal hash covers the
+submitted UTF-8 JSON including any whitespace received over the input pipe.
+The checker compares the submitted verdict and complete ID set with its
+own decision. The report retains the submitted IDs, verdict and result
+for each row. [Command and proposal format](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
+
 ## Replayed image sweep graph
 
 `!kmon graph <sweep.knsweep> /json` projects a successful original-policy replay

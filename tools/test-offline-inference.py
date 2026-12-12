@@ -118,6 +118,11 @@ def exercise_evidence(root, args, exe, worker, env, infer):
         assert result["facts"] == notice["facts"] and result["review_sha256"] == approval
         assert (result["facts_sha256"], result["manifest_sha256"]) == (digest(facts_path), digest(manifest_path))
         assert result["inference"] == ok(infer(request["prompt"].encode())) and result["inference"]["text"]
+        investigation = ok(call(["ai", "investigate", package]))
+        assert all(investigation[key] == result[key] for key in ("facts_sha256", "manifest_sha256", "facts"))
+        assert investigation["all_verified"] is None and investigation["hypotheses"]
+        prose = call(["ai", "check-claims", package], data=canonical(result))
+        assert prose.returncode == 2 and not prose.stdout
         assert {path.name: digest(path) for path in package.iterdir()} == before
         for private in (review, request, result, result["inference"]):
             assert "private-evidence-bundle" in {row["rule"] for row in inspect_public("renamed.txt", canonical(private))}

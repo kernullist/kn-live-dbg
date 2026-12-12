@@ -519,12 +519,16 @@ class PublicContentTests(unittest.TestCase):
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
                 self.assertIn("private-evidence-bundle", {row["rule"] for row in AUDIT.inspect("renamed.txt", raw.encode(encoding))})
 
-    def test_local_model_reviews_and_explanations(self):
+    def test_offline_ai_records(self):
         rows = [dict(schema=s) for s in ("kn.offline_evidence_review.v1", "kn.offline_evidence_request.v1",
-                                         "kn.offline_evidence_explanation.v1", "kn.offline_inference.v1")]
+                                         "kn.offline_evidence_explanation.v1", "kn.offline_inference.v1",
+                                         "kn.disclosure_investigation.v1", "kn.disclosure_claim_proposal.v1")]
         rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
                      dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
-                     dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example")])
+                     dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example"),
+                     dict(manifest_sha256="d", facts_sha256="f", claims=[]),
+                     dict(manifest_sha256="d", facts_sha256="f", hypotheses=[]),
+                     dict(claim="fixture", proposed_verdict="refuted", result="verified")])
         for row in rows:
             for document in (row, dict(outer=[row])):
                 raw = json.dumps(document)

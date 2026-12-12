@@ -42,6 +42,9 @@ both approved digests and a private disclosure directory. `--offline ai explain`
 takes the same arguments followed by the reviewed SHA-256. The result includes
 the original minimized facts alongside the model's advisory text. [Review and run a local explanation](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
 
+Use `--offline ai investigate` and `--offline ai check-claims` to test specific
+claims about the same counts. [Check claims against private package counts](#check-claims-against-private-package-counts)
+
 `KnLiveDbg.exe --mode observe --capabilities --probe --allow-residency` reads
 one known 32-byte range in its own process. The consent flag allows the read
 to affect page residency. The report includes the process generation, the read
@@ -55,6 +58,51 @@ exits 2. A misplaced or repeated selector fails before other launch options
 can run. Controller sessions, capture, evidence-store writes, MCP and remote
 connections all require a separate launch. `collect` and `lab` are reserved
 and currently return `mode_unavailable`.
+
+## Check claims against private package counts
+
+Choose a private package created with `--offline !kmon redact-image` or
+`redact-irp`. The commands reopen the private store and verify its access
+policy, physical identity, manifest and facts. They need neither a model
+nor the original capture. Use a fresh local file outside the package for
+redirected output. Keep both input and output private.
+
+The following PowerShell example submits the first decisive verdict with
+all its evidence IDs. The initial report lists every hypothesis, including
+the missing evidence for inconclusive ones.
+
+```powershell
+$package = Read-Host 'Private disclosure package directory'
+$json = & .\KnLiveDbg.exe --offline ai investigate $package
+if ($LASTEXITCODE -ne 0) { throw 'Package investigation failed' }
+$report = $json | ConvertFrom-Json
+$report.hypotheses | Format-Table claim,verdict,missing_evidence
+$row = $report.hypotheses | Where-Object { $_.verdict -in @('supported', 'refuted') } | Select-Object -First 1
+if ($null -ne $row) {
+    $proposal = [ordered]@{
+        schema = 'kn.disclosure_claim_proposal.v1'
+        policy = $report.policy
+        manifest_sha256 = $report.manifest_sha256
+        facts_sha256 = $report.facts_sha256
+        claims = @(@{ claim = $row.claim; verdict = $row.verdict; evidence_ids = @($row.evidence_ids) })
+    }
+    $proposal | ConvertTo-Json -Compress -Depth 6 | & .\KnLiveDbg.exe --offline ai check-claims $package
+}
+```
+
+Supply 1–8,192 bytes of UTF-8 JSON on standard input. Include one or more
+distinct claims from the selected package. Each verdict must be `supported`
+or `refuted` and cite the exact set of distinct evidence IDs in any order.
+Each ID resolves to a JSON pointer within `facts`. A change to either file
+invalidates the previous IDs. The proposed fields cannot select an input
+path, provider or action.
+
+Exit 0 means the investigation completed or every submitted claim verified.
+The report's `all_verified` field is null when there was no proposal.
+Exit 1 with a report identifies rejected rows in `checks`. Exit 1 without a
+report indicates a package or output guard failure. Exit 2 indicates invalid
+syntax, a malformed proposal or mismatched hashes. Exit 3 indicates a failed
+output write. [Verdict rules](ARCHITECTURE.md#historical-package-claim-policy)
 
 ## Capability reports and evidence commands
 

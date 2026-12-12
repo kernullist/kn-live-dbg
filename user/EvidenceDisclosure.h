@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 struct ImageRecipeReplay;
@@ -26,8 +27,20 @@ struct MinimizedImageFacts
 std::wstring MinimizedImageFactsJson(const MinimizedImageFacts& facts);
 bool ParseMinimizedImageFacts(const std::wstring& json, MinimizedImageFacts* facts);
 bool ProjectImageDisclosure(const ImageRecipeReplay& replay, const std::wstring& id, MinimizedImageFacts* facts);
+struct MinimizedIrpClaimCounts
+{
+    uint64_t Possible = 0, Emitted = 0, Omitted = 0;
+    uint64_t Supported = 0, Contradicted = 0, Unfulfilled = 0, NotApplicable = 0;
+};
+struct MinimizedIrpFacts
+{
+    std::wstring Id;
+    uint64_t Supplied = 0, Visited = 0, Inspected = 0, Requests = 0, Unstable = 0;
+    bool Reference = false, Qualified = false, Complete = false;
+    std::optional<MinimizedIrpClaimCounts> Claims;
+};
 std::wstring ProjectIrpDisclosure(const PendingIrpReplay& replay, const std::wstring& originalReport, const std::wstring& id);
-bool ParseMinimizedIrpFacts(const std::wstring& json, DisclosureFactsIdentity* identity);
+bool ParseMinimizedIrpFacts(const std::wstring& json, MinimizedIrpFacts* facts);
 bool ParseDisclosureFacts(const std::wstring& json, DisclosureFactsIdentity* identity);
 const wchar_t* DisclosureExplanationInstructions(DisclosureFamily family);
 std::wstring DisclosureTextSha256(const std::wstring& text);
@@ -47,6 +60,8 @@ EvidenceDisclosurePackage PrepareIrpDisclosure(const std::wstring& source, const
     bool efs = true, const std::function<void(const wchar_t*)>& observer = {});
 EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root, bool residentOnly = false);
 std::wstring EvidenceDisclosurePackageJson(const EvidenceDisclosurePackage& package);
+// A null proposal lists the policy's hypotheses. An invalid proposal produces no report.
+std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal, bool* allVerified);
 
 // These are private local audit records. A caller must obtain exact operator
 // approval before recording intent, and record intent before invoking transport.
