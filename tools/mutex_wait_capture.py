@@ -261,8 +261,11 @@ def record(args):
             objects.append(dict(slot=i, held_from=api.tick(), create_error=created, native_name=api.object_name(h)))
             handles.append(h)
             os.set_handle_inheritable(h, True)
+        # On Windows a venv redirector has a different PID from the thread
+        # owning the mutex. Bind the process handle and launch digest to the actor.
+        python = sys._base_executable if sys.prefix != sys.base_prefix else sys.executable
         for i in range(2):
-            command = list(map(str, [sys.executable, "-I", "-B", Path(__file__).resolve().with_name("measure-mutex-waits.py"),
+            command = list(map(str, [python, "-I", "-B", Path(__file__).resolve().with_name("measure-mutex-waits.py"),
                                      "--actor", run, i, *handles]))
             if args.scheduler_witness:
                 command.append("--scheduler-witness")

@@ -4330,6 +4330,15 @@ with a second thread's receipt from the private completion port.
 Use `--help` on each action for its required digests. Both commands
 operate offline and leave the original scores intact.
 
+For [cooperating mutex participants](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals),
+`tools/wct-claim-references.py check` inspects the original WCT queries
+and actor journals in each pinned capture. Use `adjudicate` to compare
+with a signed answer roster. The commands need the original capture
+file and its collector digest. They run after both programs exit.
+When recording a new capture from a Windows Python virtual environment,
+the coordinator starts each participant with the base interpreter to
+bind the process handle to the actual mutex owner.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

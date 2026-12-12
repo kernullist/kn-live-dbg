@@ -1304,6 +1304,39 @@ without increasing the source count. Distinct sources with the same run
 identifier lose both sets of labels. This check cannot establish why the
 I/O ended, which wait consumed a signal or whether a model worker ran.
 
+### Checking wait paths against participant records
+
+The [WCT reference reader](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals)
+reads a sealed evaluation and separately pinned cooperative mutex
+captures. The original WCT bytes in each capture must match a registered
+source. When the registration lacks those bytes the corresponding
+question stays unknown. Reused runs, process generations or WCT digests
+cannot supply additional trials.
+
+The existing [acquisition reader](#cooperative-mutex-lifetimes)
+validates the package and reconstructs the actors' call and ownership
+intervals. The reference check reads the original WCT nodes and
+timestamps directly. It does not take the policy's path classification,
+the scenario name or the model response as a label. Both retained
+mutex names must match the run and session, even when only one
+appears in a wait. The observed object must match the peer's retained
+name. Process and thread generations must remain live across the query.
+
+The check leaves one tick of uncertainty across threads. A direct
+observation must lie inside both a completed wait call and the peer's
+ownership. Reciprocal observations also need two blocked endpoints
+and overlapping parallel traversals. Consecutive observations require
+the same pair of attempts, adjacent rounds and the planned pause.
+Only query overlap is measured. These records cannot establish an
+uninterrupted scheduler wait or a permanent deadlock.
+
+The actor reference points to the original acquisition, actor transcript
+digests and relevant rounds. Direction zero belongs to the primary
+thread. Each direct observation gives the actor's attempt and wait
+lines and the peer's acquisition and ownership boundary lines. A
+negative reference cites every round and requires an entire participant
+journal without a peer call.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

@@ -180,7 +180,9 @@ class Actor:
 def start_actor(window=False, *, name=None):
     if name is None:
         name = "Local\\KnWaitPair-" + uuid.uuid4().hex
-    args = [sys.executable, "-I", "-B", str(HERE), "--actor", name]
+    # The actor's PID must match Popen even when this test runs in a Windows venv.
+    python = sys._base_executable if sys.prefix != sys.base_prefix else sys.executable
+    args = [python, "-I", "-B", str(HERE), "--actor", name]
     if window:
         args.append("--window")
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:

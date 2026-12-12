@@ -457,6 +457,13 @@ outcome even if the original label was unknown. A model answer earns
 verified credit only if the original evidence check also passed. A
 cancellation request alone cannot settle how the I/O ended.
 
+For a process wait captured with cooperating mutex owners, [check the
+participant journals](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals).
+A direct path needs the expected mutex and peer inside the recorded
+call and ownership intervals. A silent participant can contradict a
+reciprocal path only when every round also recorded just that root.
+Check `matches_actor` separately from the policy's verification result.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

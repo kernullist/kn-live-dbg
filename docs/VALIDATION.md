@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Participant references for wait paths
+
+On 2026-12-13 KST, development checks ran on Windows 11 x64 build
+28000.3501 with Python 3.12.10 and `cryptography` 50.0.2. The broker,
+workers and GGUF match the [signed execution tests](#signed-local-broker-executions).
+`tools/test-wct-claim-references.py` passed nine tests with `--exe`,
+`--probe`, `--worker`, `--worker-sha256` and `--model`. Both Windows
+PowerShell and PowerShell 7 ran the [three examples](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals)
+and reproduced the exact WCT bytes and signed control verdict.
+
+One run of each controlled scenario produced the following references.
+Which queries overlap depends on scheduling. The tests recompute overlap
+and adjacency from the actual call records and reader clocks.
+
+| Participant behavior | Direct primary path | Overlapping reciprocal paths | Consecutive rounds within one pair of attempts |
+| --- | --- | --- | --- |
+| Only the primary issued a wait | Supported | Refuted | Refuted |
+| Both waited | Supported | Supported | Supported |
+| Primary timed out and retried | Supported | Supported | Supported |
+| Owner exited while holding the mutex | Supported | Unknown | Unknown |
+| Participant interrupted | Unknown | Unknown | Unknown |
+
+The Windows virtual environment initially returned a launcher PID that
+differed from the mutex owner's PID. Launching the base interpreter
+directly fixed capture and two independent controls. The process identity
+checks stayed in place. Ten cooperative mutex tests and ten process wait
+tests passed in that environment. The retry fixture recorded launch
+digests without starting a scheduler trace.
+
+An early check accepted negative references after a retained mutex name
+changed. Changing either slot now withholds all three decisions. Other
+controls covered unrelated objects, missing clock and boot data, gaps
+between attempts, two versus three ticks of query overlap, substituted
+sources and missing or altered signed records.
+
+A local SmolLM2 run chose B on six questions from four captures.
+The two answers that matched the participant evidence concerned a
+one-way wait. The original WCT policy could not establish those negative
+claims. None of the six answers earned verified credit. These questions
+share observations and do not measure general model accuracy. The
+reference depends on the trusted collector, controller and participating
+programs on one host. It covers direct waits on the selected pair of
+mutexes. It cannot establish the cause of a stall or confirm a deadlock.
+
 ## Directory completion references
 
 On 2026-12-13 KST, the development [I/O reference reader](BENCHMARK_CORPUS.md#check-directory-completions)

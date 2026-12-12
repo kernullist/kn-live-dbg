@@ -365,12 +365,14 @@ class MutexWaits(unittest.TestCase):
                 objects.append(dict(slot=i, held_from=api.tick(), create_error=status, native_name=api.object_name(h)))
                 os.set_handle_inheritable(h, True)
                 handles.append(h)
+            python = sys._base_executable if sys.prefix != sys.base_prefix else sys.executable
             for i in range(2):
-                actor, err = stack.enter_context(live.launched([sys.executable, "-I", "-B", MEASURE, "--actor", run, i, *handles],
+                actor, err = stack.enter_context(live.launched([python, "-I", "-B", MEASURE, "--actor", run, i, *handles],
                                                                live.ACTOR_LIMIT, handles))
                 root = json.loads(actor.line())["root"]
                 self.assertEqual(json.loads(actor.line())["result"], 0)
                 process = files.process_identity(actor.proc.pid, process_handle=actor.proc._handle)
+                self.assertEqual((root["pid"], root["process_created"]), (process["pid"], process["process_created"]))
                 actors.append((actor, err, root, process))
             for h in handles:
                 os.set_handle_inheritable(h, False)

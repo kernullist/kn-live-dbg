@@ -1436,6 +1436,10 @@ P15와 P16을 연결하는 `evaluate-claim-cohort.py`는 Windows 대기 객체, 
 
 이벤트만 관측했거나 패킷을 어느 요청에 연결할지 분명하지 않으면 정답은 미상이다. 두 관측은 같은 수집기에서 나온다. 수집기가 성공이나 취소를 보고한 뒤에만 상태값을 읽으므로 임의의 오류나 취소 원인까지 입증할 수 없다. [검증 범위와 결과](VALIDATION.md#directory-completion-references)
 
+두 실험 프로세스가 기록한 뮤텍스 소유 구간과 대기 호출 구간을 [원본 대기 체인과 대조](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals)한다. 보관한 두 객체의 이름과 실행 세대, 부팅과 시계가 일치해야 한다. 두 방향의 조회가 겹쳤는지와 같은 대기 호출 쌍이 연속 회차에 나타났는지를 구분한다. 시간 초과 뒤 새로 시작한 호출을 이전 호출과 이어 붙이지 않는다.
+
+반대쪽 참여자가 대기 호출을 전혀 하지 않았고 모든 회차에서 그 스레드 하나만 정상 조회됐다면 해당 방향의 경로가 관측됐다는 주장을 반박할 수 있다. 중단이나 조회 누락으로 기록이 비면 미상으로 둔다. 참여자 기록과 맞는 답변 수와 기존 증거 검증까지 통과한 답변 수를 따로 집계한다. [실측과 검증 한계](VALIDATION.md#participant-references-for-wait-paths)
+
 `evaluate-corpus.py --corpus`는 제출된 사례와 결과에서 평가 범위, 개발·평가 집합 사이의 표본 중복, 지표의 분모를 검사한다. 이 모드에서 원본 해시와 정답은 제출자의 선언이다. `--archive-corpus`는 보관한 원본 바이트를 검사하고, `--owned-module-run`은 수집 당시의 관측 기록과 대상 프로세스의 수명 기록을 다시 대조한다. [R21] [보관 원본 검증](BENCHMARK_CORPUS.md#retain-and-recover-imported-originals) · [자체 Windows 작업 재생](BENCHMARK_CORPUS.md#replay-an-owned-windows-acquisition)
 
 저장 ETL은 Windows에서 `capture-etl-comparison.py`로 판독기를 실행한 뒤, `evaluate-corpus.py --saved-etl-comparison`으로 원본과 각 판독기의 출력을 재생한다. 두 제품 빌드를 비교할 때는 같은 파일의 등록된 이벤트 건수를 Windows 판독기와 대조한다. 허가된 실표본에서의 탐지 성능에는 별도의 정답과 평가 자료가 필요하다. [두 빌드의 측정과 재생](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)

@@ -511,6 +511,104 @@ the same collector and host. A controller signature binds the retained
 bytes and execution records. It cannot certify the collector or explain
 the cause of cancellation.
 
+## Check wait paths against participant journals
+
+For a [cooperative mutex capture](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes),
+keep the complete capture file alongside the WCT bytes used for the
+model. The two participants record which mutex they held and when they
+entered and returned from each wait. The reference check uses those
+records to test the direct paths in the original Windows Wait Chain
+Traversal (WCT) queries.
+
+### Inspect one captured run
+
+From the repository root, set `$python` to the interpreter, `$file`
+to the private capture and `$pin` and `$readerPin` to the independently
+retained capture and collector SHA-256 values. Use a private console or
+pipes. Both commands below read saved data and never run the collector
+or the model.
+
+```powershell
+$wctTool = 'tools/wct-claim-references.py'
+$study = @('--collector-sha256', $readerPin, '--capture', $file, $pin)
+$reference = & $python -I -B $wctTool check @study | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Participant evidence unavailable' }
+$reference.sources[0].references
+$reference.sources[0].scope_gaps
+```
+
+The reader checks three questions in `kn.wait_process_claim_policy.v1`.
+
+| Question | Independent support |
+| --- | --- |
+| `primary_wait_path_to_selected_peer` | A direct mutex wait within the participant's call and the peer's ownership |
+| `reciprocal_wait_paths_in_overlapping_calls` | Both directions observed with blocked endpoints in overlapping parallel queries |
+| `reciprocal_wait_paths_in_consecutive_rounds` | The same two wait attempts qualify in adjacent rounds with the requested pause |
+
+A participant that never called a peer wait can rule out its direction
+only if all planned rounds have successful root-only observations for
+that participant during its ownership. This can refute both reciprocal
+claims in a one-way run. A missing query, a timeout alone or a failed
+actor cannot establish absence. Unresolved questions remain unknown.
+A new attempt after a timeout cannot extend the preceding pair.
+
+### Register and check signed answers
+
+Use the source digest returned by the check for the original WCT source
+in the claim plan. To prepare one file in a private records directory
+`$records`, choose a new path and extract the original bytes.
+
+```powershell
+$sourcePin = $reference.sources[0].source_sha256
+$sourceFile = Join-Path $records ($sourcePin + '.source')
+$extract = @('extract', '--capture', $file, '--sha256', $pin, '--source', 'wct', '--output', $sourceFile)
+$saved = & $python -I -B tools/measure-mutex-waits.py @extract | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $saved.source_sha256 -ne $sourcePin) { throw 'Different WCT source' }
+```
+
+Use family `wct`, that process policy, `mutex_slot` null and a view
+budget of 16 to cover eight paired rounds. Register each question and
+its original label before dispatch. Keep labels unknown when no
+separate answer was submitted. [Approve and seal the signed trials](#record-signed-local-broker-executions)
+and retain their trust values independently. On the verifier, use the
+same Python environment as signed replay. For several registered WCT
+sources, repeat the `--capture` file and digest pair in `$study` for
+each matching capture. Use one pinned collector, at most 64 captures,
+1 MiB per capture and 12 MiB in total.
+
+```powershell
+$checks = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin,
+            '--challenge', $challenge, '--registration-sha256', $registrationPin,
+            '--package', $snapshot, '--package-sha256', $snapshotPin)
+$comparison = & $python -I -B $wctTool adjudicate @study @checks | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Signed WCT comparison failed' }
+$comparison.matched_wct_sources
+$comparison.adjudicated_claims
+$comparison.questions
+$comparison.execution.scores
+$comparison.actor_scores
+```
+
+`matched_wct_sources` counts byte matches across distinct registered WCT
+sources. `adjudicated_claims` covers all registered questions, including
+other families and missing observations. `fully_adjudicated_captures`
+counts supplied captures that answer all three questions. Signed
+comparison checks only the questions in the signed roster.
+
+Read `actor_reference` alongside `submitted_conflict` and `native_conflict`.
+The latter is null when the original policy could not decide or the
+participant evidence is inconclusive. An answer can match the actors
+and still lack original verification. Only answers passing both checks
+count in `verified_over_registered`. The original report remains in
+`execution`. Two configurations also receive `paired_actor_correct`.
+
+Exit 0 means complete coverage with no unresolved comparison or
+conflict for the requested check. Exit 1 preserves gaps, unresolved
+comparisons and disagreements. Exit 2 means invalid or unavailable
+input. Exit 3 means output failure. Keep the reports private.
+The collector and actors share a host. Neither the file digests nor
+a controller signature can attest to that host or prove a deadlock.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the
