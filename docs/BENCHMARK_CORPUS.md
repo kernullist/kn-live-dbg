@@ -174,6 +174,140 @@ when the checker rejects it. Inspect `verified_correct_yield` and the
 individual [replay results](VALIDATION.md#recorded-model-choice-evaluation)
 before interpreting raw agreement.
 
+## Record signed local broker executions
+
+Use `tools/record-claim-cohort.py` on Windows when a reviewer needs to
+check which broker processed a question. It uses the same
+[plan and labels](#register-questions-before-inference) and
+[scoring rules](#read-the-denominators) as the recorded-answer evaluator.
+Use a dedicated controller with a private Ed25519 signing key. Reserve
+a new challenge for each registration. The verifier must obtain both
+the plan digest and the SHA-256 of the controller's 32 raw public-key
+bytes independently.
+
+Start with the preceding manual event example **after** writing its
+plan and copying the journal, **before** asking the model. The records
+folder supplies only the files named `<source_sha256>.source`. The
+controller ignores other names. A missing original becomes a permanent
+gap in this registration. A present file must match its expected digest.
+The selected trial uses the registered bytes even if the original files
+are gone.
+
+Use the Python environment for the
+[Windows event reader](#capture-and-verify-a-windows-event-reader-run)
+with `cryptography==50.0.2`. Set `$python` to its interpreter.
+Use a dedicated, access-controlled, unencrypted Ed25519 PKCS#8 PEM
+file at `$signingKey`, outside the source, program and store directories.
+Keep the key on the controller. Set `$controllerPin` to the independently
+approved public-key digest and `$challenge` to the verifier's new
+32-byte random challenge. All digests and the challenge use lowercase
+hex. Keep the private store and snapshots on a local fixed volume.
+
+```powershell
+$tool = 'tools/record-claim-cohort.py'
+$store = Join-Path $work 'controller'
+$snapshot = Join-Path $work 'trial.knclaims'
+$trust = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin, '--challenge', $challenge)
+$local = @('--store', $store)
+$sign = @('--signing-key', $signingKey)
+$registration = & $python -I -B $tool register @trust @local @sign --plan $plan --sources $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Registration unavailable' }
+$registration
+```
+
+Check the number of questions, arms and missing originals. Save
+`registration_sha256` with the verifier before proceeding. If the
+registration reply was lost, `status` can recover the digest under the
+same plan, public key, user and challenge. The status report includes every
+registered question, including those with no recorded answer.
+
+### Approve a single registered trial
+
+Set `$registrationPin` to the digest accepted by the verifier. Supply
+the broker and model paths explicitly. The selected arm fixes the
+three approved hashes. A preview never asks the model a question.
+
+```powershell
+$registered = @('--registration-sha256', $registrationPin)
+$trial = @('--case', '1', '--arm', '1', '--exe', $exe, '--model', $modelPath)
+$offer = & $python -I -B $tool preview @trust @local @registered @trial | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No executable offer' }
+$offer | ConvertTo-Json -Depth 16
+```
+
+Check the registration, question, source identity, observation budget,
+artifacts and proposed witnesses. Only after approving this exact
+offer, pass the outer `approval_sha256`. The approval is specific to
+one registration, question and arm.
+
+```powershell
+$reply = & $python -I -B $tool run @trust @local @registered @trial @sign --approve $offer.approval_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Check status before taking further action' }
+$reply.execution
+$reply.assessment.outcome
+```
+
+A private admission file reserves the slot before broker launch.
+A second run for the same slot is refused. The store serializes calls
+and snapshots. A busy store can be inspected after the active operation
+ends. If the reply was lost, use the following read command. Never
+delete or replace a reservation to retry a question.
+
+```powershell
+$status = & $python -I -B $tool status @trust @local | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Status unavailable' }
+$status.registration_sha256
+$status.questions[0].attempts[0].execution
+```
+
+`not_recorded` means no admission was found. `unknown` means there was
+an admission but no signed return. Neither one establishes whether a
+broker ran. A failed launch, unusable reply or timeout earns no credit.
+`answered` includes abstentions and answers rejected by the evidence
+checker. Keep every attempt when assessing a new registration.
+
+### Verify a signed snapshot
+
+Seal a snapshot to a new file outside the store. This operation can
+include unknown outcomes and unfilled slots. It leaves the store open
+for other registered questions. Each snapshot has its own digest.
+
+```powershell
+$sealed = & $python -I -B $tool seal @trust @local @registered @sign --package $snapshot | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Snapshot unavailable' }
+$sealed.package_sha256
+$sealed.confirmed_brokers
+```
+
+Use the independently retained `$snapshotPin`, `$registrationPin` and
+`$trust` values for replay. It needs the snapshot and matching tools.
+The signing key, source directory, live targets, store and broker are
+all unnecessary on the verifier.
+
+```powershell
+$replay = & $python -I -B $tool replay @trust @registered --package $snapshot --package-sha256 $snapshotPin | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Invalid or unavailable snapshot' }
+$replay.confirmed_brokers
+$replay.scores
+```
+
+Exit 1 records gaps in registration, a deferred preview, a run without
+a fully verified answer or an incomplete evaluation. Exit 0 indicates
+success for that operation. A complete evaluation may contain incorrect
+answers. Exit 2 indicates invalid or unavailable input or operation.
+Exit 3 indicates an output failure. Keep stdout and stderr on private
+pipes or a console. An output failure can occur after publication.
+
+`execution_authenticated` covers the controller's signed evidence of a
+matched **broker** process and lifetime for every slot. Inspect
+`confirmed_brokers` for partial coverage. This is separate from the
+model's answer, verification of the cited evidence and the accuracy
+of the reference. The controller pins worker and model bytes but has
+no independent receipt from the worker. These checks assume a trusted
+controller, key custody and preservation of the store. They cannot
+detect a dishonest signer, a rollback before sealing or a false label.
+[Recording checks and limits](VALIDATION.md#signed-local-broker-executions)
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

@@ -1424,6 +1424,10 @@ P15와 P16을 연결하는 `evaluate-claim-cohort.py`는 Windows 대기 객체, 
 
 한 원본에서 여러 질문을 평가해도 원본 보존율에서는 한 번만 센다. 정답이 알려진 전체 질문에서 맞힌 비율과 그중 원본 증거로도 확인한 비율은 같은 분모를 쓴다. 미응답, 기권, 예산 초과, 누락은 성공으로 세지 않는다. 정답 미상은 따로 세고, 등록 정답과 증거 판정이 충돌하면 양쪽을 모두 표시한다. 모델의 실제 실행 여부와 등록 시점, 정답의 진위는 추가 증거가 필요하다. [소유한 시험 환경의 검증 범위](VALIDATION.md#recorded-model-choice-evaluation)
 
+[서명된 실행 기록](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)을 쓰면 컨트롤러가 검증자의 챌린지, 계획, 원본을 묶어 등록하고 질문과 구성별로 승인을 기록한다. 브로커를 시작하기 전에 실행 슬롯을 예약한다. 응답을 잃으면 같은 슬롯으로 다시 실행하지 않고 서명된 반환 기록이 있는지 확인한다. 반환 기록이 없으면 결과를 미상으로 남긴다.
+
+재생 시에는 등록과 승인, 브로커 프로세스의 생성·종료 시각, 표준 출력 원문, 판정 해시를 대조한다. 같은 프로세스 세대를 여러 실행으로 중복 계산할 수 없다. 이 경로는 컨트롤러와 서명 키를 신뢰한다. 작업자 내부의 실제 추론, 등록 정답의 진위, 보관 전 기록 삭제 여부는 별도 증거가 필요하다. [검증 범위와 한계](VALIDATION.md#signed-local-broker-executions)
+
 `evaluate-corpus.py --corpus`는 제출된 사례와 결과에서 평가 범위, 개발·평가 집합 사이의 표본 중복, 지표의 분모를 검사한다. 이 모드에서 원본 해시와 정답은 제출자의 선언이다. `--archive-corpus`는 보관한 원본 바이트를 검사하고, `--owned-module-run`은 수집 당시의 관측 기록과 대상 프로세스의 수명 기록을 다시 대조한다. [R21] [보관 원본 검증](BENCHMARK_CORPUS.md#retain-and-recover-imported-originals) · [자체 Windows 작업 재생](BENCHMARK_CORPUS.md#replay-an-owned-windows-acquisition)
 
 저장 ETL은 Windows에서 `capture-etl-comparison.py`로 판독기를 실행한 뒤, `evaluate-corpus.py --saved-etl-comparison`으로 원본과 각 판독기의 출력을 재생한다. 두 제품 빌드를 비교할 때는 같은 파일의 등록된 이벤트 건수를 Windows 판독기와 대조한다. 허가된 실표본에서의 탐지 성능에는 별도의 정답과 평가 자료가 필요하다. [두 빌드의 측정과 재생](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)

@@ -1195,6 +1195,42 @@ cannot authenticate execution, establish that no attempts were omitted
 before registration or prove that the reference is correct.
 [Validation and limits](VALIDATION.md#recorded-model-choice-evaluation)
 
+### Controller evidence for local broker calls
+
+The [signed path](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)
+stores a predeclared cohort under the controller's Windows user identity.
+A verifier pins the plan, a dedicated Ed25519 public key, a fresh
+challenge and the registration digest. The registration contains the
+original bytes and file identities, including explicit gaps. Every
+signed envelope covers its schema name, a zero byte and the compact
+ASCII JSON body with a final LF. The admission binds the registration,
+one-based case and arm, reviewed proposal and outer approval digest.
+
+A temporary exclusive file serializes the store. The controller
+publishes each private record by flushing and checking the bytes
+through an exclusive handle and renaming without replacement. It
+reopens the record and holds it until the command exits. The admission
+must survive this round trip before dispatch. The normal broker path
+still checks the running image before passing the minimized prompt.
+It checks both the watchdog signal and the 90-second monotonic deadline
+before starting the pipe write. A timeout cannot retract bytes already
+in flight. Late responses receive no credit.
+An interrupted call leaves its slot occupied. No read path retries it.
+
+Each signed return binds its admission, broker observations, bounded
+standard output and the digest of the assessment when one could be
+made. The reader verifies the entire chain, rebuilds the offer against
+the registered original and hashes a fresh assessment. A repeated
+broker PID and creation time cannot count as a second trial. A valid
+process lifetime can accompany a failed result. The report distinguishes
+those cases from an absent return and an unanswered question.
+
+A separately signed snapshot fixes all slots, including gaps, at
+publication. Retain its digest independently. The trust boundary is
+the controller's account and signing key. A locally writable store
+cannot prove its own continuity against rollback by its owner.
+[Validation](VALIDATION.md#signed-local-broker-executions)
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

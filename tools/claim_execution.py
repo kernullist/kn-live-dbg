@@ -1,0 +1,241 @@
+"""Controller-signed registration, broker receipts and independent claim replay."""
+import base64
+import re
+
+import claim_cohort as cohort
+from owned_module_benchmark import check, decimal, encoded, fields, identity, sha, uint
+from saved_etl_comparison import digest
+
+FAMILY = "kn.claim_execution"
+REGISTRATION = FAMILY + "_registration.v1"
+ADMISSION = FAMILY + "_admission.v1"
+RETURN = FAMILY + "_return.v1"
+PACKAGE = FAMILY + "_package.v1"
+REGISTER_LIMIT = 17 << 20
+SLOT_LIMIT = 64 << 10
+PACKAGE_LIMIT = 34 << 20
+
+
+def decode(raw, limit):
+    check(0 < len(raw) <= limit and raw.count(b"{") + raw.count(b"[") < 100000 and
+          raw.count(b",") < 500000, "record outside budget")
+    value = cohort.decode(raw)
+    check(encoded(value) == raw, "noncanonical signed record")
+    return value
+
+
+def signed(key, schema, body):
+    signature = key.sign(schema.encode("ascii") + b"\0" + encoded(body))
+    return dict(schema=schema, public_key=key.public_key().public_bytes_raw().hex(),
+                signature=signature.hex(), body=body)
+
+
+def verify(envelope, schema, key_pin):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    fields(envelope, "schema public_key signature body", "signed receipt")
+    check(envelope["schema"] == schema and re.fullmatch("[0-9a-f]{64}", envelope["public_key"]) and
+          re.fullmatch("[0-9a-f]{128}", envelope["signature"]), "invalid signature fields")
+    public = bytes.fromhex(envelope["public_key"])
+    check(sha(public) == key_pin, "unexpected controller")
+    message = schema.encode("ascii") + b"\0" + encoded(envelope["body"])
+    try:
+        Ed25519PublicKey.from_public_bytes(public).verify(bytes.fromhex(envelope["signature"]), message)
+    except InvalidSignature:
+        raise ValueError("invalid controller signature") from None
+    return envelope["body"]
+
+
+def unbase(value, limit):
+    raw = base64.b64decode(value, validate=True)
+    check(len(raw) <= limit and base64.b64encode(raw).decode("ascii") == value, "invalid retained bytes")
+    return raw
+
+
+class Registration:
+    """Every trial is tied to one signed plan and the same frozen originals."""
+    def __init__(self, envelope, args, binding=None):
+        raw = encoded(envelope)
+        self.pin = sha(raw)
+        check(len(raw) <= REGISTER_LIMIT and args.registration_sha256 in (None, self.pin), "registration changed")
+        self.envelope = envelope
+        self.controller = args.controller_sha256
+        body = verify(envelope, REGISTRATION, self.controller)
+        fields(body, "scope challenge plan_base64 originals", "registration")
+        scope = body["scope"]
+        fields(scope, "store_sha256 principal_sha256 encrypted", "store")
+        digest(scope["store_sha256"])
+        self.principal = digest(scope["principal_sha256"])
+        check(type(scope["encrypted"]) is bool and (binding is None or scope == binding), "wrong private store")
+        check(body["challenge"] == args.challenge, "wrong challenge")
+        self.plan_pin = args.plan_sha256
+        self.plan = cohort.validate_plan(unbase(body["plan_base64"], cohort.PLAN_LIMIT), self.plan_pin)
+        self.cases, self.arms = self.plan["cases"], self.plan["arms"]
+        expected = {c["source_sha256"]: c["family"] for c in self.cases}
+        originals = body["originals"]
+        check(type(originals) is dict and originals.keys() == expected.keys(), "original roster changed")
+        self.originals = {}
+        self.files = {}
+        total = 0
+        for pin, family in expected.items():
+            item = originals[pin]
+            if item is None:
+                self.originals[pin] = None
+                continue
+            fields(item, "file original_base64", "original")
+            limit = cohort.LIMITS[family]
+            data = unbase(item["original_base64"], limit)
+            info = cohort.file_identity(item["file"], limit)
+            total += len(data)
+            check(total <= cohort.DATA_LIMIT and sha(data) == pin and info == item["file"] and
+                  len(data) == info["file_bytes"], "original differs from registration")
+            self.originals[pin], self.files[pin] = data, info
+
+    def slots(self):
+        for i in range(1, len(self.cases) + 1):
+            for j in range(1, len(self.arms) + 1):
+                yield i, j
+
+    def offer(self, i, j, artifacts):
+        case = self.cases[i-1]
+        pin = case["source_sha256"]
+        data = self.originals[pin]
+        check(data is not None, "registered original missing")
+        kind = "capture" if case["family"] == "wct" else "journal"
+        source = dict(kind=kind, principal_sha256=self.principal, file=self.files[pin], **{kind + "_sha256": pin})
+        review, reason = cohort.propose(case, data, source, artifacts)
+        if reason is not None:
+            return None, reason
+        offer = dict(schema=FAMILY + "_offer.v1", registration_sha256=self.pin, case=i, arm=j, review=review)
+        return dict(offer=offer, approval_sha256=sha(encoded(offer))), None
+
+    def replay_admission(self, i, j, envelope):
+        approval = verify(envelope, ADMISSION, self.controller)
+        request = approval["offer"]["review"]["request"]
+        artifacts = {}
+        for name, mib in (("exe", 512), ("worker", 64), ("model", 512)):
+            info = cohort.file_identity(request["artifacts"][name], mib << 20)
+            artifacts[name] = dict(sha256=self.arms[j-1][name + "_sha256"], **info)
+        expected, reason = self.offer(i, j, artifacts)
+        check(reason is None and encoded(expected) == encoded(approval), "admission differs from registered question")
+        return expected["offer"]["review"]
+
+    def assessment(self, i, review, response):
+        case = self.cases[i-1]
+        policy = cohort.POLICIES[case["family"]]
+        return policy.assess(review, self.originals[case["source_sha256"]], response)
+
+    def check_return(self, i, review, admission_pin, returned, generations):
+        result = verify(returned, RETURN, self.controller)
+        fields(result, "admission_sha256 process assessment_sha256", "return")
+        check(result["admission_sha256"] == admission_pin, "wrong admission")
+        process = result["process"]
+        confirmed, raw = check_process(process, generations)
+        assessment = None
+        if raw is not None:
+            try:
+                assessment = self.assessment(i, review, cohort.decode(raw))
+            except cohort.INVALID:
+                pass  # A malformed response is still an observed attempt.
+        expected = sha(encoded(assessment)) if assessment is not None else None
+        check(expected == result["assessment_sha256"], "assessment differs from the broker response")
+        state = "answered" if assessment is not None else process["state"]
+        if state == "exited":
+            state = "invalid_response" if raw is not None else "unavailable"
+        summary = process.copy()
+        if "stdout_hex" in summary:
+            output = bytes.fromhex(summary.pop("stdout_hex"))
+            summary.update(stdout_bytes=len(output), stdout_sha256=sha(output))
+        return dict(state=state, admission_sha256=admission_pin, return_sha256=sha(encoded(returned)),
+                    broker_confirmed=confirmed, process=summary), assessment
+
+    def replay(self, slots, package_pin=None):
+        check(type(slots) is list and len(slots) == len(self.cases) * len(self.arms), "missing trial slots")
+        records = {key + ".source": value for key, value in self.originals.items()}
+        proofs, generations = [], set()
+        for (i, j), row in zip(self.slots(), slots, strict=True):
+            fields(row, "admission returned", "trial slot")
+            admission, returned = row["admission"], row["returned"]
+            preview = result = None
+            if admission is None:
+                check(returned is None, "return without admission")
+                proof = dict(state="not_recorded", broker_confirmed=False)
+            else:
+                check(len(encoded(admission)) <= SLOT_LIMIT, "admission too large")
+                review = self.replay_admission(i, j, admission)
+                preview = encoded(review)
+                pin = sha(encoded(admission))
+                if returned is None:
+                    proof = dict(state="unknown", admission_sha256=pin, broker_confirmed=False)
+                else:
+                    check(len(encoded(returned)) <= SLOT_LIMIT, "return too large")
+                    proof, assessment = self.check_return(i, review, pin, returned, generations)
+                    if assessment is not None:
+                        result = encoded(assessment)
+                    else:
+                        family = cohort.POLICIES[self.cases[i-1]["family"]].FAMILY
+                        result = encoded(dict(schema=family + "_error.v1", outcome="unavailable"))
+            records[f"{i}-{j}.preview"] = preview
+            records[f"{i}-{j}.result"] = result
+            proofs.append(proof)
+        report, status = cohort.summarize(self.plan, records, self.plan_pin, package_pin)
+        trials = [trial for row in report["questions"] for trial in row["attempts"]]
+        for proof, trial in zip(proofs, trials, strict=True):
+            check((proof["state"] == "answered") == (trial["choice"] is not None), "inconsistent assessment")
+            trial["execution"] = proof
+        count = sum(p["broker_confirmed"] for p in proofs)
+        report.update(schema=FAMILY + "_report.v1", registration_sha256=self.pin, controller_sha256=self.controller,
+                      challenge=self.envelope["body"]["challenge"], execution_scope="local_broker",
+                      execution_authenticated=count == len(proofs), worker_execution_authenticated=False,
+                      confirmed_brokers=cohort.fraction(count, len(proofs)))
+        return report, status
+
+
+def check_process(process, generations):
+    state = process["state"]
+    decimal(process["elapsed_ns"])
+    if state == "launch_error":
+        fields(process, "state elapsed_ns os_error", "failed launch")
+        check(uint(process["os_error"], 0xffffffff), "missing launch error")
+        return False, None
+    fields(process, "state elapsed_ns exit_code image_binding process_times prompt_delivered stdout_hex", "broker")
+    check(state in ("exited", "failed", "timeout") and type(process["prompt_delivered"]) is bool and
+          re.fullmatch("(?:[0-9a-f]{2}){0,4097}", process["stdout_hex"]), "invalid broker state")
+    code = uint(process["exit_code"], 0xffffffff)
+    raw = bytes.fromhex(process["stdout_hex"])
+    binding = process["image_binding"]
+    matched = False
+    if binding is not None:
+        fields(binding, "status win32_status", "broker image")
+        error = uint(binding["win32_status"], 0xffffffff)
+        check(binding["status"] in ("matched", "different_path", "unavailable") and
+              (binding["status"] == "unavailable" or error == 0), "invalid broker binding")
+        matched = binding["status"] == "matched"
+    delivered = process["prompt_delivered"]
+    check((not delivered or matched) and (not raw or delivered), "prompt or response before binding")
+    check(state != "exited" or 0 < len(raw) <= 4096, "incomplete broker return")
+    times = process["process_times"]
+    fields(times, "pid win32 created_100ns exited_100ns kernel_100ns user_100ns", "broker times")
+    check(uint(times["pid"], 0xffffffff) > 4, "invalid broker PID")
+    if uint(times["win32"], 0xffffffff):
+        check(all(value is None for key, value in times.items() if key.endswith("_100ns")), "unavailable clock")
+        return False, None
+    generation = identity([times["pid"], times["created_100ns"]])
+    check(generation not in generations, "repeated broker generation")
+    generations.add(generation)
+    exited = decimal(times["exited_100ns"])
+    decimal(times["kernel_100ns"])
+    decimal(times["user_100ns"])
+    if not exited:
+        return False, None
+    check(exited >= decimal(times["created_100ns"]), "unordered broker lifetime")
+    return matched, raw if state == "exited" and code == 0 and len(raw) <= 4096 else None
+
+
+def replay_package(raw, args):
+    envelope = decode(raw, PACKAGE_LIMIT)
+    body = verify(envelope, PACKAGE, args.controller_sha256)
+    fields(body, "registration trials", "snapshot")
+    registration = Registration(body["registration"], args)
+    return registration.replay(body["trials"], sha(raw))

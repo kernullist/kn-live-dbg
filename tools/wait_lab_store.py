@@ -49,7 +49,7 @@ def owner_sid():
         checked(close(token))
 
 
-def open_store(files, stack, root, initialize):
+def open_store(files, stack, root, initialize, *, share_directory_writes=False):
     files.parents(stack, root.parent, set())
     check(root != root.parent, "dedicated directory required")
     policy = dict(owner_sid=owner_sid(), efs_required=False)
@@ -58,7 +58,7 @@ def open_store(files, stack, root, initialize):
             create = api(K, "CreateDirectoryW", w.BOOL, w.LPCWSTR, P)
             security = SecurityAttributes(c.sizeof(SecurityAttributes), descriptor, False)
             checked(create(str(root), c.byref(security)))
-        stack.enter_context(files.hold(root, directory=True, share_directory_writes=False))
+        stack.enter_context(files.hold(root, directory=True, share_directory_writes=share_directory_writes))
         # READ_CONTROL plus attributes, with no delete sharing. Inspect the
         # directory itself, including when the caller supplied another name.
         handle = files.create(str(root), 0x20080, 3, None, 3, 0x02200000, None)

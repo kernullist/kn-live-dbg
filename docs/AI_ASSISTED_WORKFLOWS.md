@@ -437,6 +437,13 @@ agreement with the labels alongside verification against the original
 evidence. Check disagreements and missing results before comparing
 scores. A verified answer only covers the recorded question.
 
+For a reviewer who also needs to check the broker process, start with
+a [signed registration](BENCHMARK_CORPUS.md#record-signed-local-broker-executions).
+Approve the [outer offer for one slot](BENCHMARK_CORPUS.md#approve-a-single-registered-trial).
+After a lost reply, use `status` to inspect the slot. An admission
+without a signed return is an unknown outcome and stays in the
+denominator.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

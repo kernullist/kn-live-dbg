@@ -4301,6 +4301,17 @@ and the package digest after the target exits. The report gives
 even when individual attempts are missing. Neither command grants
 approval or performs inference.
 
+### Record a local broker execution
+
+Use [signed broker recording](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)
+to register a frozen cohort before execution. On Windows,
+`tools/record-claim-cohort.py` accepts `register`, `preview`, `run`,
+`status`, `seal` and `replay`. Each action has its own `--help`.
+The controller admits one approved question per slot. Use `status` after
+an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-signed-snapshot)
+on the reviewing system. The report identifies the broker separately
+from the worker and the supplied reference labels.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

@@ -1,0 +1,243 @@
+"""Register, approve, record and replay individual local broker calls on Windows."""
+import base64
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claim_cohort as cohort
+import claim_execution as proof
+import reviewed_claim_model as model
+from owned_module_benchmark import check, encoded, sha
+from saved_etl_comparison import digest, local_path
+from wait_lab_store import open_store
+from windows_private_archive import private_archive_stream, publish_archive, verify_pending_file
+
+
+OPTIONS = {
+    "plan-sha256": "independent SHA-256 of the v1 cohort plan",
+    "controller-sha256": "approved SHA-256 of the controller's raw Ed25519 public key",
+    "challenge": "fresh 32-byte verifier challenge in lowercase hex",
+    "store": "private trial directory, new for register",
+    "plan": "private v1 claim cohort plan",
+    "sources": "directory of original <sha256>.source files",
+    "signing-key": "private controller Ed25519 PEM file",
+    "registration-sha256": "approved signed registration digest",
+    "case": "one-based question number",
+    "arm": "one-based configuration number",
+    "exe": "trusted broker beside KnOfflineModel.exe",
+    "model": "approved local GGUF file",
+    "approve": "exact approval_sha256 from preview",
+    "package": "new snapshot for seal or retained snapshot for replay",
+    "package-sha256": "independently retained snapshot digest",
+}
+SELECT = "store registration_sha256 case arm exe model"
+ACTIONS = {
+    "register": "store plan sources signing_key",
+    "preview": SELECT,
+    "run": SELECT + " approve signing_key",
+    "status": "store",
+    "seal": "store registration_sha256 signing_key package",
+    "replay": "registration_sha256 package package_sha256",
+}
+
+
+def arguments():
+    parser = model.Parser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name, options in ACTIONS.items():
+        sub = actions.add_parser(name, allow_abbrev=False)
+        for key in ("plan_sha256", "controller_sha256", "challenge", *options.split()):
+            flag = key.replace("_", "-")
+            sub.add_argument("--" + flag, action="append", required=True, help=OPTIONS[flag])
+    args = parser.parse_args()
+    for key, values in vars(args).items():
+        if key == "action":
+            continue
+        check(len(values) == 1, "duplicate argument")
+        value = values[0]
+        if key.endswith("_sha256") or key in ("approve", "challenge"):
+            digest(value)
+        setattr(args, key, value)
+    if not hasattr(args, "registration_sha256"):
+        args.registration_sha256 = None
+    return args
+
+
+class Store:
+    def __init__(self, inputs, args):
+        self.inputs = inputs
+        self.root = local_path(args.store)
+        # Keep every ancestor pinned, allow publication by no-replace rename,
+        # and serialize dispatch and snapshots using a temporary exclusive file.
+        self.protection, self.scope = open_store(inputs.files, inputs.stack, self.root, args.action == "register",
+                                                 share_directory_writes=True)
+        inputs.held.add(self.root)
+        lease = private_archive_stream(inputs.files, self.root / "active.knclaims", self.protection, temporary=True)
+        inputs.stack.enter_context(lease)
+
+    def path(self, name):
+        return self.root / (name + ".knclaims")
+
+    def read(self, path, limit):
+        stream, _ = self.inputs.open(path, limit)
+        verify_pending_file(self.inputs.files, stream, self.protection)
+        return proof.decode(stream.read(limit + 1), limit)
+
+    def publish(self, path, envelope, limit):
+        data = encoded(envelope)
+        check(len(data) <= limit, "oversized record")
+
+        def write(out):
+            check(out.write(data) == len(data), "short receipt write")
+            return dict(archive_sha256=sha(data))
+
+        publish_archive(path, self.inputs.files, self.protection, write)
+        check(encoded(self.read(path, limit)) == data, "receipt changed")
+        return data
+
+    def trials(self, registration):
+        rows = []
+        for i, j in registration.slots():
+            row = {}
+            for phase in ("admission", "returned"):
+                path = self.path(f"{i}-{j}.{phase}")
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    row[phase] = None
+                else:
+                    row[phase] = self.read(path, proof.SLOT_LIMIT)
+            rows.append(row)
+        return rows
+
+
+def register(inputs, args, key, key_file):
+    plan_raw = cohort.read_file(inputs, local_path(args.plan), cohort.PLAN_LIMIT)
+    plan = cohort.validate_plan(plan_raw, args.plan_sha256)
+    folder = local_path(args.sources)
+    inputs.files.parents(inputs.stack, folder, inputs.held, share_directory_writes=False)
+    originals = {}
+    total = 0
+    for case in plan["cases"]:
+        pin = case["source_sha256"]
+        if pin in originals:
+            continue
+        path = folder / (pin + ".source")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            originals[pin] = None
+            continue
+        stream, info = inputs.open(path, cohort.LIMITS[case["family"]])
+        check(inputs.files.file_key(stream) != inputs.files.file_key(key_file), "signing key aliases an original")
+        data = stream.read(info["file_bytes"] + 1)
+        total += len(data)
+        check(total <= cohort.DATA_LIMIT and len(data) == info["file_bytes"] and sha(data) == pin, "original mismatch")
+        originals[pin] = dict(file=info, original_base64=base64.b64encode(data).decode("ascii"))
+    store = Store(inputs, args)
+    body = dict(scope=store.scope, challenge=args.challenge, plan_base64=base64.b64encode(plan_raw).decode("ascii"),
+                originals=originals)
+    envelope = proof.signed(key, proof.REGISTRATION, body)
+    registration = proof.Registration(envelope, args, store.scope)
+    store.publish(store.path("registration"), envelope, proof.REGISTER_LIMIT)
+    missing = sum(item is None for item in originals.values())
+    return dict(schema=proof.FAMILY + "_registered.v1", registration_sha256=registration.pin,
+                questions=len(plan["cases"]), arms=len(plan["arms"]), missing_originals=missing), int(bool(missing))
+
+
+def available(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def trial(store, registration, args, key):
+    i = model.number(args.case, len(registration.cases), 2)
+    j = model.number(args.arm, len(registration.arms), 1)
+    check(i and j, "invalid trial number")
+    admitted = store.path(f"{i}-{j}.admission")
+    returned = store.path(f"{i}-{j}.returned")
+    check(available(admitted) and available(returned), "already reserved")
+    inputs = store.inputs
+    artifacts = inputs.artifacts(SimpleNamespace(exe=args.exe, model=args.model, **registration.arms[j-1]))
+    approval, reason = registration.offer(i, j, artifacts)
+    if reason is not None:
+        return dict(schema=proof.FAMILY + "_deferred.v1", reason=reason, model_calls=0), 1
+    if args.action == "preview":
+        return dict(schema=proof.FAMILY + "_review.v1", **approval), 0
+    check(args.approve == approval["approval_sha256"], "different offer")
+    admission = proof.signed(key, proof.ADMISSION, approval)
+    review = registration.replay_admission(i, j, admission)
+    admission_pin = sha(store.publish(admitted, admission, proof.SLOT_LIMIT))
+    # From this point even a lost reply leaves the slot occupied.
+    process = {}
+    try:
+        inputs.ask(review["request"], receipt=process)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        if not process:
+            raise
+    _, raw = proof.check_process(process, set())
+    assessment_pin = None
+    if raw is not None:
+        try:
+            assessment_pin = sha(encoded(registration.assessment(i, review, cohort.decode(raw))))
+        except cohort.INVALID:
+            pass
+    body = dict(admission_sha256=admission_pin, process=process, assessment_sha256=assessment_pin)
+    receipt = proof.signed(key, proof.RETURN, body)
+    execution, assessment = registration.check_return(i, review, admission_pin, receipt, set())
+    store.publish(returned, receipt, proof.SLOT_LIMIT)
+    verified = assessment is not None and assessment["model_claims_verified"]
+    return dict(schema=proof.FAMILY + "_result.v1", registration_sha256=registration.pin,
+                case=i, arm=j, execution=execution, assessment=assessment), int(not verified)
+
+
+def execute(stack):
+    args = arguments()
+    try:
+        from file_read_scope import signing_key
+    except ImportError:
+        raise ValueError("controller signature support unavailable") from None
+
+    inputs = model.Inputs(stack)
+    if args.action == "replay":
+        raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
+        check(sha(raw) == args.package_sha256, "package digest mismatch")
+        return proof.replay_package(raw, args)
+    if args.action == "seal":
+        path = local_path(args.package)
+        inputs.files.parents(stack, path.parent, inputs.held)
+    key = None
+    if hasattr(args, "signing_key"):
+        stream, _ = inputs.open(local_path(args.signing_key), 8192)
+        key = signing_key(stream)
+        check(sha(key.public_key().public_bytes_raw()) == args.controller_sha256, "wrong controller")
+    if args.action == "register":
+        return register(inputs, args, key, stream)
+
+    store = Store(inputs, args)
+    envelope = store.read(store.path("registration"), proof.REGISTER_LIMIT)
+    registration = proof.Registration(envelope, args, store.scope)
+    if args.action in ("preview", "run"):
+        return trial(store, registration, args, key)
+    trials = store.trials(registration)
+    report, status = registration.replay(trials)
+    if args.action == "status":
+        return report, status
+
+    check(not any(store.root.samefile(parent) for parent in path.parents), "output inside trial store")
+    package = proof.signed(key, proof.PACKAGE, dict(registration=envelope, trials=trials))
+    data = encoded(package)
+    replay, replay_status = proof.replay_package(data, args)
+    check(replay == dict(report, package_sha256=sha(data)) and replay_status == status, "snapshot mismatch")
+    store.publish(path, package, proof.PACKAGE_LIMIT)
+    return replay, status
+
+
+if __name__ == "__main__":
+    raise SystemExit(model.main(proof.FAMILY, execute))

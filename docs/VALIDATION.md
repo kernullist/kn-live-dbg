@@ -7,6 +7,80 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Signed local broker executions
+
+Testing of the development
+[recording tool](BENCHMARK_CORPUS.md#record-signed-local-broker-executions)
+began on 2026-12-12 KST on Windows 11 x64 build 28000.3501 with Python 3.12.10 and
+`cryptography` 50.0.2. The broker, workers, GGUF and owned fixtures
+match the [recorded-choice tests](#recorded-model-choice-evaluation).
+Each test generated its own Ed25519 controller key. Run
+`tools/test-claim-execution.py` with `--exe` and `--probe` for the
+controlled paths. The measured run also supplied `--model`, `--worker`
+and `--worker-sha256` for the real model.
+
+The two controlled configurations produced ten distinct broker
+generations across five questions after deletion of the input plan and
+originals. Both configurations answered two of the four known labels
+correctly. The owner observation had an unknown reference. The real
+model answered six questions in separate broker processes. Its choices
+were A, A, B, B, B, A. Five questions had known labels and three of
+those matched and passed complete verification. The operator's reader
+reopened the snapshot after removal of the local store and signing key.
+
+One test paused after process creation and before prompt delivery. A
+second process opened the broker by PID and read its creation, exit,
+kernel and user times from that handle. All four values matched the
+signed return. A concurrent dispatch and a concurrent snapshot read
+were refused while the first call held the store. The test could not
+open the broker, worker, GGUF, registration or admission for writing.
+
+Another controller exited immediately after receiving a real controlled
+reply. The reopened slot showed `unknown` and rejected a second call.
+A broken output pipe after publication left a recoverable signed
+answer. An invalid executable produced a signed launch failure with
+zero confirmed brokers. An unavailable original, zero budget, failed
+worker, partial journal and abstention stayed in the registered counts.
+
+A controlled timeout fired before image verification while termination
+was delayed. The initial controller still sent the question and read
+344 bytes from the broker. It assigned no credit. After adding a
+deadline check before the write, the same condition produced no prompt
+delivery and zero output bytes even with a matching broker image.
+When termination happened immediately, three reads of the process
+times returned zero for the exit time. Waiting on the process handle
+before reading the times resolved all three cases. A missing exit
+time cannot confirm a broker or earn credit.
+In a separate control the broker returned 344 bytes but the process
+times were unavailable. The signed attempt retained the response and
+earned no credit. An image mismatch prevented the prompt write.
+
+Tests independently checked signatures and rejected altered scope,
+wrong challenge, wrong signer, an original hard-linked to the signing
+key, mismatched slots, missing records and altered responses. Even
+after signing test edits again, changing the prompt, reversing the
+process lifetime, reusing a generation or changing the assessment
+digest failed verification. A new store with copied files could not
+stand in for the registered directory.
+
+An initial trial exposed a missing completion-port selector during
+shared review construction. The fixed path passed both file modes.
+The virtual environment's Windows redirector also had a different PID
+from its child. The fixture now starts its actors with the base
+interpreter and still checks their exact process identities.
+
+The existing 11 lab-operation, 10 recorded-cohort, 28 proposal and
+100 public-content checks passed. A comparison with `10a11d0` found
+byte-identical previews, four controlled decisions, four stale-approval
+refusals, unsigned packages and reports. Windows PowerShell and
+PowerShell 7 both completed the documented signed workflow.
+
+The signature authenticates the controller's account of the broker.
+It does not independently attest to the worker process, the model's
+internal computation, external labels or the integrity of the host.
+These tests cover local user-mode calls and controlled interruptions.
+They do not cover a malicious controller, power loss or deployment.
+
 ## Recorded model choice evaluation
 
 On 2026-12-12 KST the development

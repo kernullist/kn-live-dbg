@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 
 from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
 from owned_module_benchmark import check, encoded, fields, sha, uint
@@ -173,30 +174,67 @@ class Inputs:
             result[key] = dict(sha256=approved, **identity)
         return result
 
-    def ask(self, request):
+    def ask(self, request, *, receipt=None):
         artifacts = request["artifacts"]
         command = [str(self.exe), "--offline", "ai", "propose", "choice", str(self.model), artifacts["model"]["sha256"],
                    artifacts["worker"]["sha256"], request["prompt_sha256"]]
         prompt = request["prompt"].encode("ascii")
         own_reader_lifetime()
-        with subprocess.Popen(command, executable=self.exe, cwd=self.exe.parent, close_fds=True,
-                              creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as broker:
-            watchdog = threading.Timer(90, broker.kill)
+        start = time.perf_counter_ns()
+        try:
+            child = subprocess.Popen(command, executable=self.exe, cwd=self.exe.parent, close_fds=True,
+                                     creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            if receipt is not None:
+                receipt.update(state="launch_error", elapsed_ns=str(time.perf_counter_ns() - start),
+                               os_error=getattr(exc, "winerror", None) or exc.errno)
+            raise
+        with child as broker:
+            identity, raw, delivered, finished = None, b"", False, False
+            expired = threading.Event()
+
+            def stop():
+                expired.set()
+                broker.kill()
+
+            deadline = time.perf_counter_ns() + 90_000_000_000
+            watchdog = threading.Timer(90, stop)
             watchdog.start()
             try:
                 identity = self.files.image_binding(broker.pid, self.broker, process_handle=int(broker._handle))
                 check(identity["status"] == "matched", "broker image mismatch")
+                # A matching handle can still be available after the watchdog
+                # requested termination. Do not begin a late pipe write.
+                check(not expired.is_set() and time.perf_counter_ns() < deadline, "choice expired")
                 check(os.write(broker.stdin.fileno(), prompt) == len(prompt), "incomplete prompt delivery")
                 broker.stdin.close()
+                delivered = True
                 raw = broker.stdout.read(4097)
-                check(0 < len(raw) <= 4096 and broker.wait(timeout=5) == 0, "choice unavailable")
+                check(0 < len(raw) <= 4096, "choice unavailable")
+                broker.wait(timeout=5)
+                finished = True
+                check(broker.returncode == 0, "choice unavailable")
             finally:
                 watchdog.cancel()
                 watchdog.join()
+                timed_out = expired.is_set() or time.perf_counter_ns() >= deadline
                 if broker.poll() is None:
                     broker.kill()
                     broker.wait()
+                if receipt is not None:
+                    # During termination the exit code can already be visible
+                    # while GetProcessTimes still reports a zero exit time.
+                    from ctypes import wintypes as w
+                    from wait_lab_store import K, api
+
+                    wait = api(K, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+                    check(wait(int(broker._handle), 5000) == 0, "broker termination not confirmed")
+                    receipt.update(state="timeout" if timed_out else "exited" if finished else "failed",
+                                   elapsed_ns=str(time.perf_counter_ns() - start), exit_code=broker.returncode,
+                                   image_binding=identity, process_times=self.files.final_process_times(broker),
+                                   prompt_delivered=delivered, stdout_hex=raw.hex())
+        check(not timed_out, "choice expired")
         return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
 
     def decide(self, args, raw, assessment, family, reviewed, reason, recheck=None):
