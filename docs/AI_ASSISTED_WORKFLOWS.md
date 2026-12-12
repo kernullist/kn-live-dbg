@@ -424,6 +424,19 @@ If the assessment reports `not_verified`, inspect the policy verdict.
 For `incomplete`, check which records are missing. Keep the original
 `proposal` object if you plan to compare it with a restored journal.
 
+## Compare recorded answers
+
+For a repeatable check across wait objects, directory requests and
+wait chains, [register the questions and labels](BENCHMARK_CORPUS.md#register-questions-before-inference)
+before asking the model. Use the same originals and observation budgets
+for both configurations. Preview and approve each request separately.
+Retain every attempt, including a failure to obtain a review.
+
+[Replaying the package](BENCHMARK_CORPUS.md#seal-and-replay) reports
+agreement with the labels alongside verification against the original
+evidence. Check disagreements and missing results before comparing
+scores. A verified answer only covers the recorded question.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

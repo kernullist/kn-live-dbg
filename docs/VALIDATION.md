@@ -7,6 +7,67 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Recorded model choice evaluation
+
+On 2026-12-12 KST the development
+[claim evaluator](BENCHMARK_CORPUS.md#evaluate-recorded-model-choices)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and the
+[Release broker and worker used for waits](#local-model-proposals-for-waits).
+The test copied the broker and worker into a private directory.
+The controlled worker SHA-256 was
+`29790dcb1e6ca58b0bbdc9761baca645191d46d5c707b636a7d787b55b7ee87a`.
+
+`tools/test-claim-cohort.py` used a signaled event, a quiet directory,
+a three-directory port monitor, a two-thread wait cycle and an owner
+capture. Two questions shared the quiet journal. The reference for
+whether an owner was sampled was unknown. Five other labels came from
+the fixture conditions. The tests checked the event separately, watched
+the changed directories and waited for the actors' returns.
+
+| Recorded configuration | Known answers correct | Verified and correct | Known supported claims answered A |
+| --- | --- | --- | --- |
+| Always A | 3/5 | 3/5 | 3/3 |
+| Always B | 2/5 | 2/5 | 0/3 |
+| SmolLM2 135M Instruct Q4_K_M | 3/5 | 3/5 | 2/3 |
+
+The real model chose A, A, B, B, B, A in registration order. It missed
+the quiet request's unsuccessful outcome and the observed wait cycle.
+Its B for owner sampling disagreed with the evidence but had no
+external label. The controlled pair split the five known questions
+three to two. Precision for the arm that never chose A was undefined.
+
+A separate seven-question plan included a conflicting reference, a
+partial journal, a zero view budget, a stale approval, missing results
+and missing or changed originals. Four of six originals matched their
+pins. Three questions had complete original replay. A matched one of
+seven labels, on the partial journal, and scored zero of seven after
+requiring complete verification. A verified proposal against a
+deliberately conflicting reference received no credit. C earned no
+credit and had no answer accuracy denominator.
+
+The suite replayed the package in another process after removing the
+input directory. It also read a separately constructed 64-question,
+two-configuration package with one answer and 127 absent attempts.
+It rejected changes to the selection, budget, policy, worker response,
+citations and decisions. Editing the prompt and updating all dependent
+hashes did not reproduce the original question. A duplicate plan key,
+an unexpected filename, missing envelope entries, stale pins, oversized
+output and a file still open for writing prevented admission.
+
+The first writer denied the directory sharing needed by its own
+rename. After the fix, a competing destination created immediately
+before publication survived intact. Attempts to write or rename the
+plan, original, review and assessment at that point failed. The handles
+were released on both paths. A broken output pipe returned exit 3 and
+the already published package remained readable. Both Windows
+PowerShell and PowerShell 7 ran the documented example after switching
+to a .NET digest in the registration step.
+
+The three existing proposal suites ran 28 tests and the public-content
+suite ran 100. These are bounded checks with owned fixtures and recorded
+labels. They do not establish execution provenance, real-world model
+accuracy, independent heldout performance or deployment readiness.
+
 ## Local model proposals for wait chains
 
 On 2026-12-12 KST the development

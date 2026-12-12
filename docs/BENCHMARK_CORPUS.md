@@ -13,6 +13,167 @@ the retained files, checks controller and observer records against each other,
 and calculates metrics for the two measured populations. The evidence layers
 are `synthetic`, `owned_fixture`, `authorized_sample` and `independent_comparison`.
 
+## Evaluate recorded model choices
+
+On Windows, `tools/evaluate-claim-cohort.py` compares one or two local
+model configurations on the same predeclared questions. It reads the
+native files and the output of the
+[wait](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait),
+[directory](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-directory-request)
+and [WCT](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait-chain)
+proposal commands. It never runs a model or opens a recorded target.
+The evaluator covers file inputs. It cannot replay an enclosing lab
+operation store, an image package or an IRP package.
+
+### Register questions before inference
+
+Keep the plan, private inputs, results and both digests outside the
+checkout. Use an access-controlled directory on a fixed local volume.
+Give each attempt a fresh directory and keep failed attempts. Freeze
+the SHA-256 of the UTF-8 plan with an independent reviewer before
+asking any questions. The evaluator cannot establish when a plan was
+made, whether a worker ran or whether the labels are true.
+
+Use `kn.claim_cohort_plan.v1` with two ordered arrays. Each entry in
+`arms` specifies three lowercase SHA-256 values for the approved broker,
+worker and model. Supply one or two distinct triples. Each entry in
+`cases` identifies a question by `family`, `source_sha256`, `claim` and
+the selection below. Register 1–64 questions. Repeating a question
+with a different budget, policy or label is an error. Each original
+digest belongs to one family.
+
+| Family | Required selection and budget |
+| --- | --- |
+| `wait` | `slot` 0–15 and `max_lines` 0–32 |
+| `io` | `generation` 1–8, Boolean `completion_port` and `max_lines` 0–128 |
+| `wct` | Exact `policy`, `mutex_slot` 0–15 for mutexes or JSON null otherwise, and `max_views` 0–16 |
+
+For every question, set `reference` to `supported`, `refuted` or
+`unknown`. In `basis`, record the independent fixture observation or
+why the label is unknown (1–1024 UTF-8 bytes). Keep this evidence out
+of the model input. The unit is a claim about a particular selection.
+Slots can alias and multiple questions can share an observation.
+
+For example, suppose your fixture kept a manual-reset event signaled
+through both samples and checked its state separately. Use the paths
+and approved hashes from the
+[wait command](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait).
+Set `$file` to the absolute journal path and `$pin` to its lowercase
+SHA-256. Set `$work` to a new, empty private directory by absolute path.
+Run from the repository root.
+
+```powershell
+$records = (New-Item -ItemType Directory -Path (Join-Path $work 'records') -ErrorAction Stop).FullName
+$plan = Join-Path $work 'plan.json'
+$package = Join-Path $work 'results.knclaims'
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Save-ClaimRecord([string]$path, [string]$text) {
+    $bytes = $utf8.GetBytes($text)
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+}
+$arm = @{ exe_sha256=$exeSha256; worker_sha256=$workerSha256; model_sha256=$modelSha256 }
+$case = @{ family='wait'; source_sha256=$pin; claim='first_snapshot_ready'; slot=0
+           max_lines=32; reference='supported'; basis='Fixture held the manual event signaled throughout.' }
+$study = @{ schema='kn.claim_cohort_plan.v1'; arms=@($arm); cases=@($case) }
+Save-ClaimRecord $plan ($study | ConvertTo-Json -Depth 6 -Compress)
+$hash = [Security.Cryptography.SHA256]::Create()
+try { $planPin = [BitConverter]::ToString($hash.ComputeHash([IO.File]::ReadAllBytes($plan))).Replace('-', '').ToLowerInvariant() }
+finally { $hash.Dispose() }
+[IO.File]::Copy($file, (Join-Path $records "$pin.source"))
+$planPin
+```
+
+### Retain each decision
+
+Preserve one `<source_sha256>.source` per distinct original. Save the
+unchanged compact ASCII line from each proposal command with one LF.
+Do not round-trip the output through a JSON formatter. Use
+`<case>-<arm>.preview` and `<case>-<arm>.result` with plain one-based
+decimal positions. The records directory accepts only these names.
+
+```powershell
+$tool = 'tools/propose-wait-claim.py'
+$options = @('--exe', $exe, '--exe-sha256', $exeSha256, '--worker-sha256', $workerSha256,
+             '--model', $modelPath, '--model-sha256', $modelSha256, '--journal', $file,
+             '--sha256', $pin, '--slot', '0', '--claim', $case.claim, '--max-lines', '32')
+$preview = python -I -B $tool preview @options
+$rc = $LASTEXITCODE
+if ($preview) { Save-ClaimRecord (Join-Path $records '1-1.preview') "$preview`n" }
+if ($rc -eq 0) { $review = $preview | ConvertFrom-Json; $review | ConvertTo-Json -Depth 12 }
+```
+
+Read the request and its citations. Only run the next block after a
+successful preview and explicit approval of this exact request.
+For a deferral, error or declined review, skip to sealing.
+
+```powershell
+if ($rc -ne 0 -or !$review.review_sha256) { throw 'No review' }
+$result = python -I -B $tool run @options --approve $review.review_sha256
+if ($result) { Save-ClaimRecord (Join-Path $records '1-1.result') "$result`n" }
+```
+
+### Seal and replay
+
+Stop all writers. Do not fill in missing files. Use a new package path
+outside the records directory. Seal retains the exact plan and record
+bytes, including malformed output, and records each absence as JSON
+null. It refuses unexpected filenames, unreadable inputs, oversized
+records and replacement of an existing destination. Limits are 128 KiB
+for the plan, 128 KiB / 256 KiB / 1 MiB for wait / I/O / WCT originals,
+64 KiB per preview, 2 MiB per result and 12 MiB total for records.
+Keep the package private. Its base64 encoding provides no encryption.
+
+```powershell
+$evaluate = 'tools/evaluate-claim-cohort.py'
+$sealed = python -I -B $evaluate seal --plan $plan --plan-sha256 $planPin --records $records --package $package | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Could not confirm publication' }
+$packagePin = $sealed.package_sha256
+$packagePin
+$sealed.scores
+```
+
+Retain the package digest independently. With both saved pins the next
+command needs only the package and the matching replay tools. Both
+commands accept private pipes or a console for stdout and stderr.
+Exit 0 means complete replay with all assessments present. That
+includes a rejected proposal or an abstention. Exit 1 returns a report
+with gaps. Exit 2 means the operation was unavailable. Exit 3 means
+an output failure. After a lost reply a package can already exist.
+Preserve it for review before trusting any new digest.
+
+```powershell
+$replayed = python -I -B $evaluate replay --plan-sha256 $planPin --package $package --package-sha256 $packagePin | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Replay unavailable' }
+$replayed.questions
+```
+
+### Read the denominators
+
+Each row reports the reference, the verdict from original evidence
+and each arm's decision. A conflict stays visible. The checker cannot
+change a reference. The following fractions give counts and a null
+value when their denominator is zero.
+
+| Metric | Numerator | Denominator |
+| --- | --- | --- |
+| `original_retention` | Nonempty originals matching their pins | Distinct registered original digests |
+| `complete_replay` | Questions with complete original replay | All registered questions |
+| `known_answer_accuracy` | Correct A or B answers | Valid A or B answers with known labels |
+| `known_correct_yield` | Correct A or B answers | All known labels |
+| `verified_correct_yield` | Correct answers also verified on complete replay | All known labels |
+| `known_positive_precision` | Correct A answers | A answers with known labels |
+| `positive_recall` | A answers to supported claims | All supported labels |
+| `observed_positive_recall` | A answers within the observable subset | Supported labels with complete replay and a reviewable question |
+
+The last measure still counts a missing answer on a reviewable question.
+`paired_correct` partitions the same questions into both correct, first
+only, second only, neither and unknown. C, errors, deferrals and missing
+attempts earn no credit. A recorded A or B can match a reference even
+when the checker rejects it. Inspect `verified_correct_yield` and the
+individual [replay results](VALIDATION.md#recorded-model-choice-evaluation)
+before interpreting raw agreement.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

@@ -1164,6 +1164,37 @@ complete replay and verification of the selected claim can set
 These checks cannot establish collector identity or reproduce missing
 observations. [Validation](VALIDATION.md#local-model-proposals-for-waits)
 
+### Replaying a registered set of local choices
+
+The [claim evaluator](BENCHMARK_CORPUS.md#evaluate-recorded-model-choices)
+binds each question to its original bytes, selection, hypothesis and
+budget. One plan fixes those inputs and a separate reference for all
+configurations. The reference and its basis stay in the private plan.
+The model sees only the proposal command's existing projection.
+
+On Windows the writer holds file and directory handles, checks a closed
+directory against the expected filenames and keeps the bytes of each
+present file. It writes and flushes a temporary package, renames it
+without replacement and reads it back. Writers must finish before
+sealing. The directory listing is not a transactional snapshot.
+The package carries the exact plan, originals and per-attempt records.
+Neither the package nor its contents can name files to open on replay.
+
+The reader requires separate plan and package pins. It checks the
+complete slot list and reproduces the canonical package. For each
+available original it reruns the corresponding claim policy even if
+the model abstained. It reconstructs the fixed question, alternatives,
+citations and review digest, then checks the retained response against
+the broker contract and recomputes the complete assessment. A changed
+outcome or supporting observation invalidates that attempt. A missing
+review cannot be replaced by an assessment alone.
+
+The pins protect the supplied bytes. A recorded identity, answer or
+label remains an assertion by the submitter. A consistent reconstruction
+cannot authenticate execution, establish that no attempts were omitted
+before registration or prove that the reference is correct.
+[Validation and limits](VALIDATION.md#recorded-model-choice-evaluation)
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

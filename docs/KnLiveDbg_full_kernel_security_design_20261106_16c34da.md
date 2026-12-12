@@ -1420,6 +1420,10 @@ Driver Verifier·재부팅·정상/강제 종료·장치 removal 중 kernel reso
 
 ### 23.1. 현재 evaluator와 실제 검증의 간격
 
+P15와 P16을 연결하는 `evaluate-claim-cohort.py`는 Windows 대기 객체, 디렉터리 알림 요청, 대기 체인에서 미리 등록한 질문을 평가한다. 질문마다 원본 해시, 대상, 관측 예산, 정답과 근거를 정하고 같은 질문에 한두 가지 모델 구성을 적용한다. 모델 실행 승인은 질문별로 따로 받는다. 보관본을 재생할 때는 모든 원본과 검토문, 답변 및 판정의 일치 여부를 다시 검사한다. [등록과 재생 절차](BENCHMARK_CORPUS.md#evaluate-recorded-model-choices)
+
+한 원본에서 여러 질문을 평가해도 원본 보존율에서는 한 번만 센다. 정답이 알려진 전체 질문에서 맞힌 비율과 그중 원본 증거로도 확인한 비율은 같은 분모를 쓴다. 미응답, 기권, 예산 초과, 누락은 성공으로 세지 않는다. 정답 미상은 따로 세고, 등록 정답과 증거 판정이 충돌하면 양쪽을 모두 표시한다. 모델의 실제 실행 여부와 등록 시점, 정답의 진위는 추가 증거가 필요하다. [소유한 시험 환경의 검증 범위](VALIDATION.md#recorded-model-choice-evaluation)
+
 `evaluate-corpus.py --corpus`는 제출된 사례와 결과에서 평가 범위, 개발·평가 집합 사이의 표본 중복, 지표의 분모를 검사한다. 이 모드에서 원본 해시와 정답은 제출자의 선언이다. `--archive-corpus`는 보관한 원본 바이트를 검사하고, `--owned-module-run`은 수집 당시의 관측 기록과 대상 프로세스의 수명 기록을 다시 대조한다. [R21] [보관 원본 검증](BENCHMARK_CORPUS.md#retain-and-recover-imported-originals) · [자체 Windows 작업 재생](BENCHMARK_CORPUS.md#replay-an-owned-windows-acquisition)
 
 저장 ETL은 Windows에서 `capture-etl-comparison.py`로 판독기를 실행한 뒤, `evaluate-corpus.py --saved-etl-comparison`으로 원본과 각 판독기의 출력을 재생한다. 두 제품 빌드를 비교할 때는 같은 파일의 등록된 이벤트 건수를 Windows 판독기와 대조한다. 허가된 실표본에서의 탐지 성능에는 별도의 정답과 평가 자료가 필요하다. [두 빌드의 측정과 재생](BENCHMARK_CORPUS.md#compare-two-knlivedbg-builds-on-the-same-etl)

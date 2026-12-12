@@ -528,6 +528,7 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.io_claim_assessment.v1", "kn.io_claim_deferred.v1",
                                          "kn.wct_claim_request.v1", "kn.wct_claim_review.v1",
                                          "kn.wct_claim_assessment.v1", "kn.wct_claim_deferred.v1",
+                                         "kn.claim_cohort_plan.v1", "kn.claim_cohort_package.v1", "kn.claim_cohort_report.v1",
                                          "kn.disclosure_investigation.v1", "kn.disclosure_claim_proposal.v1",
                                          "kn.disclosure_investigation_plan.v1", "kn.irp_followup_request.v1",
                                          "kn.irp_followup_review.v1", "kn.irp_followup_receipt.v1",
@@ -541,6 +542,10 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.journal_followup_claim_proposal.v1",
                                          "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1")]
         rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
+                     dict(arms=[], cases=[]), dict(plan_base64="a", records_base64={}),
+                     dict(paired_correct=None, questions=[]), dict(source_sha256="s", claim="c", reference="unknown"),
+                     dict(verified_correct_yield={}, known_answer_accuracy={}),
+                     dict(matches_reference=None, result_present=False, choice=None),
                      dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
                      dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example"),
                      dict(worker_sha256="w", model_sha256="m", prompt_sha256="p", choice="A"),

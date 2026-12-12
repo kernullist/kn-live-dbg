@@ -350,7 +350,8 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.io_claim_request.v1", "kn.io_claim_review.v1",
                       "kn.io_claim_assessment.v1", "kn.io_claim_deferred.v1",
                       "kn.wct_claim_request.v1", "kn.wct_claim_review.v1",
-                      "kn.wct_claim_assessment.v1", "kn.wct_claim_deferred.v1")
+                      "kn.wct_claim_assessment.v1", "kn.wct_claim_deferred.v1",
+                      "kn.claim_cohort_plan.v1", "kn.claim_cohort_package.v1", "kn.claim_cohort_report.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',
@@ -358,8 +359,12 @@ DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_
                       '"previous_verdict"', '"receipt_sha256"', '"restored_file_sha256"', '"restored_proof_sha256"',
                       '"original_check"', '"agrees_with_update"', '"revision_sha256"', '"all_revisions_verified"',
                       '"retained_sequences"', '"previous_evidence_ids"', '"max_restored_lines"',
-                      '"max_model_calls"', '"prompt_sha256"', *OFFLINE_AI_SCHEMAS)
+                      '"arms"', '"records_base64"', '"paired_correct"', '"source_sha256"', '"verified_correct_yield"',
+                      '"matches_reference"', '"max_model_calls"', '"prompt_sha256"', *OFFLINE_AI_SCHEMAS)
 DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
+    ("arms", "cases"), ("plan_base64", "records_base64"), ("paired_correct", "questions"),
+    ("source_sha256", "claim", "reference"), ("verified_correct_yield", "known_answer_accuracy"),
+    ("matches_reference", "result_present", "choice"),
     ("recorded_claims", "requests_retained", "qualified_replay"), ("original_capture_sha256", "recorded_claim_sha256", "source_semantic_sha256"),
     ("claims_possible", "claims_emitted", "supported", "not_applicable"),
     ("worker_sha256", "model_sha256", "facts_sha256", "prompt"), ("manifest_sha256", "facts_sha256", "model_claims_verified"),

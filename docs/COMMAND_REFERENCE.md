@@ -4289,6 +4289,18 @@ failure. Keep the capture and all results private.
 [Evidence selection](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-chain)
 and [Windows tests](VALIDATION.md#local-model-proposals-for-wait-chains)
 
+### Evaluate recorded proposals
+
+On Windows, [register a common set of questions](BENCHMARK_CORPUS.md#evaluate-recorded-model-choices)
+for one or two approved broker, worker and GGUF combinations. Retain
+the original journals or WCT captures and the output of each separate
+review and decision. Run `tools/evaluate-claim-cohort.py seal` to
+publish the private package. Use `replay` with the original plan digest
+and the package digest after the target exits. The report gives
+[per-claim counts and denominators](BENCHMARK_CORPUS.md#read-the-denominators)
+even when individual attempts are missing. Neither command grants
+approval or performs inference.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly
