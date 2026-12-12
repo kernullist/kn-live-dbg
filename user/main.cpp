@@ -46,6 +46,7 @@
 #include "ImageScopeApprovalCollection.h"
 #include "EvidencePrivacy.h"
 #include "EvidenceDisclosure.h"
+#include "ReferenceArtifact.h"
 #include "EvidenceRetention.h"
 #include "EvidenceGraph.h"
 #include "TemporalFactStore.h"
@@ -50235,10 +50236,74 @@ static void HandleAiCommand(
     } while (false);
 }
 
+// The caller checks the actual JSON and the loopback listener independently.
+// This test exercises one fixed command family without starting the controller.
+static int RunIrpFollowupHandlerSelfTest(AiProviderRuntime& ai, const wchar_t* directory,
+    const std::vector<std::wstring>& arguments)
+{
+    if (ai.Settings().RemotePolicy != AiRemotePolicy::AllowRemote || ai.HealthText().find(L"AI: ready\n") != 0)
+        { return 2; }
+    for (const auto stream : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
+    {
+        const auto handle = GetStdHandle(stream);
+        if (GetFileType(handle) != FILE_TYPE_PIPE || !IsLocalFileDevice(handle)) { return 2; }
+    }
+    std::wstring line = L"AI FoLLoW-IrP";
+    for (const auto& argument : arguments)
+    {
+        if (argument.find_first_of(L"\"\r\n") != std::wstring::npos) { return 2; }
+        line += L" \"" + argument + L"\"";
+    }
+    bool complete = false;
+    const auto tokens = Split(line, &complete);
+    if (!complete || tokens.size() != arguments.size() + 2 ||
+        !std::equal(arguments.begin(), arguments.end(), tokens.begin() + 2)) { return 2; }
+
+    wchar_t log[MAX_PATH + 1]{};
+    if (!GetTempFileNameW(directory, L"knc", 0, log)) { return 2; }
+    struct TempLog { const wchar_t* Path; ~TempLog() { DeleteFileW(Path); } } cleanup{log};
+    DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
+    DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
+    DbgEngBackend dbgeng; SymbolEngine symbols;
+    AiPlanState aiState{};
+    aiState.TranscriptEnabled = true;
+    aiState.TranscriptRedactOutput = false;
+    aiState.TranscriptPath = log;
+    // Exercise the transcript without writing the temporary settings path
+    // to the pipe used for the byte-for-byte report comparison.
+    const std::wstring control = L"ai policy status";
+    if (!ExecuteCommandWithTranscript(Split(control), control, L"operator", state, dbgeng, device,
+        service, symbols, ai, aiState, false).KeepRunning) { return 1; }
+    std::wcout.flush();
+    std::wstring before, after;
+    if (!ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
+    const auto execute = [&](const wchar_t* origin)
+    {
+        return ExecuteCommandWithTranscript(tokens, line, origin, state, dbgeng, device,
+            service, symbols, ai, aiState, false);
+    };
+    const auto denied = [&](const wchar_t* origin)
+    {
+        const auto result = execute(origin);
+        return result.KeepRunning && result.Output.empty() && result.Error.find(L"local operator") != std::wstring::npos;
+    };
+    if (!denied(L"remote") || !denied(L"ai_run")) { return 1; }
+    g_RemoteOriginActive.store(true);
+    const bool remoteDenied = denied(L"operator");
+    g_RemoteOriginActive.store(false);
+    if (!remoteDenied || !execute(L"operator").KeepRunning || !aiState.PendingDisclosure.Id.empty() ||
+        state.CommandHistory != std::vector<std::wstring>{control} ||
+        !ReadAnalystSnapshot(log, &after, nullptr) || after != before) { return 1; }
+    std::wcout << L"[ai.followup.handlers] history and transcript unchanged\n";
+    return 0;
+}
+
 // Exercises the real console handlers without starting a controller. The only
 // permitted transport is an explicitly supplied owned loopback test listener.
-static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::wstring& portText, const wchar_t* proposal)
+static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
 {
+    const bool followup = ToLower(argv[2]) == L"ai-irp-followup";
+    const std::wstring portText = argv[followup ? 3 : 4];
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
         !ParseUnsigned(portText, 10, &port) || port == 0 || port > 65535) { return 2; }
@@ -50250,6 +50315,10 @@ static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::w
     if (!ai.LoadDotEnvFiles({config}, nullptr, &error)) { return 2; }
     if (!ai.SetProvider(L"openrouter", &error) || ai.Settings().ApiKey != L"sk-replace-me") { return 2; }
     ai.SetBaseUrl(L"http://127.0.0.1:" + std::to_wstring(port)); ai.SetModel(L"synthetic-model"); ai.SetReasoningEffort(L"");
+    if (followup)
+        { return RunIrpFollowupHandlerSelfTest(ai, directory, std::vector<std::wstring>(argv + 4, argv + argc)); }
+    const std::wstring root = argv[3];
+    const auto* proposal = argc == 6 ? argv[5] : nullptr;
     const auto package = LoadEvidenceDisclosure(root);
     if (package.Status != L"ready") { return 1; }
     AiPlanState aiState{};
@@ -54639,9 +54708,10 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
-        if ((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure")
+        if (((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
+            (argc >= 5 && argc <= 12 && ToLower(argv[2]) == L"ai-irp-followup"))
         {
-            return RunAiDisclosureHandlerSelfTest(argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
+            return RunAiHandlerSelfTest(argc, argv);
         }
         if (argc == 3 && ToLower(argv[2]) == L"image-scheduler")
         {
@@ -54906,7 +54976,7 @@ int wmain(int argc, wchar_t** argv)
                 remoteExit == 0 && connectExit == 0) ? 0 : 1;
         }
 
-        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port> [<proposal.json>]|all\n";
+        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port> [<proposal.json>]|ai-irp-followup <owned-loopback-port> <follow-irp arguments>|all\n";
         return 2;
     }
 

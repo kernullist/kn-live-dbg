@@ -7,6 +7,38 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Interactive IRP follow-up checks
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release
+console with SHA-256
+`051995026c0ff9daae9efd8331afeec99c66bd1ec9b87a2bc52fc047849a948b`.
+The [follow-up test](../tools/test-irp-followup.py) exercised the console
+tokenizer and dispatcher with a local test provider configured and an
+empty input pipe held open. It compared the complete JSON lines from
+[preview, run and verify](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
+against offline output. The four cases covered an ACL package, an EFS
+package with omissions, no captured reference and a one-claim proposal.
+
+An approval for the full selection failed on a subset. A receipt from
+a different selection failed verification. A missing approval, a device
+path and unsolicited command fields in a proposal and receipt each
+produced a diagnostic without a report. The 18 commands yielded 12
+matching reports and six rejections. All 54 attempts from a remote origin,
+an AI plan or an operator in a remote session were denied.
+
+The test retained an ordinary `ai policy status` command in history and
+in an unredacted transcript. Neither changed during the private checks.
+The listener received only its control request. The isolated temporary
+directory was empty after every invocation. A test process exit alone
+does not verify a receipt. The Python test also checks the output and the
+listener. This exercises the dispatcher without starting the driver or
+testing terminal rendering.
+
+The initial test used `ai status` as the control. Its redirected status
+text ended partway through a Korean settings path, leaving the JSON on
+the same line. The policy control avoids printing that path. General
+status output with localized paths remains a separate limitation.
+
 ## Reviewed IRP report replay
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

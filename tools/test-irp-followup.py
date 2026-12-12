@@ -62,24 +62,31 @@ def verify_result(record, preview, original, published, raw_proof, wrapped_proof
     assert record["evidence"] == [dict(id=pointers[p], pointer=p) for p in sorted(pointers)]
 
 
-def exercise(args, folder, env):
+def exercise(args, folder, env, port):
     cli = args.cli.resolve(strict=True)
     reader = args.reader.resolve(strict=True) if args.reader else cli
     fixtures = args.fixtures.resolve(strict=True)
     publisher = args.publisher.resolve(strict=True)
     public = runpy.run_path(str(Path(__file__).with_name("validate-public-content.py")))["inspect"]
     calls = 0
+    console_calls = 0
+    scratch = folder / "console temp"
+    scratch.mkdir()
 
-    def run(*argv, status=0, stdout=subprocess.PIPE):
+    def run(*argv, status=0, stdout=subprocess.PIPE, console=False):
         nonlocal calls
         calls += 1
         # No mode may wait for another console command or proposal on stdin.
         r, w = os.pipe()
         with os.fdopen(r, "rb") as inp, os.fdopen(w, "wb"):
-            result = subprocess.run(argv, env=env, cwd=folder, stdin=inp, stdout=stdout,
+            process_env = dict(env, TMP=str(scratch), TEMP=str(scratch)) if console else env
+            result = subprocess.run(argv, env=process_env, cwd=folder, stdin=inp, stdout=stdout,
                                     stderr=subprocess.PIPE, timeout=90)
         assert result.returncode == status, (argv[:5], result.returncode, result.stderr[-600:])
         assert b"Sanitizer" not in result.stderr
+        if console:
+            assert not list(scratch.iterdir())
+            return result
         if status:
             assert not result.stdout
         else:
@@ -101,6 +108,38 @@ def exercise(args, folder, env):
 
     def saved(root):
         return {p.name: sha(p.read_bytes()) for p in root.iterdir()}
+
+    def interactive(action, *tail, expected=None, error=None):
+        nonlocal console_calls
+        assert (expected is None) != (error is None)
+        console_calls += 1
+        p = run(cli, "--self-test", "ai-irp-followup", str(port), action, *tail, console=True)
+        # The self-test exit code covers routing. The command's result must
+        # independently match the expected bytes, including an empty failure.
+        output = p.stdout.splitlines()
+        assert output[0] == b"ai remote policy: allow-remote"
+        assert output[-1] == b"[ai.followup.handlers] history and transcript unchanged"
+        denied = b"ai claim checks require the local operator console"
+        diagnostics = p.stderr.splitlines()
+        assert diagnostics[:3] == [denied] * 3
+        records = output[1:-1]
+        if error is None:
+            assert records == [expected.rstrip(b"\n")] and len(diagnostics) == 3, (
+                action, console_calls, [len(record) for record in records], len(expected), diagnostics[3:])
+        else:
+            assert not records and len(diagnostics) == 4 and error in diagnostics[-1]
+        assert b"\x1b" not in p.stderr
+
+    def console_cycle(root, pub, ref, preview, receipt, verification, *flags):
+        if args.reader:
+            return  # Standalone instrumented readers have no console dispatcher.
+        pin = preview["review_sha256"]
+        inputs = [pub, receipt] + ([] if ref == "none" else [ref]) + ([flags[-1]] if flags else [])
+        before = saved(root), [sha(p.read_bytes()) for p in inputs]
+        interactive("preview", root, pub, ref, *flags, expected=encode(preview))
+        interactive("run", root, pub, ref, pin, *flags, expected=receipt.read_bytes())
+        interactive("verify", root, pub, ref, pin, receipt, *flags, expected=verification)
+        assert before == (saved(root), [sha(p.read_bytes()) for p in inputs])
 
     cases = {}
     sources = folder / "retained"
@@ -156,6 +195,8 @@ def exercise(args, folder, env):
         check = follow("verify", root, pub, reference, approval, receipt)
         assert json.loads(check) == dict(schema="kn.irp_followup_verification.v1", verified=True,
                                          review_sha256=approval, receipt_sha256=sha(encoded))
+        if n in (1, 21):
+            console_cycle(root, pub, reference, preview, receipt, check)
         for data in (encode(request), encode(preview), encoded, check, encode(record["updates"][0])):
             private(data)
         assert pub.read_bytes() == published and saved(root) == before and not raw.exists()
@@ -181,7 +222,8 @@ def exercise(args, folder, env):
     verify_result(json.loads(result), preview, original, pub.read_bytes(), raw_proof, wrapped_proof, FIELDS)
     receipt = folder / "without-reference.json"
     receipt.write_bytes(result)
-    follow("verify", root, pub, "none", pin, receipt)
+    check = follow("verify", root, pub, "none", pin, receipt)
+    console_cycle(root, pub, "none", preview, receipt, check)
     other = json.loads(follow("preview", root, pub, ref))["review_sha256"]
     assert pin != other
     follow("run", root, pub, ref, other, status=1)
@@ -283,12 +325,30 @@ def exercise(args, folder, env):
     assert json.loads(response)["updates"][0]["verdict"] == "supported"
     assert [u["claim"] for u in json.loads(response)["updates"]] == [list(FIELDS)[-1]]
     bad.write_bytes(response)
-    follow("verify", *parts, pin, bad, *flags)
+    check = follow("verify", *parts, pin, bad, *flags)
+    console_cycle(*parts, review, bad, check, *flags)
+    if not args.reader:
+        interactive("run", *parts, approval, *flags, error=b"no matching IRP follow-up")
+        interactive("verify", *parts, pin, receipt, *flags, error=b"receipt does not match")
+        interactive("preview", *parts, "/proposal", "NUL", error=b"invalid local proposal")
+        interactive("run", *parts, error=b"usage: ai follow-irp")
+        unsolicited = folder / "untrusted input.json"
+        for kind, source in (("receipt", response), ("proposal", proposal.read_bytes())):
+            payload = encode(dict(json.loads(source), command="ai ask synthetic-private-canary"))
+            unsolicited.write_bytes(payload)
+            if kind == "receipt":
+                interactive("verify", *parts, pin, unsolicited, *flags, error=b"receipt does not match")
+            else:
+                interactive("preview", *parts, "/proposal", unsolicited, error=b"no matching IRP follow-up")
+            assert unsolicited.read_bytes() == payload
     proposal.write_bytes(proposal.read_bytes() + b" ")
     follow("verify", *parts, pin, bad, *flags, status=1)
     select(0)
     follow("preview", *parts, *flags, status=1)
     assert follow("run", *parts, approval) == content and saved(root) == before
+    assert console_calls == (0 if args.reader else 18)
+    if console_calls:
+        print(f"[irp.console] calls={console_calls} reports=12 rejected=6 denied_origins={3 * console_calls}")
     print(f"[irp.followup] native={len(cases)} no_reference=1 calls={calls} efs={args.efs} original reports, selective replay and receipt checks passed")
 
 
@@ -321,7 +381,7 @@ def main():
             ("KNLIVEDBG_", "KERNFORGE_", "OPENAI_", "OPENROUTER_", "DEEPSEEK_", "CODEX_"))}
         env.update(KNLIVEDBG_AI_REMOTE_POLICY="allow-remote", KNLIVEDBG_AI_PROVIDER="openrouter",
                    KNLIVEDBG_AI_BASE_URL=f"http://127.0.0.1:{server.server_port}", KNLIVEDBG_OPENROUTER_API_KEY="sk-replace-me")
-        exercise(args, Path(directory), env)
+        exercise(args, Path(directory), env, server.server_port)
         assert not requests
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as control:
             control.request("GET", "/control")
