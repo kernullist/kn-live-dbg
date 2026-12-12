@@ -309,6 +309,88 @@ controller, key custody and preservation of the store. They cannot
 detect a dishonest signer, a rollback before sealing or a false label.
 [Recording checks and limits](VALIDATION.md#signed-local-broker-executions)
 
+## Measure dispatch costs
+
+Use this option with [worker receipts](#record-a-worker-decision)
+when the question is how much work a local dispatch consumed.
+Start with the plan, private directory, controller key, challenge and
+approved hashes from [signed trials](#record-signed-local-broker-executions).
+Keep the full store and reports private. The following example
+registers one CPU arm in a new store.
+
+```powershell
+$tool = 'tools/record-claim-cohort.py'
+$store = Join-Path $work 'controller'
+$snapshot = Join-Path $work 'trial.knclaims'
+$trust = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin, '--challenge', $challenge)
+$local = @('--store', $store)
+$sign = @('--signing-key', $signingKey)
+$roles = @('--worker-receipt', 'cpu', '--cost-first-arm', '1')
+$registration = & $python -I -B $tool register @trust @local @sign @roles --plan $plan --sources $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Cost registration unavailable' }
+$registration.registration_sha256
+$registration.cost_plan
+```
+
+For two CPU arms supply `--worker-receipt cpu` twice in plan order.
+Choose the first arm before seeing answers. Starting with arm 1
+gives order 1 then 2 on odd questions and 2 then 1 on even questions.
+Starting with 2 reverses that order. Retain the registration digest
+independently. [Preview and approve](#approve-a-single-registered-trial)
+one slot at a time, on the registration boot with the same runtime.
+Check `offer.order`, including the position, prefix digest and counts
+of skipped slots and lost replies. Approving a later slot closes the
+earlier gaps. Refresh a stale preview after intervening work. An
+admission without a reply remains occupied.
+
+[Seal the snapshot](#verify-a-signed-snapshot) and retain its digest.
+On the verifier, use the approved pins and the same trust arguments
+to replay the package.
+
+```powershell
+$check = @('--registration-sha256', $registrationPin, '--package', $snapshot, '--package-sha256', $snapshotPin)
+$report = & $python -I -B $tool replay @trust @check | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Cost replay unavailable' }
+$report.costs.complete
+$report.costs.overall.arms
+$report.costs.overall.paired
+$report.costs.overall.by_first_arm
+$report.costs.by_family
+```
+
+Read the arm totals with their metric coverage. Each denominator
+includes every registered question in the group. A measured launch
+failure or timeout contributes to actual spending. A skipped trial or
+lost reply supplies no measurement. A failed peak query can leave CPU
+and I/O available. Missing costs keep the report incomplete and give
+exit 1 even when every answer was recorded. Accounting completeness
+alone says nothing about answer quality.
+
+| Metric | Interpretation |
+| --- | --- |
+| `elapsed_ns` | Time from broker launch attempt through the broker result or failure |
+| `window_ns` | Enclosing interval including job samples and the wait for remaining members |
+| `user_100ns`, `kernel_100ns` | Job CPU time consumed between samples in units of 100 ns |
+| Operations and bytes | Read, write and other job I/O counter differences, including cached and pipe activity |
+| `peak_job_bytes` | Highest job commit observed across attempts, including the controller |
+
+The job includes the recording process, broker, worker and any console
+hosts. Avoid adding the broker or worker CPU times a second time.
+Registration, prompt review, pre-dispatch file hashing and snapshot
+publication fall outside the sampled interval. The job peak is an
+absolute high-water mark. It does not measure incremental resident
+memory. I/O counters cannot isolate physical disk traffic.
+
+For two arms, `paired.eligible` counts questions with matching prompts,
+the same worker role, both worker receipts and complete costs on both
+sides. Correctness and abstention do not filter the pairs. Probe
+differences describe the controlled fixture only. Different roles
+have no paired deltas. For each metric, `arm2_minus_arm1` gives the
+sum of paired differences and twice their median as signed decimal
+strings. Divide the latter by two. An empty comparison has null
+statistics. Check each starting order separately. Alternation cannot
+eliminate cache, scheduling or load effects. See [Windows checks](VALIDATION.md#signed-dispatch-costs).
+
 ## Record a worker decision
 
 Use this option for a new [signed registration](#record-signed-local-broker-executions)

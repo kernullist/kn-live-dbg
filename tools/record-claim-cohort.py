@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
+import claim_costs as costs
 import claim_execution as proof
 import claim_worker as worker
 import reviewed_claim_model as model
@@ -56,9 +57,11 @@ def arguments():
         if name == "register":
             sub.add_argument("--worker-receipt", action="append", choices=("cpu", "probe"),
                              help="require a worker receipt for every trial, repeat once per arm in plan order")
+            sub.add_argument("--cost-first-arm", action="append", choices=("1", "2"),
+                             help="measure dispatch jobs in alternating arm order, requires worker receipts")
     args = parser.parse_args()
     for key, values in vars(args).items():
-        if key in ("action", "worker_receipt"):
+        if key in ("action", "worker_receipt") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -143,12 +146,21 @@ def register(inputs, args, key, key_file):
         originals[pin] = dict(file=info, original_base64=base64.b64encode(data).decode("ascii"))
     if args.worker_receipt:
         worker.validate_roles(plan["arms"], args.worker_receipt)
+    if args.cost_first_arm:
+        from claim_cost_capture import environment
+        check(args.worker_receipt, "costs require worker receipts")
+        cost_plan = dict(first_arm=int(args.cost_first_arm), environment=environment(args.challenge))
+        costs.validate(cost_plan, plan["arms"])
     store = Store(inputs, args)
     body = dict(scope=store.scope, challenge=args.challenge, plan_base64=base64.b64encode(plan_raw).decode("ascii"),
                 originals=originals)
     if args.worker_receipt:
         body.update(worker_receipts=args.worker_receipt)
-    envelope = proof.signed(key, proof.WORKER_REGISTRATION if args.worker_receipt else proof.REGISTRATION, body)
+    schema = proof.WORKER_REGISTRATION if args.worker_receipt else proof.REGISTRATION
+    if args.cost_first_arm:
+        body.update(cost_plan=cost_plan)
+        schema = proof.COST_REGISTRATION
+    envelope = proof.signed(key, schema, body)
     registration = proof.Registration(envelope, args, store.scope)
     store.publish(store.path("registration"), envelope, proof.REGISTER_LIMIT)
     missing = sum(item is None for item in originals.values())
@@ -156,6 +168,8 @@ def register(inputs, args, key, key_file):
                   questions=len(plan["cases"]), arms=len(plan["arms"]), missing_originals=missing)
     if args.worker_receipt:
         result.update(worker_receipts=args.worker_receipt)
+    if args.cost_first_arm:
+        result.update(cost_plan=cost_plan)
     return result, int(bool(missing))
 
 
@@ -175,20 +189,31 @@ def trial(store, registration, args, key):
     returned = store.path(f"{i}-{j}.returned")
     check(available(admitted) and available(returned), "already reserved")
     inputs = store.inputs
+    step = None
+    if registration.cost_plan:
+        from claim_cost_capture import environment
+        check(environment(args.challenge) == registration.cost_plan["environment"], "measurement environment changed")
+        slots = store.trials(registration)
+        registration.replay(slots)
+        steps, occupied = costs.schedule(registration, slots)
+        step = steps[i, j]
+        check(step["position"] > occupied, "cannot backfill earlier slots")
     artifacts = inputs.artifacts(SimpleNamespace(exe=args.exe, model=args.model, **registration.arms[j-1]))
-    approval, reason = registration.offer(i, j, artifacts)
+    approval, reason = registration.offer(i, j, artifacts, step)
     if reason is not None:
         return dict(schema=proof.FAMILY + "_deferred.v1", reason=reason, model_calls=0), 1
     if args.action == "preview":
         return dict(schema=proof.FAMILY + "_review.v1", **approval), 0
     check(args.approve == approval["approval_sha256"], "different offer")
     admission = proof.signed(key, proof.ADMISSION, approval)
-    review = registration.replay_admission(i, j, admission)
+    review = registration.replay_admission(i, j, admission, step)
     admission_pin = sha(store.publish(admitted, admission, proof.SLOT_LIMIT))
     # From this point even a lost reply leaves the slot occupied.
     process = {}
+    measurement = {} if registration.cost_plan else None
     try:
-        inputs.ask(review["request"], receipt=process, admission_sha256=admission_pin if registration.workers else None)
+        inputs.ask(review["request"], receipt=process, admission_sha256=admission_pin if registration.workers else None,
+                   costs=measurement)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         if not process:
             raise
@@ -196,10 +221,15 @@ def trial(store, registration, args, key):
     assessment, _, _ = registration.interpret(i, j, review, admission_pin, process, raw)
     assessment_pin = sha(encoded(assessment)) if assessment is not None else None
     body = dict(admission_sha256=admission_pin, process=process, assessment_sha256=assessment_pin)
-    receipt = proof.signed(key, proof.RETURN, body)
+    if registration.cost_plan:
+        body.update(cost=measurement)
+    receipt = proof.signed(key, proof.COST_RETURN if registration.cost_plan else proof.RETURN, body)
     execution, assessment = registration.check_return(i, j, review, admission_pin, receipt, set())
     store.publish(returned, receipt, proof.SLOT_LIMIT)
     verified = assessment is not None and assessment["model_claims_verified"]
+    if registration.cost_plan:
+        execution.update(order=step)
+        verified = verified and execution["cost"]["state"] == "measured"
     return dict(schema=proof.FAMILY + "_result.v1", registration_sha256=registration.pin,
                 case=i, arm=j, execution=execution, assessment=assessment), int(not verified)
 

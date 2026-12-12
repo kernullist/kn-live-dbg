@@ -3,6 +3,7 @@ import base64
 import re
 
 import claim_cohort as cohort
+import claim_costs as costs
 import claim_worker as worker
 from owned_module_benchmark import check, decimal, encoded, fields, identity, sha, uint
 from saved_etl_comparison import digest
@@ -10,8 +11,10 @@ from saved_etl_comparison import digest
 FAMILY = "kn.claim_execution"
 REGISTRATION = FAMILY + "_registration.v1"
 WORKER_REGISTRATION = FAMILY + "_registration.v2"
+COST_REGISTRATION = FAMILY + "_registration.v3"
 ADMISSION = FAMILY + "_admission.v1"
 RETURN = FAMILY + "_return.v1"
+COST_RETURN = FAMILY + "_return.v2"
 PACKAGE = FAMILY + "_package.v1"
 REGISTER_LIMIT = 17 << 20
 SLOT_LIMIT = 64 << 10
@@ -63,9 +66,12 @@ class Registration:
         check(len(raw) <= REGISTER_LIMIT and args.registration_sha256 in (None, self.pin), "registration changed")
         self.envelope = envelope
         self.controller = args.controller_sha256
-        witnessed = envelope["schema"] == WORKER_REGISTRATION
-        body = verify(envelope, WORKER_REGISTRATION if witnessed else REGISTRATION, self.controller)
-        fields(body, "scope challenge plan_base64 originals" + (" worker_receipts" if witnessed else ""), "registration")
+        schema = envelope["schema"]
+        check(schema in (REGISTRATION, WORKER_REGISTRATION, COST_REGISTRATION), "unexpected registration")
+        witnessed = schema != REGISTRATION
+        body = verify(envelope, schema, self.controller)
+        fields(body, "scope challenge plan_base64 originals" + (" worker_receipts" if witnessed else "") +
+               (" cost_plan" if schema == COST_REGISTRATION else ""), "registration")
         scope = body["scope"]
         fields(scope, "store_sha256 principal_sha256 encrypted", "store")
         digest(scope["store_sha256"])
@@ -78,6 +84,9 @@ class Registration:
         self.workers = body.get("worker_receipts")
         if witnessed:
             worker.validate_roles(self.arms, self.workers)
+        self.cost_plan = body.get("cost_plan")
+        if schema == COST_REGISTRATION:
+            costs.validate(self.cost_plan, self.arms)
         expected = {c["source_sha256"]: c["family"] for c in self.cases}
         originals = body["originals"]
         check(type(originals) is dict and originals.keys() == expected.keys(), "original roster changed")
@@ -103,7 +112,7 @@ class Registration:
             for j in range(1, len(self.arms) + 1):
                 yield i, j
 
-    def offer(self, i, j, artifacts):
+    def offer(self, i, j, artifacts, step=None):
         case = self.cases[i-1]
         pin = case["source_sha256"]
         data = self.originals[pin]
@@ -116,16 +125,19 @@ class Registration:
         offer = dict(schema=FAMILY + "_offer.v1", registration_sha256=self.pin, case=i, arm=j, review=review)
         if self.workers:
             offer.update(schema=FAMILY + "_offer.v2", worker_receipt=self.workers[j-1])
+        if self.cost_plan:
+            check(step is not None, "missing dispatch order")
+            offer.update(schema=FAMILY + "_offer.v3", order=step)
         return dict(offer=offer, approval_sha256=sha(encoded(offer))), None
 
-    def replay_admission(self, i, j, envelope):
+    def replay_admission(self, i, j, envelope, step=None):
         approval = verify(envelope, ADMISSION, self.controller)
         request = approval["offer"]["review"]["request"]
         artifacts = {}
         for name, mib in (("exe", 512), ("worker", 64), ("model", 512)):
             info = cohort.file_identity(request["artifacts"][name], mib << 20)
             artifacts[name] = dict(sha256=self.arms[j-1][name + "_sha256"], **info)
-        expected, reason = self.offer(i, j, artifacts)
+        expected, reason = self.offer(i, j, artifacts, step)
         check(reason is None and encoded(expected) == encoded(approval), "admission differs from registered question")
         return expected["offer"]["review"]
 
@@ -148,8 +160,8 @@ class Registration:
         return None, None, None
 
     def check_return(self, i, j, review, admission_pin, returned, generations):
-        result = verify(returned, RETURN, self.controller)
-        fields(result, "admission_sha256 process assessment_sha256", "return")
+        result = verify(returned, COST_RETURN if self.cost_plan else RETURN, self.controller)
+        fields(result, "admission_sha256 process assessment_sha256" + (" cost" if self.cost_plan else ""), "return")
         check(result["admission_sha256"] == admission_pin, "wrong admission")
         process = result["process"]
         confirmed, raw = check_process(process, generations)
@@ -170,11 +182,14 @@ class Registration:
                      broker_confirmed=confirmed, process=summary)
         if self.workers:
             proof.update(worker=evidence)
+        if self.cost_plan:
+            proof["cost"] = costs.verify(result["cost"], proof, generations, review["request"]["prompt_sha256"])
         return proof, assessment
 
     def replay(self, slots, package_pin=None):
         check(type(slots) is list and len(slots) == len(self.cases) * len(self.arms), "missing trial slots")
         records = {key + ".source": value for key, value in self.originals.items()}
+        steps = costs.schedule(self, slots)[0] if self.cost_plan else {}
         proofs, generations = [], set()
         for (i, j), row in zip(self.slots(), slots, strict=True):
             fields(row, "admission returned", "trial slot")
@@ -185,7 +200,7 @@ class Registration:
                 proof = dict(state="not_recorded", broker_confirmed=False)
             else:
                 check(len(encoded(admission)) <= SLOT_LIMIT, "admission too large")
-                review = self.replay_admission(i, j, admission)
+                review = self.replay_admission(i, j, admission, steps.get((i, j)))
                 preview = encoded(review)
                 pin = sha(encoded(admission))
                 if returned is None:
@@ -221,6 +236,10 @@ class Registration:
                           **worker.coverage(trials, cohort.fraction))
             for j, score in enumerate(report["scores"]):
                 score.update(**worker.coverage(trials[j::len(self.arms)], cohort.fraction))
+        if self.cost_plan:
+            report["costs"] = costs.report(self.cost_plan, self.workers, report["questions"], steps)
+            if not report["costs"]["complete"]:
+                report["complete"], status = False, 1
         return report, status
 
 

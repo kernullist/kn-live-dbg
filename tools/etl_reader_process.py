@@ -193,6 +193,7 @@ def own_reader_lifetime():
         raise c.WinError(error)
     # This non-inheritable handle belongs to the CLI process until it exits. Closing
     # it here would kill the CLI itself.
+    return job, limits  # Borrowed for accounting by the owning CLI only.
 
 
 def file_hash(stream):

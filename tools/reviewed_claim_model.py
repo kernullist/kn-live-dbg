@@ -174,7 +174,7 @@ class Inputs:
             result[key] = dict(sha256=approved, **identity)
         return result
 
-    def ask(self, request, *, receipt=None, admission_sha256=None):
+    def ask(self, request, *, receipt=None, admission_sha256=None, costs=None):
         artifacts = request["artifacts"]
         mode = "choice" if admission_sha256 is None else "choice-receipt"
         command = [str(self.exe), "--offline", "ai", "propose", mode, str(self.model),
@@ -182,7 +182,14 @@ class Inputs:
         if admission_sha256 is not None:
             command.append(digest(admission_sha256))
         prompt = request["prompt"].encode("ascii")
-        own_reader_lifetime()
+        job = own_reader_lifetime()
+        if costs is not None:
+            from claim_cost_capture import measure
+            with measure(*job, costs):
+                return self._dispatch(command, prompt, receipt)
+        return self._dispatch(command, prompt, receipt)
+
+    def _dispatch(self, command, prompt, receipt):
         start = time.perf_counter_ns()
         try:
             child = subprocess.Popen(command, executable=self.exe, cwd=self.exe.parent, close_fds=True,

@@ -1231,6 +1231,38 @@ the controller's account and signing key. A locally writable store
 cannot prove its own continuity against rollback by its owner.
 [Validation](VALIDATION.md#signed-local-broker-executions)
 
+### Ordered dispatch accounting
+
+The [cost option](BENCHMARK_CORPUS.md#measure-dispatch-costs) selects
+registration and offer v3 and return v2. Each registration fixes worker
+roles, starting arm, Windows build, Python version and pointer width.
+A hash of the challenge and boot identifier binds new dispatches to
+the registration boot. Replay uses only the signed inputs.
+
+The store lease covers admission through publication. For two arms the
+starting arm alternates by question. A single arm follows question
+order. The prefix starts at the registration digest. Each step replaces
+it with the digest of the canonical array containing the previous
+digest, case number, arm number and complete slot in dispatch order.
+This includes empty slots and admissions without a reply. The next offer
+binds that prefix, its position and counts of skipped and lost trials.
+Replay rebuilds the sequence from the case-major package. Later
+admissions prevent retroactive edits to the earlier slots in that
+history. Independent registration and snapshot pins still matter. A
+controller can withhold a suffix or produce a different history.
+
+The controller borrows its own job handle for two accounting samples
+around dispatch. The job starts with the controller alone. After
+reaping the broker it checks for the other members to leave for up to
+five seconds. The broker and worker may each add a console host. The
+final sample must show a single active process and a cumulative
+population consistent with the observed processes. A failed query or
+unexpected final population leaves coverage incomplete. Replay checks
+the controller generation, nondecreasing counters, elapsed time
+inside the monotonic window and nonoverlapping windows. The signed
+observations depend on the controller and host. They cannot establish
+the identity of every auxiliary process.
+
 ### Evidence from a model worker
 
 [Worker recording](BENCHMARK_CORPUS.md#record-a-worker-decision)

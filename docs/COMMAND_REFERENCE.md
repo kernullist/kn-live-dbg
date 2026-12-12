@@ -4312,6 +4312,13 @@ an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-si
 on the reviewing system. The report identifies the broker separately
 from the worker and the supplied reference labels.
 
+For [dispatch accounting](BENCHMARK_CORPUS.md#measure-dispatch-costs)
+add `--cost-first-arm 1` or `--cost-first-arm 2` once to `register`
+with one worker receipt role per arm. A single arm requires 1.
+Approve in question order, alternating which arm goes first.
+A later admission closes earlier gaps. Missing costs give exit 1
+on replay. Inspect `costs` separately from worker and answer coverage.
+
 For [worker receipts](BENCHMARK_CORPUS.md#record-a-worker-decision),
 add `--worker-receipt cpu` or `--worker-receipt probe` to `register`
 once per arm. The controller selects the private pipe command

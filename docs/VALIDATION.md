@@ -7,6 +7,47 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Signed dispatch costs
+
+On 2026-12-13 KST, the development [accounting option](BENCHMARK_CORPUS.md#measure-dispatch-costs)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10,
+`cryptography` 50.0.2 and the four [local artifact hashes](#recorded-worker-decisions).
+The release baseline did not change.
+
+`tools/test-claim-costs.py` used `--exe`, `--probe`, `--model`,
+`--worker` and `--worker-sha256`. Its eight tests covered alternating
+order, a stale approval, a lost reply, skipped slots, a changed boot,
+a failed launch, an expired watchdog, missing counters and inconsistent
+signed records. Two controlled probes supplied paired arithmetic
+including an abstention. Replay after removal of the key and store
+reproduced the sealed results.
+
+The first live check saw five job members in total, with three still
+active just after broker exit. Separate console creation controls
+reproduced the extra members. The controller now checks the final
+population before crediting a sample. In the first concurrent test
+run the one-way wait fixture exceeded its 35-second acquisition limit
+before dispatch. The full suite passed alone with the same limit.
+
+In that isolated run all six [mixed questions](#mixed-reference-comparisons)
+had a measured CPU dispatch and a measured probe dispatch. The CPU
+choices were `BABACA`. No CPU versus probe difference was reported.
+
+| CPU arm, six dispatches | Observation |
+| --- | ---: |
+| Sum of broker elapsed time | 5.6926688 s |
+| Sum of enclosing windows | 5.7705695 s |
+| Sum of job user time | 4.578125 s |
+| Sum of job kernel time | 0.9375 s |
+| Read, written and other job bytes | 1,992,735,795 / 15,362 / 200,070 |
+| Largest job commit | 259,436,544 bytes |
+
+These measurements include controller work and console hosts inside
+the job. They do not establish physical disk traffic, resident memory,
+game latency or system-wide overhead. Only one real model ran. A
+comparison of two CPU models and repeated runs under controlled host
+load remain open.
+
 ## Recorded worker decisions
 
 On 2026-12-13 KST, [worker recording](BENCHMARK_CORPUS.md#record-a-worker-decision)

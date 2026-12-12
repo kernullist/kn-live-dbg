@@ -444,6 +444,12 @@ After a lost reply, use `status` to inspect the slot. An admission
 without a signed return is an unknown outcome and stays in the
 denominator.
 
+For a local resource comparison, [register the starting arm](BENCHMARK_CORPUS.md#measure-dispatch-costs).
+Review the position and any skipped or lost work before each approval.
+Use the accounting coverage next to the answer scores. A timeout can
+consume resources and a missing receipt supplies no cost. Compare
+matching CPU trials separately from controlled probe runs.
+
 For questions that require evidence from the worker, [register the
 worker role](BENCHMARK_CORPUS.md#record-a-worker-decision) for every
 arm. Inspect the proposed role before approving each call. A verified
