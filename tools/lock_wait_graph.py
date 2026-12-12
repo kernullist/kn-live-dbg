@@ -41,17 +41,21 @@ def compatible(left, right):
 def validate_plan(row):
     fields(row, "kind run seq schema scenario process actors locks boot_id qpc_hz ready_qpc", "lock plan")
     check(row["schema"] == SCHEMA and row["scenario"] in SCENARIOS, "unsupported journal")
+    validate_participants(row, 2, 3)
+    tick(row["ready_qpc"])
+    fields(row["locks"], "mutex srw", "lock instances")
+    check(decimal(row["locks"]["mutex"]) and decimal(row["locks"]["srw"]), "invalid lock instance")
+
+
+def validate_participants(row, minimum, maximum):
     for token in (row["run"], row["boot_id"]):
         check(type(token) is str and re.fullmatch("[0-9a-f]{32}", token) and int(token, 16), "invalid run or boot")
     tick(row["qpc_hz"])
-    tick(row["ready_qpc"])
     proc = row["process"]
     fields(proc, "pid process_created", "process")
     check(uint(proc["pid"], DWORD) and decimal(proc["process_created"]), "invalid process generation")
-    fields(row["locks"], "mutex srw", "lock instances")
-    check(decimal(row["locks"]["mutex"]) and decimal(row["locks"]["srw"]), "invalid lock instance")
     actors = row["actors"]
-    check(type(actors) is list and 2 <= len(actors) <= 3, "invalid actor roster")
+    check(type(actors) is list and minimum <= len(actors) <= maximum, "invalid actor roster")
     tids = set()
     for actor in actors:
         fields(actor, "tid thread_created binding", "lock actor")

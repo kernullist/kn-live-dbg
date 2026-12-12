@@ -4257,6 +4257,51 @@ mismatch. Exit 2 covers invalid records, recorder failure and I/O errors.
 A potential cycle measures overlapping calls. The two-second mutex waits
 let these workloads finish. [How the graph is derived](ARCHITECTURE.md#shared-and-recursive-lock-intervals)
 
+### Measure worker queue waits
+
+On Windows x64, use the queue scenarios in `tools/measure-lock-waits.py`
+to check when a fixed worker pool can run a completion request.
+The child owns the queue, event and workers. Use a fresh local path and
+keep the journal, receipts and graphs private.
+
+| Scenario | Expected observation |
+| --- | --- |
+| `queue-one` | The sole worker times out before it can run the completion. |
+| `queue-all` | Both workers wait for the same queued request. One collective cycle is possible. |
+| `queue-spare` | Another worker takes the job before the client begins waiting. |
+| `queue-busy` | Both slots are occupied. An independent job finishes and frees a worker. |
+| `queue-cancel` | The controller removes the queued job and wakes the client. No worker runs that job. |
+
+```powershell
+$tool = 'tools/measure-lock-waits.py'
+$folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+$file = Join-Path $folder 'workers.jsonl'
+$receipt = python -I -B $tool capture --scenario queue-all --output $file | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Review worker capture coverage' }
+$replay = @('-I', '-B', $tool, 'replay', '--journal', $file, '--sha256', $receipt.journal_sha256)
+$graph = python @replay | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $graph.cycles.Count -ne 1) { throw 'Check the worker evidence' }
+$graph.resolution
+$tick = $graph.cycles[0].valid_qpc[0]
+$focus = python @replay --at-qpc $tick | ConvertFrom-Json
+$focus.point
+python @replay --check-graph $receipt.graph_sha256
+```
+
+Replay selects the reader from the original journal. At the chosen
+tick, follow all six active edges in the two-worker case. Check
+`required_workers` together and compare the event's notification with
+the decision to dispatch or cancel. A wait result of zero can occur
+after either decision. The full graph hash in the capture receipt
+covers the exact output bytes, including the final LF, without a tick
+selection. A focused graph needs its own digest.
+
+Exit 0 indicates an evaluated result and a digest match when requested.
+Exit 1 reports partial coverage, an unsupported tick or a digest
+mismatch. Exit 2 covers invalid data, failed capture or I/O errors.
+Each interval includes its first tick and excludes its end.
+[How worker capacity affects the graph](ARCHITECTURE.md#fixed-worker-queue-waits)
+
 ### Measure simultaneous scheduler waits
 
 Use an original Windows kernel ETL to find when two selected threads were

@@ -2961,6 +2961,43 @@ evidence withholds the edges. Graphs and journals are each limited to
 establish uninterrupted kernel blocking or decide deadlock.
 [Capture and replay](COMMAND_REFERENCE.md#measure-shared-and-recursive-lock-waits)
 
+### Fixed worker queue waits
+
+The [recorder](../tools/queue_wait_capture.py) owns a FIFO, a manual
+reset event and one or two Windows worker threads. A condition protects
+the FIFO and its transition log. Each client waits for the same event.
+The controller submits one completion job. It can remove that job while
+pending and signal cancellation. Otherwise a worker takes the job
+and signals the event. The recorder checks the initial and final event
+state, empty queue, returned jobs, worker termination and handle close.
+The parent checks the child generation and enforces a 35 second limit.
+
+The [reader](../tools/queue_wait_graph.py) verifies the initial job
+order, per-worker calls, observed occupancy and pending count against
+each transition. It checks the controller identity separately. The
+journal's run, boot, process, worker generations, request and object
+instances scope the graph. Each evidence ID resolves to original line
+bytes, offset and hash. A digest alone cannot authenticate a producer.
+
+| Edge | Supported interval |
+| --- | --- |
+| `scheduled_on` | The request was pending between submission and the start of dequeue or cancellation. |
+| `requires_completion` | The event depended on the request until the signal began or the controller began cancelling it. |
+| `blocked_by_policy` | All eligible workers held jobs while the request was pending. Each worker edge ends at the first release or earlier removal. |
+| `waits_for` | The client was observed Waiting in consecutive rounds inside its call. Bounds use the first observation's end and the last observation's start. |
+
+Each interval drops one tick at either boundary. The fixed roster
+creates a joint condition. A `potential_wait_cycle` requires every slot
+to depend on the same pending request over a common positive interval.
+Two such clients produce one candidate. An independent job breaks
+this condition even when every slot is busy. The control label is
+checked separately. Missing teardown withholds all edges. The reader
+limits the journal to 96 records and 512 KiB, with 8 KiB per record.
+
+This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
+covers one cooperative application queue. It does not observe a system
+thread pool, KMON dispatch or continuous kernel blocking.
+
 ### Simultaneous scheduler waits
 
 The original ETL provides the Waiting-to-Ready interval for each selected

@@ -509,6 +509,13 @@ One reader can leave while another still blocks the writer. A recursive
 owner can release once and retain the mutex. Check the attempt's return
 and the final control probes before describing a persistent cycle.
 
+For [fixed worker queues](COMMAND_REFERENCE.md#measure-worker-queue-waits),
+identify every eligible worker. A busy second worker may finish its
+own job and take the waiting request. Cite the submission, worker
+occupancy, repeated waits and common QPC interval before describing a
+potential cycle. Check the decision and notification in `resolution`.
+A controller can wake a waiter after cancelling the pending job.
+
 For a process wait captured with cooperating mutex owners, [check the
 participant journals](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals).
 A direct path needs the expected mutex and peer inside the recorded

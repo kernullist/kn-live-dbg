@@ -7,6 +7,38 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Fixed worker queue waits on Windows
+
+On 2026-12-13 KST the development tools ran the [five controls](COMMAND_REFERENCE.md#measure-worker-queue-waits)
+on Windows x64 with Python 3.12.10. The second command compiles the
+[.NET observer](../tools/io-wait-state-oracle.cs) with the x64 .NET
+Framework compiler in a temporary directory.
+
+```powershell
+python -I -B tools/test-queue-waits.py
+python -I -B tools/test-queue-waits.py --managed
+```
+
+| Control | Outcome | Potential cycles |
+| --- | --- | ---: |
+| One worker | The client timed out and then took the completion job. | 1 |
+| Two waiting workers | Both calls timed out. The queued job ran once. | 1 |
+| Spare worker | The second worker took the job before the wait. | 0 |
+| Independent job | The second worker finished its job and took the request. | 0 |
+| Cancellation | The controller removed the pending job and signalled the event. | 1 before removal |
+
+All 11 recorder and replay tests passed. In six intervals between native
+observations, the independent reader reported Waiting on all 30 checks
+and matched both process and thread generations. The reader rejected
+changes to initial FIFO order, controller identity and wait limits.
+Keeping both individual wait intervals while removing their overlap
+withheld the potential cycle. An unconfirmed worker exit also withheld
+the edges.
+
+These results cover a private application FIFO with up to two workers.
+They cannot establish permanent deadlock, continuous scheduler state or
+the behavior of another queue. No driver or release binary was changed.
+
 ## Shared readers and recursive mutexes on Windows
 
 On 2026-12-13 KST the development recorder and graph reader ran on

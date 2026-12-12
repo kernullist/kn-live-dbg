@@ -1,6 +1,7 @@
-"""Record Windows reader/writer and recursive lock waits or replay their time-bounded graph."""
+"""Record cooperative Windows lock and worker queue waits or replay their time-bounded graph."""
 import argparse
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import secrets
@@ -11,6 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import WindowsFiles
 import lock_wait_graph as evidence
+import queue_wait_graph
 from owned_module_benchmark import check, encoded, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 
@@ -30,7 +32,9 @@ def record(stack, args):
     run = secrets.token_hex(16)
     # A wedged native acquire cannot keep the invoking process blocked.
     # Use the actual interpreter so the process handle identifies the recorder.
-    command = [sys._base_executable, "-I", "-B", Path(__file__).with_name("lock_wait_capture.py"), args.scenario, run]
+    queue = args.scenario in queue_wait_graph.SCENARIOS
+    worker = "queue_wait_capture.py" if queue else "lock_wait_capture.py"
+    command = [sys._base_executable, "-I", "-B", Path(__file__).with_name(worker), args.scenario, run]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             proc = files.process_identity(child.pid, process_handle=child._handle)
@@ -41,12 +45,14 @@ def record(stack, args):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    graph = evidence.graph(raw, expected_process=proc, expected_run=run)
+    reader = queue_wait_graph if queue else evidence
+    graph = reader.graph(raw, expected_process=proc, expected_run=run)
     check(graph["scenario"] == args.scenario and graph["cleanup_confirmed"], "unverified lock recorder teardown")
     check(outputs_safe(sys.argv[1:]), "output collision")
     pin = publish_new(path, lambda stream: stream.write(raw))
     check(pin == graph["journal_sha256"], "published lock journal differs from recorder")
-    return (dict(schema="kn.lock_wait_receipt.v1", journal_sha256=pin, status=graph["status"],
+    schema = "kn.queue_wait_receipt.v1" if queue else "kn.lock_wait_receipt.v1"
+    return (dict(schema=schema, journal_sha256=pin, status=graph["status"],
                  graph_sha256=sha(encoded(graph)), control_verified=graph["control_verified"],
                  cleanup_confirmed=True, potential_cycles=len(graph["cycles"])), int(graph["status"] != "evaluated"))
 
@@ -59,6 +65,9 @@ def replay(stack, args):
     check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode) and outputs_safe(sys.argv[1:], stream), "unsafe input or output")
     raw = stream.read(evidence.LIMIT+1)
     check(len(raw) <= evidence.LIMIT and sha(raw) == digest(args.sha256.lower()), "journal size or hash mismatch")
+    first = json.loads(raw[:8193].split(b"\n", 1)[0].decode("utf-8"), object_pairs_hook=evidence.unique)
+    if isinstance(first, dict) and first.get("schema") == queue_wait_graph.SCHEMA:
+        return queue_wait_graph.render(raw, args.at_qpc, args.check_graph)
     return evidence.render(raw, args.at_qpc, args.check_graph)
 
 
@@ -67,11 +76,11 @@ def main():
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_subparsers(required=True, dest="action")
-    capture = modes.add_parser("capture", allow_abbrev=False, help="run a bounded workload on private Windows locks")
-    capture.add_argument("--scenario", choices=evidence.SCENARIOS, required=True, action=Once,
-                         help="fan-in has two readers waiting on the writer's mutex, serial separates opposite waits")
+    capture = modes.add_parser("capture", allow_abbrev=False, help="run a bounded workload on private locks or a FIFO")
+    capture.add_argument("--scenario", choices=evidence.SCENARIOS + queue_wait_graph.SCENARIOS, required=True, action=Once,
+                         help="fan-in has two readers waiting on the writer's mutex, queue-all occupies both workers")
     capture.add_argument("--output", action=Once, required=True, help="new private journal path")
-    reader = modes.add_parser("replay", allow_abbrev=False, help="derive a lock graph from one original recording")
+    reader = modes.add_parser("replay", allow_abbrev=False, help="derive a wait graph from one original recording")
     reader.add_argument("--journal", required=True, action=Once)
     reader.add_argument("--sha256", required=True, action=Once, help="original journal SHA-256")
     reader.add_argument("--at-qpc", action=Once, help="show active edges and cycles at a positive QPC tick")
