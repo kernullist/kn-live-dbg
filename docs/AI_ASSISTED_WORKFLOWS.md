@@ -197,7 +197,7 @@ model output retains its unverified status. Keep proposals and results private.
 
 At the local console, `ai investigate <private-package>` displays the same
 report. Use `ai check-claims <private-package> <proposal.json>` to verify a
-saved proposal. The console reserves these actions, `follow-irp` and `follow-image`
+saved proposal. The console reserves these actions, `propose`, `follow-irp` and `follow-image`
 even when arguments are missing. For a general question beginning with “investigate”, use `ai ask`
 and supply only the text intended for the configured provider.
 
@@ -206,6 +206,31 @@ next console line available for your next command. These actions do not
 contact a provider or authorize sharing. The console excludes them from
 command history and the AI transcript. Terminal scrollback and output
 recordings can still contain private data.
+
+### Ask the local model about one claim
+
+On current `main`, choose one claim name from `ai investigate`. Use
+`ai propose preview` with the approved local model, worker and package.
+Read the question and check the cited values. The local model receives
+only the displayed prompt. The two proposed answers and their complete
+evidence IDs stay in the console.
+
+If the request is appropriate, supply its review digest to
+`ai propose run`. The worker scores three possible answers. A selects
+the support proposal, B selects the refutation and C abstains. The
+console checks the selected proposal against the same package.
+
+Read `outcome` before using the answer. Only `verified` means the
+proposed verdict and all its evidence passed the checker. For
+`not_verified`, inspect `investigation.checks` and the corresponding
+policy verdict in `investigation.hypotheses`. For `abstained`, no proposal
+was made. Use `ai investigate` to see the policy's findings. The model
+can choose a wrong answer even for a simple count.
+
+The operator decides whether to pursue a suggested observation. The
+command has no path to a configured provider, command execution or
+automatic follow-up. Keep the review and result private.
+[Command syntax and independent verification](COMMAND_REFERENCE.md#check-a-local-model-proposal)
 
 ### Recover the report for one IRP capture
 
@@ -364,8 +389,9 @@ verification output; unsupported or incomplete backups cannot promise restoratio
 ## Records and limits
 
 `ai transcript` records AI events and dispatched command output after it is
-enabled. The private `ai investigate` and `ai check-claims` commands are
-excluded. `ai transcript max` and `ai transcript redact` control rotation and
+enabled. The console excludes `ai investigate`, `ai check-claims`,
+`ai propose`, `ai follow-image` and `ai follow-irp`. `ai transcript max`
+and `ai transcript redact` control rotation and
 output redaction. `ai audit <path>` records write-like commands passing through
 the normal dispatcher. MCP has its own automatic audit independent of this toggle.
 Use each command's help for supported switches and persistence behavior.

@@ -1,8 +1,10 @@
 #include "../OfflineModelProtocol.h"
+#include "../ContentHash.h"
 #include "../ParserWorkerProcess.h"
 #include "llama.h"
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <fcntl.h>
 #include <io.h>
@@ -36,7 +38,36 @@ namespace
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
     }
 
-    bool Generate(FILE* input, const std::string& prompt, Reply& reply, std::string& text)
+    bool ChooseClaim(const llama_vocab* vocab, llama_context* context, const std::string& prompt, ClaimReply& reply)
+    {
+        const auto* logits = llama_get_logits_ith(context, -1);
+        const auto count = llama_vocab_n_tokens(vocab);
+        if (!logits || count <= 0) { return false; }
+        constexpr char labels[] = "ABC";
+        std::array<float, 3> scores{};
+        for (size_t i = 0; i < scores.size(); ++i)
+        {
+            llama_token token = -1;
+            char piece[8]{};
+            if (llama_tokenize(vocab, labels + i, 1, &token, 1, false, false) != 1 || token < 0 || token >= count ||
+                llama_vocab_is_eog(vocab, token) || llama_vocab_is_control(vocab, token) ||
+                llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false) != 1 || piece[0] != labels[i] ||
+                !std::isfinite(logits[token])) { return false; }
+            scores[i] = logits[token];
+        }
+        // Compare only the three allowed first tokens. Ties abstain.
+        if (scores[0] > scores[1] && scores[0] > scores[2]) { reply.Choice = ClaimChoice::Support; }
+        else if (scores[1] > scores[0] && scores[1] > scores[2]) { reply.Choice = ClaimChoice::Refute; }
+        else { reply.Choice = ClaimChoice::Abstain; }
+        ContentHash hash;
+        if (!hash.Add(reinterpret_cast<const uint8_t*>(prompt.data()), prompt.size())) { return false; }
+        const auto digest = hash.Finish();
+        if (digest.size() != sizeof(reply.PromptSha256)) { return false; }
+        for (size_t i = 0; i < digest.size(); ++i) { reply.PromptSha256[i] = static_cast<char>(digest[i]); }
+        return true;
+    }
+
+    bool Generate(FILE* input, const std::string& prompt, Reply& reply, std::string& text, ClaimReply* claim)
     {
         auto parameters = llama_model_default_params();
         parameters.n_gpu_layers = 0;
@@ -77,6 +108,11 @@ namespace
         {
             if (!llama_batch_ext_set_output_logits(batch.get(), last, true) ||
                 llama_process(context.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { return false; }
+            if (claim)
+            {
+                claim->PromptTokens = reply.PromptTokens;
+                return ChooseClaim(vocab, context.get(), prompt, *claim);
+            }
             const auto next = llama_sampler_sample(sampler.get(), context.get(), -1);
             if (llama_vocab_is_eog(vocab, next)) { break; }
             const auto length = llama_token_to_piece(vocab, next, piece.data(), static_cast<int32_t>(piece.size()), 0, false);
@@ -96,7 +132,9 @@ namespace
 int main(int argc, char** argv)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    if (argc != 3 || std::string_view(argv[1]) != "--infer-v1" || !IsRestrictedParserWorker()) { return 2; }
+    if (argc != 3 || !IsRestrictedParserWorker()) { return 2; }
+    const bool choosing = std::string_view(argv[1]) == "--claim-v1";
+    if (!choosing && std::string_view(argv[1]) != "--infer-v1") { return 2; }
     uintptr_t value = 0;
     const std::string_view argument(argv[2]);
     const auto parsed = std::from_chars(argument.data(), argument.data() + argument.size(), value);
@@ -113,9 +151,11 @@ int main(int argc, char** argv)
     ggml_log_set(silence, nullptr);
     llama_backend_init();
     offline_model::Reply reply;
-    const bool ok = Generate(input.get(), prompt, reply, text);
+    offline_model::ClaimReply claim;
+    const bool ok = Generate(input.get(), prompt, reply, text, choosing ? &claim : nullptr);
     llama_backend_free();
     if (!ok || _setmode(_fileno(stdout), _O_BINARY) == -1) { return 1; }
+    if (choosing) { return fwrite(&claim, sizeof(claim), 1, stdout) == 1 && fflush(stdout) == 0 ? 0 : 1; }
     return fwrite(&reply, sizeof(reply), 1, stdout) == 1 && fwrite(text.data(), 1, text.size(), stdout) == text.size() &&
         fflush(stdout) == 0 ? 0 : 1;
 }

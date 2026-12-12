@@ -271,10 +271,76 @@ namespace
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
         return WriteCapabilityJson(record) ? 0 : 3;
     }
+
+    int ProposeClaim(const EvidenceDisclosurePackage& package, const std::wstring& name, const std::wstring& workerHash,
+        const std::wstring& modelHash, const std::wstring& approval, ParserWorkerRequest& request, HANDLE output)
+    {
+        using mcpjson::Quote;
+        DisclosureClaimOptions options;
+        if (!BuildDisclosureClaimOptions(package, name, options)) { return Fail(L"expected a claim from this package", 2); }
+        const auto promptHash = DisclosureTextSha256(options.Prompt);
+        auto prompt = mcpjson::WideToUtf8(options.Prompt);
+        if (promptHash.size() != 64 || prompt.empty() || prompt.size() > MaxInputBytes)
+            { return Fail(L"invalid claim prompt"); }
+        const auto reviewed = L"{\"schema\":\"kn.offline_claim_request.v1\",\"worker_sha256\":" + Quote(workerHash) +
+            L",\"model_sha256\":" + Quote(modelHash) + L",\"manifest_sha256\":" + Quote(package.ManifestSha256) +
+            L",\"facts_sha256\":" + Quote(package.FactsSha256) + L",\"claim\":" + Quote(name) +
+            L",\"prompt\":" + Quote(options.Prompt) + L",\"evidence\":" + options.Evidence +
+            L",\"choices\":{\"A\":" + options.Support + L",\"B\":" + options.Refute +
+            L",\"C\":null},\"max_model_calls\":1,\"live_reads\":false,\"transfer_authorized\":false}";
+        const auto reviewHash = DisclosureTextSha256(reviewed);
+        if (reviewHash.empty()) { return Fail(L"could not bind claim review"); }
+        if (approval.empty())
+        {
+            return WriteCapabilityJson(L"{\"schema\":\"kn.offline_claim_review.v1\",\"review_sha256\":" +
+                Quote(reviewHash) + L",\"request\":" + reviewed + L"}") ? 0 : 3;
+        }
+        if (approval != reviewHash) { return Fail(L"review SHA-256 does not match this claim request"); }
+
+        request.Arguments = {L"--claim-v1"};
+        request.StandardInput = prompt;
+        request.OutputLimit = sizeof(ClaimReply);
+        const auto worker = RunParserWorker(request);
+        request.StandardInput = {};
+        SecureZeroMemory(prompt.data(), prompt.size());
+        if (!worker.SandboxVerified || worker.Status != L"exited") { return Fail(worker.Status.c_str()); }
+        ClaimReply reply;
+        if (worker.Output.size() != sizeof(reply)) { return Fail(L"incomplete claim reply"); }
+        std::memcpy(&reply, worker.Output.data(), sizeof(reply));
+        if (reply.Magic != ClaimReply{}.Magic || !reply.PromptTokens ||
+            reply.PromptTokens > MaxContextTokens - MaxGeneratedTokens ||
+            !std::equal(promptHash.begin(), promptHash.end(), reply.PromptSha256))
+            { return Fail(L"invalid claim reply"); }
+
+        const std::wstring* proposal = nullptr;
+        switch (reply.Choice)
+        {
+        case ClaimChoice::Support: proposal = &options.Support; break;
+        case ClaimChoice::Refute: proposal = &options.Refute; break;
+        case ClaimChoice::Abstain: break;
+        default: return Fail(L"invalid claim choice");
+        }
+        bool verified = false;
+        const auto investigation = proposal ? InvestigateDisclosure(package, proposal, &verified) : L"null";
+        if (investigation.empty()) { return Fail(L"could not check claim"); }
+        const auto record = L"{\"schema\":\"kn.offline_claim_assessment.v1\",\"review_sha256\":" + Quote(reviewHash) +
+            L",\"worker_sha256\":" + Quote(workerHash) + L",\"model_sha256\":" + Quote(modelHash) +
+            L",\"manifest_sha256\":" + Quote(package.ManifestSha256) + L",\"facts_sha256\":" + Quote(package.FactsSha256) +
+            L",\"claim\":" + Quote(name) + L",\"prompt_sha256\":" + Quote(promptHash) +
+            L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
+            L",\"choice\":" + Quote(std::wstring(1, static_cast<wchar_t>(reply.Choice))) +
+            L",\"outcome\":" + Quote(!proposal ? L"abstained" : verified ? L"verified" : L"not_verified") +
+            L",\"model_claims_verified\":" + (verified ? L"true" : L"false") +
+            L",\"proposal\":" + (proposal ? *proposal : L"null") + L",\"investigation\":" + investigation + L"}";
+        if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
+        if (!WriteCapabilityJson(record)) { return 3; }
+        return verified ? 0 : 1;
+    }
 }
 
 int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 {
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0) { return RunOfflineModelCommand(args); }
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunFollowup(args, false); }
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-image") == 0) { return RunFollowup(args, true); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0)
@@ -291,22 +357,28 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-image") == 0) { return RunFollowup(args, true); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0) { return RunInvestigation(args[2], false); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"check-claims") == 0) { return RunInvestigation(args[2], true); }
+    const bool propose = args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0;
+    const bool reviewClaim = propose && args.size() == 8 && _wcsicmp(args[2].c_str(), L"preview") == 0;
+    const bool runClaim = propose && args.size() == 9 && _wcsicmp(args[2].c_str(), L"run") == 0;
+    if (propose && !reviewClaim && !runClaim)
+        { return Fail(L"usage: ai propose preview|run <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim> [<review-sha256>]", 2); }
     const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;
-    const bool preview = args.size() == 6 && _wcsicmp(args[1].c_str(), L"preview") == 0;
+    const bool preview = reviewClaim || (args.size() == 6 && _wcsicmp(args[1].c_str(), L"preview") == 0);
     const bool explain = args.size() == 7 && _wcsicmp(args[1].c_str(), L"explain") == 0;
-    if (!infer && !preview && !explain)
+    if (!infer && !preview && !explain && !runClaim)
     { return Fail(L"usage: --offline ai investigate|check-claims <private-package> or infer|preview|explain <model.gguf> <model-sha256> <worker-sha256> [<private-package> [<review-sha256>]]", 2); }
-    std::wstring modelHash = args[3], workerHash = args[4];
+    const size_t modelIndex = propose ? 3 : 2;
+    std::wstring modelHash = args[modelIndex + 1], workerHash = args[modelIndex + 2];
     if (!NormalizeDigest(modelHash) || !NormalizeDigest(workerHash)) { return Fail(L"expected two SHA-256 digests", 2); }
-    std::wstring confirmation = explain ? args[6] : L"";
-    if (explain && !NormalizeDigest(confirmation)) { return Fail(L"expected a review SHA-256", 2); }
+    std::wstring confirmation = explain || runClaim ? args.back() : L"";
+    if ((explain || runClaim) && !NormalizeDigest(confirmation)) { return Fail(L"expected a review SHA-256", 2); }
     ApprovedArtifact model, worker;
     wchar_t controller[32768]{};
     const DWORD length = GetModuleFileNameW(nullptr, controller, static_cast<DWORD>(std::size(controller)));
     if (!length || length >= std::size(controller) ||
         !worker.Open(std::filesystem::path(controller).replace_filename(L"KnOfflineModel.exe").wstring(), workerHash, 64ull * 1024 * 1024))
     { return Fail(L"worker unavailable or SHA-256 mismatch"); }
-    if (!model.Open(args[2], modelHash, 512ull * 1024 * 1024)) { return Fail(L"model unavailable or SHA-256 mismatch"); }
+    if (!model.Open(args[modelIndex], modelHash, 512ull * 1024 * 1024)) { return Fail(L"model unavailable or SHA-256 mismatch"); }
     symbol_artifacts::Directories profile;
     if (!preview && !PinLocalProfile(profile)) { return Fail(L"worker profile must reside on a fixed local volume"); }
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
@@ -314,6 +386,10 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     if (!AcceptLocalOutput(input, output) || (GetFileType(output) == FILE_TYPE_DISK &&
         (!DistinctLocalFileHandles(model.File.Handle(), output) || !DistinctLocalFileHandles(worker.File.Handle(), output))))
         { return Fail(L"output must be local and distinct from inputs"); }
+    ParserWorkerRequest request;
+    request.Executable = worker.File.Path;
+    request.ExpectedExecutableSha256 = workerHash;
+    request.ReadOnlyFiles = {model.File.Handle()};
     std::string prompt;
     EvidenceDisclosurePackage package;
     std::wstring reviewHash;
@@ -323,11 +399,12 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     }
     else
     {
-        if (const auto error = OpenDisclosure(args[5], package)) { return error; }
+        if (const auto error = OpenDisclosure(args[modelIndex + 3], package)) { return error; }
         DisclosureFactsIdentity identity;
         if (!ParseDisclosureFacts(package.Facts, &identity))
             { return Fail(L"expected a resident, private and manifest-bound disclosure package"); }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
+        if (propose) { return ProposeClaim(package, args[7], workerHash, modelHash, confirmation, request, output); }
         const std::wstring inputText = std::wstring(DisclosureExplanationInstructions(identity.Family)) + L"\n\n" + package.Facts;
         prompt = mcpjson::WideToUtf8(inputText);
         if (prompt.empty() || prompt.size() > MaxInputBytes) { return Fail(L"evidence exceeds the worker input limit"); }
@@ -343,11 +420,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
         }
         if (confirmation != reviewHash) { return Fail(L"review SHA-256 does not match this evidence request"); }
     }
-    ParserWorkerRequest request;
-    request.Executable = worker.File.Path;
-    request.ExpectedExecutableSha256 = workerHash;
     request.Arguments = {L"--infer-v1"};
-    request.ReadOnlyFiles = {model.File.Handle()};
     request.StandardInput = prompt;
     request.OutputLimit = sizeof(Reply) + MaxTextBytes;
     const auto result = RunParserWorker(request);

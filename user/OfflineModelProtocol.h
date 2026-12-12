@@ -19,4 +19,16 @@ namespace offline_model
         uint32_t TextBytes = 0;
     };
     static_assert(sizeof(Reply) == 20);
+
+    // Separate from free text. The broker binds a single choice to the
+    // reviewed prompt and supplies the only permitted claim and citations.
+    enum class ClaimChoice : uint32_t { Support = 'A', Refute = 'B', Abstain = 'C' };
+    struct ClaimReply
+    {
+        uint32_t Magic = 0x31434e4b; // KNC1
+        uint32_t PromptTokens = 0;
+        ClaimChoice Choice = ClaimChoice::Abstain;
+        char PromptSha256[64]{};
+    };
+    static_assert(sizeof(ClaimReply) == 76);
 }

@@ -7,6 +7,57 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local model claim checks
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release console and CPU worker with SmolLM2 135M Instruct Q4_K_M. The
+worker used the pinned llama.cpp checkout at `1579b02545274244eb159d204218d8dfab37baf0`.
+
+| Input | SHA-256 |
+|---|---|
+| Console | `714241f5d3fb8c91130971fd59fa751a5f2e4b19221fa56b8c3ae8dae8fc1e6b` |
+| Worker | `f3424ccc7880fc9d435444a3b7a6d5bd2fac1e69377dafbc077ae0c52f3797e4` |
+| Model | `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d` |
+
+The model chose B (refute) for all three real inference calls below.
+The checker accepted one choice and rejected the two incorrect answers.
+These synthetic cases test how the console handles model errors. They
+provide no estimate of accuracy on other inputs.
+
+| Historical claim | Fixture evidence | Checker result |
+|---|---|---|
+| Any compared byte differed | Zero differences in 8,192 bytes | Verified refutation |
+| Any compared byte differed | One difference in 8,192 bytes | Rejected refutation |
+| At least one IRP was retained | One retained request | Rejected refutation |
+
+An independent local control used the preceding worker source with
+llama.cpp grammar filtering and greedy selection. For a separate
+8,184-byte comparison with one difference and the one-request IRP case,
+it matched both the choice and prompt token counts of the new worker.
+
+The [proposal test](../tools/test-model-claims.py) also used a separate
+test worker to force both answers for all eight hypotheses, abstention,
+incomplete evidence and eight malformed or failed replies. It checked
+each prompt against the expected fields and independently derived the
+review and evidence hashes. The runner counted 162 calls, including 32
+independent proposal checks and nine direct console tests. The console
+denied all 27 attempts from other origins or with an active remote
+session. No provider requests reached the owned listener. A Clang 23
+AddressSanitizer build of the offline reader passed 139 calls using the
+controlled worker, including 29 independent proposal checks. It omitted
+interactive dispatch and real model inference.
+
+The earlier text-only worker could not complete a claim request.
+When a second writer changed the output after the worker started,
+the console refused to publish and preserved the other writer's bytes.
+Separate tests covered tied and nonfinite scores, vocabulary restrictions,
+ordinary text inference and both existing 96-token evidence explanations.
+The Release regressions passed 3,111 command checks, 581 console checks,
+1,141 disclosure checks, 152 image and 251 IRP follow-up calls.
+These checks did not start a driver, access a live target or dispatch a
+suggested follow-up.
+[Command and exit codes](COMMAND_REFERENCE.md#check-a-local-model-proposal)
+
 ## Restored image sweep entries
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

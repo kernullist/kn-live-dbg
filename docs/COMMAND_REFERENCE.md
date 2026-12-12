@@ -133,6 +133,45 @@ operator and bypass command history, progress display and AI transcripts.
 The surrounding interactive session retains its normal driver and provider
 settings. Use the separate `--offline` launch to work without that session.
 
+### Check a local model proposal
+
+On current `main`, choose an exact claim name from the `hypotheses`
+array returned by `ai investigate`. These commands work in the local
+operator console and with the `KnLiveDbg.exe --offline` prefix. Quote
+paths containing spaces. Supply the approved SHA-256 values for the
+local GGUF and the adjacent `KnOfflineModel.exe` with claim support.
+
+```text
+ai propose preview <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim>
+ai propose run <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim> <review-sha256>
+```
+
+For example, select `difference_in_compared_bytes` for an image package
+or `requests_retained` for an IRP package. Preview displays the exact
+question and facts under `request.prompt`. Review them alongside the two
+proposals and their citations in `request.choices`. No worker runs during
+preview. Keep the approved `review_sha256` separately and pass it to
+`run` with the same inputs. This approval covers one local model choice
+per invocation. Changing the claim, worker, model or package requires a
+new review.
+
+| Offline exit | Output |
+|---|---|
+| 0 | Preview, or a verified proposal with `model_claims_verified=true` |
+| 1 | A `not_verified` or `abstained` assessment, or an operational failure with no assessment |
+| 2 | Incorrect syntax, invalid digest format or unknown claim for this package |
+| 3 | Output write failed |
+
+For a proposed answer, `proposal` contains exactly the object accepted by
+the [independent checker](#check-claims-against-private-package-counts).
+Save that object as compact UTF-8 without a BOM and pass it to
+`ai check-claims`. Compare the selected claim, verdict and evidence IDs.
+Exact compact bytes also reproduce `investigation.proposal_sha256`.
+For an abstention, both `proposal` and `investigation` are null. No
+result approves a follow-up or an external transfer. Keep the output in
+a private location outside the package.
+[Model and checker contract](ARCHITECTURE.md#checking-a-local-model-choice)
+
 ### Replay a missing IRP report
 
 Use this development command when `plan.next_observation.kind` is

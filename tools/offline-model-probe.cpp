@@ -17,7 +17,8 @@ namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || std::string_view(argv[1]) != "--infer-v1" || !IsRestrictedParserWorker() ||
+    if (argc != 3 || (std::string_view(argv[1]) != "--infer-v1" && std::string_view(argv[1]) != "--claim-v1") ||
+        !IsRestrictedParserWorker() ||
         GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
         wcsstr(GetCommandLineW(), L"private-stream-witness") != nullptr) { return 2; }
     wchar_t key[2]{};
@@ -46,6 +47,37 @@ int main(int argc, char** argv)
         if (!length) { break; }
         input.append(piece, length);
         if (input.size() > offline_model::MaxInputBytes) { return 2; }
+    }
+    if (std::string_view(argv[1]) == "--claim-v1")
+    {
+        // The fifth byte of a synthetic input selects a controlled reply.
+        char code = 0;
+        if (!ReadFile(reinterpret_cast<HANDLE>(model), &code, 1, &length, nullptr) || length != 1 ||
+            input.rfind("Assess one historical claim.", 0) != 0) { return 2; }
+        ContentHash hash;
+        if (!hash.Add(reinterpret_cast<const uint8_t*>(input.data()), input.size())) { return 2; }
+        const auto digest = hash.Finish();
+        offline_model::ClaimReply choice;
+        if (digest.size() != sizeof(choice.PromptSha256)) { return 2; }
+        for (size_t i = 0; i < digest.size(); ++i) { choice.PromptSha256[i] = static_cast<char>(digest[i]); }
+        choice.PromptTokens = 42;
+        choice.Choice = offline_model::ClaimChoice::Support;
+        switch (code)
+        {
+        case 'A': break;
+        case 'B': choice.Choice = offline_model::ClaimChoice::Refute; break;
+        case 'C': choice.Choice = offline_model::ClaimChoice::Abstain; break;
+        case 'X': choice.Choice = static_cast<offline_model::ClaimChoice>('X'); break;
+        case 'G': choice.PromptSha256[0] = 'x'; break;
+        case 'Z': choice.PromptTokens = 0; break;
+        case 'U': choice.PromptTokens = offline_model::MaxContextTokens - offline_model::MaxGeneratedTokens + 1; break;
+        case 'T': choice.Magic = offline_model::Reply{}.Magic; break;
+        case 'S': return Write(&choice, sizeof(choice) - 1) ? 0 : 2;
+        case 'O': return Write(&choice, sizeof(choice)) && Write("A", 1) ? 0 : 2;
+        case 'P': Write(&choice, sizeof(choice)); return 7;
+        default: return 2;
+        }
+        return Write(&choice, sizeof(choice)) ? 0 : 2;
     }
     offline_model::Reply frame;
     frame.PromptTokens = frame.GeneratedTokens = 1;

@@ -1142,6 +1142,10 @@ Question
 
 `--offline ai check-claims`는 분석가나 모델이 제안한 판정과 근거 ID를 대조한다. 근거 ID에는 매니페스트와 요약의 SHA-256, 요약 안의 필드 위치가 반영된다. 같은 패키지에서 필요한 근거를 모두 인용하고 판정이 일치한 주장만 검증을 통과한다. 이 검사는 모델의 자유 서술과 독립적으로 실행된다. [제안 형식과 실행 예](COMMAND_REFERENCE.md#check-claims-against-private-package-counts) [판정과 반례 검증](VALIDATION.md#historical-image-and-irp-claim-checks)
 
+운영자가 `ai propose preview`에서 가설 하나를 선택하면 해당 가설을 판정하는 데 필요한 값과 지지·반박 제안 두 개를 검토할 수 있다. 운영자가 검토 해시를 `run`에 전달하면 격리된 로컬 모델이 지지·반박·판단 보류 중 하나를 고른다. 모델에는 질문과 필요한 수치·상태만 전달한다. 근거 ID와 제안은 검증기가 미리 구성하며 모델이 직접 바꿀 수 없다.
+
+지지나 반박을 선택하면 같은 패키지에서 `ai check-claims`의 판정 규칙을 적용한다. 판정과 인용이 모두 일치한 경우에만 `verified`로 표시한다. 근거가 부족하거나 모델의 답이 틀리면 `not_verified`, 모델이 판단을 보류하면 `abstained`로 구분한다. 후속 관측은 자동으로 실행하지 않는다. [사용 절차](COMMAND_REFERENCE.md#check-a-local-model-proposal) [실제 모델과 반례 검증](VALIDATION.md#local-model-claim-checks)
+
 검증 보고서의 `plan`은 선택된 주장과 미확정 주장, 정지 사유를 표시한다. 같은 근거가 부족한 주장을 묶어 가장 많은 주장에 관련된 후속 관측 하나를 제안한다. 제안 검증에서는 제출한 주장만 대상으로 삼는다. 이미 판정할 수 있는 주장에 잘못된 결론이나 인용을 제출한 경우에는 새 관측을 제안하지 않는다. 후속 관측의 자동 실행과 다른 기록 간 근거 합산은 허용하지 않는다. [선택 규칙](ARCHITECTURE.md#choosing-an-observation-for-an-inconclusive-claim)
 
 개발 버전은 후속 관측이 `capture_time_claim_report`인 경우에 한해 보관된 IRP 보고서를 다시 검증한다. `ai follow-irp preview`는 대상 주장과 원본 캡처·요약·발행본의 해시를 표시한다. 운영자가 참조 파일이나 제안을 지정하면 그 해시도 함께 표시한다. 참조 바이트를 수집하지 않은 기록에는 `none`을 지정한다. 검토 단계에서는 발행본의 내용을 판정하지 않는다.
@@ -1154,7 +1158,7 @@ Question
 
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
-개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 네 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
+개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
 
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.
 
@@ -1168,7 +1172,7 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 
 `KnLiveDbg.exe --offline ai infer`는 운영자가 승인한 GGUF와 워커의 SHA-256을 확인한 뒤 CPU에서 텍스트를 생성한다. 워커는 네트워크 권한이 없는 AppContainer와 프로세스 하나만 허용하는 Job에서 실행된다. 모델은 읽기 전용 핸들로, 질문은 표준 입력 파이프로 전달한다. 응답은 JSON으로 반환하며 질문과 응답을 조사 기록에 자동 저장하지 않는다. [로컬 모델 실행](AI_ASSISTED_WORKFLOWS.md#run-a-local-model) [Windows 검증 범위](VALIDATION.md#isolated-local-model-inference)
 
-이미지 비교와 IRP 관측의 비공개 요약 패키지는 `--offline ai preview`에서 모델에 전달될 지시문과 수치를 검토할 수 있다. `--offline ai explain`은 검토 해시가 모델·워커·매니페스트·요약·프롬프트와 모두 일치할 때만 실행한다. 결과에는 검증한 요약과 모델의 설명이 구분되어 있으며 모델의 주장은 미검증으로 표시된다. 대화형 조사 계획과 다른 증거 유형의 연동은 남아 있다. [보존 증거의 로컬 분석](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
+이미지 비교와 IRP 관측의 비공개 요약 패키지는 `--offline ai preview`에서 모델에 전달될 지시문과 수치를 검토할 수 있다. `--offline ai explain`은 검토 해시가 모델·워커·매니페스트·요약·프롬프트와 모두 일치할 때만 실행한다. 결과에는 검증한 요약과 모델의 설명이 구분되어 있으며 모델의 자유 서술은 미검증으로 표시된다. 대화형 콘솔과 오프라인 명령의 `ai propose`는 검토한 가설 하나에 한해 로컬 모델의 선택을 검증한다. 다른 증거 유형과의 연동은 남아 있다. [보존 증거의 로컬 분석](AI_ASSISTED_WORKFLOWS.md#explain-a-reviewed-image-or-irp-package-locally)
 
 외부 CLI를 허용한 세션에서는 운영자 요청을 자식의 표준 입력으로 전달한다. KnLiveDbg가 생성하는 자식 명령줄과 임시 파일에는 프롬프트를 기록하지 않는다. 외부 CLI 자체의 로그 및 보존은 해당 프로그램의 설정에 따른다. [외부 AI 입력 검증](VALIDATION.md#external-cli-operator-input)
 

@@ -1072,13 +1072,49 @@ own decision. The report retains the submitted IDs, verdict and result
 for each row. [Command and proposal format](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
 
 The interactive dispatcher reserves `ai investigate`, `ai check-claims`,
-`ai follow-irp` and `ai follow-image`
+`ai propose`, `ai follow-irp` and `ai follow-image`
 before general question routing. It checks the command origin and the
 remote-session flag before opening the files. The console pins the parent
 directories of a named proposal and reads a resident local file through the
 same bounded reader as a redirected offline proposal. The console's command
 stream remains separate. None of these actions installs a plan or approves a
 disclosure. [Local console commands](COMMAND_REFERENCE.md#review-a-package-in-the-local-console)
+
+### Checking a local model choice
+
+`ai propose` accepts the name of one of the three image or five IRP
+hypotheses in a private package. The console builds two complete
+proposals from that hypothesis's required witnesses. Both alternatives
+cite the same package-bound evidence IDs. The prompt contains a fixed
+question, the corresponding count or flag values, and the meanings of A,
+B and C. A missing IRP report appears as a single null value. The local
+model receives no package path, capture identity, hashes or policy verdict.
+
+The review digest hashes the compact UTF-8
+`kn.offline_claim_request.v1` object without a newline. It binds the
+worker and model hashes, manifest and facts hashes, selected claim,
+prompt, citations, choices and budget. The approved operation uses the
+same isolated process and read-only model lease as local explanation.
+It supplies the prompt through the private input pipe. Each invocation
+permits at most one worker call.
+
+The worker's `--claim-v1` entry evaluates the prompt once. Each of A, B
+and C must encode to a distinct ordinary token that decodes to that
+letter. The worker compares the three finite next-token scores. A unique
+maximum for A selects support, and one for B selects refutation. C and
+ties abstain. The fixed 76-byte reply contains a format marker, prompt
+token count, choice and the SHA-256 of the received prompt. The console
+rejects unexpected fields, lengths, digests, counts and labels. An older
+text-only worker cannot supply a claim decision.
+
+For A or B the console sends the exact reviewed proposal through
+`InvestigateDisclosure` while holding the package lease. It returns the
+proposal and the checker's report in `kn.offline_claim_assessment.v1`.
+Only the submitted claim is eligible for verification. C supplies no
+claim and establishes no conclusion. Model output cannot add a witness,
+invoke a follow-up or change the original facts. Ordinary `ai explain`
+text still has no verified claims.
+[Checks with a real model and controlled replies](VALIDATION.md#local-model-claim-checks)
 
 ### Choosing an observation for an inconclusive claim
 

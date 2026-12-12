@@ -64,6 +64,15 @@ std::wstring EvidenceDisclosurePackageJson(const EvidenceDisclosurePackage& pack
 // A null proposal lists the policy's hypotheses. An invalid proposal produces no report.
 std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal, bool* allVerified);
 
+struct DisclosureClaimOptions
+{
+    std::wstring Prompt, Evidence, Support, Refute;
+};
+// Both alternatives cite the same reviewed witnesses. The model sees only
+// their typed values and cannot supply a different source, ID or command.
+bool BuildDisclosureClaimOptions(const EvidenceDisclosurePackage& package, const std::wstring& name,
+    DisclosureClaimOptions& options);
+
 class SchemaArtifact;
 // Null approval previews the exact local operation. A matching approval
 // permits one pinned original-policy replay, returning a separate receipt.

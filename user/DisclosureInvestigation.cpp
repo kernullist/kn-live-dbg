@@ -73,6 +73,26 @@ namespace
         return rows;
     }
 
+    const wchar_t* Question(const std::wstring& name)
+    {
+        if (name == L"difference_in_compared_bytes") { return L"Did any compared byte differ?"; }
+        if (name == L"recorded_extent_fully_compared") { return L"Was every byte of the recorded extent compared?"; }
+        if (name == L"qualified_match_across_recorded_extent")
+            { return L"Did the entire recorded extent match a qualified reference? One qualified difference rules out a match."; }
+        if (name == L"supplied_inventory_marked_complete")
+            { return L"Was the replay marked complete for the supplied thread inventory?"; }
+        if (name == L"requests_retained") { return L"Was at least one IRP retained?"; }
+        if (name == L"unstable_observations_recorded") { return L"Was any unstable observation recorded?"; }
+        if (name == L"original_claims_omitted") { return L"Did the original report omit any claims?"; }
+        if (name == L"contradiction_in_emitted_claims") { return L"Did the original report contradict any emitted claim?"; }
+        return nullptr;
+    }
+
+    std::wstring FactPrefix(const EvidenceDisclosurePackage& package)
+    {
+        return L"kn.disclosure_fact.v1\n" + package.ManifestSha256 + L"\n" + package.FactsSha256 + L"\n";
+    }
+
     // IndexedObject has already validated the full JSON grammar and duplicate keys.
     // Proposals can come from pretty-printing JSON encoders.
     bool ReadArray(const IndexedObject& object, const wchar_t* key, size_t limit, std::vector<std::wstring>& rows)
@@ -278,6 +298,64 @@ namespace
     }
 }
 
+bool BuildDisclosureClaimOptions(const EvidenceDisclosurePackage& package, const std::wstring& name,
+    DisclosureClaimOptions& options)
+{
+    options = {};
+    const auto question = Question(name);
+    if (!question || !package.Lease || package.Status != L"ready") { return false; }
+    MinimizedImageFacts image;
+    MinimizedIrpFacts irp;
+    std::vector<Hypothesis> rows;
+    if (ParseMinimizedImageFacts(package.Facts, &image)) { rows = ImageHypotheses(image); }
+    else if (ParseMinimizedIrpFacts(package.Facts, &irp)) { rows = IrpHypotheses(irp); }
+    const auto selected = std::find_if(rows.begin(), rows.end(), [&](const Hypothesis& row) { return row.Name == name; });
+    if (selected == rows.end()) { return false; }
+
+    Evidence evidence;
+    const auto ids = Cite(*selected, FactPrefix(package), evidence);
+    if (ids.empty()) { return false; }
+    std::wstring prompt = L"Assess one historical claim.\n";
+    prompt += question;
+    prompt += L"\nUse all the listed facts. Null means unknown.\n";
+    IndexedObject facts;
+    if (!facts.Parse(package.Facts)) { return false; }
+    // Only policy-owned pointers to counts, flags or missing reports are
+    // admissible here. Never insert the source path or a computed verdict.
+    for (const auto& pointer : selected->Pointers)
+    {
+        std::wstring value;
+        const auto slash = pointer.find(L'/', 1);
+        if (slash == std::wstring::npos)
+        {
+            if (!facts.Raw(pointer.c_str() + 1, &value)) { return false; }
+        }
+        else
+        {
+            std::wstring report;
+            IndexedObject claims;
+            if (pointer.substr(0, slash) != L"/recorded_claims" || !facts.Raw(L"recorded_claims", &report) ||
+                !claims.Parse(report) || !claims.Raw(pointer.c_str() + slash + 1, &value)) { return false; }
+        }
+        if (value != L"true" && value != L"false" && value != L"null")
+        {
+            if (value.size() < 3 || value.front() != L'"' || value.back() != L'"' ||
+                value.substr(1, value.size() - 2).find_first_not_of(L"0123456789") != std::wstring::npos) { return false; }
+            value = value.substr(1, value.size() - 2);
+        }
+        prompt += pointer + L" = " + value + L"\n";
+    }
+    prompt += L"Answer with one letter.\nA. Yes, supported by these facts.\nB. No, refuted by these facts.\nC. Insufficient evidence.";
+    const auto proposal = [&](const wchar_t* verdict)
+    {
+        return L"{\"schema\":\"kn.disclosure_claim_proposal.v1\",\"policy\":" + Quote(Policy) +
+            L",\"manifest_sha256\":" + Quote(package.ManifestSha256) + L",\"facts_sha256\":" + Quote(package.FactsSha256) +
+            L",\"claims\":[{\"claim\":" + Quote(name) + L",\"verdict\":" + Quote(verdict) + L",\"evidence_ids\":[" + ids + L"]}]}";
+    };
+    options = {std::move(prompt), EvidenceJson(evidence), proposal(L"supported"), proposal(L"refuted")};
+    return true;
+}
+
 std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal, bool* allVerified)
 {
     if (!allVerified) { return {}; }
@@ -293,7 +371,7 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
     else { return {}; }
 
     Evidence evidence;
-    const auto prefix = L"kn.disclosure_fact.v1\n" + package.ManifestSha256 + L"\n" + package.FactsSha256 + L"\n";
+    const auto prefix = FactPrefix(package);
     std::wstring judgments;
     for (const auto& hypothesis : hypotheses)
     {

@@ -21,7 +21,7 @@ class Runner:
         self.scratch = folder / "console temp"
         self.scratch.mkdir()
 
-    def run(self, *argv, status=0, stdout=subprocess.PIPE, console=False, proposal=None):
+    def run(self, *argv, status=0, stdout=subprocess.PIPE, console=False, proposal=None, assessment=False, diagnostic=False):
         self.calls += 1
         # No mode may wait for another console command or proposal on stdin.
         r, w = os.pipe()
@@ -29,21 +29,28 @@ class Runner:
             process_env = dict(self.env, TMP=str(self.scratch), TEMP=str(self.scratch)) if console else self.env
             result = subprocess.run(argv, env=process_env, cwd=self.folder, stdin=inp if proposal is None else None,
                                     stdout=stdout, input=proposal, stderr=subprocess.PIPE, timeout=90)
-        assert result.returncode == status, (argv[:5], result.returncode, result.stderr[-600:])
+        if assessment:
+            assert result.returncode in (0, 1) and result.stdout and not result.stderr, (
+                argv[:5], result.returncode, result.stderr[-600:])
+        else:
+            assert result.returncode == status, (argv[:5], result.returncode, result.stderr[-600:])
         assert b"Sanitizer" not in result.stderr
         if console:
             assert not list(self.scratch.iterdir())
+            return result
+        if assessment:
             return result
         if status and proposal is None:
             assert not result.stdout
         else:
             assert not result.stderr, result.stderr[-400:]
-        return result.stdout
+        return result if diagnostic else result.stdout
 
     def interactive(self, action, *tail, expected=None, error=None):
         assert (expected is None) != (error is None)
         self.console_calls += 1
-        p = self.run(self.cli, "--self-test", f"ai-{self.family}-followup", str(self.port), action, *tail, console=True)
+        test = "ai-propose" if self.family == "propose" else f"ai-{self.family}-followup"
+        p = self.run(self.cli, "--self-test", test, str(self.port), action, *tail, console=True)
         # The self-test exit code covers routing. The command's result must
         # independently match the expected bytes, including an empty failure.
         output = p.stdout.splitlines()

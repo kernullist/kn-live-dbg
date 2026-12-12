@@ -527,7 +527,8 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.irp_followup_review.v1", "kn.irp_followup_receipt.v1",
                                          "kn.irp_followup_verification.v1", "kn.image_followup_request.v1",
                                          "kn.image_followup_review.v1", "kn.image_followup_receipt.v1",
-                                         "kn.image_followup_verification.v1")]
+                                         "kn.image_followup_verification.v1", "kn.offline_claim_request.v1",
+                                         "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1")]
         rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
                      dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
                      dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example"),
@@ -540,6 +541,8 @@ class PublicContentTests(unittest.TestCase):
                      dict(investigation_sha256="i", publication_file_sha256="f", original_capture_sha256="c"),
                      dict(original_file_sha256="a", restored_file_sha256="b", inputs_sha256="c"),
                      dict(original_proof_sha256="a", restored_proof_sha256="b"),
+                     dict(max_model_calls=1, claim="q", evidence=[], choices={}),
+                     dict(prompt_sha256="s", choice="C", proposal=None, investigation=None),
                      dict(verified=True, review_sha256="r", receipt_sha256="s"),
                      dict(claim="example", previous_verdict="inconclusive", evidence_ids=[])])
         for row in rows:
