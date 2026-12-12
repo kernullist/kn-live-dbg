@@ -104,6 +104,23 @@ report indicates a package or output guard failure. Exit 2 indicates invalid
 syntax, a malformed proposal or mismatched hashes. Exit 3 indicates a failed
 output write. [Verdict rules](ARCHITECTURE.md#historical-package-claim-policy)
 
+### Review a package in the local console
+
+The interactive console accepts a file for the proposal. Use the same
+UTF-8 JSON and size limit as the one-shot command. Quote paths with spaces.
+
+```text
+ai investigate "C:\evidence\private counts"
+ai check-claims "C:\evidence\private counts" "C:\evidence\proposal.json"
+```
+
+Read `all_verified` and `checks` in the JSON report. A missing argument,
+invalid proposal or unavailable file produces no report. Neither action
+can run from an AI plan or remote session. Both require a direct local
+operator and bypass command history, progress display and AI transcripts.
+The surrounding interactive session retains its normal driver and provider
+settings. Use the separate `--offline` launch to work without that session.
+
 ## Capability reports and evidence commands
 
 `KnLiveDbg.exe --capabilities` prints selected compiled source contracts without

@@ -1022,6 +1022,8 @@ namespace
 
     const CompletionHint kAiRootTokens[] =
     {
+        { L"investigate", L"ai investigate <private-package>", L"evaluate historical image or IRP claims locally" },
+        { L"check-claims", L"ai check-claims <private-package> <proposal.json>", L"verify local claim verdicts and evidence IDs" },
         { L"share", L"ai share preview <private-package-root> | send <review-id> confirm | cancel", L"review minimized image or IRP facts and approve one HTTP request" },
         { L"status", L"ai status", L"ready/blocked health and next setup step" },
         { L"help", L"ai help [subcommand]", L"AI usage" },
@@ -2348,6 +2350,8 @@ namespace
             }
             else if (first == L"go" ||
                      first == L"no" ||
+                     first == L"investigate" ||
+                     first == L"check-claims" ||
                      first == L"status" ||
                      first == L"report" ||
                      first == L"diagnose" ||

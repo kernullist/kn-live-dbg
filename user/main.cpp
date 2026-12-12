@@ -29017,7 +29017,8 @@ static void PrintAiHelp()
     std::wcout << L"  offline blocks all configured AI transports. The private/local-only external CLI is not offline inference.\n";
     std::wcout << L"  For local model output use KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>.\n";
     std::wcout << L"  For an image or IRP count package use --offline ai preview, then --offline ai explain with the review SHA-256.\n";
-    std::wcout << L"  Use --offline ai investigate <private-package> to list supported claims and --offline ai check-claims <private-package> to check a JSON proposal on stdin.\n";
+    std::wcout << L"  ai investigate <private-package> and ai check-claims <private-package> <proposal.json> run locally without a model.\n";
+    std::wcout << L"  The separate --offline ai check-claims <private-package> launch reads the proposal on stdin.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
     std::wcout << L"  ai plan remains an explicit command-proposal override. Default ai <goal> no longer auto-builds that plan.\n";
@@ -29043,6 +29044,13 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai status\n";
         std::wcout << L"  Show whether the selected preset/model is ready and what to do next.\n";
         std::wcout << L"  ai config status prints the verbose provider dump.\n";
+    }
+    else if (name == L"investigate" || name == L"check-claims")
+    {
+        std::wcout << L"  ai investigate <private-package>\n  ai check-claims <private-package> <proposal.json>\n";
+        std::wcout << L"  Local operator only. Evaluate historical image or IRP counts and verify cited verdicts.\n";
+        std::wcout << L"  Use a resident local UTF-8 file of 1 to 8192 bytes. No model, provider, command history or AI transcript.\n";
+        std::wcout << L"  For stdin use KnLiveDbg.exe --offline ai check-claims <private-package> in a separate process.\n";
     }
     else if (name == L"share")
     {
@@ -29321,6 +29329,11 @@ static bool IsAiEvidenceNestedAction(const std::wstring& action)
     return action == L"explain" || action == L"analyze" || action == L"annotate";
 }
 
+static bool IsAiClaimAction(const std::wstring& action)
+{
+    return action == L"investigate" || action == L"check-claims";
+}
+
 static bool IsAiSubcommandHelpRequest(const std::vector<std::wstring>& args, const std::wstring& action)
 {
     bool help = false;
@@ -29332,7 +29345,7 @@ static bool IsAiSubcommandHelpRequest(const std::vector<std::wstring>& args, con
             break;
         }
 
-        if (IsAiPromptPayloadAction(action) || IsAiEvidenceNestedAction(action) || action == L"share")
+        if (IsAiPromptPayloadAction(action) || IsAiEvidenceNestedAction(action) || action == L"share" || IsAiClaimAction(action))
         {
             help = args.size() == 3 && IsHelpToken(args[2]);
             break;
@@ -31281,6 +31294,8 @@ static int RunConsoleSurfaceSelfTest()
             CheckCompletionCandidate(&context, {L"ai", L"go"}, L"help", L"ai-go-help-completion");
             CheckCompletionCandidate(&context, {L"ai", L"status"}, L"help", L"ai-status-help-completion");
             CheckCompletionCandidate(&context, {L"ai", L"plan"}, L"help", L"ai-plan-help-completion");
+            CheckCompletionCandidate(&context, {L"ai"}, L"investigate", L"ai-investigate-completion");
+            CheckCompletionCandidate(&context, {L"ai"}, L"check-claims", L"ai-check-claims-completion");
             CheckCompletionCandidate(&context, {L"ai", L"explain", L"!vad"}, L"scan", L"ai-explain-vad-nested-completion");
             CheckCompletionCandidate(&context, {L"ai", L"explain", L"!hiddenproc"}, L"help", L"ai-explain-hiddenproc-help-completion");
             CheckCompletionCandidate(&context, {L"ai", L"analyze", L"!handles"}, L"/suspicious", L"ai-analyze-handles-nested-completion");
@@ -31358,6 +31373,8 @@ static int RunConsoleSurfaceSelfTest()
                         aiHelp.find(L"dump-kernel and dump-live are not available") != std::wstring::npos &&
                         aiHelp.find(L"Collected stdout/stderr is kept local") != std::wstring::npos &&
                         aiHelp.find(L"ai share preview/send") != std::wstring::npos &&
+                        aiHelp.find(L"ai investigate <private-package>") != std::wstring::npos &&
+                        aiHelp.find(L"ai check-claims <private-package> <proposal.json>") != std::wstring::npos &&
                         aiHelp.find(L"external CLI is not offline inference") != std::wstring::npos &&
                         aiHelp.find(L"offline blocks all configured AI transports") != std::wstring::npos &&
                         aiHelp.find(L"ai \xC228\xC740 \xD504\xB85C\xC138\xC2A4") != std::wstring::npos &&
@@ -49710,6 +49727,11 @@ static void HandleAiCommand(
         {
             std::wcout << ai.HealthText();
         }
+        else if (IsAiClaimAction(action))
+        {
+            // ExecuteCommandWithTranscript admits this path for a direct operator only.
+            RunConsoleClaimCommand(args);
+        }
         else if (action == L"share")
         {
             HandleAiShareCommand(args, ai, aiState);
@@ -50204,7 +50226,7 @@ static void HandleAiCommand(
 
 // Exercises the real console handlers without starting a controller. The only
 // permitted transport is an explicitly supplied owned loopback test listener.
-static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::wstring& portText)
+static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::wstring& portText, const wchar_t* proposal)
 {
     uint64_t port = 0;
     if (portText.empty() || portText.find_first_not_of(L"0123456789") != std::wstring::npos ||
@@ -50235,6 +50257,40 @@ static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::w
     DebuggerState state{}; state.NumberBase = 16; state.Backend = DebuggerState::BackendMode::Native;
     DeviceClient device; DriverService service(KNDBG_SERVICE_NAME, KNDBG_DISPLAY_NAME);
     DbgEngBackend dbgeng; SymbolEngine symbols;
+    if (proposal)
+    {
+        wchar_t log[MAX_PATH + 1]{};
+        if (!GetTempFileNameW(directory, L"knc", 0, log)) { return 2; }
+        TempConfig cleanup{log};
+        aiState.TranscriptEnabled = true;
+        aiState.TranscriptRedactOutput = false;
+        aiState.TranscriptPath = log;
+        const auto execute = [&](const std::wstring& line, const wchar_t* origin = L"operator")
+        {
+            return ExecuteCommandWithTranscript(Split(line), line, origin, state, dbgeng, device,
+                service, symbols, ai, aiState, false);
+        };
+        const std::wstring control = L"ai status";
+        if (!execute(control).KeepRunning) { return 1; }
+        std::wstring before, after;
+        if (!ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
+        const auto query = L"AI InVeStIgAtE \"" + root + L"\"";
+        const auto check = L"ai check-claims \"" + root + L"\"";
+        const auto submitted = check + L" \"" + proposal + L"\"";
+        if (!execute(query).KeepRunning || !execute(check).KeepRunning || !execute(submitted).KeepRunning ||
+            !execute(query + L" extra").KeepRunning || !execute(check + L" \"NUL\"").KeepRunning ||
+            execute(query, L"remote").Error.find(L"local operator") == std::wstring::npos ||
+            execute(submitted, L"ai_run").Error.find(L"local operator") == std::wstring::npos) { return 1; }
+        g_RemoteOriginActive.store(true);
+        const auto remote = execute(query);
+        g_RemoteOriginActive.store(false);
+        if (remote.Error.find(L"local operator") == std::wstring::npos ||
+            !ReadAnalystSnapshot(log, &after, nullptr) || after != before ||
+            state.CommandHistory != std::vector<std::wstring>{control} || !aiState.PendingDisclosure.Id.empty()) { return 1; }
+        aiState.TranscriptEnabled = false;
+        aiState.TranscriptPath.clear();
+        std::wcout << L"[ai.claims.handlers] history and transcript unchanged after private checks\n";
+    }
     symbols.SetSymbolPath(L"C:\\synthetic-private-canary\\symbols");
     aiState.LastPid = 424242; aiState.LastImage = L"synthetic-private-canary.exe";
     aiState.LastAddress = L"0xffff800012340000"; aiState.LastDumpPath = L"C:\\synthetic-private-canary\\capture.dmp";
@@ -51292,13 +51348,21 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
 {
     CommandExecutionResult result = {};
     result.KeepRunning = true;
+    const bool privateClaims = args.size() >= 2 && NormalizeInputCommand(args[0]) == L"ai" && IsAiClaimAction(ToLower(args[1]));
+    if (privateClaims && (origin != L"operator" || g_RemoteOriginActive.load()))
+    {
+        result.Error = L"ai claim checks require the local operator console\n";
+        std::wcerr << result.Error;
+        return result;
+    }
+    if (origin == L"operator" && !privateClaims) { AddCommandHistory(&state, originalLine); }
     std::wstring backendBefore = BackendModeText(state.Backend);
     bool writeLike = IsWriteLikeCommandLine(originalLine);
     std::wstring commandClass = ClassifyCommandLine(originalLine, writeLike);
 
     do
     {
-        ScopedCommandProgress progress(originalLine, origin, enableConsoleProgress && !args.empty());
+        ScopedCommandProgress progress(originalLine, origin, enableConsoleProgress && !args.empty() && !privateClaims);
         const LONG sehFaultsBefore = g_CommandSehFaultCount;
         try
         {
@@ -51328,6 +51392,9 @@ static CommandExecutionResult ExecuteCommandWithTranscript(
         }
         progress.Complete();
 
+        // Both paths and the resulting evidence belong to the private review.
+        // This applies to malformed requests too, even with transcript redaction off.
+        if (privateClaims) { break; }
         WriteCommandTranscriptEvent(
             aiState,
             origin,
@@ -54558,9 +54625,9 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
-        if (argc == 5 && ToLower(argv[2]) == L"ai-disclosure")
+        if ((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure")
         {
-            return RunAiDisclosureHandlerSelfTest(argv[3], argv[4]);
+            return RunAiDisclosureHandlerSelfTest(argv[3], argv[4], argc == 6 ? argv[5] : nullptr);
         }
         if (argc == 3 && ToLower(argv[2]) == L"image-scheduler")
         {
@@ -54825,7 +54892,7 @@ int wmain(int argc, wchar_t** argv)
                 remoteExit == 0 && connectExit == 0) ? 0 : 1;
         }
 
-        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port>|all\n";
+        std::wcerr << L"usage: KnLiveDbg.exe --self-test timeline|mcp-tools|mcp-http|mcp-observe|console|commands|capture-scheduler|reference-scheduler|image-scheduler|publication-scheduler|analysis-scheduler|discovery-scheduler|layout-scheduler|image-preparation|irp-publication <owned.knirp>|platform-query|cloudfiles-query <path>|minifilter-attachments-query|remote-protocol|connect-argv|ai-disclosure <private-package> <owned-loopback-port> [<proposal.json>]|all\n";
         return 2;
     }
 
@@ -55130,8 +55197,6 @@ int wmain(int argc, wchar_t** argv)
             {
                 continue;
             }
-
-            AddCommandHistory(&state, line);
 
             CommandExecutionResult commandResult = ExecuteCommandWithTranscript(
                 args,

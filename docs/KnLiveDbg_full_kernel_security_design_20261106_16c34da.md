@@ -1144,6 +1144,8 @@ Question
 
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
+개발 버전의 대화형 콘솔에서 `ai investigate`와 `ai check-claims`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 두 명령은 명령 이력과 AI 대화록에서 제외된다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
+
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.
 
 typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전달한다. 과거 보고서의 명령 문자열도 실행 허가가 아니다. raw shell·DbgEng command·외부 프로그램 실행은 별도 승인 모드에서만 허용한다. AI가 만든 script는 제한된 offline worker에서 먼저 검증하고, 실행 결과와 script hash를 보존한다.

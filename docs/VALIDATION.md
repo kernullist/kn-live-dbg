@@ -7,6 +7,34 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Private claim checks in the console
+
+On 2026-12-12 KST, the Windows 11 x64 Release build on 28000.3501
+used console SHA-256
+`93aee66f1dff0ea05edc55d9a39c8c32036a1638aee539761fd009fe786d8f52`.
+The [disclosure suite](../tools/test-evidence-disclosure.py) exercised the
+interactive command dispatcher with an active loopback provider. It checked
+an image claim and a deliberately reversed IRP claim. The reports matched
+the offline command on both packages, including the hash of each 8,192-byte
+proposal. The console input pipe stayed open and empty throughout the test.
+
+The dispatcher retained an ordinary `ai status` command in history and an
+unredacted transcript. Neither changed during the private checks. The tests
+exercised missing and extra arguments, device input, a remote command,
+an AI plan origin and a local command with the remote flag set. The two
+successful handler runs each issued only the four expected requests from
+the existing sharing and general question controls. A separate run rejected
+a missing file, a file marked offline, 8,193 bytes, invalid UTF-8 and an
+unknown proposal field. A valid file then verified successfully.
+
+The disclosure suite passed 1,135 checks, with 19 requests to the owned
+listener and no remaining child processes. The console and command suites
+passed 578 and 3,111 checks respectively. The offline checker reproduced 49
+verdicts on packages from `f4effd1`, and the local model workflow passed with
+both evidence families. The handler tests ran without starting a driver.
+They did not exercise an elevated interactive session, a live remote client
+or a terminal recorder. [Console workflow](COMMAND_REFERENCE.md#review-a-package-in-the-local-console)
+
 ## Historical image and IRP claim checks
 
 On 2026-12-12 KST, the Windows 11 x64 Release console on build 28000.3501

@@ -35,6 +35,19 @@ namespace
         return true;
     }
 
+    using ReadLease = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+    ReadLease OpenLocalInput(const std::wstring& name, symbol_artifacts::Directories& parents)
+    {
+        ReadLease lease(nullptr, CloseHandle);
+        std::filesystem::path path;
+        if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false)) { return lease; }
+        const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+        if (raw != INVALID_HANDLE_VALUE) { lease.reset(raw); }
+        return lease;
+    }
+
     struct ApprovedArtifact
     {
         symbol_artifacts::Directories Parents;
@@ -42,13 +55,8 @@ namespace
 
         bool Open(const std::wstring& name, const std::wstring& digest, uint64_t limit)
         {
-            std::filesystem::path path;
-            if (!symbol_artifacts::LocalRoot(name, &path) || !Parents.Pin(path.parent_path(), false)) { return false; }
-            const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
-            if (raw == INVALID_HANDLE_VALUE) { return false; }
-            std::unique_ptr<void, decltype(&CloseHandle)> lease(raw, CloseHandle);
-            return IsResidentLocalReadFile(raw) && File.OpenHandle(raw, limit) && File.Sha256 == digest;
+            const auto lease = OpenLocalInput(name, Parents);
+            return lease && IsResidentLocalReadFile(lease.get()) && File.OpenHandle(lease.get(), limit) && File.Sha256 == digest;
         }
     };
 
@@ -169,9 +177,16 @@ namespace
         return 0;
     }
 
-    int RunInvestigation(const std::wstring& root, bool check)
+    int RunInvestigation(const std::wstring& root, bool check, const std::wstring* proposalFile = nullptr)
     {
-        const auto input = GetStdHandle(STD_INPUT_HANDLE);
+        symbol_artifacts::Directories parents;
+        ReadLease source(nullptr, CloseHandle);
+        if (proposalFile)
+        {
+            source = OpenLocalInput(*proposalFile, parents);
+            if (!source || !IsResidentLocalReadFile(source.get())) { return Fail(L"expected a resident local proposal file", 2); }
+        }
+        const auto input = source ? source.get() : GetStdHandle(STD_INPUT_HANDLE);
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
         if (!AcceptLocalOutput(input, output)) { return Fail(L"output must be local and distinct from inputs"); }
         std::wstring proposal;
@@ -190,6 +205,15 @@ namespace
         if (!WriteCapabilityJson(report)) { return 3; }
         return check && !verified ? 1 : 0;
     }
+}
+
+int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
+{
+    if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0)
+        { return RunInvestigation(args[2], false); }
+    if (args.size() == 4 && _wcsicmp(args[1].c_str(), L"check-claims") == 0)
+        { return RunInvestigation(args[2], true, &args[3]); }
+    return Fail(L"usage: ai investigate <private-package> or ai check-claims <private-package> <proposal.json>", 2);
 }
 
 int RunOfflineModelCommand(const std::vector<std::wstring>& args)

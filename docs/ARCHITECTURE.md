@@ -1071,6 +1071,14 @@ The checker compares the submitted verdict and complete ID set with its
 own decision. The report retains the submitted IDs, verdict and result
 for each row. [Command and proposal format](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
 
+The interactive dispatcher reserves `ai investigate` and `ai check-claims`
+before general question routing. It checks the command origin and the
+remote-session flag before opening either path. The console pins the parent
+directories of a named proposal and reads a resident local file through the
+same bounded reader as a redirected offline proposal. The console's command
+stream remains separate. Neither action installs a plan or approves a
+disclosure. [Local console commands](COMMAND_REFERENCE.md#review-a-package-in-the-local-console)
+
 ## Replayed image sweep graph
 
 `!kmon graph <sweep.knsweep> /json` projects a successful original-policy replay

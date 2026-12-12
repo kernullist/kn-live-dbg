@@ -182,6 +182,18 @@ the citations. The check covers the submitted structured claims. Free-form
 model output retains its unverified status. Keep proposals and results private.
 [Build and check a proposal](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
 
+At the local console, `ai investigate <private-package>` displays the same
+report. Use `ai check-claims <private-package> <proposal.json>` to verify a
+saved proposal. The two action names are reserved even when an argument is
+missing. For a general question beginning with “investigate”, use `ai ask`
+and supply only the text intended for the configured provider.
+
+The console reads the proposal from a resident local file. It leaves the
+next console line available for your next command. These actions do not
+contact a provider or authorize sharing. The console excludes them from
+command history and the AI transcript. Terminal scrollback and output
+recordings can still contain private data.
+
 ## Investigate
 
 ```text
@@ -297,9 +309,10 @@ verification output; unsupported or incomplete backups cannot promise restoratio
 ## Records and limits
 
 `ai transcript` records AI events and dispatched command output after it is
-enabled. `ai transcript max` and `ai transcript redact` control rotation and
+enabled. The private `ai investigate` and `ai check-claims` commands are
+excluded. `ai transcript max` and `ai transcript redact` control rotation and
 output redaction. `ai audit <path>` records write-like commands passing through
-the normal dispatcher; MCP has its own automatic audit independent of this toggle.
+the normal dispatcher. MCP has its own automatic audit independent of this toggle.
 Use each command's help for supported switches and persistence behavior.
 
 Provider credentials and external service policy remain external dependencies.

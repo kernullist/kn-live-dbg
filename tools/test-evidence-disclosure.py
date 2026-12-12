@@ -546,7 +546,15 @@ def main():
         check(not result["completed"] and len(requests) == before + 1 and requests[-1][0] != "/must-not-follow", "redirect never follows")
         if args.cli:
             def cli(*parts, expected=0):
-                p = subprocess.run([str(args.cli.resolve()), *map(str, parts)], env=env, capture_output=True, timeout=150)
+                command = [str(args.cli.resolve()), *map(str, parts)]
+                console_check = parts[:2] == ("--self-test", "ai-disclosure") and len(parts) == 5
+                if console_check:
+                    # Leave stdin open and empty. A proposal read from the console stream would block.
+                    reader, writer = os.pipe()
+                    with os.fdopen(reader, "rb") as commands, os.fdopen(writer, "wb"):
+                        p = subprocess.run(command, env=env, stdin=commands, capture_output=True, timeout=150)
+                else:
+                    p = subprocess.run(command, env=env, capture_output=True, timeout=150)
                 check(p.returncode == expected, f"CLI exit {p.returncode}; " + p.stdout.decode("utf-8", "replace")[-2000:] +
                       p.stderr.decode("utf-8", "replace")[-2000:])
                 check(b"\x1b" not in p.stderr, "provider errors cannot inject terminal controls")
@@ -557,7 +565,38 @@ def main():
                           b"ai models refresh is blocked by offline policy" in p.stderr and
                           b"ai remote policy: offline" in p.stdout and b"transport: blocked" in p.stdout and
                           b"sending smoke request..." not in p.stdout, "console policy setters, status and blocked transport")
+                    if console_check:
+                        check(p.stderr.count(b"ai claim checks require the local operator console") == 3 and
+                              p.stderr.count(b"usage: ai investigate") == 2 and b"resident local proposal file" in p.stderr,
+                              "console denies non-operator origins, missing or extra arguments and device input")
                 return p.stdout.decode("utf-8")
+
+            def console_claims(package, *, opposite):
+                report = json.loads(cli("--offline", "ai", "investigate", package))
+                h = next(h for h in report["hypotheses"] if h["verdict"] != "inconclusive")
+                claim = {k: h[k] for k in ("claim", "verdict", "evidence_ids")}
+                if opposite:
+                    claim["verdict"] = "refuted" if h["verdict"] == "supported" else "supported"
+                proposal = dict(schema="kn.disclosure_claim_proposal.v1", claims=[claim],
+                                **{k: report[k] for k in ("policy", "manifest_sha256", "facts_sha256")})
+                raw = canonical(proposal).encode().ljust(8192)
+                path = root / (package.name + " 제안.json")
+                path.write_bytes(raw)
+                control = subprocess.run([args.cli.resolve(), "--offline", "ai", "check-claims", package],
+                                         input=raw, env=env, capture_output=True, timeout=60)
+                check(control.returncode == int(opposite) and not control.stderr, "offline claim control")
+                expected = json.loads(control.stdout)
+                check(expected["all_verified"] == (not opposite) and expected["proposal_sha256"] == sha(raw),
+                      "proposal file identity and expected verdict")
+                response = cli("--self-test", "ai-disclosure", package, str(server.server_port), path)
+                documents = (json.loads(line) for line in response.splitlines() if line.startswith("{"))
+                observed = [row for row in documents if row.get("schema") == "kn.disclosure_investigation.v1"]
+                check(observed == [report, expected] and path.read_bytes() == raw,
+                      "only direct operator reports match the offline checker and the proposal is preserved")
+                check("[ai.claims.handlers] history and transcript unchanged" in response,
+                      "active unredacted transcript and command history exclude package checks")
+                return response
+
             target = root / "cli 한글 package"
             report = json.loads(cli("--offline", "!kmon", "redact-image", sources[0], target, "/acl-only", "/json"))
             check(report["status"] == "ready" and report["root"] == str(target), "real EXE UTF-8 offline publication")
@@ -572,7 +611,7 @@ def main():
                 active["root"] = irp_cli
                 active["mode"] = "ok"
                 before = len(requests)
-                check("[ai.disclosure.handlers] completed" in cli("--self-test", "ai-disclosure", irp_cli, str(server.server_port)) and
+                check("[ai.disclosure.handlers] completed" in console_claims(irp_cli, opposite=True) and
                       len(requests) == before + 4, "IRP console preview, confirm, cancel and reuse")
                 active["root"] = base
                 for parts in (("redact-irp",), ("redact-irp", irp_source), ("redact-irp", irp_source, irp_cli, "/current"),
@@ -593,7 +632,7 @@ def main():
             active["root"] = target
             active["mode"] = "ok"
             before = len(requests)
-            output = cli("--self-test", "ai-disclosure", target, str(server.server_port))
+            output = console_claims(target, opposite=False)
             check("[ai.disclosure.handlers] completed" in output and len(requests) == before + 4,
                   "real preview/send/reuse/cancel/operator/chat/captured-output handlers")
             check(requests[before + 1][2]["messages"][1]["content"] == "what is the meaning of this dump?" and
