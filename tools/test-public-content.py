@@ -529,6 +529,10 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.image_followup_review.v1", "kn.image_followup_receipt.v1",
                                          "kn.image_followup_verification.v1", "kn.offline_claim_request.v1",
                                          "kn.followup_resolution.v1", "kn.followup_claim_proposal.v1",
+                                         "kn.journal_followup_request.v1", "kn.journal_followup_review.v1",
+                                         "kn.journal_followup_receipt.v1", "kn.journal_followup_publication.v1",
+                                         "kn.journal_followup_verification.v1", "kn.journal_followup_resolution.v1",
+                                         "kn.journal_followup_claim_proposal.v1",
                                          "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1")]
         rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
                      dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
@@ -551,6 +555,10 @@ class PublicContentTests(unittest.TestCase):
                      dict(proposed_verdict="refuted", result="verdict_not_established", agrees_with_update=True),
                      dict(original_check=None, previous_verdict="inconclusive"),
                      dict(verified=True, review_sha256="r", receipt_sha256="s"),
+                     dict(retained_sequences=[0, 2], added_sequences=[1], preserved_tail_bytes=0),
+                     dict(affected_claims=[], max_restored_lines=32, original_sha256="a"),
+                     dict(previous_evidence_ids=[], restored_evidence_ids=[], restored_verdict="supported"),
+                     dict(review_sha256="r", receipt_sha256="s", replay_status="complete"),
                      dict(claim="example", previous_verdict="inconclusive", evidence_ids=[])])
         for row in rows:
             for document in (row, dict(outer=[row])):

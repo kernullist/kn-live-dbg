@@ -1253,6 +1253,55 @@ the earlier investigation or starts a new operation.
 [Command and file format](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up)
 and [validation](VALIDATION.md#follow-up-claim-resolution)
 
+### Recovering missing journal records
+
+Event, semaphore and directory request investigations can suggest one
+`restore_same_journal` observation. The planner considers only selected
+inconclusive claims, in policy order. A complete journal, a deferred
+replay or an incorrect citation on an established claim cannot trigger
+a new observation. The suggestion describes a possible source of
+evidence. It has no permission to collect data or run a command.
+
+The planner uses the remaining operations in the original plan.
+A skipped wait has no second snapshot. A rejected directory submission
+can still have outstanding close results. Shared wait qualification
+can depend on later records from another member after the selected
+request has closed. A timeout recorded for a wait on events or
+semaphores cannot establish which slot won.
+
+The operator specifies each input file. On Windows the reader holds
+the local parent directories and opens the inputs without sharing write
+or delete access. The original reader checks the incomplete journal,
+its pin and any original proposal. The review binds that investigation,
+the issuer, selector, source, hashes and the mapping of retained records
+to the complete copy. Every retained line must match byte for byte at
+its original sequence number, including lines after gaps, the original
+line terminators and any initial BOM. An uncommitted tail must match
+the start of the next sequence after the last retained record.
+
+The review hash covers the compact ASCII JSON serialization of the
+`kn.journal_followup_request.v1` object in emission order with a final LF.
+It covers the two file digests and the exact original proposal digest
+when supplied. Preview checks this correspondence before any restored
+claim evaluation. After separate approval the original policy replays
+the complete copy once. It must end with a committed terminal record
+and have no sequence gaps. The original format limits still apply.
+Complete framing can coexist with an unavailable result.
+
+`run` publishes a new private receipt of at most 128 KiB. Both
+`verify` and `resolve` regenerate it from the inputs and approval and
+compare every byte. A supplied receipt never selects an input path
+or policy. Only previously inconclusive claims selected by the
+observation appear in `updates`. A prior prediction can agree with
+later evidence while retaining its original failed check. If more
+records change a previously decisive selected verdict, the receipt
+records both verdicts and their separate IDs in `changed_prior_verdicts`.
+Revised proposals bind the review and receipt hashes and must cite
+the complete copy's evidence. Matching retained bytes cannot
+authenticate the producer or establish the origin of newly supplied
+records.
+[Review a restored journal](COMMAND_REFERENCE.md#check-a-restored-journal)
+
 ## Replayed image sweep graph
 
 `!kmon graph <sweep.knsweep> /json` projects a successful original-policy replay

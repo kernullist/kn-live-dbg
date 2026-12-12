@@ -10,6 +10,7 @@ import sys
 from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 from wait_object_claims import MAX_PROPOSAL, finish_investigation, plan_investigation
+from journal_followup import plan_followup, wait_candidates
 
 
 DWORD = 0xffffffff
@@ -384,24 +385,25 @@ def assess(raw, pin, slot=None):
     return replay(raw, pin, slot, *read(raw, pin))
 
 
-def investigate(raw, pin, slot, budget, checking):
+def investigate(raw, pin, slot, budget, proposal_stream=None):
     journal = read(raw, pin)
     rows, _, committed, _ = journal
     plan = rows[0]
     uint(slot, len(plan_fields(plan)) - 1)
     uint(budget, MAX_LINES)
     proposal = proposal_hash = None
-    if checking:
-        check(sys.stdin is not None, "expected a proposal on standard input")
-        data = sys.stdin.buffer.read(MAX_PROPOSAL + 1)
+    if proposal_stream is not None:
+        data = proposal_stream.read(MAX_PROPOSAL + 1)
         check(0 < len(data) <= MAX_PROPOSAL, "invalid proposal size")
         proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
         proposal_hash = sha(data)
     report, proposed = plan_investigation(pin, plan, issuing_thread(plan), slot, committed, budget, proposal, proposal_hash)
     if committed > budget:
-        return report
+        return plan_followup(report, (), MAX_LINES, LIMIT)
     view = replay(raw, pin, None, *journal)
-    return finish_investigation(report, proposed, plan, slot_report(raw, rows, view, slot), view["wait"])
+    finish_investigation(report, proposed, plan, slot_report(raw, rows, view, slot), view["wait"])
+    candidates = wait_candidates(view, slot, report["coverage"]["planned_snapshots"])
+    return plan_followup(report, candidates, MAX_LINES, LIMIT)
 
 
 def main():
@@ -438,7 +440,8 @@ def main():
             raw = stream.read(LIMIT+1)
             if investigation:
                 budget = args.max_lines[0] if args.max_lines else MAX_LINES
-                report = investigate(raw, pin, slot, budget, args.check_claims)
+                check(not args.check_claims or sys.stdin is not None, "expected a proposal on standard input")
+                report = investigate(raw, pin, slot, budget, sys.stdin.buffer if args.check_claims else None)
                 ok = report["status"] == "evaluated" and report["replay_status"] == "complete"
                 return write_result(encoded(report)) or int(not ok)
             report = assess(raw, pin, slot)

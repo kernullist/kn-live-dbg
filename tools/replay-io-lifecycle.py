@@ -941,30 +941,31 @@ def outputs_distinct(arguments, opened=None):
     return True
 
 
-def investigate(args, records, lines):
+def investigate(records, lines, pin, generation, budget, proposal_stream=None, *, port=False):
     policy = runpy.run_path(str(Path(__file__).with_name("io_lifecycle_claims.py")))
+    followup = runpy.run_path(str(Path(__file__).with_name("journal_followup.py")))
     rows = records[0]
     plan = rows[0]
-    mode = "port" if args.completion_port else "wait_all" if plan["schema"] in WAIT_ALL_SCHEMAS else "wait_any"
-    generation = args.generation[0]
+    mode = "port" if port else "wait_all" if plan["schema"] in WAIT_ALL_SCHEMAS else "wait_any"
+    limit_bytes = CHANGE_JOURNAL_LIMIT if plan["schema"] in CHANGE_SCHEMAS else 128 * 1024
     check(1 <= generation <= plan["requests"], "generation outside the original plan")
-    budget = uint(args.max_lines[0], 128) if args.max_lines else 128
+    uint(budget, 128)
     proposal = proposal_hash = None
-    if args.check_claims:
-        check(sys.stdin is not None, "expected a proposal on standard input")
+    if proposal_stream is not None:
         limit = policy["MAX_PROPOSAL"]
-        data = sys.stdin.buffer.read(limit + 1)
+        data = proposal_stream.read(limit + 1)
         check(0 < len(data) <= limit, "invalid proposal size")
         proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
         proposal_hash = hashlib.sha256(data).hexdigest()
-    report, claims = policy["prepare"](plan, args.sha256, generation, mode, len(rows), budget, proposal, proposal_hash)
+    report, claims = policy["prepare"](plan, pin, generation, mode, len(rows), budget, proposal, proposal_hash)
     if len(rows) > budget:
-        return report
+        return followup["plan_followup"](report, (), 128, limit_bytes)
     disputes = {}
-    view = (assess_port(*records, args.sha256) if args.completion_port else
-            assess(*records, args.sha256, False, event_lines=lines, wait_disputes=disputes))
+    view = (assess_port(*records, pin) if port else assess(*records, pin, False, event_lines=lines, wait_disputes=disputes))
     prefix = view["qualified_prefix_lines"]
-    return policy["evaluate"](report, claims, view, rows[:prefix], lines[:prefix], disputes)
+    policy["evaluate"](report, claims, view, rows[:prefix], lines[:prefix], disputes)
+    candidates = followup["io_candidates"](view, rows[:prefix], generation, mode, report["coverage"]["conflicting_generations"])
+    return followup["plan_followup"](report, candidates, 128, limit_bytes)
 
 
 def main():
@@ -1007,7 +1008,9 @@ def main():
             lines = []
             records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines, cite_all=checking)
             if checking:
-                report = investigate(args, records, lines)
+                check(not args.check_claims or sys.stdin is not None, "expected a proposal on standard input")
+                report = investigate(records, lines, args.sha256, args.generation[0], args.max_lines[0] if args.max_lines else 128,
+                                     sys.stdin.buffer if args.check_claims else None, port=args.completion_port)
                 if not outputs_distinct(sys.argv[1:], stream) or not outputs_distinct(sys.argv[1:], proposal_input):
                     return 2
                 data = memoryview((json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii"))

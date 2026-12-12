@@ -385,6 +385,22 @@ both final claims open. The offline `--check-claims` path checks a typed
 proposal against the original records without starting a model, opening a
 watched directory or sending commands to the console.
 
+## Recheck a claim after finding a complete copy
+
+For a saved wait-object or directory journal, look at
+`plan.next_observation`. If it suggests `restore_same_journal`, use the
+[journal review commands](COMMAND_REFERENCE.md#check-a-restored-journal)
+with a separately retained complete copy of the same recording.
+Keep the initial proposal if you want to compare a model's earlier
+prediction with the recovered observations. Review the sequence numbers,
+claim scope and file hashes before approving the replay.
+
+After verification, compare `original_check` and `agrees_with_update`.
+The second value records whether the earlier prediction fits the
+later evidence. To establish a revised answer, submit the new verdict
+with citations from the restored journal. Review any changes to
+previously decisive claims separately.
+
 ## Review minimized image evidence
 
 ```text

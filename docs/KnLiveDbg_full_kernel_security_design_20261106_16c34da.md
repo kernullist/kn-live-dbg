@@ -1172,6 +1172,10 @@ Question
 
 `--check-claims`는 원본 해시, 수집 실행과 발행 스레드, 요청 번호 및 근거 ID를 다시 확인한다. 누락된 순번 이후의 기록은 근거에서 제외한다. 예산을 초과하면 판정을 보류하고, 기록된 경로나 명령으로 추가 수집을 시작하지 않는다. [실행 예](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request) [판정 기준](ARCHITECTURE.md#claims-about-a-directory-request) [검증 범위](VALIDATION.md#directory-request-claim-checks)
 
+이벤트·세마포어·디렉터리 요청의 기록이 끊겼을 때 조사 계획은 선택한 미확정 주장 중 추가 근거를 얻을 수 있는 항목만 묶어 `restore_same_journal`을 제안한다. `follow-journal-claims.py preview`는 누락 구간 뒤에 남은 줄까지 원래 순번에서 바이트 단위로 대조한다. 마지막 미완성 줄은 다음 순번의 앞부분과 일치해야 한다. 운영자가 검토 해시를 별도로 승인하면 `run`이 같은 수집의 완전한 사본을 재생하고 새 영수증을 발행한다.
+
+`verify`와 `resolve`는 원본과 복구본을 다시 읽고 영수증 전체를 재현한다. 최초 제안의 검증 결과, 나중에 확보한 관측과의 일치 여부, 복구본의 근거 ID를 인용한 수정 제안의 검증 결과를 구분한다. 이후에 같은 요청을 포함하는 대기가 한 번 더 나타나는 등 기존 판정이 달라진 경우에는 전후 판정을 별도로 보존한다. 복구본의 추가 기록이 실제 수집기에서 나왔는지는 이 절차만으로 확인할 수 없다. [실행 예](COMMAND_REFERENCE.md#check-a-restored-journal) [대조 규칙](ARCHITECTURE.md#recovering-missing-journal-records) [검증 결과](VALIDATION.md#restored-journal-claim-checks)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

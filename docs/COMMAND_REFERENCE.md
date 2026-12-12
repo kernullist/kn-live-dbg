@@ -2476,6 +2476,10 @@ with partial coverage. Exit 2 indicates invalid input or an I/O error.
 [Claim rules](ARCHITECTURE.md#claims-about-a-directory-request) ·
 [Validation](VALIDATION.md#directory-request-claim-checks)
 
+If the file ends early or has missing records, inspect
+`plan.next_observation`. A [restored journal review](#check-a-restored-journal)
+can check a complete copy of the same run.
+
 ### Wait for all directory notifications
 
 Use `KnLiveDbg.exe --io-lifecycle --wait-all <wait-ms> <local-directory> [directories...]`
@@ -3526,6 +3530,99 @@ claims. Exit 1 covers deferral, a rejected claim or partial replay.
 Check `replay_status` even when individual claims verify. Exit 2 covers
 invalid inputs, output collisions and write failures. Keep the journal,
 report and proposal private. [Validation](VALIDATION.md#event-and-semaphore-claim-checks)
+
+### Check a restored journal
+
+Use `tools/follow-journal-claims.py` when an investigation or proposal
+check suggests `restore_same_journal`. Supply the incomplete original,
+its SHA-256 and a complete copy of that same recording. For a saved
+proposal, include `--proposal <private-file>` on every invocation.
+Keep the proposal's exact bytes, including any final newline.
+
+Use `--slot N` for an event or semaphore and `--generation N` for a
+directory request. Include `--completion-port` for a directory
+completion-port journal. The tool takes no new samples. Keep the
+inputs, review, receipt and proposals in private local storage.
+
+This exercise uses the quiet-directory `$file` from the
+[capture example](#trace-an-io-request-through-completion). It makes
+a separate one-line copy to simulate an interrupted recording. For
+an actual case use the original incomplete file and its retained pin.
+
+```powershell
+$caseDir = Join-Path ([IO.Path]::GetTempPath()) ('kn-review-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $caseDir
+$short = Join-Path $caseDir 'first-line.jsonl'
+$receipt = Join-Path $caseDir 'receipt.json'
+$bytes = [IO.File]::ReadAllBytes($file)
+$lf = [Array]::IndexOf($bytes, [byte]10)
+if ($lf -lt 0) { throw 'No committed plan' }
+[IO.File]::WriteAllBytes($short, [byte[]]$bytes[0..$lf])
+$pinShort = (Get-FileHash -LiteralPath $short -Algorithm SHA256).Hash.ToLowerInvariant()
+$tool = @('-I', '-B', 'tools/follow-journal-claims.py')
+$sources = @('--original', $short, '--sha256', $pinShort, '--restored', $file, '--generation', '1')
+$text = python @tool preview @sources
+if ($LASTEXITCODE -ne 0) { throw 'Review unavailable' }
+$review = $text | ConvertFrom-Json
+$review.request | ConvertTo-Json -Depth 8
+$review.review_sha256
+```
+
+Check the issuer, generation, affected claims, both file hashes and
+the sequence numbers the copy adds. Retain the review hash separately.
+Preview checks correspondence without deciding the restored claims.
+Run the next block only after accepting that review.
+
+```powershell
+$approval = Read-Host 'Enter the independently retained review SHA-256'
+$approved = $sources + @('--approval', $approval, '--receipt', $receipt)
+python @tool run @approved
+if ($LASTEXITCODE -ne 0) { throw 'Check whether a receipt was written before retrying' }
+python @tool verify @approved
+if ($LASTEXITCODE -ne 0) { throw 'Receipt did not verify' }
+$text = python @tool resolve @approved
+if ($LASTEXITCODE -eq 2) { throw 'Resolution failed' }
+$resolution = $text | ConvertFrom-Json
+if (-not $resolution.receipt_verified) { throw 'Receipt mismatch' }
+$resolution.updates | Format-Table claim, previous_verdict, verdict, agrees_with_update
+$resolution.changed_prior_verdicts
+```
+
+`run` requires a new receipt path. If output fails after publication,
+use `verify` on the existing receipt. Both `verify` and `resolve` repeat
+the approved replay and compare the entire receipt. Check
+`changed_prior_verdicts` for changes to earlier decisions, for example
+when another wait becomes the last call in the restored history.
+
+To check a revised claim, cite one restored ID from every required
+group. This example expects an aborted request in the quiet directory.
+
+```powershell
+$updated = $resolution.updates | Where-Object claim -eq 'final_io_aborted'
+if ($updated.verdict -ne 'supported') { throw 'No confirmed abort in this example' }
+$ids = @(foreach ($group in $updated.required_evidence_groups) { $group[0] })
+$proposal = [ordered]@{
+    schema = 'kn.journal_followup_claim_proposal.v1'
+    review_sha256 = $resolution.review_sha256
+    receipt_sha256 = $resolution.receipt_sha256
+    claims = @(@{ claim = $updated.claim; verdict = 'supported'; evidence_ids = $ids })
+}
+$revision = Join-Path $caseDir 'revision.json'
+$proposal | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $revision -Encoding utf8 -NoNewline
+$text = python @tool resolve @approved --revision $revision
+if ($LASTEXITCODE -ne 0) { throw 'Check remaining gaps and proposal results' }
+($text | ConvertFrom-Json).proposal_checks | Format-Table claim, proposed_verdict, result
+```
+
+Each proposal is limited to 32 KiB of UTF-8. A revision can address only
+the claims listed in `updates`. Use a claim once, with a decisive verdict
+and 1–32 distinct IDs. Exit 0 means the requested stage succeeded.
+`verify` can succeed even when the receipt contains inconclusive claims.
+Exit 1 indicates a receipt mismatch or, for a verified resolution, an
+unresolved update or rejected revision. Exit 2 covers invalid inputs,
+ineligible requests, approval mismatches and I/O failures.
+[Review and receipt rules](ARCHITECTURE.md#recovering-missing-journal-records) ·
+[Validation](VALIDATION.md#restored-journal-claim-checks)
 
 ### Measure overlapping mutex waits and their outcomes
 

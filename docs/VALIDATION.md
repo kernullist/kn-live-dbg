@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Restored journal claim checks
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10
+and the [development console](#restricted-launch-and-inference-output).
+All 13 [journal follow-up tests](../tools/test-journal-followup.py)
+passed. Windows PowerShell 5.1 and PowerShell 7 ran the
+[review example](COMMAND_REFERENCE.md#check-a-restored-journal)
+with separate processes for preview and approved execution. Both
+reopened the saved receipt, reproduced it and verified a revised claim.
+
+The test-owned Windows fixtures exercised semaphore and event waits,
+a skipped wait, two requests sharing a directory, a late successful
+completion after timeout, and packets drained after cancellation.
+The shared wait-all case retained the first request's release but
+omitted the second. Restoring the second request qualified the first
+request's wait result and its post-wait probe. A separate wait-any
+case changed which return was last. The receipt kept the earlier
+decision alongside the result from the complete copy.
+
+Independent controls used 58 selections on complete journals and
+2,754 constructed partial histories, including every subset retaining
+the plan on five short recordings. The planner covered all 12,928
+claims that changed from inconclusive to decisive in these cases.
+Projection rejected 7,405 altered retained lines and 1,274 altered
+tails. Across 120 comparisons with `1787388`, legacy output and errors
+were unchanged. Investigation and proposal reports added planning fields
+and retained the prior verdicts, citations and exit codes.
+
+Two simultaneous publishers contended for one fresh receipt path.
+Only one succeeded. A simulated flush failure left no receipt or
+temporary file. A broken output pipe after publication allowed
+verification of the existing receipt. Changed approval inputs, altered
+receipts, foreign citations and output aliases failed their checks.
+The existing 19 wait-object, 10 I/O claim, 18 lifecycle, 9 completion-port
+and 100 public-content tests passed.
+
+These checks cover local user-mode fixtures. They do not establish
+historical authenticity, recovery of an arbitrary damaged line,
+durability across a power failure or kernel request identity.
+
+```powershell
+python -I -B tools/test-journal-followup.py --exe .\x64\Release\KnLiveDbg.exe
+```
+
 ## Directory request claim checks
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10
