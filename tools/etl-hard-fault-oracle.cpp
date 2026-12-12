@@ -35,6 +35,8 @@ namespace
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
         bool commands = false, processLifetimes = false, switchFormats = false, schedulerIndex = false;
+        bool processBoundaries = false;
+        std::map<std::pair<ULONG, ULONGLONG>, unsigned> firstKey;
         struct Layout { unsigned count = 0, sampled = 0, readable = 0xfff, prefix = 0xfff; };
         std::map<std::tuple<USHORT, UCHAR, USHORT, USHORT>, Layout> formats;
         unsigned first = 0, last = 0;
@@ -260,6 +262,35 @@ namespace
         const auto& h = event->EventHeader;
         const auto& d = h.EventDescriptor;
         if (counts.switchFormats) { ObserveSwitchFormat(event, counts); return; }
+        if (counts.processBoundaries)
+        {
+            if (counts.error || !IsEqualGUID(h.ProviderId, Process) || d.Id != 0 ||
+                ((d.Opcode < 1 || d.Opcode > 4) && d.Opcode != 39)) { return; }
+            ULONG pid = 0, narrowKey = 0;
+            ULONGLONG key = 0;
+            if (!Property(event, counts, L"ProcessId", pid)) { return; }
+            if (h.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER)
+            {
+                if (!Property(event, counts, L"UniqueProcessKey", narrowKey)) { return; }
+                key = narrowKey;
+            }
+            else if (!Property(event, counts, L"UniqueProcessKey", key)) { return; }
+            // The equality label is local to the selected PID. Never export the key.
+            unsigned label = 0;
+            try
+            {
+                if (key) { label = counts.firstKey.emplace(std::make_pair(pid, key), counts.records).first->second; }
+            }
+            catch (const std::bad_alloc&) { counts.error = ERROR_OUTOFMEMORY; return; }
+            std::printf("{\"record_ordinal\":%u,\"payload_pid\":%lu,\"opcode\":%u,\"version\":%u,"
+                "\"logger_id\":%u,\"raw_timestamp\":\"%lld\",\"key_record\":",
+                counts.records, pid, static_cast<unsigned>(d.Opcode), static_cast<unsigned>(d.Version),
+                static_cast<unsigned>(event->BufferContext.LoggerId), h.TimeStamp.QuadPart);
+            if (label) { std::printf("%u", label); }
+            else { std::printf("null"); }
+            std::puts("}");
+            return;
+        }
         if (counts.processLifetimes)
         {
             if (!counts.error && IsEqualGUID(h.ProviderId, Process) && d.Id == 0 && (d.Opcode == 1 || d.Opcode == 2))
@@ -368,7 +399,8 @@ int wmain(int argc, wchar_t** argv)
     const bool interrupts = argc == 3 && std::wcscmp(argv[2], L"--interrupts") == 0;
     const bool disk = argc == 3 && std::wcscmp(argv[2], L"--disk-requests") == 0;
     const bool commands = argc == 3 && std::wcscmp(argv[2], L"--process-commands") == 0;
-    const bool processLifetimes = argc == 3 && std::wcscmp(argv[2], L"--process-lifetimes") == 0;
+    const bool processBoundaries = argc == 3 && std::wcscmp(argv[2], L"--process-boundaries") == 0;
+    const bool processLifetimes = processBoundaries || (argc == 3 && std::wcscmp(argv[2], L"--process-lifetimes") == 0);
     const bool switchFormats = argc == 3 && std::wcscmp(argv[2], L"--switch-formats") == 0;
     const bool schedulerIndex = argc == 3 && std::wcscmp(argv[2], L"--scheduler-index") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
@@ -378,6 +410,7 @@ int wmain(int argc, wchar_t** argv)
     Counts counts;
     counts.commands = commands;
     counts.processLifetimes = processLifetimes;
+    counts.processBoundaries = processBoundaries;
     counts.switchFormats = switchFormats;
     counts.faultIo = faultIo;
     if (files)

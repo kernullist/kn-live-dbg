@@ -7,6 +7,45 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Process generations in scheduler windows
+
+On 2026-12-13 KST the Windows x64 development tools replayed the
+[ten selections](#scheduled-contexts-during-ready-time) with
+[`--process-generations`](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows).
+These selections reuse parts of one 10 MHz TaskbarLatency trace.
+Their counts include repeated observations across selections.
+
+The [TDH reader](../tools/etl-hard-fault-oracle.cpp) with
+`--process-boundaries` resolved the PID and key by property name.
+The 1,093,447 source records included 4 process starts, 4 ends,
+219 observations at each rundown and 36 defunct markers. The
+[regression](../tools/test-scheduler-processes.py) compared the
+native lifetime rows with those records and original Thread events.
+It used the ordinals of the two bounding switches to check each
+assignment independently of the time lookup. The CPU comparison
+also checked all 62,025 switches against TraceEvent.
+
+The ten reports contained 8,185 phase windows and 2,932 Ready
+parts. The 94 additional queries and 20 actor selections produced
+114 thread bindings to 48 observed process brackets. All those
+process brackets used rundown at both ends. Four of the contributing
+threads started and two exited during the trace.
+
+| Ready context on the next dispatch CPU | Actor ticks across selections |
+| --- | ---: |
+| Same observed process generation | 1,796 |
+| Different observed process generation | 10,605 |
+| Idle thread | 525,195 |
+| Unresolved | 704 |
+
+Nine reports evaluated. In the ninth selection, the CPU slice
+extended beyond the recorded thread bracket. No process was assigned
+to those 704 ticks. Synthetic controls covered PID and TID reuse,
+repeated keys, conflicting loggers, tied timestamps and an intervening
+defunct marker. Prior v6 sections were unchanged in all ten reports.
+This is current main evidence for one saved trace. It does not
+establish launch identity, scheduling causality or v0.0.36 behavior.
+
 ## Scheduled contexts during Ready time
 
 On 2026-12-13 KST the Windows x64 development reader replayed the

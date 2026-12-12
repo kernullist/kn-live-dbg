@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [recorded process generations](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows),
+follow the selected window to each actor binding. For a Ready
+interval, also follow its dispatch part to the scheduled thread.
+Cite the ETL hash, logger, original thread and process ordinals,
+and the kind of each process boundary. Say whether a boundary came
+from rundown. Keep idle and unresolved ticks separate. The observed
+bracket cannot establish launch identity, eligibility to run on
+that CPU or the cause of a delay.
+
 For [CPU activity during Ready time](COMMAND_REFERENCE.md#measure-cpu-activity-during-ready-time),
 identify the actor, the next dispatch CPU, the selected window and
 both switch endpoints. Report idle residency, other scheduled

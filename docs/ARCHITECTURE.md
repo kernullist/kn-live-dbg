@@ -2998,6 +2998,48 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Process generations in scheduler windows
+
+[Process evidence](../tools/scheduler_processes.py) uses only the
+pinned trace that supplied the [phase windows](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases).
+It checks each distinct contributing episode against the actor's
+original thread ordinals and switch times. The full observed thread
+must lie strictly inside two adjacent records of the selected PID,
+in both event order and QPC time. The opening record is Start (1) or
+DCStart (3). The closing record is End (2) or DCEnd (4). A defunct
+record (39) between them interrupts the pair. The PID and TID histories
+must agree on the logger, advance in time and alternate openings and
+closings, skipping defunct markers for the alternation check.
+
+Both process records must have the same version and carry a nonzero
+key whose first record for that PID is the opening ordinal. The native
+reader exposes that ordinal as `key_record`. A reused key previously
+seen for the PID leaves the new bracket unresolved. Within this ETL,
+the two original process ordinals identify a generation. Rundown
+bounds the observed interval and does not date a launch or exit.
+The recorded bracket makes no claim about a different trace or VM.
+
+With [dispatch activity](#scheduled-contexts-during-ready-time), each
+distinct scheduled PID/TID in a non-idle, resolved part needs one extra
+native query. The first switch page contains the full bounded lifetime
+table, including omitted and unsupported counts. Only this table, the
+reader receipt and any gaps are retained from that query. The ordered
+native Thread history for the numeric TID must match all corresponding
+SDK event rows by PID, TID, opcode, logger and QPC. The two matched
+rows must enclose the complete CPU residency before clipping to Ready.
+
+`phase_links` maps each window to the two thread bindings.
+`dispatch_links` relates each scheduled owner to the Ready actor on
+that side. Both use indexes into `bindings`, which refer to
+`generations` and the original actor or peer query. Simultaneous
+different brackets with the same PID, disagreeing original records
+or conflicting SDK rows invalidate the comparison. Gaps, missing
+brackets and exhausted peer budgets leave unresolved intervals.
+Each actor's four categories must sum to its Ready ticks. The shared
+phase total counts each window once, including uncertain transitions.
+These checks preserve the separate launch checks for cooperative
+captures. [Example](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows)
+
 ### Scheduled contexts during Ready time
 
 The [dispatch comparison](COMMAND_REFERENCE.md#measure-cpu-activity-during-ready-time)

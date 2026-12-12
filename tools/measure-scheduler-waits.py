@@ -33,7 +33,8 @@ def lease(stack, files, path, pin, parents, limit=None):
     return path, stream, size
 
 
-def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *, dispatch=False, phases=False):
+def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *,
+                   dispatch=False, phases=False, lifetimes_only=False):
     spans, queries, omitted = [], [], Counter()
     view = dict(pid=root[0], tid=root[1], lifetimes=None, spans=spans, pages=queries, gaps=[], qpc_hz=None, log_mode=None)
     if phases:
@@ -118,6 +119,9 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
             check(page["next_after"] is None, "unexpected continuation")
             break
         check(rows and page["next_after"] == after < matches, "invalid scheduler cursor")
+        if lifetimes_only:
+            # wait_lifetimes covers the entire ETL on every page. Never use this switch prefix as a schedule.
+            break
     else:
         view["gaps"].append("scheduler_page_budget")
     check(
@@ -162,6 +166,10 @@ def main():
                    help="measure scheduled contexts on the next dispatch CPU during Ready with --phases and --traceprocessor")
     p.add_argument("--dispatch-batches", action=Once, type=int,
                    help="maximum queries of 128 Ready episodes each (1 to 512, default 32)")
+    p.add_argument("--process-generations", action="store_true",
+                   help="bind --phases and optional --dispatch-activity to recorded thread and process lifetimes")
+    p.add_argument("--process-limit", action=Once, type=int,
+                   help="maximum extra PID/TID queries with --process-generations and --dispatch-activity (1 to 256, default 64)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
@@ -174,6 +182,9 @@ def main():
     check(not args.dispatch_activity or (args.phases and args.traceprocessor), "dispatch requires --phases and --traceprocessor")
     check(args.dispatch_batches is None or (args.dispatch_activity and 1 <= args.dispatch_batches <= 512),
           "invalid dispatch query budget")
+    check(not args.process_generations or args.phases, "process generations require --phases")
+    check(args.process_limit is None or (args.process_generations and args.dispatch_activity and 1 <= args.process_limit <= 256),
+          "invalid process query budget")
     check(args.available_below_bytes is None or (args.memory and decimal(args.available_below_bytes) > 0),
           "positive byte threshold and --memory required")
     check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
@@ -279,6 +290,15 @@ def main():
                 dispatch = scheduler_dispatch.measure(report, runtime, etl, private, files, args.dispatch_batches or 32)
                 report.update(schema="kn.scheduler_wait_overlap.v6", scheduler_dispatch=dispatch)
                 partial |= dispatch["status"] == "partial"
+            if args.process_generations:
+                import scheduler_processes
+
+                def peer(pair):
+                    return measure_thread(exe, image, etl, etl_pin, size, pair, files, private, 1, 1, lifetimes_only=True)
+
+                processes = scheduler_processes.measure(report, peer, args.process_limit or 64)
+                report.update(schema="kn.scheduler_wait_overlap.v7", scheduler_processes=processes)
+                partial |= processes["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -300,6 +320,9 @@ def main():
             if args.dispatch_activity:
                 count = len(dispatch["parts"]) if dispatch["totals"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v6", dispatch_parts=count)
+            if args.process_generations:
+                count = len(processes["generations"]) if processes["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v7", observed_process_generations=count)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

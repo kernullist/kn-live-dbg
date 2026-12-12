@@ -4461,6 +4461,53 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Check process generations in scheduler windows
+
+Add `--process-generations` to `--phases` for a v7 report. The selected
+threads alone need no SDK adapter. To include other threads scheduled
+during Ready, also use [dispatch activity](#measure-cpu-activity-during-ready-time).
+Set `$reader`, `$trace` and `$cpuAdapter` as in the
+[phase example](#separate-simultaneous-waiting-and-ready-phases).
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'generations.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--dispatch-activity',
+               '--process-generations', '--at-qpc', '6024526461123')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the CPU adapter version' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$processes = $report.scheduler_processes
+$processes.totals.ready_by_process_ticks[1]
+$link = $processes.point.scheduled_processes[1]
+$binding = $processes.bindings[$link.owner_binding]
+$processes.generations[$binding.process_generation]
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+At the selected tick, the scheduled thread and the right actor
+both belong to the observed process bracket at original records
+3,382 and 852,762. Both records are rundown observations. The
+65 ticks in this interval account for all of the right actor's
+`same_generation` Ready time. The report uses zero-based indexes.
+Original ETL ordinals start at one.
+
+`--process-limit N` requires `--process-generations` and
+`--dispatch-activity`. It allows 1 to 256 extra PID/TID queries,
+with a default of 64.
+The tool visits distinct pairs in PID then TID order. Missing
+evidence leaves affected time unresolved. Without a dispatch
+comparison, `ready_by_process_ticks` is null. A partial result or
+a digest mismatch returns 1. Invalid input, a conflicting source
+or an existing output path returns 2. Keep reports and receipts
+private. [Evidence rules](ARCHITECTURE.md#process-generations-in-scheduler-windows)
+· [Recorded results](VALIDATION.md#process-generations-in-scheduler-windows)
+
 ### Measure CPU activity during Ready time
 
 Use the original TaskbarLatency ETL and the trusted reader and CPU
