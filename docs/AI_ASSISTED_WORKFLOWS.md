@@ -362,6 +362,19 @@ one local file and verifies the cited observations. It starts no collector
 or model. Agreement at every sample leaves ownership between samples
 unknown.
 
+To ask the [local model about a recorded wait chain](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait-chain),
+choose a claim from the saved investigation. A reported cycle is enough
+to ask whether the traversal saw it. For persistence, look for a later
+exit and check that both observations are cited. For an owner comparison,
+the prompt labels distinct owner generations with numbers that apply only
+to that question. A tied timestamp or a missing first owner leaves the
+comparison open even if later observations agree.
+
+Review the prompt and proposed evidence before approving a single model
+call. Read `investigation.proposal_checks` for the outcome and
+`investigation.coverage` for unissued queries. A model can select an
+unsupported answer. The tool never queries the recorded thread again.
+
 For a [recorded event or semaphore](COMMAND_REFERENCE.md#verify-event-and-semaphore-claims),
 select the original journal and a zero-based slot. Use `--investigate`
 to compare snapshot readiness, the wait result and the expected state

@@ -180,7 +180,7 @@ class OwnerHistory(unittest.TestCase):
             verified = subprocess.run([*args, "--check-claims"], input=encode(proposal), capture_output=True, check=True, timeout=45)
             self.assertEqual(json.loads(verified.stdout)["proposal_checks"][0]["result"], "verified")
 
-    def test_handoff_abandonment_and_unseen_reacquisition(self):
+    def capture_handoff(self):
         with ExitStack() as stack:
             spelling = name()
             handles = []
@@ -229,7 +229,10 @@ class OwnerHistory(unittest.TestCase):
             for actor in (a, b):
                 actor.command("exit")
                 actor.finish()
-        raw = b"".join(fragments)
+        return b"".join(fragments), parent_id, child_id
+
+    def test_handoff_abandonment_and_unseen_reacquisition(self):
+        raw, parent_id, child_id = self.capture_handoff()
         doc, result = json.loads(raw), replay(raw)
         history = result["owner_history"]
         self.assertEqual(history["coverage"], dict(selections=2, samples=10, slot_samples=20, generation_bound_owners=16,

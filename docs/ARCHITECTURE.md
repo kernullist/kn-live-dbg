@@ -2564,6 +2564,51 @@ waiting, continuous ownership, direct transfer, the exact time of a
 change or deadlock. It does not combine captures or start another
 observation. [Review one selection](COMMAND_REFERENCE.md#check-a-selected-mutex-in-a-saved-wait-capture)
 
+### Checking a local choice against a wait chain
+
+The [WCT proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait-chain)
+uses the [saved capture reader](#evidence-checked-wait-investigations)
+for both review and verification. It accepts single, paired, two-process,
+retained mutex and owner captures. The reader enforces 64 KiB for a plain
+single view, 1 MiB for an owner capture and 512 KiB otherwise. The view
+budget counts recorded root views, including failed and unissued queries.
+
+The default same-process policy includes message waits. Explicit v1
+replays the earlier six claims. Two-process recordings use the peer path
+policy. A mutex slot selects the [mutex policy](#claims-about-one-recorded-mutex)
+for the exact roster entry. Even two aliases of the same mutex need
+separate approval and citations.
+
+The model sees a fixed question and only selected observations.
+
+* Traversal questions use counts of relevant paths, cycles, corroborated
+  groups or exits. A single cycle cannot establish persistence. Refuting
+  persistence requires both the reference cycle and a qualified exit.
+* Mutex wait questions use sightings, counts with a bound owner or the
+  distinct rounds in which sightings occurred. State comparisons use
+  ordered pairs of successive qualified samples. An unavailable sample
+  stays unknown in the all-samples question.
+* Numbers assigned within one question stand for owner generations.
+  Equality requires matching process and thread IDs and creation times.
+  The first-wait question uses only that sighting and its own two
+  samples. A strict-order flag replaces the actual clock readings.
+
+The prompt excludes names, raw identities, paths, clock values, citations
+and policy verdicts. The review digest covers `kn.wct_claim_request.v1`
+as compact ASCII JSON in writer order with one final LF. It binds the
+current user, capture, requested generation, policy, selection, budget,
+model inputs, prompt and both proposals. Files are bound by identity,
+opened path digest, size and content hash.
+
+The [local broker](#checking-a-local-choice-against-a-wait-journal)
+receives the question after the operator approves the reconstructed
+request. A and B choose support and refutation with the same fixed
+citations. C abstains. The checker replays the pinned bytes for A and B
+and requires one observation from every decisive group. With no decisive
+groups, the proposals cite only available relevant facts and neither
+verdict can pass. Verification concerns the stated observation. Missing
+queries, continuity, causation and deadlock remain separate questions.
+
 ## Opened file objects in saved ETLs
 
 For one original FileIo transfer or flush, the offline reader holds the ETL

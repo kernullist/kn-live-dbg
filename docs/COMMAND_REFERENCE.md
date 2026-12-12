@@ -4231,6 +4231,64 @@ to the pinned capture. Even two names for the same mutex have distinct
 evidence IDs. Keep reports and proposals private.
 [Windows validation](VALIDATION.md#claims-about-one-recorded-mutex)
 
+### Review a local model proposal for a wait chain
+
+On Windows, `tools/propose-wct-claim.py` uses one saved WCT capture and
+the [isolated local worker](AI_ASSISTED_WORKFLOWS.md#run-a-local-model).
+Use `$file` and its separately retained lowercase SHA-256 `$pin` from the
+[capture example](#capture-a-windows-wait-chain). Pick a claim from
+[the investigation](#check-a-proposed-wait-claim) for that file.
+
+Run from the repository root. Set `$exe` to the development `KnLiveDbg.exe`
+with `KnOfflineModel.exe` beside it. Supply `$modelPath` for the local GGUF
+and independently approved lowercase SHA-256 values for all three files.
+Keep both output streams on a private console or pipes.
+
+```powershell
+$tool = 'tools/propose-wct-claim.py'
+$inputs = @('--exe', $exe, '--exe-sha256', $exeSha256, '--worker-sha256', $workerSha256,
+            '--model', $modelPath, '--model-sha256', $modelSha256)
+$source = @('--capture', $file, '--sha256', $pin, '--max-views', '16')
+$question = @('--claim', 'primary_cycle_observed')
+$review = python -I -B $tool preview @inputs @source @question | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No review available' }
+$review | ConvertTo-Json -Depth 12
+```
+
+Use the same source options for both actions. Substitute one of these
+questions before preview when the recording supports it.
+
+| Recording | Question |
+| --- | --- |
+| Same-process capture under the original six-claim policy | `$question = @('--policy', 'kn.wait_claim_policy.v1', '--claim', 'primary_cycle_observed')` |
+| Two-process capture | `$question = @('--claim', 'primary_wait_path_to_selected_peer')` |
+| [Retained mutex](#check-a-selected-mutex-in-a-saved-wait-capture) | `$question = @('--mutex-slot', '0', '--claim', 'primary_wait_owner_identified')` |
+| Mutex owner samples | `$question = @('--mutex-slot', '0', '--claim', 'first_primary_wait_owner_matches_both_samples')` |
+
+Review `request.target`, `request.source.policy`, the optional zero-based
+`mutex_slot`, the question, line-by-line facts and proposed citations.
+Only if you approve this request, supply its digest separately.
+
+```powershell
+$assessment = python -I -B $tool run @inputs @source @question --approve $review.review_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Assessment unavailable' }
+$assessment | Select-Object claim, outcome, model_claims_verified, reason
+$assessment.investigation.proposal_checks
+$assessment.investigation.coverage
+```
+
+`preview` exits 0 with a review and runs no model. `run` exits 0 only
+when the independent reader verifies the proposed verdict and citations
+after evaluating every recorded view. Check the coverage separately for
+queries that never ran. Exit 1 includes `not_verified` and `abstained`.
+Either action can defer with exit 1 and zero model calls if no relevant
+observations exist or the recorded views exceed `--max-views` (0–16,
+default 16). Exit 2 indicates an invalid input, review mismatch or
+unavailable inference. Exit 3 indicates an unsuitable stream or delivery
+failure. Keep the capture and all results private.
+[Evidence selection](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-chain)
+and [Windows tests](VALIDATION.md#local-model-proposals-for-wait-chains)
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

@@ -62,7 +62,7 @@ def prompt(question, rules, values):
     return "\n".join(lines)
 
 
-def propose(report, source, artifacts, claim, observation, family, proposal_schema, target):
+def propose(report, source, artifacts, claim, observation, family, proposal_schema, target, *, views=False):
     check(claim in report["plan"]["hypotheses"], "claim unavailable for this operation")
     if report["status"] != "evaluated":
         return None, report["stop_reason"]
@@ -75,19 +75,28 @@ def propose(report, source, artifacts, claim, observation, family, proposal_sche
     hypothesis = next(h for h in report["hypotheses"] if h["claim"] == claim)
     ids = [group[0] for group in hypothesis["required_evidence_groups"]] or available
     check(set(ids).issubset(available), "missing evidence in the projection")
+    if views:
+        # WCT identifies the requested generation in target. The journal
+        # policies also bind a distinct issuer for the collection.
+        binding = target
+        budget = dict(max_views=report["plan"]["max_views"])
+        check(len(ids) <= report["plan"]["max_evidence_ids_per_claim"], "too many citations")
+    else:
+        binding = dict(issuer=report["issuer"], **target)
+        budget = dict(max_lines=report["plan"]["max_committed_lines"])
     choices = {}
     for letter, verdict in (("A", "supported"), ("B", "refuted")):
         row = dict(claim=claim, verdict=verdict, evidence_ids=ids)
         choices[letter] = dict(schema=proposal_schema, policy=report["policy"], receipt_sha256=report["receipt_sha256"],
-                               issuer=report["issuer"], **target, claims=[row])
+                               **binding, claims=[row])
     choices["C"] = None
     request = dict(schema=family + "_request.v1", source=source, artifacts=artifacts, **target, claim=claim,
-                   max_lines=report["plan"]["max_committed_lines"], max_model_calls=1, live_reads=False,
+                   **budget, max_model_calls=1, live_reads=False,
                    transfer_authorized=False, prompt=question, prompt_sha256=sha(question.encode("ascii")), choices=choices)
     return dict(schema=family + "_review.v1", request=request, review_sha256=sha(encoded(request))), None
 
 
-def assess(reviewed, raw, response, investigate, family, target):
+def assess(reviewed, raw, response, investigate, family, *targets):
     request = reviewed["request"]
     fields(response, "schema worker_sha256 model_sha256 prompt_sha256 prompt_tokens choice model_claims_verified",
            "offline response")
@@ -105,9 +114,16 @@ def assess(reviewed, raw, response, investigate, family, target):
         check(len(checks) == 1 and checks[0]["claim"] == request["claim"], "missing single-claim decision")
         outcome = "not_verified"
         if investigation["status"] == "evaluated" and checks[0]["result"] == "verified":
-            outcome = "verified" if investigation["replay_status"] == "complete" else "incomplete"
+            if "max_views" in request:
+                # The WCT checker judges claims about observations. Check
+                # consumption of every recorded view, including failed calls.
+                plan = investigation["plan"]
+                complete = 0 < plan["evaluated_views"] == plan["required_views"] <= request["max_views"]
+            else:
+                complete = investigation["replay_status"] == "complete"
+            outcome = "verified" if complete else "incomplete"
     return dict(schema=family + "_assessment.v1", review_sha256=reviewed["review_sha256"],
-                source=request["source"], claim=request["claim"], **{target: request[target]},
+                source=request["source"], claim=request["claim"], **{key: request[key] for key in targets},
                 response=response, outcome=outcome, model_claims_verified=outcome == "verified",
                 proposal=proposal, investigation=investigation)
 
@@ -131,13 +147,16 @@ class Inputs:
         check(0 < identity["file_bytes"] <= limit, "file size outside budget")
         return stream, identity
 
-    def journal(self, args, limit, **context):
+    def snapshot(self, path, pin, limit, kind, **context):
         from wait_lab_store import owner_sid
 
-        stream, identity = self.open(local_path(args.journal), limit)
-        source = dict(kind="journal", principal_sha256=sha(owner_sid().encode("ascii")),
-                      file=identity, journal_sha256=digest(args.sha256), **context)
+        stream, identity = self.open(local_path(path), limit)
+        source = dict(kind=kind, principal_sha256=sha(owner_sid().encode("ascii")),
+                      file=identity, **{kind + "_sha256": digest(pin)}, **context)
         return stream.read(limit + 1), source
+
+    def journal(self, args, limit, **context):
+        return self.snapshot(args.journal, args.sha256, limit, "journal", **context)
 
     def artifacts(self, args):
         exe, model = local_path(args.exe), local_path(args.model)

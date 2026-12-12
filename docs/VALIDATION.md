@@ -7,6 +7,71 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local model proposals for wait chains
+
+On 2026-12-12 KST the development
+[WCT proposal command](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait-chain)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10, the
+[Release application and local worker used in the wait tests](#local-model-proposals-for-waits)
+and SmolLM2 135M Instruct Q4_K_M. All actors belonged to the tests.
+The collector finished before the model received any question.
+
+In this run, the checker verified 5 of the model's 18 choices. The
+other 13 were refutations of observations that the original captures
+supported. For example, the model denied an observed cycle yet supported
+corroboration in consecutive rounds. The checker rejected the first answer
+and verified the second. These results describe those particular prompts
+and recordings. They give no estimate of accuracy on other workloads.
+
+| Questions | Verified | Rejected |
+| --- | ---: | ---: |
+| Same-process traversals and series | 3 | 4 |
+| Two-process paths | 1 | 2 |
+| Mutex waits and owner samples | 1 | 7 |
+
+On a second collection, a separately built worker constrained by a
+three-letter grammar agreed with the production worker's choices and
+input token counts on all 18 prompts. This checks choice extraction.
+The standalone evidence reader supplies the verdicts.
+
+`tools/test-wct-claim-proposals.py` exercised the following controls.
+
+* The controlled worker selected both verdicts and abstained. The tests
+  compared selected proposals with `replay-wait-chain.py --check-claims`,
+  checked required witness kinds and recomputed the fact IDs. A later
+  exit required a separate citation from the initial cycle.
+* A window procedure and sender confirmed a synchronous message. Two
+  processes waiting on each other's mutexes recovered after a timeout.
+  The owner fixture observed acquisition, release, reacquisition and
+  abandonment. Replay left continuous ownership and deadlock unproven.
+* The reader distinguished owner creation times in a modified record
+  with reused IDs. A missing first sample and a tied clock boundary
+  each left the comparison unresolved despite later agreement. Reusing
+  approval across aliases of one named mutex failed.
+* Across 20 recordings in six formats, the first run exercised 366
+  choices and deferred 151 questions without relevant observations.
+  Controls included both same-process policy versions, a changed budget,
+  invalid inputs, malformed worker replies, open writers and closed output.
+
+The example and four alternative questions ran on Windows PowerShell
+and PowerShell 7. A process audit observed no broker start in six
+preview and rejection controls, then exactly one for an approved run.
+While the reply was held, exclusive read/write opens of the four inputs
+all failed with sharing violations. All four reopened after exit. One
+check observed a further 235 ms delay for the broker image.
+
+The standalone wait-chain regression initially lost its temporary
+directory. In another run the fixture failed to observe a thread wait
+within its deadline. All 21 cases passed twice in isolation with a
+dedicated temporary directory and the original deadlines. The causes
+of the two earlier failures were not isolated.
+
+The existing event, semaphore and directory tools also ran against their
+previous implementation on the same inputs. All 52 paired invocations
+matched in output and exit status. These tests concern local historical
+evidence. They do not authenticate the collector or establish production
+deployment readiness.
+
 ## Local model proposals for directory requests
 
 On 2026-12-12 KST, the development

@@ -1184,6 +1184,10 @@ Question
 
 운영자가 검토 해시를 승인하면 로컬 모델이 지지·반박·보류 중 하나를 선택한다. 지지와 반박은 기존 디렉터리 요청 판정기가 원본에서 다시 검증한다. 누락된 기록이 있으면 최초 제안을 보존하고, 별도 승인을 거쳐 복구본으로 얻은 판정과 비교할 수 있다. [판정 절차](ARCHITECTURE.md#checking-a-local-choice-against-a-directory-journal) [검증 결과](VALIDATION.md#local-model-proposals-for-directory-requests)
 
+[대기 체인 기록의 모델 제안 검증](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait-chain)은 동일 프로세스의 대기 가설 7개, 두 프로세스 사이의 대기 가설 3개, 뮤텍스 선택과 소유자 표본에 관한 가설 8개를 지원한다. 이전 판정 규칙을 명시하면 당시의 동일 프로세스 가설 6개를 재현한다. 모델은 승인받은 질문에 필요한 관측 횟수와 순서, 소유자 일치 여부를 비교할 수 있는 임시 번호만 받는다. 실제 식별자와 생성 시각, 객체 이름, 판정 및 근거 ID는 전달하지 않는다.
+
+원본 검증기는 모델이 선택한 제안을 같은 기록에서 다시 판정한다. 순환이 끝까지 유지됐다는 주장을 반박하려면 처음 관측한 순환과 이후 프로세스나 참여 스레드의 종료를 모두 인용해야 한다. 기록된 조회를 모두 재생해도 예정된 조회 중 실행되지 않은 항목은 별도로 표시한다. 이 절차는 교착 상태나 연속 소유를 확정하지 않는다. [판정 절차](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-chain) [검증 결과](VALIDATION.md#local-model-proposals-for-wait-chains)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

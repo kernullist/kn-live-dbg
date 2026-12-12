@@ -526,6 +526,8 @@ class PublicContentTests(unittest.TestCase):
                                          "kn.wait_claim_assessment.v1", "kn.wait_claim_deferred.v1",
                                          "kn.io_claim_request.v1", "kn.io_claim_review.v1",
                                          "kn.io_claim_assessment.v1", "kn.io_claim_deferred.v1",
+                                         "kn.wct_claim_request.v1", "kn.wct_claim_review.v1",
+                                         "kn.wct_claim_assessment.v1", "kn.wct_claim_deferred.v1",
                                          "kn.disclosure_investigation.v1", "kn.disclosure_claim_proposal.v1",
                                          "kn.disclosure_investigation_plan.v1", "kn.irp_followup_request.v1",
                                          "kn.irp_followup_review.v1", "kn.irp_followup_receipt.v1",
