@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 import claim_cohort as cohort
+from io_directory_results import ordered, receipts
 from owned_module_benchmark import encoded, sha
 
 
@@ -66,51 +67,6 @@ def bound(rows, calls):
             expected.extend([("result", g), ("release", g)])
     expected.append(("end", 0))
     return not active and expected == [(r["kind"], r["generation"]) for r in rows]
-
-
-def ordered(rows):
-    """Only compare timestamps taken on the issuer thread here."""
-    previous = 0
-    for row in rows:
-        if row["kind"] == "submit":
-            ticks = row["submit_begin_qpc"], row["submit_return_qpc"]
-        elif row["kind"] == "wait":
-            witness = row["event_witness"]
-            ticks = witness["wait_begin_qpc"], witness["wait_return_qpc"]
-        elif row["kind"] == "result" and row["terminal_block"]:
-            ticks = [row["terminal_block"]["qpc"]]
-        else:
-            continue
-        for tick in ticks:
-            if not tick or int(tick) <= 0 or int(tick) < previous:
-                return False
-            previous = int(tick)
-    return True
-
-
-def receipts(plan, port, calls):
-    """Reject an ambiguous private port as a whole. Arrival order need not match generation order."""
-    if (not port or not 0 < int(port["port"] or 0) < 1 << (8 * plan["terminal_word_bytes"]) or
-            port["setup_win32"] or not port["receiver_tid"] or port["receiver_tid"] == plan["tid"] or
-            port["overflow"] or port["last_remove_status"] != 258 or len(port["packets"]) != 2):
-        return {}
-    result = {}
-    previous = 0
-    for i, packet in enumerate(port["packets"]):
-        g = int(packet["key"] or 0)
-        if g not in calls or g in result:
-            return {}
-        sub = calls[g]["submit"]
-        link = sub["terminal_association"]
-        begin, finish = (int(packet[k] or 0) for k in ("begin_qpc", "end_qpc"))
-        if (not link or link["win32"] or link["port"] != port["port"] or link["returned"] != port["port"] or
-                port["port"] in (sub["directory_handle"], sub["operation_event"]) or link["key"] != packet["key"] or
-                packet["context"] != sub["overlapped"] or not 0 < begin <= finish or
-                begin < previous or finish < int(sub["submit_begin_qpc"])):
-            return {}
-        result[g] = (i, packet)
-        previous = finish
-    return result
 
 
 def inspect_request(plan, op, receipt, lines):

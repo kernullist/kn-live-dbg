@@ -7,6 +7,33 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Replaying directory waits and packet returns
+
+On 2026-12-13 KST, development main was checked on Windows x64 using the
+[same collector](#one-parent-signal-during-a-lab-wait) in private temporary
+directories. The [graph reader](COMMAND_REFERENCE.md#replay-directory-wait-conditions-as-a-graph) ran offline on the original journals.
+
+```powershell
+python -I -B tools/test-io-wait-graph.py --exe $reader
+```
+
+| Workload | Observed result |
+| --- | --- |
+| Eight directories changed in a specified order | Windows selected 8, 1, 5, 3, 4, 7, 2, 6. The shrinking rosters yielded 36 wait edges and 36 request dependencies. |
+| Wait-all on two directories with one change | The set timed out. One request completed and the other ended with error 995. |
+| Two requests watching the same directory | Both returned signaled with distinct requests and events. |
+| Three directories and one completion port | An independent change notification confirmed the two writes. Packets for requests 2 and 1 preceded a timeout. Request 3 returned an aborted packet in the drain phase. |
+| Change while the issuer was writing its timeout record | The drain packet and final result both showed successful completion despite a cancellation attempt. |
+| Event wait with a separate terminal packet observer | Both status blocks and packets agreed. Altering a packet context or a result word withheld the event links. |
+
+All eleven graph tests passed. A conflicting directory and port handle
+initially left unrelated queue edges visible. Repeating that case after
+the fix yielded no queue edges. In a separate check, 723 consecutive
+prefixes across 14 capture configurations retained their coverage limits.
+The previous reader and this one emitted identical bytes in 42 comparisons
+of existing commands. These runs did not measure kernel wake causes or
+cross-provider IRP identity.
+
 ## Replaying overlapping and serial mutex calls
 
 On 2026-12-13 KST, the development version on Windows x64 recorded six

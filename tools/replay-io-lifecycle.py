@@ -968,6 +968,17 @@ def investigate(records, lines, pin, generation, budget, proposal_stream=None, *
     return followup["plan_followup"](report, candidates, 128, limit_bytes)
 
 
+def graph_output(records, lines, args):
+    graph = runpy.run_path(str(Path(__file__).with_name("io_wait_graph.py")))
+    view = (assess_port(*records, args.sha256) if args.completion_port else
+            assess(*records, args.sha256, False, event_lines=lines))
+    n = view["qualified_prefix_lines"]
+    rows = records[0][:n]
+    terminal = result_reader()["wait_results"](rows) if rows[0]["schema"] in RESULT_SCHEMAS else None
+    return graph["render"](rows, lines[:n], view, terminal, (args.generation or [None])[0],
+                           (args.check_graph or [None])[0])
+
+
 def main():
     # Protect proposal bytes even when argparse prints usage or rejects the command.
     options = [arg.split("=", 1)[0] for arg in sys.argv[1:]]
@@ -976,7 +987,8 @@ def main():
         return 2
     # Preserve legacy option abbreviations (including --c for --completion-port).
     # Investigation commands require exact names before reading standard input.
-    extended = any(s in options for s in ("--investigate", "--check-claims", "--generation", "--max-lines", "--help", "-h"))
+    extended = any(s in options for s in ("--investigate", "--check-claims", "--generation", "--max-lines",
+                                         "--graph", "--check-graph", "--help", "-h"))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=not extended)
     parser.add_argument("journal", type=Path)
     parser.add_argument("--sha256", action="append", required=True)
@@ -987,12 +999,21 @@ def main():
         action = parser.add_mutually_exclusive_group()
         action.add_argument("--investigate", action="store_true", help="evaluate recorded directory request claims")
         action.add_argument("--check-claims", action="store_true", help="check a UTF-8 proposal from standard input")
+        action.add_argument("--graph", action="store_true", help="link event wait conditions or port returns to directory requests")
+        parser.add_argument("--check-graph", action="append", help="check the exact graph bytes against a prior SHA-256")
         parser.add_argument("--generation", type=int, action="append", help="one-based request in the original plan")
         parser.add_argument("--max-lines", type=int, action="append", help="investigation budget in committed lines (0 to 128)")
     args = parser.parse_args()
     try:
         checking = extended and (args.investigate or args.check_claims)
-        if checking:
+        graphing = extended and args.graph
+        if graphing:
+            check(not args.timing and not args.max_lines and len(args.generation or []) <= 1 and
+                  options.count("--graph") == len(args.sha256) == 1 and options.count("--completion-port") <= 1 and
+                  len(args.check_graph or []) <= 1, "expected one graph, one digest and optional request or graph pin")
+        elif extended and args.check_graph:
+            raise ValueError("expected --graph with --check-graph")
+        elif checking:
             check(not args.timing and args.generation and len(args.generation) == len(args.sha256) == 1 and
                   len(args.max_lines or []) <= 1 and options.count("--investigate") + options.count("--check-claims") == 1,
                   "expected one action, one generation and one digest without timing")
@@ -1006,7 +1027,18 @@ def main():
             if not outputs_distinct(sys.argv[1:], stream):
                 return 2
             lines = []
-            records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines, cite_all=checking)
+            records = read_journal_stream(stream, args.sha256, port=args.completion_port, event_lines=lines,
+                                          cite_all=checking or graphing)
+            if graphing:
+                data, status = graph_output(records, lines, args)
+                if not outputs_distinct(sys.argv[1:], stream):
+                    return 2
+                data = memoryview(data)
+                while data:
+                    written = os.write(sys.stdout.fileno(), data)
+                    check(written > 0, "short graph write")
+                    data = data[written:]
+                return status
             if checking:
                 check(not args.check_claims or sys.stdin is not None, "expected a proposal on standard input")
                 report = investigate(records, lines, args.sha256, args.generation[0], args.max_lines[0] if args.max_lines else 128,

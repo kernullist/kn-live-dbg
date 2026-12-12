@@ -423,6 +423,12 @@ to review one generation with `--investigate`. Check the issuer, receipt,
 coverage and missing observations before accepting a proposed explanation.
 The same directory can appear several times in one run.
 
+For questions about a wait, [replay its complete condition](COMMAND_REFERENCE.md#replay-directory-wait-conditions-as-a-graph).
+Cite the wait line, member generations and qualified returns. A request
+can be present for several waits before it is selected. After a queue
+timeout, check whether a later drain call returned a packet. Use the
+request's own result to describe how it ended.
+
 For example, after a wait-all timeout one request may have completed
 while another was still pending. Check each post-wait probe separately.
 Compare `cancellation_accepted`, `final_io_succeeded` and `final_io_aborted`

@@ -2190,6 +2190,48 @@ handles and storage until process exit. Kernel IRP identity, packet enqueue
 time and continuous off-CPU time require additional sources.
 [Capture and replay commands](COMMAND_REFERENCE.md#follow-requests-through-an-io-completion-port)
 
+#### Directory wait conditions and request edges
+
+The [graph reader](../tools/io_wait_graph.py) uses only the continuous
+prefix of one pinned directory journal. IDs include the journal digest,
+run and schema. The issuer node carries both process and thread creation
+times. Each planned request has a separate generation. The scoped digest
+of the volume and file ID permits comparison within that journal. Source
+records locate complete lines by byte offset, length
+and SHA-256 including the original line ending. JSON pointers select
+values within a line. Records beyond a sequence gap cannot qualify an
+edge. A torn final line leaves the report partial.
+
+For event waits, one condition retains the ordered members, timeout,
+native return and the number required. Each `waits_for` edge runs from
+the issuer to a private manual-reset event. Its `requires_completion`
+edge identifies the single request associated with the event. That
+condition may already be satisfied at entry. The graph requires
+consistent submission, event comparisons, result and release for every
+member. One disputed member withholds the entire set of edges for that
+call. Older journals without the event witness keep their native results
+and report the missing comparison. When original status blocks are
+present, both must agree with the Win32 observations. If a second
+thread collected terminal packets, the keys, operation addresses, status
+and information must also agree.
+
+For a completion-port dequeue, `waits_for` targets the queue. The
+outstanding requests are candidates. Only a packet joined to one
+generation and corroborated by its independent handle result supports
+`returns_completion_for`. A packetless timeout leaves no such edge.
+The port must remain distinct from all directory handles until close.
+A separate terminal packet observer in an event journal does not change
+what the issuer waited on.
+
+Each edge describes the recorded call bracket. Equal millisecond ticks
+retain their original line order. Event calls also carry QPC bounds.
+These bounds describe an API call and cannot establish continuous
+blocking, the kernel IRP generation or the thread that caused a wake.
+A cancellation attempt and the terminal I/O outcome have separate
+records. When an older journal omits the cancellation arguments,
+`arguments_match` is null. The graph is limited to eight requests, 128 lines and 512 KiB
+of output. [Replay examples](COMMAND_REFERENCE.md#replay-directory-wait-conditions-as-a-graph)
+
 #### Directory notification timing
 
 Replay with `--timing` follows the private manual-reset event that the

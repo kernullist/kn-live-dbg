@@ -55,6 +55,94 @@ def validate(row, check, uint, decimal):
     return ()
 
 
+def ordered(rows):
+    """Only compare timestamps taken on the issuer thread here."""
+    previous = 0
+    for row in rows:
+        if row["kind"] == "submit":
+            ticks = row["submit_begin_qpc"], row["submit_return_qpc"]
+        elif row["kind"] == "wait":
+            witness = row["event_witness"]
+            ticks = witness["wait_begin_qpc"], witness["wait_return_qpc"]
+        elif row["kind"] == "result" and row["terminal_block"]:
+            ticks = [row["terminal_block"]["qpc"]]
+        else:
+            continue
+        for tick in ticks:
+            if not tick or int(tick) <= 0 or int(tick) < previous:
+                return False
+            previous = int(tick)
+    return True
+
+
+def receipts(plan, port, calls):
+    """Reject an ambiguous private port as a whole. Arrival order need not match generation order."""
+    if (not port or not 0 < int(port["port"] or 0) < 1 << (8 * plan["terminal_word_bytes"]) or
+            port["setup_win32"] or not port["receiver_tid"] or port["receiver_tid"] == plan["tid"] or
+            port["overflow"] or port["last_remove_status"] != 258 or len(port["packets"]) != 2):
+        return {}
+    result = {}
+    previous = 0
+    for i, packet in enumerate(port["packets"]):
+        g = int(packet["key"] or 0)
+        if g not in calls or g in result:
+            return {}
+        sub = calls[g]["submit"]
+        link = sub["terminal_association"]
+        begin, finish = (int(packet[k] or 0) for k in ("begin_qpc", "end_qpc"))
+        if (not link or link["win32"] or link["port"] != port["port"] or link["returned"] != port["port"] or
+                port["port"] in (sub["directory_handle"], sub["operation_event"]) or link["key"] != packet["key"] or
+                packet["context"] != sub["overlapped"] or not 0 < begin <= finish or
+                begin < previous or finish < int(sub["submit_begin_qpc"])):
+            return {}
+        result[g] = (i, packet)
+        previous = finish
+    return result
+
+
+def wait_results(rows):
+    """Check the two original result blocks without requiring a rename or a particular completion order."""
+    plan = rows[0]
+    has_port = plan["terminal_source"] == "port"
+    report = dict(source=plan["terminal_source"], status="original_results_unqualified",
+                  port_status="completion_packets_unqualified" if has_port else None)
+    if rows[-1]["kind"] != "end" or not ordered(rows):
+        return report
+    calls = {g: {r["kind"]: r for r in rows if r["generation"] == g} for g in (1, 2)}
+    if any(not {"submit", "result"} <= op.keys() for op in calls.values()):
+        return report
+    port = rows[-1]["terminal_port"]
+    if not has_port and (port is not None or any(op["submit"]["terminal_association"] for op in calls.values())):
+        return report
+    width = plan["terminal_word_bytes"]
+    observed = {}
+    for g, op in calls.items():
+        submit, result = op["submit"], op["result"]
+        block = result["terminal_block"]
+        if (not block or not submit["ok"] or result["event_result"] != 0 or
+                any(int(submit[k]) >= 1 << (8 * width) for k in ("operation_event", "directory_handle", "overlapped"))):
+            return report
+        raw = bytes.fromhex(block["words_hex"])
+        if len(raw) != width*2:
+            return report
+        word = int.from_bytes(raw[:width], "little")
+        status = word & 0xffffffff
+        info = int.from_bytes(raw[width:], "little")
+        if word >> 32 not in ((0, 0xffffffff) if status >> 31 else (0,)):
+            return report
+        # A cancelled block's Information word need not be a byte count.
+        if not ((status == 0 and result["ok"] and result["bytes"] == info) or
+                (status == 0xc0000120 and not result["ok"] and result["error"] == 995)):
+            return report
+        observed[g] = (status, str(info))
+    report["status"] = "both_original_results_observed"
+    if has_port:
+        packets = receipts(plan, port, calls)
+        if packets and all(observed[g] == (p["status"], p["information"]) for g, (_, p) in packets.items()):
+            report["port_status"] = "both_kernel_completion_packets_observed"
+    return report
+
+
 def compare(rows, lines, selected):
     """Qualify original result words first. Require separate key and context agreement for a port receipt."""
     plan, end = rows[0], rows[-1]

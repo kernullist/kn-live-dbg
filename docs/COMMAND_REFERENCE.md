@@ -2887,6 +2887,57 @@ returns exit 1 if Windows cannot create its port and still writes the native
 error when its output stream is available.
 [Packet matching and release](ARCHITECTURE.md#completion-port-request-lifetimes)
 
+### Replay directory wait conditions as a graph
+
+Use `--graph` with a pinned `--io-lifecycle` journal. For an event wait,
+record `--event-witness` or a change witness to preserve the handle
+comparisons. For a private queue, use `--completion-port` during both
+capture and replay. These examples submit two requests to the same
+quiet directory. Keep the journals and reports private.
+
+```powershell
+$reader = (Resolve-Path .\x64\Release\KnLiveDbg.exe).Path
+$root = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+$watched = [IO.Directory]::CreateDirectory((Join-Path $root 'watched')).FullName
+$tool = 'tools/replay-io-lifecycle.py'
+$eventFile = Join-Path $root 'events.jsonl'
+$records = & $reader --io-lifecycle --event-witness --wait-all 250 $watched $watched
+if ($LASTEXITCODE -ne 0) { throw 'Event acquisition failed' }
+[IO.File]::WriteAllLines($eventFile, [string[]]$records, [Text.Encoding]::ASCII)
+$pin = (Get-FileHash -Algorithm SHA256 -LiteralPath $eventFile).Hash.ToLowerInvariant()
+$events = python -I -B $tool $eventFile --sha256 $pin --graph --generation 2 | ConvertFrom-Json
+$events.conditions | Select-Object mode, member_generations, required_count, native_result
+$events.focus
+```
+
+The timeout applies to the entire wait-all condition. Check the two
+request nodes for their separate cancellation attempts and final
+results. A timeout cannot tell you which requests were still pending.
+
+```powershell
+$queueFile = Join-Path $root 'queue.jsonl'
+$records = & $reader --io-lifecycle --completion-port 250 $watched $watched
+if ($LASTEXITCODE -ne 0) { throw 'Queue acquisition failed' }
+[IO.File]::WriteAllLines($queueFile, [string[]]$records, [Text.Encoding]::ASCII)
+$queuePin = (Get-FileHash -Algorithm SHA256 -LiteralPath $queueFile).Hash.ToLowerInvariant()
+$queue = python -I -B $tool $queueFile --sha256 $queuePin --completion-port --graph --generation 2 | ConvertFrom-Json
+$queue.conditions | Select-Object wait_line, phase, native_result, qualified_generations
+$queue.edges | Where-Object relation -eq 'returns_completion_for' | Select-Object generation, packet_outcome
+```
+
+Look for a monitor timeout followed by drain packets. `--generation`
+uses the one-based request number. Its `focus` lists the conditions that
+included the request and the original lines that confirmed its selection
+or packet return. The complete graph stays available. Resolve each
+evidence ID in `source_records` against the pinned journal.
+
+Add `--check-graph` with a lowercase SHA-256 of the exact graph bytes
+emitted by Python, including the final LF before conversion by a shell.
+Use the same generation option. The receipt distinguishes `matched`
+from the graph's coverage. Exit 0 means evaluated with a match if
+requested. Exit 1 means partial evidence or a mismatch. Exit 2 covers
+invalid inputs and I/O errors. [Graph semantics](ARCHITECTURE.md#directory-wait-conditions-and-request-edges)
+
 ### Measure directory notification timing
 
 Use the journal and SHA-256 from the capture above.

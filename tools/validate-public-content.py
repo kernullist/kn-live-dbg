@@ -251,6 +251,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_event_thread_any_capture.v1", "kn.io_event_thread_all_capture.v1", "kn.io_event_thread_study.v1",
                        "kn.io_event_thread_capture_receipt.v1", "kn.io_event_thread_receipt.v1",
                        "kn.io_lifetime_port.v1", "kn.io_lifetime_port_assessment.v1",
+                       "kn.io_wait_graph.v1", "kn.io_wait_graph_check.v1",
                        "kn.io_lifetime_wait_all.v1", "kn.io_lifetime_wait_all_assessment.v1", "kn.io_lifetime_wait_all_timing.v1",
                        "kn.io_thread_wait_all_capture.v1", "kn.io_thread_wait_all_study.v1",
                        "kn.io_thread_port_capture.v1", "kn.io_thread_port_study.v1", "kn.io_thread_port_witness.v1",
@@ -258,6 +259,7 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_thread_wait_capture.v1", "kn.io_thread_wait_capture_receipt.v1", "kn.io_thread_waits.v1", "kn.io_thread_waits_receipt.v1",
                        "kn.io_thread_wait_witness.v1")
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
+                     '"request_node_id"', '"member_generations"', '"call_tick_ms"', '"directory_identity"', '"condition_ids"', '"node_id"',
                      'kn.io_lifetime_claim_policy.v1', '"evidence_lines"', '"disputed_wait_lines"', '"packet_correspondence"',
                      '"pool_projection"', '"pool_row_counts"', '"outstanding_at_round_end"', '"no_observed_free_by_birth_round"',
                      '"round_end_qpc"', '"round_end_ns"', '"pool_groups"', '"pool_clock_rows"', '"actor_lifecycle_rows"', '"open_by_birth"',
@@ -440,6 +442,8 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
 IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handle|directory_handle|returned_port|created_event|operation_event|checked_event|witness_handle|wait_input)"'
                            r'[ \t]*:[ \t]*"[1-9][0-9]{0,19}(?:"|$)')
 IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
+    ("request_node_id", "condition_ids"), ("condition_id", "member_generations", "qualified_generations"),
+    ("arguments_match", "call_tick_ms"), ("directory_identity", "observed_outcome"), ("node_id", "kind", "evidence"),
     ("policy", "generation", "receipt_sha256"), ("kind", "generation", "evidence_lines"),
     ("conflicting_generations", "disputed_wait_lines"), ("cancellation_bound", "packet_correspondence"),
     ("pool_projection",), ("pool_row_counts",), ("outstanding_at_round_end",), ("no_observed_free_by_birth_round",),
