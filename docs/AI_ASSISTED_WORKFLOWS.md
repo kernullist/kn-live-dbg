@@ -378,6 +378,15 @@ read `status` and pin its latest checkpoint for `investigate`. The
 slot report evaluates the native journal. Check `effect_verified` in
 the operation status for agreement with the parent's separate probes.
 
+Use [the wait proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
+to ask a local model about one event or semaphore claim. Review the
+exact question, values, candidate citations and file identities first.
+The model sees only the question, rules and typed values. Its answer
+can select one proposal or abstain. Check the outer assessment and its
+`investigation.proposal_checks` before using a result. An individual
+check can succeed on an incomplete source. Check the operation status
+separately for the parent probes. Keep all records private.
+
 ## Check a directory notification result
 
 Use the [saved request checker](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request)

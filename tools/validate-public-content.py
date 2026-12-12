@@ -344,7 +344,9 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.journal_followup_receipt.v1", "kn.journal_followup_publication.v1",
                       "kn.journal_followup_verification.v1", "kn.journal_followup_resolution.v1",
                       "kn.journal_followup_claim_proposal.v1",
-                      "kn.offline_claim_request.v1", "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1")
+                      "kn.offline_claim_request.v1", "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1",
+                      "kn.offline_choice.v1", "kn.wait_claim_request.v1", "kn.wait_claim_review.v1",
+                      "kn.wait_claim_assessment.v1", "kn.wait_claim_deferred.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',
@@ -358,6 +360,8 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("claims_possible", "claims_emitted", "supported", "not_applicable"),
     ("worker_sha256", "model_sha256", "facts_sha256", "prompt"), ("manifest_sha256", "facts_sha256", "model_claims_verified"),
     ("worker_sha256", "model_sha256", "generated_tokens", "text"),
+    ("worker_sha256", "model_sha256", "prompt_sha256", "choice"),
+    ("max_model_calls", "prompt_sha256", "choices"),
     ("manifest_sha256", "facts_sha256", "claims"), ("manifest_sha256", "facts_sha256", "hypotheses"),
     ("claim", "proposed_verdict", "result"), ("selected_claims", "inconclusive_claims", "stop_reason"),
     ("affected_claims", "evidence_ids", "requirement"), ("raw_replay_sha256", "publication_replay_sha256"),

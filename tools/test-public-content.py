@@ -522,6 +522,8 @@ class PublicContentTests(unittest.TestCase):
     def test_offline_ai_records(self):
         rows = [dict(schema=s) for s in ("kn.offline_evidence_review.v1", "kn.offline_evidence_request.v1",
                                          "kn.offline_evidence_explanation.v1", "kn.offline_inference.v1",
+                                         "kn.offline_choice.v1", "kn.wait_claim_request.v1", "kn.wait_claim_review.v1",
+                                         "kn.wait_claim_assessment.v1", "kn.wait_claim_deferred.v1",
                                          "kn.disclosure_investigation.v1", "kn.disclosure_claim_proposal.v1",
                                          "kn.disclosure_investigation_plan.v1", "kn.irp_followup_request.v1",
                                          "kn.irp_followup_review.v1", "kn.irp_followup_receipt.v1",
@@ -537,6 +539,8 @@ class PublicContentTests(unittest.TestCase):
         rows.extend([dict(worker_sha256="w", model_sha256="m", facts_sha256="f", prompt="example"),
                      dict(manifest_sha256="d", facts_sha256="f", model_claims_verified=False),
                      dict(worker_sha256="w", model_sha256="m", generated_tokens=1, text="example"),
+                     dict(worker_sha256="w", model_sha256="m", prompt_sha256="p", choice="A"),
+                     dict(max_model_calls=1, prompt_sha256="p", choices={}),
                      dict(manifest_sha256="d", facts_sha256="f", claims=[]),
                      dict(manifest_sha256="d", facts_sha256="f", hypotheses=[]),
                      dict(claim="fixture", proposed_verdict="refuted", result="verified"),

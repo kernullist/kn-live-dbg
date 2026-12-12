@@ -3780,6 +3780,65 @@ Check `replay_status` even when individual claims verify. Exit 2 covers
 invalid inputs, output collisions and write failures. Keep the journal,
 report and proposal private. [Validation](VALIDATION.md#event-and-semaphore-claim-checks)
 
+### Review a local model proposal for a wait
+
+The Windows tool `tools/propose-wait-claim.py` asks the
+[isolated local worker](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
+about one recorded slot. You can use it on a sample, a wait or a lab
+wait. It never opens the recorded object. For a check without a model,
+use [the standalone reader](#verify-event-and-semaphore-claims).
+
+From the repository root, set `$exe` to the development `KnLiveDbg.exe`
+with `KnOfflineModel.exe` beside it. Set `$modelPath` to the local GGUF.
+Use independently approved lowercase SHA-256 values for `$exeSha256`,
+`$workerSha256` and `$modelSha256`. Use a private console or pipes for
+both output streams. Keep the review and assessment private.
+
+For the preceding semaphore example, use `$file` and `$pin` for the
+original journal and its SHA-256. Preview one of the
+[available hypotheses](ARCHITECTURE.md#claims-about-a-recorded-event-or-semaphore)
+for zero-based slot 1.
+
+```powershell
+$tool = 'tools/propose-wait-claim.py'
+$inputs = @('--exe', $exe, '--exe-sha256', $exeSha256, '--worker-sha256', $workerSha256,
+            '--model', $modelPath, '--model-sha256', $modelSha256)
+$source = @('--journal', $file, '--sha256', $pin)
+$question = @('--slot', '1', '--claim', 'wait_consumed_signal_or_permit', '--max-lines', '32')
+$review = python -I -B $tool preview @inputs @source @question | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No review available' }
+$review | ConvertTo-Json -Depth 12
+```
+
+Alternatively, to review a [retained lab operation](#recover-a-local-lab-wait-operation),
+replace the `$source` assignment with
+`$source = @('--store', $store, '--operation', $id, '--head', $status.head_sha256)`
+and select a slot and claim available in that operation. A new checkpoint
+requires a fresh review. The question concerns the native observation.
+Check `status` separately for the parent's independent effect checks.
+
+Inspect `request.prompt`, both proposed verdicts and their citations,
+the input identities and the budget. Only after approving the review,
+pass its digest to a separate invocation.
+
+```powershell
+$assessment = python -I -B $tool run @inputs @source @question --approve $review.review_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Assessment unavailable' }
+$assessment | Select-Object claim, outcome, model_claims_verified
+$assessment.investigation.proposal_checks
+```
+
+`preview` requires no inference. An exceeded line budget (0–32, default
+32) or absent relevant observations give exit 1 with zero model calls.
+A and B select the fixed support and refutation proposals. C abstains.
+Exit 0 from `run` requires a verified proposal and complete replay.
+For exit 1, distinguish `not_verified`, `abstained` and `incomplete`
+(a verified claim on a partial replay) from a deferred request. Exit 2
+covers invalid inputs, changed approvals and unavailable worker results.
+Exit 3 covers an unsuitable output destination or failed delivery.
+[Review binding](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-journal)
+and [Windows validation](VALIDATION.md#local-model-proposals-for-waits)
+
 ### Check a restored journal
 
 Use `tools/follow-journal-claims.py` when an investigation or proposal

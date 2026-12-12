@@ -1176,6 +1176,10 @@ Question
 
 `verify`와 `resolve`는 원본과 복구본을 다시 읽고 영수증 전체를 재현한다. 최초 제안의 검증 결과, 나중에 확보한 관측과의 일치 여부, 복구본의 근거 ID를 인용한 수정 제안의 검증 결과를 구분한다. 이후에 같은 요청을 포함하는 대기가 한 번 더 나타나는 등 기존 판정이 달라진 경우에는 전후 판정을 별도로 보존한다. 복구본의 추가 기록이 실제 수집기에서 나왔는지는 이 절차만으로 확인할 수 없다. [실행 예](COMMAND_REFERENCE.md#check-a-restored-journal) [대조 규칙](ARCHITECTURE.md#recovering-missing-journal-records) [검증 결과](VALIDATION.md#restored-journal-claim-checks)
 
+2026-12-12(KST) 현재 개발판의 [대기 기록 제안 검증](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)은 저장된 이벤트·세마포어 저널이나 로컬 lab 작업의 원본으로 가설 하나를 검증한다. 운영자가 슬롯과 가설, 읽기 한도를 지정하면 검토 단계에서 모델에 전달할 관측값과 지지·반박 제안의 근거 ID를 고정한다. 별도 승인을 받은 실행 단계에서만 격리된 로컬 모델을 한 번 호출한다. 객체 이름, 발행자 식별 정보, 원본 경로와 검증기의 판정은 모델 입력에서 제외한다.
+
+모델이 지지 또는 반박을 선택하면 기존 검증기가 원본을 다시 읽어 제안과 근거를 확인한다. 모델이 보류하거나 검증에 실패하면 미검증으로 남는다. 개별 주장의 근거가 충분해도 전체 재생이 불완전하면 `incomplete`로 표시한다. 대기를 다시 실행하거나 후속 관측을 자동으로 수행하지 않는다. [검토 범위](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-journal) [검증 결과](VALIDATION.md#local-model-proposals-for-waits)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

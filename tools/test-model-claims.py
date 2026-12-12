@@ -299,7 +299,8 @@ def exercise(args, folder, runner):
         runner.interactive("run", *inputs, "0" * 64, error=b"review SHA-256")
         runner.interactive("preview", *inputs[:-1], "ai ask synthetic-private-canary", error=b"expected a claim")
         runner.interactive("run", *inputs, error=b"usage: ai propose")
-    assert runner.console_calls == (0 if args.reader else 9)
+        runner.interactive("ChOiCe", *inputs[:3], "a" * 64, error=b"offline pipe interface")
+    assert runner.console_calls == (0 if args.reader else 10)
     assess(inputs, "verified")
     assert all(saved(root) == files for root, files in baseline.items())
     assert digest(worker) == probe_pin

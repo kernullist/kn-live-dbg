@@ -7,6 +7,69 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local model proposals for waits
+
+On 2026-12-12 KST, the development
+[wait proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and the
+MSVC v143 Release x64 application. The application SHA-256 was
+`ccbcf1120da940a4bc644ca30e6d9bd5662439db24f167b2bd72f81bdbfd4a4a`.
+The worker and SmolLM2 135M Instruct Q4_K_M hashes match the
+[image and IRP model test](#local-model-claim-checks) below.
+
+One wait-any call selected a signaled auto-reset event in slot 0 ahead
+of a semaphore in slot 1. The parent observed a clear event and both
+permits remaining on the semaphore. For each of the eight questions
+about slot 0 and the consumption question about slot 1, a separate
+worker using llama.cpp grammar filtering and greedy selection agreed on
+the letter and prompt token count.
+
+| Model result | Independent replay of the same native observation |
+| --- | --- |
+| A for initial readiness, B for readiness in every sample | Both verified |
+| B for a change, selection, the predicted transition and lab approval | All four refutations rejected |
+| C for wait satisfaction and consumption on either slot | Three abstentions, no verified proposals |
+
+These nine prompts describe one owned operation. The results do not
+estimate model accuracy or establish the authenticity of other recordings.
+
+* The [proposal suite](../tools/test-wait-claim-proposals.py) tested both
+  verdicts on all eight hypotheses with a controlled worker. It checked
+  the original bytes, independently recomputed evidence IDs and compared
+  results with the standalone claim checker. Tests covered v1, v2 and v3
+  journals, timeout, refusal, another slot, a changed name, stale pins,
+  missing witnesses, shared writers and redirected output.
+* The launcher paused before recording its child's completed wait.
+  The worker answered about the four-line offer prefix. The launcher
+  then published its return and effect checks. The proposal tool
+  rejected the stale response. The final operation still verified.
+* For four native journals the reader exercised 68 prefixes and gaps,
+  including the full recordings. Across 1,088 hypotheses, 424 lacked
+  relevant observations. For the rest, injecting each possible choice
+  produced 38 verifications, 280 individual matches on partial journals,
+  1,010 rejected proposals and 664 abstentions. All 5,312 malformed or
+  mismatched response controls were rejected.
+* The broker rejected a held-open input, disk streams, invalid UTF-8,
+  an oversized prompt, wrong hashes and eight malformed worker replies.
+  The console refused the pipe operation. The existing image and IRP
+  regression made 163 calls, including 32 independent checks and ten
+  console cases. Their test listener received zero provider requests.
+  Both PowerShell hosts ran the documented preview and approval on
+  a journal and a retained operation with a controlled worker.
+
+The Release application passed all ten proposal tests, 362 restricted
+launch checks and the inventory check for 80 contracts and 261 command
+routes. A separate Clang AddressSanitizer build of the offline broker
+passed the nine controlled tests. It omitted real inference. MSVC
+reported the same warnings as the preceding build, including the
+existing alignment diagnostic for `KmonHuntIndex::NextQueryEpoch`.
+The sanitizer build reported missing-field initializer warnings in
+`PendingIrpReader.h`. This change leaves those declarations untouched.
+
+The tests used local files and disposable user-mode objects. They cover
+one worker and one model on this host. Deployment, remote use and access
+by other principals remain outside the tested scope.
+
 ## Local lab wait recovery
 
 On 2026-12-12 KST, the development [operation launcher](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)

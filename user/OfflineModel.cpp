@@ -6,6 +6,7 @@
 #include "ReferenceArtifact.h"
 #include "RuntimeCapabilities.h"
 #include "DisclosureInput.h"
+#include "ContentHash.h"
 #include <array>
 #include <cstdio>
 #include <shlobj.h>
@@ -72,7 +73,7 @@ namespace
         return out;
     }
 
-    bool ReadOperatorInput(HANDLE input, std::string& prompt)
+    bool ReadOperatorInput(HANDLE input, std::string& prompt, bool timedPipe = false)
     {
         if (!IsLocalFileDevice(input)) { return false; }
         DWORD mode = 0;
@@ -97,9 +98,21 @@ namespace
         {
             if (GetFileType(input) != FILE_TYPE_PIPE) { return false; }
             char chunk[2048];
+            const auto started = GetTickCount64();
             for (;;)
             {
                 DWORD count = 0;
+                if (timedPipe)
+                {
+                    if (GetTickCount64() - started >= 5000) { return false; }
+                    DWORD available = 0;
+                    if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr))
+                    {
+                        if (GetLastError() == ERROR_BROKEN_PIPE) { break; }
+                        return false;
+                    }
+                    if (!available) { Sleep(5); continue; }
+                }
                 if (!ReadFile(input, chunk, sizeof(chunk), &count, nullptr))
                 {
                     if (GetLastError() != ERROR_BROKEN_PIPE) { return false; }
@@ -286,6 +299,51 @@ namespace
         return checking && !allVerified ? 1 : 0;
     }
 
+    int ReadClaimChoice(ParserWorkerRequest& request, std::string& prompt, const std::wstring& promptHash, ClaimReply& reply)
+    {
+        request.Arguments = {L"--claim-v1"};
+        request.StandardInput = prompt;
+        request.OutputLimit = sizeof(ClaimReply);
+        const auto worker = RunParserWorker(request);
+        request.StandardInput = {};
+        SecureZeroMemory(prompt.data(), prompt.size());
+        if (!worker.SandboxVerified || worker.Status != L"exited") { return Fail(worker.Status.c_str()); }
+        if (worker.Output.size() != sizeof(reply)) { return Fail(L"incomplete claim reply"); }
+        std::memcpy(&reply, worker.Output.data(), sizeof(reply));
+        if (reply.Magic != ClaimReply{}.Magic || !reply.PromptTokens ||
+            reply.PromptTokens > MaxContextTokens - MaxGeneratedTokens ||
+            promptHash.size() != sizeof(reply.PromptSha256) ||
+            !std::equal(promptHash.begin(), promptHash.end(), reply.PromptSha256))
+            { return Fail(L"invalid claim reply"); }
+        if (reply.Choice != ClaimChoice::Support && reply.Choice != ClaimChoice::Refute && reply.Choice != ClaimChoice::Abstain)
+            { return Fail(L"invalid claim choice"); }
+        return 0;
+    }
+
+    // A local evidence checker owns the question, citations and verdict. This
+    // pipe endpoint returns one unverified selection for the pinned input.
+    int ChooseFromPipe(HANDLE input, HANDLE output, const std::wstring& workerHash, const std::wstring& modelHash,
+        const std::wstring& promptHash, ParserWorkerRequest& request)
+    {
+        using mcpjson::Quote;
+        std::string prompt;
+        if (!IsLocalConsoleOrPipe(input) || GetFileType(input) != FILE_TYPE_PIPE ||
+            !IsLocalConsoleOrPipe(output) || GetFileType(output) != FILE_TYPE_PIPE ||
+            !ReadOperatorInput(input, prompt, true))
+            { return Fail(L"expected local pipes and a bounded UTF-8 prompt", 2); }
+        ContentHash hash;
+        if (!hash.Add(reinterpret_cast<const uint8_t*>(prompt.data()), prompt.size()) || hash.Finish() != promptHash)
+            { return Fail(L"prompt SHA-256 mismatch"); }
+        ClaimReply reply;
+        if (const auto error = ReadClaimChoice(request, prompt, promptHash, reply)) { return error; }
+        const auto record = L"{\"schema\":\"kn.offline_choice.v1\",\"worker_sha256\":" + Quote(workerHash) +
+            L",\"model_sha256\":" + Quote(modelHash) + L",\"prompt_sha256\":" + Quote(promptHash) +
+            L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
+            L",\"choice\":" + Quote(std::wstring(1, static_cast<wchar_t>(reply.Choice))) +
+            L",\"model_claims_verified\":false}";
+        return WriteCapabilityJson(record) ? 0 : 3;
+    }
+
     int ProposeClaim(const EvidenceDisclosurePackage& package, const std::wstring& name, const std::wstring& workerHash,
         const std::wstring& modelHash, const std::wstring& approval, ParserWorkerRequest& request, HANDLE output)
     {
@@ -312,20 +370,8 @@ namespace
         }
         if (approval != reviewHash) { return Fail(L"review SHA-256 does not match this claim request"); }
 
-        request.Arguments = {L"--claim-v1"};
-        request.StandardInput = prompt;
-        request.OutputLimit = sizeof(ClaimReply);
-        const auto worker = RunParserWorker(request);
-        request.StandardInput = {};
-        SecureZeroMemory(prompt.data(), prompt.size());
-        if (!worker.SandboxVerified || worker.Status != L"exited") { return Fail(worker.Status.c_str()); }
         ClaimReply reply;
-        if (worker.Output.size() != sizeof(reply)) { return Fail(L"incomplete claim reply"); }
-        std::memcpy(&reply, worker.Output.data(), sizeof(reply));
-        if (reply.Magic != ClaimReply{}.Magic || !reply.PromptTokens ||
-            reply.PromptTokens > MaxContextTokens - MaxGeneratedTokens ||
-            !std::equal(promptHash.begin(), promptHash.end(), reply.PromptSha256))
-            { return Fail(L"invalid claim reply"); }
+        if (const auto error = ReadClaimChoice(request, prompt, promptHash, reply)) { return error; }
 
         const std::wstring* proposal = nullptr;
         switch (reply.Choice)
@@ -355,7 +401,12 @@ namespace
 
 int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 {
-    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0) { return RunOfflineModelCommand(args); }
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0)
+    {
+        if (args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice") == 0)
+            { return Fail(L"claim choice requires the offline pipe interface", 2); }
+        return RunOfflineModelCommand(args);
+    }
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunFollowup(args, false); }
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-image") == 0) { return RunFollowup(args, true); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0)
@@ -375,17 +426,21 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     const bool propose = args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0;
     const bool reviewClaim = propose && args.size() == 8 && _wcsicmp(args[2].c_str(), L"preview") == 0;
     const bool runClaim = propose && args.size() == 9 && _wcsicmp(args[2].c_str(), L"run") == 0;
-    if (propose && !reviewClaim && !runClaim)
+    const bool choose = propose && args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice") == 0;
+    if (choose && args.size() != 7)
+        { return Fail(L"usage: --offline ai propose choice <model.gguf> <model-sha256> <worker-sha256> <prompt-sha256>", 2); }
+    if (propose && !reviewClaim && !runClaim && !choose)
         { return Fail(L"usage: ai propose preview|run <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim> [<review-sha256>]", 2); }
     const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;
     const bool preview = reviewClaim || (args.size() == 6 && _wcsicmp(args[1].c_str(), L"preview") == 0);
     const bool explain = args.size() == 7 && _wcsicmp(args[1].c_str(), L"explain") == 0;
-    if (!infer && !preview && !explain && !runClaim)
+    if (!infer && !choose && !preview && !explain && !runClaim)
     { return Fail(L"usage: --offline ai investigate|check-claims <private-package> or infer|preview|explain <model.gguf> <model-sha256> <worker-sha256> [<private-package> [<review-sha256>]]", 2); }
     const size_t modelIndex = propose ? 3 : 2;
     std::wstring modelHash = args[modelIndex + 1], workerHash = args[modelIndex + 2];
     if (!NormalizeDigest(modelHash) || !NormalizeDigest(workerHash)) { return Fail(L"expected two SHA-256 digests", 2); }
-    std::wstring confirmation = explain || runClaim ? args.back() : L"";
+    std::wstring confirmation = explain || runClaim || choose ? args.back() : L"";
+    if (choose && !NormalizeDigest(confirmation)) { return Fail(L"expected a prompt SHA-256", 2); }
     if ((explain || runClaim) && !NormalizeDigest(confirmation)) { return Fail(L"expected a review SHA-256", 2); }
     ApprovedArtifact model, worker;
     wchar_t controller[32768]{};
@@ -408,6 +463,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     request.Executable = worker.File.Path;
     request.ExpectedExecutableSha256 = workerHash;
     request.ReadOnlyFiles = {model.File.Handle()};
+    if (choose) { return ChooseFromPipe(input, output, workerHash, modelHash, confirmation, request); }
     std::string prompt;
     EvidenceDisclosurePackage package;
     std::wstring reviewHash;

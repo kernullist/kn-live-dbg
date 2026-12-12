@@ -1116,6 +1116,54 @@ invoke a follow-up or change the original facts. Ordinary `ai explain`
 text still has no verified claims.
 [Checks with a real model and controlled replies](VALIDATION.md#local-model-claim-checks)
 
+### Checking a local choice against a wait journal
+
+The [Windows wait proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
+starts with the same bounded investigation as
+[standalone wait replay](#claims-about-a-recorded-event-or-semaphore).
+It accepts one pinned native journal or a pinned checkpoint chain for
+one [local lab operation](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation).
+The latter first validates the chain and takes its available native
+journal. The investigation budget counts committed native lines.
+It does not limit the integrity checks on the enclosing operation.
+
+The tool creates a fixed question for one slot. For sample claims the
+model sees signal values or counts and any object-identity conflict.
+Wait claims use the raw return value, number of slots and, where needed,
+the wait mode, selected index under review, object kind and reset mode.
+For a transition it adds before and after values and whether the clocks
+strictly bracket the call. For approval it supplies only the recorded
+decision category. Missing values remain unknown. The model receives no
+names, paths, process or thread identities, clock values, citations or
+policy verdict.
+
+The review digest covers the compact ASCII JSON serialization of
+`kn.wait_claim_request.v1` in writer order with one final LF. It binds
+the current user, source hash and identity, broker, worker, model,
+question, budget and both candidate proposals. A journal file and each
+executable or model are bound by file identity, opened path digest, size
+and content digest. A lab operation is bound by its store, operation ID
+and checkpoint head. The tool leases the inputs, checks the broker image
+before sending the prompt, and checks the operation head again after the
+reply. Publication of a newer checkpoint after that check can still
+supersede the reported head.
+
+The broker's `--offline ai propose choice` endpoint reads a local pipe
+and requires EOF within five seconds. It verifies 1–8192 UTF-8 bytes
+against the supplied SHA-256 before starting the
+[isolated choice worker](#checking-a-local-model-choice). The output
+pipe carries a `kn.offline_choice.v1` record. Its choice is always
+unverified. Interactive dispatch refuses this pipe operation.
+
+The tool fixes one ID per required witness group for both alternatives.
+For an inconclusive claim it uses the available relevant observations
+and leaves the decision to the existing checker. A or B submits the
+corresponding proposal for a second replay of the same bytes. Only
+complete replay and verification of the selected claim can set
+`model_claims_verified` on the outer assessment. C supplies no proposal.
+These checks cannot establish collector identity or reproduce missing
+observations. [Validation](VALIDATION.md#local-model-proposals-for-waits)
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses
