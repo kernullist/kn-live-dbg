@@ -3814,6 +3814,48 @@ leave a ready slot unselected. A group timeout leaves `selected_by_wait`
 null for every slot. A matching partial report returns exit 1 with
 `matched` set to true. A digest mismatch also returns 1 and sets it to false.
 
+### Replay a saved object wait graph
+
+On development main, use the private journal `$file` and independently
+saved SHA-256 `$pin` from [event and semaphore capture](#observe-events-and-semaphore-counts).
+The graph includes the entire operand list. For the two-object `all`
+example, both edges share the same condition and both are selected.
+
+```powershell
+$graph = python -B tools/replay-wait-objects.py $file --sha256 $pin --graph | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Graph unavailable' }
+$graph.condition
+$graph.edges | Select-Object relation, slot, selected_by_wait, observed_effect
+$graph.source_records | Where-Object kind -eq 'wait_return'
+```
+
+For an [approved local operation](#signal-one-object-during-a-lab-wait),
+use the private store, operation ID and the head saved after the last
+checkpoint. This command only reads the store. It can add the parent's
+verified signal to the child graph.
+
+```powershell
+$head = $status.head_sha256
+$owned = python -I -B $tool graph --store $store --operation $id --head $head | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Operation graph unavailable' }
+$owned.operation
+$owned.edges | Select-Object relation, slot, call_interval
+```
+
+Keep both outputs private. To verify a later replay, append
+`--check-graph <sha256>` to either graph command using the digest of
+the original Python stdout bytes, including the final newline, before
+PowerShell conversion. Compare `matched` and `status` separately. Use
+a pipe for the operation command. A pin for the child graph cannot
+verify the augmented graph.
+
+Exit 0 requires complete evidence and any supplied digest to match.
+Exit 1 preserves a partial graph or a digest mismatch. Exit 2 covers
+invalid input, a stale operation head or a missing journal. A failed
+write returns 2 for the journal command and 3 for the operation tool.
+A passive capture has no wait edges. For ordering and lifetime limits
+see [graph evidence](ARCHITECTURE.md#a-graph-of-one-recorded-object-wait).
+
 ### Verify event and semaphore claims
 
 On current `main`, use `--slot N --investigate` to check one event or

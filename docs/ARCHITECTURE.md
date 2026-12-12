@@ -1338,6 +1338,45 @@ The worker has no private signing key. Replaying three token scores
 does not independently compute all model weights or prove the honesty
 of the runtime.
 
+### A graph of one recorded object wait
+
+The [graph reader](COMMAND_REFERENCE.md#replay-a-saved-object-wait-graph)
+works on one immutable journal. Its scope includes the original byte
+digest, run, boot, counter frequency and process and thread generations.
+The collector thread and each retained object have IDs within that scope.
+Only a successful handle comparison binds aliases. Equal names, identical
+state observations and reuse of the same slot in another run give no
+such identity. Unavailable comparisons leave identity unresolved. A
+disputed group cannot supply a wait operand.
+
+A returned `WaitForMultipleObjects` call supplies one condition and
+one `waits_for` edge per operand. The group requires either one member
+or every member. If any member loses its identity, replay withholds the
+entire expression. Timeout leaves selection and consumption unknown.
+A zero-timeout call can test the condition without blocking. Each edge
+records the counter interval, timeout, cancellation semantics and the
+absence of an exclusive owner. The first qualified snapshot begins after
+the handles are open. Its start and the native return bound the portion
+of handle retention used here. The handles record itself starts before
+the opens. A missing close leaves cleanup unconfirmed.
+
+A [verified parent signal](#observing-a-parent-signal-during-a-wait)
+adds a separate thread generation and a `signals` edge to the same object.
+The edge names the corresponding wait edge, the final Waiting observation,
+the API interval and the bounds to return. The parent holds its own
+handle through the call and compares its duplicate on either side.
+A valid child journal alone supplies no signaler. Partial operations keep
+their recorded state and any qualified child edges.
+
+Each evidence ID resolves through `source_records`. Journal positions
+are one-based in the continuous prefix. Checkpoint positions are
+zero-based in the pinned operation chain. Each entry records the source
+digest (journal or chain head), byte offset, length and digest of the
+exact record. Resolve JSON pointers relative to that record. A gap ends
+the usable prefix even if later bytes parse. A graph digest protects
+these bytes under the supplied pins. It cannot certify who collected
+the evidence, establish continuous blocking or exclude other wait cycles.
+
 ### Observing a parent signal during a wait
 
 The [optional signal](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait)

@@ -508,6 +508,22 @@ def assess(raw, pin, slot=None):
     return replay(raw, pin, slot, *read(raw, pin))
 
 
+def graph(raw, pin, expected=None, *, records=(), scope=None, head=None):
+    import wait_object_graph
+    operation = None
+    if records or scope is not None or head is not None:
+        # An operation summary is not evidence. Derive every parent fact
+        # from this exact independently pinned history, including on replay.
+        from wait_lab_journal import evaluate
+        check(records and scope is not None and head and sha(records[-1]) == digest(head), "different graph head")
+        operation, journal_bytes = evaluate(records, scope)
+        check(journal_bytes == raw, "operation and child journal differ")
+    journal = read(raw, pin)
+    view = replay(raw, pin, None, *journal)
+    result = wait_object_graph.build(raw, view, journal[0], operation=operation, records=records)
+    return wait_object_graph.result(result, expected)
+
+
 def investigate(raw, pin, slot, budget, proposal_stream=None):
     journal = read(raw, pin)
     rows, _, committed, _ = journal
@@ -547,12 +563,17 @@ def main():
     parser.add_argument("--sha256", action="append", required=True)
     parser.add_argument("--slot", type=int, action="append", help="report one zero-based slot with byte ranges in the original journal")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--graph", action="count", help="replay the complete wait expression and retained object identities")
+    parser.add_argument("--check-graph", action="append", help="compare --graph output with an independently saved SHA-256")
     modes.add_argument("--check-report", help="compare the reproduced slot report with its saved SHA-256")
     modes.add_argument("--investigate", action="store_true", help="evaluate historical claims about the selected slot")
     modes.add_argument("--check-claims", action="store_true", help="verify a UTF-8 proposal from standard input against the selected slot")
     parser.add_argument("--max-lines", type=int, action="append", help="investigation budget in committed lines (0 to 32)")
     args = parser.parse_args()
     try:
+        if args.graph or args.check_graph:
+            check(args.graph == 1 and len(args.sha256) == 1 and not args.slot and len(args.check_graph or []) <= 1,
+                  "expected one graph over one pinned journal")
         investigation = args.investigate or args.check_claims
         if investigation:
             check(len(args.sha256) == 1 and args.slot and len(args.slot) == 1, "expected one journal digest and one slot")
@@ -569,6 +590,9 @@ def main():
                 return 2
             check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "regular journal required")
             raw = stream.read(LIMIT+1)
+            if args.graph:
+                report, code = graph(raw, pin, args.check_graph[0] if args.check_graph else None)
+                return write_result(encoded(report)) or code
             if investigation:
                 budget = args.max_lines[0] if args.max_lines else MAX_LINES
                 check(not args.check_claims or sys.stdin is not None, "expected a proposal on standard input")

@@ -399,6 +399,14 @@ child and cleanup. `journal_investigation` still answers questions from
 the child alone. A set manual event can remain set after either a wait
 or no wait, so its final state alone cannot confirm success.
 
+When more than one object could satisfy the request, first
+[replay the wait graph](COMMAND_REFERENCE.md#replay-a-saved-object-wait-graph).
+Keep all edges with the same `condition_id` together. One alternative
+may satisfy `any` even if other slots were also ready. Follow each
+evidence ID to its original record before citing selection or a parent
+call. A `signals` edge records a cooperating caller. It cannot supply
+an ownership link to close a cycle.
+
 Use [the wait proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
 to ask a local model about one event or semaphore claim. Review the
 exact question, values, candidate citations and file identities first.

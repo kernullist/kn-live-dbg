@@ -7,6 +7,36 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Replaying a recorded object wait graph
+
+On 2026-12-13 KST, development main was exercised on Windows x64 with
+the [same collector](#one-parent-signal-during-a-lab-wait). The graph
+runs offline. These observations apply to the two [graph commands](COMMAND_REFERENCE.md#replay-a-saved-object-wait-graph)
+and their retained evidence.
+
+```powershell
+python -I -B tools/test-wait-object-graph.py --exe $exe
+```
+
+Six graph tests passed. Actual event and semaphore probes confirmed the
+selected effects for `any` and `all`. A timeout retained all operands
+with unknown selections. The largest passive capture had 16 objects
+and eight samples. Named and inherited aliases, conflicting comparisons,
+a disputed maximum count, missing clocks, a sequence gap and seven torn
+prefixes exercised the identity and timing rules.
+
+The operation cases reopened both checkpoint versions. An interrupted
+operation retained the child's returned wait when available and never
+received a verified parent edge. Replacing the child journal, changing
+the head or checking a graph from another run failed verification.
+Separate checks resolved all cited source spans and JSON pointers and
+compared 50 existing assessment, slot and investigation outputs with
+`914f68c` byte for byte.
+
+This evidence covers one collector generation at a time. Kernel wakeup
+attribution, whole-system deadlock diagnosis and deployment on other
+Windows builds remain outside the tested scope.
+
 ## One parent signal during a lab wait
 
 On 2026-12-13 KST, the development [parent signal workflow](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait)

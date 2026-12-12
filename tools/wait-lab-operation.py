@@ -48,6 +48,7 @@ def arguments():
         ("run", "approve a prepared request by digest and attempt it once"),
         ("status", "read durable status without dispatch"),
         ("investigate", "replay one slot from the pinned operation without dispatch"),
+        ("graph", "replay the wait graph and any verified parent signal from a pinned operation"),
     ):
         parser = subs.add_parser(command, help=help_text, description=help_text)
         parser.add_argument("--store", action=Once, required=True)
@@ -61,12 +62,14 @@ def arguments():
                                 help="zero-based unready slot for one parent signal after observing Waiting")
             parser.add_argument("--object", dest="objects", action="append", required=True,
                                 help="1..16 ordered objects: auto:0|1, manual:0|1, sem:count:maximum (maximum 1..16)")
-        if command in ("run", "status", "investigate"):
+        if command in ("run", "status", "investigate", "graph"):
             parser.add_argument("--operation", action=Once, required=True, help="operation ID from prepare")
         if command == "run":
             parser.add_argument("--approve", action=Once, required=True, help="reviewed request_sha256")
-        if command in ("status", "investigate"):
-            parser.add_argument("--head", action=Once, required=command == "investigate", help="expected latest checkpoint digest")
+        if command in ("status", "investigate", "graph"):
+            parser.add_argument("--head", action=Once, required=command != "status", help="expected latest checkpoint digest")
+        if command == "graph":
+            parser.add_argument("--check-graph", action=Once, help="compare graph output with an independently saved SHA-256")
         if command == "investigate":
             parser.add_argument("--slot", action=Once, type=number, required=True)
     return cli.parse_args()
@@ -215,6 +218,10 @@ def execute(args, stack):
         report = run(op, args, report)
     elif args.head is not None:
         check(report["head_sha256"] == digest(args.head), "operation head changed")
+    if args.command == "graph":
+        check(source is not None, "no retained journal")
+        return READER["graph"](source, report["journal_sha256"], args.check_graph, records=op.raw,
+                               scope=op.scope, head=args.head)
     if args.command == "investigate":
         check(source is not None, "no retained journal")
         result = READER["investigate"](source, report["journal_sha256"], uint(args.slot, 15), READER["MAX_LINES"])
