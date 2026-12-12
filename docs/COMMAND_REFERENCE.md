@@ -183,7 +183,7 @@ reference image (up to 64 MiB) or the word `none` if the capture recorded
 zero reference bytes. The command never searches adjacent files.
 
 Use these forms in the local console or prepend `KnLiveDbg.exe --offline`
-for a separate process. Append `/proposal <file>` to all three commands to
+for a separate process. Append `/proposal <file>` to each command to
 restrict the selection to the claims in the same saved proposal. Named
 inputs must be resident on a fixed local volume. Each proposal or receipt
 must contain 1–8,192 bytes of UTF-8.
@@ -192,6 +192,7 @@ must contain 1–8,192 bytes of UTF-8.
 ai follow-irp preview <package> <publication.knirp> <reference.knblob|none> [/proposal <file>]
 ai follow-irp run <package> <publication.knirp> <reference.knblob|none> <review-sha256> [/proposal <file>]
 ai follow-irp verify <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>]
+ai follow-irp resolve <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]
 ```
 
 Inspect the request and compare the hashes with your retained records.
@@ -231,6 +232,7 @@ ineligible claim selection, rejected proposal, changed approval, failed
 replay or receipt mismatch. Exit 2 covers syntax, malformed approval
 digests and unreadable proposal or receipt files. Exit 3 indicates a failed
 output write. [Receipt and evidence rules](ARCHITECTURE.md#replaying-a-selected-irp-report)
+and [resolution results and exit codes](#resolve-claims-after-a-follow-up)
 
 ### Check restored image sweep entries
 
@@ -250,6 +252,7 @@ selected the claim, pass the same file to each invocation.
 ai follow-image preview <package> <original.knsweep> <restored.knsweep> <artifact-root> [/proposal <file>]
 ai follow-image run <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> [/proposal <file>]
 ai follow-image verify <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>]
+ai follow-image resolve <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]
 ```
 
 Choose the directory containing `image-reads` and `image-references` as
@@ -274,6 +277,55 @@ Each approved invocation permits at most two original-policy sweep
 replays. No command starts live collection or grants transfer authority.
 The local operator restriction and offline exit codes are the same as for
 [IRP report replay](#replay-a-missing-irp-report).
+
+### Resolve claims after a follow-up
+
+On current `main`, use `resolve` with the same arguments as `verify` to
+reproduce a receipt and see how the result affects each selected claim.
+Keep passing the exact original `/proposal` file if you used it at preview.
+For example, after the [IRP walkthrough](#replay-a-missing-irp-report)
+you can inspect the newly established facts in PowerShell.
+
+```powershell
+$result = & .\KnLiveDbg.exe --offline ai follow-irp resolve $package $publication $reference $approved $receiptPath
+if ($LASTEXITCODE -ne 0) { throw 'Could not reproduce the approved receipt' }
+$report = $result | ConvertFrom-Json
+$report.updates | Format-Table claim,previous_verdict,verdict,missing_evidence
+$report.evidence | Format-Table pointer,id
+```
+
+In `kn.followup_resolution.v1`, `receipt_verified` covers the replay.
+Read `updates[].verdict` for the current decision. When an original
+proposal exists, `original_check.agrees_with_update` compares its verdict
+with that decision. A null comparison means the claim remains open.
+The original check still reads `verdict_not_established`. Without an
+original proposal, `original_check` is null.
+
+To check a new proposal, append `/check-claims <file>` to `resolve` after
+any `/proposal <file>`. Supply a separate resident local UTF-8 file of
+1–8,192 bytes. Its JSON object accepts exactly these fields.
+
+| Field | Required value |
+|---|---|
+| `schema` | `kn.followup_claim_proposal.v1` |
+| `policy` | `kn.disclosure_claim_policy.v1` |
+| `review_sha256`, `receipt_sha256` | Both lowercase digests from the reproduced result |
+| `claims` | One or more distinct claims from `updates`, each with only `claim`, `verdict` and `evidence_ids` |
+
+Use `supported` or `refuted` and cite each required ID from that update
+exactly once. The checker accepts any order. A subset of the updated
+claims is allowed. The response lists one check per submitted row.
+Without a new proposal, `checks` is empty and `all_revisions_verified`
+is null. Keep both records private and outside the package.
+
+| Offline exit | Meaning for `resolve` |
+|---|---|
+| 0 | Report produced without a new proposal, or all submitted revisions verified |
+| 1 | Report with at least one unverified revision, or no report on an operational failure, changed approval or receipt mismatch |
+| 2 | Invalid syntax, digest format, unreadable text input, or malformed or mismatched revision. No report |
+| 3 | Output write failed |
+
+[How the checker separates the two decisions](ARCHITECTURE.md#resolving-follow-up-claims)
 
 ## Capability reports and evidence commands
 

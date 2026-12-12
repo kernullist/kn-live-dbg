@@ -55,4 +55,6 @@ if (-not [string]::IsNullOrWhiteSpace($Cli)) {
 if (-not [string]::IsNullOrWhiteSpace($Cli) -and -not [string]::IsNullOrWhiteSpace($IrpFixtures)) {
     & python -I -B (Join-Path $PSScriptRoot 'test-irp-followup.py') --cli $Cli --fixtures $IrpFixtures --publisher $IrpPublisher --efs
     if ($LASTEXITCODE -ne 0) { throw "IRP report follow-up validation failed: $LASTEXITCODE" }
+    & python -I -B (Join-Path $PSScriptRoot 'test-followup-resolution.py') --cli $Cli --slices $ImageSliceFixtures --irps $IrpFixtures --publisher $IrpPublisher --efs
+    if ($LASTEXITCODE -ne 0) { throw "Follow-up resolution validation failed: $LASTEXITCODE" }
 }

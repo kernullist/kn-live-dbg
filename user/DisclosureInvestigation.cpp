@@ -13,13 +13,7 @@ namespace
     using mcpjson::Quote;
     constexpr wchar_t Policy[] = L"kn.disclosure_claim_policy.v1";
 
-    struct Hypothesis
-    {
-        std::wstring Name;
-        std::wstring Verdict;
-        std::vector<std::wstring> Pointers;
-        std::wstring Missing;
-    };
+    using Hypothesis = DisclosureHypothesis;
 
     std::vector<Hypothesis> ImageHypotheses(const MinimizedImageFacts& facts)
     {
@@ -247,16 +241,12 @@ namespace
             L",\"next_observation\":" + next + L"}";
     }
 
-    bool CheckProposal(const std::wstring& proposal, const EvidenceDisclosurePackage& package,
+    bool CheckRows(const IndexedObject& root,
         const std::vector<Hypothesis>& hypotheses, const Evidence& evidence, std::set<std::wstring>& seen,
         std::wstring& checks, bool& verified)
     {
-        IndexedObject root;
         std::vector<std::wstring> rows;
-        if (!root.Parse(proposal) || root.Metadata({L"schema", L"policy", L"manifest_sha256", L"facts_sha256", L"claims"}) != L"{}" ||
-            root.String(L"schema") != L"kn.disclosure_claim_proposal.v1" || root.String(L"policy") != Policy ||
-            root.String(L"manifest_sha256") != package.ManifestSha256 || root.String(L"facts_sha256") != package.FactsSha256 ||
-            !ReadArray(root, L"claims", hypotheses.size(), rows)) { return false; }
+        if (!ReadArray(root, L"claims", hypotheses.size(), rows)) { return false; }
 
         bool accepted = true;
         for (const auto& row : rows)
@@ -295,6 +285,17 @@ namespace
         }
         verified = accepted;
         return true;
+    }
+
+    bool CheckProposal(const std::wstring& proposal, const EvidenceDisclosurePackage& package,
+        const std::vector<Hypothesis>& hypotheses, const Evidence& evidence, std::set<std::wstring>& seen,
+        std::wstring& checks, bool& verified)
+    {
+        IndexedObject root;
+        return root.Parse(proposal) && root.Metadata({L"schema", L"policy", L"manifest_sha256", L"facts_sha256", L"claims"}) == L"{}" &&
+            root.String(L"schema") == L"kn.disclosure_claim_proposal.v1" && root.String(L"policy") == Policy &&
+            root.String(L"manifest_sha256") == package.ManifestSha256 && root.String(L"facts_sha256") == package.FactsSha256 &&
+            CheckRows(root, hypotheses, evidence, seen, checks, verified);
     }
 }
 
@@ -399,7 +400,7 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
 }
 
 std::wstring ImageFollowupUpdate(const MinimizedImageFacts& observed, const std::wstring& reviewHash,
-    const std::wstring& proofHash)
+    const std::wstring& proofHash, DisclosureFollowup* followup)
 {
     using bounded_observation_json::B;
     using bounded_observation_json::N;
@@ -413,18 +414,21 @@ std::wstring ImageFollowupUpdate(const MinimizedImageFacts& observed, const std:
     Evidence evidence;
     const auto ids = Cite(*match, prefix, evidence);
     if (ids.empty()) { return {}; }
-    return L"{\"observation\":{\"extent_bytes\":" + N(observed.Extent) + L",\"compared_bytes\":" + N(observed.Compared) +
+    const auto observation = L"{\"extent_bytes\":" + N(observed.Extent) + L",\"compared_bytes\":" + N(observed.Compared) +
         L",\"excluded_bytes\":" + N(observed.Excluded) + L",\"unreadable_bytes\":" + N(observed.Unreadable) +
         L",\"unobserved_bytes\":" + N(observed.Unobserved) + L",\"changed_bytes\":" + N(observed.Changed) +
-        L",\"reference_qualified\":" + B(observed.ReferenceQualified) + L"},\"evidence\":" + EvidenceJson(evidence) +
+        L",\"reference_qualified\":" + B(observed.ReferenceQualified) + L"}";
+    if (followup) { *followup = {L"", observation, prefix, {*match}}; }
+    return L"{\"observation\":" + observation + L",\"evidence\":" + EvidenceJson(evidence) +
         L",\"updates\":[{\"claim\":" + Quote(match->Name) + L",\"previous_verdict\":\"inconclusive\",\"verdict\":" +
         Quote(match->Verdict) + L",\"evidence_ids\":[" + ids + L"],\"missing_evidence\":" +
         (match->Missing.empty() ? L"null" : Quote(match->Missing)) + L"}]}";
 }
 
 std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
-    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval)
+    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval, DisclosureFollowup* followup)
 {
+    if (followup) { *followup = {}; }
     // Regenerate the selection from the leased package. A saved plan, receipt
     // or path written inside a manifest is never dispatched as an instruction.
     bool verified = false;
@@ -475,6 +479,7 @@ std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const
     const auto prefix = L"kn.irp_followup_fact.v1\n" + digest + L"\n" + replay.RecordedClaimSha256 + L"\n";
     Evidence evidence;
     std::wstring updates;
+    std::vector<Hypothesis> updated;
     for (const auto& name : selected)
     {
         const auto found = std::find_if(decisions.begin(), decisions.end(),
@@ -482,15 +487,93 @@ std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const
         if (found == decisions.end() || !found->Missing.empty()) { return {}; }
         const auto ids = Cite(*found, prefix, evidence);
         if (ids.empty()) { return {}; }
+        if (followup) { updated.push_back(*found); }
         if (!updates.empty()) { updates += L","; }
         updates += L"{\"claim\":" + name + L",\"previous_verdict\":\"inconclusive\",\"verdict\":" +
             Quote(found->Verdict) + L",\"evidence_ids\":[" + ids + L"]}";
     }
+    const auto observation = L"{\"recorded_claims\":" + counts + L"}";
+    if (followup) { *followup = {report, observation, prefix, std::move(updated)}; }
     return L"{\"schema\":\"kn.irp_followup_receipt.v1\"" + binding +
         L",\"raw_replay_sha256\":" + Quote(witness.RawReplaySha256) + L",\"publication_sha256\":" +
         Quote(replay.ClaimPublicationSha256) + L",\"recorded_report_sha256\":" + Quote(replay.RecordedClaimSha256) +
         L",\"publication_replay_sha256\":" + Quote(replayHash) +
-        L",\"observation\":{\"recorded_claims\":" + counts + L"},\"evidence\":" + EvidenceJson(evidence) +
+        L",\"observation\":" + observation + L",\"evidence\":" + EvidenceJson(evidence) +
         L",\"updates\":[" + updates + L"],\"stop_reason\":\"original_report_reproduced\""
         L",\"collector_authenticated\":false,\"journal_membership_checked\":false,\"package_modified\":false}";
+}
+
+std::wstring ResolveDisclosureFollowup(const DisclosureFollowup& followup, const std::wstring& approval,
+    const std::wstring& receiptHash, const std::wstring* revision, bool& verified)
+{
+    using bounded_observation_json::B;
+    verified = false;
+    IndexedObject investigation;
+    std::wstring originalHash;
+    const auto investigationHash = DisclosureTextSha256(followup.Investigation);
+    if (followup.Updates.empty() || followup.FactPrefix.empty() || followup.Observation.empty() ||
+        investigationHash.empty() || !investigation.Parse(followup.Investigation) ||
+        !investigation.Raw(L"proposal_sha256", &originalHash)) { return {}; }
+
+    // Compare the prediction with the replay without crediting the earlier
+    // submission for evidence it did not have when it was checked.
+    std::map<std::wstring, std::wstring> predictions;
+    if (originalHash != L"null")
+    {
+        std::vector<std::wstring> rows;
+        if (!ReadArray(investigation, L"checks", 5, rows)) { return {}; }
+        for (const auto& row : rows)
+        {
+            IndexedObject check;
+            if (!check.Parse(row)) { return {}; }
+            if (check.String(L"result") == L"verdict_not_established")
+                { predictions.emplace(check.String(L"claim"), check.String(L"proposed_verdict")); }
+        }
+    }
+    Evidence evidence;
+    std::wstring updates;
+    bool exhausted = false;
+    for (const auto& claim : followup.Updates)
+    {
+        const auto ids = Cite(claim, followup.FactPrefix, evidence);
+        if (ids.empty()) { return {}; }
+        const bool unresolved = claim.Verdict == L"inconclusive";
+        exhausted |= unresolved;
+        std::wstring original = L"null";
+        if (originalHash != L"null")
+        {
+            const auto found = predictions.find(claim.Name);
+            if (found == predictions.end()) { return {}; }
+            original = L"{\"proposed_verdict\":" + Quote(found->second) +
+                L",\"result\":\"verdict_not_established\",\"agrees_with_update\":" +
+                (unresolved ? L"null" : B(found->second == claim.Verdict)) + L"}";
+        }
+        if (!updates.empty()) { updates += L","; }
+        updates += L"{\"claim\":" + Quote(claim.Name) + L",\"previous_verdict\":\"inconclusive\",\"original_check\":" +
+            original + L",\"verdict\":" + Quote(claim.Verdict) + L",\"evidence_ids\":[" + ids + L"],\"missing_evidence\":" +
+            (claim.Missing.empty() ? L"null" : Quote(claim.Missing)) + L"}";
+    }
+
+    std::wstring checks, revisionHash;
+    if (revision)
+    {
+        IndexedObject root;
+        std::set<std::wstring> seen;
+        if (revision->size() > offline_model::MaxInputBytes || !root.Parse(*revision) ||
+            root.Metadata({L"schema", L"policy", L"review_sha256", L"receipt_sha256", L"claims"}) != L"{}" ||
+            root.String(L"schema") != L"kn.followup_claim_proposal.v1" || root.String(L"policy") != Policy ||
+            root.String(L"review_sha256") != approval || root.String(L"receipt_sha256") != receiptHash ||
+            !CheckRows(root, followup.Updates, evidence, seen, checks, verified)) { return {}; }
+        revisionHash = DisclosureTextSha256(*revision);
+        if (revisionHash.empty()) { return {}; }
+    }
+    return L"{\"schema\":\"kn.followup_resolution.v1\",\"policy\":" + Quote(Policy) +
+        L",\"manifest_sha256\":" + Quote(investigation.String(L"manifest_sha256")) +
+        L",\"facts_sha256\":" + Quote(investigation.String(L"facts_sha256")) +
+        L",\"investigation_sha256\":" + Quote(investigationHash) + L",\"original_proposal_sha256\":" + originalHash +
+        L",\"review_sha256\":" + Quote(approval) + L",\"receipt_sha256\":" + Quote(receiptHash) +
+        L",\"receipt_verified\":true,\"observation\":" + followup.Observation + L",\"evidence\":" + EvidenceJson(evidence) +
+        L",\"updates\":[" + updates + L"],\"stop_reason\":" + Quote(exhausted ? L"evidence_exhausted" : L"updated_claims_decided") +
+        L",\"revision_sha256\":" + (revision ? Quote(revisionHash) : L"null") + L",\"checks\":[" + checks +
+        L"],\"all_revisions_verified\":" + (revision ? B(verified) : L"null") + L"}";
 }

@@ -7,6 +7,56 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Follow-up claim resolution
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release console with SHA-256
+`dcf307b59255c3c708d93f1e446e77421aa0edff62c2f689eb98f6eec1657e25`.
+The [resolution test](../tools/test-followup-resolution.py) used nine
+synthetic selections. It independently calculated the expected counts,
+new evidence IDs, approval and receipt digests. All 390 calls passed with
+each producer, the new console and the
+[preceding console](#local-model-claim-checks). The new console reproduced
+the preview, receipt and verification bytes. In each run the 24 direct
+console cases also checked 72 denials from other
+origins or during a remote session. The command history and AI transcript
+remained unchanged. No requests reached the owned provider listener.
+
+The test covered missing, stale, duplicate and foreign citations, altered
+approvals, receipts and source files, a second proposal selecting only
+one updated claim, and UTF-8 input at 8,192 and 8,193 bytes. Excluded and
+unreadable image ranges left the match inconclusive. Previously settled
+claims stayed outside the updates. Each original investigation reproduced
+after the revision checks.
+
+Separate tests redirected output to a read-only empty file for a decided
+IRP case and two image cases, one still open. With and without a revision,
+the command returned 3 and left the file empty. Normal output then
+succeeded. Changing the receipt and updating the revision to cite its
+new digest still failed the replay check without producing a report.
+
+Release regressions passed 3,111 command checks, 581 console checks,
+1,141 disclosure checks, 152 image follow-up calls, 251 IRP follow-up
+calls and 150 controlled model proposal calls. Public content tests also
+covered partial JSON records in UTF-8 and both UTF-16 byte orders.
+
+A separate run used the [local model and worker](#local-model-claim-checks)
+below. The model chose refutation on three incomplete packages. Each
+original check remained `verdict_not_established`. After an explicit
+review and replay, only the changed image agreed with that prediction.
+Each new proposal with the correct verdict and new citations passed.
+
+| Claim | Recovered evidence | Updated verdict |
+|---|---|---|
+| The original IRP report omitted claims | The retained report recorded omissions | Supported |
+| The clean image matched over the recorded extent | All 8,192 bytes matched | Supported |
+| The modified image matched over the recorded extent | One of 8,192 bytes differed | Refuted |
+
+The [PowerShell example](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up)
+displayed both IRP updates and their four distinct witnesses. These checks
+used stored fixtures without starting a driver or collecting from a live
+target. They establish neither collector identity nor model accuracy.
+
 ## Local model claim checks
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

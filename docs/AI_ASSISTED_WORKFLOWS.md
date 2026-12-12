@@ -274,6 +274,26 @@ compared bytes agree, a match over the entire extent remains inconclusive.
 The observation spans time and cannot establish execution.
 [Inputs, limits and commands](COMMAND_REFERENCE.md#check-restored-image-sweep-entries)
 
+### Revisit a prediction after replay
+
+For either historical follow-up, use `resolve` with the same inputs,
+independent approval and receipt as `verify`. If you began with a model
+choice, pass the saved `proposal` object through `/proposal` at every
+step, starting with preview. An abstention has no proposal.
+
+For example, an analyst predicted that the complete image matched. The
+partial sweep left that prediction unverified. If the restored sweep
+shows a changed byte, `verdict` is `refuted` and
+`original_check.agrees_with_update` is false. If the entire comparison
+matches, agreement is true. The prediction still lacked sufficient
+evidence at the time it was made.
+
+To submit a conclusion based on the recovered evidence, cite the new
+IDs in a separate [follow-up proposal](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up).
+Inspect `checks` for the result of each revision. If the observation
+still leaves a gap, record the missing evidence and stop. Neither
+follow-up contacts a model or initiates another observation.
+
 ## Investigate
 
 ```text

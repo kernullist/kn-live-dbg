@@ -1200,7 +1200,7 @@ digest, optional proposal digest, selection and budget. The review digest
 is SHA-256 of the request as emitted in compact UTF-8, without a newline.
 The preview makes no assertion about the report's contents.
 
-Run and verify compare this digest with the operator's approval before
+Run, verify and resolve compare this digest with the operator's approval before
 parsing the publication. They use the open handles for one original-policy
 replay. The embedded capture must reproduce the saved raw replay digest
 and the recorded report must match the recomputed report exactly. Removing
@@ -1224,6 +1224,34 @@ policy. It cannot authenticate the collector, prove when the publication
 was made or establish journal membership. No live source, model or transfer
 is involved. [Operator procedure](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
 and [verification results](VALIDATION.md#reviewed-irp-report-replay)
+
+### Resolving follow-up claims
+
+The `followup_resolution` capability covers the two historical replays
+above. Each `resolve` invocation repeats the same approval, input and
+receipt checks as `verify`. The reader compares the entire saved receipt
+with the new one before opening a revision. It derives verdicts and
+evidence IDs from the replay. No field of the supplied receipt selects
+a path, grants approval or supplies evidence to the checker.
+
+The `kn.followup_resolution.v1` record binds the package, exact
+investigation, original proposal if present, review and receipt. Only
+previously inconclusive claims selected for this operation appear in
+`updates`. The old proposal keeps its original check. Agreement with
+later evidence is a separate comparison. The stop reason is
+`updated_claims_decided` if all updated claims have a decision and
+`evidence_exhausted` if any still lack evidence. Neither reason describes
+unselected claims or the validity of a proposed answer.
+
+The optional `kn.followup_claim_proposal.v1` binds both review and
+receipt digests. The checker uses the same citation and verdict rules
+as for package claims, with the scope restricted to updated hypotheses
+and their new evidence IDs. Pointers refer to the resolution's
+`observation`. The revision digest covers all supplied UTF-8 bytes,
+including whitespace. Each report stands alone. No result rewrites
+the earlier investigation or starts a new operation.
+[Command and file format](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up)
+and [validation](VALIDATION.md#follow-up-claim-resolution)
 
 ## Replayed image sweep graph
 

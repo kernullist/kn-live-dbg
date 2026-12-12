@@ -337,12 +337,14 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.irp_followup_receipt.v1", "kn.irp_followup_verification.v1",
                       "kn.image_followup_request.v1", "kn.image_followup_review.v1",
                       "kn.image_followup_receipt.v1", "kn.image_followup_verification.v1",
+                      "kn.followup_resolution.v1", "kn.followup_claim_proposal.v1",
                       "kn.offline_claim_request.v1", "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',
                       '"affected_claims"', '"selected_claims"', '"investigation_sha256"', '"raw_replay_sha256"',
                       '"previous_verdict"', '"receipt_sha256"', '"restored_file_sha256"', '"restored_proof_sha256"',
+                      '"original_check"', '"agrees_with_update"', '"revision_sha256"', '"all_revisions_verified"',
                       '"max_model_calls"', '"prompt_sha256"', *OFFLINE_AI_SCHEMAS)
 DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("recorded_claims", "requests_retained", "qualified_replay"), ("original_capture_sha256", "recorded_claim_sha256", "source_semantic_sha256"),
@@ -357,6 +359,9 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("original_proof_sha256", "restored_proof_sha256"),
     ("max_model_calls", "claim", "evidence", "choices"),
     ("prompt_sha256", "choice", "proposal", "investigation"),
+    ("review_sha256", "receipt_sha256", "claims"), ("revision_sha256", "all_revisions_verified"),
+    ("receipt_verified", "review_sha256", "receipt_sha256"), ("original_proposal_sha256", "investigation_sha256"),
+    ("proposed_verdict", "result", "agrees_with_update"), ("original_check", "previous_verdict"),
     ("verified", "review_sha256", "receipt_sha256"), ("claim", "previous_verdict", "evidence_ids")))
 IO_PORT_VALUE = re.compile(r'(?m)^[ \t]*(?:[,{][ \t]*)?"(?:overlapped|port_handle|directory_handle|returned_port|created_event|operation_event|checked_event|witness_handle|wait_input)"'
                            r'[ \t]*:[ \t]*"[1-9][0-9]{0,19}(?:"|$)')

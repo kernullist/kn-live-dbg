@@ -29072,8 +29072,8 @@ static void PrintAiHelp()
     std::wcout << L"  For an image or IRP count package use --offline ai preview, then --offline ai explain with the review SHA-256.\n";
     std::wcout << L"  ai investigate <private-package> and ai check-claims <private-package> <proposal.json> run locally without a model.\n";
     std::wcout << L"  The separate --offline ai check-claims <private-package> launch reads the proposal on stdin.\n";
-    std::wcout << L"  ai follow-irp preview|run|verify reviews a separately retained publication for the same capture. See ai help follow-irp.\n";
-    std::wcout << L"  ai follow-image preview|run|verify checks restored entries of one historical sweep. See ai help follow-image.\n";
+    std::wcout << L"  ai follow-irp preview|run|verify|resolve reviews a separately retained publication for the same capture. See ai help follow-irp.\n";
+    std::wcout << L"  ai follow-image preview|run|verify|resolve checks restored entries of one historical sweep. See ai help follow-image.\n";
     std::wcout << L"  ai propose preview|run asks the approved local model about one claim. See ai help propose.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
@@ -29120,6 +29120,8 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai follow-image preview <package> <original.knsweep> <restored.knsweep> <artifact-root> [/proposal <file>]\n";
         std::wcout << L"  ai follow-image run <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> [/proposal <file>]\n";
         std::wcout << L"  ai follow-image verify <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>]\n";
+        std::wcout << L"  ai follow-image resolve <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]\n";
+        std::wcout << L"  Resolve compares the original prediction with the replay. Only /check-claims verifies a new proposal against it.\n";
         std::wcout << L"  Local operator only. Supply the original manifest and a full copy of the same sweep, up to 32 slices.\n";
         std::wcout << L"  Preview checks membership and hashes the image-reads and image-references inputs. Keep all results private.\n";
     }
@@ -29128,6 +29130,8 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  ai follow-irp preview <package> <publication.knirp> <reference.knblob|none> [/proposal <file>]\n";
         std::wcout << L"  ai follow-irp run <package> <publication.knirp> <reference.knblob|none> <review-sha256> [/proposal <file>]\n";
         std::wcout << L"  ai follow-irp verify <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>]\n";
+        std::wcout << L"  ai follow-irp resolve <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]\n";
+        std::wcout << L"  Resolve compares the original prediction with the replay. Only /check-claims verifies a new proposal against it.\n";
         std::wcout << L"  Local operator only. Supply the exact retained reference, or none if no reference was captured.\n";
         std::wcout << L"  Preview hashes the files. Run and verify reproduce the original report after approval. Keep all results private.\n";
     }
@@ -54563,7 +54567,9 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --offline ai investigate <private-package>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai check-claims <private-package> (JSON proposal on stdin)\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai follow-irp resolve <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai follow-image preview|run|verify <package> <original.knsweep> <restored.knsweep> <artifact-root> [<review-sha256> [<receipt.json>]] [/proposal <file>]\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai follow-image resolve <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>] [/check-claims <file>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai propose preview <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai propose run <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim> <review-sha256>\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
@@ -54792,8 +54798,8 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--self-test")
     {
         if (((argc == 5 || argc == 6) && ToLower(argv[2]) == L"ai-disclosure") ||
-            (argc >= 5 && argc <= 12 && ToLower(argv[2]) == L"ai-irp-followup") ||
-            (argc >= 5 && argc <= 13 && ToLower(argv[2]) == L"ai-image-followup") ||
+            (argc >= 5 && argc <= 14 && ToLower(argv[2]) == L"ai-irp-followup") ||
+            (argc >= 5 && argc <= 15 && ToLower(argv[2]) == L"ai-image-followup") ||
             (argc >= 5 && argc <= 11 && ToLower(argv[2]) == L"ai-propose"))
         {
             return RunAiHandlerSelfTest(argc, argv);

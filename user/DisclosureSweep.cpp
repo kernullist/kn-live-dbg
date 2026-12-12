@@ -132,8 +132,9 @@ namespace
 
 std::wstring FollowImageDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
     const std::wstring& original, const std::wstring& restored, const std::wstring& artifactRoot,
-    const std::wstring* approval)
+    const std::wstring* approval, DisclosureFollowup* followup)
 {
+    if (followup) { *followup = {}; }
     bool verified = false;
     const auto report = InvestigateDisclosure(package, proposal, &verified);
     IndexedObject manifest, investigation, plan, next;
@@ -186,8 +187,9 @@ std::wstring FollowImageDisclosure(const EvidenceDisclosurePackage& package, con
         observed.Extent != prior.Extent || observed.Unobserved || observed.Compared < prior.Compared ||
         observed.Excluded < prior.Excluded || observed.Unreadable < prior.Unreadable ||
         observed.Changed < prior.Changed || !intact()) { return {}; }
-    const auto result = ImageFollowupUpdate(observed, digest, observedProof);
+    const auto result = ImageFollowupUpdate(observed, digest, observedProof, followup);
     if (result.empty()) { return {}; }
+    if (followup) { followup->Investigation = report; }
     return L"{\"schema\":\"kn.image_followup_receipt.v1\"" + binding +
         L",\"original_proof_sha256\":" + Quote(priorProof) + L",\"restored_proof_sha256\":" + Quote(observedProof) +
         L",\"result\":" + result + L",\"stop_reason\":\"restored_sweep_replayed\",\"scope\":\"temporal_sweep\""

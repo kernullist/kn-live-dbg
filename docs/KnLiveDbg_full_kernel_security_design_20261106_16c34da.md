@@ -1156,6 +1156,10 @@ Question
 
 승인 후 두 매니페스트를 각각 재생한다. 원본에서 기존 증명 해시와 요약을 재현한 뒤 복구본에서 계산한 값으로 전체 일치 여부만 다시 판정한다. 참조 조건을 충족한 비교에서 차이가 하나라도 확인되면 일치 주장은 반박된다. 차이가 없더라도 제외하거나 읽지 못한 바이트가 남으면 미확정이다. 이 결과는 한 시점의 이미지 상태나 코드 실행을 증명하지 않는다. 새 대상 수집과 다른 순회의 자료를 이용한 보완은 지원하지 않는다. [명령과 한도](COMMAND_REFERENCE.md#check-restored-image-sweep-entries) [복구 검증 범위](VALIDATION.md#restored-image-sweep-entries)
 
+두 후속 관측에서 `resolve`는 운영자가 따로 보관한 승인 해시와 원본 파일로 재생한 결과를 영수증 전체와 대조한다. 일치하면 선택한 미확정 주장에 한해 새 판정과 근거 ID를 표시한다. 최초 제안이 있으면 당시 판정을 유지하고 새 관측과의 일치 여부를 별도로 표시한다. 판정할 수 없으면 일치 여부를 비워 두고 부족한 근거를 기록한 뒤 종료한다.
+
+운영자는 `/check-claims`로 새 제안을 제출할 수 있다. 검증기는 검토 해시와 영수증 해시가 모두 일치하는지 확인하고, 재생으로 얻은 판정과 해당 주장에 필요한 근거 ID 전체를 대조한다. 원래 요약의 인용이나 다른 관측에서 나온 근거로는 새 제안을 검증할 수 없다. [명령과 제안 형식](COMMAND_REFERENCE.md#resolve-claims-after-a-follow-up) [후속 판정 검증](VALIDATION.md#follow-up-claim-resolution)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

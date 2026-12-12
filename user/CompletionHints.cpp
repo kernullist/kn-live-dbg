@@ -1024,8 +1024,8 @@ namespace
     {
         { L"investigate", L"ai investigate <private-package>", L"evaluate historical image or IRP claims locally" },
         { L"check-claims", L"ai check-claims <private-package> <proposal.json>", L"verify local claim verdicts and evidence IDs" },
-        { L"follow-irp", L"ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> ...", L"review, replay or verify a retained IRP report for the same capture" },
-        { L"follow-image", L"ai follow-image preview|run|verify <package> <original.knsweep> <restored.knsweep> <artifact-root> ...", L"review, replay or verify restored entries of one temporal sweep" },
+        { L"follow-irp", L"ai follow-irp preview|run|verify|resolve <package> <publication.knirp> <reference.knblob|none> ...", L"review or replay the retained IRP report and resolve claims" },
+        { L"follow-image", L"ai follow-image preview|run|verify|resolve <package> <original.knsweep> <restored.knsweep> <artifact-root> ...", L"review or replay a restored sweep and resolve claims" },
         { L"propose", L"ai propose preview|run <model.gguf> <model-sha256> <worker-sha256> <package> <claim> ...", L"check one approved local model choice against the package" },
         { L"share", L"ai share preview <private-package-root> | send <review-id> confirm | cancel", L"review minimized image or IRP facts and approve one HTTP request" },
         { L"status", L"ai status", L"ready/blocked health and next setup step" },

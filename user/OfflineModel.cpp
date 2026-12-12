@@ -210,13 +210,16 @@ namespace
         const bool preview = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"preview") == 0;
         const bool run = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"run") == 0;
         const bool verify = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"verify") == 0;
+        const bool resolve = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"resolve") == 0;
         const size_t approvalIndex = image ? 7 : 6;
         const size_t required = approvalIndex + (preview ? 0 : run ? 1 : 2);
-        const bool proposed = args.size() == required + 2 && _wcsicmp(args[required].c_str(), L"/proposal") == 0;
-        if ((!preview && !run && !verify) || (args.size() != required && !proposed))
+        const bool proposed = args.size() >= required + 2 && _wcsicmp(args[required].c_str(), L"/proposal") == 0;
+        const size_t next = required + (proposed ? 2 : 0);
+        const bool checking = resolve && args.size() == next + 2 && _wcsicmp(args[next].c_str(), L"/check-claims") == 0;
+        if ((!preview && !run && !verify && !resolve) || (args.size() != next && !checking))
             { return Fail(image ?
-                L"usage: ai follow-image preview|run|verify <package> <original.knsweep> <restored.knsweep> <artifact-root> [<review-sha256> [<receipt.json>]] [/proposal <file>]" :
-                L"usage: ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]", 2); }
+                L"usage: ai follow-image preview|run|verify|resolve <package> <original.knsweep> <restored.knsweep> <artifact-root> [<review-sha256> [<receipt.json>]] [/proposal <file>] [/check-claims <file> (resolve only)]" :
+                L"usage: ai follow-irp preview|run|verify|resolve <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>] [/check-claims <file> (resolve only)]", 2); }
         std::wstring approval, proposal, receipt;
         if (!preview)
         {
@@ -228,8 +231,8 @@ namespace
         if (!AcceptLocalOutput(GetStdHandle(STD_INPUT_HANDLE), output)) { return Fail(L"expected local output"); }
         if (const auto error = OpenDisclosure(args[3], package)) { return error; }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
-        if (proposed && !ReadFollowupText(args.back(), proposal)) { return Fail(L"invalid local proposal", 2); }
-        if (verify)
+        if (proposed && !ReadFollowupText(args[required + 1], proposal)) { return Fail(L"invalid local proposal", 2); }
+        if (verify || resolve)
         {
             if (!ReadFollowupText(args[approvalIndex + 1], receipt)) { return Fail(L"invalid local receipt", 2); }
             // Accept the line ending written by the native CLI or a Windows text pipe.
@@ -240,12 +243,15 @@ namespace
             }
         }
         std::wstring record;
+        bool allVerified = false;
+        DisclosureFollowup followup;
+        auto* updates = resolve ? &followup : nullptr;
         FollowupFile publication, reference;
         const auto* selection = proposed ? &proposal : nullptr;
         const auto* approved = preview ? nullptr : &approval;
         if (image)
         {
-            record = FollowImageDisclosure(package, selection, args[4], args[5], args[6], approved);
+            record = FollowImageDisclosure(package, selection, args[4], args[5], args[6], approved, updates);
             if (record.empty()) { return Fail(L"no matching image follow-up or sweep evidence could not be reproduced"); }
         }
         else
@@ -255,21 +261,33 @@ namespace
                 (hasReference && !reference.Open(args[5], ReferenceArtifactMaxBytes)))
                 { return Fail(L"expected bounded resident publication and reference inputs"); }
             record = FollowIrpDisclosure(package, selection, publication.File,
-                hasReference ? &reference.File : nullptr, approved);
+                hasReference ? &reference.File : nullptr, approved, updates);
             if (record.empty() || !publication.Intact() || (hasReference && !reference.Intact()))
                 { return Fail(L"no matching IRP follow-up or original report could not be reproduced"); }
         }
-        if (verify)
+        if (verify || resolve)
         {
             if (receipt != record) { return Fail(L"receipt does not match the approved replay"); }
             const auto hash = DisclosureTextSha256(record);
             if (hash.empty()) { return Fail(L"receipt digest unavailable"); }
-            record = std::wstring(image ? L"{\"schema\":\"kn.image_followup_verification.v1\"" :
-                L"{\"schema\":\"kn.irp_followup_verification.v1\"") + L",\"verified\":true,\"review_sha256\":" +
-                mcpjson::Quote(approval) + L",\"receipt_sha256\":" + mcpjson::Quote(hash) + L"}";
+            if (resolve)
+            {
+                std::wstring revision;
+                if (checking && !ReadFollowupText(args[next + 1], revision)) { return Fail(L"invalid local revision", 2); }
+                record = ResolveDisclosureFollowup(followup, approval, hash, checking ? &revision : nullptr, allVerified);
+                if (record.empty())
+                    { return checking ? Fail(L"invalid follow-up claim proposal", 2) : Fail(L"could not resolve follow-up"); }
+            }
+            else
+            {
+                record = std::wstring(image ? L"{\"schema\":\"kn.image_followup_verification.v1\"" :
+                    L"{\"schema\":\"kn.irp_followup_verification.v1\"") + L",\"verified\":true,\"review_sha256\":" +
+                    mcpjson::Quote(approval) + L",\"receipt_sha256\":" + mcpjson::Quote(hash) + L"}";
+            }
         }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
-        return WriteCapabilityJson(record) ? 0 : 3;
+        if (!WriteCapabilityJson(record)) { return 3; }
+        return checking && !allVerified ? 1 : 0;
     }
 
     int ProposeClaim(const EvidenceDisclosurePackage& package, const std::wstring& name, const std::wstring& workerHash,

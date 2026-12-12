@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 struct ImageRecipeReplay;
 struct PendingIrpReplay;
@@ -74,18 +75,36 @@ bool BuildDisclosureClaimOptions(const EvidenceDisclosurePackage& package, const
     DisclosureClaimOptions& options);
 
 class SchemaArtifact;
+struct DisclosureHypothesis
+{
+    std::wstring Name, Verdict;
+    std::vector<std::wstring> Pointers;
+    std::wstring Missing;
+};
+
+// Only the original-policy replay populates this state. A saved receipt
+// is compared as a whole and is never a source of verdicts or witnesses.
+struct DisclosureFollowup
+{
+    std::wstring Investigation, Observation, FactPrefix;
+    std::vector<DisclosureHypothesis> Updates;
+};
+
 // Null approval previews the exact local operation. A matching approval
 // permits one pinned original-policy replay, returning a separate receipt.
 std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
-    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval);
+    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval, DisclosureFollowup* followup = nullptr);
 
 // A restored sweep must reproduce the original manifest after dropping only
 // the missing ordinals. No observation is taken from a second sweep.
 std::wstring FollowImageDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
     const std::wstring& original, const std::wstring& restored, const std::wstring& artifactRoot,
-    const std::wstring* approval);
+    const std::wstring* approval, DisclosureFollowup* followup = nullptr);
 std::wstring ImageFollowupUpdate(const MinimizedImageFacts& observed, const std::wstring& reviewHash,
-    const std::wstring& proofHash);
+    const std::wstring& proofHash, DisclosureFollowup* followup);
+// Supply the computed receipt hash only after comparing the entire approved replay.
+std::wstring ResolveDisclosureFollowup(const DisclosureFollowup& followup, const std::wstring& approval,
+    const std::wstring& receiptHash, const std::wstring* revision, bool& verified);
 
 // These are private local audit records. A caller must obtain exact operator
 // approval before recording intent, and record intent before invoking transport.
