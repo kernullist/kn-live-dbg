@@ -309,6 +309,85 @@ controller, key custody and preservation of the store. They cannot
 detect a dishonest signer, a rollback before sealing or a false label.
 [Recording checks and limits](VALIDATION.md#signed-local-broker-executions)
 
+## Compare two models in both orders
+
+Use a new [signed trial store](#record-signed-local-broker-executions).
+The two arms must pin different GGUF files and the same broker and
+worker. For independent scoring, [freeze the references](#freeze-references-for-a-mixed-cohort)
+first and use the resulting plan, sources and challenge. Set the same
+Python environment, controller pin and private paths as for signed
+trials. The following example starts with arm 1.
+
+```powershell
+$tool = 'tools/record-claim-cohort.py'
+$store = Join-Path $work 'controller'
+$snapshot = Join-Path $work 'trial.knclaims'
+$trust = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin, '--challenge', $challenge)
+$local = @('--store', $store)
+$sign = @('--signing-key', $signingKey)
+$roles = @('--worker-receipt', 'cpu', '--worker-receipt', 'cpu', '--cost-first-arm', '1', '--reverse-repeat')
+$registration = & $python -I -B $tool register @trust @local @sign @roles --plan $plan --sources $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Repeat registration unavailable' }
+$registration.registration_sha256
+$registration.repeat_order
+$registration.slots
+```
+
+Retain the approved registration digest separately. For each dispatch,
+[preview and approve the slot](#approve-a-single-registered-trial) with
+the matching model file. Include `--round 1` or `--round 2` on both
+`preview` and `run`. Check the case, arm, round, position, gaps and
+the exact approval digest each time. An admission closes earlier
+gaps and an interrupted admission remains occupied.
+
+| Question | Round 1 arms | Round 2 arms |
+| --- | --- | --- |
+| 1, 3, 5 and subsequent odd questions | 1 then 2 | 2 then 1 |
+| 2, 4, 6 and subsequent even questions | 2 then 1 | 1 then 2 |
+
+Complete both rounds for a question before starting the next.
+Choosing `--cost-first-arm 2` exchanges the two rows. The two
+`--worker-receipt` values must match. Two probe roles exercise the
+test fixture and earn no CPU execution credit.
+
+[Seal and retain the snapshot digest](#verify-a-signed-snapshot).
+The verifier uses the approved trust arguments and these pins.
+
+```powershell
+$check = @('--registration-sha256', $registrationPin, '--package', $snapshot, '--package-sha256', $snapshotPin)
+$report = & $python -I -B $tool replay @trust @check | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Repeat replay unavailable' }
+$report.replayed_cpu_choices
+$report.repeated.overall.arms
+$report.repeated.overall.paired_costs
+$report.rounds[0].costs.overall.arms
+$report.rounds[1].costs.overall.arms
+```
+
+`replay` uses the submitted labels. To use the independent labels,
+run `compare-claim-references.py adjudicate` with the frozen archive
+and the same snapshot. Its `repeated.reference` is
+`independent_reference`. See `round_scores` for each round and
+`repeated.by_family` for the grouped comparison. Keep the reports,
+costs and archives private.
+
+Read `both_receipts`, `same_choice`, `changed_choice` and
+`missing_pair` together. Two abstentions agree but earn no correct
+answer. `both_correct_known` uses all known labels as its denominator.
+`both_verified` includes all registered questions in its denominator.
+`all_claims_verified_twice` counts distinct originals. A missing
+measurement leaves the comparison incomplete even if the answer
+receipts survive.
+
+For each [dispatch metric](#measure-dispatch-costs), subtract arm 1
+from arm 2 within each round and average the two differences for the
+question. Only questions with all four costs and matching prompts
+enter `paired_costs.both_orders`. The mean and median across those
+questions use exact numerator and denominator strings. Both are null
+when no question qualifies. Review the individual rounds for spending
+on failures. Repeated questions share evidence and do not supply
+independent samples. See the [two-model observations](VALIDATION.md#repeated-model-comparisons).
+
 ## Measure dispatch costs
 
 Use this option with [worker receipts](#record-a-worker-decision)

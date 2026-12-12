@@ -4312,6 +4312,13 @@ an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-si
 on the reviewing system. The report identifies the broker separately
 from the worker and the supplied reference labels.
 
+For [two orders per question](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders),
+add `--reverse-repeat` to the cost registration with two arms sharing
+the same broker, worker and role. The models must differ. Specify
+`--round 1` or `--round 2` for every `preview` and `run`. Complete the
+reverse order on the same question before proceeding to the next.
+Use the mixed reference adjudicator for independent labels.
+
 For [dispatch accounting](BENCHMARK_CORPUS.md#measure-dispatch-costs)
 add `--cost-first-arm 1` or `--cost-first-arm 2` once to `register`
 with one worker receipt role per arm. A single arm requires 1.

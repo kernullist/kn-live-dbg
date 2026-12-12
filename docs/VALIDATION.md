@@ -7,6 +7,53 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Repeated model comparisons
+
+On 2026-12-13 KST, the development [two-order comparison](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and
+`cryptography` 50.0.2. The broker, CPU worker, test probe and first
+model used the [previously recorded hashes](#recorded-worker-decisions).
+The second model was [SmolLM2-360M-Instruct-Q4_K_M.gguf](https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/commit/ab928a97ee49f3a015f35194879f68211291d6ca),
+270,590,880 bytes. Its SHA-256 matched the [published digest](https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/blob/main/SmolLM2-360M-Instruct-Q4_K_M.gguf)
+`2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2`. Both models ran locally in the same worker build.
+
+The first attempt failed at sealing. The report repeated the package
+digest inside each round, so the live and sealed reports differed.
+An empty registration reproduced the failure. After moving the digest
+to the combined report, the empty registration sealed as incomplete
+and the full comparison ran again. Only the sealed rerun supplies
+the observations below.
+
+`tools/test-claim-repeat.py` ran with `--exe`, `--probe`, `--worker`,
+`--worker-sha256`, `--model`, `--second-model` and
+`--second-model-sha256`. All seven tests passed. The [mixed roster](#mixed-reference-comparisons)
+had six questions from three originals. Each question ran twice per
+arm with identical prompt bytes and reversed order. All 24 dispatches
+had distinct worker generations, replayed CPU choices and complete
+job accounting. The independent labels in question order were
+`AAABBB`. The submitted labels were all unknown.
+
+| Local model | Round 1 | Round 2 | Verified in both rounds | All questions verified twice per original |
+| --- | --- | --- | ---: | ---: |
+| SmolLM2 135M | `BABACA` | `BABACA` | 1/6 | 0/3 |
+| SmolLM2 360M | `ABBBBA` | `ABBBBA` | 3/6 | 1/3 |
+
+Across the six questions, the median of the two-order differences
+for 360M minus 135M was +1.8334536 s of broker elapsed time and
++178,716,672 bytes of peak job commit. The test recomputed all eleven
+metrics from the signed observations. The job includes controller and
+console work. Host load and caches were uncontrolled. Other validation
+work overlapped part of the run. These observations cannot establish
+a general accuracy or speed ranking.
+
+The controls covered abstention, interruption, a skipped slot, a lost
+response, stale approval, altered history, overlapping windows and a
+missing peak measurement. An additional 64-question missing-input
+fixture retained 256 slots with zero observed workers and undefined
+known-label accuracy. The tests replayed after removal of the signing
+key and trial store. This remains a local controller observation with
+the [existing trust limits](ARCHITECTURE.md#within-question-model-comparisons).
+
 ## Signed dispatch costs
 
 On 2026-12-13 KST, the development [accounting option](BENCHMARK_CORPUS.md#measure-dispatch-costs)
@@ -44,9 +91,9 @@ choices were `BABACA`. No CPU versus probe difference was reported.
 
 These measurements include controller work and console hosts inside
 the job. They do not establish physical disk traffic, resident memory,
-game latency or system-wide overhead. Only one real model ran. A
-comparison of two CPU models and repeated runs under controlled host
-load remain open.
+game latency or system-wide overhead. This run used one real model.
+See the [subsequent two-model run](#repeated-model-comparisons).
+Repeated runs under controlled host load remain open.
 
 ## Recorded worker decisions
 

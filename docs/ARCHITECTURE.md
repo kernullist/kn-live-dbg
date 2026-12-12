@@ -1231,6 +1231,35 @@ the controller's account and signing key. A locally writable store
 cannot prove its own continuity against rollback by its owner.
 [Validation](VALIDATION.md#signed-local-broker-executions)
 
+### Within-question model comparisons
+
+The [repeat option](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders)
+uses registration and offer v4. It fixes two different model digests,
+the same broker and worker digests, matching worker roles and a
+two-round order. Each question has four separate admissions, with one
+approval per invocation. The signed order contains the round and a
+position across the whole registration. The prefix commits to the
+previous digest, case, round, arm and entire slot in dispatch order.
+The second round reverses the first for that question before the next
+question begins.
+
+The package keeps both rounds in round, case and arm order. A 32 KiB
+limit per admission or return accommodates 256 slots within the same
+34 MiB package limit. Replay shares a process generation set across
+both rounds and checks the monotonic windows again in global order.
+It reconstructs the two cost reports and a combined execution report
+v2. The mixed reference reader also emits report v2 for this mode.
+Single-family adjudicators reject repeated packages. Older registration
+formats keep their original layout and scoring.
+
+A question contributes at most once to repeat agreement or repeated
+correctness. The same choice can include two abstentions. Repeated
+verification requires both choices to match a known label and both
+assessments to verify it. Source-level credit requires success on every
+registered question for that source. Cost comparison requires four
+complete measurements with matching prompt digests. Failed calls still
+contribute to observed spending in the individual rounds.
+
 ### Ordered dispatch accounting
 
 The [cost option](BENCHMARK_CORPUS.md#measure-dispatch-costs) selects

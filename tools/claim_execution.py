@@ -4,6 +4,7 @@ import re
 
 import claim_cohort as cohort
 import claim_costs as costs
+import claim_repeat as repeat
 import claim_worker as worker
 from owned_module_benchmark import check, decimal, encoded, fields, identity, sha, uint
 from saved_etl_comparison import digest
@@ -12,6 +13,7 @@ FAMILY = "kn.claim_execution"
 REGISTRATION = FAMILY + "_registration.v1"
 WORKER_REGISTRATION = FAMILY + "_registration.v2"
 COST_REGISTRATION = FAMILY + "_registration.v3"
+REPEAT_REGISTRATION = FAMILY + "_registration.v4"
 ADMISSION = FAMILY + "_admission.v1"
 RETURN = FAMILY + "_return.v1"
 COST_RETURN = FAMILY + "_return.v2"
@@ -67,11 +69,17 @@ class Registration:
         self.envelope = envelope
         self.controller = args.controller_sha256
         schema = envelope["schema"]
-        check(schema in (REGISTRATION, WORKER_REGISTRATION, COST_REGISTRATION), "unexpected registration")
+        check(schema in (REGISTRATION, WORKER_REGISTRATION, COST_REGISTRATION, REPEAT_REGISTRATION),
+              "unexpected registration")
         witnessed = schema != REGISTRATION
+        measured = schema in (COST_REGISTRATION, REPEAT_REGISTRATION)
+        self.repeated = schema == REPEAT_REGISTRATION
+        self.rounds = (1, 2) if self.repeated else (1,)
+        # Reserve space for every slot in the existing bounded package.
+        self.slot_limit = SLOT_LIMIT // len(self.rounds)
         body = verify(envelope, schema, self.controller)
         fields(body, "scope challenge plan_base64 originals" + (" worker_receipts" if witnessed else "") +
-               (" cost_plan" if schema == COST_REGISTRATION else ""), "registration")
+               (" cost_plan" if measured else "") + (" repeat_order" if self.repeated else ""), "registration")
         scope = body["scope"]
         fields(scope, "store_sha256 principal_sha256 encrypted", "store")
         digest(scope["store_sha256"])
@@ -85,8 +93,11 @@ class Registration:
         if witnessed:
             worker.validate_roles(self.arms, self.workers)
         self.cost_plan = body.get("cost_plan")
-        if schema == COST_REGISTRATION:
+        if measured:
             costs.validate(self.cost_plan, self.arms)
+        if self.repeated:
+            check(body["repeat_order"] == repeat.ORDER, "unknown repeat order")
+            repeat.validate(self.arms, self.workers)
         expected = {c["source_sha256"]: c["family"] for c in self.cases}
         originals = body["originals"]
         check(type(originals) is dict and originals.keys() == expected.keys(), "original roster changed")
@@ -112,6 +123,10 @@ class Registration:
             for j in range(1, len(self.arms) + 1):
                 yield i, j
 
+    def slot_name(self, r, i, j):
+        check(r in self.rounds, "invalid round")
+        return f"{i}-{j}-r{r}" if self.repeated else f"{i}-{j}"
+
     def offer(self, i, j, artifacts, step=None):
         case = self.cases[i-1]
         pin = case["source_sha256"]
@@ -127,7 +142,7 @@ class Registration:
             offer.update(schema=FAMILY + "_offer.v2", worker_receipt=self.workers[j-1])
         if self.cost_plan:
             check(step is not None, "missing dispatch order")
-            offer.update(schema=FAMILY + "_offer.v3", order=step)
+            offer.update(schema=FAMILY + ("_offer.v4" if self.repeated else "_offer.v3"), order=step)
         return dict(offer=offer, approval_sha256=sha(encoded(offer))), None
 
     def replay_admission(self, i, j, envelope, step=None):
@@ -187,10 +202,25 @@ class Registration:
         return proof, assessment
 
     def replay(self, slots, package_pin=None):
-        check(type(slots) is list and len(slots) == len(self.cases) * len(self.arms), "missing trial slots")
+        count = len(self.cases) * len(self.arms)
+        check(type(slots) is list and len(slots) == count * len(self.rounds), "missing trial slots")
+        steps = costs.schedule(self, slots)[0] if self.cost_plan else {1: {}}
+        generations = set()
+        if not self.repeated:
+            return self.replay_round(slots, package_pin, steps[1], generations, 1)
+        rounds = []
+        for r in self.rounds:
+            rows = slots[(r-1)*count:r*count]
+            report, _ = self.replay_round(rows, None, steps[r], generations, r)
+            # Only the combined report represents the single sealed package.
+            del report["package_sha256"]
+            report.update(schema=FAMILY + "_round.v1", round=r)
+            rounds.append(report)
+        return repeat.combine(rounds, package_pin)
+
+    def replay_round(self, slots, package_pin, steps, generations, r):
         records = {key + ".source": value for key, value in self.originals.items()}
-        steps = costs.schedule(self, slots)[0] if self.cost_plan else {}
-        proofs, generations = [], set()
+        proofs = []
         for (i, j), row in zip(self.slots(), slots, strict=True):
             fields(row, "admission returned", "trial slot")
             admission, returned = row["admission"], row["returned"]
@@ -199,14 +229,14 @@ class Registration:
                 check(returned is None, "return without admission")
                 proof = dict(state="not_recorded", broker_confirmed=False)
             else:
-                check(len(encoded(admission)) <= SLOT_LIMIT, "admission too large")
+                check(len(encoded(admission)) <= self.slot_limit, "admission too large")
                 review = self.replay_admission(i, j, admission, steps.get((i, j)))
                 preview = encoded(review)
                 pin = sha(encoded(admission))
                 if returned is None:
                     proof = dict(state="unknown", admission_sha256=pin, broker_confirmed=False)
                 else:
-                    check(len(encoded(returned)) <= SLOT_LIMIT, "return too large")
+                    check(len(encoded(returned)) <= self.slot_limit, "return too large")
                     proof, assessment = self.check_return(i, j, review, pin, returned, generations)
                     if assessment is not None:
                         result = encoded(assessment)
@@ -237,7 +267,8 @@ class Registration:
             for j, score in enumerate(report["scores"]):
                 score.update(**worker.coverage(trials[j::len(self.arms)], cohort.fraction))
         if self.cost_plan:
-            report["costs"] = costs.report(self.cost_plan, self.workers, report["questions"], steps)
+            plan = self.cost_plan if r == 1 else dict(self.cost_plan, first_arm=3-self.cost_plan["first_arm"])
+            report["costs"] = costs.report(plan, self.workers, report["questions"], steps)
             if not report["costs"]["complete"]:
                 report["complete"], status = False, 1
         return report, status
@@ -284,16 +315,17 @@ def check_process(process, generations):
     return matched, raw if state == "exited" and code == 0 and len(raw) <= 4096 else None
 
 
-def replay_with_originals(raw, args):
+def replay_with_originals(raw, args, *, allow_repeat=False):
     """Expose the frozen inputs only after replaying their signed trial roster."""
     envelope = decode(raw, PACKAGE_LIMIT)
     body = verify(envelope, PACKAGE, args.controller_sha256)
     fields(body, "registration trials", "snapshot")
     registration = Registration(body["registration"], args)
+    check(allow_repeat or not registration.repeated, "use mixed adjudication for repeated trials")
     report, status = registration.replay(body["trials"], sha(raw))
     return registration, report, status
 
 
-def replay_package(raw, args):
-    _, report, status = replay_with_originals(raw, args)
+def replay_package(raw, args, *, allow_repeat=False):
+    _, report, status = replay_with_originals(raw, args, allow_repeat=allow_repeat)
     return report, status

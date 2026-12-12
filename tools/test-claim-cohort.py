@@ -102,14 +102,22 @@ class ClaimCohort(unittest.TestCase):
         shutil.copyfile(self.args.exe, self.exe)
         shutil.copyfile(self.args.probe, self.worker)
 
+    def model_file(self, label):
+        if label == "real":
+            return self.args.model
+        if label == "second":
+            return self.args.second_model
+        return self.batch / (label + ".gguf")
+
     def register(self, labels, indices):
         self.labels = labels
         self.plan = dict(schema="kn.claim_cohort_plan.v1", arms=[], cases=[])
         for label in labels:
-            if label == "real":
+            if label in ("real", "second"):
                 self.assertEqual(pin(self.args.worker), self.args.worker_sha256)
-                self.assertEqual(pin(self.args.model), MODEL)
-                model_pin, worker_pin = MODEL, self.args.worker_sha256
+                model_pin = MODEL if label == "real" else self.args.second_model_sha256
+                self.assertEqual(pin(self.model_file(label)), model_pin)
+                worker_pin = self.args.worker_sha256
             else:
                 path = self.batch / (label + ".gguf")
                 path.write_bytes(b"GGUF" + label.encode("ascii"))
@@ -131,13 +139,12 @@ class ClaimCohort(unittest.TestCase):
         label = self.labels[j-1]
         family = case["family"]
         source = self.records / (case["source_sha256"] + ".source")
-        if label == "real":
+        model = self.model_file(label)
+        if label in ("real", "second"):
             shutil.copyfile(self.args.worker, self.worker)
-            model = self.args.model
         else:
             if pin(self.worker) != arm["worker_sha256"]:
                 shutil.copyfile(self.args.probe, self.worker)
-            model = self.batch / (label + ".gguf")
         tool = HERE / f"propose-{family}-claim.py"
         options = ["--exe", self.exe, "--model", model, "--claim", case["claim"],
                    "--capture" if family == "wct" else "--journal", source, "--sha256", case["source_sha256"]]

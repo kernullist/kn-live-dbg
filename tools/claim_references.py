@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import claim_cohort as cohort
 import claim_execution as proof
+import claim_repeat as repeat
 import io_claim_references as directory
 import mutex_wait_evidence as mutex
 import wait_claim_references as owner
@@ -222,20 +223,32 @@ def adjudicate(report, originals, registration, execution):
             state = "matched"
         source["registration"] = state
     questions = report["questions"]
-    for q, row in zip(questions, execution["questions"], strict=True):
-        check(all(q[k] == row[k] for k in ("case", "family", "claim", "selection", "source_sha256")),
-              "different registered question")
-    overall, matches = score(questions, execution)
-    for q, values in zip(questions, matches, strict=True):
-        q["matches_independent"] = values
-    groups = {}
-    for family in METHODS:
-        subset = [q for q in questions if q["family"] == family]
-        if subset:
-            groups[family] = score(subset, execution)[0]
+    report["execution"] = execution
+    if registration.repeated:
+        rounds = execution["rounds"]
+        report.update(schema=FAMILY + "_report.v2", repeated=repeat.comparison(rounds, questions, "independent_reference"))
+        scores = []
+        for r in rounds:
+            overall, matches = score(questions, r)
+            scores.append(overall)
+            for q, values in zip(questions, matches, strict=True):
+                q.setdefault("matches_independent_by_round", []).append(values)
+        report["round_scores"] = scores
+    else:
+        for q, row in zip(questions, execution["questions"], strict=True):
+            check(all(q[k] == row[k] for k in ("case", "family", "claim", "selection", "source_sha256")),
+                  "different registered question")
+        overall, matches = score(questions, execution)
+        for q, values in zip(questions, matches, strict=True):
+            q["matches_independent"] = values
+        groups = {}
+        for family in METHODS:
+            subset = [q for q in questions if q["family"] == family]
+            if subset:
+                groups[family] = score(subset, execution)[0]
+        report.update(overall=overall, by_family=groups)
     matched = sum(s["registration"] == "matched" for s in report["sources"])
     all_matched = matched == len(report["sources"])
-    report.update(execution=execution, overall=overall, by_family=groups,
-                  registered_source_matches=cohort.fraction(matched, len(report["sources"])),
+    report.update(registered_source_matches=cohort.fraction(matched, len(report["sources"])),
                   complete=report["reference_complete"] and all_matched and execution["complete"]
                   and execution["execution_authenticated"])

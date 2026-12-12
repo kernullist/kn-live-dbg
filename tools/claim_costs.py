@@ -22,24 +22,31 @@ def validate(plan, arms):
 
 
 def schedule(registration, slots):
-    """Chain all earlier slots in dispatch order, including holes and lost replies."""
+    """Storage is round-major. Chain the actual dispatch order, including holes and lost replies."""
     arms = len(registration.arms)
     previous = registration.pin
-    steps = {}
-    occupied = skipped = lost = 0
+    steps = {r: {} for r in registration.rounds}
+    position = occupied = skipped = lost = 0
     for i in range(1, len(registration.cases) + 1):
-        first = (registration.cost_plan["first_arm"] + i - 2) % arms
-        for index in range(arms):
-            j = (first + index) % arms + 1
-            row = slots[(i-1)*arms + j-1]
-            position = len(steps) + 1
-            steps[i, j] = dict(position=position, prefix_sha256=previous, skipped=skipped, lost=lost)
-            previous = sha(encoded([previous, i, j, row]))
-            if row["admission"] is None:
-                skipped += 1
-            else:
-                occupied = position
-                lost += row["returned"] is None
+        for r in registration.rounds:
+            first = (registration.cost_plan["first_arm"] + i + r - 3) % arms
+            offset = ((r-1)*len(registration.cases) + i-1)*arms
+            for index in range(arms):
+                j = (first + index) % arms + 1
+                row = slots[offset + j-1]
+                position += 1
+                step = dict(position=position, prefix_sha256=previous, skipped=skipped, lost=lost)
+                steps[r][i, j] = step
+                if len(registration.rounds) == 2:
+                    step["round"] = r
+                    previous = sha(encoded([previous, i, r, j, row]))
+                else:
+                    previous = sha(encoded([previous, i, j, row]))
+                if row["admission"] is None:
+                    skipped += 1
+                else:
+                    occupied = position
+                    lost += row["returned"] is None
     return steps, occupied
 
 

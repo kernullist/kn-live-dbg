@@ -121,7 +121,7 @@ def execute(stack):
         package = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(package) == args.package_sha256, "different snapshot")
         try:
-            registration, execution, _ = proof.replay_with_originals(package, args)
+            registration, execution, _ = proof.replay_with_originals(package, args, allow_repeat=True)
         except ImportError:
             raise ValueError("signed verification unavailable") from None
         references.adjudicate(report, originals, registration, execution)

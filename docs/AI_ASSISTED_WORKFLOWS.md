@@ -444,6 +444,12 @@ After a lost reply, use `status` to inspect the slot. An admission
 without a signed return is an unknown outcome and stays in the
 denominator.
 
+To check whether a model gives the same answer in both positions,
+[repeat each question in reverse order](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders).
+The models share a broker, worker and frozen prompt. Review each of
+the four offers separately. Check repeated correctness against frozen
+references and read the cost coverage alongside the answer counts.
+
 For a local resource comparison, [register the starting arm](BENCHMARK_CORPUS.md#measure-dispatch-costs).
 Review the position and any skipped or lost work before each approval.
 Use the accounting coverage next to the answer scores. A timeout can

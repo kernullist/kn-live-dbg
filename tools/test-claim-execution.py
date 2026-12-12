@@ -150,10 +150,10 @@ class Recorded(unittest.TestCase):
 
     def target(self, i=1, j=1):
         label = self.f.labels[j-1]
-        worker = self.args.worker if label == "real" else self.args.probe
+        worker = self.args.worker if label in ("real", "second") else self.args.probe
         if pin(self.f.worker) != pin(worker):
             shutil.copyfile(worker, self.f.worker)
-        model = self.args.model if label == "real" else self.f.batch / (label + ".gguf")
+        model = self.f.model_file(label)
         return [*self.folder, *self.reg, "--case", str(i), "--arm", str(j), "--exe", self.f.exe, "--model", model]
 
     def approval(self, i=1, j=1):
@@ -191,13 +191,18 @@ class Recorded(unittest.TestCase):
                 original = base64.b64decode(item["original_base64"], validate=True)
                 self.assertEqual(sha(original), digest)
                 self.assertIn(original, self.raw.values())
+        count = len(self.f.plan["cases"]) * len(self.f.labels)
+        repeats = body["registration"]["schema"] == "kn.claim_execution_registration.v4"
+        self.assertEqual(len(body["trials"]), count * (2 if repeats else 1))
         for index, row in enumerate(body["trials"]):
-            i, j = divmod(index, len(self.f.labels))
+            r, slot = divmod(index, count)
+            i, j = divmod(slot, len(self.f.labels))
+            suffix = f"-r{r+1}" if repeats else ""
             for name, entry in row.items():
                 if entry is None:
                     continue
                 self.verify(entry)
-                self.assertEqual((self.store / f"{i+1}-{j+1}.{name}.knclaims").read_bytes(), encoded(entry))
+                self.assertEqual((self.store / f"{i+1}-{j+1}{suffix}.{name}.knclaims").read_bytes(), encoded(entry))
                 if name == "returned":
                     self.assertEqual(entry["body"]["admission_sha256"], sha(encoded(row["admission"])))
         self.invoke("seal", *args, code=2)

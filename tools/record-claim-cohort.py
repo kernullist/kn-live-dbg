@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
 import claim_costs as costs
 import claim_execution as proof
+import claim_repeat as repeat
 import claim_worker as worker
 import reviewed_claim_model as model
 from owned_module_benchmark import check, encoded, sha
@@ -59,9 +60,15 @@ def arguments():
                              help="require a worker receipt for every trial, repeat once per arm in plan order")
             sub.add_argument("--cost-first-arm", action="append", choices=("1", "2"),
                              help="measure dispatch jobs in alternating arm order, requires worker receipts")
+            sub.add_argument("--reverse-repeat", action="count", default=0,
+                             help="measure both model orders per question, requires --cost-first-arm and two arms")
+        if name in ("preview", "run"):
+            sub.add_argument("--round", action="append", choices=("1", "2"),
+                             help="required only with --reverse-repeat, 2 reverses the first round")
     args = parser.parse_args()
+    check(getattr(args, "reverse_repeat", 0) <= 1, "duplicate repeat option")
     for key, values in vars(args).items():
-        if key in ("action", "worker_receipt") or values is None:
+        if key in ("action", "worker_receipt", "reverse_repeat") or values is None:
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -107,16 +114,17 @@ class Store:
 
     def trials(self, registration):
         rows = []
-        for i, j in registration.slots():
+        names = (registration.slot_name(r, i, j) for r in registration.rounds for i, j in registration.slots())
+        for name in names:
             row = {}
             for phase in ("admission", "returned"):
-                path = self.path(f"{i}-{j}.{phase}")
+                path = self.path(f"{name}.{phase}")
                 try:
                     path.lstat()
                 except FileNotFoundError:
                     row[phase] = None
                 else:
-                    row[phase] = self.read(path, proof.SLOT_LIMIT)
+                    row[phase] = self.read(path, registration.slot_limit)
             rows.append(row)
         return rows
 
@@ -151,6 +159,9 @@ def register(inputs, args, key, key_file):
         check(args.worker_receipt, "costs require worker receipts")
         cost_plan = dict(first_arm=int(args.cost_first_arm), environment=environment(args.challenge))
         costs.validate(cost_plan, plan["arms"])
+    if args.reverse_repeat:
+        check(args.cost_first_arm, "repetition requires dispatch accounting")
+        repeat.validate(plan["arms"], args.worker_receipt)
     store = Store(inputs, args)
     body = dict(scope=store.scope, challenge=args.challenge, plan_base64=base64.b64encode(plan_raw).decode("ascii"),
                 originals=originals)
@@ -160,6 +171,9 @@ def register(inputs, args, key, key_file):
     if args.cost_first_arm:
         body.update(cost_plan=cost_plan)
         schema = proof.COST_REGISTRATION
+    if args.reverse_repeat:
+        body.update(repeat_order=repeat.ORDER)
+        schema = proof.REPEAT_REGISTRATION
     envelope = proof.signed(key, schema, body)
     registration = proof.Registration(envelope, args, store.scope)
     store.publish(store.path("registration"), envelope, proof.REGISTER_LIMIT)
@@ -170,6 +184,8 @@ def register(inputs, args, key, key_file):
         result.update(worker_receipts=args.worker_receipt)
     if args.cost_first_arm:
         result.update(cost_plan=cost_plan)
+    if args.reverse_repeat:
+        result.update(repeat_order=repeat.ORDER, slots=4*len(plan["cases"]))
     return result, int(bool(missing))
 
 
@@ -185,8 +201,11 @@ def trial(store, registration, args, key):
     i = model.number(args.case, len(registration.cases), 2)
     j = model.number(args.arm, len(registration.arms), 1)
     check(i and j, "invalid trial number")
-    admitted = store.path(f"{i}-{j}.admission")
-    returned = store.path(f"{i}-{j}.returned")
+    check(registration.repeated == (args.round is not None), "wrong round selection")
+    r = int(args.round or 1)
+    name = registration.slot_name(r, i, j)
+    admitted = store.path(name + ".admission")
+    returned = store.path(name + ".returned")
     check(available(admitted) and available(returned), "already reserved")
     inputs = store.inputs
     step = None
@@ -196,7 +215,7 @@ def trial(store, registration, args, key):
         slots = store.trials(registration)
         registration.replay(slots)
         steps, occupied = costs.schedule(registration, slots)
-        step = steps[i, j]
+        step = steps[r][i, j]
         check(step["position"] > occupied, "cannot backfill earlier slots")
     artifacts = inputs.artifacts(SimpleNamespace(exe=args.exe, model=args.model, **registration.arms[j-1]))
     approval, reason = registration.offer(i, j, artifacts, step)
@@ -207,7 +226,7 @@ def trial(store, registration, args, key):
     check(args.approve == approval["approval_sha256"], "different offer")
     admission = proof.signed(key, proof.ADMISSION, approval)
     review = registration.replay_admission(i, j, admission, step)
-    admission_pin = sha(store.publish(admitted, admission, proof.SLOT_LIMIT))
+    admission_pin = sha(store.publish(admitted, admission, registration.slot_limit))
     # From this point even a lost reply leaves the slot occupied.
     process = {}
     measurement = {} if registration.cost_plan else None
@@ -225,7 +244,7 @@ def trial(store, registration, args, key):
         body.update(cost=measurement)
     receipt = proof.signed(key, proof.COST_RETURN if registration.cost_plan else proof.RETURN, body)
     execution, assessment = registration.check_return(i, j, review, admission_pin, receipt, set())
-    store.publish(returned, receipt, proof.SLOT_LIMIT)
+    store.publish(returned, receipt, registration.slot_limit)
     verified = assessment is not None and assessment["model_claims_verified"]
     if registration.cost_plan:
         execution.update(order=step)
@@ -245,7 +264,7 @@ def execute(stack):
     if args.action == "replay":
         raw = cohort.read_file(inputs, local_path(args.package), proof.PACKAGE_LIMIT)
         check(sha(raw) == args.package_sha256, "package digest mismatch")
-        return proof.replay_package(raw, args)
+        return proof.replay_package(raw, args, allow_repeat=True)
     if args.action == "seal":
         path = local_path(args.package)
         inputs.files.parents(stack, path.parent, inputs.held)
@@ -270,7 +289,7 @@ def execute(stack):
     check(not any(store.root.samefile(parent) for parent in path.parents), "output inside trial store")
     package = proof.signed(key, proof.PACKAGE, dict(registration=envelope, trials=trials))
     data = encoded(package)
-    replay, replay_status = proof.replay_package(data, args)
+    replay, replay_status = proof.replay_package(data, args, allow_repeat=True)
     check(replay == dict(report, package_sha256=sha(data)) and replay_status == status, "snapshot mismatch")
     store.publish(path, package, proof.PACKAGE_LIMIT)
     return replay, status
