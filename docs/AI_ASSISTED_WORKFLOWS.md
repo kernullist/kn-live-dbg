@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [CPU activity during Ready time](COMMAND_REFERENCE.md#measure-cpu-activity-during-ready-time),
+identify the actor, the next dispatch CPU, the selected window and
+both switch endpoints. Report idle residency, other scheduled
+threads and unresolved time. Explain which intervals contradict
+continuous residency by a nonidle thread. If interrupt data is
+available, give the overlap within each category. A matching PID
+is a comparison of recorded numbers. Leave process identity, CPU
+eligibility, queue position and cause open without separate evidence.
+
 For [interrupts during scheduler waits](COMMAND_REFERENCE.md#measure-interrupts-during-scheduler-waits),
 report the later dispatch CPU for each thread separately from the
 processor that recorded ReadyThread. A DPC flag at ReadyThread does

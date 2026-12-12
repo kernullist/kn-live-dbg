@@ -7,6 +7,47 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Scheduled contexts during Ready time
+
+On 2026-12-13 KST the Windows x64 development reader replayed the
+[TaskbarLatency example](COMMAND_REFERENCE.md#measure-cpu-activity-during-ready-time)
+with ten thread selections. The [regression](../tools/test-scheduler-dispatch.py)
+compared the [TDH reader](../tools/etl-hard-fault-oracle.cpp) and
+[TraceEvent](../tools/TraceEventSwitchTest/TraceEventSwitchTest.cs)
+on 62,025 switches. It reconstructed each processor's timeline and
+checked the selected SDK slices, thread lifetimes, Ready intervals and
+intersections with recorded interrupts.
+
+The QPC rate was 10 MHz. Wall ticks count shared time with at least
+one side Ready. The last four columns are actor ticks. If both sides
+were Ready for one tick, each contributes one actor tick. The selections
+reuse parts of one trace.
+
+| Left PID/TID | Right PID/TID | Wall ticks | Parts | Idle | Matching PID | Other PID | Unresolved |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8384/41796 | 10784/8828 | 668 | 3 | 668 | 0 | 0 | 0 |
+| 88/8932 | 88/33228 | 7,410 | 55 | 4,229 | 65 | 3,438 | 0 |
+| 4556/7988 | 10784/8828 | 7,962 | 19 | 7,962 | 0 | 0 | 0 |
+| 14980/14984 | 5800/6656 | 24,779 | 57 | 24,779 | 0 | 0 | 0 |
+| 10784/8828 | 39424/34248 | 3,495 | 37 | 6,213 | 0 | 0 | 0 |
+| 4556/7992 | 10784/8828 | 10,628 | 30 | 9,670 | 0 | 958 | 0 |
+| 8940/9056 | 10784/8828 | 2,889 | 8 | 2,889 | 0 | 0 | 0 |
+| 880/17544 | 10784/8828 | 861 | 2 | 861 | 0 | 0 | 0 |
+| 20068/39452 | 10784/8828 | 260,817 | 1,033 | 257,213 | 37 | 2,863 | 704 |
+| 29208/32900 | 10784/8828 | 215,751 | 1,688 | 210,711 | 1,694 | 3,346 | 0 |
+
+The 29 batches covered 2,733 Ready episodes. The 2,932 parts
+intersected 57 recorded interrupt fragments counted per part and
+side. In the fifth selection, all 3,422 Ready ticks of thread 8828
+coincided with idle residency on its subsequent processors. DPCs
+accounted for 1,152 of those ticks. In the ninth selection, a missing
+lifetime bracket left 704 ticks unattributed and the report partial.
+
+The observations establish scheduled residency on this trace. They
+cannot determine whether the target could have run on that CPU sooner,
+or attribute delay to the recorded thread. These results cover current
+main and do not describe v0.0.36.
+
 ## Interrupts during scheduler waits
 
 On 2026-12-13 KST the Windows x64 development reader replayed the

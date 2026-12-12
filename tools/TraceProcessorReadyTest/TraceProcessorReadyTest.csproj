@@ -19,6 +19,7 @@
     <Compile Include="TraceProcessorReadyTest.cs" />
     <Compile Include="InterruptWindow.cs" />
     <Compile Include="InterruptRows.cs" />
+    <Compile Include="DispatchSlices.cs" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Web.Extensions" />

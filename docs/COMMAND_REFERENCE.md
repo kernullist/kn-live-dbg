@@ -4461,6 +4461,57 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Measure CPU activity during Ready time
+
+Use the original TaskbarLatency ETL and the trusted reader and CPU
+adapter paths from the [phase example](#separate-simultaneous-waiting-and-ready-phases).
+Build the CPU adapter from current sources for the dispatch query.
+This example follows two threads in the same recorded PID and
+looks up a tick during the right thread's Ready interval.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'dispatch.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--dispatch-activity', '--at-qpc', '6024526461123')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the CPU adapter version' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$dispatch = $report.scheduler_dispatch
+$dispatch.totals.actors[1].by_context_ticks
+$part = $dispatch.parts[$dispatch.point.dispatch_parts[1]]
+$query = $dispatch.queries[$part.dispatch_batch]
+$query.projection.pairs[$part.dispatch_pair]
+$query.correspondence.links[$part.dispatch_pair]
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+Within the shared windows, at least one thread was Ready for 7,410
+ticks. The right thread was Ready for 7,172 ticks. Its subsequent
+dispatch processor had the idle thread scheduled for 3,700 ticks,
+a thread with another PID for 3,407 and one with PID 88 for 65.
+The selected point starts that last interval in phase window 100.
+
+`--dispatch-activity` requires `--phases` and `--traceprocessor`.
+Use `--dispatch-batches N` to limit queries of up to 128 Ready
+episodes each. The default is 32 batches and the range is 1 to 512.
+Add [`--interrupts`](#measure-interrupts-during-scheduler-waits) to
+separate recorded DPC and ISR ticks in each scheduled context.
+Without this option the interrupt breakdown is null.
+
+The v6 report uses zero-based indexes for actors, phase windows,
+parts, batches and switch pairs. SDK rows and filtered event ordinals
+are one-based. A missing lifetime can leave unresolved ticks and a
+partial report. If the schedule itself cannot be verified, totals are
+null. Exit 1 covers partial reports and replay mismatches. Exit 2
+covers invalid inputs and output conflicts. Keep both files private.
+[Evidence rules](ARCHITECTURE.md#scheduled-contexts-during-ready-time) ·
+[Recorded results](VALIDATION.md#scheduled-contexts-during-ready-time)
+
 ### Measure interrupts during scheduler waits
 
 Use the original TaskbarLatency ETL and the reader and CPU adapter

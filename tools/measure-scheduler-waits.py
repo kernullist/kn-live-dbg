@@ -158,6 +158,10 @@ def main():
                    help="compare DPC/ISR activity on the next dispatch processors with --phases and --traceprocessor")
     p.add_argument("--interrupt-pages", action=Once, type=int,
                    help="maximum queries of 2048 interrupt activities each (1 to 32, default 8)")
+    p.add_argument("--dispatch-activity", action="store_true",
+                   help="measure scheduled contexts on the next dispatch CPU during Ready with --phases and --traceprocessor")
+    p.add_argument("--dispatch-batches", action=Once, type=int,
+                   help="maximum queries of 128 Ready episodes each (1 to 512, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
@@ -167,6 +171,9 @@ def main():
     check(args.fault_limit is None or (args.hard_faults and 1 <= args.fault_limit <= 256), "invalid fault limit")
     check(not args.interrupts or (args.phases and args.traceprocessor), "interrupts require --phases and --traceprocessor")
     check(args.interrupt_pages is None or (args.interrupts and 1 <= args.interrupt_pages <= 32), "invalid interrupt page limit")
+    check(not args.dispatch_activity or (args.phases and args.traceprocessor), "dispatch requires --phases and --traceprocessor")
+    check(args.dispatch_batches is None or (args.dispatch_activity and 1 <= args.dispatch_batches <= 512),
+          "invalid dispatch query budget")
     check(args.available_below_bytes is None or (args.memory and decimal(args.available_below_bytes) > 0),
           "positive byte threshold and --memory required")
     check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
@@ -267,6 +274,11 @@ def main():
                 interrupts = scheduler_interrupts.measure(report, runtime, etl, private, files, args.interrupt_pages or 8)
                 report.update(schema="kn.scheduler_wait_overlap.v5", scheduler_interrupts=interrupts)
                 partial |= interrupts["status"] == "partial"
+            if args.dispatch_activity:
+                import scheduler_dispatch
+                dispatch = scheduler_dispatch.measure(report, runtime, etl, private, files, args.dispatch_batches or 32)
+                report.update(schema="kn.scheduler_wait_overlap.v6", scheduler_dispatch=dispatch)
+                partial |= dispatch["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -285,6 +297,9 @@ def main():
             if args.interrupts:
                 count = len(interrupts["spans"]) if interrupts["totals"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v5", interrupt_spans=count)
+            if args.dispatch_activity:
+                count = len(dispatch["parts"]) if dispatch["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v6", dispatch_parts=count)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

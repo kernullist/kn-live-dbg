@@ -2998,6 +2998,49 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Scheduled contexts during Ready time
+
+The [dispatch comparison](COMMAND_REFERENCE.md#measure-cpu-activity-during-ready-time)
+uses the subsequent switch-in processor for each side of a shared
+[phase window](#overlapping-scheduler-phases) where that side is
+Ready. A window can count for either or both actors. Each distinct
+episode requests the full interval from ReadyThread to dispatch.
+The [CPU adapter](../tools/TraceProcessorReadyTest/DispatchSlices.cs)
+selects adjacent CSwitch events on that processor and independently
+selects rows from `ICpuSchedulingDataSource.CpuTimeSlices`.
+
+Each batch covers up to 128 ranges with a limit of 768 switch
+pairs, 768 CPU slices and 1,536 selected lifetime rows. The reader
+accepts 64-bit classic Thread v3 lifetime records and processor-indexed
+CSwitch v2 through v5. It keeps the raw switch ordinal, its position
+on the CPU and its sequence among switches and thread boundaries.
+The SDK table has a separate row order. All queries share a pinned
+ETL, one logger, a QPC rate, table sizes and the verified adapter.
+Loss, incomplete coverage, inconsistent rows or a query cutoff
+withhold the comparison.
+
+The [reader](../tools/scheduler_dispatch_reader.py) requires contiguous
+pairs ending exactly at the selected target's switch-in. It joins a
+CPU slice by processor and both raw timestamps and checks both TIDs.
+For a nonidle context, adjacent thread boundaries must bracket the
+whole slice, agree with the thread and process IDs and match any
+explicit creation and exit times. Missing owner evidence leaves
+those ticks unresolved. A conflicting lifetime prevents a match.
+PID equality compares recorded values across the bracketed threads.
+It cannot establish a shared process generation by itself.
+
+The [measurement](../tools/scheduler_dispatch.py) clips each pair
+to the actor's actual Ready portion of the window. It reports elapsed
+wall time once and residency separately for each actor. Where
+[interrupt data](#interrupts-during-paired-scheduler-waits) is
+available, DPC, ISR and remaining ticks partition each residency
+category. The result has at most 65,536 parts and 131,072 interrupt
+intersections. Idle residency can include interrupt processing.
+Ticks outside recorded fragments can include unobserved activity.
+Which processors the thread could use and where it stood in the
+dispatch queue require additional evidence.
+[Independent comparison](VALIDATION.md#scheduled-contexts-during-ready-time)
+
 ### Interrupts during paired scheduler waits
 
 The [interrupt comparison](COMMAND_REFERENCE.md#measure-interrupts-during-scheduler-waits)

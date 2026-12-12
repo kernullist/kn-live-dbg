@@ -51,6 +51,7 @@ internal static class ReadyRows
         if (args.Length < 2) { return 2; }
         if (args[1] == "--interrupt-window") { return InterruptWindow.Run(args); }
         if (args[1] == "--interrupt-rows") { return InterruptRows.Run(args); }
+        if (args[1] == "--dispatch-slices") { return DispatchSlices.Run(args); }
         string toolkit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wpt");
         var settings = new TraceProcessorSettings { ToolkitPath = toolkit, CatalogPath = Path.Combine(toolkit, "Catalog"),
             AllowLostEvents = false, AllowTimeInversion = false };
