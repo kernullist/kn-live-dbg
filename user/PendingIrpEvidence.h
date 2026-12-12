@@ -58,3 +58,13 @@ PendingIrpClaimPublication BuildPendingIrpClaimPublication(const std::vector<uin
 // No live source, symbol lookup, PDB parser, or source initialization is used.
 PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentClaims = false);
 std::wstring PendingIrpReplayJson(const PendingIrpReplay& replay);
+
+class SchemaArtifact;
+// Strict publication replay. The caller owns both read leases. A null reference
+// never causes a sibling lookup. Only a reproduced report yields a witness.
+struct PendingIrpPublicationWitness
+{
+    std::wstring RawReplaySha256, RecordedReport;
+};
+PendingIrpReplay ReplayPinnedIrpPublication(SchemaArtifact& publication, SchemaArtifact* reference,
+    PendingIrpPublicationWitness& witness);

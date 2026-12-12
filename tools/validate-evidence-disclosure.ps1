@@ -48,3 +48,7 @@ if (-not [string]::IsNullOrWhiteSpace($IrpFixtures)) {
 }
 & python @oracleArgs
 if ($LASTEXITCODE -ne 0) { throw "Evidence disclosure validation failed: $LASTEXITCODE" }
+if (-not [string]::IsNullOrWhiteSpace($Cli) -and -not [string]::IsNullOrWhiteSpace($IrpFixtures)) {
+    & python -I -B (Join-Path $PSScriptRoot 'test-irp-followup.py') --cli $Cli --fixtures $IrpFixtures --publisher $IrpPublisher --efs
+    if ($LASTEXITCODE -ne 0) { throw "IRP report follow-up validation failed: $LASTEXITCODE" }
+}

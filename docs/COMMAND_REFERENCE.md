@@ -133,6 +133,66 @@ operator and bypass command history, progress display and AI transcripts.
 The surrounding interactive session retains its normal driver and provider
 settings. Use the separate `--offline` launch to work without that session.
 
+### Replay a missing IRP report
+
+Use this development command when `plan.next_observation.kind` is
+`capture_time_claim_report`. Select a private package prepared by
+`--offline !kmon redact-irp` from a raw v2 capture. Supply a separate
+`kn.irp_claim_publication.v1` file containing that exact capture and the
+original report. The publication can be up to 16 MiB. Supply the retained
+reference image (up to 64 MiB) or the word `none` if the capture recorded
+zero reference bytes. The command never searches adjacent files.
+
+Use these forms in the local console or prepend `KnLiveDbg.exe --offline`
+for a separate process. Append `/proposal <file>` to all three commands to
+restrict the selection to the claims in the same saved proposal. Named
+inputs must be resident on a fixed local volume. Each proposal or receipt
+must contain 1–8,192 bytes of UTF-8.
+
+```text
+ai follow-irp preview <package> <publication.knirp> <reference.knblob|none> [/proposal <file>]
+ai follow-irp run <package> <publication.knirp> <reference.knblob|none> <review-sha256> [/proposal <file>]
+ai follow-irp verify <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>]
+```
+
+Inspect the request and compare the hashes with your retained records.
+Preview hashes the files without parsing the publication. Keep the approved
+`review_sha256` independently of the receipt. Use a new absolute file path
+in a private local directory outside the package for the receipt.
+
+```powershell
+$package = Read-Host 'Private package directory'
+$publication = Read-Host 'Original IRP publication'
+$reference = Read-Host 'Retained reference file or none'
+$preview = & .\KnLiveDbg.exe --offline ai follow-irp preview $package $publication $reference
+if ($LASTEXITCODE -ne 0) { throw 'IRP review unavailable' }
+$preview
+$approved = Read-Host 'After checking the request, enter the approved review SHA-256'
+if ($approved -ne ($preview | ConvertFrom-Json).review_sha256) { throw 'Review declined' }
+$receiptPath = Read-Host 'New absolute receipt path'
+$receipt = & .\KnLiveDbg.exe --offline ai follow-irp run $package $publication $reference $approved
+if ($LASTEXITCODE -ne 0) { throw 'Original report could not be reproduced' }
+$bytes = [Text.Encoding]::UTF8.GetBytes(($receipt -join ''))
+$stream = [IO.File]::Open($receiptPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+& .\KnLiveDbg.exe --offline ai follow-irp verify $package $publication $reference $approved $receiptPath
+if ($LASTEXITCODE -ne 0) { throw 'Receipt verification failed' }
+($receipt | ConvertFrom-Json).updates | Format-Table claim,previous_verdict,verdict
+```
+
+Verification replays the approved inputs and compares the entire receipt.
+Preserve the original UTF-8 bytes without a BOM or reformatting. One final
+LF or CRLF is optional. A digest can be reused for identical inputs. Each
+invocation permits at most one replay and grants no transfer authority.
+The interactive command requires a direct local operator and bypasses
+history and AI transcripts. Keep all output private.
+
+The offline command returns 0 for success and 1 for a denied operation,
+ineligible claim selection, rejected proposal, changed approval, failed
+replay or receipt mismatch. Exit 2 covers syntax, malformed approval
+digests and unreadable proposal or receipt files. Exit 3 indicates a failed
+output write. [Receipt and evidence rules](ARCHITECTURE.md#replaying-a-selected-irp-report)
+
 ## Capability reports and evidence commands
 
 `KnLiveDbg.exe --capabilities` prints selected compiled source contracts without

@@ -566,7 +566,8 @@ def main():
                           b"ai remote policy: offline" in p.stdout and b"transport: blocked" in p.stdout and
                           b"sending smoke request..." not in p.stdout, "console policy setters, status and blocked transport")
                     if console_check:
-                        check(p.stderr.count(b"ai claim checks require the local operator console") == 3 and
+                        check(p.stderr.count(b"ai claim checks require the local operator console") == 4 and
+                              p.stderr.count(b"usage: ai follow-irp") == 1 and
                               p.stderr.count(b"usage: ai investigate") == 2 and b"resident local proposal file" in p.stderr,
                               "console denies non-operator origins, missing or extra arguments and device input")
                 return p.stdout.decode("utf-8")

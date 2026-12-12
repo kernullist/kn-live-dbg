@@ -1,6 +1,8 @@
 #include "EvidenceDisclosure.h"
 #include "BoundedObservationJson.h"
 #include "OfflineModelProtocol.h"
+#include "PendingIrpEvidence.h"
+#include "SchemaArtifact.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -96,6 +98,31 @@ namespace
     }
 
     using Evidence = std::map<std::wstring, std::wstring>; // JSON pointer within facts -> package-bound ID
+
+    std::wstring Cite(const Hypothesis& hypothesis, const std::wstring& prefix, Evidence& evidence)
+    {
+        std::wstring ids;
+        for (const auto& pointer : hypothesis.Pointers)
+        {
+            auto [entry, inserted] = evidence.try_emplace(pointer);
+            if (inserted) { entry->second = DisclosureTextSha256(prefix + pointer); }
+            if (entry->second.empty()) { return {}; }
+            if (!ids.empty()) { ids += L","; }
+            ids += Quote(entry->second);
+        }
+        return ids;
+    }
+
+    std::wstring EvidenceJson(const Evidence& evidence)
+    {
+        std::wstring pointers;
+        for (const auto& [pointer, id] : evidence)
+        {
+            if (!pointers.empty()) { pointers += L","; }
+            pointers += L"{\"id\":" + Quote(id) + L",\"pointer\":" + Quote(pointer) + L"}";
+        }
+        return L"[" + pointers + L"]";
+    }
 
     std::wstring Strings(const std::vector<std::wstring>& items)
     {
@@ -270,25 +297,12 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
     std::wstring judgments;
     for (const auto& hypothesis : hypotheses)
     {
-        std::wstring ids;
-        for (const auto& pointer : hypothesis.Pointers)
-        {
-            auto [entry, inserted] = evidence.try_emplace(pointer);
-            if (inserted) { entry->second = DisclosureTextSha256(prefix + pointer); }
-            if (entry->second.empty()) { return {}; }
-            if (!ids.empty()) { ids += L","; }
-            ids += Quote(entry->second);
-        }
+        const auto ids = Cite(hypothesis, prefix, evidence);
+        if (ids.empty()) { return {}; }
         if (!judgments.empty()) { judgments += L","; }
         judgments += L"{\"claim\":" + Quote(hypothesis.Name) + L",\"verdict\":" + Quote(hypothesis.Verdict) +
             L",\"evidence_ids\":[" + ids + L"],\"missing_evidence\":" +
             (hypothesis.Missing.empty() ? L"null" : Quote(hypothesis.Missing)) + L"}";
-    }
-    std::wstring pointers;
-    for (const auto& [pointer, id] : evidence)
-    {
-        if (!pointers.empty()) { pointers += L","; }
-        pointers += L"{\"id\":" + Quote(id) + L",\"pointer\":" + Quote(pointer) + L"}";
     }
     std::wstring checks, proposalHash;
     std::set<std::wstring> submitted;
@@ -301,7 +315,80 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
     if (plan.empty()) { return {}; }
     return L"{\"schema\":\"kn.disclosure_investigation.v1\",\"policy\":" + Quote(Policy) +
         L",\"manifest_sha256\":" + Quote(package.ManifestSha256) + L",\"facts_sha256\":" + Quote(package.FactsSha256) +
-        L",\"plan\":" + plan + L",\"facts\":" + package.Facts + L",\"evidence\":[" + pointers + L"],\"hypotheses\":[" + judgments +
+        L",\"plan\":" + plan + L",\"facts\":" + package.Facts + L",\"evidence\":" + EvidenceJson(evidence) + L",\"hypotheses\":[" + judgments +
         L"],\"proposal_sha256\":" + (proposal ? Quote(proposalHash) : L"null") + L",\"checks\":[" + checks +
         L"],\"all_verified\":" + (proposal ? bounded_observation_json::B(*allVerified) : L"null") + L"}";
+}
+
+std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
+    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval)
+{
+    // Regenerate the selection from the leased package. A saved plan, receipt
+    // or path written inside a manifest is never dispatched as an instruction.
+    bool verified = false;
+    const auto report = InvestigateDisclosure(package, proposal, &verified);
+    IndexedObject manifest, investigation, plan, next;
+    std::wstring rawPlan, step, proposalHash;
+    std::vector<std::wstring> selected;
+    if (report.empty() || !manifest.Parse(package.Manifest) || manifest.String(L"source_schema") != L"kn.irp_capture.v2" ||
+        !investigation.Parse(report) || !investigation.Raw(L"proposal_sha256", &proposalHash) ||
+        !investigation.Raw(L"plan", &rawPlan) || !plan.Parse(rawPlan) || !plan.Raw(L"next_observation", &step) ||
+        !next.Parse(step) || next.String(L"kind") != L"capture_time_claim_report" ||
+        !ReadArray(next, L"affected_claims", 2, selected)) { return {}; }
+    const auto captureHash = manifest.String(L"original_capture_sha256");
+    const auto reportHash = DisclosureTextSha256(report);
+    if (reportHash.empty() || captureHash.empty() || publication.Sha256.empty() || (reference && reference->Sha256.empty()))
+        { return {}; }
+    const auto request = L"{\"schema\":\"kn.irp_followup_request.v1\",\"operation\":\"replay_original_claim_publication\""
+        L",\"policy\":" + Quote(Policy) + L",\"manifest_sha256\":" + Quote(package.ManifestSha256) +
+        L",\"facts_sha256\":" + Quote(package.FactsSha256) + L",\"investigation_sha256\":" + Quote(reportHash) +
+        L",\"proposal_sha256\":" + proposalHash + L",\"original_capture_sha256\":" + Quote(captureHash) +
+        L",\"publication_file_sha256\":" + Quote(publication.Sha256) +
+        L",\"reference_file_sha256\":" + (reference ? Quote(reference->Sha256) : L"null") +
+        L",\"observation\":" + step + L",\"max_replays\":1,\"live_reads\":false,\"transfer_authorized\":false}";
+    const auto digest = DisclosureTextSha256(request);
+    if (digest.empty()) { return {}; }
+    const auto binding = L",\"review_sha256\":" + Quote(digest) + L",\"request\":" + request;
+    if (!approval) { return L"{\"schema\":\"kn.irp_followup_review.v1\"" + binding + L",\"replayed\":false}"; }
+    if (*approval != digest) { return {}; }
+
+    PendingIrpPublicationWitness witness;
+    const auto replay = ReplayPinnedIrpPublication(publication, reference, witness);
+    if (!replay.SummaryMatched || replay.OriginalClaimStatus != L"reproduced" ||
+        replay.OriginalCaptureSha256 != captureHash || replay.CaptureSha256 != publication.Sha256 ||
+        witness.RawReplaySha256 != manifest.String(L"replay_proof_sha256")) { return {}; }
+
+    // Independently require every previously projected field to match. The
+    // report can only fill the absent counts, never revise the saved inventory.
+    const auto projected = ProjectIrpDisclosure(replay, witness.RecordedReport, package.Id);
+    MinimizedIrpFacts facts;
+    if (!ParseMinimizedIrpFacts(projected, &facts) || !facts.Claims) { return {}; }
+    const auto decisions = IrpHypotheses(facts);
+    facts.Claims.reset();
+    if (MinimizedIrpFactsJson(facts) != package.Facts) { return {}; }
+    IndexedObject observed;
+    std::wstring counts;
+    const auto replayHash = DisclosureTextSha256(PendingIrpReplayJson(replay));
+    if (replayHash.empty() || !observed.Parse(projected) || !observed.Raw(L"recorded_claims", &counts)) { return {}; }
+    const auto prefix = L"kn.irp_followup_fact.v1\n" + digest + L"\n" + replay.RecordedClaimSha256 + L"\n";
+    Evidence evidence;
+    std::wstring updates;
+    for (const auto& name : selected)
+    {
+        const auto found = std::find_if(decisions.begin(), decisions.end(),
+            [&](const Hypothesis& row) { return Quote(row.Name) == name; });
+        if (found == decisions.end() || !found->Missing.empty()) { return {}; }
+        const auto ids = Cite(*found, prefix, evidence);
+        if (ids.empty()) { return {}; }
+        if (!updates.empty()) { updates += L","; }
+        updates += L"{\"claim\":" + name + L",\"previous_verdict\":\"inconclusive\",\"verdict\":" +
+            Quote(found->Verdict) + L",\"evidence_ids\":[" + ids + L"]}";
+    }
+    return L"{\"schema\":\"kn.irp_followup_receipt.v1\"" + binding +
+        L",\"raw_replay_sha256\":" + Quote(witness.RawReplaySha256) + L",\"publication_sha256\":" +
+        Quote(replay.ClaimPublicationSha256) + L",\"recorded_report_sha256\":" + Quote(replay.RecordedClaimSha256) +
+        L",\"publication_replay_sha256\":" + Quote(replayHash) +
+        L",\"observation\":{\"recorded_claims\":" + counts + L"},\"evidence\":" + EvidenceJson(evidence) +
+        L",\"updates\":[" + updates + L"],\"stop_reason\":\"original_report_reproduced\""
+        L",\"collector_authenticated\":false,\"journal_membership_checked\":false,\"package_modified\":false}";
 }

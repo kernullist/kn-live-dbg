@@ -1,6 +1,7 @@
 #include "OfflineModel.h"
 #include "OfflineModelProtocol.h"
 #include "EvidenceDisclosure.h"
+#include "PendingIrpBinding.h"
 #include "ParserWorkerProcess.h"
 #include "ReferenceArtifact.h"
 #include "RuntimeCapabilities.h"
@@ -205,10 +206,88 @@ namespace
         if (!WriteCapabilityJson(report)) { return 3; }
         return check && !verified ? 1 : 0;
     }
+
+    struct FollowupFile
+    {
+        symbol_artifacts::Directories Parents;
+        SchemaArtifact File;
+
+        bool Open(const std::wstring& name, size_t limit)
+        {
+            const auto lease = OpenLocalInput(name, Parents);
+            return lease && IsResidentLocalReadFile(lease.get()) &&
+                File.OpenHandle(lease.get(), limit, approved_file::Access::Duplicate);
+        }
+
+        bool Intact() { return IsResidentLocalReadFile(File.Handle()) && File.Unchanged(); }
+    };
+
+    bool ReadFollowupText(const std::wstring& name, std::wstring& text)
+    {
+        symbol_artifacts::Directories parents;
+        const auto lease = OpenLocalInput(name, parents);
+        std::string bytes;
+        if (!lease || !IsResidentLocalReadFile(lease.get()) || !ReadOperatorInput(lease.get(), bytes)) { return false; }
+        text = mcpjson::Utf8ToWide(bytes);
+        return !text.empty() && mcpjson::WideToUtf8(text) == bytes;
+    }
+
+    int RunIrpFollowup(const std::vector<std::wstring>& args)
+    {
+        const bool preview = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"preview") == 0;
+        const bool run = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"run") == 0;
+        const bool verify = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"verify") == 0;
+        const size_t required = preview ? 6 : run ? 7 : 8;
+        const bool proposed = args.size() == required + 2 && _wcsicmp(args[required].c_str(), L"/proposal") == 0;
+        if ((!preview && !run && !verify) || (args.size() != required && !proposed))
+            { return Fail(L"usage: ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]", 2); }
+        std::wstring approval, proposal, receipt;
+        if (!preview)
+        {
+            approval = args[6];
+            if (!NormalizeDigest(approval)) { return Fail(L"expected the follow-up review SHA-256", 2); }
+        }
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        EvidenceDisclosurePackage package;
+        if (!AcceptLocalOutput(GetStdHandle(STD_INPUT_HANDLE), output)) { return Fail(L"expected local output"); }
+        if (const auto error = OpenDisclosure(args[3], package)) { return error; }
+        if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
+        if (proposed && !ReadFollowupText(args.back(), proposal)) { return Fail(L"invalid local proposal", 2); }
+        if (verify)
+        {
+            if (!ReadFollowupText(args[7], receipt)) { return Fail(L"invalid local receipt", 2); }
+            // Accept the line ending written by the native CLI or a Windows text pipe.
+            if (receipt.back() == L'\n')
+            {
+                receipt.pop_back();
+                if (!receipt.empty() && receipt.back() == L'\r') { receipt.pop_back(); }
+            }
+        }
+        FollowupFile publication, reference;
+        const bool hasReference = _wcsicmp(args[5].c_str(), L"none") != 0;
+        if (!publication.Open(args[4], PendingIrpEvidenceMaximumBytes) ||
+            (hasReference && !reference.Open(args[5], ReferenceArtifactMaxBytes)))
+            { return Fail(L"expected bounded resident publication and reference inputs"); }
+        auto record = FollowIrpDisclosure(package, proposed ? &proposal : nullptr, publication.File,
+            hasReference ? &reference.File : nullptr, preview ? nullptr : &approval);
+        if (record.empty() || !publication.Intact() || (hasReference && !reference.Intact()))
+            { return Fail(L"no matching IRP follow-up or original report could not be reproduced"); }
+        if (verify)
+        {
+            if (receipt != record) { return Fail(L"receipt does not match the approved replay"); }
+            const auto hash = DisclosureTextSha256(record);
+            if (hash.empty()) { return Fail(L"receipt digest unavailable"); }
+            record = L"{\"schema\":\"kn.irp_followup_verification.v1\",\"verified\":true,\"review_sha256\":" +
+                mcpjson::Quote(approval) + L",\"receipt_sha256\":" + mcpjson::Quote(hash) + L"}";
+        }
+        if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
+        return WriteCapabilityJson(record) ? 0 : 3;
+    }
 }
 
 int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 {
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunIrpFollowup(args); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0)
         { return RunInvestigation(args[2], false); }
     if (args.size() == 4 && _wcsicmp(args[1].c_str(), L"check-claims") == 0)
@@ -219,6 +298,7 @@ int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 int RunOfflineModelCommand(const std::vector<std::wstring>& args)
 {
     using namespace offline_model;
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunIrpFollowup(args); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0) { return RunInvestigation(args[2], false); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"check-claims") == 0) { return RunInvestigation(args[2], true); }
     const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;

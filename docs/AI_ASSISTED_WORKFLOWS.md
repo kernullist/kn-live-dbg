@@ -191,7 +191,7 @@ model output retains its unverified status. Keep proposals and results private.
 
 At the local console, `ai investigate <private-package>` displays the same
 report. Use `ai check-claims <private-package> <proposal.json>` to verify a
-saved proposal. The two action names are reserved even when an argument is
+saved proposal. These action names and `follow-irp` are reserved even when an argument is
 missing. For a general question beginning with “investigate”, use `ai ask`
 and supply only the text intended for the configured provider.
 
@@ -200,6 +200,28 @@ next console line available for your next command. These actions do not
 contact a provider or authorize sharing. The console excludes them from
 command history and the AI transcript. Terminal scrollback and output
 recordings can still contain private data.
+
+### Recover the report for one IRP capture
+
+When the suggested observation is `capture_time_claim_report`, look for
+a retained publication of the same raw IRP capture. If you lack that
+publication or its required reference, leave the affected claims open.
+An adjacent capture from the same machine cannot answer this question.
+
+1. Choose the original publication and reference yourself. Inspect the
+   affected claims and input hashes in `ai follow-irp preview`. Compare
+   them with your own records and keep the approved digest separately.
+2. Use `ai follow-irp run` with that digest. Save the receipt outside the
+   package. It reports whether the original policy omitted claims and
+   whether any emitted claim was contradicted, limited to your selection.
+3. Use `ai follow-irp verify` with your saved approval and receipt to
+   repeat the check. A reproduced report with zero contradictions says
+   nothing about omitted claims. An earlier proposal retains its original
+   citations and verification result.
+
+All three actions run locally without a provider or model. Keep the
+review, receipt and verification private. The original package stays
+unchanged. [PowerShell walkthrough](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
 
 ## Investigate
 

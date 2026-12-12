@@ -1144,9 +1144,13 @@ Question
 
 검증 보고서의 `plan`은 선택된 주장과 미확정 주장, 정지 사유를 표시한다. 같은 근거가 부족한 주장을 묶어 가장 많은 주장에 관련된 후속 관측 하나를 제안한다. 제안 검증에서는 제출한 주장만 대상으로 삼는다. 이미 판정할 수 있는 주장에 잘못된 결론이나 인용을 제출한 경우에는 새 관측을 제안하지 않는다. 후속 관측의 자동 실행과 다른 기록 간 근거 합산은 허용하지 않는다. [선택 규칙](ARCHITECTURE.md#choosing-an-observation-for-an-inconclusive-claim)
 
+개발 버전은 후속 관측이 `capture_time_claim_report`인 경우에 한해 보관된 IRP 보고서를 다시 검증한다. `ai follow-irp preview`는 대상 주장과 원본 캡처·요약·발행본의 해시를 표시한다. 운영자가 참조 파일이나 제안을 지정하면 그 해시도 함께 표시한다. 참조 바이트를 수집하지 않은 기록에는 `none`을 지정한다. 검토 단계에서는 발행본의 내용을 판정하지 않는다.
+
+운영자가 별도로 보관한 검토 해시를 `run`에 전달하면 같은 원본의 수집 당시 판정 규칙으로 보고서를 재현한다. 원본 재생 해시와 기존 요약이 모두 일치해야 미확정이던 생략·반박 관련 주장 중 선택된 항목의 새 판정을 영수증에 기록한다. `verify`는 같은 입력과 승인으로 재생한 결과를 영수증 전체와 대조한다. 원래 패키지와 제안은 바꾸지 않는다. 이 절차는 수집자 신원이나 발행 시점, 저널 등재를 증명하지 않는다. 이미지 후속 관측과 새 대상 수집은 지원하지 않는다. [실행 예](COMMAND_REFERENCE.md#replay-a-missing-irp-report) [검증 범위](VALIDATION.md#reviewed-irp-report-replay)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
-개발 버전의 대화형 콘솔에서 `ai investigate`와 `ai check-claims`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 두 명령은 명령 이력과 AI 대화록에서 제외된다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
+개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai follow-irp`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 세 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
 
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.
 

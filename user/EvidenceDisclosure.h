@@ -41,6 +41,7 @@ struct MinimizedIrpFacts
 };
 std::wstring ProjectIrpDisclosure(const PendingIrpReplay& replay, const std::wstring& originalReport, const std::wstring& id);
 bool ParseMinimizedIrpFacts(const std::wstring& json, MinimizedIrpFacts* facts);
+std::wstring MinimizedIrpFactsJson(const MinimizedIrpFacts& facts);
 bool ParseDisclosureFacts(const std::wstring& json, DisclosureFactsIdentity* identity);
 const wchar_t* DisclosureExplanationInstructions(DisclosureFamily family);
 std::wstring DisclosureTextSha256(const std::wstring& text);
@@ -62,6 +63,12 @@ EvidenceDisclosurePackage LoadEvidenceDisclosure(const std::wstring& root, bool 
 std::wstring EvidenceDisclosurePackageJson(const EvidenceDisclosurePackage& package);
 // A null proposal lists the policy's hypotheses. An invalid proposal produces no report.
 std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal, bool* allVerified);
+
+class SchemaArtifact;
+// Null approval previews the exact local operation. A matching approval
+// permits one pinned original-policy replay, returning a separate receipt.
+std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
+    SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval);
 
 // These are private local audit records. A caller must obtain exact operator
 // approval before recording intent, and record intent before invoking transport.

@@ -29019,6 +29019,7 @@ static void PrintAiHelp()
     std::wcout << L"  For an image or IRP count package use --offline ai preview, then --offline ai explain with the review SHA-256.\n";
     std::wcout << L"  ai investigate <private-package> and ai check-claims <private-package> <proposal.json> run locally without a model.\n";
     std::wcout << L"  The separate --offline ai check-claims <private-package> launch reads the proposal on stdin.\n";
+    std::wcout << L"  ai follow-irp preview|run|verify reviews a separately retained publication for the same capture. See ai help follow-irp.\n";
     std::wcout << L"  Conceptual why/what after ai <goal> stay advisory.\n";
     std::wcout << L"  ai chat still tries catalog tools for why/what. dump-kernel and dump-live are not available through AI.\n";
     std::wcout << L"  ai plan remains an explicit command-proposal override. Default ai <goal> no longer auto-builds that plan.\n";
@@ -29051,6 +29052,14 @@ static bool PrintAiSubcommandHelp(const std::wstring& action)
         std::wcout << L"  Local operator only. Evaluate historical image or IRP counts and verify cited verdicts.\n";
         std::wcout << L"  Use a resident local UTF-8 file of 1 to 8192 bytes. No model, provider, command history or AI transcript.\n";
         std::wcout << L"  For stdin use KnLiveDbg.exe --offline ai check-claims <private-package> in a separate process.\n";
+    }
+    else if (name == L"follow-irp")
+    {
+        std::wcout << L"  ai follow-irp preview <package> <publication.knirp> <reference.knblob|none> [/proposal <file>]\n";
+        std::wcout << L"  ai follow-irp run <package> <publication.knirp> <reference.knblob|none> <review-sha256> [/proposal <file>]\n";
+        std::wcout << L"  ai follow-irp verify <package> <publication.knirp> <reference.knblob|none> <review-sha256> <receipt.json> [/proposal <file>]\n";
+        std::wcout << L"  Local operator only. Supply the exact retained reference, or none if no reference was captured.\n";
+        std::wcout << L"  Preview hashes the files. Run and verify reproduce the original report after approval. Keep all results private.\n";
     }
     else if (name == L"share")
     {
@@ -29331,7 +29340,7 @@ static bool IsAiEvidenceNestedAction(const std::wstring& action)
 
 static bool IsAiClaimAction(const std::wstring& action)
 {
-    return action == L"investigate" || action == L"check-claims";
+    return action == L"investigate" || action == L"check-claims" || action == L"follow-irp";
 }
 
 static bool IsAiSubcommandHelpRequest(const std::vector<std::wstring>& args, const std::wstring& action)
@@ -31296,6 +31305,7 @@ static int RunConsoleSurfaceSelfTest()
             CheckCompletionCandidate(&context, {L"ai", L"plan"}, L"help", L"ai-plan-help-completion");
             CheckCompletionCandidate(&context, {L"ai"}, L"investigate", L"ai-investigate-completion");
             CheckCompletionCandidate(&context, {L"ai"}, L"check-claims", L"ai-check-claims-completion");
+            CheckCompletionCandidate(&context, {L"ai"}, L"follow-irp", L"ai-follow-irp-completion");
             CheckCompletionCandidate(&context, {L"ai", L"explain", L"!vad"}, L"scan", L"ai-explain-vad-nested-completion");
             CheckCompletionCandidate(&context, {L"ai", L"explain", L"!hiddenproc"}, L"help", L"ai-explain-hiddenproc-help-completion");
             CheckCompletionCandidate(&context, {L"ai", L"analyze", L"!handles"}, L"/suspicious", L"ai-analyze-handles-nested-completion");
@@ -31375,6 +31385,7 @@ static int RunConsoleSurfaceSelfTest()
                         aiHelp.find(L"ai share preview/send") != std::wstring::npos &&
                         aiHelp.find(L"ai investigate <private-package>") != std::wstring::npos &&
                         aiHelp.find(L"ai check-claims <private-package> <proposal.json>") != std::wstring::npos &&
+                        aiHelp.find(L"ai help follow-irp") != std::wstring::npos &&
                         aiHelp.find(L"external CLI is not offline inference") != std::wstring::npos &&
                         aiHelp.find(L"offline blocks all configured AI transports") != std::wstring::npos &&
                         aiHelp.find(L"ai \xC228\xC740 \xD504\xB85C\xC138\xC2A4") != std::wstring::npos &&
@@ -50277,8 +50288,10 @@ static int RunAiDisclosureHandlerSelfTest(const std::wstring& root, const std::w
         const auto query = L"AI InVeStIgAtE \"" + root + L"\"";
         const auto check = L"ai check-claims \"" + root + L"\"";
         const auto submitted = check + L" \"" + proposal + L"\"";
+        const auto follow = L"ai follow-irp run \"" + root + L"\"";
         if (!execute(query).KeepRunning || !execute(check).KeepRunning || !execute(submitted).KeepRunning ||
             !execute(query + L" extra").KeepRunning || !execute(check + L" \"NUL\"").KeepRunning ||
+            !execute(follow).KeepRunning || execute(follow, L"ai_run").Error.find(L"local operator") == std::wstring::npos ||
             execute(query, L"remote").Error.find(L"local operator") == std::wstring::npos ||
             execute(submitted, L"ai_run").Error.find(L"local operator") == std::wstring::npos) { return 1; }
         g_RemoteOriginActive.store(true);
@@ -54267,7 +54280,7 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
                     { return code; }
                 if (i + 1 < argc && _wcsicmp(argv[i], L"ai") == 0 &&
                     (_wcsicmp(argv[i + 1], L"infer") == 0 || _wcsicmp(argv[i + 1], L"preview") == 0 || _wcsicmp(argv[i + 1], L"explain") == 0 ||
-                     _wcsicmp(argv[i + 1], L"investigate") == 0 || _wcsicmp(argv[i + 1], L"check-claims") == 0))
+                     IsAiClaimAction(ToLower(argv[i + 1]))))
                     { return code; }
                 if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
                     _wcsicmp(argv[i], L"--etl-switches") == 0 ||
@@ -54400,6 +54413,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --offline ai explain <model.gguf> <model-sha256> <worker-sha256> <private-package> <review-sha256>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai investigate <private-package>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai check-claims <private-package> (JSON proposal on stdin)\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !diff <baseline.json> <current.json> /summary /json\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline mapped-from <timeline.jsonl> <receipt.knimagemap> [/reference <file> | /retained <blob.knstreamref>]\n";
         std::wcout << L"  KnLiveDbg.exe --offline !timeline pack-mapped-from <timeline.jsonl> <receipt.knimagemap> <blob.knstreamref> <case.kntimeline>\n";

@@ -263,7 +263,16 @@ namespace
     };
 }
 
-static PendingIrpReplay ReplayOriginalIrpCapture(const std::wstring& json, const std::wstring& directory,
+namespace
+{
+    struct ReplayInputs
+    {
+        const std::wstring* Directory; // Only the legacy path-based reader and publisher use siblings.
+        SchemaArtifact* Reference;
+    };
+}
+
+static PendingIrpReplay ReplayOriginalIrpCapture(const std::wstring& json, ReplayInputs sourceFiles,
     const std::wstring& digest, SchemaArtifact* capture, std::wstring* originalReport)
 {
     PendingIrpReplay replay;
@@ -329,19 +338,24 @@ static PendingIrpReplay ReplayOriginalIrpCapture(const std::wstring& json, const
         if (!object.Raw(L"reads", &rawReads) ||
             !ParseObservationRoutedReadSet(rawReads, &reads, PendingIrpEvidenceMaximumBytes) || !IrpReadPolicy(reads, context))
         { return fail(L"readset_incomplete_or_policy_mismatch"); }
-        SchemaArtifact reference;
+        SchemaArtifact sibling;
+        auto* reference = sourceFiles.Reference;
         if (context.ReferenceBytes != 0)
         {
-            // The document cannot choose a path or cause a symbol download.
-            const auto referencePath = std::filesystem::path(directory) /
-                (L"irp-reference-" + binding.Schemas[0]->ImageSha256 + L".knblob");
+            if (sourceFiles.Directory)
+            {
+                const auto path = std::filesystem::path(*sourceFiles.Directory) /
+                    (L"irp-reference-" + binding.Schemas[0]->ImageSha256 + L".knblob");
+                if (sibling.Open(path.wstring(), ReferenceArtifactMaxBytes)) { reference = &sibling; }
+            }
             executable_image::DiskPeMetadata actual;
-            if (!reference.Open(referencePath.wstring(), ReferenceArtifactMaxBytes)) { replay.ReferenceStatus = L"missing_or_unreadable"; }
-            else if (reference.Bytes() != context.ReferenceBytes || reference.Sha256 != binding.Schemas[0]->ImageSha256 ||
-                !executable_image::ReadDiskPeIdentityHandle(reference.Handle(), &actual, nullptr) || !SameIdentity(actual, metadata))
+            if (!reference) { replay.ReferenceStatus = L"missing_or_unreadable"; }
+            else if (reference->Bytes() != context.ReferenceBytes || reference->Sha256 != binding.Schemas[0]->ImageSha256 ||
+                !executable_image::ReadDiskPeIdentityHandle(reference->Handle(), &actual, nullptr) || !SameIdentity(actual, metadata))
             { replay.ReferenceStatus = L"mismatch"; return fail(L"reference_image_mismatch"); }
             else { replay.ReferenceStatus = L"verified"; }
         }
+        else if (reference) { return fail(L"unexpected_reference_image"); }
         else { replay.ReferenceStatus = L"not_captured"; }
         result.AddressSpace = context.Source.AddressSpace;
         result.LayoutFromPdb = true;
@@ -361,7 +375,7 @@ static PendingIrpReplay ReplayOriginalIrpCapture(const std::wstring& json, const
         // fields, pagination, counters, invariant names, and every negative flag.
         if (PendingIrpCaptureJson(binding, metadata, threads, options, result, reads, before, after, context) != json)
         { return fail(L"recomputed_capture_differs"); }
-        if ((capture && !capture->Unchanged()) || (replay.ReferenceStatus == L"verified" && !reference.Unchanged()))
+        if ((capture && !capture->Unchanged()) || (reference && !reference->Unchanged()))
         { return fail(L"artifact_changed_during_replay"); }
         replay.SummaryMatched = true;
         replay.SuppliedThreads = threads.size();
@@ -414,7 +428,7 @@ PendingIrpClaimPublication BuildPendingIrpClaimPublication(const std::vector<uin
         { publication.Issue = L"capture_encoding_or_publication_budget"; return publication; }
         const auto digest = ContentHash::Bytes(capture);
         if (digest.empty()) { publication.Issue = L"capture_digest_unavailable"; return publication; }
-        const auto replay = ReplayOriginalIrpCapture(json, directory, digest, nullptr, &report);
+        const auto replay = ReplayOriginalIrpCapture(json, {&directory, nullptr}, digest, nullptr, &report);
         if (!replay.SummaryMatched || report.empty())
         {
             publication.Issue = replay.Issue.empty() ? L"original_claim_inputs_unavailable" : replay.Issue;
@@ -432,7 +446,8 @@ PendingIrpClaimPublication BuildPendingIrpClaimPublication(const std::vector<uin
     return publication;
 }
 
-PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentClaims)
+static PendingIrpReplay ReplayIrpArtifact(SchemaArtifact& capture, ReplayInputs sourceFiles,
+    bool currentClaims, PendingIrpPublicationWitness* witness)
 {
     PendingIrpReplay replay;
     const auto fail = [&](const wchar_t* issue)
@@ -444,20 +459,22 @@ PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentC
     };
     try
     {
-        SchemaArtifact capture;
         std::vector<uint8_t> bytes;
-        if (!capture.Open(path, PendingIrpEvidenceMaximumBytes) ||
+        if (!capture.Bytes() || capture.Bytes() > PendingIrpEvidenceMaximumBytes ||
             !executable_image::ReadFileBytesAt(capture.Handle(), 0, static_cast<uint32_t>(capture.Bytes()), &bytes))
         { return fail(L"capture_missing_or_unreadable"); }
+        if (witness && ContentHash::Bytes(bytes) != capture.Sha256) { return fail(L"publication_bytes_changed"); }
         replay.CaptureSha256 = capture.Sha256;
         std::wstring json, schema;
         IndexedObject root;
         if (!DecodeCapture(bytes, &json) || !root.Parse(json) || !root.Raw(L"schema", &schema))
         { return fail(L"invalid_capture_encoding"); }
         schema = mcpjson::Unescape(schema);
-        const auto directory = std::filesystem::path(path).parent_path().wstring();
         if (schema != PendingIrpClaimPublicationSchema)
-        { return ReplayOriginalIrpCapture(json, directory, capture.Sha256, &capture, nullptr); }
+        {
+            if (witness) { return fail(L"expected_original_claim_publication"); }
+            return ReplayOriginalIrpCapture(json, sourceFiles, capture.Sha256, &capture, nullptr);
+        }
         replay.OriginalClaimStatus = L"invalid_publication";
         std::wstring payload, raw, report, reportSchema, reportCapture;
         IndexedObject inputs;
@@ -476,13 +493,19 @@ PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentC
             replay.RecordedClaimPolicy != L"kn.irp_claim_policy.v1"))
         { replay.OriginalClaimStatus = L"policy_unavailable"; return fail(L"recorded_claim_policy_unavailable"); }
         std::wstring originalReport;
-        auto evaluated = ReplayOriginalIrpCapture(raw, directory, reportCapture, &capture, currentClaims ? nullptr : &originalReport);
+        auto evaluated = ReplayOriginalIrpCapture(raw, sourceFiles, reportCapture, &capture, currentClaims ? nullptr : &originalReport);
         replay.ReferenceStatus = evaluated.ReferenceStatus;
         if (!evaluated.SummaryMatched) { return fail(evaluated.Issue.c_str()); }
         if (!currentClaims && originalReport.empty())
         { replay.OriginalClaimStatus = L"inputs_unavailable"; return fail(L"original_claim_inputs_unavailable"); }
         if (!currentClaims && originalReport != report)
         { replay.OriginalClaimStatus = L"assessment_mismatch"; return fail(L"recorded_claim_assessment_mismatch"); }
+        if (witness)
+        {
+            const auto proof = TextHash(PendingIrpReplayJson(evaluated));
+            if (proof.empty()) { return fail(L"raw_replay_digest_unavailable"); }
+            *witness = {proof, std::move(originalReport)};
+        }
         replay.SummaryMatched = true; replay.QualifiedObservation = evaluated.QualifiedObservation;
         replay.SuppliedThreads = evaluated.SuppliedThreads;
         replay.Status = L"replayed";
@@ -492,6 +515,27 @@ PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentC
         return replay;
     }
     catch (const std::exception&) { return fail(L"bounded_replay_failed"); }
+}
+
+PendingIrpReplay ReplayPendingIrpCapture(const std::wstring& path, bool currentClaims)
+{
+    PendingIrpReplay failed;
+    try
+    {
+        SchemaArtifact capture;
+        if (!capture.Open(path, PendingIrpEvidenceMaximumBytes))
+        { failed.Issue = L"capture_missing_or_unreadable"; return failed; }
+        const auto directory = std::filesystem::path(path).parent_path().wstring();
+        return ReplayIrpArtifact(capture, {&directory, nullptr}, currentClaims, nullptr);
+    }
+    catch (const std::exception&) { failed.Issue = L"bounded_replay_failed"; return failed; }
+}
+
+PendingIrpReplay ReplayPinnedIrpPublication(SchemaArtifact& publication, SchemaArtifact* reference,
+    PendingIrpPublicationWitness& witness)
+{
+    witness = {};
+    return ReplayIrpArtifact(publication, {nullptr, reference}, false, &witness);
 }
 
 std::wstring PendingIrpReplayJson(const PendingIrpReplay& replay)

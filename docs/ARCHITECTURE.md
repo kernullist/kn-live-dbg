@@ -1071,12 +1071,12 @@ The checker compares the submitted verdict and complete ID set with its
 own decision. The report retains the submitted IDs, verdict and result
 for each row. [Command and proposal format](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
 
-The interactive dispatcher reserves `ai investigate` and `ai check-claims`
+The interactive dispatcher reserves `ai investigate`, `ai check-claims` and `ai follow-irp`
 before general question routing. It checks the command origin and the
-remote-session flag before opening either path. The console pins the parent
+remote-session flag before opening the files. The console pins the parent
 directories of a named proposal and reads a resident local file through the
 same bounded reader as a redirected offline proposal. The console's command
-stream remains separate. Neither action installs a plan or approves a
+stream remains separate. None of these actions installs a plan or approves a
 disclosure. [Local console commands](COMMAND_REFERENCE.md#review-a-package-in-the-local-console)
 
 ### Choosing an observation for an inconclusive claim
@@ -1106,6 +1106,45 @@ An investigation stops with `all_claims_decided` or
 or `proposal_not_verified`. If the selected claims are decisive, the next
 observation is null even when a proposed verdict or citation is wrong.
 [Selection tests](VALIDATION.md#follow-up-selection-for-package-claims)
+
+### Replaying a selected IRP report
+
+`ai follow-irp` reopens the private package and regenerates the investigation
+for each invocation. Only a raw `kn.irp_capture.v2` package with a selected
+`capture_time_claim_report` observation qualifies. A proposal narrows the
+selection. A saved plan cannot choose files or initiate a replay.
+
+Preview opens the operator's publication and optional reference with
+read-only sharing. The `kn.irp_followup_request.v1` object binds their
+file hashes to the capture digest, package hashes, complete investigation
+digest, optional proposal digest, selection and budget. The review digest
+is SHA-256 of the request as emitted in compact UTF-8, without a newline.
+The preview makes no assertion about the report's contents.
+
+Run and verify compare this digest with the operator's approval before
+parsing the publication. They use the open handles for one original-policy
+replay. The embedded capture must reproduce the saved raw replay digest
+and the recorded report must match the recomputed report exactly. Removing
+the new counts from the projection must restore the package facts byte
+for byte, including reference status and coverage. A new reference cannot
+silently improve the old inventory.
+
+The `kn.irp_followup_receipt.v1` receipt retains the request, replay
+digests, report digest and seven claim counts. Only selected unresolved
+claims get new verdicts. Positive omitted or contradicted counts support
+the corresponding claim. Zero refutes it within the recorded scope.
+Each evidence ID hashes four UTF-8 strings joined by one LF with no final
+newline. In order they are `kn.irp_followup_fact.v1`, `review_sha256`,
+`recorded_report_sha256` and the JSON pointer relative to `observation`.
+The old proposal and package remain unchanged.
+
+Verification reconstructs the receipt from independently supplied inputs
+and approval. The verification digest covers the canonical receipt without
+its line ending. The check establishes reproducibility under the recorded
+policy. It cannot authenticate the collector, prove when the publication
+was made or establish journal membership. No live source, model or transfer
+is involved. [Operator procedure](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
+and [verification results](VALIDATION.md#reviewed-irp-report-replay)
 
 ## Replayed image sweep graph
 

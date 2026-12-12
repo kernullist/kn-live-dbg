@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Reviewed IRP report replay
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release console with SHA-256
+`b422ee91b84bf13b18e3765ab6ea09042e06765458b4d9c92a03c3b4e6b77d28`.
+The [disclosure harness](../tools/validate-evidence-disclosure.ps1) runs
+the [IRP follow-up test](../tools/test-irp-followup.py) when given the
+console, IRP fixtures and their native publisher alongside the image inputs.
+
+The test used 21 native captures and a derived case with zero retained
+reference bytes. It removed the working raw copies before review, checked
+both replay hashes against native replay, and independently calculated
+the receipt counts, verdicts, evidence IDs and pointers. A second process
+verified each receipt. The Release run passed 233 calls. A reader built
+with Clang 23 AddressSanitizer and `/OPT:REF /OPT:NOICF` passed 230 calls,
+as did the Release reader with packages from the previous console at
+`5241050`. Alternate readers skip three launch and help checks.
+
+Cases included ACL and EFS packages, a single selected claim, changed
+approval inputs, an unrelated capture, a modified report with a recalculated
+publication digest, a changed raw replay hash and altered package counts.
+Missing, substituted, busy and unexpected references failed. A valid
+adjacent reference could not replace an explicit selection. Altered,
+truncated and unrelated receipts failed. The configured local listener
+received only the test's control request. The [PowerShell example](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
+reproduced the same receipt digest with a Korean path.
+
+The product replay and publication suites passed 57 and 649 checks.
+The disclosure suite passed 1,135 checks, the command suite 3,111 and
+the console suite 579. Interactive coverage included completion, help,
+malformed input and rejection of an AI-originated call. Successful
+follow-up replays used the offline entry point. These tests cover local
+historical consistency. They leave live behavior, collector identity,
+publication time and journal membership unverified.
+
+In the separate local model regression, the first image explanation
+timed out. A full rerun with the same 60-second worker limit reproduced
+both 96-token explanations. The cause of the initial timeout remains
+unconfirmed. The IRP follow-up commands do not use this worker.
+
 ## Follow-up selection for package claims
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release
