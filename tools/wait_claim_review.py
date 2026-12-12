@@ -1,11 +1,9 @@
 """Project one reviewed wait claim to fixed facts and check a single offline choice."""
-import io
-import json
-
-from owned_module_benchmark import check, encoded, fields, sha, uint
+import reviewed_claim_model as model
 from wait_lab_journal import READER
 
 
+FAMILY = "kn.wait_claim"
 FIRST = "first_snapshot_ready"
 EVERY = "ready_at_every_planned_snapshot"
 CHANGE = "change_between_adjacent_snapshots"
@@ -83,61 +81,18 @@ def observation(report, claim):
                 key = "signaled" if report["object_type"] == "event" else "current_count"
                 values["before"] = state[key] if state else None
                 values["after"] = after["state"][key] if after and after["state"] else None
-    lines = ["Assess one historical claim.", QUESTIONS[claim], *rules, "Null means unknown."]
-    lines += [name + " = " + json.dumps(value, separators=(",", ":")) for name, value in values.items()]
-    lines += ["Answer with one letter.", "A. Yes, supported by these facts.", "B. No, refuted by these facts.",
-              "C. Insufficient evidence."]
-    return "\n".join(lines), cited
+    return model.prompt(QUESTIONS[claim], rules, values), cited
 
 
 def review(raw, source, artifacts, claim, slot, budget):
-    pin = source["journal_sha256"]
-    report = READER["investigate"](raw, pin, slot, budget)
-    check(claim in report["plan"]["hypotheses"], "claim unavailable for this operation")
-    if report["status"] != "evaluated":
-        return None, report["stop_reason"]
-    prompt, available = observation(report, claim)
-    if not available:
-        return None, "no_relevant_observations"
-    check(prompt.isascii() and 0 < len(prompt) <= 8192, "invalid prompt")
-    # Preselect a single witness per required group. An undecidable
-    # hypothesis can still be posed with the available observations.
-    hypothesis = next(h for h in report["hypotheses"] if h["claim"] == claim)
-    ids = [group[0] for group in hypothesis["required_evidence_groups"]] or available
-    check(set(ids).issubset(available), "missing evidence in the projection")
-    choices = {}
-    for letter, verdict in (("A", "supported"), ("B", "refuted")):
-        row = dict(claim=claim, verdict=verdict, evidence_ids=ids)
-        choices[letter] = dict(schema="kn.wait_object_claim_proposal.v1", policy=report["policy"], receipt_sha256=pin,
-                               issuer=report["issuer"], slot=slot, claims=[row])
-    choices["C"] = None
-    request = dict(schema="kn.wait_claim_request.v1", source=source, artifacts=artifacts, slot=slot, claim=claim,
-                   max_lines=budget, max_model_calls=1, live_reads=False, transfer_authorized=False,
-                   prompt=prompt, prompt_sha256=sha(prompt.encode("ascii")), choices=choices)
-    return dict(schema="kn.wait_claim_review.v1", request=request, review_sha256=sha(encoded(request))), None
+    report = READER["investigate"](raw, source["journal_sha256"], slot, budget)
+    return model.propose(report, source, artifacts, claim, observation, FAMILY, "kn.wait_object_claim_proposal.v1",
+                         dict(slot=slot))
 
 
 def assess(reviewed, raw, response):
-    request = reviewed["request"]
-    fields(response, "schema worker_sha256 model_sha256 prompt_sha256 prompt_tokens choice model_claims_verified",
-           "offline response")
-    choice = response["choice"]
-    check(response["schema"] == "kn.offline_choice.v1" and response["model_claims_verified"] is False and
-          response["prompt_sha256"] == request["prompt_sha256"] and
-          all(response[key + "_sha256"] == request["artifacts"][key]["sha256"] for key in ("worker", "model")) and
-          uint(response["prompt_tokens"], 1440) and choice in ("A", "B", "C"), "invalid offline choice")
-    proposal = request["choices"][choice]
-    investigation = None
-    outcome = "abstained"
-    if proposal:
-        investigation = READER["investigate"](raw, request["source"]["journal_sha256"], request["slot"],
-                                               request["max_lines"], io.BytesIO(encoded(proposal)))
-        checks = investigation["proposal_checks"]
-        check(len(checks) == 1 and checks[0]["claim"] == request["claim"], "missing single-claim decision")
-        outcome = "not_verified"
-        if investigation["status"] == "evaluated" and checks[0]["result"] == "verified":
-            outcome = "verified" if investigation["replay_status"] == "complete" else "incomplete"
-    return dict(schema="kn.wait_claim_assessment.v1", review_sha256=reviewed["review_sha256"],
-                source=request["source"], claim=request["claim"], slot=request["slot"],
-                response=response, outcome=outcome, model_claims_verified=outcome == "verified",
-                proposal=proposal, investigation=investigation)
+    def investigate(data, request, proposal):
+        return READER["investigate"](data, request["source"]["journal_sha256"], request["slot"],
+                                     request["max_lines"], proposal)
+
+    return model.assess(reviewed, raw, response, investigate, FAMILY, "slot")

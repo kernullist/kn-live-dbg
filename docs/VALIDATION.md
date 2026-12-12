@@ -7,6 +7,60 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local model proposals for directory requests
+
+On 2026-12-12 KST, the development
+[directory proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-directory-request)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and the
+[same Release application and worker as the wait tests](#local-model-proposals-for-waits).
+All directories belonged to the tests. The operator supplied local
+files and their SHA-256 values. The tool read the notification journals
+offline.
+
+The test asked SmolLM2 135M Instruct Q4_K_M nine questions about the
+first request in a quiet wait-all capture and one about the third
+request in a completion-port capture. A separately built worker using
+a three-letter grammar agreed on all choices and prompt token counts.
+The original journal checker then evaluated each proposal.
+
+| Claim | Model | Journal | Assessment |
+| --- | --- | --- | --- |
+| Admission | No | Yes | Rejected |
+| Submission accepted | Yes | Yes | Verified |
+| Pending at first probe | Yes | Yes | Verified |
+| Cancellation accepted | No | Yes | Rejected |
+| Final I/O succeeded | Yes | No | Rejected |
+| Final I/O aborted | Yes | Yes | Verified |
+| Both closes succeeded | No | Yes | Rejected |
+| Selected on last wait | Yes | No | Rejected |
+| Pending at post-wait probe | Yes | Yes | Verified |
+| Packet dequeued during monitoring | No | No | Verified |
+
+These ten observations describe one model on two recordings. For
+example, it supported both successful and aborted completion on the
+same request. Only the abort matched the original result.
+
+`tools/test-io-claim-proposals.py` also used a controlled worker to
+exercise support, refutation, abstention and eight malformed replies.
+It compared each selected proposal with `replay-io-lifecycle.py --check-claims`, recomputed fact IDs and checked which observations
+the proposal cited. Cases included two requests for one directory, a
+completion during cancellation, a mismatched packet and a declined
+directory. Removing a result left a claim open. A separate review of
+the intact recording refuted that proposal and retained the original
+check.
+
+Across twelve journal formats and selected prefixes, the tests
+exercised 1,938 choices. Another 33 questions lacked observations and
+deferred. The tests checked stale approvals, changed file identity,
+budget boundaries, output collisions and failed delivery. Both Windows
+PowerShell and PowerShell 7 ran the example with ordinary and port
+journals. For the existing wait tool, 24 paired invocations against
+the previous implementation produced identical output and exit codes.
+
+The results cover local user-mode evidence. They do not authenticate
+a provider, establish a kernel IRP identity, prove cancellation caused
+a result or assess production deployment.
+
 ## Local model proposals for waits
 
 On 2026-12-12 KST, the development

@@ -402,6 +402,15 @@ both final claims open. The offline `--check-claims` path checks a typed
 proposal against the original records without starting a model, opening a
 watched directory or sending commands to the console.
 
+The [local directory proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-directory-request)
+can ask about one of those claims. Select the original request number
+even when two requests watched the same path. Review the prompt and
+citations before approving one model call. For a port capture, check
+packet agreement before attributing a final result to the request.
+If the assessment reports `not_verified`, inspect the policy verdict.
+For `incomplete`, check which records are missing. Keep the original
+`proposal` object if you plan to compare it with a restored journal.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

@@ -1742,6 +1742,35 @@ preserves individually established facts. The checker takes no new
 observations and makes no kernel IRP association.
 [Run a request investigation](COMMAND_REFERENCE.md#check-claims-about-a-saved-directory-request)
 
+#### Checking a local choice against a directory journal
+
+The [proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-directory-request)
+runs the directory claim policy before preparing the question. It takes
+facts for one generation from the qualified prefix. For a wait-any
+selection it shows the request's index in the last relevant array. That
+index can change as requests retire. For a wait-all probe it shows the
+wait qualification and the separate probe return. For a final result
+it shows the I/O and event returns. A port question also requires packet
+agreement. Only the monitor claim needs the dequeue phase.
+
+The prompt uses fixed questions and rules, booleans, integers, closed
+categories and null for missing values. It omits names, paths, handles,
+the notification buffer, issuer, clocks, evidence IDs and policy verdict.
+The two proposals cite one fact per required group. When a verdict is
+open, they cite only available observations for that question. These
+citations cannot establish a missing result.
+
+The review hash covers `kn.io_claim_request.v1` as compact ASCII JSON
+in writer order with one final LF. It binds the user, journal, port
+option, generation, claim, budget, prompt, both proposals, broker,
+worker and model. File identity, opened path digest, size and SHA-256
+bind each input. A separate `run` reconstructs the request and checks
+approval before using the [same broker as wait proposals](#checking-a-local-choice-against-a-wait-journal).
+The worker selects A, B or C. Only A and B trigger a fresh parse of
+the retained bytes with the original proposal checker. A matching
+claim on partial evidence yields `incomplete`. A suggested restoration
+requires its own review. The model cannot start it.
+
 #### Completion-port request lifetimes
 
 The directory provider can associate each retained overlapped directory

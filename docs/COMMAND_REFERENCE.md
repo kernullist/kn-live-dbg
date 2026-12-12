@@ -2723,6 +2723,56 @@ If the file ends early or has missing records, inspect
 `plan.next_observation`. A [restored journal review](#check-a-restored-journal)
 can check a complete copy of the same run.
 
+### Review a local model proposal for a directory request
+
+On Windows, use `tools/propose-io-claim.py` with a
+[saved notification journal](#check-claims-about-a-saved-directory-request).
+Select one of the [claims for that mode](ARCHITECTURE.md#claims-about-a-directory-request)
+and its one-based request number. Two requests for the same directory
+can have different results. The tool reads the saved file locally and
+never opens the watched directory.
+
+Use the original `$file` and its approved lowercase SHA-256 `$pin`.
+Set `$exe` to the development `KnLiveDbg.exe` with `KnOfflineModel.exe`
+beside it and `$modelPath` to the local GGUF. Supply independently
+approved lowercase SHA-256 values for the three files. Keep both output
+streams on a private console or pipes. Run from the repository root.
+
+```powershell
+$tool = 'tools/propose-io-claim.py'
+$inputs = @('--exe', $exe, '--exe-sha256', $exeSha256, '--worker-sha256', $workerSha256,
+            '--model', $modelPath, '--model-sha256', $modelSha256)
+$source = @('--journal', $file, '--sha256', $pin, '--generation', '1')
+$question = @('--claim', 'final_io_aborted', '--max-lines', '128')
+$review = python -I -B $tool preview @inputs @source @question | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'No review available' }
+$review | ConvertTo-Json -Depth 12
+```
+
+For a completion-port journal, add `$source += '--completion-port'`
+before `preview` and keep it for `run`. Inspect the exact question,
+source, file identities and line budget. A and B propose support and
+refutation with fixed citations. C abstains. If you approve this request,
+pass its digest in a separate invocation.
+
+```powershell
+$assessment = python -I -B $tool run @inputs @source @question --approve $review.review_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Assessment unavailable' }
+$assessment | Select-Object claim, outcome, model_claims_verified, reason
+$assessment.investigation.proposal_checks
+```
+
+`preview` exits 0 when a review is available. `run` exits 0 only for
+`verified` with complete replay. Exit 1 can indicate `not_verified`,
+`abstained` or `incomplete`. In the last case the individual claim passed
+on a partial journal. Either action can defer with exit 1 and zero model
+calls if the committed line count exceeds the budget (0–128, default 128)
+or there are no relevant observations. Exit 2 covers invalid input, a
+review mismatch or unavailable inference. Exit 3 covers an unsuitable
+output stream or failed delivery. Keep the review, proposal and assessment
+private. [How verification works](ARCHITECTURE.md#checking-a-local-choice-against-a-directory-journal)
+and [Windows tests](VALIDATION.md#local-model-proposals-for-directory-requests)
+
 ### Wait for all directory notifications
 
 Use `KnLiveDbg.exe --io-lifecycle --wait-all <wait-ms> <local-directory> [directories...]`

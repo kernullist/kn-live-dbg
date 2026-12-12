@@ -361,7 +361,7 @@ class Proposal(unittest.TestCase):
 import os, runpy, sys
 sys.argv = sys.argv[1:]
 app = runpy.run_path(sys.argv[0])
-inputs = app["Inputs"]
+inputs = app["model"].Inputs
 ask = inputs.ask
 def hold(self, request):
     choice = ask(self, request)
@@ -369,7 +369,7 @@ def hold(self, request):
     sys.stdin.buffer.read(1)
     return choice
 inputs.ask = hold
-raise SystemExit(app["main"]())
+raise SystemExit(app["model"].main(app["FAMILY"], app["execute"]))
 """
         command = [*PY, "-c", script, TOOL, "run", *options, "--approve", approval]
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

@@ -346,7 +346,9 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.journal_followup_claim_proposal.v1",
                       "kn.offline_claim_request.v1", "kn.offline_claim_review.v1", "kn.offline_claim_assessment.v1",
                       "kn.offline_choice.v1", "kn.wait_claim_request.v1", "kn.wait_claim_review.v1",
-                      "kn.wait_claim_assessment.v1", "kn.wait_claim_deferred.v1")
+                      "kn.wait_claim_assessment.v1", "kn.wait_claim_deferred.v1",
+                      "kn.io_claim_request.v1", "kn.io_claim_review.v1",
+                      "kn.io_claim_assessment.v1", "kn.io_claim_deferred.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',

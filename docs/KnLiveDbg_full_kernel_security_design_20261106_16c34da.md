@@ -1180,6 +1180,10 @@ Question
 
 모델이 지지 또는 반박을 선택하면 기존 검증기가 원본을 다시 읽어 제안과 근거를 확인한다. 모델이 보류하거나 검증에 실패하면 미검증으로 남는다. 개별 주장의 근거가 충분해도 전체 재생이 불완전하면 `incomplete`로 표시한다. 대기를 다시 실행하거나 후속 관측을 자동으로 수행하지 않는다. [검토 범위](ARCHITECTURE.md#checking-a-local-choice-against-a-wait-journal) [검증 결과](VALIDATION.md#local-model-proposals-for-waits)
 
+[디렉터리 통지 기록의 모델 제안 검증](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-directory-request)은 원래 계획의 요청 번호와 가설 하나를 선택한다. 모델에는 수집 경로와 통지 버퍼, 발행자 정보, 근거 ID를 보내지 않는다. 마지막 대기에서의 선택 여부를 물으면 그때의 대기 배열을 기준으로 삼는다. 완료 포트에서 최종 결과를 판정하려면 해당 요청의 패킷과 개별 조회 결과가 일치해야 한다.
+
+운영자가 검토 해시를 승인하면 로컬 모델이 지지·반박·보류 중 하나를 선택한다. 지지와 반박은 기존 디렉터리 요청 판정기가 원본에서 다시 검증한다. 누락된 기록이 있으면 최초 제안을 보존하고, 별도 승인을 거쳐 복구본으로 얻은 판정과 비교할 수 있다. [판정 절차](ARCHITECTURE.md#checking-a-local-choice-against-a-directory-journal) [검증 결과](VALIDATION.md#local-model-proposals-for-directory-requests)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai propose`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 다섯 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
