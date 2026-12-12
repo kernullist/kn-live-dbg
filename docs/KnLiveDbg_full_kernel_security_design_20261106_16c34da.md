@@ -1146,11 +1146,15 @@ Question
 
 개발 버전은 후속 관측이 `capture_time_claim_report`인 경우에 한해 보관된 IRP 보고서를 다시 검증한다. `ai follow-irp preview`는 대상 주장과 원본 캡처·요약·발행본의 해시를 표시한다. 운영자가 참조 파일이나 제안을 지정하면 그 해시도 함께 표시한다. 참조 바이트를 수집하지 않은 기록에는 `none`을 지정한다. 검토 단계에서는 발행본의 내용을 판정하지 않는다.
 
-운영자가 별도로 보관한 검토 해시를 `run`에 전달하면 같은 원본의 수집 당시 판정 규칙으로 보고서를 재현한다. 원본 재생 해시와 기존 요약이 모두 일치해야 미확정이던 생략·반박 관련 주장 중 선택된 항목의 새 판정을 영수증에 기록한다. `verify`는 같은 입력과 승인으로 재생한 결과를 영수증 전체와 대조한다. 원래 패키지와 제안은 바꾸지 않는다. 이 절차는 수집자 신원이나 발행 시점, 저널 등재를 증명하지 않는다. 이미지 후속 관측과 새 대상 수집은 지원하지 않는다. [실행 예](COMMAND_REFERENCE.md#replay-a-missing-irp-report) [검증 범위](VALIDATION.md#reviewed-irp-report-replay)
+운영자가 별도로 보관한 검토 해시를 `run`에 전달하면 같은 원본의 수집 당시 판정 규칙으로 보고서를 재현한다. 원본 재생 해시와 기존 요약이 모두 일치해야 미확정이던 생략·반박 관련 주장 중 선택된 항목의 새 판정을 영수증에 기록한다. `verify`는 같은 입력과 승인으로 재생한 결과를 영수증 전체와 대조한다. 원래 패키지와 제안은 바꾸지 않는다. 이 절차는 수집자 신원이나 발행 시점, 저널 등재를 증명하지 않는다. [실행 예](COMMAND_REFERENCE.md#replay-a-missing-irp-report) [검증 범위](VALIDATION.md#reviewed-irp-report-replay)
+
+이미지 비교에서 `unobserved_range_coverage`가 선택되면 `ai follow-image`로 같은 스윕의 누락된 항목을 검증할 수 있다. 운영자가 요약에 사용한 매니페스트 원본, 같은 순회의 모든 항목을 보관한 복구본, 참조 파일과 조각별 읽기 기록이 있는 디렉터리를 지정한다. 복구본에서 추가된 순번만 제거했을 때 순회 식별 정보, 시간, 종료 상태와 기존 항목 전체가 원본과 일치해야 한다. 검토 해시에는 두 매니페스트와 재생에 사용할 모든 파일의 해시를 반영한다.
+
+승인 후 두 매니페스트를 각각 재생한다. 원본에서 기존 증명 해시와 요약을 재현한 뒤 복구본에서 계산한 값으로 전체 일치 여부만 다시 판정한다. 참조 조건을 충족한 비교에서 차이가 하나라도 확인되면 일치 주장은 반박된다. 차이가 없더라도 제외하거나 읽지 못한 바이트가 남으면 미확정이다. 이 결과는 한 시점의 이미지 상태나 코드 실행을 증명하지 않는다. 새 대상 수집과 다른 순회의 자료를 이용한 보완은 지원하지 않는다. [명령과 한도](COMMAND_REFERENCE.md#check-restored-image-sweep-entries) [복구 검증 범위](VALIDATION.md#restored-image-sweep-entries)
 
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
-개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai follow-irp`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 세 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
+개발 버전의 대화형 콘솔에서 `ai investigate`, `ai check-claims`, `ai follow-irp`, `ai follow-image`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안과 영수증은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 네 명령은 명령 이력과 AI 대화록에서 제외된다. 후속 검증은 저장된 경로나 영수증 속 승인 값을 따라가지 않는다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)
 
 메모리 문자열, 파일명, 심벌, PE metadata, ETL payload, 저장된 JSON 설명에는 의도적으로 agent를 오도하는 내용이 들어갈 수 있다. 이 자료는 모두 untrusted data이며 system instruction·operator approval·tool 권한으로 승격하지 않는다.
 

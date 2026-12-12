@@ -168,6 +168,7 @@
     <ClCompile Include="EvidenceDisclosure.cpp" />
     <ClCompile Include="EvidenceDisclosureFacts.cpp" />
     <ClCompile Include="DisclosureInvestigation.cpp" />
+    <ClCompile Include="DisclosureSweep.cpp" />
     <ClCompile Include="IrpDisclosureFacts.cpp" />
     <ClCompile Include="EvidenceGraph.cpp" />
     <ClCompile Include="EvidenceGraphQuery.cpp" />
@@ -332,6 +333,7 @@
     <ClInclude Include="ImageArchiveDependencies.h" />
     <ClInclude Include="EvidencePrivacy.h" />
     <ClInclude Include="EvidenceDisclosure.h" />
+    <ClInclude Include="DisclosureInput.h" />
     <ClInclude Include="EvidenceOrigin.h" />
     <ClInclude Include="TemporalFactStore.h" />
     <ClInclude Include="EvidenceStore.h" />

@@ -5,7 +5,7 @@
 #include "ParserWorkerProcess.h"
 #include "ReferenceArtifact.h"
 #include "RuntimeCapabilities.h"
-#include "SymbolArtifactCache.h"
+#include "DisclosureInput.h"
 #include <array>
 #include <cstdio>
 #include <shlobj.h>
@@ -13,6 +13,7 @@
 namespace
 {
     using namespace offline_model;
+    using namespace disclosure_input;
     static_assert(MaxInputBytes <= ParserWorkerRequest::MaxInputBytes);
 
     int Fail(const wchar_t* reason, int code = 1)
@@ -34,19 +35,6 @@ namespace
             if (!(c >= L'0' && c <= L'9') && !(c >= L'a' && c <= L'f')) { return false; }
         }
         return true;
-    }
-
-    using ReadLease = std::unique_ptr<void, decltype(&CloseHandle)>;
-
-    ReadLease OpenLocalInput(const std::wstring& name, symbol_artifacts::Directories& parents)
-    {
-        ReadLease lease(nullptr, CloseHandle);
-        std::filesystem::path path;
-        if (!symbol_artifacts::LocalRoot(name, &path) || !parents.Pin(path.parent_path(), false)) { return lease; }
-        const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
-        if (raw != INVALID_HANDLE_VALUE) { lease.reset(raw); }
-        return lease;
     }
 
     struct ApprovedArtifact
@@ -207,21 +195,6 @@ namespace
         return check && !verified ? 1 : 0;
     }
 
-    struct FollowupFile
-    {
-        symbol_artifacts::Directories Parents;
-        SchemaArtifact File;
-
-        bool Open(const std::wstring& name, size_t limit)
-        {
-            const auto lease = OpenLocalInput(name, Parents);
-            return lease && IsResidentLocalReadFile(lease.get()) &&
-                File.OpenHandle(lease.get(), limit, approved_file::Access::Duplicate);
-        }
-
-        bool Intact() { return IsResidentLocalReadFile(File.Handle()) && File.Unchanged(); }
-    };
-
     bool ReadFollowupText(const std::wstring& name, std::wstring& text)
     {
         symbol_artifacts::Directories parents;
@@ -232,19 +205,22 @@ namespace
         return !text.empty() && mcpjson::WideToUtf8(text) == bytes;
     }
 
-    int RunIrpFollowup(const std::vector<std::wstring>& args)
+    int RunFollowup(const std::vector<std::wstring>& args, bool image)
     {
         const bool preview = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"preview") == 0;
         const bool run = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"run") == 0;
         const bool verify = args.size() >= 3 && _wcsicmp(args[2].c_str(), L"verify") == 0;
-        const size_t required = preview ? 6 : run ? 7 : 8;
+        const size_t approvalIndex = image ? 7 : 6;
+        const size_t required = approvalIndex + (preview ? 0 : run ? 1 : 2);
         const bool proposed = args.size() == required + 2 && _wcsicmp(args[required].c_str(), L"/proposal") == 0;
         if ((!preview && !run && !verify) || (args.size() != required && !proposed))
-            { return Fail(L"usage: ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]", 2); }
+            { return Fail(image ?
+                L"usage: ai follow-image preview|run|verify <package> <original.knsweep> <restored.knsweep> <artifact-root> [<review-sha256> [<receipt.json>]] [/proposal <file>]" :
+                L"usage: ai follow-irp preview|run|verify <package> <publication.knirp> <reference.knblob|none> [<review-sha256> [<receipt.json>]] [/proposal <file>]", 2); }
         std::wstring approval, proposal, receipt;
         if (!preview)
         {
-            approval = args[6];
+            approval = args[approvalIndex];
             if (!NormalizeDigest(approval)) { return Fail(L"expected the follow-up review SHA-256", 2); }
         }
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -255,7 +231,7 @@ namespace
         if (proposed && !ReadFollowupText(args.back(), proposal)) { return Fail(L"invalid local proposal", 2); }
         if (verify)
         {
-            if (!ReadFollowupText(args[7], receipt)) { return Fail(L"invalid local receipt", 2); }
+            if (!ReadFollowupText(args[approvalIndex + 1], receipt)) { return Fail(L"invalid local receipt", 2); }
             // Accept the line ending written by the native CLI or a Windows text pipe.
             if (receipt.back() == L'\n')
             {
@@ -263,21 +239,33 @@ namespace
                 if (!receipt.empty() && receipt.back() == L'\r') { receipt.pop_back(); }
             }
         }
+        std::wstring record;
         FollowupFile publication, reference;
-        const bool hasReference = _wcsicmp(args[5].c_str(), L"none") != 0;
-        if (!publication.Open(args[4], PendingIrpEvidenceMaximumBytes) ||
-            (hasReference && !reference.Open(args[5], ReferenceArtifactMaxBytes)))
-            { return Fail(L"expected bounded resident publication and reference inputs"); }
-        auto record = FollowIrpDisclosure(package, proposed ? &proposal : nullptr, publication.File,
-            hasReference ? &reference.File : nullptr, preview ? nullptr : &approval);
-        if (record.empty() || !publication.Intact() || (hasReference && !reference.Intact()))
-            { return Fail(L"no matching IRP follow-up or original report could not be reproduced"); }
+        const auto* selection = proposed ? &proposal : nullptr;
+        const auto* approved = preview ? nullptr : &approval;
+        if (image)
+        {
+            record = FollowImageDisclosure(package, selection, args[4], args[5], args[6], approved);
+            if (record.empty()) { return Fail(L"no matching image follow-up or sweep evidence could not be reproduced"); }
+        }
+        else
+        {
+            const bool hasReference = _wcsicmp(args[5].c_str(), L"none") != 0;
+            if (!publication.Open(args[4], PendingIrpEvidenceMaximumBytes) ||
+                (hasReference && !reference.Open(args[5], ReferenceArtifactMaxBytes)))
+                { return Fail(L"expected bounded resident publication and reference inputs"); }
+            record = FollowIrpDisclosure(package, selection, publication.File,
+                hasReference ? &reference.File : nullptr, approved);
+            if (record.empty() || !publication.Intact() || (hasReference && !reference.Intact()))
+                { return Fail(L"no matching IRP follow-up or original report could not be reproduced"); }
+        }
         if (verify)
         {
             if (receipt != record) { return Fail(L"receipt does not match the approved replay"); }
             const auto hash = DisclosureTextSha256(record);
             if (hash.empty()) { return Fail(L"receipt digest unavailable"); }
-            record = L"{\"schema\":\"kn.irp_followup_verification.v1\",\"verified\":true,\"review_sha256\":" +
+            record = std::wstring(image ? L"{\"schema\":\"kn.image_followup_verification.v1\"" :
+                L"{\"schema\":\"kn.irp_followup_verification.v1\"") + L",\"verified\":true,\"review_sha256\":" +
                 mcpjson::Quote(approval) + L",\"receipt_sha256\":" + mcpjson::Quote(hash) + L"}";
         }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
@@ -287,7 +275,8 @@ namespace
 
 int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 {
-    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunIrpFollowup(args); }
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunFollowup(args, false); }
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-image") == 0) { return RunFollowup(args, true); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0)
         { return RunInvestigation(args[2], false); }
     if (args.size() == 4 && _wcsicmp(args[1].c_str(), L"check-claims") == 0)
@@ -298,7 +287,8 @@ int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 int RunOfflineModelCommand(const std::vector<std::wstring>& args)
 {
     using namespace offline_model;
-    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunIrpFollowup(args); }
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-irp") == 0) { return RunFollowup(args, false); }
+    if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"follow-image") == 0) { return RunFollowup(args, true); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"investigate") == 0) { return RunInvestigation(args[2], false); }
     if (args.size() == 3 && _wcsicmp(args[1].c_str(), L"check-claims") == 0) { return RunInvestigation(args[2], true); }
     const bool infer = args.size() == 5 && _wcsicmp(args[1].c_str(), L"infer") == 0;

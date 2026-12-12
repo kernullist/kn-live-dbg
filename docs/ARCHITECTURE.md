@@ -1071,7 +1071,8 @@ The checker compares the submitted verdict and complete ID set with its
 own decision. The report retains the submitted IDs, verdict and result
 for each row. [Command and proposal format](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
 
-The interactive dispatcher reserves `ai investigate`, `ai check-claims` and `ai follow-irp`
+The interactive dispatcher reserves `ai investigate`, `ai check-claims`,
+`ai follow-irp` and `ai follow-image`
 before general question routing. It checks the command origin and the
 remote-session flag before opening the files. The console pins the parent
 directories of a named proposal and reads a resident local file through the
@@ -1106,6 +1107,48 @@ An investigation stops with `all_claims_decided` or
 or `proposal_not_verified`. If the selected claims are decisive, the next
 observation is null even when a proposed verdict or citation is wrong.
 [Selection tests](VALIDATION.md#follow-up-selection-for-package-claims)
+
+### Replaying restored image sweep entries
+
+`ai follow-image` regenerates the investigation from the leased package
+and optional proposal. It accepts only `unobserved_range_coverage` for an
+inconclusive match over a temporal sweep. The original file hash, schema
+and manifest or claim publication digest must match the package.
+
+Both manifests must describe a completed traversal. The restored manifest
+must have every observed ordinal, a common reference and contiguous
+nonempty ranges in schedule order. Removing only the previously missing
+ordinals must reproduce the original canonical manifest, including all
+identity fields, timestamps, terminal state and retained row digests.
+Both inputs must use the same publication format.
+
+Preview parses these manifests through leased handles. It resolves only
+the fixed read-set and reference names under the operator's artifact
+directory. The inputs digest hashes UTF-8 starting with
+`kn.image_followup_inputs.v1` and LF. For each required relative name in
+ascending ordinal string order, append the name with forward slashes,
+LF, the lowercase SHA-256 of the file bytes and LF. Input counts and
+bytes include the reference and exclude the two separately hashed
+manifests. The review digest covers the compact UTF-8
+`kn.image_followup_request.v1` object without a newline.
+
+After approval, the original-policy reader uses one closed set of pinned
+paths for both replays. The original must reproduce the saved proof digest
+and every minimized field. The restored replay must establish complete
+membership and reproduce any recorded claim reports. Only its projection
+supplies the new counts. The claim policy still checks reference
+qualification, differences and comparison coverage. A remaining exclusion
+or unreadable byte prevents a positive match.
+
+The `kn.image_followup_receipt.v1` object includes both proof hashes.
+`result.updates` concerns only the selected match. Each evidence ID hashes
+four UTF-8 strings joined by LF without a final newline, in order
+`kn.image_followup_fact.v1`, `review_sha256`, `restored_proof_sha256`
+and a JSON pointer relative to `result.observation`. Verification rebuilds
+the entire receipt. The check establishes consistency with the declared
+recording. It cannot authenticate the collector, prove journal membership
+or establish an atomic image or execution.
+[Command limits](COMMAND_REFERENCE.md#check-restored-image-sweep-entries)
 
 ### Replaying a selected IRP report
 

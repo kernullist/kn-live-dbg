@@ -7,6 +7,57 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Restored image sweep entries
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release console with SHA-256
+`93ca9d916b80f0249593daee045d14b36f2dc1198e559cdeace76003e8b5f73f`.
+The [image follow-up test](../tools/test-image-followup.py) removed one
+entry from each of six two-page fixture manifests. It preserved the
+original terminal metadata and copied the native read sets, recipes and
+reference. Two cases also carried claim reports constructed from the
+native replay. The test removed the original input pathname after creating
+the package and supplied the retained files explicitly.
+
+| Recovered comparison | Verdict for a qualified match |
+|---|---|
+| 8,192 bytes compared, zero differences | Supported |
+| 8,192 bytes compared, one changed byte | Refuted |
+| 8,184 equal bytes and 8 excluded | Inconclusive |
+| 4,096 equal bytes and 4,096 unreadable | Inconclusive |
+
+The test compared both proof hashes with independent `replay-image`
+invocations. It checked the counts against the fixture expectations and
+computed the input, request, citation and receipt digests in Python.
+Changing a UTF-8 BOM required new approval even when the replay proof
+stayed the same. Different sweeps, changed prior rows, overlapping ranges,
+missing or busy files, offline attributes, corrupted artifacts, changed
+proposals and altered receipts produced no accepted result. Structural
+preview tests covered 32 and 33 slices, the 2 MiB file limit and the
+32 MiB combined limit. These budget controls used synthetic placeholders
+that could not pass replay. A separate local directory test rejected a
+junction to the correct read sets and accepted a physical copy.
+
+The Release suite passed 152 calls with this producer and another
+152 using packages and replay reports from `c6849e3`. A Clang 23
+AddressSanitizer build of the offline reader passed 136 calls without
+the console and help checks. The [disclosure validation script](../tools/validate-evidence-disclosure.ps1)
+runs the image tests when supplied a console binary. The same Release
+run passed 1,141 disclosure checks and 251 IRP follow-up calls. Separate
+checks passed 3,111 command and 580 console assertions.
+
+The interactive checks used the real dispatcher with a local test
+listener, a policy status control and an open, unused input pipe. They
+covered nine exact results, four rejected calls and 39 denied attempts
+from remote or AI origins or with an active remote session. No follow-up
+contacted the listener or changed command history or the AI transcript.
+
+These tests used synthetic historical evidence, including one encrypted
+package. They covered a missing manifest row with the underlying slice
+still available. They did not recover lost bytes, authenticate a collector,
+start a driver or observe a running target.
+[Commands and limits](COMMAND_REFERENCE.md#check-restored-image-sweep-entries)
+
 ## Redirected AI status with localized paths
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release

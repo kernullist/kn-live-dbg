@@ -193,6 +193,49 @@ replay or receipt mismatch. Exit 2 covers syntax, malformed approval
 digests and unreadable proposal or receipt files. Exit 3 indicates a failed
 output write. [Receipt and evidence rules](ARCHITECTURE.md#replaying-a-selected-irp-report)
 
+### Check restored image sweep entries
+
+On current `main`, use this command when the investigation selects
+`unobserved_range_coverage` for `qualified_match_across_recorded_extent`.
+Supply the private image package, the exact sweep file used to prepare it
+and a retained full manifest of the same completed traversal. Both files
+must be plain sweep manifests or both must carry their original claim
+reports. A different sweep, a new capture or an interrupted traversal
+cannot fill this gap.
+
+Use these forms directly in the local console or prepend
+`KnLiveDbg.exe --offline`. Quote paths containing spaces. If a proposal
+selected the claim, pass the same file to each invocation.
+
+```text
+ai follow-image preview <package> <original.knsweep> <restored.knsweep> <artifact-root> [/proposal <file>]
+ai follow-image run <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> [/proposal <file>]
+ai follow-image verify <package> <original.knsweep> <restored.knsweep> <artifact-root> <review-sha256> <receipt.json> [/proposal <file>]
+```
+
+Choose the directory containing `image-reads` and `image-references` as
+`<artifact-root>`. It must hold both a `.knslice` and a `.knreads` for
+each retained read set and the common `.knblob` reference. Use resident
+files on a fixed local volume. The operation accepts up to 32 slices,
+2 MiB per manifest or slice file, 32 MiB total for the slice and read
+files, and 64 MiB for the reference. Proposals and receipts are limited
+to 1–8,192 UTF-8 bytes each.
+
+1. Inspect the preview. Compare the two file hashes, the selected claim,
+   the number of restored entries and the [input digest](ARCHITECTURE.md#replaying-restored-image-sweep-entries)
+   with the records you kept. Keep the approved `review_sha256` separately.
+2. Supply that digest to `run`. Save the private JSON receipt as UTF-8 in
+   a new file outside the package. Retain its exact bytes. One final LF
+   or CRLF is optional.
+3. Pass the approved digest and the receipt file to `verify`. A successful
+   check reproduces the receipt. Read `result.updates[0].verdict` in the
+   receipt for the claim, which can still be `inconclusive`.
+
+Each approved invocation permits at most two original-policy sweep
+replays. No command starts live collection or grants transfer authority.
+The local operator restriction and offline exit codes are the same as for
+[IRP report replay](#replay-a-missing-irp-report).
+
 ## Capability reports and evidence commands
 
 `KnLiveDbg.exe --capabilities` prints selected compiled source contracts without

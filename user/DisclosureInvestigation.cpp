@@ -320,6 +320,30 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
         L"],\"all_verified\":" + (proposal ? bounded_observation_json::B(*allVerified) : L"null") + L"}";
 }
 
+std::wstring ImageFollowupUpdate(const MinimizedImageFacts& observed, const std::wstring& reviewHash,
+    const std::wstring& proofHash)
+{
+    using bounded_observation_json::B;
+    using bounded_observation_json::N;
+    if (observed.Scope != L"temporal_sweep" || !observed.ChangedKnown || MinimizedImageFactsJson(observed).empty())
+        { return {}; }
+    const auto rows = ImageHypotheses(observed);
+    const auto match = std::find_if(rows.begin(), rows.end(), [](const Hypothesis& row)
+        { return row.Name == L"qualified_match_across_recorded_extent"; });
+    if (match == rows.end()) { return {}; }
+    const auto prefix = L"kn.image_followup_fact.v1\n" + reviewHash + L"\n" + proofHash + L"\n";
+    Evidence evidence;
+    const auto ids = Cite(*match, prefix, evidence);
+    if (ids.empty()) { return {}; }
+    return L"{\"observation\":{\"extent_bytes\":" + N(observed.Extent) + L",\"compared_bytes\":" + N(observed.Compared) +
+        L",\"excluded_bytes\":" + N(observed.Excluded) + L",\"unreadable_bytes\":" + N(observed.Unreadable) +
+        L",\"unobserved_bytes\":" + N(observed.Unobserved) + L",\"changed_bytes\":" + N(observed.Changed) +
+        L",\"reference_qualified\":" + B(observed.ReferenceQualified) + L"},\"evidence\":" + EvidenceJson(evidence) +
+        L",\"updates\":[{\"claim\":" + Quote(match->Name) + L",\"previous_verdict\":\"inconclusive\",\"verdict\":" +
+        Quote(match->Verdict) + L",\"evidence_ids\":[" + ids + L"],\"missing_evidence\":" +
+        (match->Missing.empty() ? L"null" : Quote(match->Missing)) + L"}]}";
+}
+
 std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
     SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval)
 {

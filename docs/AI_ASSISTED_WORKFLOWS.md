@@ -197,8 +197,8 @@ model output retains its unverified status. Keep proposals and results private.
 
 At the local console, `ai investigate <private-package>` displays the same
 report. Use `ai check-claims <private-package> <proposal.json>` to verify a
-saved proposal. These action names and `follow-irp` are reserved even when an argument is
-missing. For a general question beginning with “investigate”, use `ai ask`
+saved proposal. The console reserves these actions, `follow-irp` and `follow-image`
+even when arguments are missing. For a general question beginning with “investigate”, use `ai ask`
 and supply only the text intended for the configured provider.
 
 The console reads the proposal from a resident local file. It leaves the
@@ -228,6 +228,26 @@ An adjacent capture from the same machine cannot answer this question.
 All three actions run locally without a provider or model. Keep the
 review, receipt and verification private. The original package stays
 unchanged. [PowerShell walkthrough](COMMAND_REFERENCE.md#replay-a-missing-irp-report)
+
+### Check a gap in an image sweep
+
+When the plan suggests `unobserved_range_coverage`, check whether you kept
+a full manifest of the same completed sweep. You also need the exact
+manifest used to prepare the package and the retained bytes for every
+slice. Leave the question open if the collector never visited a range
+or if only a later sweep is available.
+
+Review the files and the affected claim with `ai follow-image preview`.
+Keep the approved digest separately. Use `run` to replay both manifests
+and `verify` to check the private receipt. These actions run locally
+without a model. They leave the original package and proposal unchanged.
+
+Read `result.updates` alongside `result.observation`. For example,
+recovering the second half of an 8,192-byte sweep can reveal a single
+changed byte and refute a match. If 8 bytes were excluded and all 8,184
+compared bytes agree, a match over the entire extent remains inconclusive.
+The observation spans time and cannot establish execution.
+[Inputs, limits and commands](COMMAND_REFERENCE.md#check-restored-image-sweep-entries)
 
 ## Investigate
 

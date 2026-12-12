@@ -1,18 +1,11 @@
 """Reproduce the original report of a retained IRP capture and verify a separate receipt."""
 import argparse
-import contextlib
 import ctypes
 import hashlib
-import http.client
-import http.server
 import json
-import os
 from pathlib import Path
 import runpy
 import shutil
-import subprocess
-import tempfile
-import threading
 
 
 FIELDS = {
@@ -62,36 +55,13 @@ def verify_result(record, preview, original, published, raw_proof, wrapped_proof
     assert record["evidence"] == [dict(id=pointers[p], pointer=p) for p in sorted(pointers)]
 
 
-def exercise(args, folder, env, port):
+def exercise(args, folder, runner):
     cli = args.cli.resolve(strict=True)
     reader = args.reader.resolve(strict=True) if args.reader else cli
     fixtures = args.fixtures.resolve(strict=True)
     publisher = args.publisher.resolve(strict=True)
     public = runpy.run_path(str(Path(__file__).with_name("validate-public-content.py")))["inspect"]
-    calls = 0
-    console_calls = 0
-    scratch = folder / "console temp"
-    scratch.mkdir()
-
-    def run(*argv, status=0, stdout=subprocess.PIPE, console=False):
-        nonlocal calls
-        calls += 1
-        # No mode may wait for another console command or proposal on stdin.
-        r, w = os.pipe()
-        with os.fdopen(r, "rb") as inp, os.fdopen(w, "wb"):
-            process_env = dict(env, TMP=str(scratch), TEMP=str(scratch)) if console else env
-            result = subprocess.run(argv, env=process_env, cwd=folder, stdin=inp, stdout=stdout,
-                                    stderr=subprocess.PIPE, timeout=90)
-        assert result.returncode == status, (argv[:5], result.returncode, result.stderr[-600:])
-        assert b"Sanitizer" not in result.stderr
-        if console:
-            assert not list(scratch.iterdir())
-            return result
-        if status:
-            assert not result.stdout
-        else:
-            assert not result.stderr, result.stderr[-400:]
-        return result.stdout
+    run, interactive = runner.run, runner.interactive
 
     def follow(action, root, pub, ref, *tail, **options):
         return run(reader, "--offline", "ai", "follow-irp", action, root, pub, ref, *tail, **options)
@@ -108,27 +78,6 @@ def exercise(args, folder, env, port):
 
     def saved(root):
         return {p.name: sha(p.read_bytes()) for p in root.iterdir()}
-
-    def interactive(action, *tail, expected=None, error=None):
-        nonlocal console_calls
-        assert (expected is None) != (error is None)
-        console_calls += 1
-        p = run(cli, "--self-test", "ai-irp-followup", str(port), action, *tail, console=True)
-        # The self-test exit code covers routing. The command's result must
-        # independently match the expected bytes, including an empty failure.
-        output = p.stdout.splitlines()
-        assert output[0] == b"ai remote policy: allow-remote"
-        assert output[-1] == b"[ai.followup.handlers] history and transcript unchanged"
-        denied = b"ai claim checks require the local operator console"
-        diagnostics = p.stderr.splitlines()
-        assert diagnostics[:3] == [denied] * 3
-        records = output[1:-1]
-        if error is None:
-            assert records == [expected.rstrip(b"\n")] and len(diagnostics) == 3, (
-                action, console_calls, [len(record) for record in records], len(expected), diagnostics[3:])
-        else:
-            assert not records and len(diagnostics) == 4 and error in diagnostics[-1]
-        assert b"\x1b" not in p.stderr
 
     def console_cycle(root, pub, ref, preview, receipt, verification, *flags):
         if args.reader:
@@ -346,6 +295,7 @@ def exercise(args, folder, env, port):
     select(0)
     follow("preview", *parts, *flags, status=1)
     assert follow("run", *parts, approval) == content and saved(root) == before
+    console_calls, calls = runner.console_calls, runner.calls
     assert console_calls == (0 if args.reader else 18)
     if console_calls:
         print(f"[irp.console] calls={console_calls} reports=12 rejected=6 denied_origins={3 * console_calls}")
@@ -359,34 +309,8 @@ def main():
     parser.add_argument("--reader", type=Path, help="alternate instrumented offline command reader")
     parser.add_argument("--efs", action="store_true", help="require EFS on the case with omissions")
     args = parser.parse_args()
-    requests = []
-
-    class Receiver(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            requests.append(self.command)
-            self.send_error(404)
-
-        do_POST = do_GET
-
-        def log_message(self, *args):
-            pass
-
-    with tempfile.TemporaryDirectory(prefix="owned IRP 검증 ") as directory, \
-            http.server.HTTPServer(("127.0.0.1", 0), Receiver) as server, contextlib.ExitStack() as stack:
-        listener = threading.Thread(target=server.serve_forever)
-        listener.start()
-        stack.callback(listener.join)
-        stack.callback(server.shutdown)
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
-            ("KNLIVEDBG_", "KERNFORGE_", "OPENAI_", "OPENROUTER_", "DEEPSEEK_", "CODEX_"))}
-        env.update(KNLIVEDBG_AI_REMOTE_POLICY="allow-remote", KNLIVEDBG_AI_PROVIDER="openrouter",
-                   KNLIVEDBG_AI_BASE_URL=f"http://127.0.0.1:{server.server_port}", KNLIVEDBG_OPENROUTER_API_KEY="sk-replace-me")
-        exercise(args, Path(directory), env, server.server_port)
-        assert not requests
-        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as control:
-            control.request("GET", "/control")
-            assert control.getresponse().status == 404 and requests == ["GET"]
-        print("No provider requests, listener control passed")
+    support = runpy.run_path(str(Path(__file__).with_name("followup-test-support.py")))
+    support["exercise_local"](args, "irp", exercise)
 
 
 if __name__ == "__main__":

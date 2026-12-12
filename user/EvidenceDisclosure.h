@@ -70,6 +70,14 @@ class SchemaArtifact;
 std::wstring FollowIrpDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
     SchemaArtifact& publication, SchemaArtifact* reference, const std::wstring* approval);
 
+// A restored sweep must reproduce the original manifest after dropping only
+// the missing ordinals. No observation is taken from a second sweep.
+std::wstring FollowImageDisclosure(const EvidenceDisclosurePackage& package, const std::wstring* proposal,
+    const std::wstring& original, const std::wstring& restored, const std::wstring& artifactRoot,
+    const std::wstring* approval);
+std::wstring ImageFollowupUpdate(const MinimizedImageFacts& observed, const std::wstring& reviewHash,
+    const std::wstring& proofHash);
+
 // These are private local audit records. A caller must obtain exact operator
 // approval before recording intent, and record intent before invoking transport.
 bool SaveDisclosureTransferRecord(const EvidenceDisclosurePackage& package, const std::wstring& id,
