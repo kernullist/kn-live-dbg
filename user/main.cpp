@@ -341,6 +341,29 @@ public:
         return file_ != nullptr;
     }
 
+    // Keep the wide text in the normal capture and log chain. Only the final
+    // redirected sink needs explicit UTF-8 for this write. The CRT's C locale
+    // can silently stop in the middle of a localized path.
+    static void WriteStatus(const std::wstring& text)
+    {
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        const auto type = GetFileType(output);
+        if ((type != FILE_TYPE_PIPE && type != FILE_TYPE_DISK) ||
+            std::all_of(text.begin(), text.end(), [](wchar_t c) { return c < 128; }))
+        {
+            std::wcout << text;
+            return;
+        }
+        struct Restore
+        {
+            HANDLE& Sink;
+            HANDLE Previous;
+            ~Restore() { Sink = Previous; }
+        } restore{utf8Sink_, utf8Sink_};
+        utf8Sink_ = output;
+        std::wcout.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+
 protected:
     int_type overflow(int_type c) override
     {
@@ -381,7 +404,13 @@ protected:
             return 0;
         }
 
-        if (console_ != nullptr)
+        bool delivered = true;
+        if (console_ != nullptr && utf8Sink_ != nullptr)
+        {
+            // A closed output pipe must not discard the independent log copy.
+            delivered = console_->pubsync() == 0 && WriteUtf8Status(text, count);
+        }
+        else if (console_ != nullptr)
         {
             console_->sputn(text, count);
         }
@@ -434,7 +463,7 @@ protected:
             }
         }
 
-        return count;
+        return delivered ? count : 0;
     }
 
     int sync() override
@@ -453,6 +482,29 @@ protected:
     }
 
 private:
+    inline static thread_local HANDLE utf8Sink_ = nullptr;
+
+    static bool WriteUtf8Status(const wchar_t* text, std::streamsize count)
+    {
+        // Preserve the CRLF convention of redirected Windows text output.
+        std::wstring lines;
+        for (std::streamsize i = 0; i < count; ++i)
+        {
+            if (text[i] == L'\n' && (!i || text[i - 1] != L'\r')) { lines += L'\r'; }
+            lines += text[i];
+        }
+        const auto bytes = mcpjson::WideToUtf8(lines);
+        if (bytes.empty()) { return false; }
+        for (size_t offset = 0; offset < bytes.size(); )
+        {
+            DWORD written = 0;
+            const auto size = static_cast<DWORD>((std::min)(size_t{65536}, bytes.size() - offset));
+            if (!WriteFile(utf8Sink_, bytes.data() + offset, size, &written, nullptr) || !written) { return false; }
+            offset += written;
+        }
+        return true;
+    }
+
     std::wstreambuf* console_;
     std::ofstream*   file_;
     std::mutex       file_lock_;
@@ -48880,11 +48932,11 @@ static void PersistAiSettings(AiProviderRuntime& ai)
     std::wstring error;
     if (!ai.SaveToDotEnv(&path, &error))
     {
-        std::wcout << L"ai note: session updated, but .env was not saved: " << error << L"\n";
+        TeeStreambuf::WriteStatus(L"ai note: session updated, but .env was not saved: " + error + L"\n");
     }
     else
     {
-        std::wcout << L"saved: " << path << L"\n";
+        TeeStreambuf::WriteStatus(L"saved: " + path + L"\n");
     }
 }
 
@@ -48908,7 +48960,7 @@ static void HandleAiPolicyCommand(const std::vector<std::wstring>& args, size_t 
     std::wstring error;
     if (!ai.SetRemotePolicy(args[valueIndex], &error)) { std::wcerr << error << L"\n"; return; }
     PersistAiSettings(ai);
-    std::wcout << ai.HealthText();
+    TeeStreambuf::WriteStatus(ai.HealthText());
 }
 
 static void HandleAiUseCommand(const std::vector<std::wstring>& args, AiProviderRuntime& ai)
@@ -48940,7 +48992,7 @@ static void HandleAiUseCommand(const std::vector<std::wstring>& args, AiProvider
         }
 
         PersistAiSettings(ai);
-        std::wcout << ai.HealthText();
+        TeeStreambuf::WriteStatus(ai.HealthText());
     } while (false);
 }
 
@@ -49066,9 +49118,9 @@ static void HandleAiConfigCommand(
     {
         if (args.size() < 3 || ToLower(args[2]) == L"status")
         {
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
             std::wcout << L"\n";
-            std::wcout << ai.StatusText();
+            TeeStreambuf::WriteStatus(ai.StatusText());
             break;
         }
 
@@ -49097,7 +49149,7 @@ static void HandleAiConfigCommand(
             }
 
             PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (setting == L"policy")
         {
@@ -49113,7 +49165,7 @@ static void HandleAiConfigCommand(
 
             ai.SetModel(JoinArgs(args, 3));
             PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (setting == L"base-url")
         {
@@ -49124,7 +49176,7 @@ static void HandleAiConfigCommand(
             }
 
             ai.SetBaseUrl(JoinArgs(args, 3));
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (setting == L"effort")
         {
@@ -49135,7 +49187,7 @@ static void HandleAiConfigCommand(
             }
 
             ai.SetReasoningEffort(args[3]);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (setting == L"auth")
         {
@@ -49719,7 +49771,7 @@ static void HandleAiCommand(
     {
         if (args.size() == 1)
         {
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
             break;
         }
 
@@ -49737,7 +49789,7 @@ static void HandleAiCommand(
         }
         else if (action == L"status")
         {
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (IsAiClaimAction(action))
         {
@@ -49759,7 +49811,7 @@ static void HandleAiCommand(
         else if (action == L"save")
         {
             PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (action == L"test")
         {
@@ -49789,7 +49841,7 @@ static void HandleAiCommand(
             }
 
             PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (action == L"policy")
         {
@@ -49805,7 +49857,7 @@ static void HandleAiCommand(
 
             ai.SetModel(JoinArgs(args, 2));
             PersistAiSettings(ai);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (action == L"base-url")
         {
@@ -49816,7 +49868,7 @@ static void HandleAiCommand(
             }
 
             ai.SetBaseUrl(JoinArgs(args, 2));
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (action == L"effort")
         {
@@ -49827,7 +49879,7 @@ static void HandleAiCommand(
             }
 
             ai.SetReasoningEffort(args[2]);
-            std::wcout << ai.HealthText();
+            TeeStreambuf::WriteStatus(ai.HealthText());
         }
         else if (action == L"auth")
         {
@@ -50351,9 +50403,11 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
                 service, symbols, ai, aiState, false);
         };
         const std::wstring control = L"ai status";
-        if (!execute(control).KeepRunning) { return 1; }
+        const auto health = execute(control);
+        if (!health.KeepRunning || health.Output != ai.HealthText()) { return 1; }
         std::wstring before, after;
-        if (!ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos) { return 1; }
+        if (!ReadAnalystSnapshot(log, &before, nullptr) || before.find(control) == std::wstring::npos ||
+            before.find(EscapeJsonText(health.Output)) == std::wstring::npos) { return 1; }
         const auto query = L"AI InVeStIgAtE \"" + root + L"\"";
         const auto check = L"ai check-claims \"" + root + L"\"";
         const auto submitted = check + L" \"" + proposal + L"\"";
@@ -50371,6 +50425,8 @@ static int RunAiHandlerSelfTest(int argc, wchar_t** argv)
             state.CommandHistory != std::vector<std::wstring>{control} || !aiState.PendingDisclosure.Id.empty()) { return 1; }
         aiState.TranscriptEnabled = false;
         aiState.TranscriptPath.clear();
+        const auto configStatus = execute(L"ai config status");
+        if (!configStatus.KeepRunning || configStatus.Output != ai.HealthText() + L"\n" + ai.StatusText()) { return 1; }
         std::wcout << L"[ai.claims.handlers] history and transcript unchanged after private checks\n";
     }
     symbols.SetSymbolPath(L"C:\\synthetic-private-canary\\symbols");

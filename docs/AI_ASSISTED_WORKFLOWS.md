@@ -40,6 +40,12 @@ changes merge the provider/model/policy into that file while preserving other
 keys. Base URL, effort and timeout can also be configured there. A save failure
 does not roll back the changed in-memory session.
 
+When you redirect `ai status`, `ai config status` or a settings save
+message to a file or pipe, read the text as UTF-8. The development
+console preserves localized settings paths and the line break before
+the next report. These messages can identify your settings directory.
+Keep the output private. [Output checks](VALIDATION.md#redirected-ai-status-with-localized-paths)
+
 `ai config policy offline` blocks AI provider HTTP requests, OAuth refresh,
 model catalog refresh and the external Codex CLI. You can still inspect the
 local catalog with `ai models` and review the active policy with

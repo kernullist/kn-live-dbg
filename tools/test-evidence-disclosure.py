@@ -545,6 +545,9 @@ def main():
         result = run("--ai", base, "send")[-1]
         check(not result["completed"] and len(requests) == before + 1 and requests[-1][0] != "/must-not-follow", "redirect never follows")
         if args.cli:
+            settings = root / "설정 경로 🧪"
+            settings.mkdir()
+
             def cli(*parts, expected=0):
                 command = [str(args.cli.resolve()), *map(str, parts)]
                 console_check = parts[:2] == ("--self-test", "ai-disclosure") and len(parts) == 5
@@ -552,7 +555,8 @@ def main():
                     # Leave stdin open and empty. A proposal read from the console stream would block.
                     reader, writer = os.pipe()
                     with os.fdopen(reader, "rb") as commands, os.fdopen(writer, "wb"):
-                        p = subprocess.run(command, env=env, stdin=commands, capture_output=True, timeout=150)
+                        process_env = dict(env, TEMP=str(settings), TMP=str(settings))
+                        p = subprocess.run(command, env=process_env, stdin=commands, capture_output=True, timeout=150)
                 else:
                     p = subprocess.run(command, env=env, capture_output=True, timeout=150)
                 check(p.returncode == expected, f"CLI exit {p.returncode}; " + p.stdout.decode("utf-8", "replace")[-2000:] +
@@ -566,6 +570,16 @@ def main():
                           b"ai remote policy: offline" in p.stdout and b"transport: blocked" in p.stdout and
                           b"sending smoke request..." not in p.stdout, "console policy setters, status and blocked transport")
                     if console_check:
+                        lines = p.stdout.decode("utf-8").splitlines()
+                        config_lines = [line.removeprefix("  env:    ") for line in lines if line.startswith("  env:    ")]
+                        check(len(config_lines) == 3 and len(set(config_lines)) == 1 and
+                              Path(config_lines[0]).parent == settings and Path(config_lines[0]).suffix == ".tmp" and
+                              not list(settings.iterdir()),
+                              "complete localized temporary settings path and cleanup")
+                        check("dotenv: " + config_lines[0] in lines and "saved: " + config_lines[0] in lines,
+                              "status, config and save messages identify the same file")
+                        check("  next:   ai test" in lines and b"\x1b" not in p.stdout and b"\r\r\n" not in p.stdout,
+                              "status continues after the localized path without terminal controls")
                         check(p.stderr.count(b"ai claim checks require the local operator console") == 4 and
                               p.stderr.count(b"usage: ai follow-irp") == 1 and
                               p.stderr.count(b"usage: ai investigate") == 2 and b"resident local proposal file" in p.stderr,

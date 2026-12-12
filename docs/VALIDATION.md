@@ -7,6 +7,31 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Redirected AI status with localized paths
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release
+console with SHA-256
+`917393a949a85725a89fb51f23ed06fea1177bfbf1c1d958bb6955b6d9195abb`.
+At `23fb5ed`, the [disclosure test](../tools/test-evidence-disclosure.py)
+failed when the temporary settings directory contained Korean text and
+a supplementary Unicode character. The status line ended inside the
+path and ran into the next JSON document.
+
+The updated dispatcher reported the same complete settings path in
+`ai status`, `ai config status` and the save confirmation. Its captured
+status and unredacted test transcript contained the original wide text.
+Separate pipe and disk checks used both ASCII and localized directories.
+The pipe carried two complete claim reports. The nonempty disk output
+still rejected both private reports.
+
+A separate build of the same output buffers checked a status block
+larger than 64 KiB. The pipe and disk sink each produced 70,038 bytes of
+UTF-8 with CRLF. The UTF-8 log preserved 70,034 bytes with LF and the
+wide capture matched the input. With the pipe reader closed before the
+write, the stream reported failure and the independent log retained the
+status block. These checks address redirected status and save messages.
+They do not test glyph rendering in a terminal.
+
 ## Interactive IRP follow-up checks
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release
@@ -36,8 +61,9 @@ testing terminal rendering.
 
 The initial test used `ai status` as the control. Its redirected status
 text ended partway through a Korean settings path, leaving the JSON on
-the same line. The policy control avoids printing that path. General
-status output with localized paths remains a separate limitation.
+the same line. The policy control avoids printing that path. A
+[subsequent check](#redirected-ai-status-with-localized-paths) covers
+the status output itself.
 
 ## Reviewed IRP report replay
 
