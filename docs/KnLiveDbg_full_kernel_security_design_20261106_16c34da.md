@@ -1142,6 +1142,8 @@ Question
 
 `--offline ai check-claims`는 분석가나 모델이 제안한 판정과 근거 ID를 대조한다. 근거 ID에는 매니페스트와 요약의 SHA-256, 요약 안의 필드 위치가 반영된다. 같은 패키지에서 필요한 근거를 모두 인용하고 판정이 일치한 주장만 검증을 통과한다. 이 검사는 모델의 자유 서술과 독립적으로 실행된다. [제안 형식과 실행 예](COMMAND_REFERENCE.md#check-claims-against-private-package-counts) [판정과 반례 검증](VALIDATION.md#historical-image-and-irp-claim-checks)
 
+검증 보고서의 `plan`은 선택된 주장과 미확정 주장, 정지 사유를 표시한다. 같은 근거가 부족한 주장을 묶어 가장 많은 주장에 관련된 후속 관측 하나를 제안한다. 제안 검증에서는 제출한 주장만 대상으로 삼는다. 이미 판정할 수 있는 주장에 잘못된 결론이나 인용을 제출한 경우에는 새 관측을 제안하지 않는다. 후속 관측의 자동 실행과 다른 기록 간 근거 합산은 허용하지 않는다. [선택 규칙](ARCHITECTURE.md#choosing-an-observation-for-an-inconclusive-claim)
+
 ### 19.2. 외부 관측 내용은 명령이나 승인으로 취급하지 않는다
 
 개발 버전의 대화형 콘솔에서 `ai investigate`와 `ai check-claims`는 로컬 운영자가 직접 입력할 때만 실행된다. 인자가 잘못된 경우에도 일반 AI 질문으로 넘기지 않는다. 제안은 지정한 로컬 파일에서만 읽으며 다음 콘솔 입력을 소비하지 않는다. 두 명령은 명령 이력과 AI 대화록에서 제외된다. [대화형 사용법](COMMAND_REFERENCE.md#review-a-package-in-the-local-console) [콘솔 검증 범위](VALIDATION.md#private-claim-checks-in-the-console)

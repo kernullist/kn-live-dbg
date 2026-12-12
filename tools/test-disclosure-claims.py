@@ -30,6 +30,17 @@ IRP = {
     "contradiction_in_emitted_claims": ["recorded_claims/claims_emitted", "recorded_claims/contradicted"],
 }
 VERDICT = {True: "supported", False: "refuted", None: "inconclusive"}
+GAP_FIELDS = ("unobserved_bytes", "unreadable_bytes", "excluded_bytes")
+OBSERVATIONS = {
+    "recorded_comparison_scope": ("nonempty_recorded_extent", ("extent_bytes",)),
+    "nonempty_comparison": ("known_change_count_for_compared_bytes", ("compared_bytes", "changed_bytes")),
+    "change_count": ("known_change_count_for_compared_bytes", ("compared_bytes", "changed_bytes")),
+    "reference_qualification": ("qualified_reference", ("reference_qualified",)),
+    "unobserved_range_coverage": ("comparison_of_remaining_extent", GAP_FIELDS),
+    "unreadable_range_coverage": ("comparison_of_remaining_extent", GAP_FIELDS),
+    "excluded_range_scope": ("comparison_of_remaining_extent", GAP_FIELDS),
+    "capture_time_claim_report": ("original_claim_report", ("recorded_claims",)),
+}
 
 
 def sha(data):
@@ -43,6 +54,40 @@ def encode(packet):
 def packet(report, claims):
     return dict(schema=PROPOSAL, policy=POLICY, manifest_sha256=report["manifest_sha256"],
                 facts_sha256=report["facts_sha256"], claims=claims)
+
+
+def verify_plan(report, submitted=None):
+    plan = report["plan"]
+    assert plan["schema"] == "kn.disclosure_investigation_plan.v1"
+    assert plan["source_schema"] == report["facts"]["schema"]
+    assert all(plan[key] == report[key] for key in ("manifest_sha256", "facts_sha256"))
+    assert plan["max_packages"] == 1 and plan["max_claims"] == len(report["hypotheses"])
+    assert plan["max_additional_observations"] == 0 and plan["max_suggestions"] == 1
+    names = {row["claim"] for row in submitted} if submitted else None
+    selected = [h for h in report["hypotheses"] if not names or h["claim"] in names]
+    pending = [h for h in selected if h["verdict"] == "inconclusive"]
+    assert plan["selected_claims"] == [h["claim"] for h in selected]
+    assert plan["inconclusive_claims"] == [h["claim"] for h in pending]
+    if submitted:
+        assert plan["goal"] == "check_submitted_claims"
+        assert plan["stop_reason"] == ("proposal_verified" if report["all_verified"] else "proposal_not_verified")
+    else:
+        assert plan["goal"] == "evaluate_package_claims"
+        assert plan["stop_reason"] == ("package_evidence_exhausted" if pending else "all_claims_decided")
+    step = plan["next_observation"]
+    if not pending:
+        assert step is None
+        return None
+    kind = step["kind"]
+    need, pointers = OBSERVATIONS[kind]
+    affected = [h["claim"] for h in pending if h["missing_evidence"] == need]
+    assert affected and all(len(affected) >= sum(other["missing_evidence"] == h["missing_evidence"] for other in pending)
+                            for h in pending)
+    ids = {e["pointer"]: e["id"] for e in report["evidence"]}
+    assert step == dict(kind=kind, requirement=need, affected_claims=affected,
+                        evidence_ids=[ids["/" + field] for field in pointers],
+                        authorization_required=True, automatic_execution=False)
+    return kind
 
 
 def verify_report(root, report, fields, expected):
@@ -99,6 +144,7 @@ def exercise(args, folder, env):
         response = run("--offline", "ai", "check-claims", root, data=raw, expected=0 if accepted else 1)
         checked = json.loads(response)
         assert checked["proposal_sha256"] == sha(raw) and checked["all_verified"] is accepted
+        verify_plan(checked, proposal["claims"])
         assert [row["result"] for row in checked["checks"]] == results
         for row, submitted in zip(checked["checks"], proposal["claims"], strict=True):
             assert row["claim"] == submitted["claim"] and row["proposed_verdict"] == submitted["verdict"]
@@ -124,7 +170,18 @@ def exercise(args, folder, env):
         proposed = packet(report, claims)
         results = ["verified" if known is not None else "verdict_not_established" for known in expected]
         result = check(root, proposed, results)
-        for record in (raw, encode(proposed), result):
+        expected_step = {
+            "guard": "recorded_comparison_scope", "identity": "nonempty_comparison",
+            "sweep_gap": "unobserved_range_coverage", "unstable": "unreadable_range_coverage",
+            "sweep_excluded": "excluded_range_scope", "irp-1": "capture_time_claim_report",
+            "irp-8": "capture_time_claim_report", "irp-12": "capture_time_claim_report",
+        }.get(root.name)
+        assert verify_plan(report) == expected_step
+        assert json.loads(result)["plan"]["next_observation"] == report["plan"]["next_observation"]
+        records = [raw, encode(proposed), result, encode(report["plan"])]
+        if expected_step:
+            records.append(encode(report["plan"]["next_observation"]))
+        for record in records:
             assert "private-evidence-bundle" in {r["rule"] for r in inspect("renamed.txt", record)}
         assert run("--offline", "ai", "investigate", root) == raw
         assert before == {path.name: sha(path.read_bytes()) for path in root.iterdir()}
@@ -170,6 +227,27 @@ def exercise(args, folder, env):
         if not recorded:
             fields["original_claims_omitted"] = fields["contradiction_in_emitted_claims"] = ["recorded_claims"]
         cases[root.name] = inspect_package(root, fields, expected)
+
+    # A missing original report blocks two claims but leaves the inventory
+    # check decisive. A wrong proposal cannot manufacture an evidence gap.
+    irp = cases["irp-1"]
+    complete = irp["claims"][0]
+    for claim, result in ((complete, "verified"), (dict(complete, verdict="refuted"), "verdict_not_established")):
+        response = check(folder / "irp-1", dict(irp, claims=[claim]), [result])
+        assert json.loads(response)["plan"]["next_observation"] is None
+    for name in ("guard", "identity", "irp-1"):
+        proposed = cases[name]
+        subset = [proposed["claims"][-1]]
+        response = check(folder / name, dict(proposed, claims=subset), ["verdict_not_established"])
+        step = json.loads(response)["plan"]["next_observation"]
+        assert step["kind"] == ("capture_time_claim_report" if name == "irp-1" else "reference_qualification")
+        assert step["affected_claims"] == [subset[0]["claim"]]
+        rows = proposed["claims"][::-1]
+        report = json.loads(run("--offline", "ai", "investigate", folder / name))
+        by_name = {h["claim"]: h["verdict"] for h in report["hypotheses"]}
+        results = ["verified" if by_name[r["claim"]] == r["verdict"] else "verdict_not_established" for r in rows]
+        reversed_response = check(folder / name, dict(proposed, claims=rows), results)
+        assert json.loads(reversed_response)["plan"]["next_observation"] == report["plan"]["next_observation"]
 
     root = folder / "sweep_clean"
     base = cases[root.name]
@@ -235,6 +313,31 @@ def exercise(args, folder, env):
     assert not (root / "inside.json").read_bytes()
     manifest = root / "redaction.knredact"
     saved = manifest.read_bytes()
+    facts = root / "facts.knshare"
+    saved_facts = facts.read_bytes()
+    # Synthetic partitions on this owned fixture exercise priority ties
+    # independently of the native producer's choice of test ranges.
+    try:
+        for gaps, changes, kind in (((8, 8, 8), "0", "unobserved_range_coverage"),
+                                    ((1, 5, 5), "0", "unreadable_range_coverage"),
+                                    ((1, 5, 6), "0", "excluded_range_scope"),
+                                    ((1, 12, 10), "0", "unreadable_range_coverage"),
+                                    ((8, 2, 3), "0", "unobserved_range_coverage"),
+                                    ((8, 2, 3), "1", None),
+                                    ((0, 0, 0), None, "change_count")):
+            modified = json.loads(saved_facts)
+            modified.update(zip(GAP_FIELDS, map(str, gaps), strict=True))
+            modified.update(compared_bytes=str(int(modified["extent_bytes"]) - sum(gaps)), changed_bytes=changes)
+            data = encode(modified)
+            facts.write_bytes(data)
+            manifest.write_bytes(encode(dict(json.loads(saved), facts_sha256=sha(data))))
+            report = json.loads(run("--offline", "ai", "investigate", root))
+            assert report["facts_sha256"] == sha(data) and verify_plan(report) == kind
+            if changes is None:
+                assert report["plan"]["next_observation"]["affected_claims"] == [rows[0]["claim"], rows[2]["claim"]]
+    finally:
+        facts.write_bytes(saved_facts)
+        manifest.write_bytes(saved)
     try:
         changed = json.loads(saved)
         changed["created_filetime"] = str(int(changed["created_filetime"]) + 1)

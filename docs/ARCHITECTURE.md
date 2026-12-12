@@ -1079,6 +1079,34 @@ same bounded reader as a redirected offline proposal. The console's command
 stream remains separate. Neither action installs a plan or approves a
 disclosure. [Local console commands](COMMAND_REFERENCE.md#review-a-package-in-the-local-console)
 
+### Choosing an observation for an inconclusive claim
+
+The optional `plan` member of the v1 investigation report uses
+`kn.disclosure_investigation_plan.v1`. It identifies the source schema,
+manifest and facts by the same pins as the report. The checker evaluates
+one package with up to three image or five IRP claims. It can suggest one
+observation and has no budget for additional reads or collection.
+
+An investigation selects every hypothesis. A proposal selects only its
+submitted claims, in policy order. The planner groups the inconclusive
+ones by their first missing prerequisite. It chooses the group affecting
+the most selected claims. Ties favor recorded extent, known change count,
+reference qualification, remaining comparison coverage and the original
+IRP report, in that order. Reordering a proposal cannot change this choice.
+
+For incomplete comparison coverage the largest missing byte count determines
+the suggested review. Ties favor unobserved, unreadable, then excluded bytes.
+All three field IDs accompany this choice. Excluded bytes call for review
+of the comparison scope. The sizes alone say nothing about the contents of
+those ranges. The suggestion cannot change a verdict or combine evidence
+across packages.
+
+An investigation stops with `all_claims_decided` or
+`package_evidence_exhausted`. A proposal stops with `proposal_verified`
+or `proposal_not_verified`. If the selected claims are decisive, the next
+observation is null even when a proposed verdict or citation is wrong.
+[Selection tests](VALIDATION.md#follow-up-selection-for-package-claims)
+
 ## Replayed image sweep graph
 
 `!kmon graph <sweep.knsweep> /json` projects a successful original-policy replay

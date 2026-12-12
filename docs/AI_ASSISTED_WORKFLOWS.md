@@ -176,6 +176,13 @@ differences, the report refutes a difference in the compared bytes and leaves
 a match across the whole extent inconclusive. A single difference against a
 qualified reference refutes the whole-extent match even with a gap.
 
+When a claim remains inconclusive, inspect `plan.next_observation`. A
+missing original IRP report can leave both the omission and contradiction
+claims open. The planner groups them into one request for the capture-time
+report. If you check only a decisive claim about retained requests, the
+same package needs no follow-up for that proposal. An incorrect verdict
+or missing citation alone does not justify collecting more data.
+
 An analyst or model can propose a verdict for a listed claim and cite the
 evidence IDs. `--offline ai check-claims` recomputes every verdict and checks
 the citations. The check covers the submitted structured claims. Free-form

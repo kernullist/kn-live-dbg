@@ -7,6 +7,33 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Follow-up selection for package claims
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the Release
+console with SHA-256
+`11dbc564cc0a2b860e48bb58f422bd19253159b3299fba2b846ce72978d1e068`.
+Across 42 private test packages, 130 responses matched the previous
+`f37012b` console on every pre-existing report field and exit code. The
+Clang 23 AddressSanitizer command path linked with `/OPT:REF /OPT:NOICF`
+produced identical output to Release on all 130 cases.
+
+The [native package test](../tools/test-disclosure-claims.py) ran once
+with each producer. Each run exercised 13 packages, 49 verdicts and 26
+invalid proposals. A missing IRP report produced one suggestion covering
+both dependent claims. Checking only the inventory claim yielded no
+suggestion, including when its proposed verdict was reversed. Reversing
+the order of submitted claims preserved each recommendation.
+
+Seven additional synthetic partitions on a test copy exercised mixed
+coverage gaps, equal byte counts, a decisive difference and an unknown
+change count. The [PowerShell example](COMMAND_REFERENCE.md#check-claims-against-private-package-counts)
+selected unobserved coverage for a sweep that compared half the extent,
+then verified a decisive assertion about the compared bytes alone.
+The command and console suites passed 3,111 and 578 checks. The disclosure
+suite passed 1,135 checks including both interactive report comparisons.
+These checks cover selection from retained counts. They do not establish
+whether a suggested observation exists or would resolve the claim.
+
 ## Private claim checks in the console
 
 On 2026-12-12 KST, the Windows 11 x64 Release build on 28000.3501

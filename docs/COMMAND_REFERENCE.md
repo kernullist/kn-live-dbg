@@ -77,6 +77,9 @@ $json = & .\KnLiveDbg.exe --offline ai investigate $package
 if ($LASTEXITCODE -ne 0) { throw 'Package investigation failed' }
 $report = $json | ConvertFrom-Json
 $report.hypotheses | Format-Table claim,verdict,missing_evidence
+if ($null -ne $report.plan.next_observation) {
+    $report.plan.next_observation | Format-List kind,requirement,affected_claims
+}
 $row = $report.hypotheses | Where-Object { $_.verdict -in @('supported', 'refuted') } | Select-Object -First 1
 if ($null -ne $row) {
     $proposal = [ordered]@{
@@ -96,6 +99,15 @@ or `refuted` and cite the exact set of distinct evidence IDs in any order.
 Each ID resolves to a JSON pointer within `facts`. A change to either file
 invalidates the previous IDs. The proposed fields cannot select an input
 path, provider or action.
+
+The `plan` in each report states the selected claims, unresolved claims
+and stop reason. An investigation selects every claim. A proposal selects
+only the claims you submitted. A non-null `plan.next_observation` identifies
+one missing prerequisite, the claims it affects and the IDs of the fields
+behind the suggestion. No additional observation is authorized or performed.
+For example, `excluded_range_scope` means that the original comparison
+excluded part of the recorded extent. Review that scope before drawing a
+whole-extent conclusion. [How the next observation is selected](ARCHITECTURE.md#choosing-an-observation-for-an-inconclusive-claim)
 
 Exit 0 means the investigation completed or every submitted claim verified.
 The report's `all_verified` field is null when there was no proposal.

@@ -97,8 +97,112 @@ namespace
 
     using Evidence = std::map<std::wstring, std::wstring>; // JSON pointer within facts -> package-bound ID
 
+    std::wstring Strings(const std::vector<std::wstring>& items)
+    {
+        std::wstring result = L"[";
+        for (const auto& item : items)
+        {
+            if (result.size() > 1) { result += L","; }
+            result += Quote(item);
+        }
+        return result + L"]";
+    }
+
+    // A recommendation identifies a gap in the pinned facts. It cannot perform
+    // a read, select a file, or establish that a different recording fills it.
+    std::wstring NextObservation(const std::wstring& need, const std::vector<std::wstring>& claims,
+        const Evidence& evidence, const MinimizedImageFacts* image)
+    {
+        std::vector<std::wstring> ids;
+        const auto cite = [&](const wchar_t* field) { ids.push_back(evidence.at(field)); };
+        std::wstring kind;
+        if (!image)
+        {
+            if (need != L"original_claim_report") { return {}; }
+            kind = L"capture_time_claim_report";
+            cite(L"/recorded_claims");
+        }
+        else if (need == L"nonempty_recorded_extent")
+        {
+            kind = L"recorded_comparison_scope";
+            cite(L"/extent_bytes");
+        }
+        else if (need == L"known_change_count_for_compared_bytes")
+        {
+            kind = image->Compared ? L"change_count" : L"nonempty_comparison";
+            cite(L"/compared_bytes");
+            cite(L"/changed_bytes");
+        }
+        else if (need == L"qualified_reference")
+        {
+            kind = L"reference_qualification";
+            cite(L"/reference_qualified");
+        }
+        else if (need == L"comparison_of_remaining_extent")
+        {
+            // Select the largest gap by byte count, keeping all three witnesses.
+            if (image->Unobserved >= image->Unreadable && image->Unobserved >= image->Excluded)
+                { kind = L"unobserved_range_coverage"; }
+            else if (image->Unreadable >= image->Excluded) { kind = L"unreadable_range_coverage"; }
+            else { kind = L"excluded_range_scope"; }
+            cite(L"/unobserved_bytes");
+            cite(L"/unreadable_bytes");
+            cite(L"/excluded_bytes");
+        }
+        else { return {}; }
+        return L"{\"kind\":" + Quote(kind) + L",\"requirement\":" + Quote(need) +
+            L",\"affected_claims\":" + Strings(claims) + L",\"evidence_ids\":" + Strings(ids) +
+            L",\"authorization_required\":true,\"automatic_execution\":false}";
+    }
+
+    std::wstring InvestigationPlan(const EvidenceDisclosurePackage& package, const MinimizedImageFacts* image,
+        const std::vector<Hypothesis>& hypotheses, const Evidence& evidence,
+        const std::set<std::wstring>& submitted, bool verified)
+    {
+        const bool proposal = !submitted.empty();
+        std::vector<std::wstring> selected, unresolved;
+        std::map<std::wstring, std::vector<std::wstring>> needs;
+        for (const auto& h : hypotheses)
+        {
+            if (proposal && !submitted.count(h.Name)) { continue; }
+            selected.push_back(h.Name);
+            if (h.Missing.empty()) { continue; }
+            unresolved.push_back(h.Name);
+            needs[h.Missing].push_back(h.Name);
+        }
+
+        // Group shared prerequisites. The fixed order breaks ties without
+        // letting proposal order choose what the analyst sees first.
+        auto best = needs.end();
+        for (const auto key : {L"nonempty_recorded_extent", L"known_change_count_for_compared_bytes",
+            L"qualified_reference", L"comparison_of_remaining_extent", L"original_claim_report"})
+        {
+            const auto candidate = needs.find(key);
+            if (candidate != needs.end() && (best == needs.end() || candidate->second.size() > best->second.size()))
+                { best = candidate; }
+        }
+        std::wstring next = L"null";
+        if (!needs.empty())
+        {
+            if (best == needs.end()) { return {}; }
+            next = NextObservation(best->first, best->second, evidence, image);
+            if (next.empty()) { return {}; }
+        }
+        const auto stop = proposal ? (verified ? L"proposal_verified" : L"proposal_not_verified") :
+            (unresolved.empty() ? L"all_claims_decided" : L"package_evidence_exhausted");
+        return L"{\"schema\":\"kn.disclosure_investigation_plan.v1\",\"goal\":" +
+            Quote(proposal ? L"check_submitted_claims" : L"evaluate_package_claims") +
+            L",\"manifest_sha256\":" + Quote(package.ManifestSha256) + L",\"facts_sha256\":" + Quote(package.FactsSha256) +
+            L",\"source_schema\":" + Quote(image ? L"kn.minimized_image_facts.v1" : L"kn.minimized_irp_facts.v1") +
+            L",\"max_packages\":1,\"max_claims\":" + std::to_wstring(hypotheses.size()) +
+            L",\"max_additional_observations\":0,\"max_suggestions\":1,\"selected_claims\":" + Strings(selected) +
+            L",\"inconclusive_claims\":" + Strings(unresolved) + L",\"stop_reason\":" + Quote(stop) +
+            L",\"next_observation\":" + next + L"}";
+    }
+
     bool CheckProposal(const std::wstring& proposal, const EvidenceDisclosurePackage& package,
-        const std::vector<Hypothesis>& hypotheses, const Evidence& evidence, std::wstring& checks, bool& verified)
+        const std::vector<Hypothesis>& hypotheses, const Evidence& evidence, std::set<std::wstring>& seen,
+        std::wstring& checks, bool& verified)
     {
         IndexedObject root;
         std::vector<std::wstring> rows;
@@ -107,7 +211,6 @@ namespace
             root.String(L"manifest_sha256") != package.ManifestSha256 || root.String(L"facts_sha256") != package.FactsSha256 ||
             !ReadArray(root, L"claims", hypotheses.size(), rows)) { return false; }
 
-        std::set<std::wstring> seen;
         bool accepted = true;
         for (const auto& row : rows)
         {
@@ -157,7 +260,8 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
     MinimizedImageFacts image;
     MinimizedIrpFacts irp;
     std::vector<Hypothesis> hypotheses;
-    if (ParseMinimizedImageFacts(package.Facts, &image)) { hypotheses = ImageHypotheses(image); }
+    const bool isImage = ParseMinimizedImageFacts(package.Facts, &image);
+    if (isImage) { hypotheses = ImageHypotheses(image); }
     else if (ParseMinimizedIrpFacts(package.Facts, &irp)) { hypotheses = IrpHypotheses(irp); }
     else { return {}; }
 
@@ -187,14 +291,17 @@ std::wstring InvestigateDisclosure(const EvidenceDisclosurePackage& package, con
         pointers += L"{\"id\":" + Quote(id) + L",\"pointer\":" + Quote(pointer) + L"}";
     }
     std::wstring checks, proposalHash;
+    std::set<std::wstring> submitted;
     if (proposal)
     {
         proposalHash = DisclosureTextSha256(*proposal);
-        if (proposalHash.empty() || !CheckProposal(*proposal, package, hypotheses, evidence, checks, *allVerified)) { return {}; }
+        if (proposalHash.empty() || !CheckProposal(*proposal, package, hypotheses, evidence, submitted, checks, *allVerified)) { return {}; }
     }
+    const auto plan = InvestigationPlan(package, isImage ? &image : nullptr, hypotheses, evidence, submitted, *allVerified);
+    if (plan.empty()) { return {}; }
     return L"{\"schema\":\"kn.disclosure_investigation.v1\",\"policy\":" + Quote(Policy) +
         L",\"manifest_sha256\":" + Quote(package.ManifestSha256) + L",\"facts_sha256\":" + Quote(package.FactsSha256) +
-        L",\"facts\":" + package.Facts + L",\"evidence\":[" + pointers + L"],\"hypotheses\":[" + judgments +
+        L",\"plan\":" + plan + L",\"facts\":" + package.Facts + L",\"evidence\":[" + pointers + L"],\"hypotheses\":[" + judgments +
         L"],\"proposal_sha256\":" + (proposal ? Quote(proposalHash) : L"null") + L",\"checks\":[" + checks +
         L"],\"all_verified\":" + (proposal ? bounded_observation_json::B(*allVerified) : L"null") + L"}";
 }
