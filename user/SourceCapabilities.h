@@ -25,7 +25,7 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
     {
         {L"session", L"restricted_launch", L"local_cli", L"implemented", L"one_shot",
             L"leading_mode_selector;closed_operation_list;inherited_local_trace_file;self_probe_requires_residency_consent",
-            L"offline_observe_collect;collect_only_approved_inherited_wait_samples;no_controller_device_or_transport;other_processes_and_legacy_launch_outside_scope"},
+            L"offline_observe_collect_lab;collect_only_approved_inherited_wait_samples;lab_only_confirmed_inherited_wait;no_controller_device_or_transport;other_processes_and_legacy_launch_outside_scope"},
         {L"session", L"mutation_gate", L"native", L"implemented", L"per_handle",
             L"default_write_denied_driver_flag;explicit_write_enable;confirmed_session_status",
             L"not_an_observe_collect_partition;read_side_effects_possible;administrator_not_a_trust_boundary"},
@@ -245,7 +245,7 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
             L"selected_named_or_inherited_event_or_semaphore;query_state_access;self_pss_typed_handle_entries;collect_requires_consent_budget_inherited_query_only",
             L"16_slots_8_samples;4096_self_handle_walk_limit;collect_max_128_slot_observations;non_consuming;changes_between_samples_unobserved"},
         {L"diagnostics", L"wait_on_objects", L"win32_wait", L"implemented", L"one_issuing_thread_call",
-            L"explicit_wait_any_or_all;distinct_retained_typed_handles;query_state_and_synchronize_access",
+            L"explicit_wait_any_or_all;distinct_retained_typed_handles;query_state_and_synchronize_access;lab_requires_unnamed_handles_exact_rights_and_pipe_approval",
             L"16_slots_30000ms;successful_wait_consumes_semaphore_or_auto_reset_signal;external_wait_arrays_and_actors_unobserved"},
         {L"diagnostics", L"wait_chain", L"windows_wct", L"implemented", L"one_live_traversal",
             L"requested_process_and_thread_creation;query_and_synchronize_handles;windows_wct_access;opt_in_existing_named_mutex_handles;opt_in_self_pss_mutex_owners",

@@ -17,6 +17,7 @@ WAIT_CLAIMS = {
     "wait_consumed_signal_or_permit": "successful_selection_and_qualified_object_effect",
     "slot_matches_wait_only_transition": "ordered_before_and_after_samples_and_known_wait_effect",
 }
+LAB_CLAIMS = {"lab_wait_approved": "matching_offer_and_recorded_decision"}
 
 
 def validate_proposal(proposal, pin, issuer, slot, claims):
@@ -130,9 +131,21 @@ def evaluate(record, wait, planned):
     if wait is not None:
         selected = record["selected_by_wait"]
         status = wait["status"]
+        authorization = []
+        if "lab" in record:
+            lab = record["lab"]
+            decision = lab["decision"]
+            if decision is None:
+                decide("lab_wait_approved", None)
+            else:
+                authorization = [lab["offer_line"], lab["decision_line"]]
+                key = fact("lab_wait_decision", [1, 2, observed[0]["line"], *authorization],
+                           possible_effect=lab["possible_effects"][record["slot"]], status=decision["status"],
+                           elapsed_ms=decision["elapsed_ms"], max_satisfied=lab["max_satisfied"])
+                decide("lab_wait_approved", decision["status"] == "approved", [key])
         result, action, matches = [], None, None
         if wait["return_line"] is not None:
-            result = [fact("native_wait_return", [1, 2, observed[0]["line"], wait["intent_line"], wait["return_line"]],
+            result = [fact("native_wait_return", [1, 2, observed[0]["line"], *authorization, wait["intent_line"], wait["return_line"]],
                            mode=wait["mode"], slots=wait["slots"], timeout_ms=wait["timeout_ms"], status=status,
                            begin_qpc=wait["begin_qpc"], end_qpc=wait["end_qpc"], result=wait["result"],
                            win32=wait["win32"], selected_by_wait=selected)]
@@ -165,6 +178,8 @@ def evaluate(record, wait, planned):
 def plan_investigation(pin, plan, issuer, slot, committed, budget, proposal, proposal_hash):
     passive = plan["mode"] == "sample"
     claims = list(SAMPLE_CLAIMS) + ([] if passive else list(WAIT_CLAIMS))
+    if "lab" in plan:
+        claims += list(LAB_CLAIMS)
     rows = validate_proposal(proposal, pin, issuer, slot, claims) if proposal_hash is not None else []
     operation = dict(goal="check_selected_wait_object", allowed_source=plan["schema"], operation="replay_retained_slot",
                      hypotheses=claims, selected_claims=[r["claim"] for r in rows] or claims,
@@ -185,7 +200,7 @@ def finish_investigation(report, rows, plan, record, wait):
     checks = check_proposals(rows, hypotheses)
     rejected = any(row["result"] != "verified" for row in checks)
     active = report["plan"]["selected_claims"]
-    prerequisites = {**SAMPLE_CLAIMS, **WAIT_CLAIMS}
+    prerequisites = {**SAMPLE_CLAIMS, **WAIT_CLAIMS, **LAB_CLAIMS}
     missing = [dict(claim=h["claim"], required_observation=prerequisites[h["claim"]])
                for h in hypotheses if h["claim"] in active and h["verdict"] == "inconclusive"]
     report["plan"]["evaluated_lines"] = len(record["sources"])

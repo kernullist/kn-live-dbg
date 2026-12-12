@@ -7,6 +7,49 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Confirmed lab waits
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+MSVC v143 Release x64 user application with SHA-256
+`63a90d8e5a9a1191282b90bd349f0b653633f2963852d5f7207a2f0a45d986b4`.
+The [documented parent](COMMAND_REFERENCE.md#approve-one-lab-wait)
+created a private semaphore and approved one wait. Replay of its saved
+journal showed the count going from one to zero. Omitting consent created no
+journal. A second launch preserved the existing file.
+
+The [application checks below](#restricted-event-and-semaphore-collection)
+covered 362 restricted launch results, including 169 output checks.
+The test listener accepted zero connections. The inventory covered 79
+contracts and 261 command routes. All 31 wait-object tests, 15 journal
+restoration tests and 100 public-content tests passed. The six lab
+cases also passed under Clang AddressSanitizer in a separate test launcher.
+
+* The parent independently checked auto-reset, manual-reset and semaphore
+  states after wait-any, wait-all and timeout. Sixteen distinct handles
+  selected together produced 32 observations. A named object, a type or
+  access mismatch, missing consent or an insufficient limit prevented
+  the call. Two aliases produced a recorded skip.
+* Decline, stale approval, extra bytes, a closed reply pipe and a partial
+  reply held through expiration left both objects ready. Disconnecting
+  journal delivery before supplying a matching approval preserved the
+  semaphore count. In a second run a C# observer checked process and thread
+  creation times and observed the issuing thread waiting after intent.
+  The parent disconnected the output and supplied two permits. One
+  remained. Both children exited 3. The second journal ended at intent
+  and the reader left the native outcome unknown.
+* The reader and claim checker evaluated all 1,696 plan-retaining subsets
+  of five journals covering any, all, timeout, decline and alias rejection.
+  Charges, close results, authorization and return verdicts matched
+  expectations for each prefix. Removing one required field at a time
+  produced 430 refusals. Ninety-six comparisons of complete and partial
+  v1 and v2 output against `e91680c` matched byte for byte.
+
+These checks cover trusted local test parents and owned Windows objects.
+The challenge confirms a specific offer within one invocation. It gives
+no assurance about the identity of the operator or persistence of pipe
+data. Kernel permissions, other hosts and deployment readiness remain
+outside this validation.
+
 ## Restricted event and semaphore collection
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

@@ -453,11 +453,13 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1",
                      "kn.mutex_investigation.v1", "kn.mutex_claim_proposal.v1",
                      "kn.wait_object_investigation.v1", "kn.wait_object_claim_proposal.v1",
-                     "kn.wait_objects.v1", "kn.wait_objects.v2", "kn.wait_object_assessment.v1", "kn.wait_object_slot.v1", "kn.wait_object_slot_check.v1")
+                     "kn.wait_objects.v1", "kn.wait_objects.v2", "kn.wait_objects.v3",
+                     "kn.wait_object_assessment.v1", "kn.wait_object_slot.v1", "kn.wait_object_slot_check.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
                      '"slot_action"', '"planned_snapshots"', '"required_observation"', 'kn.wait_object_claim_policy.v1',
                      '"mutex_slot"', '"primary_mutex_waits"', '"preflight_begin_qpc"', '"requested_observations"',
                      '"observations_attempted"', '"recorded_observations"', '"observer_effects"',
+                     '"allow_consume"', '"possible_effects"', '"for_challenge"', '"max_satisfied"', '"decision_line"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
                      '"peer_path_reason"', '"semantics"', '"overlapping_reciprocal_rounds"', '"mutex_names"',
                      '"same_objects"', '"outstanding_interval_qpc"', '"held_from"', '"attempt"', '"comparison"',
@@ -481,6 +483,8 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("allow_capture", "requested_observations"), ("preflight_begin_qpc", "preflight_end_qpc"),
     ("snapshot_attempts", "observations_attempted"), ("recorded_observations", "totals_confirmed"),
     ("observer_actions", "observer_effects"),
+    ("allow_consume", "max_satisfied"), ("challenge", "possible_effects"), ("for_challenge", "status"),
+    ("possible_effects", "decision_line"), ("possible_effect", "max_satisfied"),
     ("current_count", "maximum_count"), ("manual_reset", "signaled"), ("native_satisfied_slots", "effects"),
     ("wait_all", "timeout_ms", "slots"), ("slot", "action", "evidence_lines"), ("slot", "property", "evidence_lines"),
     ("call_relation", "intent_line", "return_line"),

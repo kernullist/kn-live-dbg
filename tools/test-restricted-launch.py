@@ -43,7 +43,7 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
         mark.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
         mark.restype = ctypes.c_int
 
-        for mode in ("offline", "observe", "collect"):
+        for mode in ("offline", "observe", "collect", "lab"):
             start = ["--mode", mode]
             saved.touch(exist_ok=False)
             # No list of recognized filenames can cover every rejected or
@@ -60,7 +60,7 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
                 ("stderr", [*start, "trace", "-", "/v8", pin, "/unknown", trace], 2),
             ]
             for channel, argv, code in diagnostics:
-                if mode == "collect" and channel == "stderr":
+                if mode in ("collect", "lab") and channel == "stderr":
                     channel, code = "stdout", 5  # trace is outside this mode
                 message = getattr(execute(argv, code), channel)
                 assert message and b"saved trace.kntrace" not in message
@@ -73,7 +73,7 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
             menu = json.loads(execute([*start, "--help"], 0).stdout)
             cases = [(["--help"], trace, menu, 3),
                      (["--capabilities"], trace, legacy_caps, 3)]
-            if mode != "collect":
+            if mode in ("observe", "offline"):
                 cases.extend([(["trace", "-", "/limit", "2"], trace, legacy_page, 2),
                               (["trace", "-", "/v8", pin], profile, v8_page, 2)])
             if mode == "observe":
@@ -113,7 +113,7 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
                 else:
                     assert result == expected
                 saved.unlink()
-            if mode == "collect":
+            if mode in ("collect", "lab"):
                 continue
             for tail in (["trace", "-"], ["trace", "-", "/v8", pin]):
                 corrupt = work / "unavailable"
@@ -176,6 +176,7 @@ def main():
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
         assert "collect_only_approved_inherited_wait_samples" in launch["limits"]
+        assert "lab_only_confirmed_inherited_wait" in launch["limits"]
         legacy_page = call(["--offline", "!kmon", "trace", str(trace), "/limit", "2"])
         output_checks = check_outputs(exe, root, trace, legacy_page, legacy_caps)
         checks += output_checks
@@ -193,10 +194,13 @@ def main():
             listener.listen(1)
             listener.setblocking(False)
             address = f"127.0.0.1:{listener.getsockname()[1]}"
-            for mode in ("offline", "observe", "collect"):
+            for mode in ("offline", "observe", "collect", "lab"):
                 prefix = ["--mode", mode]
                 menu = call([*prefix, "--help"])
                 expected = allowed + ([" ".join(probe_args)] if mode == "observe" else [])
+                if mode == "lab":
+                    expected = ["--help", "--capabilities", "--wait-objects any|all <timeout-ms> --allow-capture --allow-consume "
+                                "--max-satisfied <count> (--inherited-event|--inherited-semaphore <handle>)..."]
                 if mode == "collect":
                     expected = ["--help", "--capabilities", "--wait-objects sample <samples> <spacing-ms> --allow-capture "
                                 "--max-observations <count> (--inherited-event|--inherited-semaphore <handle>)..."]
@@ -234,13 +238,17 @@ def main():
                     denied([*prefix, *operation], mode)
                 assert not (root / "denied-store").exists()
                 assert not (root / "denied-index").exists()
-                if mode == "collect":
+                if mode != "lab":
+                    denied([*prefix, "--wait-objects", "any", "0", "--allow-capture", "--allow-consume",
+                            "--max-satisfied", "1", "--inherited-event", "4"], mode)
+                if mode != "collect":
+                    denied([*prefix, "--wait-objects", "sample", "1", "0", "--allow-capture",
+                            "--max-observations", "1", "--inherited-event", "4"], mode)
+                if mode in ("collect", "lab"):
                     denied([*prefix, *probe_args], mode)
                     denied([*prefix, "trace", "-"], mode)
                     check_listener(listener)
                     continue
-                denied([*prefix, "--wait-objects", "sample", "1", "0", "--allow-capture",
-                        "--max-observations", "1", "--inherited-event", "4"], mode)
                 with trace.open("rb") as stream:
                     stream.seek(7)
                     first = call([*prefix, "trace", "-", "/limit", "2"], source=stream)
@@ -261,7 +269,7 @@ def main():
         denied(["--capabilities", "--mode=observe"], None, 2)
         denied(["--self-test", "connect-argv", "--Mode", "offline"], None, 2)
         denied(["--mode"], None, 2)
-        for value in ("lab", "", "PRIVATE-SENTINEL"):
+        for value in ("laboratory", "", "PRIVATE-SENTINEL"):
             denied(["--mode", value, "--capabilities"], None)
 
         report = call(["--MODE", "Observe", *probe_args])

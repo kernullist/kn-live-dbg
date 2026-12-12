@@ -13,6 +13,8 @@ namespace
     using Error = std::optional<DWORD>;
     constexpr size_t MaxSlots = 16;
     constexpr DWORD QueryState = 1; // EVENT_QUERY_STATE and SEMAPHORE_QUERY_STATE.
+    constexpr DWORD LabAccess = QueryState | SYNCHRONIZE;
+    constexpr DWORD ApprovalTimeout = 5000;
 
     struct Slot
     {
@@ -29,6 +31,7 @@ namespace
         enum Mode { Sample, Any, All } mode = Sample;
         DWORD samples = 1, spacing = 0, timeout = 0;
         DWORD budget = 0; // Nonzero only on the restricted collect route.
+        DWORD maxSatisfied = 0; // Nonzero only for an explicitly scoped lab wait.
         wait_snapshot::Tick preflightBegin, preflightEnd;
         std::vector<Slot> slots;
     };
@@ -38,18 +41,19 @@ namespace
         return commandinput::ParseDigits(text, 10, &out) && out <= limit;
     }
 
-    bool Parse(const std::vector<std::wstring>& args, Plan& p, bool collect = false)
+    bool Parse(const std::vector<std::wstring>& args, Plan& p, std::optional<WaitObjectAuthority> authority = {})
     {
         if (args.size() < 4) { return false; }
         size_t pos = 1;
         uint64_t n = 0;
         if (args[0] == L"sample")
         {
+            if (authority == WaitObjectAuthority::Lab) { return false; }
             if (!Number(args[pos++], 8, n) || !n) { return false; }
             p.samples = static_cast<DWORD>(n);
             if (!Number(args[pos++], 5000, n)) { return false; }
             p.spacing = static_cast<DWORD>(n);
-            if (collect)
+            if (authority == WaitObjectAuthority::Collect)
             {
                 if (args.size() < 8 || args[pos++] != L"--allow-capture" || args[pos++] != L"--max-observations" ||
                     !Number(args[pos++], 128, n) || !n) { return false; }
@@ -58,10 +62,16 @@ namespace
         }
         else
         {
-            if (collect || (args[0] != L"any" && args[0] != L"all")) { return false; }
+            if (authority == WaitObjectAuthority::Collect || (args[0] != L"any" && args[0] != L"all")) { return false; }
             p.mode = args[0] == L"any" ? Plan::Any : Plan::All;
             if (!Number(args[pos++], 30000, n)) { return false; }
             p.timeout = static_cast<DWORD>(n);
+            if (authority == WaitObjectAuthority::Lab)
+            {
+                if (args.size() < 8 || args[pos++] != L"--allow-capture" || args[pos++] != L"--allow-consume" ||
+                    args[pos++] != L"--max-satisfied" || !Number(args[pos++], MaxSlots, n) || !n) { return false; }
+                p.maxSatisfied = static_cast<DWORD>(n);
+            }
         }
         const auto remaining = args.size() - pos;
         if (!remaining || remaining % 2 || remaining > MaxSlots * 2) { return false; }
@@ -75,14 +85,14 @@ namespace
             slot.event = event;
             if (opt == L"--event" || opt == L"--semaphore")
             {
-                if (collect || value.empty() || value.size() > MAX_PATH) { return false; }
+                if (authority || value.empty() || value.size() > MAX_PATH) { return false; }
                 slot.name = value;
             }
             else
             {
                 if (!Number(value, INTPTR_MAX, n) || !n) { return false; }
                 slot.inherited = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(n));
-                if (collect && ((n & 3) || std::any_of(p.slots.begin(), p.slots.end(),
+                if (authority && ((n & 3) || std::any_of(p.slots.begin(), p.slots.end(),
                     [&](const Slot& previous) { return previous.inherited == slot.inherited; }))) { return false; }
             }
             p.slots.push_back(std::move(slot));
@@ -107,13 +117,13 @@ namespace
 
     // Check only the selected handles. A type-specific PSS snapshot here
     // would sample state before the complete selection was admitted.
-    bool QueryOnlySelection(const Slot& slot)
+    bool EligibleSelection(const Slot& slot, bool lab)
     {
         const HANDLE h = slot.inherited;
         DWORD flags = 0;
         if (!h || h == GetStdHandle(STD_INPUT_HANDLE) || h == GetStdHandle(STD_OUTPUT_HANDLE) ||
             h == GetStdHandle(STD_ERROR_HANDLE) || !GetHandleInformation(h, &flags) ||
-            flags != HANDLE_FLAG_INHERIT || GrantedAccess(h) != QueryState) { return false; }
+            flags != HANDLE_FLAG_INHERIT || GrantedAccess(h) != (lab ? LabAccess : QueryState)) { return false; }
         const auto query = ObjectQuery();
         alignas(PUBLIC_OBJECT_TYPE_INFORMATION) unsigned char storage[1024]{};
         ULONG used = 0;
@@ -123,8 +133,15 @@ namespace
         const std::wstring_view expected = slot.event ? L"Event" : L"Semaphore";
         const auto start = reinterpret_cast<uintptr_t>(storage);
         const auto ptr = reinterpret_cast<uintptr_t>(name.Buffer);
-        return name.Length == expected.size() * sizeof(wchar_t) && name.Length <= used && ptr >= start &&
-            ptr - start <= used - name.Length && std::memcmp(name.Buffer, expected.data(), name.Length) == 0;
+        if (name.Length != expected.size() * sizeof(wchar_t) || name.Length > used || ptr < start ||
+            ptr - start > used - name.Length || std::memcmp(name.Buffer, expected.data(), name.Length) != 0) { return false; }
+        if (!lab) { return true; }
+        // An unnamed event or semaphore needs only the empty name descriptor.
+        // Fail closed if a name exists, or if the object cannot be classified.
+        UNICODE_STRING objectName{};
+        constexpr auto nameInfo = static_cast<OBJECT_INFORMATION_CLASS>(1);
+        return query(h, nameInfo, &objectName, sizeof(objectName), &used) == 0 &&
+            used == sizeof(objectName) && objectName.Length == 0;
     }
 
     bool FreshOutput(HANDLE output)
@@ -161,20 +178,25 @@ namespace
         if (value) { std::cout << *value; } else { std::cout << "null"; }
     }
 
+    std::string GuidText(const GUID& guid)
+    {
+        std::string text;
+        const auto* data = reinterpret_cast<const unsigned char*>(&guid);
+        constexpr char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(guid); ++i) { text += digits[data[i] >> 4]; text += digits[data[i] & 15]; }
+        return text;
+    }
+
     struct Journal
     {
         std::string run;
-        bool collected;
+        const char* version;
         unsigned seq = 0;
-        Journal(const GUID& guid, bool collect) : collected(collect)
-        {
-            const auto* data = reinterpret_cast<const unsigned char*>(&guid);
-            constexpr char digits[] = "0123456789abcdef";
-            for (size_t i = 0; i < sizeof(guid); ++i) { run += digits[data[i] >> 4]; run += digits[data[i] & 15]; }
-        }
+        Journal(const GUID& guid, const Plan& p) :
+            run(GuidText(guid)), version(p.maxSatisfied ? "v3" : p.budget ? "v2" : "v1") {}
         void Begin(const char* kind)
         {
-            std::cout << "{\"schema\":\"kn.wait_objects." << (collected ? "v2" : "v1") << "\",\"run\":\"" << run << "\",\"seq\":" << seq++
+            std::cout << "{\"schema\":\"kn.wait_objects." << version << "\",\"run\":\"" << run << "\",\"seq\":" << seq++
                       << ",\"kind\":\"" << kind << "\",\"qpc\":";
             WriteTick(Counter());
         }
@@ -200,6 +222,18 @@ namespace
             std::cout << ",\"observer_actions\":[\"check_inherited_type_and_access\",\"retain_and_compare_duplicates\","
                          "\"self_pss_handle_snapshot\",\"close_duplicates\"]"
                          ",\"observer_effects\":[\"handles_may_extend_object_lifetime\",\"self_snapshot_includes_other_handles\"]}";
+        }
+        if (p.maxSatisfied)
+        {
+            std::cout << ",\"lab\":{\"mode\":\"lab\",\"allow_capture\":true,\"allow_consume\":true,\"unnamed_only\":true"
+                      << ",\"wait_access\":" << LabAccess << ",\"max_satisfied\":" << p.maxSatisfied
+                      << ",\"max_observations\":" << 2 * p.slots.size() << ",\"approval_timeout_ms\":" << ApprovalTimeout
+                      << ",\"preflight_begin_qpc\":"; WriteTick(p.preflightBegin);
+            std::cout << ",\"preflight_end_qpc\":"; WriteTick(p.preflightEnd);
+            std::cout << ",\"observer_actions\":[\"check_unnamed_type_and_access\",\"retain_and_compare_duplicates\","
+                         "\"self_pss_handle_snapshot\",\"request_wait_approval\",\"one_conditional_wait\",\"close_duplicates\"]"
+                         ",\"observer_effects\":[\"handles_may_extend_object_lifetime\",\"self_snapshot_includes_other_handles\","
+                         "\"successful_wait_may_consume_signal_or_permit\"]}";
         }
         std::cout << ",\"selectors\":[";
         for (size_t i = 0; i < p.slots.size(); ++i)
@@ -255,7 +289,8 @@ namespace
         LONG count = 0, maximum = 0;
     };
 
-    bool Observe(Journal& j, const Plan& p, const std::vector<HANDLE>& handles, const char* phase)
+    bool Observe(Journal& j, const Plan& p, const std::vector<HANDLE>& handles, const char* phase,
+        std::vector<const char*>* effects = nullptr)
     {
         wait_snapshot::Result trace;
         std::vector<std::optional<State>> states(handles.size());
@@ -265,7 +300,7 @@ namespace
                     (static_cast<ULONGLONG>(row.CaptureTime.dwHighDateTime) << 32) | row.CaptureTime.dwLowDateTime, {}};
                 if (row.Flags & PSS_HANDLE_HAVE_BASIC_INFORMATION) { s.access = row.GrantedAccess; }
                 s.typed = (s.flags & PSS_HANDLE_HAVE_TYPE) && (s.flags & PSS_HANDLE_HAVE_TYPE_SPECIFIC_INFORMATION) &&
-                    (s.access.value_or(0) & QueryState) && (!p.budget || s.access == QueryState) &&
+                    (s.access.value_or(0) & QueryState) && (!p.budget || s.access == QueryState) && (!p.maxSatisfied || s.access == LabAccess) &&
                     row.ObjectType == (p.slots[i].event ? PSS_OBJECT_TYPE_EVENT : PSS_OBJECT_TYPE_SEMAPHORE);
                 if (s.typed && p.slots[i].event)
                 {
@@ -294,6 +329,11 @@ namespace
             if (i) { std::cout << ','; }
             if (!states[i]) { std::cout << "null"; ready = false; continue; }
             const auto& s = *states[i];
+            if (effects)
+            {
+                effects->push_back(!p.slots[i].event ? "semaphore_decrement" :
+                    s.manual ? "manual_event_satisfied" : "auto_event_reset");
+            }
             std::cout << "{\"pss_type\":" << s.type << ",\"pss_flags\":" << s.flags << ",\"capture_filetime\":";
             WriteTick(s.captured); std::cout << ",\"granted_access\":"; Dword(s.access);
             std::cout << ",\"state\":";
@@ -309,6 +349,66 @@ namespace
         }
         std::cout << ']'; j.End();
         return ready;
+    }
+
+    bool LabPipes(HANDLE input, HANDLE output)
+    {
+        constexpr DWORD dataRights = FILE_READ_DATA | FILE_WRITE_DATA;
+        return IsLocalConsoleOrPipe(input) && IsLocalConsoleOrPipe(output) &&
+            GetFileType(input) == FILE_TYPE_PIPE && GetFileType(output) == FILE_TYPE_PIPE &&
+            (GrantedAccess(input).value_or(0) & dataRights) == FILE_READ_DATA &&
+            (GrantedAccess(output).value_or(0) & dataRights) == FILE_WRITE_DATA;
+    }
+
+    bool ConfirmWait(Journal& j, const std::string& challenge, const std::vector<const char*>& effects)
+    {
+        j.Begin("wait_offer");
+        std::cout << ",\"challenge\":\"" << challenge << "\",\"possible_effects\":[";
+        for (size_t i = 0; i < effects.size(); ++i)
+        {
+            if (i) { std::cout << ','; }
+            std::cout << '"' << effects[i] << '"';
+        }
+        std::cout << ']'; j.End();
+        if (!std::cout) { return false; }
+
+        // The parent dedicates a fresh pipe to one short reply. Inspect the
+        // whole pending frame in place so a partial line cannot block a read.
+        const std::string accept = "approve " + challenge + "\n";
+        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        const auto begin = Counter();
+        const auto start = GetTickCount64();
+        const char* status = "invalid_reply";
+        DWORD error = 0;
+        bool approved = false;
+        for (;;)
+        {
+            char reply[64]{};
+            DWORD copied = 0, available = 0;
+            if (!PeekNamedPipe(input, reply, sizeof(reply), &copied, &available, nullptr))
+            {
+                error = GetLastError();
+                status = "pipe_error";
+                break;
+            }
+            const std::string_view received(reply, copied);
+            if (available != copied || copied > accept.size()) { break; }
+            if (received == accept) { status = "approved"; approved = true; break; }
+            if (received == "decline\n") { status = "declined"; break; }
+            if (std::string_view(accept).substr(0, copied) != received &&
+                std::string_view("decline\n").substr(0, copied) != received) { break; }
+            if (GetTickCount64() - start >= ApprovalTimeout) { break; }
+            Sleep(5);
+        }
+        const auto elapsed = GetTickCount64() - start;
+        const auto end = Counter();
+        if (!error && elapsed >= ApprovalTimeout) { status = "expired"; approved = false; }
+        if (!error && (!begin || !end || *end < *begin)) { status = "clock_unavailable"; approved = false; }
+        j.Begin("wait_decision");
+        std::cout << ",\"for_challenge\":\"" << challenge << "\",\"status\":\"" << status
+                  << "\",\"elapsed_ms\":" << elapsed << ",\"win32\":" << error << ",\"begin_qpc\":";
+        WriteTick(begin); std::cout << ",\"end_qpc\":"; WriteTick(end); j.End();
+        return approved && std::cout;
     }
 
     bool Wait(Journal& j, const Plan& p, const std::vector<HANDLE>& handles)
@@ -338,12 +438,21 @@ static int Capture(Plan& p)
     GUID run{};
     if (FAILED(CoCreateGuid(&run)) || !collector.created || !collector.frequency ||
         !GetThreadTimes(GetCurrentThread(), &birth, &exit, &kernel, &user)) { return 1; }
-    Journal journal(run, p.budget != 0);
+    Journal journal(run, p);
+    std::string challenge;
+    if (p.maxSatisfied)
+    {
+        GUID id{};
+        if (FAILED(CoCreateGuid(&id))) { return 1; }
+        challenge = GuidText(id);
+        if (challenge == journal.run) { return 1; }
+    }
     WritePlan(journal, p, collector, (static_cast<ULONGLONG>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime);
     if (!std::cout) { return 1; }
     std::vector<HANDLE> handles;
     const auto pairs = Bind(journal, p, handles);
     DWORD attempts = 0;
+    std::vector<const char*> effects;
     bool complete = pairs.known;
     if (p.mode == Plan::Sample)
     {
@@ -354,12 +463,19 @@ static int Capture(Plan& p)
             if (!Observe(journal, p, handles, "sample")) { complete = false; }
         }
     }
-    else if (Observe(journal, p, handles, "before") && pairs.known && pairs.distinct && std::cout)
+    else
     {
-        complete = Wait(journal, p, handles);
-        if (!Observe(journal, p, handles, "after")) { complete = false; }
+        ++attempts;
+        const bool ready = Observe(journal, p, handles, "before", p.maxSatisfied ? &effects : nullptr) &&
+            pairs.known && pairs.distinct && std::cout;
+        if (ready && (!p.maxSatisfied || ConfirmWait(journal, challenge, effects)))
+        {
+            complete = Wait(journal, p, handles);
+            ++attempts;
+            if (!Observe(journal, p, handles, "after")) { complete = false; }
+        }
+        else { journal.Begin("wait_skipped"); journal.End(); complete = false; }
     }
-    else { journal.Begin("wait_skipped"); journal.End(); complete = false; }
     journal.Begin("close");
     std::cout << ",\"close_win32\":[";
     for (size_t i = 0; i < p.slots.size(); ++i)
@@ -372,7 +488,7 @@ static int Capture(Plan& p)
     }
     std::cout << ']'; journal.End();
     journal.Begin("end");
-    if (p.budget)
+    if (p.budget || p.maxSatisfied)
     {
         std::cout << ",\"snapshot_attempts\":" << attempts << ",\"observations_attempted\":" << attempts * p.slots.size();
     }
@@ -425,19 +541,25 @@ namespace
     };
 }
 
-int RunCollectedWaitObjectCapture(const std::vector<std::wstring>& args, const wchar_t*& reason)
+int RunRestrictedWaitObjectCapture(const std::vector<std::wstring>& args, WaitObjectAuthority authority, const wchar_t*& reason)
 {
     Plan p;
-    reason = L"wait_capture_requires_explicit_scope";
-    if (!Parse(args, p, true)) { return ERROR_ACCESS_DENIED; }
-    reason = L"capture_budget_exceeded";
-    if (p.samples * p.slots.size() > p.budget) { return ERROR_ACCESS_DENIED; }
+    const bool lab = authority == WaitObjectAuthority::Lab;
+    reason = lab ? L"lab_wait_requires_explicit_scope" : L"wait_capture_requires_explicit_scope";
+    if (!Parse(args, p, authority)) { return ERROR_ACCESS_DENIED; }
+    reason = lab ? L"wait_effect_limit_exceeded" : L"capture_budget_exceeded";
+    if (lab ? (p.mode == Plan::All ? p.slots.size() : 1) > p.maxSatisfied :
+        p.samples * p.slots.size() > p.budget) { return ERROR_ACCESS_DENIED; }
     const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (lab && !LabPipes(GetStdHandle(STD_INPUT_HANDLE), output)) { return 3; }
     const bool disk = !IsLocalConsoleOrPipe(output);
     if (disk && !FreshOutput(output)) { return 3; }
-    reason = L"inherited_query_handles_required";
+    reason = lab ? L"unnamed_query_sync_handles_required" : L"inherited_query_handles_required";
     p.preflightBegin = Counter();
-    if (!std::all_of(p.slots.begin(), p.slots.end(), QueryOnlySelection)) { return ERROR_ACCESS_DENIED; }
+    for (const auto& slot : p.slots)
+    {
+        if (!EligibleSelection(slot, lab)) { return ERROR_ACCESS_DENIED; }
+    }
     p.preflightEnd = Counter();
     if (!p.preflightBegin || !p.preflightEnd || *p.preflightBegin > *p.preflightEnd) { return 1; }
     CollectionOutput journal(output, disk);

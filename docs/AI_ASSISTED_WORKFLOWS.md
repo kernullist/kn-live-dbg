@@ -368,7 +368,12 @@ to compare snapshot readiness, the wait result and the expected state
 after the call. Use `--check-claims` to check a proposal from an analyst
 or model. The checker takes no further samples and does not call the
 model. A ready slot can lose to an earlier slot in a wait-any array.
-A timeout leaves the selected slot unknown.
+A timeout leaves the selected slot unknown. For a
+[lab wait](COMMAND_REFERENCE.md#approve-one-lab-wait), check
+`lab_wait_approved` separately from the native return. A recorded approval
+cannot establish selection or consumption. Preserve the original prefix
+if journal delivery ended after intent. Never run another wait to fill
+a gap in historical evidence.
 
 ## Check a directory notification result
 

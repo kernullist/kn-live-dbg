@@ -40,6 +40,10 @@ def capture(exe, folder):
         h = case.query_copy(sem)
         records["collect"] = case.run_capture(["sample", 2, 0, "--allow-capture", "--max-observations", 2,
                                                "--inherited-semaphore", h], passed=[h], collect=True)
+        fixture, _ = case.make("auto", True, named=False)
+        target = case.query_copy(fixture, 0x100001)
+        records["lab"] = case.lab("any", 1, [("event", target)])
+        assert WAITS["single"](fixture, 0) == 258
     finally:
         case.doCleanups()
     quiet = folder / "quiet"
@@ -63,7 +67,7 @@ class FollowupTests(unittest.TestCase):
         raw = self.records[kind] if data is None else data
         self.restored.write_bytes(raw)
         self.original.write_bytes(prefix if type(prefix) is bytes else b"".join(raw.splitlines(keepends=True)[:prefix]))
-        self.objects = kind in ("wait", "timeout", "sample", "skipped", "collect")
+        self.objects = kind in ("wait", "timeout", "sample", "skipped", "collect", "lab")
         self.selector = "--slot" if self.objects else "--generation"
         self.target = n if n is not None else (0 if self.objects else 1)
         self.options = [self.selector, str(self.target)] + (["--completion-port"] if kind == "port" else [])
@@ -116,6 +120,21 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(written["receipt_sha256"], sha(self.receipt.read_bytes()))
         self.assertTrue(self.invoke([*FOLLOW, "verify", *self.approved], 0)["verified"])
         return json.loads(self.receipt.read_bytes())
+
+    def test_restore_approval_and_native_return(self):
+        self.select("lab", 4)
+        before = self.propose("lab_wait_approved", "wait_consumed_signal_or_permit")
+        self.assertIsNone(before["lab"]["decision"])
+        observation = self.preview(before)["observation"]
+        self.assertFalse(observation["automatic_execution"] or observation["new_collection"])
+        self.assertCountEqual(observation["affected_claims"], ["lab_wait_approved", "wait_consumed_signal_or_permit"])
+        receipt = self.publish()
+        complete = self.inspect(restored=True, code=0)
+        self.assertEqual(complete["lab"]["decision"]["status"], "approved")
+        self.assertEqual(receipt["restored_investigation_sha256"], sha(encode(complete)))
+        self.assertEqual([u["verdict"] for u in receipt["updates"]], ["supported", "supported"])
+        self.check_revision(receipt)
+        self.assertNotIn(b'"challenge"', self.receipt.read_bytes())
 
     def test_restore_collect_charges_without_new_capture(self):
         self.select("collect", 3)

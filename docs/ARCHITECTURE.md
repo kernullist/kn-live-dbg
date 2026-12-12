@@ -2194,6 +2194,30 @@ The digest pins journal bytes. Consent in the plan records the launcher's
 request and supplies no independent proof of the operator's identity.
 The unrestricted commands keep the original `kn.wait_objects.v1` format.
 
+The [lab wait](COMMAND_REFERENCE.md#approve-one-lab-wait) uses
+`kn.wait_objects.v3` for one bounded wait in the child process. It accepts
+only inherited, unnamed events and semaphores with exactly query-state and
+synchronization access. Preflight checks the whole selection before binding.
+The child holds its duplicates through cleanup. An incomplete initial
+snapshot or any unresolved or equal pair leads directly to `wait_skipped`.
+
+With a qualified selection the child sends a fresh challenge and one
+potential effect per slot. The parent owns separate local pipes for
+approval and journal delivery. The child checks the pending reply against
+the challenge for up to five seconds. Only a matching approval followed by
+successful writes of the decision and intent can reach the wait. The
+approval interval and wait timeout are separate. A slow journal reader
+can extend elapsed time. An inherited handle, a pipe and an echoed
+challenge provide no independent proof of parent identity or ownership.
+
+The reader checks the offer against the initial types and reset modes.
+It binds the decision to the challenge and verifies the allowed sequence
+and final observation charges. A skip costs one observation per selected slot.
+An attempted wait adds the second snapshot even on timeout. A lost pipe
+after intent can hide a real effect. Replay reports the return as
+unobserved until the matching return record is available. Restoration
+uses a complete copy of the same journal and performs no live operation.
+
 The collector holds one local handle per selected slot. Named opens request
 query access for sampling and additionally request synchronization access for
 a wait. An inherited selector duplicates the explicit child handle with its
@@ -2265,6 +2289,7 @@ all bytes, including any incomplete final record.
 | `first_snapshot_ready` | The first snapshot shows a signaled event or positive semaphore count. An observed reset event or zero count refutes readiness. |
 | `ready_at_every_planned_snapshot` | Cite every scheduled snapshot, including both before and after for an active wait. One observed nonready state refutes the claim. |
 | `change_between_adjacent_snapshots` | Cite both observations of the first adjacent pair with different signal states or counts. Equal samples leave intervening changes unknown. |
+| `lab_wait_approved` | For v3, cite the initial observation, matching offer and decision. A recorded refusal, expiration or error refutes approval. A missing decision leaves it unknown. |
 | `wait_satisfied` | A successful native return supports this claim. A timeout refutes it. |
 | `slot_selected_by_wait` | A successful wait-all selects every slot. A successful wait-any selects the returned index and rules out the others. |
 | `wait_consumed_signal_or_permit` | Cite the initial snapshot and return. Successful selection resets an auto-reset event or consumes one semaphore permit. A manual-reset event or an unselected slot refutes consumption. |
@@ -2719,9 +2744,10 @@ On current `main`, `wmain` resolves an explicit `--mode` before the generic CLI,
 worker, controller and transport entry points. A reserved selector anywhere
 else in the argument vector ends the request. The selected path has a closed
 operation list and returns directly. It has no dispatcher for command text,
-driver startup, MCP or remote sessions. Only `collect` can dispatch
-[approved event and semaphore samples](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples).
-It cannot start a trace, a callback or an active wait. The boundary covers one
+driver startup, MCP or remote sessions. The `collect` path accepts
+[approved passive samples](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples).
+Only `lab` can dispatch a [confirmed wait](COMMAND_REFERENCE.md#approve-one-lab-wait).
+Neither starts a trace or registers a callback. The boundary covers one
 process invocation. Principal scopes on an existing controller, kernel-side
 collection rights, protected transport and durable operation recovery remain
 P14 work.

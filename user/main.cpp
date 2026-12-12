@@ -54404,6 +54404,11 @@ static void HandleRemoteCommand(
 static int WriteLaunchDecision(const std::wstring& mode, const wchar_t* reason, int code)
 {
     std::wstring allowed = L"[]";
+    if (mode == L"lab")
+    {
+        allowed = L"[\"--help\",\"--capabilities\",\"--wait-objects any|all <timeout-ms> --allow-capture --allow-consume "
+                  L"--max-satisfied <count> (--inherited-event|--inherited-semaphore <handle>)...\"]";
+    }
     if (mode == L"collect")
     {
         allowed = L"[\"--help\",\"--capabilities\",\"--wait-objects sample <samples> <spacing-ms> --allow-capture "
@@ -54453,7 +54458,7 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
     if (!selected) { return std::nullopt; }
     if (argc < 3) { return reject({}, L"mode_required", 2); }
     const auto mode = ToLower(argv[2]);
-    if (mode != L"offline" && mode != L"observe" && mode != L"collect")
+    if (mode != L"offline" && mode != L"observe" && mode != L"collect" && mode != L"lab")
     {
         return reject({}, L"mode_unavailable", ERROR_ACCESS_DENIED);
     }
@@ -54468,11 +54473,12 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
         if (!reportAllowed()) { return 3; }
         return WriteCapabilityJson(SourceCapabilitiesJson(mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT))) ? 0 : 3;
     }
-    if (mode == L"collect")
+    if (mode == L"collect" || mode == L"lab")
     {
         if (operation != L"--wait-objects") { return reject(mode, L"operation_outside_mode", ERROR_ACCESS_DENIED); }
         const wchar_t* reason = nullptr;
-        const int code = RunCollectedWaitObjectCapture(std::vector<std::wstring>(argv + 4, argv + argc), reason);
+        const auto authority = mode == L"lab" ? WaitObjectAuthority::Lab : WaitObjectAuthority::Collect;
+        const int code = RunRestrictedWaitObjectCapture(std::vector<std::wstring>(argv + 4, argv + argc), authority, reason);
         return code == ERROR_ACCESS_DENIED ? reject(mode, reason, code) : code;
     }
     if (operation == L"trace" && argc >= 5 && std::wstring(argv[4]) == L"-")
@@ -54541,8 +54547,10 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"KnLiveDbg.exe command-line usage:\n";
         std::wcout << L"  KnLiveDbg.exe                         start the local controller (elevated)\n";
         std::wcout << L"  KnLiveDbg.exe --help                   show this help without loading a driver\n";
-        std::wcout << L"  KnLiveDbg.exe --mode offline|observe|collect --help   list operations for a restricted one-shot launch\n";
+        std::wcout << L"  KnLiveDbg.exe --mode offline|observe|collect|lab --help   list operations for a restricted one-shot launch\n";
         std::wcout << L"  KnLiveDbg.exe --mode collect --wait-objects sample <1..8> <spacing-ms 0..5000> --allow-capture --max-observations <1..128> (--inherited-event|--inherited-semaphore <decimal query-only handle>){1..16}\n";
+        std::wcout << L"  KnLiveDbg.exe --mode lab --wait-objects any|all <timeout-ms 0..30000> --allow-capture --allow-consume --max-satisfied <1..16> (--inherited-event|--inherited-semaphore <decimal query+sync handle>){1..16}\n";
+        std::wcout << L"    Unnamed lab objects only. Review wait_offer on a dedicated local pipe. Reply approve <challenge> followed by LF on a second pipe within 5000 ms.\n";
         std::wcout << L"    --capabilities | trace - [/limit N] [/cursor token] (redirect a local trace file to stdin)\n";
         std::wcout << L"    trace - /v8 <sha256> [/limit N] [/cursor token] (redirect a V8 profiler log to stdin)\n";
         std::wcout << L"    observe also accepts --capabilities --probe --allow-residency (self only, 32 bytes)\n";

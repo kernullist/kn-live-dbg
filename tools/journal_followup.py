@@ -20,6 +20,9 @@ def wait_candidates(view, slot, planned):
     wait = view["wait"]
     if not wait or left <= 0:
         return candidates
+    lab = view.get("lab")
+    if lab and lab["decision"] and lab["decision"]["status"] != "approved":
+        return set()
     if (wait["status"] == "skipped" or handles and any(h["status"] != "opened" for h in handles)
             or any(c["relation"] != "distinct" for c in view["comparisons"])
             or samples and not all(s["status"] == "observed" and s["can_wait"] for s in samples[0]["slots"])):
@@ -28,6 +31,8 @@ def wait_candidates(view, slot, planned):
         return candidates - {"change_between_adjacent_snapshots"} if not samples else set()
     if wait["status"] not in ("unobserved", "return_unobserved", "satisfied"):
         return candidates
+    if lab and not lab["decision"]:
+        candidates.add("lab_wait_approved")
     if wait["return_line"] is None:
         candidates.update(("wait_satisfied", "slot_selected_by_wait", "wait_consumed_signal_or_permit"))
     if not samples or samples[0]["end_qpc"] is not None:

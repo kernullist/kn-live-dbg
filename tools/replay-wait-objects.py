@@ -24,11 +24,21 @@ COLLECT_EXTRA = dict(plan=" collection", end=" snapshot_attempts observations_at
 COLLECT_ACTIONS = ["check_inherited_type_and_access", "retain_and_compare_duplicates",
                    "self_pss_handle_snapshot", "close_duplicates"]
 COLLECT_EFFECTS = ["handles_may_extend_object_lifetime", "self_snapshot_includes_other_handles"]
+LAB = "kn.wait_objects.v3"
+LAB_ACCESS = 0x100001
+LAB_ACTIONS = ["check_unnamed_type_and_access", "retain_and_compare_duplicates", "self_pss_handle_snapshot",
+               "request_wait_approval", "one_conditional_wait", "close_duplicates"]
+LAB_EFFECTS = COLLECT_EFFECTS + ["successful_wait_may_consume_signal_or_permit"]
+LAB_ORDERS = [["plan", "handles", "snapshot", *middle, "close", "end"] for middle in (
+    ["wait_skipped"], ["wait_offer", "wait_decision", "wait_skipped"],
+    ["wait_offer", "wait_decision", "wait_intent", "wait_return", "snapshot"])]
 COMMON = "schema run seq kind qpc "
 EXTRA = dict(plan="mode samples spacing_ms timeout_ms pid process_created tid thread_created qpc_hz boot_id selectors",
              handles="admissions comparisons", snapshot="phase begin_qpc end_qpc capture_win32 marker_win32 walk_win32 marker_free_win32 snapshot_free_win32 objects",
              wait_intent="wait_all timeout_ms slots", wait_return="begin_qpc end_qpc result win32",
              wait_skipped="", close="close_win32", end="")
+LAB_FIELDS = dict(EXTRA, plan=EXTRA["plan"] + " lab", wait_offer="challenge possible_effects",
+                  wait_decision="for_challenge status elapsed_ms win32 begin_qpc end_qpc", end=COLLECT_EXTRA["end"])
 
 
 def unique(pairs):
@@ -59,15 +69,18 @@ def read(raw, pin):
     *lines, tail = raw.split(b"\n")
     check(1 <= len(lines) <= MAX_LINES and len(tail) <= 24576, "missing plan or oversized journal")
     prefix, missing = [], []
+    lab_orders = LAB_ORDERS
     last_seq, last_tick = -1, 0
     for i, data in enumerate(lines):
         check(0 < len(data) <= 24576, "invalid journal line size")
         row = json.loads(data.decode("utf-8-sig" if i == 0 else "utf-8"), object_pairs_hook=unique)
-        check(type(row) is dict and row.get("schema") in (SCHEMA, COLLECT) and
-              type(row.get("kind")) is str and row["kind"] in EXTRA, "unknown journal record")
+        check(type(row) is dict and row.get("schema") in (SCHEMA, COLLECT, LAB) and
+              type(row.get("kind")) is str, "unknown journal record")
         kind = row["kind"]
         collected = row["schema"] == COLLECT
-        fields(row, COMMON + EXTRA[kind] + (COLLECT_EXTRA.get(kind, "") if collected else ""), kind)
+        layout = LAB_FIELDS if row["schema"] == LAB else EXTRA
+        check(kind in layout, "unknown journal record")
+        fields(row, COMMON + layout[kind] + (COLLECT_EXTRA.get(kind, "") if collected else ""), kind)
         seq = uint(row["seq"], 31)
         check(seq > last_seq and token(row["run"]), "invalid sequence or run identity")
         if not i:
@@ -85,10 +98,20 @@ def read(raw, pin):
                 check(uint(row["snapshot_attempts"], 8) == plan["samples"] and
                       uint(row["observations_attempted"], 128) == plan["collection"]["requested_observations"],
                       "collection charges differ from the plan")
+        if row["schema"] == LAB:
+            if not i:
+                plan_fields(row)
+            lab_orders = [path for path in lab_orders if seq < len(path) and kind == path[seq]]
+            check(lab_orders, "invalid lab sequence")
+            if kind == "end":
+                attempts = lab_orders[0].count("snapshot")
+                check(uint(row["snapshot_attempts"], 2) == attempts and
+                      uint(row["observations_attempted"], 32) == attempts * len(prefix[0]["selectors"]),
+                      "lab charges differ from the operation")
         if seq > last_seq + 1:
             missing.append([last_seq+1, seq-1])
         tick = optional(row["qpc"], decimal)
-        if kind in ("snapshot", "wait_return"):
+        if kind in ("snapshot", "wait_return", "wait_decision"):
             for field in ("begin_qpc", "end_qpc"):
                 bound = optional(row[field], decimal)
                 if bound is not None:
@@ -139,7 +162,42 @@ def plan_fields(p):
               "invalid collection budget")
         check(decimal(c["preflight_begin_qpc"]) <= decimal(c["preflight_end_qpc"]) <= decimal(p["qpc"]),
               "invalid collection preflight interval")
+    if p["schema"] == LAB:
+        lab = p["lab"]
+        fields(lab, "mode allow_capture allow_consume unnamed_only wait_access max_satisfied max_observations "
+               "approval_timeout_ms preflight_begin_qpc preflight_end_qpc observer_actions observer_effects", "lab scope")
+        check(p["mode"] in ("any", "all") and all(s["source"] == "inherited" for s in slots) and
+              lab["mode"] == "lab" and lab["allow_capture"] is True and lab["allow_consume"] is True and
+              lab["unnamed_only"] is True and win32(lab["wait_access"]) == LAB_ACCESS and
+              lab["observer_actions"] == LAB_ACTIONS and lab["observer_effects"] == LAB_EFFECTS, "invalid lab scope")
+        check((len(slots) if p["mode"] == "all" else 1) <= uint(lab["max_satisfied"], 16) and
+              uint(lab["max_observations"], 32) == 2 * len(slots) and uint(lab["approval_timeout_ms"]) == 5000,
+              "invalid lab limits")
+        check(decimal(lab["preflight_begin_qpc"]) <= decimal(lab["preflight_end_qpc"]) <= decimal(p["qpc"]),
+              "invalid lab preflight interval")
     return slots
+
+
+def lab_offer(plan, states, row):
+    check(token(row["challenge"]) and row["challenge"] != plan["run"], "invalid wait challenge")
+    effects = ["semaphore_decrement" if s["type"] == "semaphore" else
+               "manual_event_satisfied" if obj["state"]["manual_reset"] else "auto_event_reset"
+               for s, obj in zip(plan["selectors"], states)]
+    check(row["possible_effects"] == effects, "offered effects disagree with retained object types")
+
+
+def lab_decision(plan, offer, row):
+    check(row["for_challenge"] == offer["challenge"], "decision belongs to another offer")
+    status = row["status"]
+    elapsed = uint(row["elapsed_ms"])
+    timed = row["begin_qpc"] is not None and row["end_qpc"] is not None
+    check(status in ("approved", "declined", "invalid_reply", "pipe_error", "expired", "clock_unavailable") and
+          (win32(row["win32"]) != 0) == (status == "pipe_error"), "invalid wait approval result")
+    if status != "pipe_error":
+        check(timed == (status != "clock_unavailable"), "invalid wait approval clock")
+        if timed:
+            check((elapsed >= plan["lab"]["approval_timeout_ms"]) == (status == "expired"), "invalid wait approval interval")
+    return status == "approved"
 
 
 def bindings(row, slots):
@@ -293,6 +351,7 @@ class PrefixEnded(Exception):
 def slot_report(raw, rows, view, slot):
     # Each pointer is relative to its complete original JSONL record.
     pointers = {"plan": f"/selectors/{slot}", "handles": f"/admissions/{slot}", "snapshot": f"/objects/{slot}",
+                "wait_offer": f"/possible_effects/{slot}", "wait_decision": "/status",
                 "wait_intent": f"/slots/{slot}", "wait_return": "/result", "wait_skipped": "",
                 "close": f"/close_win32/{slot}", "end": ""}
     sources, comparisons = [], []
@@ -324,6 +383,8 @@ def slot_report(raw, rows, view, slot):
                 missing_sequences=view["missing_sequences"], trailing_bytes=view["trailing_bytes"], sources=sources)
     if "collection" in view:
         report["collection"] = view["collection"]
+    if "lab" in view:
+        report["lab"] = view["lab"]
     return report
 
 
@@ -347,6 +408,8 @@ def replay(raw, pin, slot, rows, missing, total, tail):
         return rows[pos-1], pos
     comparisons, samples = [], []
     admissions = closing = None
+    lab = None if p["schema"] != LAB else dict(p["lab"], offer_line=None, possible_effects=None,
+                                               decision_line=None, decision=None)
     passive = p["mode"] == "sample"
     wait = None if passive else dict(mode=p["mode"], timeout_ms=p["timeout_ms"], slots=roster, status="unobserved", call_relation=None, intent_line=None,
                                      return_line=None, result=None, win32=None, native_satisfied_slots=[], effects=[])
@@ -357,12 +420,21 @@ def replay(raw, pin, slot, rows, missing, total, tail):
         for _ in range(p["samples"]):
             row, line = take("snapshot")
             samples.append(snapshot(row, line, "sample" if passive else "before", slots, admissions))
-            if p["schema"] == COLLECT:
-                check(all(obj is None or obj["granted_access"] in (None, 1) for obj in row["objects"]),
-                      "collection exceeds query-only access")
+            if p["schema"] in (COLLECT, LAB):
+                access = LAB_ACCESS if lab else 1
+                check(all(obj is None or obj["granted_access"] in (None, access) for obj in row["objects"]),
+                      "restricted snapshot access differs from the plan")
         if not passive:
             ready = (all(s["status"] == "observed" and s["can_wait"] for s in samples[0]["slots"]) and
                      all(pair["relation"] == "distinct" for pair in comparisons))
+            if ready and lab:
+                offer, line = take("wait_offer")
+                lab_offer(p, samples[0]["slots"], offer)
+                lab.update(offer_line=line, possible_effects=offer["possible_effects"])
+                decision, line = take("wait_decision")
+                ready = lab_decision(p, offer, decision)
+                lab.update(decision_line=line, decision={k: decision[k] for k in
+                           ("status", "elapsed_ms", "win32", "begin_qpc", "end_qpc")})
             if ready:
                 intent, line = take("wait_intent")
                 order = items(intent["slots"], len(slots))
@@ -382,6 +454,9 @@ def replay(raw, pin, slot, rows, missing, total, tail):
                             end_qpc=returned["end_qpc"], native_satisfied_slots=selected)
                 row, line = take("snapshot")
                 samples.append(snapshot(row, line, "after", slots, admissions))
+                if lab:
+                    check(all(obj is None or obj["granted_access"] in (None, LAB_ACCESS) for obj in row["objects"]),
+                          "post-wait access differs from the lab plan")
             else:
                 _, line = take("wait_skipped")
                 wait.update(status="skipped", skip_line=line)
@@ -403,7 +478,9 @@ def replay(raw, pin, slot, rows, missing, total, tail):
             state = samples[0]["slots"][i]["state"]
             action = ("semaphore_decrement" if slots[i]["type"] == "semaphore" else
                       "manual_event_satisfied" if state["manual_reset"] else "auto_event_reset")
-            wait["effects"].append(dict(slot=i, action=action, evidence_lines=[samples[0]["evidence_line"], wait["intent_line"], wait["return_line"]]))
+            approval = [lab["offer_line"], lab["decision_line"]] if lab else []
+            wait["effects"].append(dict(slot=i, action=action, evidence_lines=[
+                samples[0]["evidence_line"], *approval, wait["intent_line"], wait["return_line"]]))
     complete = (ended and not disputed and all(v == 0 for v in closing) and all(p["relation"] != "unavailable" for p in comparisons) and
                 all(s["status"] == "observed" for sample in samples for s in sample["slots"]) and
                 (passive or wait["status"] in ("satisfied", "timeout")) and all(row["qpc"] is not None for row in rows) and
@@ -420,6 +497,10 @@ def replay(raw, pin, slot, rows, missing, total, tail):
         view["collection"] = dict(p["collection"], recorded_snapshot_attempts=len(samples),
                                   recorded_observations=len(slots) * len(samples), totals_confirmed=ended,
                                   close_win32=closing)
+    if lab:
+        view["lab"] = dict(lab, recorded_snapshot_attempts=len(samples), recorded_observations=len(slots) * len(samples),
+                           totals_confirmed=ended, close_win32=closing, wait_intent_line=wait["intent_line"],
+                           wait_return_line=wait["return_line"])
     return view if slot is None else slot_report(raw, rows, view, slot)
 
 
@@ -442,11 +523,15 @@ def investigate(raw, pin, slot, budget, proposal_stream=None):
     report, proposed = plan_investigation(pin, plan, issuing_thread(plan), slot, committed, budget, proposal, proposal_hash)
     if plan["schema"] == COLLECT:
         report["collection"] = plan["collection"]
+    if plan["schema"] == LAB:
+        report["lab"] = plan["lab"]
     if committed > budget:
         return plan_followup(report, (), MAX_LINES, LIMIT)
     view = replay(raw, pin, None, *journal)
     if "collection" in view:
         report["collection"] = view["collection"]
+    if "lab" in view:
+        report["lab"] = view["lab"]
     finish_investigation(report, proposed, plan, slot_report(raw, rows, view, slot), view["wait"])
     candidates = wait_candidates(view, slot, report["coverage"]["planned_snapshots"])
     return plan_followup(report, candidates, MAX_LINES, LIMIT)

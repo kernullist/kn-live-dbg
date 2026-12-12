@@ -7,9 +7,9 @@ command definitions in the local and remote consoles.
 
 ## Restricted one-shot launches
 
-On current `main`, put `--mode offline`, `--mode observe` or `--mode collect`
-first. Each invocation runs one operation and exits before controller startup.
-Use `--mode <mode> --help` for that mode's operation list. All three accept
+On current `main`, put `--mode offline`, `--mode observe`, `--mode collect`
+or `--mode lab` first. Each invocation runs one operation and exits before controller startup.
+Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
@@ -69,7 +69,7 @@ the launch policy. The command exits 1 if it cannot confirm the expected bytes.
 A denied operation exits 5 with `blocked_by_policy`. Invalid selector syntax
 exits 2. A misplaced or repeated selector fails before other launch options
 can run. Controller sessions, evidence-store writes, MCP and remote connections
-require a separate launch. The reserved `lab` selector returns `mode_unavailable`.
+require a separate launch.
 
 ### Collect approved event and semaphore samples
 
@@ -142,6 +142,104 @@ recorded attempts and duplicate close results. If a line is missing, only
 the contiguous prefix contributes to those counts and `totals_confirmed`
 stays false. [Check a claim about the recorded state](#verify-event-and-semaphore-claims)
 or [review the validation limits](VALIDATION.md#restricted-event-and-semaphore-collection).
+
+### Approve one lab wait
+
+Use `--mode lab` only with a trusted local launcher and disposable objects
+you control. The launcher must explicitly allow both observation and
+possible consumption. It then reviews a specific offer over two dedicated
+local pipes. An approved wait can reset an auto-reset event or decrement
+a semaphore. A manual-reset event remains signaled on success.
+
+```text
+--mode lab --wait-objects any|all <timeout-ms> --allow-capture --allow-consume --max-satisfied <limit> <selectors>
+```
+
+1. Choose 1–16 distinct, unnamed objects. Pass each decimal child handle
+   as `--inherited-event <handle>` or `--inherited-semaphore <handle>`.
+   Grant exactly query state and synchronization (`0x100001`). Use an
+   explicit inheritance list. Set a timeout of 0–30000 ms and a limit
+   of 1–16 satisfied slots. A successful `any` selects one slot. For
+   `all`, the limit must cover every slot, including manual-reset events.
+2. Supply a fresh read-only pipe on standard input and a separate write-only
+   pipe on standard output. Read and preserve the JSONL bytes as they arrive.
+   Check the plan, admissions, first snapshot and ordered `possible_effects`
+   in `wait_offer`. The state may change while the launcher reviews it.
+3. To approve, send the ASCII word `approve`, one space, the offer's
+   32-character `challenge` and a single LF in one write. Alternatively,
+   send `decline` and LF. Flush within 5000 ms. The child inspects the
+   pending bytes in place. Discard the pipe after this request.
+4. Keep reading through EOF. An approved `wait_decision` and a delivered
+   `wait_intent` precede the single native wait. Only `wait_return`
+   establishes the recorded native outcome. Exit 0 includes a recorded
+   timeout. A declined, expired or skipped wait or incomplete data returns
+   1. Channel failures can return 3 and policy refusals return 5.
+   **Never repeat a wait to recover a missing result.** The object may
+   already have changed. Keep the original bytes for replay.
+
+This Windows Python example authorizes consumption of one permit from a
+new semaphore it creates. Save it as `lab_wait.py` in a private directory.
+Run `python lab_wait.py <path-to-KnLiveDbg.exe> --consume-one` with a
+trusted development build. The parent saves `lab.jsonl` and prints its
+SHA-256. A fresh output path is required.
+
+```python
+import ctypes as c
+from ctypes import wintypes as w
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+if len(sys.argv) != 3 or sys.argv[2] != "--consume-one":
+    raise SystemExit("Provide the trusted executable path and --consume-one.")
+k = c.WinDLL("kernel32", use_last_error=True)
+k.CreateSemaphoreExW.argtypes = [w.LPVOID, w.LONG, w.LONG, w.LPCWSTR, w.DWORD, w.DWORD]
+k.CreateSemaphoreExW.restype = w.HANDLE
+k.CloseHandle.argtypes = [w.HANDLE]
+h = k.CreateSemaphoreExW(None, 1, 2, None, 0, 0x100001)
+if not h:
+    raise c.WinError(c.get_last_error())
+try:
+    os.set_handle_inheritable(h, True)
+    startup = subprocess.STARTUPINFO()
+    startup.lpAttributeList = {"handle_list": [h]}
+    cmd = [sys.argv[1], "--mode", "lab", "--wait-objects", "any", "0",
+           "--allow-capture", "--allow-consume", "--max-satisfied", "1",
+           "--inherited-semaphore", str(h)]
+    digest = hashlib.sha256()
+    with open("lab.jsonl", "xb") as log, subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            startupinfo=startup, close_fds=True) as child:
+        rows = []
+        for line in child.stdout:
+            log.write(line)
+            log.flush()
+            digest.update(line)
+            row = json.loads(line)
+            rows.append(row)
+            if row["kind"] == "wait_offer":
+                plan, bindings, before, offer = rows
+                ok = (plan["pid"] == child.pid and plan["mode"] == "any"
+                      and plan["timeout_ms"] == 0 and plan["lab"]["max_satisfied"] == 1
+                      and plan["selectors"] == [dict(type="semaphore", source="inherited", name_utf16le=None)]
+                      and bindings["admissions"] == [dict(status="opened", win32=0)]
+                      and before["objects"][0]["state"] == dict(current_count=1, maximum_count=2)
+                      and offer["possible_effects"] == ["semaphore_decrement"])
+                reply = "approve " + offer["challenge"] if ok else "decline"
+                child.stdin.write((reply + "\n").encode("ascii"))
+                child.stdin.flush()
+        code = child.wait()
+    print(digest.hexdigest())
+    raise SystemExit(code)
+finally:
+    k.CloseHandle(h)
+```
+
+Run `python <repo>/tools/replay-wait-objects.py lab.jsonl --sha256 <printed-digest> --slot 0 --investigate`.
+The example should show approval, selection and consumption, and a final
+count of zero in the slot observations. [Lab validation limits](VALIDATION.md#confirmed-lab-waits)
 
 ## Check claims against private package counts
 
@@ -3564,8 +3662,10 @@ $review.wait_only_prediction
 ```
 
 A passive journal supports three questions about the sampled values.
-A wait journal adds four about the native result and its effect. A
-`wait_only_prediction` of `matches` means the two samples are consistent
+A wait journal adds four about the native result and its effect.
+A [lab journal](#approve-one-lab-wait) adds `lab_wait_approved` for the
+recorded approval decision. A missing decision leaves approval inconclusive.
+A `wait_only_prediction` of `matches` means the two samples are consistent
 with the wait acting alone on that slot. Other actions could have cancelled
 out between samples. [Witness rules](ARCHITECTURE.md#claims-about-a-recorded-event-or-semaphore)
 

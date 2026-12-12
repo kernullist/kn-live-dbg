@@ -115,14 +115,16 @@ class WaitObjects(unittest.TestCase):
         self.assertTrue(release(handle, amount, ctypes.byref(previous)))
         return previous.value
 
-    def run_capture(self, args, *, code=0, passed=(), on_record=None, save=None, collect=False):
+    def run_capture(self, args, *, code=0, passed=(), on_record=None, save=None, collect=False, lab_reply=None):
         start = subprocess.STARTUPINFO()
         for h in passed:
             self.assertTrue(inheritance(h, 1, 1))
         if passed:
             start.lpAttributeList = {"handle_list": list(passed)}
-        command = [str(self.exe), *(["--mode", "collect"] if collect else []), "--wait-objects", *map(str, args)]
-        with subprocess.Popen(command, startupinfo=start, close_fds=True, stdin=subprocess.DEVNULL,
+        mode = ["--mode", "lab"] if lab_reply else ["--mode", "collect"] if collect else []
+        command = [str(self.exe), *mode, "--wait-objects", *map(str, args)]
+        source = subprocess.PIPE if lab_reply else subprocess.DEVNULL
+        with subprocess.Popen(command, startupinfo=start, close_fds=True, stdin=source,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             lines, observed = queue.Queue(), []
             def pump():
@@ -136,6 +138,15 @@ class WaitObjects(unittest.TestCase):
                     observed.append(line)
                     if on_record:
                         on_record(json.loads(line))
+                    if lab_reply:
+                        row = json.loads(line)
+                        if row.get("kind") == "wait_offer":
+                            reply = lab_reply(row)
+                            if reply is None:
+                                child.stdin.close()
+                            elif reply:
+                                child.stdin.write(reply)
+                                child.stdin.flush()
                 result = child.wait(timeout=10)
                 self.assertEqual(result, code, child.stderr.read()[-240:])
             finally:
@@ -177,6 +188,258 @@ class WaitObjects(unittest.TestCase):
         selected = w.HANDLE()
         self.assertTrue(duplicate(self_process(), handle, self_process(), ctypes.byref(selected), rights, True, 0))
         return self.owned(selected.value)
+
+    @staticmethod
+    def approve(offer):
+        return ("approve " + offer["challenge"] + "\n").encode("ascii")
+
+    @staticmethod
+    def lab_args(mode, limit, slots, timeout=0):
+        args = [mode, timeout, "--allow-capture", "--allow-consume", "--max-satisfied", limit]
+        for kind, handle in slots:
+            args.extend(["--inherited-" + kind, handle])
+        return args
+
+    def lab(self, mode, limit, slots, *, timeout=0, reply=None, code=0, on_record=None):
+        return self.run_capture(self.lab_args(mode, limit, slots, timeout), passed=[h for _, h in slots],
+                                code=code, lab_reply=reply or self.approve, on_record=on_record)
+
+    def test_lab_approval_before_any_and_all(self):
+        auto, _ = self.make("auto", True, named=False)
+        manual, _ = self.make("manual", True, named=False)
+        sem, _ = self.make("semaphore", 3, 6, named=False)
+        slots = [(kind, self.query_copy(handle, 0x100001))
+                 for kind, handle in (("event", auto), ("semaphore", sem), ("event", manual))]
+        effects = ["auto_event_reset", "semaphore_decrement", "manual_event_satisfied"]
+        offers = []
+        def review(offer):
+            self.assertEqual(offer["possible_effects"], effects)
+            offers.append((offer["challenge"], qpc()))
+            return self.approve(offer)
+
+        for mode, cap in (("any", 1), ("all", 3)):
+            raw = self.lab(mode, cap, slots, reply=review)
+            rows = list(map(json.loads, raw.splitlines()))
+            self.assertEqual([r["kind"] for r in rows], ["plan", "handles", "snapshot", "wait_offer",
+                             "wait_decision", "wait_intent", "wait_return", "snapshot", "close", "end"])
+            self.assertEqual({r["schema"] for r in rows}, {"kn.wait_objects.v3"})
+            self.assertEqual(rows[0]["lab"]["max_satisfied"], cap)
+            self.assertEqual(rows[4]["for_challenge"], offers[-1][0])
+            self.assertEqual(rows[4]["status"], "approved")
+            self.assertLess(int(rows[3]["qpc"]), offers[-1][1])
+            self.assertLess(offers[-1][1], int(rows[6]["begin_qpc"]))
+            self.assertEqual([x["granted_access"] for x in rows[2]["objects"]], [0x100001] * 3)
+            self.assertEqual(rows[8]["close_win32"], [0, 0, 0])
+            self.assertEqual(rows[9]["observations_attempted"], 6)
+            self.assertEqual(single(auto, 0), 258)
+            self.assertEqual(single(manual, 0), 0)
+            self.assertEqual(self.add_permits(sem, 1), 3)
+            self.assertTrue(set_event(auto))
+            view = assess(raw)
+            self.assertEqual(view["status"], "complete")
+            self.assertEqual(action_names(view), list(enumerate(effects[:cap])))
+            self.assertEqual(view["lab"]["recorded_observations"], 6)
+            self.assertTrue(view["lab"]["totals_confirmed"])
+            report = self.investigate(raw, 0)
+            self.assertEqual(verdicts(report)["lab_wait_approved"], "supported")
+            self.assertEqual(verdicts(report)[CONSUMED], "supported")
+            self.assertEqual(report["lab"], view["lab"])
+            fact = next(f for f in report["facts"] if f["kind"] == "native_wait_return")
+            self.assertEqual(fact["evidence_lines"], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual(self.investigate(raw, packet=proposal(report, "lab_wait_approved", CONSUMED))["status"], "evaluated")
+        self.assertNotEqual(offers[0][0], offers[1][0])
+        self.assertEqual(self.permits(sem), 4)
+
+    def test_lab_no_approval_no_effect(self):
+        ev, _ = self.make("auto", True, named=False)
+        sem, _ = self.make("semaphore", 2, 3, named=False)
+        slots = [("event", self.query_copy(ev, 0x100001)), ("semaphore", self.query_copy(sem, 0x100001))]
+        stale = []
+        def decline(offer):
+            stale.append(self.approve(offer))
+            return b"decline\n"
+        cases = [(decline, "declined"), (lambda _: stale[0], "invalid_reply"), (lambda _: None, "pipe_error"),
+                 (lambda offer: self.approve(offer) + b"second\n", "invalid_reply"),
+                 (lambda _: b"approve ", "expired")]
+        for reply, status in cases:
+            with self.subTest(status=status):
+                raw = self.lab("all", 2, slots, reply=reply, code=1)
+                rows = list(map(json.loads, raw.splitlines()))
+                self.assertEqual(rows[4]["status"], status)
+                self.assertEqual([r["kind"] for r in rows[5:]], ["wait_skipped", "close", "end"])
+                self.assertEqual(rows[-2]["close_win32"], [0, 0])
+                self.assertEqual(rows[-1]["observations_attempted"], 2)
+                self.assertEqual(single(ev, 0), 0)
+                self.assertTrue(set_event(ev))
+                view = assess(raw)
+                self.assertEqual(view["wait"]["status"], "skipped")
+                self.assertEqual(view["status"], "partial")
+                self.assertTrue(view["lab"]["totals_confirmed"])
+                report = self.investigate(encode(rows[:5]), code=1)
+                self.assertEqual(verdicts(report)["lab_wait_approved"], "refuted")
+                self.assertEqual(verdicts(report)[CONSUMED], "inconclusive")
+                self.assertIsNone(report["plan"]["next_observation"])
+        self.assertEqual(self.permits(sem), 2)
+
+    def test_lab_scoping_and_preflight(self):
+        ev, _ = self.make("auto", True, named=False)
+        named, name = self.make("auto", True)
+        h = self.query_copy(ev, 0x100001)
+        named_copy = self.query_copy(named, 0x100001)
+        query = self.query_copy(ev)
+        masked = self.query_copy(ev, 0x100003)
+        good = self.lab_args("any", 1, [("event", h)])
+        def unexpected(_):
+            raise AssertionError("unexpected request for approval")
+        bad = [[], good[:2] + good[3:], good[:3] + good[4:], good[:4] + good[6:], good + ["extra"],
+               good[:6] + ["--event", name], good + good[6:], ["any", 30001, *good[2:]],
+               ["sample", 1, 0, *good[2:]], ["any", 0, *good[3:5], "--allow-capture", *good[5:]]]
+        bad.extend([*good[:5], cap, *good[6:]] for cap in (0, "+1", "17", "1.0", "18446744073709551617"))
+        cases = [(args, "lab_wait_requires_explicit_scope") for args in bad]
+        cases.append((["all", *good[1:], "--inherited-event", named_copy], "wait_effect_limit_exceeded"))
+        cases.extend((good[:6] + [key, handle], "unnamed_query_sync_handles_required") for key, handle in
+                     [("--inherited-event", named_copy), ("--inherited-event", query), ("--inherited-event", masked),
+                      ("--inherited-semaphore", h)])
+        for args, why in cases:
+            with self.subTest(args=args):
+                raw = self.run_capture(args, passed=[h, named_copy, query, masked], lab_reply=unexpected, code=5)
+                result = json.loads(raw)
+                self.assertEqual((result["mode"], result["reason"]), ("lab", why))
+                self.assertNotIn(name.encode(), raw)
+        alias = self.query_copy(ev, 0x100001)
+        raw = self.lab("any", 1, [("event", h), ("event", alias)], reply=unexpected, code=1)
+        self.assertEqual([json.loads(l)["kind"] for l in raw.splitlines()],
+                         ["plan", "handles", "snapshot", "wait_skipped", "close", "end"])
+        self.assertIsNone(assess(raw)["lab"]["offer_line"])
+        self.assertEqual(single(ev, 0), 0)
+        self.assertEqual(single(named, 0), 0)
+
+    def test_lab_timeout_and_full_selection(self):
+        ev, _ = self.make("auto", True, named=False)
+        sem, _ = self.make("semaphore", 0, 3, named=False)
+        slots = [("event", self.query_copy(ev, 0x100001)), ("semaphore", self.query_copy(sem, 0x100001))]
+        raw = self.lab("all", 2, slots, timeout=20)
+        view = assess(raw)
+        self.assertEqual((view["status"], view["wait"]["status"]), ("complete", "timeout"))
+        self.assertFalse(view["wait"]["effects"])
+        self.assertEqual(single(ev, 0), 0)
+        self.assertEqual(self.permits(sem), 0)
+        handles = [self.make("auto", True, named=False)[0] for _ in range(16)]
+        slots = [("event", self.query_copy(h, 0x100001)) for h in handles]
+        view = assess(self.lab("all", 16, slots))
+        self.assertEqual(view["status"], "complete")
+        self.assertEqual(view["wait"]["native_satisfied_slots"], list(range(16)))
+        self.assertEqual(view["lab"]["recorded_observations"], 32)
+        self.assertEqual(view["close_win32"], [0] * 16)
+        self.assertEqual([single(h, 0) for h in handles], [258] * 16)
+
+    def test_lab_replay_binds_confirmation_and_return(self):
+        event_handle, _ = self.make("auto", True, named=False)
+        raw = self.lab("any", 1, [("event", self.query_copy(event_handle, 0x100001))])
+        rows = list(map(json.loads, raw.splitlines()))
+        self.assertEqual(single(event_handle, 0), 258)
+        mutations = [(0, "lab", k, v) for k, v in
+                     (("allow_capture", 1), ("allow_consume", False), ("unnamed_only", False), ("max_satisfied", True),
+                      ("wait_access", 1), ("max_observations", 1), ("approval_timeout_ms", 5001),
+                      ("observer_effects", []), ("observer_actions", []), ("preflight_end_qpc", "0"))]
+        mutations += [(0, "selectors", 0, dict(type="event", source="named", name_utf16le="4200")),
+                      (2, "objects", 0, "granted_access", 0x100003),
+                      (3, "challenge", rows[0]["run"]), (3, "possible_effects", ["manual_event_satisfied"]),
+                      (4, "status", "declined"), (4, "for_challenge", "f"*32), (4, "elapsed_ms", 5000),
+                      (4, "win32", 5), (4, "begin_qpc", "0"), (4, "end_qpc", None),
+                      (5, "wait_all", True), (5, "timeout_ms", 123), (6, "schema", "kn.wait_objects.v1"),
+                      (7, "objects", 0, "granted_access", 0x100003),
+                      (9, "observations_attempted", 1), (9, "snapshot_attempts", 1)]
+        for *path, key, value in mutations:
+            damaged = copy.deepcopy(rows)
+            node = damaged
+            for step in path:
+                node = node[step]
+            node[key] = value
+            with self.subTest(mutation=(path, key, value)), self.assertRaises(ValueError):
+                assess(encode(damaged))
+        for end in range(1, len(rows)):
+            prefix = assess(encode(rows[:end]))
+            self.assertEqual(prefix["status"], "partial")
+            self.assertFalse(prefix["lab"]["totals_confirmed"])
+            self.assertEqual(prefix["lab"]["decision_line"], 5 if end >= 5 else None)
+            self.assertEqual(prefix["lab"]["wait_intent_line"], 6 if end >= 6 else None)
+            self.assertEqual(len(prefix["wait"]["effects"]), int(end >= 7))
+        missing = self.investigate(encode(rows[:4] + rows[5:]), code=1)
+        self.assertEqual(verdicts(missing)["lab_wait_approved"], "inconclusive")
+        self.assertEqual(verdicts(missing)[CONSUMED], "inconclusive")
+        torn = self.investigate(encode(rows[:6]) + b'{"seq"', code=1)
+        self.assertEqual(verdicts(torn)["lab_wait_approved"], "supported")
+        self.assertEqual(verdicts(torn)[CONSUMED], "inconclusive")
+        self.assertEqual(torn["coverage"]["wait_status"], "return_unobserved")
+        limited = self.investigate(raw, 0, "--max-lines", "1", code=1)
+        self.assertEqual(limited["lab"], rows[0]["lab"])
+        self.assertFalse(limited["facts"])
+
+    def test_lab_channel_and_delivery_failures(self):
+        sem, _ = self.make("semaphore", 2, 4, named=False)
+        h = self.query_copy(sem, 0x100001)
+        start = subprocess.STARTUPINFO()
+        start.lpAttributeList = {"handle_list": [h]}
+        args = self.lab_args("any", 1, [("semaphore", h)])
+        cmd = [self.exe, "--mode", "lab", "--wait-objects", *map(str, args)]
+        with tempfile.TemporaryDirectory(dir=self.folder) as folder:
+            destination = Path(folder) / "evidence"
+            with destination.open("xb") as out:
+                child = subprocess.run(cmd, stdout=out, input=b"approve\n", stderr=subprocess.PIPE,
+                                       close_fds=True, startupinfo=start, timeout=15)
+                self.assertEqual((child.returncode, child.stderr), (3, b""))
+            self.assertEqual(destination.read_bytes(), b"")
+            with destination.open("rb") as source:
+                child = subprocess.run(cmd, stdin=source, capture_output=True, close_fds=True, startupinfo=start, timeout=15)
+                self.assertEqual((child.returncode, child.stdout, child.stderr), (3, b"", b""))
+        def disconnect(command, after_intent):
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  close_fds=True, startupinfo=start) as process:
+                watchdog = threading.Timer(35, process.kill)
+                watchdog.start()
+                try:
+                    lines = [process.stdout.readline() for _ in range(4)]
+                    offer = json.loads(lines[-1])
+                    self.assertEqual(offer["kind"], "wait_offer")
+                    if not after_intent:
+                        process.stdout.close()
+                    process.stdin.write(self.approve(offer))
+                    process.stdin.flush()
+                    if after_intent:
+                        lines.extend([process.stdout.readline(), process.stdout.readline()])
+                        self.assertEqual(json.loads(lines[-1])["kind"], "wait_intent")
+                        plan = json.loads(lines[0])
+                        self.assertEqual(plan["pid"], process.pid)
+                        views = subprocess.check_output([self.oracle, str(process.pid), str(plan["tid"])], timeout=15)
+                        samples = [json.loads(line) for line in views.splitlines()]
+                        self.assertTrue(any(s["managed_thread_state"] == 5 for s in samples))
+                        self.assertTrue(all(all(s[k] == plan[k] for k in ("pid", "tid", "process_created", "thread_created"))
+                                            for s in samples))
+                        process.stdout.close()
+                        self.assertEqual(self.add_permits(sem, 2), 0)
+                    self.assertEqual(process.wait(timeout=15), 3)
+                finally:
+                    watchdog.cancel()
+                    watchdog.join()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                return b"".join(lines)
+
+        # Disconnect before sending a correct reply. Even a ready semaphore
+        # must not be consumed if approval cannot be recorded.
+        disconnect(cmd, False)
+        self.assertEqual(self.permits(sem), 2)
+        # After a committed intent the same exit code cannot establish that
+        # no wait occurred. Release two permits and check exactly one remains.
+        cmd[5] = "20000"
+        prefix = disconnect(cmd, True)
+        self.assertEqual(self.permits(sem), 1)
+        partial = assess(prefix)
+        self.assertEqual(partial["wait"]["status"], "return_unobserved")
+        self.assertFalse(partial["wait"]["effects"])
+        self.assertFalse(partial["lab"]["totals_confirmed"])
 
     def test_collect_is_passive_and_metered(self):
         auto, _ = self.make("auto", True, named=False)

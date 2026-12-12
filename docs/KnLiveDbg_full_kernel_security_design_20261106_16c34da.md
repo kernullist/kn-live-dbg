@@ -1211,9 +1211,11 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 | `collect` | 승인된 callback/ETW 수집·capture와 quota | arbitrary write, 외부 callback 교체, 보호 정책 우회 |
 | `lab` | 소유·허가된 실험 target의 명시적 변경 | 무승인 범위 확대, 일반 sensor에서 실험 권한 상속 |
 
-개발 버전의 `--mode offline`, `--mode observe`, `--mode collect`는 거부된 명령의 인자에 어떤 파일이 있는지 추측하지 않는다. 거부 사유와 구문 오류는 로컬 콘솔이나 파이프로만 전달한다. 정상 보고서를 파일로 보낼 때는 고정 로컬 볼륨의 기본 데이터 스트림인지, 입력 파일과 실제로 다른 파일인지 확인한다. 별도 실행하는 `--offline ai`는 비어 있는 단일 링크 파일만 허용하며 추론 후 출력 직전에 다시 검사한다. 셸이 실행 전에 덮어쓴 내용의 복구와 다른 프로세스의 재전송 차단은 이 검사 범위에 포함되지 않는다. [제한 모드 사용법](COMMAND_REFERENCE.md#restricted-one-shot-launches) [출력 검증](VALIDATION.md#restricted-launch-and-inference-output)
+개발 버전의 `--mode offline`, `--mode observe`, `--mode collect`, `--mode lab`은 거부된 명령의 인자에 어떤 파일이 있는지 추측하지 않는다. 거부 사유와 구문 오류는 로컬 콘솔이나 파이프로만 전달한다. 정상 보고서를 파일로 보낼 때는 고정 로컬 볼륨의 기본 데이터 스트림인지, 입력 파일과 실제로 다른 파일인지 확인한다. 별도 실행하는 `--offline ai`는 비어 있는 단일 링크 파일만 허용하며 추론 후 출력 직전에 다시 검사한다. 셸이 실행 전에 덮어쓴 내용의 복구와 다른 프로세스의 재전송 차단은 이 검사 범위에 포함되지 않는다. [제한 모드 사용법](COMMAND_REFERENCE.md#restricted-one-shot-launches) [출력 검증](VALIDATION.md#restricted-launch-and-inference-output)
 
-개발 버전의 `--mode collect`는 부모가 상속한 이벤트·세마포어의 상태 표본 수집만 허용한다. 호출자는 `--allow-capture`와 `--max-observations`로 수집 및 관측 시도 횟수를 승인한다. 수집기는 모든 선택 핸들의 종류와 조회 전용 권한을 먼저 확인한다. 선택 슬롯 수와 표본 수의 곱이 예산을 넘으면 요청 전체를 거부한다. 커널 콜백·ETW 수집 권한과 `lab` 모드는 별도 과제로 남아 있다. [상속 예제와 제한](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples)
+개발 버전의 `--mode collect`는 부모가 상속한 이벤트·세마포어의 상태 표본 수집만 허용한다. 호출자는 `--allow-capture`와 `--max-observations`로 수집 및 관측 시도 횟수를 승인한다. 수집기는 모든 선택 핸들의 종류와 조회 전용 권한을 먼저 확인한다. 선택 슬롯 수와 표본 수의 곱이 예산을 넘으면 요청 전체를 거부한다. 커널 콜백·ETW 수집 권한은 별도 과제로 남아 있다. [상속 예제와 제한](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples)
+
+개발 버전의 `--mode lab`은 부모가 소유하고 명시적으로 넘긴 이름 없는 이벤트·세마포어에 대해 한 번의 유한 대기를 허용한다. 조회와 동기화 권한이 정확히 일치해야 한다. 호출자가 수집과 신호 소비에 동의하고 선택 가능한 슬롯 수의 상한을 정한다. 수집기가 관측한 상태와 예상 영향을 부모가 검토한 뒤 이번 제안의 확인값으로 승인해야 한다. 이 절차는 신뢰하는 부모 프로세스를 전제로 하며 별도 운영자 인증과 커널 권한 분리는 남아 있다. [실험용 대기 실행 예제](COMMAND_REFERENCE.md#approve-one-lab-wait)
 
 장기적으로 배포용 sensor build는 불필요한 write·protection 변경·raw interposition 진입점을 포함하지 않는 구성을 제공하는 편이 좋다. 일반 분석 기능과 lab primitive를 같은 접근 권한으로 노출하지 않는다.
 
@@ -1224,6 +1226,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 분석기가 event logging을 켜고 callback을 등록하고 process handle을 연 사실도 observer action이다. `observer_action` event에 동작 시각, 대상, 요청·결과, 가능한 부작용을 남겨 타깃의 이상과 구분한다. 의심스러운 callback을 먼저 제거하거나 target을 수정한 뒤 원본을 조사하는 자동 순서는 금지한다.
 
 제한 수집 기록 `kn.wait_objects.v2`에는 사전 확인 시각, 핸들 복제·비교·정리 결과, 표본별 오류, 총 관측 시도 수를 남긴다. 핸들 보유는 객체의 수명을 연장할 수 있다. Windows는 수집기 자체 핸들 테이블을 스냅샷으로 만들고 수집기는 선택한 행만 저장한다. 실패한 표본도 예산에 포함한다. 재생 시 누락이 있으면 연속된 앞부분의 시도 수만 보고하고 전체 횟수는 미확정으로 둔다. [검증 범위](VALIDATION.md#restricted-event-and-semaphore-collection)
+
+실험 기록 `kn.wait_objects.v3`는 제안·승인 결정·대기 의도·반환·사후 상태를 구분한다. 승인 결정과 대기 의도가 전송돼야 호출할 수 있다. 대기 의도 이후 연결이 끊기면 신호가 이미 소비됐을 수 있다. 재생기는 반환을 미확정으로 두고 동일 기록의 완전한 사본으로만 누락을 보완한다. 대기를 재실행하지 않는다. [승인 및 연결 중단 검증](VALIDATION.md#confirmed-lab-waits)
 
 raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해결되기 전까지 lab-only/experimental을 유지하거나 배포 sensor에서 제외한다. active-call 카운터가 0이라는 것과 이미 읽힌 함수 포인터로 아직 진입하지 않은 호출이 없다는 것은 다르다. 현재의 협력형 fixture 수명 검증을 외부 driver로 일반화하지 않는다. [R03] [R05] [R06]
 
