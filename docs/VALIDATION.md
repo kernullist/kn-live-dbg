@@ -7,6 +7,51 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Interrupts during scheduler waits
+
+On 2026-12-13 KST the Windows x64 development reader replayed the
+[TaskbarLatency example](COMMAND_REFERENCE.md#measure-interrupts-during-scheduler-waits)
+with the CPU and memory adapters, hard faults and interrupts. The
+[regression](../tools/test-scheduler-interrupts.py) used the
+[Windows TDH reader](../tools/etl-hard-fault-oracle.cpp) to recover
+the original events, thread lifetimes, transitions and subsequent
+dispatch processors. The ten selections contained 8,185 phase windows
+and 9,660 spans with recorded interrupt activity on at least one
+subsequent CPU. Spans split when the phase or participating fragments
+changed. The QPC rate was 10 MHz.
+
+| Left PID/TID | Right PID/TID | Spans | Wall time in ticks | Same CPU on both sides | Distinct CPUs active together |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8384/41796 | 10784/8828 | 0 | 0 | 0 | 0 |
+| 88/8932 | 88/33228 | 537 | 80,555 | 0 | 110 |
+| 4556/7988 | 10784/8828 | 1,544 | 326,966 | 0 | 352 |
+| 14980/14984 | 5800/6656 | 1,045 | 251,888 | 26,930 | 523 |
+| 10784/8828 | 39424/34248 | 969 | 134,373 | 0 | 242 |
+| 4556/7992 | 10784/8828 | 1,716 | 469,468 | 15,388 | 2,200 |
+| 8940/9056 | 10784/8828 | 718 | 98,139 | 0 | 93 |
+| 880/17544 | 10784/8828 | 0 | 0 | 0 | 0 |
+| 20068/39452 | 10784/8828 | 708 | 113,502 | 11,295 | 81 |
+| 29208/32900 | 10784/8828 | 2,423 | 558,719 | 0 | 2,318 |
+
+The last two columns are subsets of wall time in ticks. Selections
+reuse threads and periods, so their durations cannot be summed into
+one duration for the trace. The first and eighth selections retained
+evaluated zeroes alongside separate memory sampling gaps.
+
+Four pages covered 4,284 DPC and 2,411 ISR parents. The SDK activity
+index and original filtered record number happened to coincide for
+only two parents. Removing nested intervals independently produced
+6,804 exclusive fragments, all checked against the SDK. The adapter
+reported 72 threaded DPC records outside this table. The two selections
+with overlapping hard faults and interrupts contained 15 intersections.
+No entire memory observation bracket lay within one interrupt span.
+
+The regression also enumerated 4,050 short interval pairs with shared
+and distinct processor assignments. A three-page cutoff withheld
+all interrupt totals. This evidence covers one saved trace on current
+main. It does not establish eligibility to run, dispatch delay caused
+by a handler or support in v0.0.36.
+
 ## Hard faults during scheduler waits
 
 On 2026-12-13 KST the development reader on Windows x64 replayed

@@ -4461,6 +4461,56 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Measure interrupts during scheduler waits
+
+Use the original TaskbarLatency ETL and the reader and CPU adapter
+paths from the [phase example](#separate-simultaneous-waiting-and-ready-phases).
+Rebuild the CPU adapter from the current sources for the interrupt
+query. This example checks the processor recorded at each thread's
+next dispatch and looks up a tick from the left thread's Ready time.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'interrupts.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '10784', '8828', '--right', '39424', '34248', '--phases',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--interrupts', '--at-qpc', '6024515309953')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the CPU adapter version' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$irq = $report.scheduler_interrupts
+$irq.totals.actors[0].by_state_ticks.ready
+$irq.spans[$irq.point.interrupt_span]
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+On this trace the left thread was Ready for 3,422 ticks within the
+shared windows. On CPU 6 at the selected tick, the SDK recorded a
+DPC in fragment 1 of activity row 5,630, corresponding to interrupt
+record 1,657. Across all the left thread's subsequent dispatch CPUs,
+1,152 Ready ticks overlapped recorded DPCs and 2,270 fell outside
+the observed fragments. This cannot establish the cause of delay.
+
+`--interrupts` requires both `--phases` and `--traceprocessor`.
+`--interrupt-pages N` bounds the number of complete adapter queries
+from 1 to 32, with a default of 8. Each query returns one page of
+up to 2,048 records from each list. An older CPU adapter or a page
+cutoff leaves interrupt totals null. An evaluated zero measures
+no overlap in these windows. Check each section's status when
+combining the query with `--hard-faults` or `--memory`.
+
+The v5 report uses zero-based span, actor and phase indexes.
+Activity rows, exclusive fragments and filtered PerfInfo records
+are one-based. For activity row N, `activity_to_record[N-1]`
+gives the original interrupt record number. Keep the report and
+receipt private. Exit 1 covers partial results and digest mismatches.
+Exit 2 covers invalid inputs and output collisions.
+[Matching rules](ARCHITECTURE.md#interrupts-during-paired-scheduler-waits) ·
+[Validation](VALIDATION.md#interrupts-during-scheduler-waits)
+
 ### Measure hard faults during scheduler waits
 
 Use the original TaskbarLatency ETL, the current reader and the two

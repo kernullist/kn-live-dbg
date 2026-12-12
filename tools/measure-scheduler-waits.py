@@ -154,6 +154,10 @@ def main():
                    help="intersect hard faults and --phases, also checking SDK fault rows with --memory")
     p.add_argument("--fault-limit", action=Once, type=int,
                    help="maximum --hard-faults schedule queries for both selected TIDs (1 to 256, default 32)")
+    p.add_argument("--interrupts", action="store_true",
+                   help="compare DPC/ISR activity on the next dispatch processors with --phases and --traceprocessor")
+    p.add_argument("--interrupt-pages", action=Once, type=int,
+                   help="maximum queries of 2048 interrupt activities each (1 to 32, default 8)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
@@ -161,6 +165,8 @@ def main():
     check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory and not args.hard_faults),
           "phase options require --phases")
     check(args.fault_limit is None or (args.hard_faults and 1 <= args.fault_limit <= 256), "invalid fault limit")
+    check(not args.interrupts or (args.phases and args.traceprocessor), "interrupts require --phases and --traceprocessor")
+    check(args.interrupt_pages is None or (args.interrupts and 1 <= args.interrupt_pages <= 32), "invalid interrupt page limit")
     check(args.available_below_bytes is None or (args.memory and decimal(args.available_below_bytes) > 0),
           "positive byte threshold and --memory required")
     check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
@@ -256,6 +262,11 @@ def main():
                                                   args.page_size, args.max_pages, args.fault_limit or 32)
                 report.update(schema="kn.scheduler_wait_overlap.v4", scheduler_faults=faults)
                 partial |= faults["status"] == "partial"
+            if args.interrupts:
+                import scheduler_interrupts
+                interrupts = scheduler_interrupts.measure(report, runtime, etl, private, files, args.interrupt_pages or 8)
+                report.update(schema="kn.scheduler_wait_overlap.v5", scheduler_interrupts=interrupts)
+                partial |= interrupts["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -271,6 +282,9 @@ def main():
             if args.hard_faults:
                 count = len(faults["fragments"]) if faults["totals"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v4", fault_fragments=count)
+            if args.interrupts:
+                count = len(interrupts["spans"]) if interrupts["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v5", interrupt_spans=count)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

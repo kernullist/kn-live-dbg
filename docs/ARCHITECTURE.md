@@ -2998,6 +2998,55 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Interrupts during paired scheduler waits
+
+The [interrupt comparison](COMMAND_REFERENCE.md#measure-interrupts-during-scheduler-waits)
+starts with [phase windows](#overlapping-scheduler-phases) confirmed by
+the native scheduler reader and the CPU adapter. Each dispatch has its
+own processor index from the switch-in record. The processor that
+recorded ReadyThread can differ. The report keeps the ReadyThread
+flag and the exclusive fragment at that event on its own CPU as two
+observations, even when the event falls outside the shared window.
+
+The CPU adapter reads the complete interrupt activity table and the
+original classic PerfInfo events on the same pinned ETL. It admits
+64-bit v2 events with processor indexes, the same logger as the
+scheduler, and the observed payload sizes for opcodes 50, 67, 68 and
+69. It counts threaded DPCs separately. It rejects opcode 95 and
+unrecognized layouts of the selected families. It records the start
+counter from the payload and the stop counter from the header. Both
+DPC and ISR rows must be present. Each page projects up to 2,048
+records and 2,048 table rows with at most 4,096 exclusive fragments.
+The page cursor applies to two independently ordered lists.
+
+The [reader](../tools/scheduler_interrupt_reader.py) sorts the
+endpoints by CPU, closes an interval before opening its neighbor at
+a shared boundary and assigns elapsed time to the innermost active
+interval. Crossing intervals are invalid. It joins a parent by CPU,
+kind and both QPC coordinates. The SDK nanoseconds must identify
+a unique tick within a strict one-nanosecond tolerance. Every
+exclusive fragment must match the reconstruction. Mismatched
+counts, loss, changed page identity, an incomplete table or a
+missing match withhold all interrupt totals.
+
+The [measurement](../tools/scheduler_interrupts.py) splits each
+phase where a fragment on either later dispatch CPU starts or
+stops. All intervals are half open. The report limits the result
+to 65,536 spans and retains the source queries. It partitions wall
+time by one CPU, a shared CPU, or two distinct CPUs. Each actor's
+Waiting, Ready and transition times are subdivided into observed
+DPC, ISR and remaining ticks on that actor's subsequent CPU.
+Actor times can overlap. Only the wall-time union is additive
+across the disjoint spans.
+
+Each Ready comparison identifies supporting spans, remaining ticks
+per window and missing processor eligibility and queue observations.
+Fault intersections refer to the same phase and carry their exact
+overlap. A memory bracket must fit entirely within a single span.
+No busy interval establishes that the thread could run on a
+particular CPU at the time or would otherwise have run sooner.
+[Independent reconstruction](VALIDATION.md#interrupts-during-scheduler-waits)
+
 ### Hard faults during paired scheduler waits
 
 The [hard-fault comparison](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits)

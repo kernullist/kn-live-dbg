@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [interrupts during scheduler waits](COMMAND_REFERENCE.md#measure-interrupts-during-scheduler-waits),
+report the later dispatch CPU for each thread separately from the
+processor that recorded ReadyThread. A DPC flag at ReadyThread does
+not measure the subsequent delay. Cite the interrupt activity row,
+exclusive fragment, original record and phase window. Show how much
+Ready time fell outside the recorded fragments. Give wall time once
+even when both processors were active, and state whether there is
+evidence of eligibility to run on those CPUs.
+
 For [hard faults during scheduler waits](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits),
 give the ETL digest, both PID/TID pairs, the QPC rate and the union of
 the intersections. Distinguish one thread's fault from simultaneous
