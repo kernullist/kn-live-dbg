@@ -516,6 +516,14 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [two recorded threads](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases),
+report the left and right PID/TID, ETL digest, QPC rate and the two episode
+indices at the requested tick. Distinguish time spent Waiting from time
+already Ready for the CPU. Preserve the transition bucket and any missing
+SDK matches. Check `scheduler_phases.scope_gaps` even when the native
+Waiting spans exist. If the tick has no window, leave its state unknown.
+A common interval alone cannot identify a lock owner or a dependency.
+
 For [fixed worker queues](COMMAND_REFERENCE.md#measure-worker-queue-waits),
 identify every eligible worker. A busy second worker may finish its
 own job and take the waiting request. Cite the submission, worker

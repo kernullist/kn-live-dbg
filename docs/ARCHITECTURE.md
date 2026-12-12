@@ -2998,6 +2998,41 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Overlapping scheduler phases
+
+The [phase query](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases)
+retains each qualified switch-out, ReadyThread and switch-in triple from
+the [same native reader](#simultaneous-scheduler-waits). Each episode cites
+its enclosing thread records and the page cursor of the switch-in. A
+Waiting interval too short to survive trimming has a null `waiting_span`.
+The Ready period that follows can still be measurable.
+
+For two episodes with switch-out times *a* and *x* and switch-in times
+*c* and *z*, intersect their interiors as
+`[max(a, x) + 1, min(c, z) - 1)` in raw QPC ticks. For each ready event
+at *b*, cut the intersection at *b − 1* and *b + 1*. A window ending
+by the first cut is Waiting on that side. A window starting at the
+second cut or later is Ready. If either side is in transition, count
+the window once in `boundary_uncertain`. The four state combinations
+plus that bucket sum to the guarded overlap. Conversion to nanoseconds
+uses the source frequency and retains exact fractions.
+
+A single pass over the ordered episode lists advances the side that
+ends first, or both on a tie. Truncated native pages, missing qualified
+episodes on either side or different loggers withhold the totals. A
+valid pair of disjoint lists gives zero observed overlap. Repeated or
+unordered native records within a thread invalidate the measurement.
+
+Optional Microsoft TraceProcessor queries use the same ETL digest and
+length. The target TID, CPU and ready timestamp select a unique ready
+row with matching flags. The activity row must agree on target PID/TID,
+previous switch-out, dispatch time and dispatch CPU. Reusing one SDK
+row for different native events invalidates the comparison across batches.
+An unmatched episode cannot enter a phase window. If both sides retain
+matches, a partial result still describes their measured subset. The
+native `waiting_overlaps` and application comparison keep their original
+scope. Neither proves that one selected thread woke the other.
+
 ### Simultaneous scheduler waits
 
 The original ETL provides the Waiting-to-Ready interval for each selected

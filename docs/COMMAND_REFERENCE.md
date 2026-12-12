@@ -4358,6 +4358,59 @@ scheduler span. `--output <new-file>` saves the full private report and
 prints its digest. Exit 0 means evaluated, exit 1 means partial evidence,
 and exit 2 marks an invalid input or output collision. [Windows validation](VALIDATION.md#simultaneous-waiting-in-a-recorded-kernel-trace)
 
+### Separate simultaneous Waiting and Ready phases
+
+Use `--phases` to measure how long two threads were off CPU together
+and how much of that interval each spent Ready. From the repository
+root on Windows, set `$trace` to the local path of the original
+[TaskbarLatency ETL](https://github.com/randomascii/blogstuff/blob/138aae8b20e78183894612a1a7e98e2c8f293b29/TaskbarLatency/2019-09-08_22-34-56%20explorer%20jumplist%20delays.etl),
+`$reader` to a trusted current x64 KnLiveDbg executable and `$cpuAdapter`
+to the local TraceProcessorCpu.zip used for the
+[CPU comparison](TRACE_IMPORT.md#waits-across-one-activity).
+Verify the local builds before using their hashes. This example replays
+a saved file and creates a private report in a fresh temporary directory.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$adapterPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'phases.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '10784', '8828', '--right', '39424', '34248', '--phases',
+               '--traceprocessor', $cpuAdapter, $adapterPin)
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the saved trace and any partial report' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$report.scheduler_phases.totals.phase_ticks
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+Read the two states in left/right order. The example gives 69 ticks
+with the left thread Waiting and the right Ready, and 690 ticks in
+the reverse combination. The 38 uncertain ticks contribute to neither.
+Each window points into the two actors' `episodes` lists. Follow
+`page_after` to the native receipt and `sdk_batch` and `sdk_index` to
+the independent correspondence. Indices start at zero.
+
+Add `--at-qpc T` with a positive decimal raw QPC tick to locate one
+half-open window. `point.phase_window` can select an uncertain boundary.
+A null index means the tick lacks support and returns exit 1. Omit
+`--traceprocessor` and its two arguments for native measurement alone.
+With that adapter, `--sdk-batches N` allows 1 to 512 queries of up to
+128 events each, default 32. Distinguish `not_queried` from
+`query_unavailable` and check `scheduler_phases.scope_gaps` before using
+a subtotal.
+
+Without `--phases` the original v1 format remains available.
+`--check-report SHA256` recomputes either format and checks the exact
+bytes without writing a file. Use the original options, including
+paging and point selection. A mismatch or partial evidence returns
+exit 1. Invalid input and an existing output path return exit 2.
+Keep the report and receipts private.
+[Interval rules](ARCHITECTURE.md#overlapping-scheduler-phases) ·
+[Measured examples](VALIDATION.md#waiting-and-ready-in-a-recorded-trace)
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

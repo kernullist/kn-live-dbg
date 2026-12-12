@@ -7,6 +7,39 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Waiting and Ready in a recorded trace
+
+On 2026-12-13 KST the development reader on Windows x64 replayed four
+pairs from one public [TaskbarLatency recording](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases).
+The table gives raw QPC ticks at 10 MHz. Each state pair reads from
+left to right. The last column gives the time in ticks within either
+ready transition, counting each tick once.
+
+| Left PID/TID | Right PID/TID | Windows | Waiting/Waiting | Waiting/Ready | Ready/Waiting | Ready/Ready | Uncertain |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10784/8828 | 39424/34248 | 48 | 85,941,654 | 69 | 690 | 2,718 | 38 |
+| 5092/28072 | 20224/24960 | 86 | 786,466 | 2,322 | 5,105 | 375 | 60 |
+| 5800/6656 | 5772/3372 | 47 | 81,105,327 | 680 | 1,625 | 2,875 | 36 |
+| 4412/44312 | 10784/25428 | 11 | 35,614,111 | 830 | 250 | 109 | 8 |
+
+The [regression](../tools/test-scheduler-phases.py) reconstructed
+90 episodes from Windows TDH, checking all 270 switch and ready event
+coordinates and both lifetime boundaries. Microsoft TraceProcessor
+matched 90 ready rows and 90 activity rows. Native and SDK-assisted
+results agreed on all 192 windows. Across the four selections, 655
+point lookups checked the edges of those windows. The first pair also
+reproduced the same partition in four smaller SDK queries.
+
+The test enumerated 7,056 small clock pairs. Reversing the selected
+threads reversed the state labels. A short native page budget and a
+foreign PID withheld the totals. Changing SDK flags, target identity or
+dispatch coordinates excluded the affected episode. Replaying all four
+pairs without the new options reproduced the prior v1 bytes.
+
+These measurements cover only the qualified intervals in this file.
+They establish neither complete thread histories nor the cause of a
+wait. They apply to development main and do not describe v0.0.36.
+
 ## Caller and worker timer overlap on Windows
 
 On 2026-12-13 KST the development reader replayed 32 private, in-process

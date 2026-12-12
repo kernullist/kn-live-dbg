@@ -12,8 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
 import mutex_scheduler_evidence as scheduler
 import mutex_wait_evidence as mutex
-from owned_module_benchmark import check, encoded, publish_new, uint
+from owned_module_benchmark import check, encoded, publish_new, sha, uint
 from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
+
+
+class Once(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        check(getattr(namespace, self.dest, None) is None, "repeated measurement option")
+        setattr(namespace, self.dest, value)
 
 
 def lease(stack, files, path, pin, parents, limit=None):
@@ -27,9 +33,11 @@ def lease(stack, files, path, pin, parents, limit=None):
     return path, stream, size
 
 
-def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *, dispatch=False):
+def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *, dispatch=False, phases=False):
     spans, queries, omitted = [], [], Counter()
     view = dict(pid=root[0], tid=root[1], lifetimes=None, spans=spans, pages=queries, gaps=[], qpc_hz=None, log_mode=None)
+    if phases:
+        view["episodes"] = []
     after = 0
     baseline = None
     for _ in range(max_pages):
@@ -101,7 +109,7 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
             and all(row["match_ordinal"] == n for n, row in enumerate(rows, after + 1)),
             "incomplete scheduler page",
         )
-        gaps = scheduler.scheduler_spans(page, root, spans, omitted, dispatch=dispatch)
+        gaps = scheduler.scheduler_spans(page, root, spans, omitted, dispatch=dispatch, episodes=view.get("episodes"))
         if gaps:
             view["gaps"].extend(gaps)
             break
@@ -133,8 +141,20 @@ def main():
     p.add_argument("--right", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--page-size", type=int, default=128)
     p.add_argument("--max-pages", type=int, default=32, help="maximum native pages per thread")
-    p.add_argument("--output", help="publish the full report as a new private file")
+    p.add_argument("--phases", action="store_true", help="separate Waiting and Ready inside shared off-CPU intervals")
+    p.add_argument("--at-qpc", action=Once, help="locate a tick in the phase windows")
+    p.add_argument("--traceprocessor", action=Once, nargs=2, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
+                   help="require unique SDK ready and activity coordinates for each included episode")
+    p.add_argument("--sdk-batches", action=Once, type=int, help="maximum SDK queries of 128 coordinates each (default 32)")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--output", help="publish the full report as a new private file")
+    target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    check(args.phases or (args.at_qpc is None and not args.traceprocessor), "phase options require --phases")
+    check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
+    expected = digest(args.check_report.lower()) if args.check_report is not None else None
+    if args.at_qpc is not None:
+        mutex.tick(args.at_qpc)
     check(
         os.name == "nt" and 1 <= args.page_size <= 128 and 1 <= args.max_pages <= 256,
         "requires Windows and valid page limits",
@@ -166,9 +186,14 @@ def main():
             "two distinct selected thread IDs required",
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        runtime = None
+        if args.traceprocessor:
+            import etl_traceprocessor
+            files.parents(stack, private, parents)
+            runtime = etl_traceprocessor.admit(args.traceprocessor, private, files, stack, parents, cpu=True)
         etl_pin = args.etl_sha256.lower()
         views = [
-            measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages)
+            measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages, phases=args.phases)
             for root in roots
         ]
         gaps = sorted({gap for view in views for gap in view["gaps"]})
@@ -196,19 +221,24 @@ def main():
             join = dict(status="partial", gaps=gaps, overlaps=[]) if gaps else scheduler.join_calls(app, views, common, hz)
             report["mutex_comparison"] = join
         partial = bool(gaps or (app is not None and report["mutex_comparison"]["status"] != "evaluated"))
+        if args.phases:
+            import scheduler_phases
+            result = scheduler_phases.measure(report, args.at_qpc, runtime, etl, private, files, args.sdk_batches or 32)
+            report.update(schema="kn.scheduler_wait_overlap.v2", scheduler_phases=result)
+            partial |= result["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
-        if output:
-            pin = publish_new(output, lambda f: f.write(raw))
-            raw = encoded(
-                dict(
-                    schema="kn.scheduler_wait_receipt.v1",
-                    status=report["status"],
-                    report_sha256=pin,
-                    overlapping_waits=len(common),
-                )
-            )
+        if output or expected:
+            pin = publish_new(output, lambda f: f.write(raw)) if output else sha(raw)
+            receipt = dict(schema="kn.scheduler_wait_receipt.v2" if args.phases else "kn.scheduler_wait_receipt.v1",
+                           status=report["status"], report_sha256=pin, overlapping_waits=len(common))
+            if args.phases:
+                receipt["phase_windows"] = len(result["windows"])
+            if expected:
+                receipt["matched"] = expected == pin
+                partial |= not receipt["matched"]
+            raw = encoded(receipt)
         return write_result(raw) or int(partial)
 
 

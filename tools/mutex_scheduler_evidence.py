@@ -26,7 +26,7 @@ def generation(lifetimes, pid, tid, first, last, logger):
     return None
 
 
-def scheduler_spans(page, roots, spans, omitted, *, dispatch=False):
+def scheduler_spans(page, roots, spans, omitted, *, dispatch=False, episodes=None):
     life, source = page["wait_lifetimes"], page["interval_source"]
     pid, tid = roots
     check(
@@ -114,7 +114,15 @@ def scheduler_spans(page, roots, spans, omitted, *, dispatch=False):
         pair = generation(bounds, pid, tid, out, row, logger)
         if not pair:
             omitted["thread_lifetime_unqualified"] += 1
-        elif a + 1 < b - 1:
+            continue
+        if episodes is not None:
+            # A short Waiting period may still precede a long Ready period.
+            # Keep the complete triple and its native page before trimming.
+            incoming = {k: row[k] for k in ("record_ordinal", "raw_timestamp", "cpu", "cpu_field", "logger_id",
+                                             "new_thread_id", "match_ordinal")}
+            episodes.append(dict(thread_records=pair, page_after=page["after"], switch_out=out, ready_event=point,
+                                 switch_in=incoming, waiting_span=len(spans) if a+1 < b-1 else None))
+        if a + 1 < b - 1:
             spans.append(
                 dict(
                     thread_records=pair,
