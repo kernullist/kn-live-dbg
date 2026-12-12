@@ -7,6 +7,58 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Recorded worker decisions
+
+On 2026-12-13 KST, [worker recording](BENCHMARK_CORPUS.md#record-a-worker-decision)
+was exercised on Windows 11 x64 build 28000.3501, using Python 3.12.10
+with `cryptography` 50.0.2. The development x64 Release build used
+the pinned llama.cpp revision `1579b02545274244eb159d204218d8dfab37baf0`.
+
+| Local test artifact | SHA-256 |
+| --- | --- |
+| KnLiveDbg.exe | `6e386017a8215004f714f71ce34ef2fdcfbc52465a592075d8e76160756e0bf0` |
+| KnOfflineModel.exe | `153fbe20ab00bd7bc1b19d0d7d0d2e1264f333ce762c855a0e8a3086acfdab9b` |
+| KnOfflineModelProbe.exe | `d534a8b5bfe0ac4b2d00203802074ede1b67a9293082287a75d50e4fd1420ae2` |
+| SmolLM2-135M-Instruct-Q4_K_M.gguf | `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d` |
+
+`tools/test-worker-receipts.py` passed eight tests with `--exe`, `--probe`,
+`--model`, `--worker` and `--worker-sha256`. The [six mixed questions](#mixed-reference-comparisons)
+ran on both the CPU worker and the controlled probe. The 12 trials
+had 12 distinct worker generations. Six CPU decisions replayed from
+the three token scores. The model chose `BABACA`, including one
+abstention. One answer agreed with the independent reference and
+passed native verification. The probe contributed no CPU decisions.
+
+For nine additional wait questions the witnessed worker agreed on
+every choice and prompt token count with the original choice command
+and a separate worker using grammar filtering and greedy selection.
+This control checks how the worker selects a token. It does not label
+the underlying wait.
+
+The checks decoded the binary frames at fixed offsets and compared
+them with the approved model, prompt, admission, worker identity and
+broker lifetime. A test controller signed inconsistent receipts with
+altered scores, actor identities, clocks, digests and duplicate process
+generations. Replay rejected the contradictory assessments. A missing
+return left the slot occupied. An early report incorrectly included
+the worker in the scope of a successful broker observation even
+when the worker role was wrong. The corrected report retained broker
+coverage and recorded zero confirmed workers for that case.
+
+A v1 registration created by the parent implementation at `a0134fe`
+gave the same partial status and four-trial sealed report under both
+readers. Windows PowerShell and PowerShell 7 ran the [CPU registration
+and replay examples](BENCHMARK_CORPUS.md#record-a-worker-decision).
+The verifier reproduced each result with the signing key and trial
+store removed. Python audit hooks observed no new process, connection
+or file write during these replays.
+
+These checks cover the local worker protocol and signed observations
+on one host. The three returned scores allow replay of the selection
+rule. Their origin still depends on the approved worker, broker,
+controller and host. The small fixture does not establish general
+model accuracy or hardware attestation.
+
 ## Mixed reference comparisons
 
 On 2026-12-13 KST the [mixed comparison](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort)

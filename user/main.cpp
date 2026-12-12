@@ -54572,6 +54572,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    --driver-name <leaf.sys> [--driver-record <ordinal> [--driver-file <pe> --driver-sha256 <sha256> [--driver-signature] [--driver-catalog <cat> --catalog-sha256 <sha256>]]] compares recorded build and version, optional embedded signatures and supplied catalog membership\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256> (prompt on stdin)\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai propose choice <model.gguf> <model-sha256> <worker-sha256> <prompt-sha256> (local pipes, unverified A/B/C)\n";
+        std::wcout << L"  KnLiveDbg.exe --offline ai propose choice-receipt <model.gguf> <model-sha256> <worker-sha256> <prompt-sha256> <admission-sha256> (private pipes, worker evidence)\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai preview <model.gguf> <model-sha256> <worker-sha256> <private-package>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai explain <model.gguf> <model-sha256> <worker-sha256> <private-package> <review-sha256>\n";
         std::wcout << L"  KnLiveDbg.exe --offline ai investigate <private-package>\n";

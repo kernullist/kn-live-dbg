@@ -1,4 +1,5 @@
 #include "../OfflineModelProtocol.h"
+#include "../OfflineClaimReceipt.h"
 #include "../ContentHash.h"
 #include "../ParserWorkerProcess.h"
 #include "llama.h"
@@ -38,7 +39,8 @@ namespace
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
     }
 
-    bool ChooseClaim(const llama_vocab* vocab, llama_context* context, const std::string& prompt, ClaimReply& reply)
+    bool ChooseClaim(const llama_vocab* vocab, llama_context* context, const std::string& prompt, ClaimReply& reply,
+        ClaimReceipt* record)
     {
         const auto* logits = llama_get_logits_ith(context, -1);
         const auto count = llama_vocab_n_tokens(vocab);
@@ -54,11 +56,14 @@ namespace
                 llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false) != 1 || piece[0] != labels[i] ||
                 !std::isfinite(logits[token])) { return false; }
             scores[i] = logits[token];
+            if (record)
+            {
+                record->TokenIds[i] = static_cast<uint32_t>(token);
+                record->Logits[i] = scores[i];
+            }
         }
         // Compare only the three allowed first tokens. Ties abstain.
-        if (scores[0] > scores[1] && scores[0] > scores[2]) { reply.Choice = ClaimChoice::Support; }
-        else if (scores[1] > scores[0] && scores[1] > scores[2]) { reply.Choice = ClaimChoice::Refute; }
-        else { reply.Choice = ClaimChoice::Abstain; }
+        reply.Choice = SelectChoice(scores.data());
         ContentHash hash;
         if (!hash.Add(reinterpret_cast<const uint8_t*>(prompt.data()), prompt.size())) { return false; }
         const auto digest = hash.Finish();
@@ -67,7 +72,8 @@ namespace
         return true;
     }
 
-    bool Generate(FILE* input, const std::string& prompt, Reply& reply, std::string& text, ClaimReply* claim)
+    bool Generate(FILE* input, const std::string& prompt, Reply& reply, std::string& text,
+        ClaimReply* claim, ClaimReceipt* record)
     {
         auto parameters = llama_model_default_params();
         parameters.n_gpu_layers = 0;
@@ -111,7 +117,7 @@ namespace
             if (claim)
             {
                 claim->PromptTokens = reply.PromptTokens;
-                return ChooseClaim(vocab, context.get(), prompt, *claim);
+                return ChooseClaim(vocab, context.get(), prompt, *claim, record);
             }
             const auto next = llama_sampler_sample(sampler.get(), context.get(), -1);
             if (llama_vocab_is_eog(vocab, next)) { break; }
@@ -132,14 +138,18 @@ namespace
 int main(int argc, char** argv)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    if (argc != 3 || !IsRestrictedParserWorker()) { return 2; }
-    const bool choosing = std::string_view(argv[1]) == "--claim-v1";
-    if (!choosing && std::string_view(argv[1]) != "--infer-v1") { return 2; }
+    const bool witnessed = argc == 4 && std::string_view(argv[1]) == "--claim-receipt-v1";
+    const bool choosing = witnessed || (argc == 3 && std::string_view(argv[1]) == "--claim-v1");
+    if ((!choosing && (argc != 3 || std::string_view(argv[1]) != "--infer-v1")) || !IsRestrictedParserWorker())
+    { return 2; }
     uintptr_t value = 0;
-    const std::string_view argument(argv[2]);
+    const std::string_view argument(argv[argc - 1]);
     const auto parsed = std::from_chars(argument.data(), argument.data() + argument.size(), value);
     if (parsed.ec != std::errc{} || parsed.ptr != argument.data() + argument.size() || !value ||
         GetFileType(reinterpret_cast<HANDLE>(value)) != FILE_TYPE_DISK) { return 2; }
+    offline_model::ClaimReceipt record;
+    if (witnessed && !offline_model::StartClaimReceipt(reinterpret_cast<HANDLE>(value), argv[2],
+        offline_model::ReceiptKind::CpuDecode, record)) { return 2; }
     const int fd = _open_osfhandle(static_cast<intptr_t>(value), _O_RDONLY | _O_BINARY);
     if (fd < 0) { return 2; }
     std::unique_ptr<FILE, decltype(&fclose)> input(_fdopen(fd, "rb"), fclose);
@@ -151,10 +161,11 @@ int main(int argc, char** argv)
     ggml_log_set(silence, nullptr);
     llama_backend_init();
     offline_model::Reply reply;
-    offline_model::ClaimReply claim;
-    const bool ok = Generate(input.get(), prompt, reply, text, choosing ? &claim : nullptr);
+    auto& claim = record.Reply;
+    const bool ok = Generate(input.get(), prompt, reply, text, choosing ? &claim : nullptr, witnessed ? &record : nullptr);
     llama_backend_free();
     if (!ok || _setmode(_fileno(stdout), _O_BINARY) == -1) { return 1; }
+    if (witnessed) { return fwrite(&record, sizeof(record), 1, stdout) == 1 && fflush(stdout) == 0 ? 0 : 1; }
     if (choosing) { return fwrite(&claim, sizeof(claim), 1, stdout) == 1 && fflush(stdout) == 0 ? 0 : 1; }
     return fwrite(&reply, sizeof(reply), 1, stdout) == 1 && fwrite(text.data(), 1, text.size(), stdout) == text.size() &&
         fflush(stdout) == 0 ? 0 : 1;

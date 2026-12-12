@@ -28,6 +28,8 @@ struct ParserWorkerRequest
     // this mode no adjacent DLL is admitted. Empty input preserves NUL stdin.
     std::wstring ExpectedExecutableSha256;
     std::string_view StandardInput;
+    // Opt in only when the caller requires a witnessed process lifetime.
+    bool WitnessProcess = false;
 };
 
 struct ParserWorkerResult
@@ -37,6 +39,10 @@ struct ParserWorkerResult
     DWORD Error = ERROR_SUCCESS;
     DWORD ExitCode = STILL_ACTIVE;
     DWORD ProcessId = 0;
+    uint64_t Created100ns = 0;
+    uint64_t Exited100ns = 0;
+    uint64_t Kernel100ns = 0;
+    uint64_t User100ns = 0;
     uint64_t ElapsedMs = 0;
     bool SandboxVerified = false;
     HRESULT ProfileError = S_OK;

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claim_cohort as cohort
 import claim_execution as proof
+import claim_worker as worker
 import reviewed_claim_model as model
 from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import digest, local_path
@@ -52,9 +53,12 @@ def arguments():
         for key in ("plan_sha256", "controller_sha256", "challenge", *options.split()):
             flag = key.replace("_", "-")
             sub.add_argument("--" + flag, action="append", required=True, help=OPTIONS[flag])
+        if name == "register":
+            sub.add_argument("--worker-receipt", action="append", choices=("cpu", "probe"),
+                             help="require a worker receipt for every trial, repeat once per arm in plan order")
     args = parser.parse_args()
     for key, values in vars(args).items():
-        if key == "action":
+        if key in ("action", "worker_receipt"):
             continue
         check(len(values) == 1, "duplicate argument")
         value = values[0]
@@ -137,15 +141,22 @@ def register(inputs, args, key, key_file):
         total += len(data)
         check(total <= cohort.DATA_LIMIT and len(data) == info["file_bytes"] and sha(data) == pin, "original mismatch")
         originals[pin] = dict(file=info, original_base64=base64.b64encode(data).decode("ascii"))
+    if args.worker_receipt:
+        worker.validate_roles(plan["arms"], args.worker_receipt)
     store = Store(inputs, args)
     body = dict(scope=store.scope, challenge=args.challenge, plan_base64=base64.b64encode(plan_raw).decode("ascii"),
                 originals=originals)
-    envelope = proof.signed(key, proof.REGISTRATION, body)
+    if args.worker_receipt:
+        body.update(worker_receipts=args.worker_receipt)
+    envelope = proof.signed(key, proof.WORKER_REGISTRATION if args.worker_receipt else proof.REGISTRATION, body)
     registration = proof.Registration(envelope, args, store.scope)
     store.publish(store.path("registration"), envelope, proof.REGISTER_LIMIT)
     missing = sum(item is None for item in originals.values())
-    return dict(schema=proof.FAMILY + "_registered.v1", registration_sha256=registration.pin,
-                questions=len(plan["cases"]), arms=len(plan["arms"]), missing_originals=missing), int(bool(missing))
+    result = dict(schema=proof.FAMILY + "_registered.v1", registration_sha256=registration.pin,
+                  questions=len(plan["cases"]), arms=len(plan["arms"]), missing_originals=missing)
+    if args.worker_receipt:
+        result.update(worker_receipts=args.worker_receipt)
+    return result, int(bool(missing))
 
 
 def available(path):
@@ -177,20 +188,16 @@ def trial(store, registration, args, key):
     # From this point even a lost reply leaves the slot occupied.
     process = {}
     try:
-        inputs.ask(review["request"], receipt=process)
+        inputs.ask(review["request"], receipt=process, admission_sha256=admission_pin if registration.workers else None)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         if not process:
             raise
     _, raw = proof.check_process(process, set())
-    assessment_pin = None
-    if raw is not None:
-        try:
-            assessment_pin = sha(encoded(registration.assessment(i, review, cohort.decode(raw))))
-        except cohort.INVALID:
-            pass
+    assessment, _, _ = registration.interpret(i, j, review, admission_pin, process, raw)
+    assessment_pin = sha(encoded(assessment)) if assessment is not None else None
     body = dict(admission_sha256=admission_pin, process=process, assessment_sha256=assessment_pin)
     receipt = proof.signed(key, proof.RETURN, body)
-    execution, assessment = registration.check_return(i, review, admission_pin, receipt, set())
+    execution, assessment = registration.check_return(i, j, review, admission_pin, receipt, set())
     store.publish(returned, receipt, proof.SLOT_LIMIT)
     verified = assessment is not None and assessment["model_claims_verified"]
     return dict(schema=proof.FAMILY + "_result.v1", registration_sha256=registration.pin,

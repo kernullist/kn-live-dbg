@@ -1231,6 +1231,52 @@ the controller's account and signing key. A locally writable store
 cannot prove its own continuity against rollback by its owner.
 [Validation](VALIDATION.md#signed-local-broker-executions)
 
+### Evidence from a model worker
+
+[Worker recording](BENCHMARK_CORPUS.md#record-a-worker-decision)
+selects a v2 signed registration and v2 approval offer. The registration
+fixes one role per arm. A worker digest has the same role throughout
+that registration. The outer approval covers the role. Admissions,
+returns and packages keep their existing signed envelopes. Readers
+that know only v1 registration reject the new registration.
+
+The approved broker passes the signed admission digest to the worker.
+The prompt stays on the input pipe. Before resuming the worker the
+broker checks the process image path against its pinned runtime copy.
+It holds the process handle through exit and records the PID, creation
+and exit times and CPU counters. The worker checks its own PID and
+creation time, hashes its inherited model file and rewinds that same
+handle for the decoder.
+
+The x64 worker returns a 256-byte little-endian frame. The broker
+validates it and includes its exact bytes in the private pipe reply
+alongside the original choice and the broker's observations. The
+controller signs the broker output in the return.
+
+| Byte offset | Contents |
+| --- | --- |
+| 0 | Four bytes `KNR1`, 32-bit PID, 64-bit creation time and 64-bit model length |
+| 24 | 32-bit worker kind, 1 for CPU decode or 2 for the test probe |
+| 28 | Three distinct 32-bit token IDs for A, B and C |
+| 40 | Three finite binary32 logits in that order |
+| 52 | Original 76-byte `KNC1` reply with prompt token count, choice and prompt digest |
+| 128 | 64 lowercase ASCII hexadecimal bytes for the model digest |
+| 192 | 64 lowercase ASCII hexadecimal bytes for the admission digest |
+
+Replay requires the worker lifetime to fit inside the broker lifetime
+and rejects a repeated process generation across all observed workers
+and brokers. It checks the raw frame against the prompt, model,
+admission and registered role, then recomputes the choice. A strict
+lead for A or B selects it. All other outcomes select C. The ordinary
+claim checker evaluates the resulting proposal. A probe returns
+controlled scores to exercise the same path. Its choices cannot earn
+CPU inference credit.
+
+These checks depend on the pinned executables, controller and host.
+The worker has no private signing key. Replaying three token scores
+does not independently compute all model weights or prove the honesty
+of the runtime.
+
 ### Checking the effect of an owned wait
 
 The [owner reference reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)

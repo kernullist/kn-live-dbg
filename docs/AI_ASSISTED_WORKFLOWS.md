@@ -444,6 +444,12 @@ After a lost reply, use `status` to inspect the slot. An admission
 without a signed return is an unknown outcome and stays in the
 denominator.
 
+For questions that require evidence from the worker, [register the
+worker role](BENCHMARK_CORPUS.md#record-a-worker-decision) for every
+arm. Inspect the proposed role before approving each call. A verified
+CPU choice shows which of the three allowed tokens won for that
+prompt. Check the claim separately against its original observations.
+
 For a wait on fresh lab objects, [compare the answer with parent probes](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes).
 Inspect `submitted_conflict` and `native_conflict` separately.
 The parent can confirm a change when a signal or permit was consumed.

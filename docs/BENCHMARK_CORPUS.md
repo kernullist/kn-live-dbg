@@ -302,11 +302,84 @@ pipes or a console. An output failure can occur after publication.
 matched **broker** process and lifetime for every slot. Inspect
 `confirmed_brokers` for partial coverage. This is separate from the
 model's answer, verification of the cited evidence and the accuracy
-of the reference. The controller pins worker and model bytes but has
-no independent receipt from the worker. These checks assume a trusted
+of the reference. The default registration pins worker and model
+bytes. [Worker registration](#record-a-worker-decision) adds a
+process record and a replayable decision. These checks assume a trusted
 controller, key custody and preservation of the store. They cannot
 detect a dishonest signer, a rollback before sealing or a false label.
 [Recording checks and limits](VALIDATION.md#signed-local-broker-executions)
+
+## Record a worker decision
+
+Use this option for a new [signed registration](#record-signed-local-broker-executions)
+when each trial must carry a worker receipt. Use a broker and worker
+built with receipt support. Check the approved worker digest and its
+role before registration. The CPU worker runs a local decode. The
+separate test probe supplies controlled choices. Keep the receipt,
+scores, process identities and both archives private.
+
+From the repository root use the same Python environment, plan, pins,
+sources, key, challenge and private work directory as for signed trials.
+For a [mixed cohort](#freeze-references-for-a-mixed-cohort), first
+prepare and replay the frozen references and use the resulting
+challenge. Run the following registration once in a fresh store. The
+example uses one CPU arm.
+
+```powershell
+$tool = 'tools/record-claim-cohort.py'
+$store = Join-Path $work 'controller'
+$snapshot = Join-Path $work 'trial.knclaims'
+$trust = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin, '--challenge', $challenge)
+$local = @('--store', $store)
+$sign = @('--signing-key', $signingKey)
+$roles = @('--worker-receipt', 'cpu')
+$registration = & $python -I -B $tool register @trust @local @sign @roles --plan $plan --sources $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Worker registration unavailable' }
+$registration.registration_sha256
+$registration.worker_receipts
+```
+
+For two arms, supply the flag twice in plan order. For example,
+`--worker-receipt cpu --worker-receipt probe` assigns the second arm
+to a separately pinned test probe. Without this option the controller
+uses the original broker-only registration. A registered slot cannot
+switch modes. Older tools that lack receipt support cannot service a
+witnessed trial.
+
+Independently retain the returned registration digest as
+`$registrationPin`. [Review each trial](#approve-a-single-registered-trial),
+including `offer.worker_receipt`. Approve only the exact offer and
+[seal the answers](#verify-a-signed-snapshot). On the verifier supply
+the approved snapshot digest as `$snapshotPin` and the matching
+`$trust`, `$registrationPin` and `$snapshot` values.
+
+```powershell
+$check = @('--registration-sha256', $registrationPin, '--package', $snapshot, '--package-sha256', $snapshotPin)
+$report = & $python -I -B $tool replay @trust @check | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Worker replay unavailable' }
+$report.confirmed_brokers
+$report.confirmed_workers
+$report.replayed_cpu_choices
+$report.questions[0].attempts[0].execution.worker
+```
+
+`execution_authenticated` always refers to broker coverage.
+`worker_execution_authenticated` requires a matching process and
+decision receipt for every registered slot, including probe slots.
+`confirmed_workers` counts both roles. `replayed_cpu_choices` counts
+only CPU choices whose scores reproduce the returned token. An
+abstention still records a worker execution. Missing returns, invalid
+frames or the wrong role earn no worker credit. The admission remains
+occupied after interruption. Inspect `status` before taking any
+further action.
+
+For an independent comparison, each arm's
+`replayed_cpu_verified_over_registered` additionally requires that
+the answer agree with the independent reference and pass native
+verification. The denominator includes every registered question
+for that arm in the selected scope. See the [frame format](ARCHITECTURE.md#evidence-from-a-model-worker)
+and [development checks](VALIDATION.md#recorded-worker-decisions)
+for trust limits and replay controls.
 
 ## Check wait answers against parent probes
 
@@ -712,7 +785,8 @@ disjoint subsets of those same attempts. `paired_correct` counts
 agreement with the independent decision, `paired_verified` also
 requires successful evidence verification, and
 `confirmed_verified_over_registered` additionally requires a
-confirmed broker. The controller cannot authenticate worker execution.
+confirmed broker. Inspect [worker coverage](#record-a-worker-decision)
+separately when registered.
 
 A source earns one `fully_verified_sources` credit per arm only if
 every question on it was correct and verified. The denominator includes

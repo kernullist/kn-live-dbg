@@ -1,5 +1,6 @@
 #include "OfflineModel.h"
 #include "OfflineModelProtocol.h"
+#include "OfflineClaimReceipt.h"
 #include "EvidenceDisclosure.h"
 #include "PendingIrpBinding.h"
 #include "ParserWorkerProcess.h"
@@ -299,17 +300,69 @@ namespace
         return checking && !allVerified ? 1 : 0;
     }
 
-    int ReadClaimChoice(ParserWorkerRequest& request, std::string& prompt, const std::wstring& promptHash, ClaimReply& reply)
+    struct ClaimWitness
     {
-        request.Arguments = {L"--claim-v1"};
+        const std::wstring& Admission;
+        const std::wstring& Model;
+        std::wstring Json;
+    };
+
+    bool WitnessChoice(const ParserWorkerResult& worker, HANDLE model, ClaimWitness& witness, ClaimReply& reply)
+    {
+        using mcpjson::Quote;
+        ClaimReceipt record;
+        LARGE_INTEGER size{};
+        if (worker.Output.size() != sizeof(record) || !GetFileSizeEx(model, &size) || size.QuadPart <= 0) { return false; }
+        std::memcpy(&record, worker.Output.data(), sizeof(record));
+        if (record.Magic != ClaimReceipt{}.Magic || worker.ProcessId <= 4 ||
+            record.ProcessId != worker.ProcessId || record.Created100ns != worker.Created100ns ||
+            !worker.Created100ns || worker.Exited100ns < worker.Created100ns ||
+            record.ModelBytes != static_cast<uint64_t>(size.QuadPart) ||
+            (record.Kind != ReceiptKind::CpuDecode && record.Kind != ReceiptKind::TestProbe) ||
+            !std::equal(witness.Admission.begin(), witness.Admission.end(), std::begin(record.AdmissionSha256),
+                std::end(record.AdmissionSha256)) ||
+            !std::equal(witness.Model.begin(), witness.Model.end(), std::begin(record.ModelSha256),
+                std::end(record.ModelSha256)) || !ConsistentChoice(record)) { return false; }
+        std::wstring frame;
+        for (const auto item : worker.Output)
+        {
+            const auto byte = static_cast<uint8_t>(item);
+            frame += L"0123456789abcdef"[byte >> 4];
+            frame += L"0123456789abcdef"[byte & 15];
+        }
+        witness.Json = L"\"broker_pid\":" + std::to_wstring(GetCurrentProcessId()) +
+            L",\"worker\":{\"pid\":" + std::to_wstring(worker.ProcessId) +
+            L",\"created_100ns\":" + Quote(std::to_wstring(worker.Created100ns)) +
+            L",\"exited_100ns\":" + Quote(std::to_wstring(worker.Exited100ns)) +
+            L",\"kernel_100ns\":" + Quote(std::to_wstring(worker.Kernel100ns)) +
+            L",\"user_100ns\":" + Quote(std::to_wstring(worker.User100ns)) +
+            L",\"exit_code\":" + std::to_wstring(worker.ExitCode) +
+            L",\"image_matched\":true,\"sandbox_verified\":true},\"frame_hex\":" + Quote(frame);
+        reply = record.Reply;
+        return true;
+    }
+
+    int ReadClaimChoice(ParserWorkerRequest& request, std::string& prompt, const std::wstring& promptHash,
+        ClaimReply& reply, ClaimWitness* witness = nullptr)
+    {
+        if (witness) { request.Arguments = {L"--claim-receipt-v1", witness->Admission}; }
+        else { request.Arguments = {L"--claim-v1"}; }
         request.StandardInput = prompt;
-        request.OutputLimit = sizeof(ClaimReply);
+        request.WitnessProcess = witness != nullptr;
+        request.OutputLimit = witness ? sizeof(ClaimReceipt) : sizeof(ClaimReply);
         const auto worker = RunParserWorker(request);
         request.StandardInput = {};
         SecureZeroMemory(prompt.data(), prompt.size());
         if (!worker.SandboxVerified || worker.Status != L"exited") { return Fail(worker.Status.c_str()); }
-        if (worker.Output.size() != sizeof(reply)) { return Fail(L"incomplete claim reply"); }
-        std::memcpy(&reply, worker.Output.data(), sizeof(reply));
+        if (witness)
+        {
+            if (!WitnessChoice(worker, request.ReadOnlyFiles.at(0), *witness, reply)) { return Fail(L"invalid worker receipt"); }
+        }
+        else
+        {
+            if (worker.Output.size() != sizeof(reply)) { return Fail(L"incomplete claim reply"); }
+            std::memcpy(&reply, worker.Output.data(), sizeof(reply));
+        }
         if (reply.Magic != ClaimReply{}.Magic || !reply.PromptTokens ||
             reply.PromptTokens > MaxContextTokens - MaxGeneratedTokens ||
             promptHash.size() != sizeof(reply.PromptSha256) ||
@@ -323,7 +376,7 @@ namespace
     // A local evidence checker owns the question, citations and verdict. This
     // pipe endpoint returns one unverified selection for the pinned input.
     int ChooseFromPipe(HANDLE input, HANDLE output, const std::wstring& workerHash, const std::wstring& modelHash,
-        const std::wstring& promptHash, ParserWorkerRequest& request)
+        const std::wstring& promptHash, const std::wstring& admission, ParserWorkerRequest& request)
     {
         using mcpjson::Quote;
         std::string prompt;
@@ -335,13 +388,17 @@ namespace
         if (!hash.Add(reinterpret_cast<const uint8_t*>(prompt.data()), prompt.size()) || hash.Finish() != promptHash)
             { return Fail(L"prompt SHA-256 mismatch"); }
         ClaimReply reply;
-        if (const auto error = ReadClaimChoice(request, prompt, promptHash, reply)) { return error; }
+        ClaimWitness witness{admission, modelHash, {}};
+        if (const auto error = ReadClaimChoice(request, prompt, promptHash, reply, admission.empty() ? nullptr : &witness))
+        { return error; }
         const auto record = L"{\"schema\":\"kn.offline_choice.v1\",\"worker_sha256\":" + Quote(workerHash) +
             L",\"model_sha256\":" + Quote(modelHash) + L",\"prompt_sha256\":" + Quote(promptHash) +
             L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
             L",\"choice\":" + Quote(std::wstring(1, static_cast<wchar_t>(reply.Choice))) +
             L",\"model_claims_verified\":false}";
-        return WriteCapabilityJson(record) ? 0 : 3;
+        if (admission.empty()) { return WriteCapabilityJson(record) ? 0 : 3; }
+        return WriteCapabilityJson(L"{\"schema\":\"kn.offline_choice_receipt.v1\"," + witness.Json +
+            L",\"response\":" + record + L"}") ? 0 : 3;
     }
 
     int ProposeClaim(const EvidenceDisclosurePackage& package, const std::wstring& name, const std::wstring& workerHash,
@@ -403,7 +460,8 @@ int RunConsoleClaimCommand(const std::vector<std::wstring>& args)
 {
     if (args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0)
     {
-        if (args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice") == 0)
+        if (args.size() >= 3 && (_wcsicmp(args[2].c_str(), L"choice") == 0 ||
+            _wcsicmp(args[2].c_str(), L"choice-receipt") == 0))
             { return Fail(L"claim choice requires the offline pipe interface", 2); }
         return RunOfflineModelCommand(args);
     }
@@ -426,8 +484,11 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     const bool propose = args.size() >= 2 && _wcsicmp(args[1].c_str(), L"propose") == 0;
     const bool reviewClaim = propose && args.size() == 8 && _wcsicmp(args[2].c_str(), L"preview") == 0;
     const bool runClaim = propose && args.size() == 9 && _wcsicmp(args[2].c_str(), L"run") == 0;
-    const bool choose = propose && args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice") == 0;
-    if (choose && args.size() != 7)
+    const bool witnessed = propose && args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice-receipt") == 0;
+    const bool choose = witnessed || (propose && args.size() >= 3 && _wcsicmp(args[2].c_str(), L"choice") == 0);
+    if (witnessed && args.size() != 8)
+        { return Fail(L"expected choice inputs and a signed admission SHA-256", 2); }
+    if (choose && !witnessed && args.size() != 7)
         { return Fail(L"usage: --offline ai propose choice <model.gguf> <model-sha256> <worker-sha256> <prompt-sha256>", 2); }
     if (propose && !reviewClaim && !runClaim && !choose)
         { return Fail(L"usage: ai propose preview|run <model.gguf> <model-sha256> <worker-sha256> <private-package> <claim> [<review-sha256>]", 2); }
@@ -439,7 +500,9 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     const size_t modelIndex = propose ? 3 : 2;
     std::wstring modelHash = args[modelIndex + 1], workerHash = args[modelIndex + 2];
     if (!NormalizeDigest(modelHash) || !NormalizeDigest(workerHash)) { return Fail(L"expected two SHA-256 digests", 2); }
-    std::wstring confirmation = explain || runClaim || choose ? args.back() : L"";
+    std::wstring admission = witnessed ? args.back() : L"";
+    if (witnessed && !NormalizeDigest(admission)) { return Fail(L"expected an admission SHA-256", 2); }
+    std::wstring confirmation = choose ? args[6] : (explain || runClaim ? args.back() : L"");
     if (choose && !NormalizeDigest(confirmation)) { return Fail(L"expected a prompt SHA-256", 2); }
     if ((explain || runClaim) && !NormalizeDigest(confirmation)) { return Fail(L"expected a review SHA-256", 2); }
     ApprovedArtifact model, worker;
@@ -463,7 +526,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     request.Executable = worker.File.Path;
     request.ExpectedExecutableSha256 = workerHash;
     request.ReadOnlyFiles = {model.File.Handle()};
-    if (choose) { return ChooseFromPipe(input, output, workerHash, modelHash, confirmation, request); }
+    if (choose) { return ChooseFromPipe(input, output, workerHash, modelHash, confirmation, admission, request); }
     std::string prompt;
     EvidenceDisclosurePackage package;
     std::wstring reviewHash;

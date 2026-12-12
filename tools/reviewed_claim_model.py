@@ -174,10 +174,13 @@ class Inputs:
             result[key] = dict(sha256=approved, **identity)
         return result
 
-    def ask(self, request, *, receipt=None):
+    def ask(self, request, *, receipt=None, admission_sha256=None):
         artifacts = request["artifacts"]
-        command = [str(self.exe), "--offline", "ai", "propose", "choice", str(self.model), artifacts["model"]["sha256"],
-                   artifacts["worker"]["sha256"], request["prompt_sha256"]]
+        mode = "choice" if admission_sha256 is None else "choice-receipt"
+        command = [str(self.exe), "--offline", "ai", "propose", mode, str(self.model),
+                   artifacts["model"]["sha256"], artifacts["worker"]["sha256"], request["prompt_sha256"]]
+        if admission_sha256 is not None:
+            command.append(digest(admission_sha256))
         prompt = request["prompt"].encode("ascii")
         own_reader_lifetime()
         start = time.perf_counter_ns()

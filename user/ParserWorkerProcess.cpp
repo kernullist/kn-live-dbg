@@ -483,6 +483,22 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
         result.ProcessId = info.dwProcessId;
         outputWrite.Reset();
         input.Reset();
+        if (request.WitnessProcess)
+        {
+            // The runtime keeps its digest-checked copy and the entire path
+            // pinned until the child has stopped. Check before resuming it.
+            result.Status = L"worker_image_unconfirmed";
+            std::vector<wchar_t> name(32768);
+            DWORD length = static_cast<DWORD>(name.size());
+            if (!QueryFullProcessImageNameW(child.Process.Value, 0, name.data(), &length))
+            { result.Error = GetLastError(); break; }
+            auto local = [](std::wstring_view path)
+            {
+                return path.substr(0, 4) == L"\\\\?\\" ? path.substr(4) : path;
+            };
+            if (local({name.data(), length}) != local(runtime.Executable))
+            { result.Error = ERROR_INVALID_DATA; break; }
+        }
         Handle childToken; BOOL assigned = FALSE;
         result.Status = L"sandbox_token_failed";
         if (!OpenProcessToken(child.Process.Value, TOKEN_QUERY, &childToken.Value)) { result.Error = GetLastError(); break; }
@@ -566,6 +582,20 @@ ParserWorkerResult RunParserWorker(const ParserWorkerRequest& request)
                 if (delivered != request.StandardInput.size()) { result.Status = L"input_delivery_failed"; break; }
                 result.Status = GetExitCodeProcess(child.Process.Value, &result.ExitCode) && result.ExitCode == ERROR_SUCCESS ?
                     L"exited" : L"worker_failed";
+                if (request.WitnessProcess && result.Status == L"exited")
+                {
+                    FILETIME created{}, exited{}, kernel{}, user{};
+                    if (!GetProcessTimes(child.Process.Value, &created, &exited, &kernel, &user))
+                    { result.Error = GetLastError(); result.Status = L"worker_times_unavailable"; break; }
+                    const auto ticks = [](FILETIME value)
+                    { return (static_cast<uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime; };
+                    result.Created100ns = ticks(created);
+                    result.Exited100ns = ticks(exited);
+                    result.Kernel100ns = ticks(kernel);
+                    result.User100ns = ticks(user);
+                    if (!result.Created100ns || result.Exited100ns < result.Created100ns)
+                    { result.Error = ERROR_INVALID_DATA; result.Status = L"worker_times_unavailable"; }
+                }
                 break;
             }
             if (wait == WAIT_FAILED)

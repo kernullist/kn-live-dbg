@@ -4312,6 +4312,15 @@ an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-si
 on the reviewing system. The report identifies the broker separately
 from the worker and the supplied reference labels.
 
+For [worker receipts](BENCHMARK_CORPUS.md#record-a-worker-decision),
+add `--worker-receipt cpu` or `--worker-receipt probe` to `register`
+once per arm. The controller selects the private pipe command
+`--offline ai propose choice-receipt` for these slots. It passes
+the model path, model, worker and prompt SHA-256 values and the
+digest of the signed admission. The broker does not check a controller
+signature itself. Verify signed evidence with the controller's
+`replay` command. The interactive console rejects this pipe command.
+
 ### Check an answer against an owned wait
 
 On Windows use [the parent probes](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)

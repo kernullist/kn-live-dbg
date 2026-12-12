@@ -3,11 +3,13 @@ import base64
 import re
 
 import claim_cohort as cohort
+import claim_worker as worker
 from owned_module_benchmark import check, decimal, encoded, fields, identity, sha, uint
 from saved_etl_comparison import digest
 
 FAMILY = "kn.claim_execution"
 REGISTRATION = FAMILY + "_registration.v1"
+WORKER_REGISTRATION = FAMILY + "_registration.v2"
 ADMISSION = FAMILY + "_admission.v1"
 RETURN = FAMILY + "_return.v1"
 PACKAGE = FAMILY + "_package.v1"
@@ -61,8 +63,9 @@ class Registration:
         check(len(raw) <= REGISTER_LIMIT and args.registration_sha256 in (None, self.pin), "registration changed")
         self.envelope = envelope
         self.controller = args.controller_sha256
-        body = verify(envelope, REGISTRATION, self.controller)
-        fields(body, "scope challenge plan_base64 originals", "registration")
+        witnessed = envelope["schema"] == WORKER_REGISTRATION
+        body = verify(envelope, WORKER_REGISTRATION if witnessed else REGISTRATION, self.controller)
+        fields(body, "scope challenge plan_base64 originals" + (" worker_receipts" if witnessed else ""), "registration")
         scope = body["scope"]
         fields(scope, "store_sha256 principal_sha256 encrypted", "store")
         digest(scope["store_sha256"])
@@ -72,6 +75,9 @@ class Registration:
         self.plan_pin = args.plan_sha256
         self.plan = cohort.validate_plan(unbase(body["plan_base64"], cohort.PLAN_LIMIT), self.plan_pin)
         self.cases, self.arms = self.plan["cases"], self.plan["arms"]
+        self.workers = body.get("worker_receipts")
+        if witnessed:
+            worker.validate_roles(self.arms, self.workers)
         expected = {c["source_sha256"]: c["family"] for c in self.cases}
         originals = body["originals"]
         check(type(originals) is dict and originals.keys() == expected.keys(), "original roster changed")
@@ -108,6 +114,8 @@ class Registration:
         if reason is not None:
             return None, reason
         offer = dict(schema=FAMILY + "_offer.v1", registration_sha256=self.pin, case=i, arm=j, review=review)
+        if self.workers:
+            offer.update(schema=FAMILY + "_offer.v2", worker_receipt=self.workers[j-1])
         return dict(offer=offer, approval_sha256=sha(encoded(offer))), None
 
     def replay_admission(self, i, j, envelope):
@@ -126,18 +134,29 @@ class Registration:
         policy = cohort.POLICIES[case["family"]]
         return policy.assess(review, self.originals[case["source_sha256"]], response)
 
-    def check_return(self, i, review, admission_pin, returned, generations):
+    def interpret(self, i, j, review, admission_pin, process, raw):
+        if raw is not None:
+            try:
+                response = cohort.decode(raw)
+                evidence = generation = None
+                if self.workers:
+                    response, evidence, generation = worker.verify(response, review["request"], admission_pin,
+                                                                   process, self.workers[j-1])
+                return self.assessment(i, review, response), evidence, generation
+            except cohort.INVALID:
+                pass  # A malformed response is still an observed attempt.
+        return None, None, None
+
+    def check_return(self, i, j, review, admission_pin, returned, generations):
         result = verify(returned, RETURN, self.controller)
         fields(result, "admission_sha256 process assessment_sha256", "return")
         check(result["admission_sha256"] == admission_pin, "wrong admission")
         process = result["process"]
         confirmed, raw = check_process(process, generations)
-        assessment = None
-        if raw is not None:
-            try:
-                assessment = self.assessment(i, review, cohort.decode(raw))
-            except cohort.INVALID:
-                pass  # A malformed response is still an observed attempt.
+        assessment, evidence, generation = self.interpret(i, j, review, admission_pin, process, raw)
+        if generation is not None:
+            check(generation not in generations, "repeated worker generation")
+            generations.add(generation)
         expected = sha(encoded(assessment)) if assessment is not None else None
         check(expected == result["assessment_sha256"], "assessment differs from the broker response")
         state = "answered" if assessment is not None else process["state"]
@@ -147,8 +166,11 @@ class Registration:
         if "stdout_hex" in summary:
             output = bytes.fromhex(summary.pop("stdout_hex"))
             summary.update(stdout_bytes=len(output), stdout_sha256=sha(output))
-        return dict(state=state, admission_sha256=admission_pin, return_sha256=sha(encoded(returned)),
-                    broker_confirmed=confirmed, process=summary), assessment
+        proof = dict(state=state, admission_sha256=admission_pin, return_sha256=sha(encoded(returned)),
+                     broker_confirmed=confirmed, process=summary)
+        if self.workers:
+            proof.update(worker=evidence)
+        return proof, assessment
 
     def replay(self, slots, package_pin=None):
         check(type(slots) is list and len(slots) == len(self.cases) * len(self.arms), "missing trial slots")
@@ -170,7 +192,7 @@ class Registration:
                     proof = dict(state="unknown", admission_sha256=pin, broker_confirmed=False)
                 else:
                     check(len(encoded(returned)) <= SLOT_LIMIT, "return too large")
-                    proof, assessment = self.check_return(i, review, pin, returned, generations)
+                    proof, assessment = self.check_return(i, j, review, pin, returned, generations)
                     if assessment is not None:
                         result = encoded(assessment)
                     else:
@@ -183,12 +205,22 @@ class Registration:
         trials = [trial for row in report["questions"] for trial in row["attempts"]]
         for proof, trial in zip(proofs, trials, strict=True):
             check((proof["state"] == "answered") == (trial["choice"] is not None), "inconsistent assessment")
+            if self.workers:
+                proof.setdefault("worker", None)
             trial["execution"] = proof
         count = sum(p["broker_confirmed"] for p in proofs)
         report.update(schema=FAMILY + "_report.v1", registration_sha256=self.pin, controller_sha256=self.controller,
                       challenge=self.envelope["body"]["challenge"], execution_scope="local_broker",
                       execution_authenticated=count == len(proofs), worker_execution_authenticated=False,
                       confirmed_brokers=cohort.fraction(count, len(proofs)))
+        if self.workers:
+            # execution_authenticated always describes the broker, even for
+            # an invalid worker response. Report worker coverage separately.
+            report.update(worker_receipts=self.workers,
+                          worker_execution_authenticated=all(p["worker"] is not None for p in proofs),
+                          **worker.coverage(trials, cohort.fraction))
+            for j, score in enumerate(report["scores"]):
+                score.update(**worker.coverage(trials[j::len(self.arms)], cohort.fraction))
         return report, status
 
 

@@ -339,6 +339,13 @@ def rescore(execution, references):
         result = score(rows, i, arm["artifacts"])
         verified = result["verified_correct_yield"]["numerator"]
         result.update(verified_over_registered=fraction(verified, len(rows)))
+        if "confirmed_workers" in arm:
+            from claim_worker import coverage
+            attempts = [row["attempts"][i] for row in rows]
+            result.update(**coverage(attempts, fraction))
+            cpu = sum(bool(t["matches_reference"]) and t["status"] == "verified" and
+                      t["execution"]["worker"]["kind"] == "cpu" for t in attempts)
+            result.update(replayed_cpu_verified_over_registered=fraction(cpu, len(rows)))
         scores.append(result)
     return scores, compare(rows) if len(scores) == 2 else None, [
         [attempt["matches_reference"] for attempt in row["attempts"]] for row in rows]
