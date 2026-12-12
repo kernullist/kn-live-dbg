@@ -305,6 +305,31 @@ def compare(rows):
     return counts
 
 
+def conflict(reference, other):
+    if reference == "unknown" or other not in DECISIONS.values():
+        return None
+    return reference != other
+
+
+def rescore(execution, references):
+    """Score the exact signed attempts again without changing their original labels or verification state."""
+    rows = []
+    for submitted, reference in zip(execution["questions"], references, strict=True):
+        attempts = []
+        for attempt in submitted["attempts"]:
+            mismatch = conflict(reference, DECISIONS.get(attempt["choice"]))
+            attempts.append(dict(attempt, matches_reference=None if mismatch is None else not mismatch))
+        rows.append(dict(submitted, reference=reference, attempts=attempts))
+    scores = []
+    for i, arm in enumerate(execution["scores"]):
+        result = score(rows, i, arm["artifacts"])
+        verified = result["verified_correct_yield"]["numerator"]
+        result.update(verified_over_registered=fraction(verified, len(rows)))
+        scores.append(result)
+    return scores, compare(rows) if len(scores) == 2 else None, [
+        [attempt["matches_reference"] for attempt in row["attempts"]] for row in rows]
+
+
 def evaluate(data, pin):
     plan, records = unpack(data, pin)
     return summarize(plan, records, pin, sha(data))

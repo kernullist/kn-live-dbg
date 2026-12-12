@@ -429,6 +429,88 @@ of the unsigned checkpoint hashes and a trusted lab parent. They
 cannot authenticate the lab host or establish what happened on other
 objects or in another process.
 
+## Check directory completions
+
+Use `tools/io-claim-references.py` on Windows to compare a final Win32
+result with the original status block and a second thread's completion
+packet. The tool reads existing evidence. It requires no live directory,
+broker, model or signing key. Run it from the repository root with a
+private console or pipes. Keep the journals, digests and reports private.
+
+### Read a single journal
+
+Set `$python` to the interpreter, `$journal` to the retained file and
+`$journalPin` to its separately recorded SHA-256. Use the original JSONL
+bytes from `--io-lifecycle` with either `--basic-change-witness` or
+`--timed-change-witness`, followed by `--terminal-port`, the wait budget
+and two distinct owned directories. The requests must both have been
+pending at the initial probe. The `--terminal-event` variant preserves
+the status words alone. The separate `--completion-port` protocol does
+not provide this pair of observations.
+
+```powershell
+$ioTool = 'tools/io-claim-references.py'
+$original = @('--journal', $journal, '--journal-sha256', $journalPin)
+$observed = & $python -I -B $ioTool journal @original | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'I/O journal unavailable' }
+$observed.coverage
+$observed.requests
+```
+
+`coverage` counts requests with a qualified outcome from both channels.
+A Win32 mismatch leaves that outcome visible and marks the journal
+incomplete. Check `win32_matches` for differences including a wrong
+byte count. A missing packet, repeated key or mismatched context
+disqualifies the port. When the port is bound but a packet disagrees
+with its status block, only that request loses its outcome. Treat an
+event-only observation as insufficient for this comparison.
+
+### Compare signed directory answers
+
+In a [claim plan](#record-signed-local-broker-executions), use family
+`io`, `generation` 1 or 2, `completion_port` false and the exact source
+digest. The issuer waited on events. The private port provided a second
+observation. Only `final_io_succeeded` and `final_io_aborted` can receive
+a reference here. Choose the original line budget before collection.
+
+After [sealing the answers](#verify-a-signed-snapshot), supply the
+approved plan, controller, registration and snapshot digests and the
+original challenge. The signed path needs the same Python environment
+as signed replay. All journals come from the snapshot.
+
+```powershell
+$ioTool = 'tools/io-claim-references.py'
+$checks = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin,
+            '--challenge', $challenge, '--registration-sha256', $registrationPin,
+            '--package', $snapshot, '--package-sha256', $snapshotPin)
+$comparison = & $python -I -B $ioTool adjudicate @checks | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Signed I/O comparison failed' }
+$comparison.corroborated_io_sources
+$comparison.adjudicated_claims
+$comparison.questions
+$comparison.execution.scores
+$comparison.terminal_scores
+```
+
+Read `execution` for the original signed evaluation. Each question
+shows its separate `terminal_reference`, `submitted_conflict` and
+`native_conflict`. Questions about the same result share one
+`terminal_evidence_id`. The source fraction counts distinct I/O digests
+with both requests corroborated and matching Win32 results. The claim
+fraction uses every registered question, including other families.
+`terminal_scores` and `paired_terminal_correct` keep unknown references
+and missing attempts visible. `verified_over_registered` counts only
+answers that match the new reference and passed original verification.
+An independent label cannot repair a deferred or refused answer.
+
+Exit 0 means the observations agree and the requested check is complete.
+An incorrect answer can still occur in a complete evaluation. Exit 1
+retains gaps, unsupported cases or disagreements. Exit 2 means invalid
+or unavailable input. Exit 3 means output failed. Both channels rely on
+the same collector and host. A controller signature binds the retained
+bytes and execution records. It cannot certify the collector or explain
+the cause of cancellation.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

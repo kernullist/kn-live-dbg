@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Directory completion references
+
+On 2026-12-13 KST, the development [I/O reference reader](BENCHMARK_CORPUS.md#check-directory-completions)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and
+`cryptography` 50.0.2. The broker, workers and GGUF match the
+[signed execution tests](#signed-local-broker-executions).
+`tools/test-io-claim-references.py` passed 11 tests with `--exe`,
+`--probe`, `--worker`, `--worker-sha256` and `--model`.
+
+In a separate check, each run used two fresh directories. After
+observing the monitor record, the controller left both quiet, wrote
+to just one, or wrote to both in either order. Each row includes
+basic and extended notifications.
+
+| Controlled action | Runs | Success | Abort | Unknown |
+| --- | ---: | ---: | ---: | ---: |
+| No changes, private port | 2 | 0 | 4 | 0 |
+| Change one directory, private port | 4 | 4 | 4 | 0 |
+| Change both, private port | 4 | 8 | 0 | 0 |
+| Event only, quiet or one change | 4 | 0 | 0 | 8 |
+
+Changing the normalized result or byte count left the corroborated
+outcome intact and exposed a Win32 conflict. Changing one packet's
+status or information removed that request's outcome. An early reader
+accepted exchanged event inputs. It now checks the input and operation
+event of each active generation. The same exchanges left zero qualified
+results. Tests also exercised missing and duplicate receipts, a wrong
+operation context, gaps, clock regression, incomplete or conflicting
+signed trials, repeated provider runs and changed trust values.
+The word-width controls used edited records. Native acquisition was x64.
+
+A local SmolLM2 run answered A on all six questions about three requests.
+Three answers matched both the reference and original verification.
+All six submitted labels were unknown. The two opposite questions per
+request share evidence. This small check exercises scoring and cannot
+estimate model accuracy. A separate signed control snapshot produced the same
+report with the previous reader. Both [PowerShell examples](BENCHMARK_CORPUS.md#check-directory-completions)
+ran under Windows PowerShell and PowerShell 7.
+
+The two channels share a local process and host. Evidence is conditional
+on the collector sampling the status block. No independent host
+attestation, general I/O error coverage or causal inference was tested.
+This run used user-mode directory notifications only.
+
 ## Owner probes and model answers
 
 On 2026-12-13 KST, the development [wait reference reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)

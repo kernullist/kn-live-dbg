@@ -1273,6 +1273,37 @@ signatures. The lab checkpoint hashes must come from an independently
 trusted record. A signature on the answer does not certify the lab
 parent, the environment or the underlying evidence.
 
+### Checking the final status of a directory request
+
+[Directory completion checks](BENCHMARK_CORPUS.md#check-directory-completions)
+use the result word pair sampled by the issuer and the status and
+information dequeued by a second thread. Both observations come from
+the same local collector. The issuer samples only after a signalled
+event and a reported success or abort. This limits what can be checked
+independently of the Win32 result.
+
+The reader requires two distinct directories, two initial pending
+observations, consistent event and operation identities, an ordered
+issuer clock and successful retirement. A separate check joins both
+packets to the private port by association, key and operation context.
+The receiver clock must advance in dequeue order. Receipt can precede
+or follow the issuer's final read. Packet order does not select a
+generation.
+
+The reader interprets the original little-endian words at the captured
+pointer width. It compares the full information value with the packet.
+On success it also compares the reported byte count within the buffer
+limit. On cancellation the information value has no byte-count meaning.
+The normalized result is checked only after deriving the terminal
+outcome. The response cites the exact submit, result and end lines by
+byte range and digest, with the packet index in the end record.
+
+Signed replay supplies the unchanged assessment and the original journal
+bytes from the same registration. Repeated questions can use one request
+without increasing the source count. Distinct sources with the same run
+identifier lose both sets of labels. This check cannot establish why the
+I/O ended, which wait consumed a signal or whether a model worker ran.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

@@ -4323,6 +4323,13 @@ archive or `adjudicate` with the separate signed snapshot to compare
 answers. Each action supports `--help`. These commands do not issue a
 wait, ask the model or change the original operation.
 
+For [directory completions](BENCHMARK_CORPUS.md#check-directory-completions),
+`tools/io-claim-references.py journal` compares the issuer's status block
+with a second thread's receipt from the private completion port.
+`adjudicate` checks the same evidence inside a signed claim snapshot.
+Use `--help` on each action for its required digests. Both commands
+operate offline and leave the original scores intact.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

@@ -450,6 +450,13 @@ The parent can confirm a change when a signal or permit was consumed.
 An unchanged state alone cannot show that the child timed out.
 Use `adjudicated_claims` to see how many questions the probes can answer.
 
+For a directory request, [check the final result against two observations](BENCHMARK_CORPUS.md#check-directory-completions).
+Compare `terminal_reference` with the registered label and the original
+Win32 verdict. A matching status block and packet can establish an
+outcome even if the original label was unknown. A model answer earns
+verified credit only if the original evidence check also passed. A
+cancellation request alone cannot settle how the I/O ended.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

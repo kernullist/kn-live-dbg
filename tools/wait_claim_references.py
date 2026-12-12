@@ -164,33 +164,15 @@ def unpack(raw, manifest_pin):
     return plan, sha(plan_raw), operations, journals
 
 
-def conflict(reference, other):
-    if reference == "unknown" or other not in cohort.DECISIONS.values():
-        return None
-    return reference != other
-
-
-def adjudicate(report, plan, execution):
+def adjudicate(report, execution):
     """Keep signed replay and registered scores intact. Rescore a separate copy of every attempt."""
     check(execution["plan_sha256"] == report["plan_sha256"], "different signed plan")
-    rows = []
     for submitted, finding in zip(execution["questions"], report["questions"], strict=True):
-        reference = finding["owner_reference"]
         check(all(submitted[k] == finding[k] for k in ("case", "source_sha256", "claim")), "question mismatch")
-        attempts = []
-        for attempt in submitted["attempts"]:
-            mismatch = conflict(reference, cohort.DECISIONS.get(attempt["choice"]))
-            attempts.append(dict(attempt, matches_reference=None if mismatch is None else not mismatch))
-        finding["matches_owner"] = [a["matches_reference"] for a in attempts]
-        rows.append(dict(submitted, reference=reference, attempts=attempts))
-    scores = []
-    for i, arm in enumerate(plan["arms"]):
-        score = cohort.score(rows, i, arm)
-        verified = score["verified_correct_yield"]["numerator"]
-        score.update(verified_over_registered=cohort.fraction(verified, len(rows)))
-        scores.append(score)
-    report.update(execution=execution, owner_scores=scores,
-                  paired_owner_correct=cohort.compare(rows) if len(scores) == 2 else None,
+    scores, paired, matches = cohort.rescore(execution, [q["owner_reference"] for q in report["questions"]])
+    for finding, values in zip(report["questions"], matches, strict=True):
+        finding["matches_owner"] = values
+    report.update(execution=execution, owner_scores=scores, paired_owner_correct=paired,
                   complete=report["complete"] and execution["complete"])
 
 
@@ -209,8 +191,8 @@ def evaluate(raw, manifest_pin, args=None, snapshot=None):
                                            pin, case["slot"], case["claim"], reference]))
         rows.append(dict(case=i, source_sha256=pin, claim=case["claim"], slot=case.get("slot"),
                          owner_reference=reference, reason=reason, owner_evidence_id=evidence_id,
-                         submitted_reference=case["reference"], submitted_conflict=conflict(reference, case["reference"]),
-                         native_replay=replay, native_verdict=native, native_conflict=conflict(reference, native)))
+                         submitted_reference=case["reference"], submitted_conflict=cohort.conflict(reference, case["reference"]),
+                         native_replay=replay, native_verdict=native, native_conflict=cohort.conflict(reference, native)))
     known = sum(row["owner_reference"] != "unknown" for row in rows)
     complete = known == len(rows) and all(
         row["native_replay"] == "complete" and row["native_conflict"] is False and not row["submitted_conflict"]
@@ -229,5 +211,5 @@ def evaluate(raw, manifest_pin, args=None, snapshot=None):
         trusted = SimpleNamespace(plan_sha256=plan_pin, controller_sha256=args.controller_sha256,
                                   challenge=args.challenge, registration_sha256=args.registration_sha256)
         execution, _ = proof.replay_package(snapshot, trusted)
-        adjudicate(report, plan, execution)
+        adjudicate(report, execution)
     return report, journals

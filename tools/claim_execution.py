@@ -233,9 +233,16 @@ def check_process(process, generations):
     return matched, raw if state == "exited" and code == 0 and len(raw) <= 4096 else None
 
 
-def replay_package(raw, args):
+def replay_with_originals(raw, args):
+    """Expose the frozen inputs only after replaying their signed trial roster."""
     envelope = decode(raw, PACKAGE_LIMIT)
     body = verify(envelope, PACKAGE, args.controller_sha256)
     fields(body, "registration trials", "snapshot")
     registration = Registration(body["registration"], args)
-    return registration.replay(body["trials"], sha(raw))
+    report, status = registration.replay(body["trials"], sha(raw))
+    return registration, report, status
+
+
+def replay_package(raw, args):
+    _, report, status = replay_with_originals(raw, args)
+    return report, status
