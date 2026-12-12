@@ -357,7 +357,8 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.claim_execution_return.v1", "kn.claim_execution_result.v1", "kn.claim_execution_deferred.v1",
                       "kn.claim_execution_package.v1", "kn.claim_execution_report.v1",
                       "kn.wait_reference_manifest.v1", "kn.wait_reference_archive.v1", "kn.wait_reference_report.v1",
-                      "kn.io_reference_journal.v1", "kn.io_reference_report.v1", "kn.wct_reference_report.v1")
+                      "kn.io_reference_journal.v1", "kn.io_reference_report.v1", "kn.wct_reference_report.v1",
+                      "kn.claim_references_archive.v1", "kn.claim_references_report.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',
@@ -371,6 +372,9 @@ DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_
                       '"plan_sha256"', '"head_sha256"', '"owner_reference"', '"checkpoints_base64"',
                       '"adjudicated_claims"', '"paired_owner_correct"', '"paired_terminal_correct"',
                       '"terminal_reference"', '"terminal_outcome"', '"block_information"', '"actor_reference"',
+                      '"independent_reference"', '"paired_fully_verified_sources"', '"decisions_sha256"', '"captures_base64"',
+                      '"positive_exclusions"', '"frozen_deferral"',
+                      '"observation_sha256"', '"fully_verified_sources"', '"matches_independent"', '"independent_scores"',
                       '"actor_transcripts"', '"paired_actor_correct"', '"directions"', '"owner_lines"', *OFFLINE_AI_SCHEMAS)
 DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("plan_sha256", "bindings"), ("operation", "request_sha256", "head_sha256", "journal_sha256"),
@@ -379,6 +383,11 @@ DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
     ("terminal_reference", "terminal_evidence_id"), ("terminal_scores", "paired_terminal_correct"),
     ("terminal_outcome", "win32_matches"), ("block_status", "block_information"),
     ("actor_reference", "actor_evidence_id"), ("actor_scores", "paired_actor_correct"),
+    ("independent_reference", "independent_evidence_id"), ("source_base64", "captures_base64"),
+    ("decisions_sha256", "challenge"), ("scope_qualified", "observation_sha256"),
+    ("independent_scores", "paired_verified"), ("fully_verified_sources", "confirmed_verified_over_registered"),
+    ("matches_independent", "frozen_verdict"), ("paired_fully_verified_sources", "paired_correct"),
+    ("positive_exclusions", "adjudicated_claims"), ("frozen_deferral", "frozen_replay"),
     ("actor_transcripts", "journal_sha256"), ("directions", "reciprocal", "repeated"),
     ("wait_lines", "owner_lines"), ("state", "owner_lines"),
     ("file", "original_base64"), ("admission_sha256", "process", "assessment_sha256"),

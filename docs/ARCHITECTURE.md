@@ -1337,6 +1337,34 @@ lines and the peer's acquisition and ownership boundary lines. A
 negative reference cites every round and requires an entire participant
 journal without a peer call.
 
+### Freezing references before a signed comparison
+
+[Mixed comparisons](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort)
+reuse the three family readers and the existing signed registration.
+The verifier supplies a fresh nonce and a pinned plan, controller and
+observations. The reference archive retains the exact bytes of that
+plan and those observations, the nonce and the approved controller
+digest. Its sources are the original wait journals, directory records
+and WCT bytes extracted or checked during replay.
+
+The verifier commits to two hashes with one challenge. The first
+covers the archive. The second covers the ordered source and question
+arrays produced by replay before registration. It includes the
+independent decisions, evidence identifiers, native verdicts and
+conflict flags. Exclude the later `registration` and `matches_independent`
+annotations when checking these arrays in an adjudication report.
+The challenge hashes the JSON array containing
+`kn.claim_references_challenge.v1` and those two lowercase hashes in
+that order. Both array encodings use compact ASCII JSON in emitted
+field order followed by one LF.
+
+Each broker receipt binds its signed registration. Replay checks the
+challenge against the recomputed hashes before reading the snapshot.
+A different interpretation of the same bytes therefore needs a new
+comparison. The verifier must retain the approved challenge and
+registration digest independently. The records establish neither the
+chronology of issuance nor the integrity of the acquisition host.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses

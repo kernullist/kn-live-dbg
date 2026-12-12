@@ -464,6 +464,13 @@ call and ownership intervals. A silent participant can contradict a
 reciprocal path only when every round also recorded just that root.
 Check `matches_actor` separately from the policy's verification result.
 
+For a signed run with more than one kind of evidence, [freeze the
+references together](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort)
+before registration. Keep the verifier's challenge and both archive
+digests. Read `overall` for the full roster and `by_family` for the
+contribution of each kind of evidence. Check the distinct source count
+when one recording supplies several questions.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

@@ -166,20 +166,24 @@ def inspect_capture(raw, pin, collector):
                    for p in [study["collector"]["process"], *(a["root"] for a in actors)]]
     return report, wct, study["witness_id"], generations
 
+
+def reference_for(row, study):
+    finding = dict(actor_reference="unknown", actor_evidence_id=None, evidence_rounds=[], reason="unsupported_question")
+    if row["selection"].get("policy") == POLICY and row["claim"] in CLAIMS:
+        if study is None or row["replay"] == "source_missing":
+            finding.update(reason="capture_missing" if study is None else "source_missing")
+        else:
+            finding = study["references"][row["claim"]]
+    return finding
+
+
 def adjudicate(report, execution):
     sources = {r["source_sha256"]: r for r in report["sources"]}
     wct = {q["source_sha256"] for q in execution["questions"] if q["family"] == "wct"}
     check(sources.keys() <= wct, "capture not registered in this WCT cohort")
     questions = []
     for row in execution["questions"]:
-        study = sources.get(row["source_sha256"])
-        selection = row["selection"]
-        finding = dict(actor_reference="unknown", actor_evidence_id=None, evidence_rounds=[], reason="unsupported_question")
-        if selection.get("policy") == POLICY and row["claim"] in CLAIMS:
-            if study is None or row["replay"] == "source_missing":
-                finding.update(reason="capture_missing" if study is None else "source_missing")
-            else:
-                finding = study["references"][row["claim"]]
+        finding = reference_for(row, sources.get(row["source_sha256"]))
         label = finding["actor_reference"]
         questions.append(dict(case=row["case"], family=row["family"], source_sha256=row["source_sha256"],
                               claim=row["claim"], **finding, native_verdict=row["policy_verdict"],
@@ -199,8 +203,8 @@ def adjudicate(report, execution):
                                                          for q in questions))
 
 
-def evaluate(captures, collector, registration=None, execution=None):
-    sources, runs, generations, digests = [], set(), set(), set()
+def checked_captures(captures, collector):
+    runs, generations, digests = set(), set(), set()
     for raw, pin in captures:
         result, wct, run, actors = inspect_capture(raw, pin, collector)
         digest = result["source_sha256"]
@@ -208,6 +212,13 @@ def evaluate(captures, collector, registration=None, execution=None):
         runs.add(run)
         generations.update(actors)
         digests.add(digest)
+        yield result, wct
+
+
+def evaluate(captures, collector, registration=None, execution=None):
+    sources = []
+    for result, wct in checked_captures(captures, collector):
+        digest = result["source_sha256"]
         if registration is not None:
             check(digest in registration.originals, "unregistered WCT source")
             original = registration.originals[digest]

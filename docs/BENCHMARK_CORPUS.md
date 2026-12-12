@@ -609,6 +609,133 @@ input. Exit 3 means output failure. Keep the reports private.
 The collector and actors share a host. Neither the file digests nor
 a controller signature can attest to that host or prove a deadlock.
 
+## Freeze references for a mixed cohort
+
+Use a single [question plan](#register-questions-before-inference) to
+compare one or two arms on owned waits, directory changes and wait
+chains. Interleave questions in any order. Up to 64 questions may
+share recordings. Each source digest belongs to one family. Use the
+original journal or WCT digest in the plan, even when the reference
+comes from a larger archive.
+
+### Prepare before signing
+
+From the repository root, set `$python`, `$work`, `$plan`, `$planPin`
+and `$controllerPin` as for [signed trials](#record-signed-local-broker-executions).
+Have the verifier supply a fresh 32-byte random value `$nonce` in
+lowercase hexadecimal. Use a private console or pipes and a new
+directory on a local fixed volume. Keep all outputs private.
+
+The example uses one of each input. Retain the following approved
+SHA-256 values independently.
+
+* Collect an [owner archive](#check-wait-answers-against-parent-probes)
+  for the **same mixed plan**. Use `$ownerArchive`, its digest
+  `$ownerPin` and the wait manifest digest `$manifestPin`. Questions
+  outside that reader's scope can give exit 1 during owner collection.
+* Supply the original [directory journal](#check-directory-completions)
+  as `$journal` with `$journalPin`.
+* Use the complete [mutex capture](#check-wait-paths-against-participant-journals)
+  as `$capture` with `$capturePin` and the approved collector digest
+  `$readerPin`.
+
+```powershell
+$mixed = 'tools/compare-claim-references.py'
+$records = Join-Path $work 'mixed'
+$scope = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin)
+$inputs = @('--wait-archive', $ownerArchive, $ownerPin, $manifestPin,
+            '--source', $journal, $journalPin,
+            '--collector-sha256', $readerPin, '--wct-capture', $capture, $capturePin)
+$frozen = & $python -I -B $mixed prepare @scope --plan $plan --nonce $nonce --out $records @inputs | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Reference preparation failed' }
+$frozen.sources
+$frozen.questions
+$frozen.archive_sha256
+$frozen.challenge
+```
+
+Omit unused inputs. Repeat `--source` for additional originals and
+`--wct-capture` for additional captures from the same collector. Supply
+one copy of each source. A loose wait or WCT recording allows native
+replay but provides no owner or participant reference. The tool accepts
+32 MiB of inputs in addition to the plan, including up to 12 MiB of
+mutex captures. The recovered originals together must fit in 12 MiB.
+The reference archive limit is 44 MiB.
+
+The output directory receives `plan.json`, one `<sha256>.source` per
+retained original and finally `references.knclaims`. If the archive
+is absent after an interruption, repeat preparation in a new directory.
+Review the sources and decisions. Have the verifier retain the accepted
+archive digest as `$referencePin` and its challenge as `$challenge`.
+Replay them with the original verifier nonce before registering any
+trials.
+
+```powershell
+$mixed = 'tools/compare-claim-references.py'
+$plan = Join-Path $records 'plan.json'
+$archive = Join-Path $records 'references.knclaims'
+$trust = @('--plan-sha256', $planPin, '--controller-sha256', $controllerPin, '--challenge', $challenge)
+$evidence = @('--archive', $archive, '--archive-sha256', $referencePin)
+$checked = & $python -I -B $mixed replay @trust @evidence --nonce $nonce | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Frozen references unavailable' }
+$checked.reference_complete
+$checked.adjudicated_claims
+$checked.decisions_sha256
+```
+
+Use this `$challenge` in [signed registration](#record-signed-local-broker-executions)
+with the exported `$plan` and `$records`. The challenge already binds
+the verifier's random value, the controller, the raw evidence and the
+replayed decisions. Keep the approved registration digest before
+dispatch. Review each trial and [seal the snapshot](#verify-a-signed-snapshot).
+
+### Compare both arms on the same questions
+
+Use the previous `$trust` and `$evidence` with the signed snapshot
+and its independently approved digests. Only the two archives, pins,
+challenge and readers are needed on the verifier. Use a Python
+environment with the signed reader's `cryptography` dependency.
+
+```powershell
+$signed = @('--registration-sha256', $registrationPin, '--package', $snapshot, '--package-sha256', $snapshotPin)
+$comparison = & $python -I -B $mixed adjudicate @trust @evidence @signed | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Signed comparison unavailable' }
+$comparison.overall.independent_scores
+$comparison.overall.paired_verified
+$comparison.overall.paired_fully_verified_sources
+$comparison.by_family
+```
+
+Read `execution` for the signed results against submitted labels.
+`overall` counts each registered question once. `by_family` uses
+disjoint subsets of those same attempts. `paired_correct` counts
+agreement with the independent decision, `paired_verified` also
+requires successful evidence verification, and
+`confirmed_verified_over_registered` additionally requires a
+confirmed broker. The controller cannot authenticate worker execution.
+
+A source earns one `fully_verified_sources` credit per arm only if
+every question on it was correct and verified. The denominator includes
+every distinct registered digest. An unknown reference on any question
+puts the whole source in the unknown column of the paired source table.
+Distinct digests do not establish independent samples.
+
+If an original is absent at registration, a positive decision frozen
+earlier still counts toward `positive_recall`. It cannot contribute to
+`observed_positive_recall` or earn verified credit. An original supplied
+only at registration cannot turn a frozen unknown into a known answer.
+`positive_exclusions` counts the reasons for the difference between
+the two positive denominators. For [one measured example](VALIDATION.md#mixed-reference-comparisons),
+these two recall fractions were 1/2 and 1/1.
+
+Exit 0 means the requested comparison was complete. Wrong answers can
+still appear. Exit 1 retains missing evidence, conflicts, inconclusive
+native checks or incomplete broker coverage. Exit 2 indicates invalid
+or unavailable input. Exit 3 indicates an output failure, possibly
+after publication. Trust still depends on the acquisition host, the
+controller and independent custody of the approved values. The tool
+cannot enforce one-time issuance or attest when a challenge was created.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

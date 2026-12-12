@@ -7,10 +7,10 @@ import claim_cohort as cohort
 import claim_execution as proof
 import reviewed_claim_model as model
 import wait_claim_references as references
+from claim_cohort import publish_file as publish
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
 from wait_lab_store import Operation, Store, open_store
-from windows_private_archive import publish_archive, verify_pending_file
 
 
 OPTIONS = {
@@ -69,17 +69,6 @@ def retain(store, bindings):
         else:
             chains.append(None)
     return chains
-
-
-def publish(inputs, path, protection, raw):
-    def write(stream):
-        check(stream.write(raw) == len(raw), "short archive write")
-        return dict(archive_sha256=sha(raw))
-
-    publish_archive(path, inputs.files, protection, write)
-    stream, _ = inputs.open(path, len(raw))
-    verify_pending_file(inputs.files, stream, protection)
-    check(stream.read(len(raw) + 1) == raw, "archive readback differs")
 
 
 def collect(inputs, args):

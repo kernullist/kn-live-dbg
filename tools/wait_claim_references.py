@@ -122,6 +122,15 @@ def label(case, op):
     return ("supported" if positive[claim] else "refuted"), op["state"]
 
 
+def reference_for(case, op):
+    reference, reason = label(case, op)
+    evidence_id = None
+    if reference != "unknown":
+        evidence_id = sha(encoded([FAMILY + "_effect.v1", op["request_sha256"], op["head_sha256"],
+                                   case["source_sha256"], case["slot"], case["claim"], reference]))
+    return reference, reason, evidence_id
+
+
 def b64(raw):
     return base64.b64encode(raw).decode("ascii")
 
@@ -182,13 +191,10 @@ def evaluate(raw, manifest_pin, args=None, snapshot=None):
     for i, case in enumerate(plan["cases"], 1):
         pin = case["source_sha256"]
         op = operations.get(pin)
-        reference, reason = label(case, op)
-        native = replay = evidence_id = None
+        reference, reason, evidence_id = reference_for(case, op)
+        native = replay = None
         if pin in journals:
             replay, native, _ = cohort.original(case, journals[pin])
-            if reference != "unknown":
-                evidence_id = sha(encoded([FAMILY + "_effect.v1", op["request_sha256"], op["head_sha256"],
-                                           pin, case["slot"], case["claim"], reference]))
         rows.append(dict(case=i, source_sha256=pin, claim=case["claim"], slot=case.get("slot"),
                          owner_reference=reference, reason=reason, owner_evidence_id=evidence_id,
                          submitted_reference=case["reference"], submitted_conflict=cohort.conflict(reference, case["reference"]),

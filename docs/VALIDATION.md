@@ -7,6 +7,56 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Mixed reference comparisons
+
+On 2026-12-13 KST the [mixed comparison](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and
+`cryptography` 50.0.2. These are development results. The broker,
+workers and GGUF match the [signed execution tests](#signed-local-broker-executions).
+`tools/test-claim-references.py` passed ten tests with `--exe`,
+`--probe`, `--worker`, `--worker-sha256` and `--model`.
+
+Six questions shared three originals. The wait selected an automatic
+event and left the semaphore intact. The directory run recorded a
+successful change and a cancelled request. The primary mutex waiter
+had a direct path to its peer. All six submitted references were
+unknown. The independent observations supported the first three
+questions and refuted the last three.
+
+| Configuration | Correct and verified answers | Originals with every answer verified |
+| --- | --- | --- |
+| Probe always answers A | 3/6 | 1/3 |
+| Probe always answers B | 3/6 | 0/3 |
+| Local model, choices `BABACA` | 1/6 | 0/3 |
+
+The two probes ran as a registered pair. Only the A probe verified the
+entire mutex recording. Neither probe verified every question on the
+other two recordings. Each family reader reproduced its own decisions
+and evidence identifiers. A separate single-arm model run abstained
+once. These small controlled runs check scoring and replay. They do
+not estimate performance on an independent population.
+
+Removing one original before registration left one verified positive
+out of two overall and one out of one observable. Adding a missing
+original only at registration earned no independent credit. A
+64-question plan with two arms retained all 128 missing trials. A
+65th question was rejected. A separate arithmetic check covered 11,664
+combinations of two questions, two arms, three reference states and
+six answer or verification states per trial.
+
+An initial replay could check the derived challenge without comparing
+the verifier's own nonce. The revised replay rejected both omission
+and substitution. Other controls covered a different valid archive
+and challenge for the same decisions, changed receipts, missing
+captures, conflict, deferral and interruption before publication.
+Both Windows PowerShell and PowerShell 7 ran the documented commands.
+They recovered the same partial result from just the two archives and
+approved values after removal of the controller store and key. Python
+audit hooks observed no launches, writes or connections during those
+offline reader checks. These observations cover the local broker and
+saved evidence on one host. Worker execution, host integrity and the
+time of issuance remain outside the check.
+
 ## Participant references for wait paths
 
 On 2026-12-13 KST, development checks ran on Windows 11 x64 build

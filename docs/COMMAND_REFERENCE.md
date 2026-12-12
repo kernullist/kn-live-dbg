@@ -4339,6 +4339,13 @@ When recording a new capture from a Windows Python virtual environment,
 the coordinator starts each participant with the base interpreter to
 bind the process handle to the actual mutex owner.
 
+For [mixed signed comparisons](BENCHMARK_CORPUS.md#freeze-references-for-a-mixed-cohort),
+use `tools/compare-claim-references.py prepare` to retain the original
+observations and derive the registration challenge. Check `replay`
+before signing. After sealing the cohort, use `adjudicate` to compare
+answers by question, family and distinct source. These commands work
+on saved data without starting a model or a live collector.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

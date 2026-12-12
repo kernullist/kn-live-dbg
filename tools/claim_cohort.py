@@ -126,6 +126,20 @@ def read_file(inputs, path, limit):
     return raw
 
 
+def publish_file(inputs, path, protection, raw):
+    """Publish once and hold the checked file through publication of the roster."""
+    from windows_private_archive import publish_archive, verify_pending_file
+
+    def write(stream):
+        check(stream.write(raw) == len(raw), "short archive write")
+        return dict(archive_sha256=sha(raw))
+
+    publish_archive(path, inputs.files, protection, write)
+    stream, _ = inputs.open(path, len(raw))
+    verify_pending_file(inputs.files, stream, protection)
+    check(stream.read(len(raw) + 1) == raw, "archive readback differs")
+
+
 def collect(inputs, args, dest):
     folder = local_path(args.records)
     raw = read_file(inputs, local_path(args.plan), PLAN_LIMIT)
