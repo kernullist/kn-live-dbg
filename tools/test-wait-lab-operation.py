@@ -50,7 +50,7 @@ if action == "changed_object":
     fixtures.create = different_initial_state
 def intercept(self, label, data):
     if label == phase and action == "before":
-        os.write(2, b"ready\n")
+        os.write(2, f"ready {os.getpid()} {os.getppid()}\n".encode("ascii"))
         sys.stdin.buffer.read(1)
     if label == phase and action == "fail_flush":
         def fail(fd):
@@ -110,9 +110,10 @@ class Operations(unittest.TestCase):
             self.assertEqual(result, dict(schema="kn.lab_wait_error.v1", state="unavailable", automatic_retry=False))
         return result
 
-    def prepare(self, mode="any", slots=("auto:1", "sem:2:4"), timeout=0):
+    def prepare(self, mode="any", slots=("auto:1", "sem:2:4"), timeout=0, signal=None):
+        action = [] if signal is None else ["--signal-slot", str(signal)]
         report = self.call("prepare", "--exe", self.exe, "--sha256", self.digest, "--mode", mode,
-                           "--timeout-ms", str(timeout), *flags(slots))
+                           "--timeout-ms", str(timeout), *flags(slots), *action)
         self.assertEqual(report["state"], "prepared")
         key = report["scope"]["operation"]
         self.paths = [self.store / f"{key}-{n}.knlab" for n in range(6)]
@@ -212,9 +213,19 @@ class Operations(unittest.TestCase):
 
     def test_one_concurrent_admission(self):
         self.prepare()
+        self.check_one_admission()
+
+    def check_one_admission(self):
         contenders = [self.pause("admitted", "before") for _ in range(2)]
+        identities = []
+        files = WindowsFiles()
         for p in contenders:
-            self.assertEqual(p.stderr.readline().strip(), b"ready")
+            ready, controller, parent = p.stderr.readline().split()
+            self.assertEqual(ready, b"ready")
+            # On Windows a venv can put a launcher between Popen and the interpreter.
+            self.assertIn(p.pid, (int(controller), int(parent)))
+            identities.append(files.process_identity(int(controller)))
+        self.assertNotEqual(identities[0], identities[1])
         self.assertFalse(self.paths[1].exists())
         for p in contenders:
             p.stdin.write(b"x")
@@ -222,10 +233,10 @@ class Operations(unittest.TestCase):
         results = [p.communicate(timeout=30) for p in contenders]
         self.assertEqual(sorted(p.returncode for p in contenders), [0, 2], results)
         status = self.call("status", *self.operation)
-        for p, (out, err) in zip(contenders, results):
+        for p, identity, (out, err) in zip(contenders, identities, results, strict=True):
             self.assertFalse(err)
             if p.returncode == 0:
-                self.assertEqual(p.pid, status["parent"]["pid"])
+                self.assertEqual(identity, {k: status["parent"][k] for k in ("pid", "process_created")})
                 self.assertEqual(json.loads(out), status)
             else:
                 self.assertEqual(json.loads(out)["state"], "unavailable")

@@ -54,8 +54,8 @@ class References(unittest.TestCase):
         self.archive = self.out / "references.knclaims"
         self.bindings, self.cases = [], []
 
-    def wait(self, mode="any", slots=("auto:1", "sem:2:4"), stop=None):
-        prepared = self.lab.prepare(mode, slots)
+    def wait(self, mode="any", slots=("auto:1", "sem:2:4"), stop=None, signal=None):
+        prepared = self.lab.prepare(mode, slots, 4000 if signal is not None else 0, signal)
         if stop:
             self.lab.call("run", *self.lab.dispatch, fault=(stop, "exit"), code=87)
             result = self.lab.call("status", *self.lab.operation, code=1)
@@ -173,6 +173,24 @@ class References(unittest.TestCase):
         data["body"]["trials"][0]["returned"] = None
         self.fixture.package.write_bytes(encoded(data))
         self.call(*self.joined[:-1], pin(self.fixture.package), code=2)
+
+    def test_one_parent_input_and_independent_consumption(self):
+        first = self.wait("any", ("auto:0", "sem:0:4"), signal=1)
+        second = self.wait("all", ("auto:0", "manual:1", "sem:2:3"), signal=0)
+        manual = self.wait("any", ("manual:0",), signal=0)
+        for question in ((first, 0, SELECTED, NO), (first, 1, CONSUMED, YES),
+                         (second, 0, CONSUMED, YES), (second, 1, SELECTED, YES),
+                         (second, 1, CONSUMED, NO), (manual, 0, SUCCESS, YES)):
+            self.case(*question)
+        self.plan()
+        report = self.collect(1)
+        operations = report["operations"]
+        self.assertEqual([op["effect"] for op in operations],
+                         [dict(selected=[1], consumed=[1]), dict(selected=[0, 1, 2], consumed=[0, 2]), None])
+        self.assertTrue(all(op["parent_signal"]["applied"] for op in operations))
+        self.assertEqual([q["owner_reference"] for q in report["questions"]], [NO, YES, YES, YES, NO, UNKNOWN])
+        self.assertEqual(operations[-1]["state"], "no_distinct_effect")
+        self.assertEqual(report["native_conflicts"], 0)
 
     def test_no_visible_change_and_missing_witness(self):
         for source in (self.wait("any", ("manual:1", "sem:1:2")), self.wait("all", ("sem:0:2", "auto:1")),

@@ -1,6 +1,7 @@
 """Windows persistence for one-shot, user-scoped lab wait requests."""
 import ctypes as c
 from ctypes import wintypes as w
+import json
 import os
 import stat
 import time
@@ -8,7 +9,7 @@ import time
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import local_path
-from wait_lab_journal import LIMIT, PHASES, SCHEMA, evaluate, operation_id
+from wait_lab_journal import LIMIT, PHASES, checkpoint_schema, evaluate, operation_id
 from windows_private_archive import (SecurityAttributes, archive_descriptor, descriptor_text, local_free,
                                      private_archive_stream, verify_pending_file)
 
@@ -122,7 +123,8 @@ class Operation:
     def append(self, phase, payload):
         n = len(self.raw)
         check(n < len(PHASES) and phase == PHASES[n], "unexpected checkpoint phase")
-        raw = encoded(dict(schema=SCHEMA, scope=self.scope, phase=phase,
+        schema = json.loads(self.raw[0])["schema"] if self.raw else checkpoint_schema(payload)
+        raw = encoded(dict(schema=schema, scope=self.scope, phase=phase,
                            previous_sha256=sha(self.raw[-1]) if self.raw else None,
                            unix_ns=str(time.time_ns()), clock_ns=str(time.perf_counter_ns()), payload=payload))
         report, source = evaluate([*self.raw, raw], self.scope)

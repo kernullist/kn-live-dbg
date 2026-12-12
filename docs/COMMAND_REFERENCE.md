@@ -316,6 +316,51 @@ Exit 3 indicates an unsuitable output destination or failed result
 delivery. A busy or torn checkpoint can prevent lookup. Retry only the
 read. [Storage and recovery limits](VALIDATION.md#local-lab-wait-recovery)
 
+### Signal one object during a lab wait
+
+On development main, start with the private directory, trusted `$exe`,
+`$pin` and `$tool` from [local lab recovery](#recover-a-local-lab-wait-operation).
+The following request allows one parent thread to release one permit on
+slot 1. Slot 0 stays clear. The same approval covers thread observation
+and the destructive probes after child exit.
+
+```powershell
+$plan = python -I -B $tool prepare --store $store --exe $exe --sha256 $pin `
+    --mode any --timeout-ms 4000 --object auto:0 --object sem:0:3 --signal-slot 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Request unavailable' }
+$id = $plan.scope.operation
+$plan | ConvertTo-Json -Depth 12
+```
+
+Use one zero-based `--signal-slot` on `prepare` and a timeout of
+1–30000 ms. The target must start clear or at count zero. For `any`,
+all other slots must start unavailable. For `all`, all others must
+start ready. An event gets one `SetEvent` and a semaphore gets one
+`ReleaseSemaphore` with count 1. Review the slot, action, sample budget
+and expected selection. Save the ID and request digest separately.
+After approving this exact plan, run once.
+
+```powershell
+$run = python -I -B $tool run --store $store --operation $id --exe $exe `
+    --approve $plan.request_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Check status before taking further action' }
+$status = python -I -B $tool status --store $store --operation $id | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Status unavailable' }
+$status.parent_signal | ConvertTo-Json -Depth 12
+if ($status.journal_sha256) {
+    python -I -B $tool investigate --store $store --operation $id --head $status.head_sha256 --slot 1
+}
+```
+
+Pin the latest head separately for later replay. For this request,
+expect slot 1 selected, a previous semaphore count of zero, and a final
+timeout probe for each object. The [timing checks](ARCHITECTURE.md#observing-a-parent-signal-during-a-wait)
+require a live x64 thread observation. A missing sample, short timeout
+or failed call can leave the wait unverified. `status` and `investigate`
+return 1 for an unverified result even with a complete child journal.
+Read the recorded outcome without repeating the operation. Omitting
+`--signal-slot` retains the original v1 request and response formats.
+
 ## Check claims against private package counts
 
 Choose a private package created with `--offline !kmon redact-image` or

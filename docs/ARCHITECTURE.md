@@ -1338,6 +1338,41 @@ The worker has no private signing key. Replaying three token scores
 does not independently compute all model weights or prove the honesty
 of the runtime.
 
+### Observing a parent signal during a wait
+
+The [optional signal](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait)
+has its own request role and v2 checkpoint chain. The parent keeps the
+original unnamed handle and passes only the query and synchronization
+duplicate to the child. One initially unavailable slot determines
+whether the wait can succeed. The approved action adds exactly one unit
+of readiness to this slot. The original first snapshot stays unchanged.
+
+The parent waits for the approved native intent, checks the boot and
+counter frequency, binds the issuing thread by process, thread and
+creation time, and compares the target with its duplicate. It takes at
+most eight native thread samples. An 8 ms wait on the retained thread
+between samples allows the child to run. Only two consecutive live
+Waiting observations qualify for the next check. The parent rechecks
+its own generation, the issuing thread's liveness and the deadline
+measured from intent before one call on the original handle. Descheduling
+can still move the call past the native timeout.
+
+Replay checks the exact six-line prefix digest, native field bytes,
+sample order, before and after liveness, caller generation, API result,
+duplicate comparison and handle cleanup. The final sample must start
+after the actual wait began and finish by the start of the signal call.
+The call must begin before the satisfied wait returns. For return tick
+`R` and signal interval `[A, B]`, the possible interval to return in
+counter ticks is `[max(0, R-B), R-A]`. The API can finish after the
+waiter returns on another CPU. These bounds identify neither the
+kernel wakeup time nor the time spent ready to run.
+
+The original journal remains independently replayable. The additional
+receipt is stored with the engine return. A crash before publication
+leaves the action unknown and the admission spent. A missing effect
+check leaves even a well-timed call unverified. A separate pin protects
+the local history against replacement after the pin was taken.
+
 ### Checking the effect of an owned wait
 
 The [owner reference reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)

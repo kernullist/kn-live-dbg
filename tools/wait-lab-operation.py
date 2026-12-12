@@ -13,9 +13,10 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import own_reader_lifetime
-from owned_module_benchmark import check, encoded, uint
+from owned_module_benchmark import check, encoded, sha, uint
 from saved_etl_comparison import digest, write_result
-from wait_lab_journal import READER, ROLE, WITNESS, approval_frame, native_source
+from wait_lab_journal import READER, ROLE, WITNESS, approval_frame, native_source, slot
+import wait_lab_signal as signal
 from wait_lab_store import K, Operation, Store, api, checked, close
 
 
@@ -56,6 +57,8 @@ def arguments():
             parser.add_argument("--sha256", action=Once, required=True, help="expected executable digest")
             parser.add_argument("--mode", action=Once, choices=("any", "all"), required=True)
             parser.add_argument("--timeout-ms", action=Once, type=number, required=True, help="0..30000")
+            parser.add_argument("--signal-slot", action=Once, type=number,
+                                help="zero-based unready slot for one parent signal after observing Waiting")
             parser.add_argument("--object", dest="objects", action="append", required=True,
                                 help="1..16 ordered objects: auto:0|1, manual:0|1, sem:count:maximum (maximum 1..16)")
         if command in ("run", "status", "investigate"):
@@ -117,7 +120,7 @@ class Fixtures:
         return errors
 
 
-def dispatch(op, report, path, pinned, fixtures):
+def dispatch(op, report, path, pinned, fixtures, caller):
     request = report["request"]
     files = op.store.files
     cmd = [str(path), "--mode", "lab", "--wait-objects", request["mode"], str(request["timeout_ms"]),
@@ -145,6 +148,14 @@ def dispatch(op, report, path, pinned, fixtures):
                 sent, error = os.write(child.stdin.fileno(), reply), 0
             except OSError as exc:
                 sent, error = None, exc.errno
+            extra = {}
+            if caller:
+                extra["signal"] = None
+                if sent == len(reply):
+                    prefix += b"".join(child.stdout.readline(24577) for _ in range(2))
+                    view = READER["assess"](prefix, sha(prefix))
+                    extra["signal"] = caller.observe(prefix, view, request, fixtures)
+            check(len(prefix) <= READER["LIMIT"], "journal prefix exceeds limit")
             raw = prefix + child.stdout.read(READER["LIMIT"] + 1 - len(prefix))
             check(len(raw) <= READER["LIMIT"], "journal exceeds limit")
             code = child.wait(timeout=5)
@@ -154,7 +165,8 @@ def dispatch(op, report, path, pinned, fixtures):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    op.append("engine_returned", dict(exit_code=code, approval_bytes=sent, approval_errno=error, **native_source(raw)))
+    op.append("engine_returned", dict(exit_code=code, approval_bytes=sent, approval_errno=error,
+                                      **native_source(raw), **extra))
 
 
 def run(op, args, report):
@@ -163,13 +175,19 @@ def run(op, args, report):
     path, pinned, image = op.store.image(args.exe)
     check(image == report["request"]["executable"], "approved image changed")
     own_reader_lifetime()
-    parent = op.store.files.process_identity(os.getpid())
+    caller = None
+    if "signal" in report["request"]:
+        from wait_lab_signal_capture import ParentSignal
+        caller = ParentSignal(op.store.files)
+        parent = caller.parent
+    else:
+        parent = op.store.files.process_identity(os.getpid())
     op.append("admitted", dict(approval_sha256=args.approve, parent=parent))
     fixtures = Fixtures()
     try:
         states = report["expected"]["before"]
         fixtures.create(states)
-        dispatch(op, report, path, pinned, fixtures)
+        dispatch(op, report, path, pinned, fixtures, caller)
         probes, probe_errors = fixtures.observe(states)
     finally:
         errors = fixtures.release()
@@ -185,6 +203,9 @@ def execute(args, stack):
         check(image["sha256"] == digest(args.sha256), "image digest mismatch")
         plan = dict(role=ROLE, executable=image, mode=args.mode, timeout_ms=args.timeout_ms,
                     objects=args.objects, witness=WITNESS)
+        if args.signal_slot is not None:
+            index = uint(args.signal_slot, len(args.objects)-1)
+            plan.update(role=signal.ROLE, signal=signal.plan(index, slot(args.objects[index])))
         report, _ = Operation(store, uuid.uuid4().hex).append("prepared", plan)
         return report, 0
 
@@ -197,6 +218,11 @@ def execute(args, stack):
     if args.command == "investigate":
         check(source is not None, "no retained journal")
         result = READER["investigate"](source, report["journal_sha256"], uint(args.slot, 15), READER["MAX_LINES"])
+        if "parent_signal" in report:
+            combined = dict(schema="kn.lab_wait_investigation.v2", head_sha256=report["head_sha256"],
+                            parent=report["parent"], parent_signal=report["parent_signal"],
+                            effect_verified=report["effect_verified"], journal_investigation=result)
+            return combined, 0 if report["effect_verified"] and result["replay_status"] == "complete" else 1
         return result, 0 if result["replay_status"] == "complete" else 1
     return report, 0 if report["effect_verified"] else 1
 

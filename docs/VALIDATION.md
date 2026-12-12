@@ -7,6 +7,42 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## One parent signal during a lab wait
+
+On 2026-12-13 KST, the development [parent signal workflow](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait)
+used a Windows x64 host and the existing development collector from
+`7693e07` with SHA-256
+`6e386017a8215004f714f71ce34ef2fdcfbc52465a592075d8e76160756e0bf0`.
+The collector and driver were unchanged. This test covers local disposable
+objects and the associated Python readers.
+
+```powershell
+python -I -B tools/test-wait-lab-signals.py --exe $exe
+python -I -B tools/test-wait-lab-operation.py --exe $exe
+```
+
+The six signal tests passed for both wait modes with auto-reset events,
+manual-reset events and semaphores, including the last slot in a
+16-object array. Each run compares the original native return, parent
+call, remaining states and offline replay. Negative controls cover
+concurrent admission, interrupted publication, an expired wait, a
+different thread generation, failed object comparison, failed call,
+cleanup error and rewritten checkpoints with recalculated hashes.
+
+An initial loop of back-to-back queries missed the wait or straddled
+entry in five of twelve trials. The revised sampler waits on the
+retained thread between queries and requires two Waiting observations.
+All twelve repeated trials qualified with the final sample fully inside
+the native wait. This local result does not guarantee sampling coverage
+under other loads. The command example ran through recovery in Windows
+PowerShell and PowerShell 7.
+
+The [owner reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)
+can independently check a consumed permit or signal after the parent's
+input. A manual-only success remains unknown to that reader. The lab
+does not establish continuous waiting, the kernel actor that readied
+the thread, scheduling latency or attribution for arbitrary handles.
+
 ## Repeated model comparisons
 
 On 2026-12-13 KST, the development [two-order comparison](BENCHMARK_CORPUS.md#compare-two-models-in-both-orders)

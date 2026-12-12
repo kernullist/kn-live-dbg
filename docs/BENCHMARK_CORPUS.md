@@ -642,6 +642,15 @@ $comparison.execution.scores
 $comparison.owner_scores
 ```
 
+For an operation prepared with [one parent signal](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait),
+include the same request, final checkpoint and child journal digests.
+The owner reader adds one available unit at the approved slot only
+when the parent's call succeeded and its handle checks passed.
+It then tests for actual consumption in the final probes. A failed or
+unconfirmed call leaves the effect unknown. A manual event by itself
+still gives no independent success label. The native timing conclusion
+does not enter the decrement calculation.
+
 The [owner rule](ARCHITECTURE.md#checking-the-effect-of-an-owned-wait)
 can adjudicate `wait_satisfied`, `slot_selected_by_wait` and
 `wait_consumed_signal_or_permit`. Other claims, sources outside the roster,

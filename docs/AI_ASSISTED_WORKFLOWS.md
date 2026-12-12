@@ -391,6 +391,14 @@ read `status` and pin its latest checkpoint for `investigate`. The
 slot report evaluates the native journal. Check `effect_verified` in
 the operation status for agreement with the parent's separate probes.
 
+For a [parent signal](COMMAND_REFERENCE.md#signal-one-object-during-a-lab-wait),
+read `parent_signal.slot` even if the selected investigation slot is
+different. Attribute the call only to the recorded parent thread. Check
+`qualified` for timing and `effect_verified` for agreement with the
+child and cleanup. `journal_investigation` still answers questions from
+the child alone. A set manual event can remain set after either a wait
+or no wait, so its final state alone cannot confirm success.
+
 Use [the wait proposal tool](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
 to ask a local model about one event or semaphore claim. Review the
 exact question, values, candidate citations and file identities first.

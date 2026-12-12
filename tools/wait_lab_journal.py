@@ -7,6 +7,7 @@ import runpy
 
 from owned_module_benchmark import check, decimal, encoded, fields, sha, uint
 from saved_etl_comparison import digest
+import wait_lab_signal as signal
 
 
 READER = runpy.run_path(str(Path(__file__).with_name("replay-wait-objects.py")))
@@ -34,7 +35,7 @@ def slot(text):
 
 
 def predict(request):
-    """Derive the planned result only from the parent's initial conditions."""
+    """Derive the planned result from the parent's initial conditions and approved action."""
     mode, objects = request["mode"], request["objects"]
     check(mode in ("any", "all") and type(objects) is list and 1 <= len(objects) <= 16, "invalid roster")
     uint(request["timeout_ms"], 30000)
@@ -42,6 +43,8 @@ def predict(request):
     ready = [i for i, obj in enumerate(before) if obj.get("signaled", obj.get("current_count", 0))]
     selected = ready[:1] if mode == "any" else ready if len(ready) == len(before) else []
     after = [dict(obj) for obj in before]
+    if "signal" in request:
+        selected = signal.apply(request, ready, after)
     for i in selected:
         if "current_count" in after[i]:
             after[i]["current_count"] -= 1
@@ -60,15 +63,24 @@ def probes(state):
     return [0, 0] if state["manual_reset"] else [0, 258]
 
 
-def generation(value):
-    fields(value, "pid process_created", "process identity")
+def generation(value, caller=False):
+    if caller:
+        signal.actor(value)
+    else:
+        fields(value, "pid process_created", "process identity")
     check(uint(value["pid"], 0xffffffff) > 4 and decimal(value["process_created"]), "invalid process identity")
     return value
 
 
+def checkpoint_schema(request):
+    return signal.SCHEMA if "signal" in request else SCHEMA
+
+
 def validate_request(request):
-    fields(request, "role executable mode timeout_ms objects witness", "wait request")
-    check(request["role"] == ROLE and request["witness"] == WITNESS, "unexpected approval scope")
+    dynamic = "signal" in request
+    fields(request, "role executable mode timeout_ms objects witness" + (" signal" if dynamic else ""), "wait request")
+    check(request["role"] == (signal.ROLE if dynamic else ROLE) and request["witness"] == WITNESS,
+          "unexpected approval scope")
     image = request["executable"]
     fields(image, "sha256 volume_serial file_id file_bytes opened_path_sha256", "approved image")
     digest(image["sha256"])
@@ -115,12 +127,15 @@ def evaluate(records, scope):
     ticks = 0
     times = []
     state = "prepared"
-    witness = returned = None
+    witness = returned = observed = None
     for n, raw in enumerate(records):
         check(0 < len(raw) <= LIMIT and raw.endswith(b"\n"), "torn operation record")
         row = json.loads(raw.decode("ascii"))
         fields(row, "schema scope phase previous_sha256 unix_ns clock_ns payload", "checkpoint")
-        check(encoded(row) == raw and row["schema"] == SCHEMA and encoded(row["scope"]) == encoded(scope) and
+        if n == 0:
+            schema = checkpoint_schema(row["payload"])
+            dynamic = schema == signal.SCHEMA
+        check(encoded(row) == raw and row["schema"] == schema and encoded(row["scope"]) == encoded(scope) and
               row["phase"] == PHASES[n] and row["previous_sha256"] == last, "checkpoint differs from operation")
         tick = decimal(row["clock_ns"])
         check(decimal(row["unix_ns"]) and tick and (n < 2 or tick >= ticks), "invalid checkpoint time")
@@ -134,7 +149,7 @@ def evaluate(records, scope):
         elif n == 1:
             fields(data, "approval_sha256 parent", "admission")
             check(data["approval_sha256"] == original, "approval does not bind this request")
-            actor = generation(data["parent"])
+            actor = generation(data["parent"], dynamic)
             state = "unknown_outcome"
         elif n == 2:
             fields(data, "child image_binding", "child launch")
@@ -143,7 +158,8 @@ def evaluate(records, scope):
         elif n == 3:
             source, view = confirm_offer(data, plan, expected, child)
         elif n == 4:
-            fields(data, "exit_code approval_bytes approval_errno journal_sha256 journal_base64", "engine return")
+            names = "exit_code approval_bytes approval_errno journal_sha256 journal_base64"
+            fields(data, names + (" signal" if dynamic else ""), "engine return")
             code = uint(data["exit_code"], 0xffffffff)
             size = len(approval_frame(source))
             sent, error = data["approval_bytes"], uint(data["approval_errno"], 0xffffffff)
@@ -154,6 +170,8 @@ def evaluate(records, scope):
             source, view = read_native(data, source)
             decision = view["lab"]["decision"]
             check(not decision or decision["status"] != "approved" or sent == size, "approval delivery incomplete")
+            if dynamic:
+                observed = signal.evaluate(data["signal"], source, view, plan, actor)
             returned = dict(exit_code=code, approval_bytes=sent, approval_errno=error,
                              status=view["wait"]["status"], replay_status=view["status"],
                              selected=view["wait"]["native_satisfied_slots"])
@@ -183,9 +201,12 @@ def evaluate(records, scope):
                 actual = [obj["state"] for obj in view["snapshots"][-1]["slots"]]
                 agrees = (returned["selected"] == expected["expected_selection"] and actual == wanted and
                           returned["status"] == ("satisfied" if expected["expected_selection"] else "timeout"))
-                state = "verified" if matched and agrees and not any(cleanup) else "verification_failed"
+                verified = matched and agrees and not any(cleanup) and (not dynamic or observed["qualified"])
+                state = "verified" if verified else "verification_failed"
     report = dict(schema="kn.lab_wait_status.v1", scope=scope, request_sha256=original, head_sha256=last,
                   request=plan, expected=expected, checkpoints=times, parent=actor, child=child,
                   state=state, automatic_retry=False, effect_verified=state == "verified",
                   journal_sha256=sha(source) if source else None, engine_returned=returned, witness=witness)
+    if dynamic:
+        report.update(schema="kn.lab_wait_status.v2", parent_signal=observed)
     return report, source

@@ -39,21 +39,28 @@ def roster(raw, manifest_pin, plan_raw):
     return plan, bindings
 
 
-def effect(request, witness):
-    """Only the fixture specification and the parent's destructive probes enter this calculation."""
+def effect(request, witness, signal=None):
+    """Use only the parent's initial state, confirmed input and destructive probes."""
     if witness is None:
         return "missing_witness", None
     if any(witness["close_win32"]):
         return "cleanup_failed", None
     if any(witness["probe_win32"]):
         return "probe_failed", None
+    added = None
+    if "signal" in request:
+        if not signal or not signal["applied"]:
+            return "signal_unconfirmed", None
+        # The successful parent API call adds exactly one available unit.
+        # Do not use the native wait return, inferred selection or timing verdict.
+        added = signal["slot"]
     ready, consumable, lost = [], set(), []
     for i, (spec, probes) in enumerate(zip(request["objects"], witness["probe_results"], strict=True)):
         # The parent drains until WAIT_TIMEOUT. A signalled manual event
         # instead yields two consecutive successes. No PSS snapshot or
         # wait result participates in interpreting these observations.
         kind, count, *_ = spec.split(":")
-        initial = int(count)
+        initial = int(count) + (i == added)
         if initial:
             ready.append(i)
         if kind == "manual":
@@ -98,11 +105,15 @@ def recover(binding, records):
     if not delivery or delivery["approval_errno"] or delivery["approval_bytes"] != len(lab.approval_frame(prefix)):
         state, observed = "approval_unconfirmed", None
     else:
-        state, observed = effect(report["request"], report["witness"])
+        state, observed = effect(report["request"], report["witness"], report.get("parent_signal"))
     row = dict(**binding, state=state, effect=observed, lab_state=report["state"],
                child=report["child"], scope=scope, objects=report["request"]["objects"],
                mode=report["request"]["mode"], collector_sha256=report["request"]["executable"]["sha256"],
                probes=report["witness"])
+    if "signal" in report["request"]:
+        receipt = report["parent_signal"]
+        row["parent_signal"] = None if receipt is None else {
+            k: receipt[k] for k in ("slot", "action", "call", "applied", "kernel_waker_identified")}
     return row, journal
 
 
