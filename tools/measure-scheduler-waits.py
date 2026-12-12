@@ -140,7 +140,7 @@ def main():
     p.add_argument("--left", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--right", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--page-size", type=int, default=128)
-    p.add_argument("--max-pages", type=int, default=32, help="maximum native pages per thread")
+    p.add_argument("--max-pages", type=int, default=32, help="maximum pages per thread and for the optional fault stream")
     p.add_argument("--phases", action="store_true", help="separate Waiting and Ready inside shared off-CPU intervals")
     p.add_argument("--at-qpc", action=Once, help="locate a tick in the phase windows")
     p.add_argument("--traceprocessor", action=Once, nargs=2, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
@@ -150,11 +150,17 @@ def main():
                    help="match system memory observations in the saved ETL to --phases windows")
     p.add_argument("--available-below-bytes", action=Once,
                    help="count sampled available bytes strictly below this positive threshold with --memory")
+    p.add_argument("--hard-faults", action="store_true",
+                   help="intersect hard faults and --phases, also checking SDK fault rows with --memory")
+    p.add_argument("--fault-limit", action=Once, type=int,
+                   help="maximum --hard-faults schedule queries for both selected TIDs (1 to 256, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
-    check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory), "phase options require --phases")
+    check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory and not args.hard_faults),
+          "phase options require --phases")
+    check(args.fault_limit is None or (args.hard_faults and 1 <= args.fault_limit <= 256), "invalid fault limit")
     check(args.available_below_bytes is None or (args.memory and decimal(args.available_below_bytes) > 0),
           "positive byte threshold and --memory required")
     check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
@@ -192,7 +198,7 @@ def main():
             "two distinct selected thread IDs required",
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        runtime = None
+        runtime = memory = None
         if args.traceprocessor:
             import etl_traceprocessor
             files.parents(stack, private, parents)
@@ -244,6 +250,12 @@ def main():
                 sample = scheduler_memory.measure(report, args.available_below_bytes, memory, etl, private, files)
                 report.update(schema="kn.scheduler_wait_overlap.v3", scheduler_memory=sample)
                 partial |= sample["status"] == "partial"
+            if args.hard_faults:
+                import scheduler_faults
+                faults = scheduler_faults.measure(report, (exe, image, etl, private, files), memory,
+                                                  args.page_size, args.max_pages, args.fault_limit or 32)
+                report.update(schema="kn.scheduler_wait_overlap.v4", scheduler_faults=faults)
+                partial |= faults["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -256,6 +268,9 @@ def main():
             if args.memory:
                 measured = len(sample["window_samples"]) if sample["unsampled_windows"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v3", sampled_windows=measured)
+            if args.hard_faults:
+                count = len(faults["fragments"]) if faults["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v4", fault_fragments=count)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

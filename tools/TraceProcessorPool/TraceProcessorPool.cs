@@ -186,9 +186,15 @@ internal static class TraceProcessorPool
 
     private static int Main(string[] args)
     {
-        if (args.Length == 3 && args[2] == "--system-memory")
+        bool faults = args.Length == 5 && args[2] == "--hard-faults";
+        if ((args.Length == 3 && args[2] == "--system-memory") || faults)
         {
-            try { return SystemMemory.Run(args[0], args[1]); }
+            uint left = 0, right = 0;
+            if (faults && (!UInt32.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out left) ||
+                           !UInt32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out right) ||
+                           left == 0 || right == 0 || left == UInt32.MaxValue || right == UInt32.MaxValue || left == right))
+                return 2;
+            try { return SystemMemory.Run(args[0], args[1], left, right); }
             catch (Exception error) { Console.Error.WriteLine(error.GetType().FullName); return 1; }
         }
         Guid activity;

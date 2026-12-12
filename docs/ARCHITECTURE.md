@@ -2998,6 +2998,47 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Hard faults during paired scheduler waits
+
+The [hard-fault comparison](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits)
+pages the same ETL with the pinned native reader. It selects
+[hard faults by payload thread ID](https://learn.microsoft.com/en-us/windows/win32/etw/pagefault-hardfault)
+and asks for an independent scheduler partition of each selected
+fault with `--schedule-of`. The source digest, byte count, QPC rate,
+logger, buffer accounting, record ordinals and fault fields must agree
+across pages and queries. Match both adjacent thread lifetime records
+and their PID/TID to the scheduler selection. A reused numeric thread
+ID cannot carry an overlap across a lifetime boundary.
+
+Each contributing episode must appear inside that fault's schedule
+with matching switch-out, ReadyThread and switch-in events. The
+schedule must cover the fault without a gap and reconcile the clipped
+durations on both sides of the ready event. Retain the fault page and
+schedule receipts, lifetime evidence and interval indices for replay.
+
+For a recorded fault from *a* through *b*, use the guarded half-open
+interval `[a + 1, b - 1)` in QPC ticks. Split when the active fault set
+or the [scheduler phase](#overlapping-scheduler-phases) changes. Each
+fragment records its phase window, all active fault indices and the
+side or sides involved. The left-only, right-only and simultaneous
+durations sum to the union. Subtracting the union from the measured
+phase windows gives the time outside those fault interiors. It does
+not establish the absence of other faults.
+
+With the memory adapter, compare the selected events against
+`IHardFaultDataSource.Faults`. Match PID/TID, offset, read size,
+completion timestamp and I/O duration, retaining the SDK row number.
+The SDK duration is in 100 ns units. Require less than one such unit
+of difference and a unique match for every row. A system memory
+sample can be linked only if its full observation bracket lies inside
+one fragment. Missing point samples leave fault evidence independently
+available. The report never interpolates memory values.
+
+The SDK table is limited to 32,768 rows. The native reader allows
+up to 256 schedule queries and the comparison stops at 65,536
+fragment-to-fault references. Incomplete source coverage or unresolved
+matches withhold the fault totals and explanations.
+
 ### Memory observations during scheduler waits
 
 The [memory query](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits)

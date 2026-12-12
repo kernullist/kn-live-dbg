@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Hard faults during scheduler waits
+
+On 2026-12-13 KST the development reader on Windows x64 replayed
+ten thread pairs in the public [TaskbarLatency trace](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits).
+The [independent Windows TDH reader](../tools/etl-hard-fault-oracle.cpp)
+and [overlap regression](../tools/test-scheduler-faults.py) checked all
+17 hard faults. The ten selections contained 8,185 guarded scheduler
+windows and 62 intersections with a fixed phase and fault set. The
+native and SDK-assisted results agreed on the intersections. The SDK
+matched all 17 selected rows. Reported times use a 10 MHz QPC.
+
+| Left PID/TID | Right PID/TID | Selected faults | Intersections | Union in ticks |
+| --- | --- | ---: | ---: | ---: |
+| 8384/41796 | 10784/8828 | 1 | 3 | 37,557 |
+| 88/8932 | 88/33228 | 5 | 8 | 3,256 |
+| 4556/7988 | 10784/8828 | 1 | 6 | 28,063 |
+| 14980/14984 | 5800/6656 | 2 | 6 | 38,750 |
+| 10784/8828 | 39424/34248 | 0 | 0 | 0 |
+| 4556/7992 | 10784/8828 | 1 | 6 | 40,571 |
+| 8940/9056 | 10784/8828 | 1 | 3 | 37,253 |
+| 880/17544 | 10784/8828 | 1 | 6 | 38,700 |
+| 20068/39452 | 10784/8828 | 4 | 21 | 90,065 |
+| 29208/32900 | 10784/8828 | 1 | 3 | 37,463 |
+
+For PID 88, both threads had a recorded fault throughout the 3,256
+ticks. Both were Waiting for 2,798 ticks. The left was Ready while
+the right was Waiting for 131 ticks. Both were Ready for 322 ticks.
+The remaining five ticks were near transitions. No memory observation
+bracket fell entirely within a fault fragment. The first and eighth
+selections had no memory samples in their shared phase windows and
+returned partial reports with the fault results retained.
+
+The regression enumerated 2,592 pairs of synthetic fault intervals
+and rejected inconsistent lifetime, CPU, switch version, readiness
+and dispatch evidence. The two largest selections required 24 and
+29 native pages respectively on the left. These measurements are
+scoped to the development reader and this trace. The timing alone
+establishes neither a particular disk request nor the cause of delay.
+It does not describe v0.0.36.
+
 ## System memory samples during scheduler waits
 
 On 2026-12-13 KST the Windows x64 development reader replayed the

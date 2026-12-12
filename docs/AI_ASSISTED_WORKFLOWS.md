@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [hard faults during scheduler waits](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits),
+give the ETL digest, both PID/TID pairs, the QPC rate and the union of
+the intersections. Distinguish one thread's fault from simultaneous
+faults. For each actor, cite the fragments supporting Waiting and
+the ones showing that it was already Ready. Include transition ticks,
+unmatched observations and the next measurement that could distinguish
+the explanations. A recorded hard fault alone cannot identify the
+cause of the wait or demonstrate memory pressure.
+
 For [memory during a wait](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits),
 cite the window, both provider rows when present, the SDK snapshot
 rows and the selected threshold in bytes. Give the number of samples

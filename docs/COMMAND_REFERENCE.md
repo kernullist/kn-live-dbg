@@ -4461,6 +4461,58 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Measure hard faults during scheduler waits
+
+Use the original TaskbarLatency ETL, the current reader and the two
+trusted adapter paths from the [memory example](#check-system-memory-during-scheduler-waits).
+Rebuild the pool adapter with the current sources to include its
+hard-fault query. The following PowerShell command checks two threads
+from one process in the trace.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$memoryPin = (Get-FileHash -LiteralPath $memoryAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'faults.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases', '--hard-faults',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--memory', $memoryAdapter, $memoryPin)
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the selected adapter versions' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$report.scheduler_faults.totals
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+The two threads had five recorded hard faults. Their simultaneous
+off-CPU windows intersected both threads' fault intervals for a total
+of 3,256 ticks. Count this once. At tick `6024508056237`, fragment 2
+shows the left thread Ready and the right thread Waiting. With
+`--at-qpc 6024508056237`, this selection returns a partial report
+because that window has no memory sample. Check each section's status.
+
+`--hard-faults` requires `--phases`. Both adapters are optional. Adding
+`--memory` also requires corroboration from its hard-fault table.
+`--page-size` and `--max-pages` apply independently to each thread
+and the full fault stream. `--fault-limit N` bounds the combined
+number of selected fault queries from 1 to 256, with a default of 32.
+
+Follow a fragment's zero-based `phase_window` and `fault_indices`
+into `scheduler_phases.windows` and `scheduler_faults.selected`.
+Use the retained one-based fault ordinal with the native
+`--etl-hard-faults` reader and `--schedule-of` to inspect its
+`episode_intervals`. The explanations cite supporting and contrary
+fragments separately for each actor. Transition time stays unresolved.
+
+An evaluated zero means no measured intersection in the selected
+windows. A null total means the comparison could not be established.
+Exit 1 covers partial data and digest mismatches. Invalid inputs and
+output collisions return exit 2. Keep the v4 report and receipt private.
+[Evidence rules](ARCHITECTURE.md#hard-faults-during-paired-scheduler-waits) ·
+[Independent checks](VALIDATION.md#hard-faults-during-scheduler-waits)
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

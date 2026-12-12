@@ -94,7 +94,7 @@ internal sealed class SystemMemory
         }
     }
 
-    internal static int Run(string path, string expected)
+    internal static int Run(string path, string expected, uint left = 0, uint right = 0)
     {
         using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var sha = SHA256.Create())
@@ -102,7 +102,8 @@ internal sealed class SystemMemory
             if (file.Length < 1 || file.Length > 512L * 1024 * 1024) return 2;
             string pin = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
             if (pin != expected) return 2;
-            var data = new SystemMemory().Analyze(path, pin, file.Length);
+            var data = left == 0 ? new SystemMemory().Analyze(path, pin, file.Length)
+                                 : HardFaultRows.Analyze(path, pin, file.Length, left, right);
             Console.WriteLine(new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 }.Serialize(data));
             return 0;
         }
