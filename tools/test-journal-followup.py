@@ -37,6 +37,9 @@ def capture(exe, folder):
         records = dict(wait=case.run_capture(["all", 0, *selectors]), timeout=case.run_capture(["all", 10, *selectors]),
                        skipped=case.run_capture(["any", 0, "--semaphore", name, "--inherited-semaphore", sem], passed=[sem], code=1),
                        sample=case.run_capture(["sample", 3, 5, "--semaphore", name]))
+        h = case.query_copy(sem)
+        records["collect"] = case.run_capture(["sample", 2, 0, "--allow-capture", "--max-observations", 2,
+                                               "--inherited-semaphore", h], passed=[h], collect=True)
     finally:
         case.doCleanups()
     quiet = folder / "quiet"
@@ -60,7 +63,7 @@ class FollowupTests(unittest.TestCase):
         raw = self.records[kind] if data is None else data
         self.restored.write_bytes(raw)
         self.original.write_bytes(prefix if type(prefix) is bytes else b"".join(raw.splitlines(keepends=True)[:prefix]))
-        self.objects = kind in ("wait", "timeout", "sample", "skipped")
+        self.objects = kind in ("wait", "timeout", "sample", "skipped", "collect")
         self.selector = "--slot" if self.objects else "--generation"
         self.target = n if n is not None else (0 if self.objects else 1)
         self.options = [self.selector, str(self.target)] + (["--completion-port"] if kind == "port" else [])
@@ -113,6 +116,18 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(written["receipt_sha256"], sha(self.receipt.read_bytes()))
         self.assertTrue(self.invoke([*FOLLOW, "verify", *self.approved], 0)["verified"])
         return json.loads(self.receipt.read_bytes())
+
+    def test_restore_collect_charges_without_new_capture(self):
+        self.select("collect", 3)
+        before = self.inspect()
+        self.assertFalse(before["collection"]["totals_confirmed"])
+        self.assertEqual(before["collection"]["recorded_observations"], 1)
+        self.assertFalse(self.preview(before)["observation"]["new_collection"])
+        receipt = self.publish()
+        restored = self.inspect(restored=True, code=0)
+        self.assertEqual(receipt["restored_investigation_sha256"], sha(encode(restored)))
+        self.assertTrue(restored["collection"]["totals_confirmed"])
+        self.assertEqual(restored["collection"]["recorded_observations"], 2)
 
     def test_missing_return_and_revised_wait_effect(self):
         records = self.records["wait"].splitlines(keepends=True)

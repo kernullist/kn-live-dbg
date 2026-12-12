@@ -2170,6 +2170,30 @@ provides no object identity for that comparison. [Command and output](COMMAND_RE
 
 ### Selected event and semaphore waits
 
+The restricted `collect` launch admits only a passive plan with a positive
+observation budget and explicit consent. It checks every inherited handle's
+flags, granted access and object type before duplicating any selection.
+An inheritance flag alone cannot prove which parent supplied a handle.
+Run the child with an explicit list in a trusted launcher.
+
+The restricted journal uses `kn.wait_objects.v2`. The plan binds the
+preflight interval, observer actions and possible side effects to the
+collector generation and ordered selection. At most 16 duplicates, 120
+pair comparisons and eight self snapshots are requested. Each walk stops
+after 4096 calls. Windows may inspect unselected handles while constructing
+the snapshot. The budget limits selected slot observations. The maximum
+requested sleep totals 35 seconds. Snapshot time and output backpressure
+can extend elapsed time.
+
+Replay checks the version, scope, planned charge, sequence positions,
+access masks and final attempt counts. A failed snapshot costs one attempt
+per selected slot. The assessment, slot report and evaluated claims carry
+the recorded cost and close results. A gap prevents confirmation of totals.
+An investigation declined for its line budget reports only the plan.
+The digest pins journal bytes. Consent in the plan records the launcher's
+request and supplies no independent proof of the operator's identity.
+The unrestricted commands keep the original `kn.wait_objects.v1` format.
+
 The collector holds one local handle per selected slot. Named opens request
 query access for sampling and additionally request synchronization access for
 a wait. An inherited selector duplicates the explicit child handle with its
@@ -2695,7 +2719,9 @@ On current `main`, `wmain` resolves an explicit `--mode` before the generic CLI,
 worker, controller and transport entry points. A reserved selector anywhere
 else in the argument vector ends the request. The selected path has a closed
 operation list and returns directly. It has no dispatcher for command text,
-driver startup, collection, MCP or remote sessions. The boundary covers one
+driver startup, MCP or remote sessions. Only `collect` can dispatch
+[approved event and semaphore samples](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples).
+It cannot start a trace, a callback or an active wait. The boundary covers one
 process invocation. Principal scopes on an existing controller, kernel-side
 collection rights, protected transport and durable operation recovery remain
 P14 work.

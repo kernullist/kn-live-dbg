@@ -1,7 +1,9 @@
 #include "WaitChainCapture.h"
 #include "CommandInput.h"
+#include "ReferenceArtifact.h"
 #include "WaitObjectSnapshot.h"
 #include <objbase.h>
+#include <sstream>
 #include <utility>
 
 namespace
@@ -26,6 +28,8 @@ namespace
     {
         enum Mode { Sample, Any, All } mode = Sample;
         DWORD samples = 1, spacing = 0, timeout = 0;
+        DWORD budget = 0; // Nonzero only on the restricted collect route.
+        wait_snapshot::Tick preflightBegin, preflightEnd;
         std::vector<Slot> slots;
     };
 
@@ -34,7 +38,7 @@ namespace
         return commandinput::ParseDigits(text, 10, &out) && out <= limit;
     }
 
-    bool Parse(const std::vector<std::wstring>& args, Plan& p)
+    bool Parse(const std::vector<std::wstring>& args, Plan& p, bool collect = false)
     {
         if (args.size() < 4) { return false; }
         size_t pos = 1;
@@ -45,10 +49,16 @@ namespace
             p.samples = static_cast<DWORD>(n);
             if (!Number(args[pos++], 5000, n)) { return false; }
             p.spacing = static_cast<DWORD>(n);
+            if (collect)
+            {
+                if (args.size() < 8 || args[pos++] != L"--allow-capture" || args[pos++] != L"--max-observations" ||
+                    !Number(args[pos++], 128, n) || !n) { return false; }
+                p.budget = static_cast<DWORD>(n);
+            }
         }
         else
         {
-            if (args[0] != L"any" && args[0] != L"all") { return false; }
+            if (collect || (args[0] != L"any" && args[0] != L"all")) { return false; }
             p.mode = args[0] == L"any" ? Plan::Any : Plan::All;
             if (!Number(args[pos++], 30000, n)) { return false; }
             p.timeout = static_cast<DWORD>(n);
@@ -65,17 +75,65 @@ namespace
             slot.event = event;
             if (opt == L"--event" || opt == L"--semaphore")
             {
-                if (value.empty() || value.size() > MAX_PATH) { return false; }
+                if (collect || value.empty() || value.size() > MAX_PATH) { return false; }
                 slot.name = value;
             }
             else
             {
                 if (!Number(value, INTPTR_MAX, n) || !n) { return false; }
                 slot.inherited = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(n));
+                if (collect && ((n & 3) || std::any_of(p.slots.begin(), p.slots.end(),
+                    [&](const Slot& previous) { return previous.inherited == slot.inherited; }))) { return false; }
             }
             p.slots.push_back(std::move(slot));
         }
         return true;
+    }
+
+    auto ObjectQuery()
+    {
+        static const auto query = reinterpret_cast<decltype(&NtQueryObject)>(
+            GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryObject"));
+        return query;
+    }
+
+    std::optional<DWORD> GrantedAccess(HANDLE handle)
+    {
+        const auto query = ObjectQuery();
+        PUBLIC_OBJECT_BASIC_INFORMATION info{};
+        if (!query || query(handle, ObjectBasicInformation, &info, sizeof(info), nullptr) != 0) { return {}; }
+        return info.GrantedAccess;
+    }
+
+    // Check only the selected handles. A type-specific PSS snapshot here
+    // would sample state before the complete selection was admitted.
+    bool QueryOnlySelection(const Slot& slot)
+    {
+        const HANDLE h = slot.inherited;
+        DWORD flags = 0;
+        if (!h || h == GetStdHandle(STD_INPUT_HANDLE) || h == GetStdHandle(STD_OUTPUT_HANDLE) ||
+            h == GetStdHandle(STD_ERROR_HANDLE) || !GetHandleInformation(h, &flags) ||
+            flags != HANDLE_FLAG_INHERIT || GrantedAccess(h) != QueryState) { return false; }
+        const auto query = ObjectQuery();
+        alignas(PUBLIC_OBJECT_TYPE_INFORMATION) unsigned char storage[1024]{};
+        ULONG used = 0;
+        if (!query || query(h, ObjectTypeInformation, storage, sizeof(storage), &used) != 0 ||
+            used < sizeof(PUBLIC_OBJECT_TYPE_INFORMATION) || used > sizeof(storage)) { return false; }
+        const auto& name = reinterpret_cast<PUBLIC_OBJECT_TYPE_INFORMATION*>(storage)->TypeName;
+        const std::wstring_view expected = slot.event ? L"Event" : L"Semaphore";
+        const auto start = reinterpret_cast<uintptr_t>(storage);
+        const auto ptr = reinterpret_cast<uintptr_t>(name.Buffer);
+        return name.Length == expected.size() * sizeof(wchar_t) && name.Length <= used && ptr >= start &&
+            ptr - start <= used - name.Length && std::memcmp(name.Buffer, expected.data(), name.Length) == 0;
+    }
+
+    bool FreshOutput(HANDLE output)
+    {
+        BY_HANDLE_FILE_INFORMATION info{};
+        LARGE_INTEGER zero{}, offset{};
+        return IsLocalReportOutput(output, GetStdHandle(STD_INPUT_HANDLE)) && (GrantedAccess(output).value_or(0) & FILE_WRITE_DATA) &&
+            GetFileInformationByHandle(output, &info) && info.nNumberOfLinks == 1 && !info.nFileSizeHigh && !info.nFileSizeLow &&
+            SetFilePointerEx(output, zero, &offset, FILE_CURRENT) && offset.QuadPart == 0;
     }
 
     void Open(Slot& s, bool wait)
@@ -106,8 +164,9 @@ namespace
     struct Journal
     {
         std::string run;
+        bool collected;
         unsigned seq = 0;
-        explicit Journal(const GUID& guid)
+        Journal(const GUID& guid, bool collect) : collected(collect)
         {
             const auto* data = reinterpret_cast<const unsigned char*>(&guid);
             constexpr char digits[] = "0123456789abcdef";
@@ -115,7 +174,7 @@ namespace
         }
         void Begin(const char* kind)
         {
-            std::cout << "{\"schema\":\"kn.wait_objects.v1\",\"run\":\"" << run << "\",\"seq\":" << seq++
+            std::cout << "{\"schema\":\"kn.wait_objects." << (collected ? "v2" : "v1") << "\",\"run\":\"" << run << "\",\"seq\":" << seq++
                       << ",\"kind\":\"" << kind << "\",\"qpc\":";
             WriteTick(Counter());
         }
@@ -132,6 +191,16 @@ namespace
         std::cout << ",\"tid\":" << GetCurrentThreadId() << ",\"thread_created\":"; WriteTick(threadBirth);
         std::cout << ",\"qpc_hz\":"; WriteTick(collector.frequency);
         std::cout << ",\"boot_id\":"; collector.WriteBoot();
+        if (p.budget)
+        {
+            std::cout << ",\"collection\":{\"mode\":\"collect\",\"allow_capture\":true,\"query_access\":" << QueryState
+                      << ",\"max_observations\":" << p.budget << ",\"requested_observations\":" << p.samples * p.slots.size()
+                      << ",\"preflight_begin_qpc\":"; WriteTick(p.preflightBegin);
+            std::cout << ",\"preflight_end_qpc\":"; WriteTick(p.preflightEnd);
+            std::cout << ",\"observer_actions\":[\"check_inherited_type_and_access\",\"retain_and_compare_duplicates\","
+                         "\"self_pss_handle_snapshot\",\"close_duplicates\"]"
+                         ",\"observer_effects\":[\"handles_may_extend_object_lifetime\",\"self_snapshot_includes_other_handles\"]}";
+        }
         std::cout << ",\"selectors\":[";
         for (size_t i = 0; i < p.slots.size(); ++i)
         {
@@ -196,7 +265,8 @@ namespace
                     (static_cast<ULONGLONG>(row.CaptureTime.dwHighDateTime) << 32) | row.CaptureTime.dwLowDateTime, {}};
                 if (row.Flags & PSS_HANDLE_HAVE_BASIC_INFORMATION) { s.access = row.GrantedAccess; }
                 s.typed = (s.flags & PSS_HANDLE_HAVE_TYPE) && (s.flags & PSS_HANDLE_HAVE_TYPE_SPECIFIC_INFORMATION) &&
-                    (s.access.value_or(0) & QueryState) && row.ObjectType == (p.slots[i].event ? PSS_OBJECT_TYPE_EVENT : PSS_OBJECT_TYPE_SEMAPHORE);
+                    (s.access.value_or(0) & QueryState) && (!p.budget || s.access == QueryState) &&
+                    row.ObjectType == (p.slots[i].event ? PSS_OBJECT_TYPE_EVENT : PSS_OBJECT_TYPE_SEMAPHORE);
                 if (s.typed && p.slots[i].event)
                 {
                     s.manual = row.TypeSpecificInformation.Event.ManualReset != FALSE;
@@ -261,32 +331,26 @@ namespace
     }
 }
 
-int RunWaitObjectCapture(const std::vector<std::wstring>& args)
+static int Capture(Plan& p)
 {
-    Plan p;
-    if (!Parse(args, p))
-    {
-        std::cerr << "usage: --wait-objects sample <samples 1..8> <spacing-ms 0..5000> <selections>\n"
-                     "       --wait-objects any|all <timeout-ms 0..30000> <selections>\n"
-                     "       select 1..16 objects with --event|--semaphore <name> or --inherited-event|--inherited-semaphore <decimal child handle>\n";
-        return 2;
-    }
     wait_mutex::Collector collector(true);
     FILETIME birth{}, exit{}, kernel{}, user{};
     GUID run{};
     if (FAILED(CoCreateGuid(&run)) || !collector.created || !collector.frequency ||
         !GetThreadTimes(GetCurrentThread(), &birth, &exit, &kernel, &user)) { return 1; }
-    Journal journal(run);
+    Journal journal(run, p.budget != 0);
     WritePlan(journal, p, collector, (static_cast<ULONGLONG>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime);
     if (!std::cout) { return 1; }
     std::vector<HANDLE> handles;
     const auto pairs = Bind(journal, p, handles);
+    DWORD attempts = 0;
     bool complete = pairs.known;
     if (p.mode == Plan::Sample)
     {
         for (DWORD i = 0; i < p.samples && std::cout; ++i)
         {
             if (i && p.spacing) { Sleep(p.spacing); }
+            ++attempts;
             if (!Observe(journal, p, handles, "sample")) { complete = false; }
         }
     }
@@ -307,6 +371,76 @@ int RunWaitObjectCapture(const std::vector<std::wstring>& args)
         else { const DWORD error = GetLastError(); std::cout << error; complete = false; }
     }
     std::cout << ']'; journal.End();
-    journal.Begin("end"); journal.End();
+    journal.Begin("end");
+    if (p.budget)
+    {
+        std::cout << ",\"snapshot_attempts\":" << attempts << ",\"observations_attempted\":" << attempts * p.slots.size();
+    }
+    journal.End();
     return std::cout && complete ? 0 : 1;
+}
+
+int RunWaitObjectCapture(const std::vector<std::wstring>& args)
+{
+    Plan p;
+    if (!Parse(args, p))
+    {
+        std::cerr << "usage: --wait-objects sample <samples 1..8> <spacing-ms 0..5000> <selections>\n"
+                     "       --wait-objects any|all <timeout-ms 0..30000> <selections>\n"
+                     "       select 1..16 objects with --event|--semaphore <name> or --inherited-event|--inherited-semaphore <decimal child handle>\n";
+        return 2;
+    }
+    return Capture(p);
+}
+
+namespace
+{
+    // The one-shot command has a single JSONL writer. Use the checked Win32
+    // handle directly, including when the CRT inherited a different descriptor.
+    // Stream committed records to pipes. Stage the bounded disk journal so
+    // that an output changed during sampling can be refused before writing.
+    class CollectionOutput final : public std::stringbuf
+    {
+        HANDLE output;
+        bool disk;
+        std::streambuf* previous;
+        int sync() override { return (disk || Send()) ? 0 : -1; }
+
+        bool Send()
+        {
+            const auto bytes = str();
+            if (bytes.empty()) { return true; }
+            DWORD sent = 0;
+            if (bytes.size() > 128 * 1024 ||
+                !WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &sent, nullptr) ||
+                sent != bytes.size()) { return false; }
+            str({});
+            return true;
+        }
+
+    public:
+        CollectionOutput(HANDLE h, bool file) : output(h), disk(file), previous(std::cout.rdbuf(this)) {}
+        ~CollectionOutput() override { std::cout.rdbuf(previous); }
+        bool Finish() { return std::cout && (!disk || FreshOutput(output)) && Send(); }
+    };
+}
+
+int RunCollectedWaitObjectCapture(const std::vector<std::wstring>& args, const wchar_t*& reason)
+{
+    Plan p;
+    reason = L"wait_capture_requires_explicit_scope";
+    if (!Parse(args, p, true)) { return ERROR_ACCESS_DENIED; }
+    reason = L"capture_budget_exceeded";
+    if (p.samples * p.slots.size() > p.budget) { return ERROR_ACCESS_DENIED; }
+    const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    const bool disk = !IsLocalConsoleOrPipe(output);
+    if (disk && !FreshOutput(output)) { return 3; }
+    reason = L"inherited_query_handles_required";
+    p.preflightBegin = Counter();
+    if (!std::all_of(p.slots.begin(), p.slots.end(), QueryOnlySelection)) { return ERROR_ACCESS_DENIED; }
+    p.preflightEnd = Counter();
+    if (!p.preflightBegin || !p.preflightEnd || *p.preflightBegin > *p.preflightEnd) { return 1; }
+    CollectionOutput journal(output, disk);
+    const int result = Capture(p);
+    return journal.Finish() ? result : 3;
 }

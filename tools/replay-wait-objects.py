@@ -19,6 +19,11 @@ NO_MORE_ITEMS = 259
 LIMIT = 128 * 1024
 MAX_LINES = 32
 SCHEMA = "kn.wait_objects.v1"
+COLLECT = "kn.wait_objects.v2"
+COLLECT_EXTRA = dict(plan=" collection", end=" snapshot_attempts observations_attempted")
+COLLECT_ACTIONS = ["check_inherited_type_and_access", "retain_and_compare_duplicates",
+                   "self_pss_handle_snapshot", "close_duplicates"]
+COLLECT_EFFECTS = ["handles_may_extend_object_lifetime", "self_snapshot_includes_other_handles"]
 COMMON = "schema run seq kind qpc "
 EXTRA = dict(plan="mode samples spacing_ms timeout_ms pid process_created tid thread_created qpc_hz boot_id selectors",
              handles="admissions comparisons", snapshot="phase begin_qpc end_qpc capture_win32 marker_win32 walk_win32 marker_free_win32 snapshot_free_win32 objects",
@@ -58,15 +63,28 @@ def read(raw, pin):
     for i, data in enumerate(lines):
         check(0 < len(data) <= 24576, "invalid journal line size")
         row = json.loads(data.decode("utf-8-sig" if i == 0 else "utf-8"), object_pairs_hook=unique)
-        check(type(row) is dict and row.get("schema") == SCHEMA and row.get("kind") in EXTRA, "unknown journal record")
+        check(type(row) is dict and row.get("schema") in (SCHEMA, COLLECT) and
+              type(row.get("kind")) is str and row["kind"] in EXTRA, "unknown journal record")
         kind = row["kind"]
-        fields(row, COMMON + EXTRA[kind], kind)
+        collected = row["schema"] == COLLECT
+        fields(row, COMMON + EXTRA[kind] + (COLLECT_EXTRA.get(kind, "") if collected else ""), kind)
         seq = uint(row["seq"], 31)
         check(seq > last_seq and token(row["run"]), "invalid sequence or run identity")
         if not i:
             check(seq == 0 and kind == "plan", "missing initial plan")
         else:
-            check(row["run"] == prefix[0]["run"] and kind != "plan", "changed provider run or repeated plan")
+            check(row["schema"] == prefix[0]["schema"] and row["run"] == prefix[0]["run"] and kind != "plan",
+                  "changed provider run, schema or repeated plan")
+        if collected:
+            if not i:
+                plan_fields(row)
+                order = ["plan", "handles"] + ["snapshot"] * row["samples"] + ["close", "end"]
+            check(seq < len(order) and kind == order[seq], "invalid collect sequence")
+            if kind == "end":
+                plan = prefix[0]
+                check(uint(row["snapshot_attempts"], 8) == plan["samples"] and
+                      uint(row["observations_attempted"], 128) == plan["collection"]["requested_observations"],
+                      "collection charges differ from the plan")
         if seq > last_seq + 1:
             missing.append([last_seq+1, seq-1])
         tick = optional(row["qpc"], decimal)
@@ -109,6 +127,18 @@ def plan_fields(p):
                   "\0" not in bytes.fromhex(name).decode("utf-16-le", "surrogatepass"), "invalid selected name")
         else:
             check(name is None, "name on inherited selection")
+    if p["schema"] == COLLECT:
+        c = p["collection"]
+        fields(c, "mode allow_capture query_access max_observations requested_observations "
+               "preflight_begin_qpc preflight_end_qpc observer_actions observer_effects", "collection approval")
+        check(p["mode"] == "sample" and all(s["source"] == "inherited" for s in slots) and
+              c["mode"] == "collect" and c["allow_capture"] is True and win32(c["query_access"]) == 1 and
+              c["observer_actions"] == COLLECT_ACTIONS and c["observer_effects"] == COLLECT_EFFECTS,
+              "invalid collection scope")
+        check(len(slots) * p["samples"] == uint(c["requested_observations"], 128) <= uint(c["max_observations"], 128),
+              "invalid collection budget")
+        check(decimal(c["preflight_begin_qpc"]) <= decimal(c["preflight_end_qpc"]) <= decimal(p["qpc"]),
+              "invalid collection preflight interval")
     return slots
 
 
@@ -283,7 +313,7 @@ def slot_report(raw, rows, view, slot):
         effect = next((item for item in wait["effects"] if item["slot"] == slot), None)
     observations = [dict(line=s["evidence_line"], phase=s["phase"], begin_qpc=s["begin_qpc"], end_qpc=s["end_qpc"],
                          **s["slots"][slot]) for s in view["snapshots"]]
-    return dict(schema="kn.wait_object_slot.v1", receipt_sha256=view["receipt_sha256"], status=view["status"],
+    report = dict(schema="kn.wait_object_slot.v1", receipt_sha256=view["receipt_sha256"], status=view["status"],
                 slot=slot, selector=view["selectors"][slot], issuer=view["issuer"], mode=view["mode"],
                 wait_status=wait["status"] if wait else None, selected_by_wait=selected, effect=effect,
                 comparisons=comparisons, observations=observations,
@@ -292,6 +322,9 @@ def slot_report(raw, rows, view, slot):
                 alias_conflicts=[c for c in view["alias_conflicts"] if slot in c["slots"]],
                 journal_complete=view["journal_complete"], committed_lines=view["committed_lines"],
                 missing_sequences=view["missing_sequences"], trailing_bytes=view["trailing_bytes"], sources=sources)
+    if "collection" in view:
+        report["collection"] = view["collection"]
+    return report
 
 
 def issuing_thread(plan):
@@ -324,6 +357,9 @@ def replay(raw, pin, slot, rows, missing, total, tail):
         for _ in range(p["samples"]):
             row, line = take("snapshot")
             samples.append(snapshot(row, line, "sample" if passive else "before", slots, admissions))
+            if p["schema"] == COLLECT:
+                check(all(obj is None or obj["granted_access"] in (None, 1) for obj in row["objects"]),
+                      "collection exceeds query-only access")
         if not passive:
             ready = (all(s["status"] == "observed" and s["can_wait"] for s in samples[0]["slots"]) and
                      all(pair["relation"] == "distinct" for pair in comparisons))
@@ -378,6 +414,12 @@ def replay(raw, pin, slot, rows, missing, total, tail):
                 mode=p["mode"], selectors=slots, admissions=admissions, comparisons=comparisons, snapshots=samples,
                 wait=wait, observed_changes=[change for change in transitions if change["slot"] not in disputed],
                 property_conflicts=conflicts, alias_conflicts=aliases, close_win32=closing)
+    if p["schema"] == COLLECT:
+        # Count all attempts in the contiguous prefix, including failed PSS
+        # calls. A torn journal cannot establish the total cost or cleanup.
+        view["collection"] = dict(p["collection"], recorded_snapshot_attempts=len(samples),
+                                  recorded_observations=len(slots) * len(samples), totals_confirmed=ended,
+                                  close_win32=closing)
     return view if slot is None else slot_report(raw, rows, view, slot)
 
 
@@ -398,9 +440,13 @@ def investigate(raw, pin, slot, budget, proposal_stream=None):
         proposal = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
         proposal_hash = sha(data)
     report, proposed = plan_investigation(pin, plan, issuing_thread(plan), slot, committed, budget, proposal, proposal_hash)
+    if plan["schema"] == COLLECT:
+        report["collection"] = plan["collection"]
     if committed > budget:
         return plan_followup(report, (), MAX_LINES, LIMIT)
     view = replay(raw, pin, None, *journal)
+    if "collection" in view:
+        report["collection"] = view["collection"]
     finish_investigation(report, proposed, plan, slot_report(raw, rows, view, slot), view["wait"])
     candidates = wait_candidates(view, slot, report["coverage"]["planned_snapshots"])
     return plan_followup(report, candidates, MAX_LINES, LIMIT)

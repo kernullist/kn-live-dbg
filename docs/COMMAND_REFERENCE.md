@@ -7,13 +7,12 @@ command definitions in the local and remote consoles.
 
 ## Restricted one-shot launches
 
-On current `main`, put `--mode offline` or `--mode observe` first. Each
-invocation runs one operation and exits before controller startup. Use
-`--mode offline --help` or `--mode observe --help` to list the operations
-available in that mode. Both accept `--capabilities` for the compiled
-inventory. That inventory describes the binary across all launch paths.
+On current `main`, put `--mode offline`, `--mode observe` or `--mode collect`
+first. Each invocation runs one operation and exits before controller startup.
+Use `--mode <mode> --help` for that mode's operation list. All three accept
+`--capabilities` for the compiled inventory across all launch paths.
 
-Both modes can query one saved `kn.execution_trace.v1` file or a native
+The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
 `kn.etl_profile.v1` through `v8` CPU profile page. Redirect a
 readable regular file on a fixed local volume to standard input. For example,
 in **cmd.exe**, using a saved trace named `saved trace.kntrace` in the working
@@ -69,9 +68,80 @@ the launch policy. The command exits 1 if it cannot confirm the expected bytes.
 
 A denied operation exits 5 with `blocked_by_policy`. Invalid selector syntax
 exits 2. A misplaced or repeated selector fails before other launch options
-can run. Controller sessions, capture, evidence-store writes, MCP and remote
-connections all require a separate launch. `collect` and `lab` are reserved
-and currently return `mode_unavailable`.
+can run. Controller sessions, evidence-store writes, MCP and remote connections
+require a separate launch. The reserved `lab` selector returns `mode_unavailable`.
+
+### Collect approved event and semaphore samples
+
+`--mode collect` allows one passive capture on current `main`. The parent
+chooses the handles and authorizes the cost of the complete request. Use
+the following arguments in order after `KnLiveDbg.exe`.
+
+```text
+--mode collect --wait-objects sample <samples> <spacing-ms> --allow-capture --max-observations <budget> <selectors>
+```
+
+* Choose 1–8 samples, 0–5000 ms between samples and 1–16 selectors.
+  Each selector is `--inherited-event <handle>` or
+  `--inherited-semaphore <handle>`. Supply distinct decimal child handle
+  values. Use an explicit inheritance list and grant exactly query-state
+  access (1). The child checks the type, rights and inheritance flag before
+  sampling. It disallows standard handles, names and active waits.
+* Set a budget of 1–128 observations. The command refuses the entire request
+  if samples multiplied by selectors exceeds it. Two handles to one object
+  each cost one observation per sample. Missing rows and failed snapshots
+  count too. The limit covers selected observations. Windows snapshots the
+  collector's own handle table, which can include other handles. Only
+  selected rows enter the journal. Retained handles may delay object deletion.
+* Use a local pipe for live JSONL records. For disk output use a new empty,
+  writable file with one link and offset zero. The collector buffers the
+  journal and rechecks the destination after cleanup. Keep it private.
+  Exit 0 indicates a completed capture, 1 an incomplete capture or setup
+  failure, 3 an output failure and 5 a policy refusal. Treat a missing or
+  broken journal as incomplete even if the process has exited.
+
+This Windows Python example creates its own unnamed event. Save it as
+`sample_event.py` in a private working directory and run
+`python sample_event.py <path-to-KnLiveDbg.exe>` once there.
+
+```python
+import ctypes as c
+from ctypes import wintypes as w
+import hashlib
+import os
+import subprocess
+import sys
+
+k = c.WinDLL("kernel32", use_last_error=True)
+k.CreateEventExW.argtypes = [w.LPVOID, w.LPCWSTR, w.DWORD, w.DWORD]
+k.CreateEventExW.restype = w.HANDLE
+k.CloseHandle.argtypes = [w.HANDLE]
+h = k.CreateEventExW(None, None, 2, 1)  # initially signaled, query state only
+if not h:
+    raise c.WinError(c.get_last_error())
+try:
+    os.set_handle_inheritable(h, True)
+    start = subprocess.STARTUPINFO()
+    start.lpAttributeList = {"handle_list": [h]}
+    with open("event.jsonl", "xb") as out:
+        result = subprocess.run([sys.argv[1], "--mode", "collect", "--wait-objects",
+                                 "sample", "2", "100", "--allow-capture",
+                                 "--max-observations", "2", "--inherited-event", str(h)],
+                                stdin=subprocess.DEVNULL, stdout=out, startupinfo=start,
+                                close_fds=True, timeout=15)
+finally:
+    k.CloseHandle(h)
+result.check_returncode()
+with open("event.jsonl", "rb") as journal:
+    print(hashlib.sha256(journal.read()).hexdigest())
+```
+
+Run `python <repo>/tools/replay-wait-objects.py event.jsonl --sha256 <printed-digest> --slot 0`
+to check the saved slot. The `collection` field reports the approved budget,
+recorded attempts and duplicate close results. If a line is missing, only
+the contiguous prefix contributes to those counts and `totals_confirmed`
+stays false. [Check a claim about the recorded state](#verify-event-and-semaphore-claims)
+or [review the validation limits](VALIDATION.md#restricted-event-and-semaphore-collection).
 
 ## Check claims against private package counts
 
@@ -3395,6 +3465,10 @@ named WCT sighting compares with the surrounding samples. The same owner
 on both sides can release and reacquire between samples. [Windows validation](VALIDATION.md#mutex-ownership-changes-on-windows)
 
 ### Observe events and semaphore counts
+
+For a restricted launch with an explicit budget, use
+[collect mode](#collect-approved-event-and-semaphore-samples). The following
+commands run outside the restricted launch modes.
 
 On current main, `--wait-objects sample <samples 1..8> <spacing-ms 0..5000>`
 reads the selected objects without consuming a signal or a semaphore permit.

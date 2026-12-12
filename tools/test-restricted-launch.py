@@ -43,12 +43,12 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
         mark.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
         mark.restype = ctypes.c_int
 
-        for mode in ("offline", "observe"):
+        for mode in ("offline", "observe", "collect"):
             start = ["--mode", mode]
             saved.touch(exist_ok=False)
             # No list of recognized filenames can cover every rejected or
             # future command. Test both a recognized and an opaque grammar.
-            for channel, argv, code in (
+            diagnostics = [
                 ("stdout", [*start, "--offline", "!kmon", "trace", trace], 5),
                 ("stdout", [*start, "--offline", "!diff", trace, trace, "/summary", "/json"], 5),
                 ("stdout", [*start, "trace", trace], 5),
@@ -58,7 +58,10 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
                 ("stdout", [*start, "trace", "-", *start], 2),
                 ("stderr", [*start, "trace", "-", "/unknown", trace], 2),
                 ("stderr", [*start, "trace", "-", "/v8", pin, "/unknown", trace], 2),
-            ):
+            ]
+            for channel, argv, code in diagnostics:
+                if mode == "collect" and channel == "stderr":
+                    channel, code = "stdout", 5  # trace is outside this mode
                 message = getattr(execute(argv, code), channel)
                 assert message and b"saved trace.kntrace" not in message
                 for destination in (alias, saved):
@@ -69,9 +72,10 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
 
             menu = json.loads(execute([*start, "--help"], 0).stdout)
             cases = [(["--help"], trace, menu, 3),
-                     (["--capabilities"], trace, legacy_caps, 3),
-                     (["trace", "-", "/limit", "2"], trace, legacy_page, 2),
-                     (["trace", "-", "/v8", pin], profile, v8_page, 2)]
+                     (["--capabilities"], trace, legacy_caps, 3)]
+            if mode != "collect":
+                cases.extend([(["trace", "-", "/limit", "2"], trace, legacy_page, 2),
+                              (["trace", "-", "/v8", pin], profile, v8_page, 2)])
             if mode == "observe":
                 cases.append((["--capabilities", "--probe", "--allow-residency"], trace, None, 3))
             for tail, input_file, expected, blocked in cases:
@@ -109,6 +113,8 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
                 else:
                     assert result == expected
                 saved.unlink()
+            if mode == "collect":
+                continue
             for tail in (["trace", "-"], ["trace", "-", "/v8", pin]):
                 corrupt = work / "unavailable"
                 corrupt.write_bytes(b"{}")
@@ -118,6 +124,15 @@ def check_outputs(exe, root, trace, legacy_page, legacy_caps):
                 saved.unlink()
         assert trace.read_bytes() == original and hashlib.sha256(profile.read_bytes()).hexdigest() == pin
     return checks
+
+
+def check_listener(listener):
+    try:
+        connection, _ = listener.accept()
+    except BlockingIOError:
+        return
+    connection.close()
+    raise AssertionError("restricted command contacted the remote endpoint")
 
 
 def main():
@@ -160,6 +175,7 @@ def main():
         launch = next(c for c in legacy_caps["capabilities"]
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
+        assert "collect_only_approved_inherited_wait_samples" in launch["limits"]
         legacy_page = call(["--offline", "!kmon", "trace", str(trace), "/limit", "2"])
         output_checks = check_outputs(exe, root, trace, legacy_page, legacy_caps)
         checks += output_checks
@@ -177,10 +193,13 @@ def main():
             listener.listen(1)
             listener.setblocking(False)
             address = f"127.0.0.1:{listener.getsockname()[1]}"
-            for mode in ("offline", "observe"):
+            for mode in ("offline", "observe", "collect"):
                 prefix = ["--mode", mode]
                 menu = call([*prefix, "--help"])
                 expected = allowed + ([" ".join(probe_args)] if mode == "observe" else [])
+                if mode == "collect":
+                    expected = ["--help", "--capabilities", "--wait-objects sample <samples> <spacing-ms> --allow-capture "
+                                "--max-observations <count> (--inherited-event|--inherited-semaphore <handle>)..."]
                 assert menu["status"] == "ready" and menu["mode"] == mode and menu["allowed_operations"] == expected
                 assert call([*prefix, "--capabilities"]) == legacy_caps
                 denied(prefix, mode, 2)
@@ -215,6 +234,13 @@ def main():
                     denied([*prefix, *operation], mode)
                 assert not (root / "denied-store").exists()
                 assert not (root / "denied-index").exists()
+                if mode == "collect":
+                    denied([*prefix, *probe_args], mode)
+                    denied([*prefix, "trace", "-"], mode)
+                    check_listener(listener)
+                    continue
+                denied([*prefix, "--wait-objects", "sample", "1", "0", "--allow-capture",
+                        "--max-observations", "1", "--inherited-event", "4"], mode)
                 with trace.open("rb") as stream:
                     stream.seek(7)
                     first = call([*prefix, "trace", "-", "/limit", "2"], source=stream)
@@ -226,13 +252,7 @@ def main():
                     assert not second["execution_independently_verified"] and stream.tell() == 7
                     mismatch = call([*prefix, "trace", "-", "/limit", "1", "/cursor", first["next_cursor"]], 1, stream)
                     assert mismatch["status"] == "unavailable" and "cursor" in mismatch["error"]
-                try:
-                    connection, _ = listener.accept()
-                except BlockingIOError:
-                    pass
-                else:
-                    connection.close()
-                    raise AssertionError("restricted command contacted the remote endpoint")
+                check_listener(listener)
 
         denied(["--mode", "offline", *probe_args], "offline")
         denied(["--mode", "observe", *probe_args, "extra"], "observe")
@@ -241,7 +261,7 @@ def main():
         denied(["--capabilities", "--mode=observe"], None, 2)
         denied(["--self-test", "connect-argv", "--Mode", "offline"], None, 2)
         denied(["--mode"], None, 2)
-        for value in ("collect", "lab", "", "PRIVATE-SENTINEL"):
+        for value in ("lab", "", "PRIVATE-SENTINEL"):
             denied(["--mode", value, "--capabilities"], None)
 
         report = call(["--MODE", "Observe", *probe_args])

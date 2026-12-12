@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 
@@ -114,13 +115,13 @@ class WaitObjects(unittest.TestCase):
         self.assertTrue(release(handle, amount, ctypes.byref(previous)))
         return previous.value
 
-    def run_capture(self, args, *, code=0, passed=(), on_record=None, save=None):
+    def run_capture(self, args, *, code=0, passed=(), on_record=None, save=None, collect=False):
         start = subprocess.STARTUPINFO()
         for h in passed:
             self.assertTrue(inheritance(h, 1, 1))
         if passed:
             start.lpAttributeList = {"handle_list": list(passed)}
-        command = [str(self.exe), "--wait-objects", *map(str, args)]
+        command = [str(self.exe), *(["--mode", "collect"] if collect else []), "--wait-objects", *map(str, args)]
         with subprocess.Popen(command, startupinfo=start, close_fds=True, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             lines, observed = queue.Queue(), []
@@ -171,6 +172,237 @@ class WaitObjects(unittest.TestCase):
             self.assertEqual((report["receipt_sha256"], report["slot"]), (pin(raw), slot))
             self.assertEqual(report["proposal_sha256"], pin(data) if data is not None else None)
             return report
+
+    def query_copy(self, handle, rights=1):
+        selected = w.HANDLE()
+        self.assertTrue(duplicate(self_process(), handle, self_process(), ctypes.byref(selected), rights, True, 0))
+        return self.owned(selected.value)
+
+    def test_collect_is_passive_and_metered(self):
+        auto, _ = self.make("auto", True, named=False)
+        sem, name = self.make("semaphore", 2, 5)
+        event_handle, first, second = map(self.query_copy, (auto, sem, sem))
+        selection = ["--inherited-event", event_handle, "--inherited-semaphore", first, "--inherited-semaphore", second]
+        bracket = []
+        def on_record(row):
+            if row["kind"] == "snapshot" and not bracket:
+                bracket.append(qpc())
+                self.assertEqual(self.add_permits(sem, 1), 2)
+                bracket.append(qpc())
+
+        started = qpc()
+        raw = self.run_capture(["sample", 2, 600, "--allow-capture", "--max-observations", 6, *selection],
+                               collect=True, passed=[event_handle, first, second], on_record=on_record)
+        finished = qpc()
+        self.assertNotIn(name.encode("utf-16le").hex().encode(), raw)
+        rows = list(map(json.loads, raw.splitlines()))
+        self.assertEqual([r["schema"] for r in rows], ["kn.wait_objects.v2"] * 6)
+        self.assertEqual([r["kind"] for r in rows], ["plan", "handles", "snapshot", "snapshot", "close", "end"])
+        self.assertEqual([r["seq"] for r in rows], list(range(6)))
+        self.assertEqual((rows[-1]["snapshot_attempts"], rows[-1]["observations_attempted"]), (2, 6))
+        self.assertEqual(rows[-2]["close_win32"], [0, 0, 0])
+        self.assertTrue(rows[1]["comparisons"][-1]["same"])
+        self.assertEqual([s["granted_access"] for r in rows[2:4] for s in r["objects"]], [1] * 6)
+        self.assertEqual([r["objects"][1]["state"]["current_count"] for r in rows[2:4]], [2, 3])
+        self.assertTrue(all(r["objects"][0]["state"] == {"manual_reset": False, "signaled": True} for r in rows[2:4]))
+        self.assertLess(int(rows[2]["end_qpc"]), bracket[0])
+        self.assertLess(bracket[1], int(rows[3]["begin_qpc"]))
+        self.assertEqual([single(auto, 0) for _ in range(2)], [0, 258])
+        self.assertEqual(self.permits(sem), 3)
+        view = assess(raw)
+        self.assertEqual(view["status"], "complete")
+        self.assertIsNone(view["wait"])
+        audit = view["collection"]
+        self.assertEqual(audit["observer_effects"], ["handles_may_extend_object_lifetime", "self_snapshot_includes_other_handles"])
+        self.assertEqual((audit["max_observations"], audit["recorded_observations"], audit["totals_confirmed"]), (6, 6, True))
+        self.assertLessEqual(started, int(audit["preflight_begin_qpc"]))
+        self.assertLessEqual(int(audit["preflight_end_qpc"]), int(rows[0]["qpc"]))
+        self.assertLessEqual(int(rows[-1]["qpc"]), finished)
+        self.assertEqual(READ(raw, pin(raw), 1)["collection"], audit)
+        report = self.investigate(raw, 1)
+        self.assertEqual(report["collection"], audit)
+        self.assertEqual(verdicts(report)[CHANGE], "supported")
+        self.assertEqual(self.investigate(raw, 1, packet=proposal(report, CHANGE))["collection"], audit)
+        limited = self.investigate(raw, 1, "--max-lines", "0", code=1)
+        self.assertEqual(limited["collection"], rows[0]["collection"])
+
+    def test_collect_rejects_unapproved_or_ineligible_requests(self):
+        auto, name = self.make("auto", True)
+        query, sync, broad = (self.query_copy(auto, mask) for mask in (1, 0x100000, 0x100001))
+        key = "--inherited-event"
+        prefix = ["sample", 1, 0, "--allow-capture", "--max-observations"]
+        selector = [key, query]
+        valid = [*prefix, 1, *selector]
+        invalid = [[], valid[:3] + selector, valid[:3] + valid[4:], valid[:4] + selector, valid + ["extra"],
+                   ["any", 0, *selector], ["all", 0, *valid[3:]], ["sample", 9, *valid[2:]], ["sample", 1, 5001, *valid[3:]],
+                   [*prefix, 1, "--event", name], [*prefix, 1, "--semaphore", name],
+                   [*prefix, 2, *selector, *selector], [*prefix, 128, *(selector * 17)],
+                   [*prefix, 1, key, query + 1], [*prefix, 1, key, "0x4"], [*prefix, 1, key, "-1"]]
+        invalid += [[*prefix, budget, *selector] for budget in (0, 129, "1.0", "+1", "1 ", "18446744073709551617")]
+        denied = [(args, "wait_capture_requires_explicit_scope") for args in invalid]
+        denied += [(["sample", 2, *valid[2:]], "capture_budget_exceeded"),
+                   ([*prefix, 1, "--inherited-semaphore", query], "inherited_query_handles_required"),
+                   ([*prefix, 2, *selector, key, broad], "inherited_query_handles_required"),
+                   ([*prefix, 1, key, sync], "inherited_query_handles_required"),
+                   ([*prefix, 1, key, 0x7ffffffc], "inherited_query_handles_required")]
+        for args, reason in denied:
+            with self.subTest(args=args):
+                raw = self.run_capture(args, code=5, collect=True, passed=[query, sync, broad])
+                result = json.loads(raw)
+                self.assertEqual((result["mode"], result["status"], result["reason"]), ("collect", "blocked_by_policy", reason))
+                self.assertNotIn(name.encode(), raw)
+        self.assertEqual(single(auto, 0), 0)
+        self.assertEqual(self.run_capture(valid, code=2, passed=[query]), b"")
+
+    def test_collect_output_and_lifetime(self):
+        sem, _ = self.make("semaphore", 2, 5, named=False)
+        h = self.query_copy(sem)
+        start = subprocess.STARTUPINFO()
+        start.lpAttributeList = {"handle_list": [h]}
+        cmd = [self.exe, "--mode", "collect", "--wait-objects", "sample", "2", "0", "--allow-capture",
+               "--max-observations", "2", "--inherited-semaphore", str(h)]
+        query = ctypes.WinDLL("ntdll").NtQueryObject
+        query.restype = w.LONG
+        query.argtypes = [w.HANDLE, w.ULONG, w.LPVOID, w.ULONG, w.LPVOID]
+
+        def handles():
+            info = (w.ULONG * 14)()
+            self.assertEqual(query(sem, 0, info, ctypes.sizeof(info), None), 0)
+            return info[2]  # PUBLIC_OBJECT_BASIC_INFORMATION.HandleCount
+
+        def launch(sink, code, source=subprocess.DEVNULL, argv=cmd):
+            result = subprocess.run(argv, startupinfo=start, close_fds=True, stdin=source, stdout=sink,
+                                    stderr=subprocess.PIPE, timeout=15)
+            self.assertEqual((result.returncode, result.stderr), (code, b""))
+            self.assertEqual(handles(), 2)
+
+        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+            file = Path(tmp) / "report.jsonl"
+            with file.open("xb") as sink:
+                launch(sink, 0)
+            saved = file.read_bytes()
+            self.assertEqual(assess(saved)["status"], "complete")
+            with file.open("r+b") as sink:
+                launch(sink, 3)
+                launch(sink, 5, argv=cmd + ["--event", "PRIVATE-SENTINEL"])
+            self.assertEqual(file.read_bytes(), saved)
+            with file.open("w+b") as sink:
+                sink.seek(4)
+                launch(sink, 3)
+                sink.seek(0)
+                launch(sink, 3, source=sink)
+                link = file.with_suffix(".link")
+                os.link(file, link)
+                launch(sink, 3)
+                link.unlink()
+            with file.open("rb") as sink:
+                launch(sink, 3)
+            self.assertEqual(file.read_bytes(), b"")
+
+            cmd[6] = "1000"
+            with file.open("r+b", buffering=0) as sink:
+                with subprocess.Popen(cmd, startupinfo=start, close_fds=True, stdin=subprocess.DEVNULL,
+                                      stdout=sink, stderr=subprocess.PIPE) as child:
+                    try:
+                        # Wait for both the inherited and retained handle. Only
+                        # then change the output, after its first admission.
+                        deadline = time.monotonic() + 10
+                        while handles() < 4:
+                            self.assertIsNone(child.poll())
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.005)
+                        sink.write(b"preserve")
+                        self.assertEqual(child.wait(timeout=10), 3)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait()
+            self.assertEqual(file.read_bytes(), b"preserve")
+            self.assertEqual(handles(), 2)
+            with subprocess.Popen(cmd, startupinfo=start, close_fds=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    child.stdout.close()
+                    self.assertEqual(child.wait(timeout=10), 3)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait()
+            self.assertEqual(handles(), 2)
+            self.assertEqual(self.permits(sem), 2)
+
+    def test_collect_budget_boundary(self):
+        sem, _ = self.make("semaphore", 1, 2, named=False)
+        handles = [self.query_copy(sem) for _ in range(16)]
+        args = ["sample", 8, 0, "--allow-capture", "--max-observations", 128]
+        for h in handles:
+            args.extend(["--inherited-semaphore", h])
+        raw = self.run_capture(args, collect=True, passed=handles)
+        self.assertLess(len(raw), 128 * 1024)
+        view = assess(raw)
+        self.assertEqual(view["collection"]["recorded_observations"], 128)
+        self.assertEqual(view["close_win32"], [0] * 16)
+        self.assertEqual(len(view["comparisons"]), 120)
+        self.assertEqual(view["status"], "complete")
+        args[5] = 127
+        self.assertEqual(json.loads(self.run_capture(args, code=5, passed=handles, collect=True))["reason"], "capture_budget_exceeded")
+        self.assertEqual(self.permits(sem), 1)
+
+    def test_collect_incomplete_self_walk(self):
+        # Force the real 4096-call bound with local query handles. Only the
+        # last handle is selected, regardless of the native enumeration order.
+        sem, _ = self.make("semaphore", 2, 3, named=False)
+        copies = [self.query_copy(sem) for _ in range(4100)]
+        raw = self.run_capture(["sample", 1, 0, "--allow-capture", "--max-observations", 1,
+                                "--inherited-semaphore", copies[-1]], collect=True, passed=copies, code=1)
+        snap = json.loads(raw.splitlines()[2])
+        self.assertEqual([snap[k] for k in ("capture_win32", "marker_win32", "walk_win32",
+                                            "marker_free_win32", "snapshot_free_win32")], [0] * 5)
+        self.assertEqual(len(snap["objects"]), 1)
+        view = assess(raw)
+        self.assertEqual(view["status"], "partial")
+        self.assertIsNone(view["snapshots"][0]["slots"][0]["state"])
+        self.assertEqual(view["collection"]["recorded_observations"], 1)
+        self.assertEqual(view["close_win32"], [0])
+        self.assertEqual(self.permits(sem), 2)
+
+    def test_collect_replay_checks_charges_even_on_loss(self):
+        ev, _ = self.make("manual", True, named=False)
+        h = self.query_copy(ev)
+        raw = self.run_capture(["sample", 2, 0, "--allow-capture", "--max-observations", 2, "--inherited-event", h],
+                               collect=True, passed=[h])
+        rows = list(map(json.loads, raw.splitlines()))
+        mutations = [(0, "collection", k, value) for k, value in
+                     (("max_observations", 1), ("max_observations", 129), ("requested_observations", True),
+                      ("query_access", 3), ("allow_capture", 1), ("mode", "observe"),
+                      ("preflight_begin_qpc", rows[-1]["qpc"]), ("preflight_end_qpc", "0"),
+                      ("observer_actions", []), ("observer_effects", []))]
+        mutations += [(1, "schema", "kn.wait_objects.v1"), (0, "mode", "all"), (2, "objects", 0, "granted_access", 0x100001),
+                      (3, "kind", "wait_skipped"), (-1, "snapshot_attempts", 1), (-1, "observations_attempted", 3),
+                      (0, "selectors", 0, dict(type="event", source="named", name_utf16le="4100"))]
+        for *path, key, value in mutations:
+            mutated = copy.deepcopy(rows)
+            node = mutated
+            for step in path:
+                node = node[step]
+            node[key] = value
+            with self.subTest(mutation=(path, key, value)), self.assertRaises(ValueError):
+                assess(encode(mutated))
+        for fragment in [encode(rows[:3]) + b'{"seq"', encode(rows[:3] + rows[4:])]:
+            view = assess(fragment)
+            self.assertEqual(view["status"], "partial")
+            self.assertEqual(view["collection"]["recorded_observations"], 1)
+            self.assertIsNone(view["collection"]["close_win32"])
+            self.assertFalse(view["collection"]["totals_confirmed"])
+        rows[2].update(capture_win32=5, marker_win32=None, walk_win32=None, marker_free_win32=None,
+                       snapshot_free_win32=None, objects=[None])
+        rows[-2]["close_win32"] = [6]
+        view = assess(encode(rows))
+        self.assertEqual(view["status"], "partial")
+        self.assertEqual(view["collection"]["close_win32"], [6])
+        self.assertEqual(view["collection"]["recorded_observations"], 2)
+        self.assertTrue(view["collection"]["totals_confirmed"])
+        self.assertIsNone(view["snapshots"][0]["slots"][0]["state"])
 
     def test_passive_preserves_aliases_event_signals_and_counts(self):
         sem, sn = self.make("semaphore", 3, 7)

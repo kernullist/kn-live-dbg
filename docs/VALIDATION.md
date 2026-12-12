@@ -7,6 +7,60 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Restricted event and semaphore collection
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release x64 user application built with MSVC v143. The executable SHA-256
+was `9d6bd570f350f9330ac5a9323301c52a3c2903de091d4970a4ba0453c85abd93`.
+[The Windows Python example](COMMAND_REFERENCE.md#collect-approved-event-and-semaphore-samples)
+produced two signaled samples and preserved the original file on a second run.
+
+The restricted launch suite checked 282 results, including 133 checks
+of diagnostics and output destinations. The local test listener accepted
+zero connections. The inventory check covered 79 contracts and 261 command
+routes. The wait-object suite passed 25 tests. Its six collection tests
+also passed with the capture code under Clang AddressSanitizer in a
+separate launcher.
+
+* The parent checked the remaining auto-reset signal and semaphore permits
+  after exit. It changed the semaphore only after receiving the first sample.
+  Counter readings placed the change between the recorded intervals.
+* Sixteen handles and eight snapshots charged 128 observations. A budget
+  of 127 refused the same request. With 4,100 inherited test handles and
+  one selector, the bounded walk produced a partial result, one charge,
+  no qualified state and successful cleanup.
+* An existing file, a second link, the input file, a read-only handle and
+  a nonzero position failed output checks. After observing the additional
+  handle held during sampling, the parent changed the empty destination.
+  The child preserved those bytes and returned 3. A disconnected pipe also
+  returned 3. The handle count returned to the parent baseline in both cases.
+
+For a two-slot, eight-sample journal, all 2,048 subsets retaining the plan
+reported the expected contiguous counts and close evidence. The reader
+rejected 161 deletions of required fields or changes of schema. Eighty
+comparisons against the reader at `9162b58` gave byte-identical results
+on complete and partial v1 input. The restored-journal suite passed 14
+tests, including approval and recovery of the recorded collection totals.
+The public-content suite passed 100 tests.
+
+To repeat the application checks, use Python 3.12 on Windows, the user
+executable and the compiled `tools/io-wait-state-oracle.cs` helper.
+
+```powershell
+python -B tools/test-restricted-launch.py --exe $exe
+python -B tools/test-source-capabilities.py --exe $exe
+python -B tools/test-wait-objects.py --exe $exe --oracle $oracle
+python -B tools/test-journal-followup.py --exe $exe
+python -B tools/test-public-content.py
+```
+
+These tests used local objects owned by the fixtures. The checks cover
+the child process and its selected journal rows. Unselected handles can
+appear inside its Windows snapshot. The final file check cannot prevent
+a concurrent change between that check and the write. Parent identity,
+downstream handling of pipe data, kernel collection and other Windows
+builds remain outside this validation.
+
 ## Restored journal claim checks
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran Python 3.12.10
