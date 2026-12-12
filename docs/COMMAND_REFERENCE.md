@@ -4213,6 +4213,50 @@ indicates partial coverage, a point outside the supported intervals or a
 digest mismatch. Exit 2 covers invalid inputs and I/O errors. Give each
 source path, pin and graph option once.
 
+### Measure shared and recursive lock waits
+
+Use `tools/measure-lock-waits.py` on Windows x64 to run a private workload
+in a new child process. Its threads share one slim reader/writer (SRW)
+lock and one unnamed mutex. No target selector is required. Keep the
+journal and report private. Record each run in a new local file.
+
+| Scenario | What to check |
+| --- | --- |
+| `shared` | Two readers hold the lock together. A writer waits for both, then for the remaining reader. A later reader waits for that writer. |
+| `recursive` | The mutex owner acquires twice. The waiter still observes contention after the first release. |
+| `cycle` | A reader waits for the writer's mutex while the writer waits for exclusive access. |
+| `fan-in` | Two readers wait for the same mutex. Their two potential cycles share the writer. |
+| `serial` | The first mutex wait times out before the reverse wait begins. |
+
+```powershell
+$tool = 'tools/measure-lock-waits.py'
+$folder = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+$file = Join-Path $folder 'readers.jsonl'
+$receipt = python -I -B $tool capture --scenario fan-in --output $file | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Review the capture and its coverage' }
+$replay = @('-I', '-B', $tool, 'replay', '--journal', $file, '--sha256', $receipt.journal_sha256)
+$graph = python @replay | ConvertFrom-Json
+$graph.cycles | Select-Object actors, valid_qpc, lower_bound_ticks
+$tick = $graph.cycles | ForEach-Object { [long]$_.valid_qpc[0] } | Sort-Object -Descending | Select-Object -First 1
+$focus = python @replay --at-qpc $tick | ConvertFrom-Json
+$focus.point
+python @replay --check-graph $receipt.graph_sha256
+```
+
+Replay reads the original bytes offline. The receipt's graph hash covers
+the full report without a point selection. For a point-specific check
+use the SHA-256 of Python's exact output including the final LF for that
+same tick. The check returns a receipt. `matched` tests byte identity.
+Read `status` separately for coverage. Each `valid_qpc` interval includes
+its first tick and excludes its end. Follow `blocking_owner_ids` to the
+owner mode and recursion depth at the selected tick.
+
+Exit 0 indicates evaluated evidence and a matching digest when requested.
+Exit 1 indicates partial evidence, an unsupported tick or a digest
+mismatch. Exit 2 covers invalid records, recorder failure and I/O errors.
+A potential cycle measures overlapping calls. The two-second mutex waits
+let these workloads finish. [How the graph is derived](ARCHITECTURE.md#shared-and-recursive-lock-intervals)
+
 ### Measure simultaneous scheduler waits
 
 Use an original Windows kernel ETL to find when two selected threads were

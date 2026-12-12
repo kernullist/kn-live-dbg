@@ -7,6 +7,42 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Shared readers and recursive mutexes on Windows
+
+On 2026-12-13 KST the development recorder and graph reader ran on
+Windows x64 with Python 3.12.10. The [five workloads](COMMAND_REFERENCE.md#measure-shared-and-recursive-lock-waits)
+use only locks initialized inside the test process. The second command
+builds the [independent reader](../tools/io-wait-state-oracle.cs) in a
+temporary directory with the x64 .NET Framework compiler.
+
+```powershell
+python -I -B tools/test-lock-waits.py
+python -I -B tools/test-lock-waits.py --managed
+```
+
+| Workload | Observed ownership and waits | Potential cycles |
+| --- | --- | ---: |
+| Shared | Two simultaneous readers, one remaining reader, then one exclusive owner with a waiting reader | 0 |
+| Recursive | The other thread stayed in the same wait while the mutex depth went from two to one | 0 |
+| Cycle | One reader waited on the writer's mutex and timed out | 1 |
+| Serial | The reader timed out before the writer began waiting | 0 |
+| Fan-in | Both readers waited on the writer's mutex during the same writer wait | 2 with a common interval |
+
+All 12 CLI and recorder tests passed. A separate managed check took
+five readings in each of 17 intervals bracketed by the native sampler.
+All 85 readings matched both generations and reported Waiting. The
+recorder's final probes acquired both locks without blocking. Three
+additional runs per workload reproduced the counts. An independent
+calculation checked 210 ticks around edge boundaries. Changing a native
+state, owner or client ID field invalidated all 117 altered projections.
+
+A review found that the last depth-one interval initially omitted the
+second acquisition from its evidence. The reader now cites all four
+transitions. A forced deadline stopped the child without publishing a
+journal. A competing output file survived publication. These results
+do not establish continuous blocking, permanent deadlock or behavior
+in another process. No kernel trace or driver change was involved.
+
 ## Replaying directory waits and packet returns
 
 On 2026-12-13 KST, development main was checked on Windows x64 using the

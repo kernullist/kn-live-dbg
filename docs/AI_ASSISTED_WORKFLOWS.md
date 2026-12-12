@@ -503,6 +503,12 @@ edge IDs. Check each edge against its source records. A return before
 the other call began can establish order. Missing samples can leave the
 order unresolved. A potential cycle alone cannot establish deadlock.
 
+For [shared or recursive lock waits](COMMAND_REFERENCE.md#measure-shared-and-recursive-lock-waits),
+cite each wait's mode, incompatible owners and overlap in QPC ticks.
+One reader can leave while another still blocks the writer. A recursive
+owner can release once and retain the mutex. Check the attempt's return
+and the final control probes before describing a persistent cycle.
+
 For a process wait captured with cooperating mutex owners, [check the
 participant journals](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals).
 A direct path needs the expected mutex and peer inside the recorded

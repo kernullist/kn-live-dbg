@@ -2918,6 +2918,49 @@ alone leaves this unresolved. An incomplete tail can preserve a prior
 closed attempt. Neither the presence nor the absence of a cycle settles
 deadlock. [Replay and serial control](COMMAND_REFERENCE.md#replay-mutex-ownership-and-wait-cycles)
 
+### Shared and recursive lock intervals
+
+The [lock recorder](../tools/lock_wait_capture.py) creates a private
+SRW lock and unnamed mutex. The parent verifies the child process
+generation and a fresh run ID before publishing the journal. The child
+records the Windows boot, counter frequency and initialized lock
+instances. It retains a handle for each participating thread and checks
+the thread ID and creation time against the participant's own reading.
+The raw records are local evidence. Their hashes identify the bytes
+and do not authenticate the producer.
+
+Each attempt begins with a nonblocking Windows call. A successful
+shared acquisition can coexist with other readers. Another successful
+mutex acquisition by its current owner increases the recursion depth.
+A denied try precedes each blocking call. During contention the
+coordinator checks the target thread's state and handle liveness.
+Only observed Waiting samples authorize the planned releases. The
+coordinator joins the threads, checks their termination and attempts
+both locks without blocking. An abandoned mutex fails the final probe.
+The parent bounds child execution to 35 seconds.
+
+The [reader](../tools/lock_wait_graph.py) rebuilds ownership from
+successful calls. It splits each `owned_by` interval at depth changes
+and cites the preceding acquisition and release history. A
+`waits_for` edge needs a denied try and at least two Waiting samples
+inside one call with the same incompatible owners. A different owner
+set or a non-waiting sample breaks the sequence. The supported interval
+starts one tick after the first sample ends and stops one tick before
+the last sample begins. Edges include the timeout and cancellation
+semantics. The event order in the file is dispatch order. QPC readings
+bound each call independently.
+
+Each traversal follows a wait edge to one of its incompatible owners.
+A closed path with a positive intersection yields a
+`potential_wait_cycle`. Two paths may share the same waiting writer.
+The requested workload is checked after path construction. A wrong
+workload label cannot create or erase a path. Each evidence ID resolves
+to a line, byte range and SHA-256 in `source_records`. Missing teardown
+evidence withholds the edges. Graphs and journals are each limited to
+512 KiB. The scope is one run with up to three threads. Samples cannot
+establish uninterrupted kernel blocking or decide deadlock.
+[Capture and replay](COMMAND_REFERENCE.md#measure-shared-and-recursive-lock-waits)
+
 ### Simultaneous scheduler waits
 
 The original ETL provides the Waiting-to-Ready interval for each selected
