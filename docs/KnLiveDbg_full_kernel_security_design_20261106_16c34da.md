@@ -1241,6 +1241,10 @@ raw `!kmon iotrace`는 publication-before-entry와 unload 안전 계약이 해�
 
 영속 operation journal에는 요청 hash, principal, target generation, 승인 범위, admitted/dispatched/engine-returned/effect-verified 시각을 남긴다. 재연결 시 같은 operation의 상태를 조회할 수 있어야 한다. `unknown_outcome`은 자동 재실행의 근거가 아니다. 안전한 재시도는 명령별 idempotency contract가 있을 때만 허용하고, kernel mutation에 대한 보편적인 exactly-once 또는 rollback을 약속하지 않는다.
 
+2026-12-12(KST) 현재 개발판에서 [로컬 lab 대기](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)는 부모가 새로 만든 이름 없는 이벤트와 세마포어에 한해 이 절차를 구현했다. 준비 단계에서 Windows 사용자와 저장소, 실행 파일, 객체별 초기 상태, 대기 조건과 사후 확인 범위를 요청 해시에 묶는다. 별도 승인을 받은 프로세스 하나만 같은 작업 ID를 선점한다. 부모와 자식의 PID·생성 시각, 승인 전 제안 원문, 실행 결과 원문과 부모의 독립 확인 결과를 순서대로 보존한다. 사후 확인 과정에서 남은 신호나 허가 수를 소모할 수 있다.
+
+같은 사용자로 다시 접속해 작업 ID를 조회하면 마지막으로 확인된 단계를 복구한다. 승인 전달 전의 `dispatched`만 남았다면 `unknown_outcome`으로 두고 자동 재실행하지 않는다. 대기 반환이 기록돼도 부모의 확인이 빠졌다면 `effect_unverified`로 남는다. 이 검증은 원격 사용자 간 격리, 커널 변경 작업이나 저장소 롤백까지 보장하지 않는다. [복구 시험과 한계](VALIDATION.md#local-lab-wait-recovery)
+
 ### 19.7. MCP 프로토콜 업데이트
 
 현재 repository는 protocol `2025-06-18`을 명시한다. 공식 `2026-07-28` 사양은 stateless core, MRTR, header routing, authorization 변경과 Tasks extension을 제시한다. 버전별 호환 adapter와 엄격한 negotiation을 설계하고, 오래된 클라이언트를 조용히 다른 의미로 처리하지 않는다. [R19] [E06]

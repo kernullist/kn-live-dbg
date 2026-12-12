@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1")
-PRIVATE_EXTENSIONS = {".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -453,11 +453,14 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.mutex_owner_waits.v1", "kn.mutex_owner_assessment.v1",
                      "kn.mutex_investigation.v1", "kn.mutex_claim_proposal.v1",
                      "kn.wait_object_investigation.v1", "kn.wait_object_claim_proposal.v1",
+                     "kn.lab_wait_store.v1", "kn.lab_wait_checkpoint.v1", "kn.lab_wait_status.v1",
                      "kn.wait_objects.v1", "kn.wait_objects.v2", "kn.wait_objects.v3",
                      "kn.wait_object_assessment.v1", "kn.wait_object_slot.v1", "kn.wait_object_slot_check.v1")
 WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_groups"', '"evaluated_views"', '"round"', '"process_created"',
                      '"slot_action"', '"planned_snapshots"', '"required_observation"', 'kn.wait_object_claim_policy.v1',
                      '"mutex_slot"', '"primary_mutex_waits"', '"preflight_begin_qpc"', '"requested_observations"',
+                     '"store_sha256"', '"journal_base64"', '"probe_results"', '"expected_selection"',
+                     '"approval_sha256"', '"engine_returned"', '"child"', '"role"', '"approval_bytes"',
                      '"observations_attempted"', '"recorded_observations"', '"observer_effects"',
                      '"allow_consume"', '"possible_effects"', '"for_challenge"', '"max_satisfied"', '"decision_line"',
                      '"supporting_facts"', '"next_observation"', '"receiver_created"', '"handler_entry_tick"',
@@ -483,6 +486,10 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("allow_capture", "requested_observations"), ("preflight_begin_qpc", "preflight_end_qpc"),
     ("snapshot_attempts", "observations_attempted"), ("recorded_observations", "totals_confirmed"),
     ("observer_actions", "observer_effects"),
+    ("store_sha256", "principal_sha256"), ("journal_base64", "journal_sha256"),
+    ("probe_results", "probe_win32"), ("expected_selection", "expected_after"),
+    ("role", "objects", "witness"), ("approval_sha256", "parent"), ("child", "image_binding"),
+    ("engine_returned", "effect_verified"), ("approval_bytes", "approval_errno"),
     ("allow_consume", "max_satisfied"), ("challenge", "possible_effects"), ("for_challenge", "status"),
     ("possible_effects", "decision_line"), ("possible_effect", "max_satisfied"),
     ("current_count", "maximum_count"), ("manual_reset", "signaled"), ("native_satisfied_slots", "effects"),

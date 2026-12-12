@@ -7,6 +7,47 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Local lab wait recovery
+
+On 2026-12-12 KST, the development [operation launcher](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and the
+unchanged Release x64 user application from `b4014aa`. Its SHA-256 was
+`63a90d8e5a9a1191282b90bd349f0b653633f2963852d5f7207a2f0a45d986b4`.
+All 11 tests in `tools/test-wait-lab-operation.py` passed. The three
+PowerShell examples ran under Windows PowerShell and PowerShell 7, with
+a fresh shell for recovery. The adjacent wait-object, journal restoration
+and public-content suites passed 31, 15 and 100 tests respectively.
+
+* Two processes reached the same admission boundary before either
+  could reserve it. Only one launched a child. The recorded parent PID
+  matched the winner. A changed generation or initial state stopped dispatch.
+  Wrong approval, another operation's digest and an identical executable
+  copied to another file failed before admission.
+* Stopping the launcher at each of the five boundaries after preparation
+  preserved the last checkpoint. A parent terminated with a live worker
+  left the observed child process handle signaled. Closing the result
+  pipe lost delivery but preserved the verified result. Delaying the
+  reply until worker exit preserved the native skip and the approval
+  write error. Flush failures and a torn reservation prevented reuse.
+* After removing the test executable copy, separate CLI reads tried all
+  64 subsets of six files. Six contiguous histories gave the expected
+  status. The other 58 were unavailable. The reader also rejected
+  individual required-field omissions. Relinking the final probes to
+  native prefixes of four through nine lines never established verification.
+* Independent parent waits checked manual and auto-reset events,
+  semaphore counts, selection order, wait-all timeout and a 16-slot
+  wait. Replaying the original bytes produced the same slot assessment
+  as the standalone reader. Changes to probes and close results prevented
+  verification. A stale head, directory substitution, broader ACLs,
+  hard links and extra data streams prevented pinned or private reads.
+
+This checks one local account and newly created objects only. The tested
+restarts were process restarts. Power loss, hostile storage rollback,
+cross-account or remote authorization, kernel operations and deployment
+readiness remain unverified. Keep an independent head digest. A user
+able to remove the admission record and its successors can erase the
+local evidence of a prior attempt.
+
 ## Confirmed lab waits
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

@@ -2218,6 +2218,44 @@ after intent can hide a real effect. Replay reports the return as
 unobserved until the matching return record is available. Restoration
 uses a complete copy of the same journal and performs no live operation.
 
+The [local lab launcher](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)
+binds an operation ID to the Windows token user SID digest, the directory
+volume and file identity digest, and the directory encryption flag.
+The prepared record fixes the trusted executable by opened path digest,
+file identity, size and SHA-256. It also fixes the ordered initial states,
+one wait, its bounds and the parent's follow-up checks. Preparation
+creates no child. Only a separate invocation with the exact request
+digest can reserve the operation.
+
+* Each operation uses up to six new `.knlab` files of at most 192 KiB
+  each. Each record includes the preceding file's digest, wall time in
+  Unix nanoseconds and a monotonic clock reading. Compare monotonic
+  readings only within the dispatch process, starting at `admitted`.
+  The writer flushes, reopens and checks each record before proceeding.
+  Exclusive creation of the admission file selects one caller. A torn
+  reservation still occupies its name.
+* The launcher holds the approved image and records the parent and child
+  PID and creation time. A kill-on-close job covers both. The worker timer
+  allows the requested wait plus 15 seconds. The `dispatched` checkpoint
+  records the four native lines through the matching offer **before**
+  sending approval. It cannot establish delivery, consent or a wait return.
+* `engine_returned` carries approval write length or error, worker exit
+  code and the original available journal, including the pinned prefix.
+  `effect_checked` records the parent's separate zero-timeout waits on
+  its own objects and both sets of handle close results. Probes stop on
+  timeout or failure, after two successes for events or after the
+  semaphore maximum plus one attempt. They can consume remaining state.
+  Only a complete matching native result, matching probes and successful
+  cleanup establish verification.
+
+Recovery reads a contiguous chain under the same account and private
+directory, checks each digest and recomputes the result. The directory
+and checkpoint ACLs grant access to the owner and SYSTEM. The launcher
+checks the directory's existing encryption setting and requires each
+record to match it. A trusted external head digest can detect changes
+since that observation. The store cannot prevent deletion, replacement
+or rollback by a privileged writer. [Validation scope](VALIDATION.md#local-lab-wait-recovery)
+
 The collector holds one local handle per selected slot. Named opens request
 query access for sampling and additionally request synchronization access for
 a wait. An inherited selector duplicates the explicit child handle with its

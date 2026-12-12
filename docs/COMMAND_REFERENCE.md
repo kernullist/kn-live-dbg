@@ -241,6 +241,81 @@ Run `python <repo>/tools/replay-wait-objects.py lab.jsonl --sha256 <printed-dige
 The example should show approval, selection and consumption, and a final
 count of zero in the slot observations. [Lab validation limits](VALIDATION.md#confirmed-lab-waits)
 
+### Recover a local lab wait operation
+
+Use `tools/wait-lab-operation.py` on Windows to keep the request and
+result across launcher restarts. The launcher creates fresh unnamed
+objects and hands a single child only the handles needed for its wait.
+**Approval includes the parent's zero-timeout checks.** These can reset
+a remaining signal or consume every remaining permit after the child exits.
+Use this workflow only for disposable lab objects.
+
+From the repository root in PowerShell, set `$exe` to the trusted
+development executable's full path and `$pin` to its independently
+verified lowercase SHA-256. Keep the directory, ID, digests and all
+output private. Use a console or pipes for both stdout and stderr.
+Initialize a new directory on a fixed local volume once.
+
+```powershell
+$tool = '.\tools\wait-lab-operation.py'
+$store = Join-Path $env:LOCALAPPDATA ("KnWait-" + [guid]::NewGuid().ToString('N'))
+python -I -B $tool init --store $store
+if ($LASTEXITCODE -ne 0) { throw 'Store unavailable' }
+$plan = python -I -B $tool prepare --store $store --exe $exe --sha256 $pin `
+    --mode any --timeout-ms 0 --object auto:1 --object sem:2:3 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Request unavailable' }
+$id = $plan.scope.operation
+$store
+$plan | ConvertTo-Json -Depth 8
+```
+
+Save `$store`, `$id` and `$plan.request_sha256` separately before
+approval. Review `scope`, `request` and `expected`. Choose `any` or
+`all`, 0–30000 milliseconds and 1–16 ordered `--object` arguments.
+Use `auto:0`, `auto:1`, `manual:0` or `manual:1` for clear or signaled
+events. For `sem:count:maximum`, count runs from zero through maximum,
+and maximum runs from 1 through 16. Here slot 0 should win, leaving
+the semaphore at two until the parent checks it.
+
+Only after approving this exact request, run the following command once.
+
+```powershell
+python -I -B $tool run --store $store --operation $id --exe $exe --approve $plan.request_sha256
+```
+
+After a disconnect, restore `$tool`, `$store` and `$id` in a new shell
+under the same Windows account. Use `status` even when `run` returned
+no output. Save the latest `head_sha256` independently and supply it
+to `status --head` to require that exact checkpoint on later reads.
+If the native offer was recorded, `investigate` replays the available
+original bytes for one zero-based slot.
+
+```powershell
+$status = python -I -B $tool status --store $store --operation $id | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Operation unavailable' }
+$status | ConvertTo-Json -Depth 8
+if ($status.journal_sha256) {
+    python -I -B $tool investigate --store $store --operation $id --head $status.head_sha256 --slot 0
+}
+```
+
+| State | What the record establishes |
+| --- | --- |
+| `prepared` | The request exists. No admission is visible. |
+| `unknown_outcome` | Admission exists. The child may have changed an object. Never retry to recover a result. |
+| `wait_skipped` | The native journal records a skip. Check approval delivery and the original decision. |
+| `effect_unverified` | A wait return exists. The evidence needed to verify its effect is incomplete. |
+| `verification_failed` | The completed wait, expected effect, parent probes or cleanup disagree. |
+| `verified` | The observed selection or timeout, states and cleanup agree. |
+
+Exit 0 means initialization or preparation succeeded, the operation
+verified, or the requested native replay was complete. Exit 1 includes a
+prepared status, other unverified states and partial replay. Exit 2
+covers invalid input, duplicate execution and unavailable evidence.
+Exit 3 indicates an unsuitable output destination or failed result
+delivery. A busy or torn checkpoint can prevent lookup. Retry only the
+read. [Storage and recovery limits](VALIDATION.md#local-lab-wait-recovery)
+
 ## Check claims against private package counts
 
 Choose a private package created with `--offline !kmon redact-image` or

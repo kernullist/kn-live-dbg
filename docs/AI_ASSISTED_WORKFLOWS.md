@@ -373,7 +373,10 @@ A timeout leaves the selected slot unknown. For a
 `lab_wait_approved` separately from the native return. A recorded approval
 cannot establish selection or consumption. Preserve the original prefix
 if journal delivery ended after intent. Never run another wait to fill
-a gap in historical evidence.
+a gap in historical evidence. For a [local lab operation](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation),
+read `status` and pin its latest checkpoint for `investigate`. The
+slot report evaluates the native journal. Check `effect_verified` in
+the operation status for agreement with the parent's separate probes.
 
 ## Check a directory notification result
 

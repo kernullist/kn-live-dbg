@@ -30,6 +30,7 @@
 *.kneventtime.pending-*
 *.knetwdelivery.pending-*
 *.knledger
+*.knlab
 *.knmcpjournal
 *.knmcpjournal.tmp.*
 *.knledger.pending-*
