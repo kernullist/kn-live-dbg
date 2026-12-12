@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
 import mutex_scheduler_evidence as scheduler
 import mutex_wait_evidence as mutex
-from owned_module_benchmark import check, encoded, publish_new, sha, uint
+from owned_module_benchmark import check, decimal, encoded, publish_new, sha, uint
 from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, outputs_safe, write_result
 
 
@@ -146,11 +146,17 @@ def main():
     p.add_argument("--traceprocessor", action=Once, nargs=2, metavar=("CPU_ADAPTER_ZIP", "SHA256"),
                    help="require unique SDK ready and activity coordinates for each included episode")
     p.add_argument("--sdk-batches", action=Once, type=int, help="maximum SDK queries of 128 coordinates each (default 32)")
+    p.add_argument("--memory", action=Once, nargs=2, metavar=("POOL_ADAPTER_ZIP", "SHA256"),
+                   help="match system memory observations in the saved ETL to --phases windows")
+    p.add_argument("--available-below-bytes", action=Once,
+                   help="count sampled available bytes strictly below this positive threshold with --memory")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
-    check(args.phases or (args.at_qpc is None and not args.traceprocessor), "phase options require --phases")
+    check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory), "phase options require --phases")
+    check(args.available_below_bytes is None or (args.memory and decimal(args.available_below_bytes) > 0),
+          "positive byte threshold and --memory required")
     check(args.sdk_batches is None or (args.traceprocessor and 1 <= args.sdk_batches <= 512), "invalid SDK batch limit")
     expected = digest(args.check_report.lower()) if args.check_report is not None else None
     if args.at_qpc is not None:
@@ -191,6 +197,13 @@ def main():
             import etl_traceprocessor
             files.parents(stack, private, parents)
             runtime = etl_traceprocessor.admit(args.traceprocessor, private, files, stack, parents, cpu=True)
+        if args.memory:
+            import etl_traceprocessor
+            files.parents(stack, private, parents)
+            memory_dir = private / "memory"
+            memory_dir.mkdir()
+            files.parents(stack, memory_dir, parents)
+            memory = etl_traceprocessor.admit(args.memory, memory_dir, files, stack, parents, pool=True)
         etl_pin = args.etl_sha256.lower()
         views = [
             measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages, phases=args.phases)
@@ -226,6 +239,11 @@ def main():
             result = scheduler_phases.measure(report, args.at_qpc, runtime, etl, private, files, args.sdk_batches or 32)
             report.update(schema="kn.scheduler_wait_overlap.v2", scheduler_phases=result)
             partial |= result["status"] == "partial"
+            if args.memory:
+                import scheduler_memory
+                sample = scheduler_memory.measure(report, args.available_below_bytes, memory, etl, private, files)
+                report.update(schema="kn.scheduler_wait_overlap.v3", scheduler_memory=sample)
+                partial |= sample["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -235,6 +253,9 @@ def main():
                            status=report["status"], report_sha256=pin, overlapping_waits=len(common))
             if args.phases:
                 receipt["phase_windows"] = len(result["windows"])
+            if args.memory:
+                measured = len(sample["window_samples"]) if sample["unsampled_windows"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v3", sampled_windows=measured)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

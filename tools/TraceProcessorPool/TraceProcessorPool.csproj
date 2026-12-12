@@ -19,6 +19,7 @@
   <ItemGroup>
     <Compile Include="..\TraceProcessorModules.cs" Link="TraceProcessorModules.cs" />
     <Compile Include="PoolWindow.cs" />
+    <Compile Include="SystemMemory.cs" />
     <Compile Include="PoolActorEvents.cs" />
     <Compile Include="TraceProcessorPool.cs" />
     <Reference Include="System" />

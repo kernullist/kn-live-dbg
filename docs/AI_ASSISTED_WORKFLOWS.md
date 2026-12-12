@@ -516,6 +516,14 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [memory during a wait](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits),
+cite the window, both provider rows when present, the SDK snapshot
+rows and the selected threshold in bytes. Give the number of samples
+below that threshold, the denominator and the unsampled window count.
+A null count means the query could not establish coverage. Ask for
+closer sampling and matching page fault or I/O evidence before attributing
+a delay to memory pressure. Keep the report and its fragments private.
+
 For [two recorded threads](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases),
 report the left and right PID/TID, ETL digest, QPC rate and the two episode
 indices at the requested tick. Distinguish time spent Waiting from time

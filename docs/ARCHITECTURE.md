@@ -2998,6 +2998,44 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Memory observations during scheduler waits
+
+The [memory query](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits)
+checks system-wide observations against the same saved ETL, QPC clock
+and logger as the [scheduler windows](#overlapping-scheduler-phases).
+The locked pool adapter reads the
+[TraceProcessor memory utilization table](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.memorytracesourceextensions.usememoryutilizationdata?view=trace-processor-dotnet-1.0)
+and the raw Kernel-Memory event 1 v1 and classic page fault opcode 112
+v3 streams. It keeps the original event counters, the SDK time reference,
+page counts, byte values, loss counters and loaded module list. Ordinals
+for the filtered memory records and the SDK rows start at one. The
+reader limits each list to 512 entries and the ETL to 512 MiB.
+
+An SDK row may have only a relative time. Match it to a strictly ordered
+raw QPC and require a unique conversion within one nanosecond. When the
+SDK retains the counter, require equality too. Verify the 64-bit layouts,
+eight standby priorities and 4 KiB page conversion by comparing zeroed,
+free, standby, modified, modified-no-write, bad and committed bytes.
+The available byte count sums zeroed, free and standby pages. The
+[Windows memory counter definitions](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnumaavailablememorynode)
+explain the distinction between available memory and free pages.
+
+With one provider, each matching row contributes one observation. When
+both are present, require adjacent records from different providers
+within one millisecond and identical values for all 26 page counts.
+This conservative pairing rule prevents counting the same reported
+values twice. An unmatched pair withholds the summary. Both timestamps
+must fall in the same half-open phase window. Retain a null window
+reference for other observations. The per-window and overall summaries
+describe only the samples inside a window. They never fill gaps or
+translate a count of low observations into elapsed time.
+
+The native phase report survives missing or inconsistent memory data.
+If the memory query fails, the number of unsampled windows is unknown.
+If the query succeeds and all samples fall outside the windows, the
+number is known and the byte summary remains null. No result establishes
+sustained memory pressure or a causal link to the selected threads.
+
 ### Overlapping scheduler phases
 
 The [phase query](COMMAND_REFERENCE.md#separate-simultaneous-waiting-and-ready-phases)

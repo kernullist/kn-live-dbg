@@ -7,6 +7,54 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## System memory samples during scheduler waits
+
+On 2026-12-13 KST the Windows x64 development reader replayed the
+[four TaskbarLatency selections](#waiting-and-ready-in-a-recorded-trace).
+The [memory example](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits)
+uses the first selection. The threshold of 23,996,000,000 available
+bytes is a test input chosen to exercise both outcomes.
+
+| Left PID/TID | Right PID/TID | Windows with samples / total | Observations | Below threshold |
+| --- | --- | ---: | ---: | ---: |
+| 10784/8828 | 39424/34248 | 5 / 48 | 16 | 8 |
+| 5092/28072 | 20224/24960 | 0 / 86 | 0 | Unknown |
+| 5800/6656 | 5772/3372 | 8 / 47 | 15 | 7 |
+| 4412/44312 | 10784/25428 | 2 / 11 | 7 | 2 |
+
+The [independent reader](../tools/etl-memory-oracle.cpp) visited
+1,093,447 records, using Windows TDH to resolve the fields of 16
+manifest records by name and reading 16 classic payloads directly.
+All 26 page counts agreed in each pair. The [regression](../tools/test-scheduler-memory.py)
+checked the resulting observations against the raw timestamps, source
+logger and SDK rows. All eight replays, with and without the CPU adapter,
+agreed on the memory results. In the first selection, observed available
+memory ranged from 23,978,119,168 to 23,996,325,888 bytes. The second
+selection returned partial coverage and no byte summary.
+
+SimpleAllocator supplied an independent trace with no memory rows.
+A prior pool adapter lacking the memory query returned an unknown
+window count. The checks also covered 10,428 clock conversions, 576
+single-field changes, 128 truncated inputs and 12 byte-identical v1
+and v2 scheduler replays. These are system-wide samples on development
+main. No live memory collection, sustained pressure, individual thread
+memory usage, cause of delay or v0.0.36 support was established.
+
+To repeat the regression, use an x64 Visual Studio developer PowerShell
+at the repository root. Keep the paths from the memory example and set
+`$allocator` to the original SimpleAllocator-dotnet6.etl. The
+[trace inventory](../tools/test-etl-platform.py) gives the two sources
+and their expected hashes. The test checks both hashes before replay.
+
+```powershell
+$testDir = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$oracle = Join-Path $testDir 'memory-oracle.exe'
+$object = Join-Path $testDir 'memory-oracle.obj'
+cl.exe /nologo /EHsc /std:c++17 /O2 /W4 /WX /DNOMINMAX /DUNICODE /D_UNICODE tools\etl-memory-oracle.cpp "/Fo$object" "/Fe$oracle"
+if ($LASTEXITCODE -ne 0) { throw 'Memory oracle build failed' }
+python -I -B tools/test-scheduler-memory.py --exe $reader --etl $trace --empty $allocator --oracle $oracle --memory $memoryAdapter --cpu $cpuAdapter
+```
+
 ## Waiting and Ready in a recorded trace
 
 On 2026-12-13 KST the development reader on Windows x64 replayed four

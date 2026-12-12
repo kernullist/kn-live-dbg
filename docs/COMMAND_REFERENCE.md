@@ -4411,6 +4411,56 @@ Keep the report and receipts private.
 [Interval rules](ARCHITECTURE.md#overlapping-scheduler-phases) ·
 [Measured examples](VALIDATION.md#waiting-and-ready-in-a-recorded-trace)
 
+### Check system memory during scheduler waits
+
+Use the original TaskbarLatency trace, reader and CPU adapter from
+[the phase example](#separate-simultaneous-waiting-and-ready-phases).
+Build the [memory adapter](../tools/TraceProcessorPool/TraceProcessorPool.csproj)
+with `msbuild tools/TraceProcessorPool/TraceProcessorPool.csproj /restore /t:PackageAdapter /p:Configuration=Release /p:RestoreLockedMode=true`
+in a Visual Studio developer shell. Set `$memoryAdapter` to the full
+path of the resulting `.build/traceprocessor-pool/TraceProcessorPool.zip`.
+Use the verified archives and executables from the same development build.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$memoryPin = (Get-FileHash -LiteralPath $memoryAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'memory.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '10784', '8828', '--right', '39424', '34248', '--phases',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--memory', $memoryAdapter, $memoryPin,
+               '--available-below-bytes', '23996000000')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Inspect the trace, reader and any partial report' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$report.scheduler_memory.sampled_totals
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+The example uses 23,996,000,000 bytes to exercise both sides of the
+comparison. Eight of 16 observations fell strictly below this test
+value. Choose a threshold appropriate to the workload or omit
+`--available-below-bytes` for the minimum, maximum, first and last
+available, modified and committed byte counts. The CPU comparison is
+optional. The memory query requires `--phases`.
+
+In the v3 report, follow `scheduler_memory.window_samples[].phase_window`
+to the zero-based scheduler window. The corresponding samples in
+`memory_query.correspondence.samples` cite the original memory records
+and SDK table rows. With `--at-qpc`, check the selected window for
+samples. A value elsewhere in that window does not establish the
+memory state at the exact tick.
+
+Exit 1 indicates partial coverage or a digest mismatch. Check
+`scheduler_memory.scope_gaps` for missing data, a failed adapter or
+a selected window without a sample. Exit 2 indicates invalid arguments
+or an output collision. Omit the memory options to keep the v2 phase
+format. Keep both the report and the receipt private.
+[Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
+[Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

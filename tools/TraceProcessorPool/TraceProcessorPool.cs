@@ -186,6 +186,11 @@ internal static class TraceProcessorPool
 
     private static int Main(string[] args)
     {
+        if (args.Length == 3 && args[2] == "--system-memory")
+        {
+            try { return SystemMemory.Run(args[0], args[1]); }
+            catch (Exception error) { Console.Error.WriteLine(error.GetType().FullName); return 1; }
+        }
         Guid activity;
         int steadyMs, followupMs, groupIndex = 0;
         if ((args.Length != 5 && args.Length != 6) || !Guid.TryParseExact(args[2], "D", out activity) || activity == Guid.Empty ||
