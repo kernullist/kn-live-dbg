@@ -18,6 +18,7 @@ import zipfile
 
 import etl_handoff as study
 import etl_handoff_markers as marker_rows
+import etl_handoff_residency_checks as residency_checks
 import etl_handoff_scheduling as dispatch
 import etl_handoff_scheduling_checks as dispatch_checks
 import etl_handoff_timer_checks as timer_checks
@@ -315,6 +316,11 @@ def join_controls(report):
 
 
 def archive_controls(args, folder, replay, report):
+    combined = "scheduling_summary" in report and "timer_path_summary" in report
+    if not combined:
+        dest = folder/"insufficient.json"
+        assert invoke([*replay, "--timer-residency", "--output", dest], 2) is None and not dest.exists()
+
     def repack(target, mutate):
         with zipfile.ZipFile(args.package) as archive:
             parts = {name: archive.read(name) for name in archive.namelist()}
@@ -339,6 +345,8 @@ def archive_controls(args, folder, replay, report):
     assert result["measured_pairs"] == report["planned_pairs"]-1 and result["unavailable_pairs"] == 1
     assert result["observations"][0]["reason"] == "not_located" and result["observations"][1]["measurement"] is not None
     assert result["pairs"][0]["candidate_minus_baseline_ns"] is None
+    if combined:
+        residency_checks.gaps(limited, folder/"join-missing.json", invoke, pin, report["planned_pairs"], None)
     if "join_path_summary" in report:
         assert result["pairs"][0]["join_path_change_ns"] is None
         summary = result["join_path_summary"]
@@ -360,6 +368,8 @@ def archive_controls(args, folder, replay, report):
         assert partial["measured_pairs"] == report["planned_pairs"] == partial["timer_path_pairs"]+1
         assert changed["observations"][0]["measurement"]["timer_path"] == dict(status="unqualified", reason="invalid_timer_probe_sequence")
         assert changed["pairs"][0]["timer_path_change_ns"] is None and changed["changes"] == report["changes"]
+        if combined:
+            residency_checks.gaps(flags, folder/"join-no-signal.json", invoke, pin, report["planned_pairs"], "timer_unqualified")
         assert invoke([*flags, "--check-report", pin(destination)], 1) == dict(partial, status="matched")
     assert invoke([*limited, "--check-report", receipt["report_sha256"]], 1)["status"] == "matched"
     if args.check_marker_report:
@@ -447,6 +457,8 @@ def archive_controls(args, folder, replay, report):
         changed = result["observations"][0]["measurement"]["scheduling"]
         assert changed["caller_join"]["disable_win32"] == 5 and changed["caller_residency"]["status"] == "unavailable"
         assert changed["worker_timer"] == report["observations"][0]["measurement"]["scheduling"]["worker_timer"]
+        if combined:
+            residency_checks.gaps(flags, folder/"join-no-counter.json", invoke, pin, report["planned_pairs"], "scheduling_unqualified")
         assert invoke([*flags, "--check-report", evidence["report_sha256"]], 1)["status"] == "matched"
         if args.check_marker_report:
             corroborated = partial_sdk(flags, "failed-dispatch")
@@ -604,6 +616,12 @@ def main():
         assert WINDOW["AUDIT"]["inspect"]("renamed.bin", args.package.read_bytes()[:100])[0]["rule"] == "private-benchmark-package"
         if args.check_controls:
             semantic_controls(report)
+            if "scheduling_summary" in report and "timer_path_summary" in report:
+                residency_checks.controls(report, study.measure)
+                residency_checks.replay(replay, folder, invoke, pin, WINDOW["private"], report)
+                if args.check_marker_report:
+                    residency_checks.replay([*replay, "--traceprocessor", *args.traceprocessor], folder, invoke,
+                                            pin, WINDOW["private"], checked)
             if "timer_path_summary" in report:
                 timer_checks.small_clocks()
                 timer_checks.evidence_controls(report, study.measure)

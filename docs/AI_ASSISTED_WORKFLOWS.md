@@ -509,6 +509,13 @@ One reader can leave while another still blocks the writer. A recursive
 owner can release once and retain the mutex. Check the attempt's return
 and the final control probes before describing a persistent cycle.
 
+For a [caller joining a worker with a pending timer](COMMAND_REFERENCE.md#measure-caller-time-off-cpu-during-a-worker-timer),
+quote the interval for `off_cpu_while_pending`, its pair count and the
+arm order. Check the WCT sightings, timer observations and dispatch
+record in the same recording. Adding the caller's off-CPU time to the
+timer duration counts some of the same time twice. An interval that
+straddles zero leaves the direction unresolved.
+
 For [fixed worker queues](COMMAND_REFERENCE.md#measure-worker-queue-waits),
 identify every eligible worker. A busy second worker may finish its
 own job and take the waiting request. Cite the submission, worker

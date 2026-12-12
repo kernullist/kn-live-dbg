@@ -5328,6 +5328,47 @@ candidate-minus-baseline change in nanoseconds. The plan also accepts
 `--observe-scheduling` to measure the caller's off-CPU time in the same
 run. [Timer bounds and source events](TRACE_IMPORT.md#timer-signal-on-the-callers-join-path)
 
+### Measure caller time off CPU during a worker timer
+
+In an x64 Developer PowerShell at the repository root, use a new
+private directory for each study. Both timer probes and scheduling
+observations must be enabled at registration. Replay reads the original
+ETLs. The reader executable must match the hash in the registered plan.
+
+```powershell
+$out = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /WX /DUNICODE /D_UNICODE "/Fo:$out\recorder.obj" "/Fe:$out\recorder.exe" tools\etl-statement-capture.cpp
+if ($LASTEXITCODE -ne 0) { throw 'Recorder build failed' }
+$tool = 'tools/measure-etl-handoff.py'
+$recorder = Join-Path $out 'recorder.exe'
+$reader = (Get-Item .\x64\Release\KnLiveDbg.exe).FullName
+$rp = (Get-FileHash -LiteralPath $recorder -Algorithm SHA256).Hash
+$ep = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$plan = python -B $tool plan --observe-timer --observe-scheduling --pairs 4 --baseline-ms 2 --candidate-ms 220 --caller-delay-ms 35 --recorder-sha256 $rp --exe-sha256 $ep --output "$out\plan.json" | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Plan registration failed' }
+$saved = python -B $tool capture --plan "$out\plan.json" --plan-sha256 $plan.plan_sha256 --recorder $recorder --output "$out\originals.zip" | ConvertFrom-Json
+if ($LASTEXITCODE -eq 2) { throw 'Capture failed' }
+$query = @('replay', '--timer-residency', '--package', "$out\originals.zip", '--sha256', $saved.package_sha256, '--plan-sha256', $plan.plan_sha256, '--exe', $reader)
+$receipt = python -B $tool @query --output "$out\report.json" | ConvertFrom-Json
+if ($LASTEXITCODE -eq 2) { throw 'Replay failed' }
+$report = Get-Content -LiteralPath "$out\report.json" -Raw | ConvertFrom-Json
+$report.timer_residency_summary.changes.off_cpu_while_pending
+python -B $tool @query --check-report $receipt.report_sha256
+```
+
+The receipt's `timer_residency_pairs` counts pairs with usable evidence
+in both arms. Inspect `overlap_support` for each bounded observation.
+A positive lower bound establishes overlap under the recorded counter
+assumptions. With `possible_only` the evidence also permits zero.
+[Interpret the three intervals](TRACE_IMPORT.md#caller-time-off-cpu-during-a-pending-timer)
+
+Use [the marker adapter](#retain-independent-table-rows-for-a-thread-handoff)
+with the same query to require independent header matches. Include the
+same adapter and digest when checking the saved report. Omitting
+`--timer-residency` preserves the earlier report format and digest.
+Exit 1 indicates partial coverage or a mismatched report. Exit 2 covers
+unavailable recording modes, invalid inputs and I/O errors.
+
 ### Inspect context switches from a saved ETL
 
 ```powershell

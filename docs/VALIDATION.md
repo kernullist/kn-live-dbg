@@ -7,6 +7,38 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Caller and worker timer overlap on Windows
+
+On 2026-12-13 KST the development reader replayed 32 private, in-process
+Windows x64 ETLs across five paired studies. Both the scheduling and
+timer observations were enabled. The [command example](COMMAND_REFERENCE.md#measure-caller-time-off-cpu-during-a-worker-timer)
+uses the first study's settings. The table reports bounds on the median
+candidate minus baseline change in **caller time off CPU while the
+worker timer was pending inside the join**, in milliseconds.
+
+| Timer settings in ms | Caller pause in ms | Pairs | Median change in ms | Direction by pair |
+| --- | ---: | ---: | --- | --- |
+| 2 to 220 | 35 | 4 | 91.95130 to 185.10395 | 4 longer |
+| 220 to 2 | 35 | 4 | −188.62750 to −92.18350 | 4 shorter |
+| 170 to 170 | 20 | 3 | −60.83310 to 61.95600 | 3 unresolved |
+| 130 to 290 | 15 | 3 | 5.41510 to 221.07490 | 2 longer, 1 unresolved |
+| 1 to 2 | 100 | 2 | 0 to 0 | 2 equal |
+
+An independent Windows ETW reader checked all 1,396 marker headers
+and the dispatch and WCT payloads. Microsoft TraceProcessor matched
+all 1,396 headers, including a unique SDK row for each of the 329
+records cited by the combined measurements. Native and SDK-assisted
+replays produced the same paired bounds. The [independent checks](../tools/etl_handoff_residency_checks.py)
+enumerated possible groups of observations and tested 3,584 small
+caller and timer timelines. Changing the two observer identities to
+one withheld the combined result.
+
+Eight prior reports reproduced their exact digests with the new option
+omitted. Replay rejected three plans missing one or both observation
+modes. These are finite measurements of the owned handoff workload.
+A complete context-switch timeline, the cause of descheduling and a
+product-wide performance change remain unverified.
+
 ## Fixed worker queue waits on Windows
 
 On 2026-12-13 KST the development tools ran the [five controls](COMMAND_REFERENCE.md#measure-worker-queue-waits)

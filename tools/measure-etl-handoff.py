@@ -11,6 +11,7 @@ import zipfile
 
 import etl_handoff as study
 import etl_handoff_markers
+import etl_handoff_residency
 import etl_traceprocessor
 from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
 from owned_module_benchmark import check, decimal, encoded, fields, publish_new, sha, stored_directory, stored_extent, uint
@@ -251,6 +252,9 @@ def replay(args, output, files, stack, held, directory):
     bounds = stored_directory(source, 2, 2+2*study.MAX_PAIRS)
     with zipfile.ZipFile(source) as archive:
         cfg, acquisition, env, outcomes = structure(archive, source, bounds, plan_pin)
+        if args.timer_residency:
+            check(cfg.get("observe_scheduling") and cfg.get("observe_timer"),
+                  "--timer-residency needs a plan with both --observe-scheduling and --observe-timer")
         exe, binary = pinned_image(args.exe, cfg["reader_sha256"], files, stack, held)
         runtime = etl_traceprocessor.admit(args.traceprocessor, directory, files, stack, held) if args.traceprocessor else None
         rows = [observe(cfg, slot, study.activity_id(acquisition, plan_pin, slot), result, archive, exe, binary, directory, files, args.join_path, runtime)
@@ -260,6 +264,8 @@ def replay(args, output, files, stack, held, directory):
         report["traceprocessor"] = etl_handoff_markers.summarize(report, runtime[2])
         if not cfg.get("observe_timer"):
             report["schema"] = "kn.etl_handoff_study.v4"
+    if args.timer_residency:
+        etl_handoff_residency.summarize(report)
     data = encoded(report)
     if output:
         report_pin = publish_new(output, lambda out: out.write(data))
@@ -274,6 +280,8 @@ def replay(args, output, files, stack, held, directory):
         receipt["scheduling_pairs"] = report["scheduling_summary"]["measured_pairs"]
     if "timer_path_summary" in report:
         receipt["timer_path_pairs"] = report["timer_path_summary"]["measured_pairs"]
+    if "timer_residency_summary" in report:
+        receipt["timer_residency_pairs"] = report["timer_residency_summary"]["measured_pairs"]
     if runtime:
         receipt["traceprocessor_status"] = report["traceprocessor"]["status"]
         receipt["traceprocessor_pairs"] = report["traceprocessor"]["measured_pairs"]
@@ -325,6 +333,8 @@ def main():
         acquire.add_argument(flag, required=True)
     verify = sub.add_parser("replay", help="read original ETLs and compute paired differences", allow_abbrev=False)
     verify.add_argument("--join-path", action="store_true", help="also bound the join path for original ten-event recordings")
+    verify.add_argument("--timer-residency", action="store_true",
+                        help="bound caller off-CPU time during the join while the worker timer was pending")
     verify.add_argument("--traceprocessor", nargs=2, metavar=("MARKER_ADAPTER_ZIP", "SHA256"),
                         help="independently read all handoff activity markers and retain their table rows and phase times")
     for flag in ("--package", "--sha256", "--plan-sha256", "--exe"):

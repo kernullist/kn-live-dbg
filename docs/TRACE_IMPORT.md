@@ -967,6 +967,60 @@ require separate scheduling evidence. Replay keeps the original markers
 and qualified join timings when timer evidence is incomplete.
 [Capture and replay](COMMAND_REFERENCE.md#measure-timer-pending-time-at-a-thread-join)
 
+### Caller time off CPU during a pending timer
+
+Use [joint replay](COMMAND_REFERENCE.md#measure-caller-time-off-cpu-during-a-worker-timer)
+when both probes were enabled in the same recording. The v6 report
+keeps the [timer bounds](#timer-signal-on-the-callers-join-path)
+and the [dispatch and wait-chain measurements](#scheduler-evidence-at-a-thread-join).
+Each observation adds `measurement.timer_residency` when basic timing
+is available. It cites the caller and worker profile Stop records, timer
+set markers, last timeout Start, first successful probe Stop and the
+direct wait-chain results. Resolve their ordinals in the same arm's
+`marker_page`. With TraceProcessor enabled, also follow `marker_links`
+to the corresponding SDK table rows. The SDK checks the marker headers.
+The dispatch and wait-chain payloads come from the native reader.
+
+The interval of interest starts at the caller's final wait call and
+ends when that call returns. It excludes the preceding handle probes.
+Clip both timer intervals to this call. The interval from the latest
+possible set to the earliest possible signal is certain. The interval
+from the earliest possible set to the latest possible signal includes
+every possible pending instant. Either can be empty.
+
+| Field in each bounded observation | Bounds in this recording's QPC ticks |
+| --- | --- |
+| `pending_in_join_ticks` | Time the worker timer was pending within the caller's join call. |
+| `off_cpu_while_pending_ticks` | Caller time off CPU while the timer was pending. |
+| `off_cpu_outside_pending_ticks` | Caller time off CPU in the rest of the join call. |
+
+The [reader](../tools/etl_handoff_residency.py) allows one tick on
+either side of each direct wait-chain query. It groups successive
+sightings into at most as many intervals as the dispatch counter allows.
+Equal positive WCT counts keep observations together. Different
+positive counts split them. Within each group, only time from the
+first query's latest endpoint to the last query's earliest endpoint
+is guaranteed off CPU. For each grouping, count the portion inside
+the certain timer interval and the portion outside the possible
+interval. Minimize those two totals separately across groupings.
+
+Each upper bound is limited by both the available wall time and what
+remains of the caller's off-CPU budget after the other lower bound.
+The two upper bounds may come from different schedules. Adding them
+can overstate total time. A zero lower bound can leave overlap
+possible. No dispatch switch during the enclosing profile sets both
+off-CPU upper bounds to zero.
+
+The combined measurement requires two different observers, usable
+dispatch and timer evidence, and no contradictory wait state inside
+the join. If requested, SDK marker correspondence must also match.
+A missing arm or an unavailable measurement keeps the pair in the
+denominator and leaves `timer_residency_change_ns` empty. Each clock
+is converted separately. The summary retains exact candidate minus
+baseline bounds and medians overall and by first arm. These intervals
+cannot identify why Windows switched the caller out or how long it
+spent ready to run.
+
 ### Scheduler evidence at a thread join
 
 `plan --observe-scheduling` records how often Windows switched the caller

@@ -200,6 +200,20 @@ class PublicContentTests(unittest.TestCase):
                 clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("cut.txt", clipped)})
 
+    def test_private_handoff_timer_residency(self):
+        rows = (dict(schema="kn.etl_handoff_study.v6"), dict(schema="kn.etl_handoff_study_receipt.v6"),
+                dict(timer_residency_summary={}), dict(timer_residency_change_ns={}), dict(timer_residency_pairs=2),
+                dict(caller_dispatch_record=3), dict(timer_arm_records=[4, 5]), dict(overlap_support="possible_only"),
+                dict(timer_causality_established=False), dict(last_timeout_record=7, first_signal_record=9),
+                dict(timer_return_record=11), dict(pending_in_join_ticks={}), dict(off_cpu_while_pending={}),
+                dict(off_cpu_while_pending_ticks={}), dict(off_cpu_outside_pending_ticks={}))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Compare off_cpu_while_pending with the caller's total."))
+
     def test_private_etl_file_name_history(self):
         rows = (dict(schema="kn.etl_file_name_records.v1"), dict(schema="kn.etl_activity_waits.v6"),
                 dict(schema="kn.etl_activity_waits_receipt.v6"), dict(name_utf16le="6100"), dict(file_names_status="compared"),
