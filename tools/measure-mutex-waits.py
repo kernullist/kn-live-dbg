@@ -34,6 +34,12 @@ def destination(stack, value):
     return path
 
 
+class Once(argparse.Action):
+    def __call__(self, parser, args, value, option_string=None):
+        check(getattr(args, self.dest, None) is None, "repeated mutex input")
+        setattr(args, self.dest, value)
+
+
 def main():
     if sys.argv[1:2] == ["--actor"]:
         from mutex_wait_capture import actor
@@ -45,7 +51,8 @@ def main():
     live = modes.add_parser("capture", allow_abbrev=False, help="record two owned mutex participants and the selected WCT collector")
     live.add_argument("--exe", required=True)
     live.add_argument("--exe-sha256", required=True)
-    live.add_argument("--scenario", choices=evidence.SCENARIOS, required=True)
+    live.add_argument("--scenario", choices=evidence.LOCAL_SCENARIOS, required=True,
+                      help="serial starts the reverse wait after the first recorded timeout")
     live.add_argument("--scheduler-witness", action="store_true", help="record launch command digests and clock bounds for an ETL comparison")
     live.add_argument("--output", required=True, help="new private capture file")
     session = modes.add_parser("capture-scheduler", allow_abbrev=False, help="start an owned kernel ETL and capture both mutex participants")
@@ -59,15 +66,22 @@ def main():
     replay = modes.add_parser("replay", allow_abbrev=False, help="compare original participant transcripts and WCT rounds")
     extract = modes.add_parser("extract", allow_abbrev=False, help="write one original source to a new file")
     for sub in (replay, extract):
-        sub.add_argument("--capture", required=True)
-        sub.add_argument("--sha256", required=True)
+        sub.add_argument("--capture", required=True, action=Once)
+        sub.add_argument("--sha256", required=True, action=Once)
     extract.add_argument("--source", choices=("wct", "journal"), required=True)
     extract.add_argument("--output", required=True)
     compare = modes.add_parser("compare", allow_abbrev=False, help="check separately pinned WCT and cooperative application records")
     for source in ("wct", "journal"):
-        compare.add_argument("--" + source, required=True)
-        compare.add_argument("--" + source + "-sha256", required=True)
+        compare.add_argument("--" + source, required=True, action=Once)
+        compare.add_argument("--" + source + "-sha256", required=True, action=Once)
+    for sub in (replay, compare):
+        sub.add_argument("--graph", action="count", help="derive time-bounded waits, owners and potential cycles")
+        sub.add_argument("--at-qpc", action=Once, help="select one QPC tick within the graph's half-open intervals")
+        sub.add_argument("--check-graph", action=Once, help="check the exact graph output against a saved SHA-256")
     args = parser.parse_args()
+    if args.mode in ("replay", "compare"):
+        check(args.graph == 1 or (args.graph is None and args.at_qpc is None and args.check_graph is None),
+              "expected one --graph for a point or graph check")
     with ExitStack() as stack:
         if args.mode in ("capture-scheduler", "stop-scheduler"):
             check(os.name == "nt", "scheduler capture requires Windows")
@@ -100,6 +114,12 @@ def main():
                 raw = read_input(stack, args.capture, args.sha256, evidence.PACKAGE_LIMIT)
                 sources = evidence.unpack(evidence.decode(raw))
                 wct, journal = sources["wct"], sources["journal"]
+            if args.mode in ("replay", "compare") and args.graph:
+                from mutex_wait_graph import render
+                result, code = render(wct, journal, args.at_qpc, args.check_graph)
+                if not outputs_safe(sys.argv[1:]):
+                    return 2
+                return write_result(encoded(result)) or code
             report = result = evidence.assess(wct, journal)
             if args.mode == "extract":
                 path = destination(stack, args.output)

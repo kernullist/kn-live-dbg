@@ -2847,6 +2847,35 @@ during a retry, a completed earlier attempt can still qualify through the
 last recorded ownership marker. Scheduler ready transitions and continuous
 kernel blocking require scheduler evidence. [Command and replay](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)
 
+### Time-bounded mutex graphs
+
+The [graph reader](../tools/mutex_wait_graph.py) rebuilds a graph for
+two cooperating threads and two retained mutexes. The original stream
+hashes, run, boot and clock identify its scope. Each thread carries its
+process and thread generation. Both retained names must match their
+slots in the recording's run and Windows session, even when only one
+mutex has a waiter. Each evidence ID resolves to a source digest, byte
+range and record digest. JSON pointers select values inside that record.
+Actor line offsets refer to decoded stdout, including the line ending.
+
+An `owned_by` edge starts after acquisition and ends before the recorded
+release begins or at a conservative bound from the last ownership marker.
+A successful wait creates a separate ownership period for the peer's
+mutex. An abandoned acquisition alone leaves the previous owner unknown.
+Each `waits_for` edge uses one closed call with repeated WCT observations
+inside the owner's interval. The reader clips both relations to the
+retained handle lifetime and allows one tick at each clock boundary.
+
+The reader splits the timeline at every edge boundary. Within each
+half-open interval it follows alternating wait and ownership edges from
+the first thread. Returning to that thread through four distinct nodes
+identifies a potential cycle. Its duration bounds the time the calls
+were outstanding together. Only ordered call markers can establish
+that one call returned before the other began. A gap between samples
+alone leaves this unresolved. An incomplete tail can preserve a prior
+closed attempt. Neither the presence nor the absence of a cycle settles
+deadlock. [Replay and serial control](COMMAND_REFERENCE.md#replay-mutex-ownership-and-wait-cycles)
+
 ### Simultaneous scheduler waits
 
 The original ETL provides the Waiting-to-Ready interval for each selected

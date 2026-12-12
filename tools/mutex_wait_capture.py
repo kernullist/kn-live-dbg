@@ -211,13 +211,17 @@ def run_plan(wct, left, right, run, scenario, killed):
     header = wct.line()
     first = json.loads(header + wct.line() + b"]}")
     check(first["schema"] == "kn.wait_process_series.v2" and first["witness_id"] == run, "collector did not bind the run")
-    left.command(1650 if scenario == "retry" else 12000)
+    left.command(1650 if scenario in ("retry", "serial") else 12000)
     if scenario in ("reciprocal", "retry", "interrupted"):
         right.command({"reciprocal": 2700, "retry": 6000, "interrupted": 12000}[scenario])
-    if scenario == "retry":
-        check(json.loads(left.line())["event"] == "wait_begin" and json.loads(left.line()).get("result") == TIMEOUT,
-              "first retry attempt did not time out")
-        left.command(12000)
+    if scenario in ("retry", "serial"):
+        start, stop = json.loads(left.line()), json.loads(left.line())
+        check(start["event"] == "wait_begin" and stop["event"] == "wait_end" and
+              start["attempt"] == stop["attempt"] == 1 and stop.get("result") == TIMEOUT,
+              "first attempt did not time out")
+        # The serial control keeps both original owners. Only a confirmed
+        # return can authorize starting the reverse wait.
+        (left if scenario == "retry" else right).command(12000)
     elif scenario in ("abandoned", "interrupted"):
         selected = (0,) if scenario == "abandoned" else (0, 1)
         sightings = 0
@@ -286,7 +290,7 @@ def record(args):
         def root_args(r):
             return [r[k] for k in ("pid", "process_created", "tid", "thread_created")]
         command = [exe, "--wait-chain", *root_args(targets[0]), "--corroborate-process", *root_args(targets[1]),
-                   8, 420 if args.scenario == "retry" else 180, "--witness-id", run]
+                   8, 420 if args.scenario in ("retry", "serial") else 180, "--witness-id", run]
         begin = api.tick()
         wct, err = stack.enter_context(launched(command, SERIES_LIMIT))
         collector = files.process_identity(wct.proc.pid, process_handle=wct.proc._handle)

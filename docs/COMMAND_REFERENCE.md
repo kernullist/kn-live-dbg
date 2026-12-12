@@ -4075,6 +4075,7 @@ Use `tools/measure-mutex-waits.py` to compare an original WCT series with
 the participating applications' handle, wait and release records. The
 Windows capture command starts two owned processes and the pinned controller.
 Choose `one-way`, `reciprocal`, `retry`, `abandoned` or `interrupted`.
+The ordinary `capture` command also accepts `serial`.
 Each acquisition needs a new private output file.
 
 ```powershell
@@ -4119,6 +4120,47 @@ Exit 0 indicates the comparison was evaluated, including cases with zero
 common intervals. Exit 1 retains partial evidence and reports the missing
 sources. Exit 2 covers invalid inputs, conflicting identities and output
 collisions. [Cooperative journal and timing contract](ARCHITECTURE.md#cooperative-mutex-lifetimes)
+
+### Replay mutex ownership and wait cycles
+
+Use `--graph` with either `replay` or `compare`. Both read the original
+WCT and participant records offline. Keep the report private. With the
+retry capture and variables from the preceding example, inspect the first
+tick of the first potential cycle and compare it with a serial run.
+
+```powershell
+$tool = 'tools/measure-mutex-waits.py'
+$graph = python -I -B $tool replay --capture $file --sha256 $pin --graph | ConvertFrom-Json
+$graph.cycles | Select-Object attempts, valid_qpc, lower_bound_ticks
+if ($graph.cycles.Count) {
+    $tick = $graph.cycles[0].valid_qpc[0]
+    $focus = python -I -B $tool replay --capture $file --sha256 $pin --graph --at-qpc $tick | ConvertFrom-Json
+    $focus.point | Select-Object qpc, active_edge_ids, cycle_id
+}
+$serialFile = Join-Path $directory 'serial.json'
+$serial = python -I -B $tool capture --exe $reader --exe-sha256 $readerPin --scenario serial --output $serialFile | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the serial capture and its coverage' }
+$control = python -I -B $tool replay --capture $serialFile --sha256 $serial.capture_sha256 --graph | ConvertFrom-Json
+$control.attempt_pairs | Select-Object attempts, relation, cycle_id
+```
+
+A serial run waits for the first recorded timeout before it issues the
+reverse wait. Look for `left_returned_before_right_begin` and no cycle.
+A retry can show two potential cycles. Each needs two wait edges and two
+owner edges that overlap for the same four nodes. Check `scope_gaps` and
+`calls` before interpreting an empty result. [Timing rules](ARCHITECTURE.md#time-bounded-mutex-graphs)
+
+`--at-qpc` selects a positive decimal tick on the recording's clock.
+Each interval includes its first tick and excludes its end. The full
+graph remains available alongside `point`. To check a prior graph, add
+`--check-graph` with the SHA-256 of the exact Python stdout bytes,
+including the final LF, before any shell conversion. Use the same point
+selection. This returns a receipt with the computed digest and `matched`.
+
+Exit 0 means evaluated, with a matching digest when requested. Exit 1
+indicates partial coverage, a point outside the supported intervals or a
+digest mismatch. Exit 2 covers invalid inputs and I/O errors. Give each
+source path, pin and graph option once.
 
 ### Measure simultaneous scheduler waits
 

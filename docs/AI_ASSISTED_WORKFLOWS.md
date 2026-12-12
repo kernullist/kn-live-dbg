@@ -491,6 +491,12 @@ outcome even if the original label was unknown. A model answer earns
 verified credit only if the original evidence check also passed. A
 cancellation request alone cannot settle how the I/O ended.
 
+For two recorded mutex participants, [replay their ownership and waits](COMMAND_REFERENCE.md#replay-mutex-ownership-and-wait-cycles).
+Ask which calls overlap and cite the interval, attempt numbers and four
+edge IDs. Check each edge against its source records. A return before
+the other call began can establish order. Missing samples can leave the
+order unresolved. A potential cycle alone cannot establish deadlock.
+
 For a process wait captured with cooperating mutex owners, [check the
 participant journals](BENCHMARK_CORPUS.md#check-wait-paths-against-participant-journals).
 A direct path needs the expected mutex and peer inside the recorded

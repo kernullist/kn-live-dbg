@@ -14,6 +14,7 @@ ACTOR_LIMIT, JOURNAL_LIMIT, SERIES_LIMIT, PACKAGE_LIMIT = 16 << 10, 96 << 10, WC
 ACQUIRED, ABANDONED, TIMEOUT, FAILED = 0, 128, 258, 0xffffffff
 RESULTS = {ACQUIRED: "acquired", ABANDONED: "abandoned_acquired", TIMEOUT: "timed_out", FAILED: "failed"}
 SCENARIOS = ("one-way", "reciprocal", "retry", "abandoned", "interrupted")
+LOCAL_SCENARIOS = (*SCENARIOS, "serial")
 
 
 def decode(raw):
@@ -221,7 +222,7 @@ def assess(data, journal):
     launched = isinstance(package, dict) and package.get("schema") == "kn.mutex_lifetimes.v2"
     fields(package, "schema scenario wct_sha256 witness_id boot_id qpc_hz objects held_until collector actors" +
            (" actor_launches" if launched else ""), "mutex journal")
-    check((launched or package["schema"] == "kn.mutex_lifetimes.v1") and package["scenario"] in (*SCENARIOS, "cooperative"), "unknown mutex journal")
+    check((launched or package["schema"] == "kn.mutex_lifetimes.v1") and package["scenario"] in (*LOCAL_SCENARIOS, "cooperative"), "unknown mutex journal")
     wct_pin = sha(data)
     check(digest(package["wct_sha256"]) == wct_pin, "journal bound to different WCT bytes")
     run, hz, until = token(package["witness_id"]), tick(package["qpc_hz"]), tick(package["held_until"])
@@ -316,6 +317,12 @@ def assess(data, journal):
                     if row[name] is not None:
                         check(tick(c["begin"])-1 <= tick(row[name]) <= tick(c["end"])+1, "WCT round outside collector lifetime")
             intersections = correlate(cap, views, actors, names, unmatched)
+    if package["scenario"] == "serial":
+        left, right = (actor["waits"] for actor in actors)
+        if not (len(left) == len(right) == 1 and left[0]["outcome"] == "timed_out" and
+                right[0]["outcome"] == "acquired" and tick(left[0]["return_qpc"]) + 1 < tick(right[0]["begin_qpc"]) - 1 and
+                left[0]["outstanding_interval_qpc"] and right[0]["outstanding_interval_qpc"]):
+            gaps.append("serial_control_unconfirmed")
     lifetimes = [dict(slot=i, held_from_qpc=o["held_from"], held_until_qpc=package["held_until"],
                       name_evidence=f"/objects/{i}/native_name") for i, o in enumerate(objects)]
     report = dict(schema="kn.mutex_wait_assessment.v1", journal_sha256=sha(journal), witness_id=run, scenario=package["scenario"],

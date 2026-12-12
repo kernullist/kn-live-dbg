@@ -7,6 +7,35 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Replaying overlapping and serial mutex calls
+
+On 2026-12-13 KST, the development version on Windows x64 recorded six
+workloads using two owned participants and the [same collector](#one-parent-signal-during-a-lab-wait).
+The [reader](COMMAND_REFERENCE.md#replay-mutex-ownership-and-wait-cycles) ran offline after the participants exited.
+
+```powershell
+python -I -B tools/test-mutex-waits.py --exe $reader
+```
+
+| Workload | Potential cycles | Observed limit or control |
+| --- | ---: | --- |
+| One-way | 0 | The waiter acquired after release |
+| Reciprocal | 1 | Both calls were outstanding together |
+| Retry | 2 | Separate attempts on the same handle |
+| Serial | 0 | The first timeout returned before the reverse wait began |
+| Abandoned | 0 | The waiter acquired, with the last owner's identity unresolved at return |
+| Interrupted | 0 | Partial report with a missing return |
+
+All 14 tests passed. Checks included a serial run with launch metadata,
+replay from separate originals, the start and end of a cycle, a changed
+name on the mutex without a waiter and an incomplete retry. A separate
+run compared 54 boundary ticks with direct interval membership. The five
+pre-existing workloads produced byte-identical ordinary reports with
+the previous reader and this one. The counts above describe these runs.
+No scheduler trace or driver was used. These intervals cannot establish
+continuous kernel blocking or rule out deadlock in unsampled time.
+[Earlier participant observations](#cooperative-mutex-waits-on-windows)
+
 ## Replaying a recorded object wait graph
 
 On 2026-12-13 KST, development main was exercised on Windows x64 with

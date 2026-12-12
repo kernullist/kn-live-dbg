@@ -108,7 +108,7 @@ class MutexWaits(unittest.TestCase):
         path = self.capture(mode)
         return json.loads(measure("replay", "--capture", path, "--sha256", sha(path.read_bytes()), expected=expected))
 
-    def compare(self, wct, journal, code=0):
+    def compare(self, wct, journal, code=0, *, graph=False):
         raw = wct if type(wct) is bytes else encoded(wct)
         journal["wct_sha256"] = sha(raw)
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,12 +116,13 @@ class MutexWaits(unittest.TestCase):
             native.write_bytes(raw)
             participant.write_bytes(encoded(journal))
             out = measure("compare", "--wct", native, "--wct-sha256", sha(raw), "--journal", participant,
-                          "--journal-sha256", sha(participant.read_bytes()), expected=code)
+                          "--journal-sha256", sha(participant.read_bytes()), *(["--graph"] if graph else []), expected=code)
         return json.loads(out) if code != 2 else None
 
     def test_live_intersections_and_real_outcomes(self):
         for mode, outcomes, count in (
                 ("one-way", [["acquired"], []], 0), ("reciprocal", [["acquired"], ["timed_out"]], 1),
+                ("serial", [["timed_out"], ["acquired"]], 0),
                 ("retry", [["timed_out", "acquired"], ["timed_out"]], 2),
                 ("abandoned", [["abandoned_acquired"], []], 0)):
             with self.subTest(mode=mode):
@@ -161,7 +162,7 @@ class MutexWaits(unittest.TestCase):
         self.assertFalse(report["actors"][1]["complete"] or report["intersections"])
         self.assertEqual(report["actors"][0]["waits"][0]["outcome"], "abandoned_acquired")
         self.assertEqual(report["actors"][1]["waits"][0]["outcome"], "unobserved")
-        for mode in ("one-way", "reciprocal", "retry", "abandoned", "interrupted"):
+        for mode in ("one-way", "reciprocal", "retry", "abandoned", "interrupted", "serial"):
             _, j = self.sources(mode)
             for row in [j["collector"], *j["actors"]]:
                 ident = row["process"]
@@ -286,6 +287,10 @@ class MutexWaits(unittest.TestCase):
         self.assertEqual([v["attempts"] for v in r["intersections"]], [[1, 1]])
         self.assertEqual(r["actors"][0]["waits"][1]["outcome"], "unobserved")
         self.assertFalse(r["actors"][0]["waits"][1]["sightings"])
+        graph = self.compare(raw, journal, 1, graph=True)
+        self.assertEqual([c["attempts"] for c in graph["cycles"]], [[1, 1]])
+        self.assertIsNone(graph["calls"][0][1]["wait_edge_id"])
+        self.assertEqual(graph["attempt_pairs"][1]["relation"], "unresolved")
 
     def test_owner_and_return_contradictions(self):
         raw, original = self.sources()
@@ -419,7 +424,188 @@ class MutexWaits(unittest.TestCase):
             self.assertEqual(report["actors"][1]["owner"]["end"], "explicit_release")
             self.assertFalse(report["actors"][0]["waits"][0]["sightings"] or report["intersections"] or
                              report["previous_owner_at_wait_return_established"])
+            graph = self.compare(raw, journal, 1, graph=True)
+            self.assertIsNone(graph["calls"][0][0]["wait_edge_id"])
+            self.assertFalse(graph["cycles"] or graph["previous_owner_at_wait_return_established"])
             self.assertIn("foreign_thread_outside_selected_pair", [v["reason"] for v in report["unqualified_wct_views"]])
+
+    def graph(self, mode, *flags, code=0):
+        path = self.capture(mode)
+        raw = path.read_bytes()
+        out = measure("replay", "--capture", path, "--sha256", sha(raw), "--graph", *flags, expected=code)
+        self.assertEqual(raw, path.read_bytes())
+        if code == 2:
+            return
+        self.assertLessEqual(len(out), 512 << 10)
+        self.assertEqual(out, encoded(json.loads(out)))
+        return json.loads(out)
+
+    def graph_evidence(self, graph, wct, journal):
+        content = {"wct": wct, "journal": encoded(journal)}
+        sources = {}
+        for row in graph["source_records"]:
+            if row["source"] == "actor_stdout":
+                source = decode(journal["actors"][row["actor"]]["stdout"])
+            else:
+                source = content[row["source"]]
+            self.assertEqual(sha(source), row["source_sha256"])
+            start, length = row["byte_offset"], row["byte_length"]
+            data = source[start:start+length]
+            self.assertEqual((len(data), sha(data)), (length, row["record_sha256"]))
+            if row["source"] == "actor_stdout":
+                self.assertEqual(data, source.splitlines(keepends=True)[row["line"]-1])
+            self.assertNotIn(row["evidence_id"], sources)
+            sources[row["evidence_id"]] = json.loads(data)
+        for item in graph["nodes"] + graph["edges"] + graph["calls"][0] + graph["calls"][1]:
+            self.assertTrue(item["evidence"])
+            for ref in item["evidence"]:
+                self.assertTrue(ref["json_pointers"])
+                for path in ref["json_pointers"]:
+                    row = sources[ref["evidence_id"]]
+                    for part in path.split("/")[1:]:
+                        row = row[int(part)] if type(row) is list else row[part]
+        nodes = {n["node_id"]: n for n in graph["nodes"]}
+        self.assertEqual(len(nodes), 4)
+        edges = {e["edge_id"]: e for e in graph["edges"]}
+        self.assertEqual(len(edges), len(graph["edges"]))
+        for edge in edges.values():
+            actor = edge["actor"]
+            index = edge["object_slot"]
+            first, second = (nodes[edge[k]] for k in ("source_node", "target_node"))
+            waiting = edge["relation"] == "waits_for"
+            thread, obj = (first, second) if waiting else (second, first)
+            rows = transcript(journal["actors"][actor])
+            self.assertEqual(thread["generation"], rows[0]["root"])
+            self.assertEqual(obj["object_slot"], index)
+            lo, hi = map(int, edge["valid_qpc"])
+            self.assertLess(int(journal["objects"][index]["held_from"]), lo)
+            self.assertLess(lo, hi)
+            self.assertLess(hi, int(journal["held_until"]))
+            if waiting:
+                start = next(r for r in rows if r["event"] == "wait_begin" and r["attempt"] == edge["attempt"])
+                stop = next(r for r in rows if r["event"] == "wait_end" and r["attempt"] == edge["attempt"])
+                self.assertEqual(edge["timeout_ms"], start["timeout_ms"])
+                self.assertLess(int(start["qpc"]), lo)
+                self.assertLess(hi, int(stop["qpc"]))
+                self.assertEqual((lo, hi), (int(edge["evidence"][-2]["query_qpc"][1])+1,
+                                             int(edge["evidence"][-1]["query_qpc"][0])-1))
+            else:
+                self.assertEqual(edge["relation"], "owned_by")
+                start = rows[1] if actor == index else next(
+                    r for r in rows if r["event"] == "wait_end" and r["attempt"] == edge["attempt"])
+                self.assertEqual(lo, int(start["end" if actor == index else "qpc"])+1)
+                released = next((r["begin"] for r in rows if r["event"] == "release" and r["object"] == index),
+                                rows[-1].get("qpc"))
+                self.assertEqual(hi, int(released)-1)
+        for cycle in graph["cycles"]:
+            path = [edges[eid] for eid in cycle["edge_ids"]]
+            self.assertEqual(cycle["classification"], "potential_wait_cycle")
+            self.assertEqual([e["relation"] for e in path], ["waits_for", "owned_by"]*2)
+            self.assertEqual(len({e["source_node"] for e in path}), 4)
+            self.assertEqual([e["target_node"] for e in path], [e["source_node"] for e in path[1:]+path[:1]])
+            lo, hi = max(int(e["valid_qpc"][0]) for e in path), min(int(e["valid_qpc"][1]) for e in path)
+            self.assertEqual(cycle["valid_qpc"], [str(lo), str(hi)])
+            self.assertEqual(int(cycle["lower_bound_ticks"]), hi-lo)
+
+    def test_graph_cycle_lifetimes_and_evidence(self):
+        seen = set()
+        for mode in ("reciprocal", "serial", "retry", "one-way", "abandoned", "interrupted"):
+            with self.subTest(mode=mode):
+                raw, journal = self.sources(mode)
+                code = int(mode == "interrupted")
+                graph = self.graph(mode, code=code)
+                self.assertEqual(graph, self.compare(raw, journal, code, graph=True))
+                self.assertFalse(graph["deadlock_established"] or graph["deadlock_excluded"] or
+                                 graph["continuous_scheduler_blocking_established"])
+                self.graph_evidence(graph, raw, journal)
+                ids = {n["node_id"] for n in graph["nodes"]}
+                self.assertFalse(seen & ids)
+                seen.update(ids)
+                if mode != "interrupted":
+                    spans = oracle(json.loads(raw), journal)
+                    self.assertEqual([(c["attempts"], c["valid_qpc"]) for c in graph["cycles"]], spans)
+                else:
+                    self.assertFalse(graph["cycles"])
+                    self.assertEqual(graph["attempt_pairs"][0]["relation"], "unresolved")
+                if mode == "abandoned":
+                    self.assertFalse(graph["previous_owner_at_wait_return_established"])
+                    self.assertTrue(any(e.get("acquisition") == "abandoned_acquired" for e in graph["edges"]))
+
+    def test_serial_control_and_retry_point_queries(self):
+        serial = self.graph("serial")
+        self.assertEqual([p["relation"] for p in serial["attempt_pairs"]], ["left_returned_before_right_begin"])
+        self.assertFalse(serial["cycles"])
+        self.assertEqual(len([e for e in serial["edges"] if e["relation"] == "waits_for"]), 2)
+        self.assertLess(int(serial["calls"][0][0]["return_qpc"])+1, int(serial["calls"][1][0]["begin_qpc"])-1)
+        self.assertTrue(all(len(s["active_edge_ids"]) < 4 for s in serial["intervals"]))
+        retry = self.graph("retry")
+        self.assertEqual([c["attempts"] for c in retry["cycles"]], [[1, 1], [2, 1]])
+        self.assertLess(int(retry["cycles"][0]["valid_qpc"][1]), int(retry["cycles"][1]["valid_qpc"][0]))
+        for item in retry["cycles"]:
+            start, stop = item["valid_qpc"]
+            for qpc in (start, str(int(stop)-1)):
+                point = self.graph("retry", "--at-qpc", qpc)["point"]
+                self.assertEqual(point["cycle_id"], item["cycle_id"])
+                self.assertCountEqual(point["active_edge_ids"], item["edge_ids"])
+            for qpc in (str(int(start)-1), stop):
+                self.assertIsNone(self.graph("retry", "--at-qpc", qpc)["point"]["cycle_id"])
+        outside = self.graph("retry", "--at-qpc", "1", code=1)
+        self.assertEqual(outside["point"]["status"], "outside_supported_intervals")
+        self.assertFalse(outside["point"]["active_edge_ids"])
+
+    def test_graph_rejects_weak_temporal_evidence(self):
+        raw, journal = self.sources()
+        changed = dict(journal, scenario="serial")
+        contradictory = self.compare(raw, changed, 1, graph=True)
+        self.assertIn("serial_control_unconfirmed", contradictory["scope_gaps"])
+        self.assertEqual(len(contradictory["cycles"]), 1)
+        wct = json.loads(raw)
+        for row in wct["rounds"]:
+            for name in row["views"][0]["mutex_names"]:
+                name.update(comparison="different_name", slot=None, name_utf16le=None)
+        incomplete = self.compare(wct, copy.deepcopy(journal), 1, graph=True)
+        self.assertIsNone(incomplete["calls"][0][0]["wait_edge_id"])
+        self.assertFalse(incomplete["cycles"])
+        self.assertEqual(incomplete["attempt_pairs"][0]["relation"], "unresolved")
+        for key in ("boot_id", "qpc_hz"):
+            altered = dict(json.loads(raw), **{key: None})
+            view = self.compare(altered, copy.deepcopy(journal), 1, graph=True)
+            self.assertFalse(view["edges"] or view["cycles"])
+        _, foreign = self.sources("serial")
+        self.compare(raw, foreign, 2, graph=True)
+        # The primary of the sole waiter has no incoming WCT wait. Its
+        # owner still needs evidence of the matching retained object.
+        raw, journal = self.sources("one-way")
+        journal["objects"][0]["native_name"]["utf16le"] += "5800"
+        view = self.compare(raw, journal, 1, graph=True)
+        self.assertIn("retained_name_mismatch", view["scope_gaps"])
+        self.assertFalse(view["edges"] or view["cycles"])
+
+    def test_graph_pins_and_grammar(self):
+        graph = self.graph("reciprocal")
+        pin = sha(encoded(graph))
+        match = self.graph("reciprocal", "--check-graph", pin)
+        self.assertTrue(match["matched"])
+        self.assertEqual(match["graph_sha256"], pin)
+        self.assertFalse(self.graph("serial", "--check-graph", pin, code=1)["matched"])
+        tick = graph["cycles"][0]["valid_qpc"][0]
+        self.assertFalse(self.graph("reciprocal", "--at-qpc", tick, "--check-graph", pin, code=1)["matched"])
+        partial = self.graph("interrupted", code=1)
+        self.assertTrue(self.graph("interrupted", "--check-graph", sha(encoded(partial)), code=1)["matched"])
+        for options in (("--graph",), ("--at-qpc", "0"), ("--at-qpc", "01"), ("--at-qpc", "-1"),
+                        ("--at-qpc", str(1 << 63)), ("--check-graph", ""), ("--sha256", pin),
+                        ("--at-qpc", tick, "--at-qpc", tick), ("--check-graph", pin, "--check-graph", pin)):
+            self.graph("serial", *options, code=2)
+        path = self.capture("serial")
+        data = path.read_bytes()
+        args = ["replay", "--capture", path, "--sha256", sha(data)]
+        measure(*args, "--at-qpc", tick, expected=2)
+        measure(*args, "--check-graph", pin, expected=2)
+        with path.open("ab") as sink:
+            rc = subprocess.run([sys.executable, "-I", "-B", MEASURE, *args, "--graph"],
+                                stdout=sink, stderr=sink, timeout=15).returncode
+        self.assertEqual(rc, 2)
+        self.assertEqual(data, path.read_bytes())
 
     def test_pins_cli_grammar_and_output_aliases(self):
         path = self.capture("one-way")
@@ -445,7 +631,7 @@ class MutexWaits(unittest.TestCase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
-    parser.add_argument("--keep", type=Path, help="new private directory for all five original captures")
+    parser.add_argument("--keep", type=Path, help="new private directory for all six original captures")
     args = parser.parse_args()
     with ExitStack() as stack:
         MutexWaits.exe = args.exe.resolve(strict=True)
@@ -456,8 +642,9 @@ def main():
         else:
             folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         MutexWaits.folder = folder
-        for case in ("reciprocal", "one-way", "retry", "abandoned", "interrupted"):
+        for case in ("reciprocal", "one-way", "retry", "abandoned", "interrupted", "serial"):
             receipt = json.loads(measure("capture", "--exe", MutexWaits.exe, "--exe-sha256", pin, "--scenario", case,
+                                         *(["--scheduler-witness"] if case == "serial" else []),
                                          "--output", folder/(case+".json"), expected=int(case == "interrupted")))
             assert receipt["capture_sha256"] == sha((folder/(case+".json")).read_bytes())
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(MutexWaits)
