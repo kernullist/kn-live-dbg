@@ -4312,6 +4312,17 @@ an interrupted request and [verify the snapshot](BENCHMARK_CORPUS.md#verify-a-si
 on the reviewing system. The report identifies the broker separately
 from the worker and the supplied reference labels.
 
+### Check an answer against an owned wait
+
+On Windows use [the parent probes](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)
+from a [retained lab operation](#recover-a-local-lab-wait-operation)
+to check wait success, selection and consumption. Run
+`tools/wait-claim-references.py collect` with the plan, pinned manifest
+and lab store to retain the checkpoints. Use `replay` to verify the
+archive or `adjudicate` with the separate signed snapshot to compare
+answers. Each action supports `--help`. These commands do not issue a
+wait, ask the model or change the original operation.
+
 ## Session and memory
 
 Current main starts with the native mutation gate off. Use `write on` explicitly

@@ -41,10 +41,17 @@ def sign(key, value):
     value["signature"] = key.sign(signature_input(value)).hex()
 
 
-# Pause on an observed process start, before any prompt crosses the pipe.
+# Exercise competing commands with the lease and admission already held.
+# Starting two interpreters during the broker's five-second input window
+# can expire a valid prompt. Keep a second barrier for the actual PID.
 OBSERVE = """
 import runpy, subprocess, sys
 class Observed(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        print("admitted", flush=True)
+        assert sys.stdin.buffer.read(1) == b'+'
+        super().__init__(*args, **kwargs)
+
     def __enter__(self):
         print(self.pid, flush=True)
         assert sys.stdin.buffer.read(1) == b'!'
@@ -258,13 +265,19 @@ class Recorded(unittest.TestCase):
             timer.start()
             handle = None
             try:
-                pid = int(child.stdout.readline())
-                handle = kernel.OpenProcess(0x1000, False, pid)
-                self.assertTrue(handle)
+                self.assertEqual(child.stdout.readline().strip(), b"admitted")
                 self.assertTrue((self.store / "1-1.admission.knclaims").is_file())
                 self.assertFalse((self.store / "1-1.returned.knclaims").exists())
                 self.invoke("run", *args, code=2)
                 self.invoke("status", *self.folder, code=2)
+                child.stdin.write(b"+")
+                child.stdin.flush()
+                pid = int(child.stdout.readline())
+                handle = kernel.OpenProcess(0x1000, False, pid)
+                self.assertTrue(handle)
+                self.assertFalse((self.store / "1-1.returned.knclaims").exists())
+                with self.assertRaises(PermissionError):
+                    (self.store / "active.knclaims").read_bytes()
                 for path in (self.f.exe, self.f.worker, args[args.index("--model")+1],
                              self.store / "registration.knclaims", self.store / "1-1.admission.knclaims"):
                     with self.assertRaises(PermissionError):

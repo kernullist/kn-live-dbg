@@ -308,6 +308,127 @@ controller, key custody and preservation of the store. They cannot
 detect a dishonest signer, a rollback before sealing or a false label.
 [Recording checks and limits](VALIDATION.md#signed-local-broker-executions)
 
+## Check wait answers against parent probes
+
+A signed answer can agree with the journal and still describe the
+wrong slot. On Windows, `tools/wait-claim-references.py` checks the
+effect on the parent's own objects after the child exits. It can
+[explain a disagreement](VALIDATION.md#owner-probes-and-model-answers)
+between the submitted label, the journal and the answer. None of
+these commands runs a model or performs another wait.
+
+### Retain an independent wait reference
+
+Start with the [local lab wait](COMMAND_REFERENCE.md#recover-a-local-lab-wait-operation)
+example with `any`, `auto:1` and `sem:2:3`. Keep the lab store path
+in `$labStore`. Obtain the operation ID, approved request digest and
+the final head and journal digests from a trusted record of that run.
+Use `$id`, `$requestPin`, `$headPin` and `$journalPin` for those values.
+The parent checked both objects after the child exited. The request
+allowed those checks to consume the remaining signals and permits.
+
+Use a fresh private directory `$work` on a local fixed volume. Set
+`$exeSha256`, `$workerSha256` and `$modelSha256` to the approved
+[model configuration](COMMAND_REFERENCE.md#review-a-local-model-proposal-for-a-wait)
+and `$python` to the [signed controller interpreter](#record-signed-local-broker-executions).
+The following example leaves the submitted label unknown. Keep the
+plan, manifest, outputs and hashes private.
+
+```powershell
+$refTool = 'tools/wait-claim-references.py'
+$records = Join-Path $work 'references'
+$manifest = Join-Path $work 'bindings.json'
+$plan = Join-Path $work 'plan.json'
+function Save-WaitStudyFile([string]$path, $value) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($value | ConvertTo-Json -Compress -Depth 8))
+    $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($hash.ComputeHash([IO.File]::ReadAllBytes($path))).Replace('-', '').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+}
+$arm = @{ exe_sha256=$exeSha256; worker_sha256=$workerSha256; model_sha256=$modelSha256 }
+$question = @{ family='wait'; source_sha256=$journalPin; slot=0; max_lines=32
+               claim='slot_selected_by_wait'; reference='unknown'; basis='Check owner probes separately.' }
+$planPin = Save-WaitStudyFile $plan @{ schema='kn.claim_cohort_plan.v1'; arms=@($arm); cases=@($question) }
+$binding = @{ operation=$id; request_sha256=$requestPin; head_sha256=$headPin; journal_sha256=$journalPin }
+$manifestPin = Save-WaitStudyFile $manifest @{ schema='kn.wait_reference_manifest.v1'
+                                              plan_sha256=$planPin; bindings=@($binding) }
+$planPin
+$manifestPin
+```
+
+Check the two files and retain their digests independently before
+evaluating answers. The manifest must bind at least one distinct wait
+journal from the [cohort plan](#register-questions-before-inference).
+Use one binding per operation and journal, even for several questions
+on that wait. Each manifest covers one store. The plan and manifest
+can each occupy 128 KiB. The combined checkpoint limit is 12 MiB.
+
+```powershell
+$roster = @('--manifest-sha256', $manifestPin)
+$collected = & $python -I -B $refTool collect @roster --manifest $manifest --plan $plan --store $labStore --out $records | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Reference collection failed' }
+$collected.archive_sha256
+$collected.operations
+$collected.questions
+```
+
+The command creates a new private folder outside the lab store.
+It publishes a `<source_sha256>.source` file for each recovered journal
+and publishes `references.knclaims` last. Keep its approved digest
+as `$archivePin`. An interrupted folder without this archive is
+incomplete. Use a fresh folder to read the same pinned records again.
+A missing operation leaves an explicit gap. A broken chain or a
+different head fails the read. A partial operation needs a pinned
+journal starting with the recorded offer.
+
+### Compare parent probes with a signed answer
+
+Use the preceding `$plan`, `$planPin` and `$records` directly in the
+[signed registration](#record-signed-local-broker-executions). Review
+and approve each question separately, then [seal the answers](#verify-a-signed-snapshot).
+The reference archive alone suffices for `replay`. For `adjudicate`,
+also supply the signed snapshot and the independently retained controller,
+challenge, registration and snapshot values. Neither reader requires
+the lab directory, signing key, model or executables.
+
+```powershell
+$archive = Join-Path $records 'references.knclaims'
+$evidence = @('--archive', $archive, '--archive-sha256', $archivePin, '--manifest-sha256', $manifestPin)
+$owner = & $python -I -B $refTool replay @evidence | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Reference replay failed' }
+$owner.adjudicated_claims
+$checks = @('--controller-sha256', $controllerPin, '--challenge', $challenge,
+            '--registration-sha256', $registrationPin, '--package', $snapshot, '--package-sha256', $snapshotPin)
+$comparison = & $python -I -B $refTool adjudicate @evidence @checks | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Signed comparison failed' }
+$comparison.questions
+$comparison.execution.scores
+$comparison.owner_scores
+```
+
+The [owner rule](ARCHITECTURE.md#checking-the-effect-of-an-owned-wait)
+can adjudicate `wait_satisfied`, `slot_selected_by_wait` and
+`wait_consumed_signal_or_permit`. Other claims, sources outside the roster,
+inconclusive probes and missing records keep their positions as unknown.
+The `execution` member preserves the original signed evaluation.
+`owner_scores` and `paired_owner_correct` use only the independent
+labels. Missing answers earn no credit. `verified_over_registered`
+counts verified correct answers over **all** registered questions,
+including unknowns. A zero denominator yields null.
+
+Exit 0 requires coverage of every question, agreement of the available
+labels with complete native evidence, verified lab operations and,
+for adjudication, a complete signed evaluation. Wrong model answers
+can occur in a complete evaluation. Exit 1 retains a valid report with
+gaps or conflicts. Exit 2 indicates invalid input or an unavailable
+operation. Exit 3 indicates an output failure. Keep both output streams
+on a console or private pipes. The checks rely on independent custody
+of the unsigned checkpoint hashes and a trusted lab parent. They
+cannot authenticate the lab host or establish what happened on other
+objects or in another process.
+
 ## Replay an owned Windows acquisition
 
 Use Python 3.11 or later on Windows to collect the two workloads. Build the

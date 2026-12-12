@@ -355,7 +355,8 @@ OFFLINE_AI_SCHEMAS = ("kn.offline_evidence_review.v1", "kn.offline_evidence_requ
                       "kn.claim_execution_registration.v1", "kn.claim_execution_registered.v1",
                       "kn.claim_execution_offer.v1", "kn.claim_execution_review.v1", "kn.claim_execution_admission.v1",
                       "kn.claim_execution_return.v1", "kn.claim_execution_result.v1", "kn.claim_execution_deferred.v1",
-                      "kn.claim_execution_package.v1", "kn.claim_execution_report.v1")
+                      "kn.claim_execution_package.v1", "kn.claim_execution_report.v1",
+                      "kn.wait_reference_manifest.v1", "kn.wait_reference_archive.v1", "kn.wait_reference_report.v1")
 DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_possible"', "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v2",
                       "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_claim_publication.v1", "kn.irp_claim_report.v1",
                       '"worker_sha256"', '"model_claims_verified"', '"facts_sha256"', '"proposed_verdict"',
@@ -365,8 +366,13 @@ DISCLOSURE_MARKERS = ('"recorded_claims"', '"source_semantic_sha256"', '"claims_
                       '"retained_sequences"', '"previous_evidence_ids"', '"max_restored_lines"',
                       '"arms"', '"records_base64"', '"paired_correct"', '"source_sha256"', '"verified_correct_yield"',
                       '"matches_reference"', '"original_base64"', '"admission_sha256"', '"prompt_delivered"',
-                      '"registration_sha256"', '"confirmed_brokers"', '"max_model_calls"', '"prompt_sha256"', *OFFLINE_AI_SCHEMAS)
+                      '"registration_sha256"', '"confirmed_brokers"', '"max_model_calls"', '"prompt_sha256"',
+                      '"plan_sha256"', '"head_sha256"', '"owner_reference"', '"checkpoints_base64"',
+                      '"adjudicated_claims"', '"paired_owner_correct"', *OFFLINE_AI_SCHEMAS)
 DISCLOSURE_FIELDS = tuple(frozenset(fields) for fields in (
+    ("plan_sha256", "bindings"), ("operation", "request_sha256", "head_sha256", "journal_sha256"),
+    ("manifest_base64", "checkpoints_base64"), ("owner_reference", "owner_evidence_id"),
+    ("retained_operations", "adjudicated_claims"), ("owner_scores", "paired_owner_correct"),
     ("file", "original_base64"), ("admission_sha256", "process", "assessment_sha256"),
     ("admission_sha256", "broker_confirmed"), ("prompt_delivered", "process_times", "image_binding"),
     ("registration_sha256", "case", "arm"), ("confirmed_brokers", "execution_scope"),

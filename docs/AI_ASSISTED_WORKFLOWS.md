@@ -444,6 +444,12 @@ After a lost reply, use `status` to inspect the slot. An admission
 without a signed return is an unknown outcome and stays in the
 denominator.
 
+For a wait on fresh lab objects, [compare the answer with parent probes](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes).
+Inspect `submitted_conflict` and `native_conflict` separately.
+The parent can confirm a change when a signal or permit was consumed.
+An unchanged state alone cannot show that the child timed out.
+Use `adjudicated_claims` to see how many questions the probes can answer.
+
 ## Recheck a claim after finding a complete copy
 
 For a saved wait-object or directory journal, look at

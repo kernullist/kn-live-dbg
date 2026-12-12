@@ -7,6 +7,67 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Owner probes and model answers
+
+On 2026-12-13 KST, the development [wait reference reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)
+ran on Windows 11 x64 build 28000.3501 with Python 3.12.10 and
+`cryptography` 50.0.2. The broker, workers and GGUF match the
+[signed execution tests](#signed-local-broker-executions). Run
+`tools/test-wait-claim-references.py` with `--exe` and `--probe` for
+the controlled tests. This run also supplied `--worker`, `--worker-sha256`
+and `--model` for local inference.
+
+For a separate check of the probe rule, a Windows test performed
+both `any` and `all` waits on all 343 triples of seven initial states.
+Each object was a fresh manual or automatic event or a semaphore
+with zero, one or two permits. The test kept the Windows return value
+outside the reader. In 300 of the 686 calls, parent probes showed a
+decrement. All 300 decisions matched the actual selection and the
+expected consumption for that selection. The other 386 calls received
+no independent verdict.
+
+The end-to-end tests used the lab launcher's retained checkpoints.
+One control changed the child's recorded selection while retaining
+the offer and the parent's actual probes. The submitted labels agreed
+with that altered journal. The owner check reported two disagreements
+with each. The controlled model still matched one owner label, but
+neither answer was both correct by that measure and verified by the
+journal. The original signed evaluation kept its one verified match.
+
+In a separate trial the real model answered six questions about two
+waits. The submitted labels were all unknown. Parent probes established
+all six references. Three answers matched and passed the evidence
+check, two abstained and one failed verification. The six questions
+share two observations. This run does not estimate general accuracy.
+
+One trial used 16 semaphores with 16 permits each. Among 64 questions,
+48 concerned detectable effects. All 128 slots for two configurations
+remained unfilled, with zero correct answers and undefined accuracy
+among answers. Other controls covered missing witnesses, manual-only
+success, timeout, errors during probing or cleanup, an unavailable
+original, an incomplete approval and a changed checkpoint.
+
+After publication of an individual journal, a competing writer failed.
+Stopping the first process at that point left no completion archive.
+A fresh directory accepted the same pinned operation. Replay also
+worked after removing both stores, the individual journals, the
+plan and the signing key. Windows PowerShell and PowerShell 7 both
+completed the documented workflow.
+
+The signed execution regression initially failed during a slow
+concurrent status read. Delaying that read by 6.5 seconds reproduced
+a broker exit with code 2 and no prompt delivered. Its input window
+is five seconds. The test now runs competing commands after admission
+and before process creation. A second synchronization point checks
+the actual PID, exclusive lease and file locks before prompt delivery.
+The delayed control then passed with matching process times. Broker
+and controller time limits are unchanged.
+
+The owner evidence relies on a trusted parent and independently
+retained hashes. It covers only the disposable objects in that
+operation. It does not attest to the parent or model worker and
+cannot prove a timeout from the absence of a decrement.
+
 ## Signed local broker executions
 
 Testing of the development

@@ -1231,6 +1231,48 @@ the controller's account and signing key. A locally writable store
 cannot prove its own continuity against rollback by its owner.
 [Validation](VALIDATION.md#signed-local-broker-executions)
 
+### Checking the effect of an owned wait
+
+The [owner reference reader](BENCHMARK_CORPUS.md#check-wait-answers-against-parent-probes)
+connects a v1 cohort plan to independently pinned lab checkpoint
+chains. Collection reads each operation under the issuing principal's
+private store policy. An archive contains the exact plan, manifest
+and checkpoints. Replay checks chain order, directory and principal
+identity, request and head digests, the issued offer, the child
+generation and the original journal digest. Two operations cannot
+reuse a collector process generation.
+
+The rule for an effect uses the approved initial states and a
+separate observation channel. After the child exits the parent probes
+its handles with zero-timeout waits. Each remaining permit or set
+auto-reset event gives one success before timeout. A set manual event
+gives two successes and retains its state. The probes themselves can
+consume remaining signals and permits.
+
+For a successful `any` on these fixed objects the first ready slot
+must win. For `all` every slot must be ready. The reader checks that
+every affected consumable object lost exactly one unit, every other
+count stayed unchanged and each manual event retained its state.
+At least one decrement must be visible. This establishes the effect
+only under the lab assumptions of fresh unnamed objects, one approved
+wait and no other actor changing their state. A manual event selected
+in a corroborated `all` is selected without being consumed.
+
+A missing approval write, probe failure, cleanup failure, inconsistent
+state or lack of visible effect leaves the answer unknown. Even a
+correct timeout record gets no independent timeout label from these
+probes. The child return, PSS states, submitted labels and model
+answers never decide which effect the probes establish. Disagreements
+remain visible even when the existing lab result is `verification_failed`.
+
+The manifest binds each reference to the same source as the signed
+registration through the exact plan bytes and source digest.
+The reference evidence ID commits to the request, final head, journal,
+slot, claim and owner verdict. Only the controller's answers have
+signatures. The lab checkpoint hashes must come from an independently
+trusted record. A signature on the answer does not certify the lab
+parent, the environment or the underlying evidence.
+
 ### Choosing an observation for an inconclusive claim
 
 The optional `plan` member of the v1 investigation report uses
