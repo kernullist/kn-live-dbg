@@ -2556,6 +2556,21 @@ reader repeats the checks before reading and hashing the bounded contents.
 It requests the opened name on a volume GUID path. Windows assigns these
 paths to local volumes. [Windows handle name contract](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew)
 
+Restricted launches separate diagnostics from reports. A rejected command
+can include a path in any argument. The parser neither opens those paths
+nor writes the rejection to a disk handle. It permits local console and
+pipe diagnostics. This also applies to malformed normalized trace and V8
+requests. Valid requests can write a report to the default stream of a
+resident file on a fixed local volume. When standard input is a file,
+the volume and file IDs must establish that the output is separate.
+
+Offline AI replies add a check for an empty file with one link and a zero
+offset. The broker repeats the check after a worker returns. Package
+operations also verify that the destination is outside the private root.
+These checks apply to the handles supplied by the caller. They do not
+control forwarding by another process or provide exclusive output access.
+[Output validation](VALIDATION.md#restricted-launch-and-inference-output)
+
 Observation adds a single explicitly consented read of the caller's own
 control range through a query/read handle. Its code path cannot open the
 native device. The capability response distinguishes a policy exclusion from

@@ -563,8 +563,9 @@ namespace
         return handle && file.OpenResidentLocalHandle(handle.get(), nullptr, ReferenceArtifactMaxBytes);
     }
 
-    int Write(const std::wstring& value, int result)
+    int Write(const std::wstring& value, int result, bool inherited)
     {
+        if (inherited && !IsLocalReportOutput(GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_INPUT_HANDLE))) { return 2; }
         std::cout << mcpjson::WideToUtf8(value) << '\n';
         std::cout.flush();
         return std::cout ? result : 2;
@@ -622,13 +623,13 @@ namespace
                 out += Row(p, t, side, bytes.Bytes());
             }
             Running(stop);
-            return Write(out + L"]}", partial ? 1 : 0);
+            return Write(out + L"]}", partial ? 1 : 0, inherited);
         }
         catch (const Failure& error)
         {
             return Write(head + L"\"unavailable\",\"error\":" + Quote(error.reason) + L",\"profile_sha256\":" +
                 (text.Sha256().empty() ? L"null" : Quote(text.Sha256())) + L",\"code_log_sha256\":" +
-                (bytes.Sha256().empty() ? L"null" : Quote(bytes.Sha256())) + L",\"execution_independently_verified\":false}", 1);
+                (bytes.Sha256().empty() ? L"null" : Quote(bytes.Sha256())) + L",\"execution_independently_verified\":false}", 1, inherited);
         }
     }
 }
@@ -641,25 +642,19 @@ int RunV8ProfileQuery(const std::vector<std::wstring>& args, const std::atomic<b
         const bool valid = ParseArgs(args, inherited, o);
         const auto sink = GetStdHandle(valid ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
         std::vector<DistinctArtifactInput> guards;
-        if (GetFileType(sink) == FILE_TYPE_DISK)
+        if (inherited)
         {
-            if (inherited)
+            if (valid ? !IsLocalReportOutput(sink, GetStdHandle(STD_INPUT_HANDLE)) : !IsLocalConsoleOrPipe(sink))
+                { return 2; }
+        }
+        else if (GetFileType(sink) == FILE_TYPE_DISK)
+        {
+            guards.resize(1 + std::count(args.begin(), args.end(), L"/code-log"));
+            if (!guards[0].Hold(sink, args[0])) { return 2; }
+            size_t held = 1;
+            for (size_t i = 1; i + 1 < args.size(); ++i)
             {
-                // A restricted query cannot open a named sidecar to compare it
-                // with a redirected diagnostic stream.
-                if (!valid && std::find(args.begin(), args.end(), L"/code-log") != args.end()) { return 2; }
-                const auto source = GetStdHandle(STD_INPUT_HANDLE);
-                if (GetFileType(source) == FILE_TYPE_DISK && !DistinctLocalFileHandles(source, sink)) { return 2; }
-            }
-            else
-            {
-                guards.resize(1 + std::count(args.begin(), args.end(), L"/code-log"));
-                if (!guards[0].Hold(sink, args[0])) { return 2; }
-                size_t held = 1;
-                for (size_t i = 1; i + 1 < args.size(); ++i)
-                {
-                    if (args[i] == L"/code-log" && !guards[held++].Hold(sink, args[i+1])) { return 2; }
-                }
+                if (args[i] == L"/code-log" && !guards[held++].Hold(sink, args[i+1])) { return 2; }
             }
         }
         if (!valid)

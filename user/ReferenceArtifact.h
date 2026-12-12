@@ -23,6 +23,11 @@ bool DistinctLocalFileHandles(HANDLE input, HANDLE output);
 // Inspect the actual inherited device before accessing a pipe or resident file.
 bool IsLocalFileDevice(HANDLE file);
 bool IsResidentLocalReadFile(HANDLE file);
+// Sensitive diagnostics must not write through an unverified file alias.
+bool IsLocalConsoleOrPipe(HANDLE output);
+// Reports may also use the default stream of a resident file on a fixed
+// local volume. Compare open identities when stdin is a disk file.
+bool IsLocalReportOutput(HANDLE output, HANDLE input);
 
 // Leases local regular files, denies writes/deletes, and checks content on reuse.
 class ReferenceArtifact

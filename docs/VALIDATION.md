@@ -7,6 +7,33 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Restricted launch and inference output
+
+On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development
+Release console with SHA-256
+`4ef50e00fc67af2ec5b6875b937ae1d3f17bc88bcc62ffc68bf6884d425b12e7`.
+The [preceding build](#follow-up-claim-resolution) appended 79 to 218 bytes
+to a disposable input through a hard link in five rejected or malformed
+launches. Replaying the same five cases preserved the exit codes and added
+zero bytes. Three more checks rejected an alternate stream for a restricted
+report and both a nonempty file and an alternate stream for inference.
+
+The [restricted launch suite](../tools/test-restricted-launch.py) passed
+205 CLI checks, including 97 output checks. Separate Windows console checks
+confirmed visible help, a policy refusal and three usage errors. The 93
+synthetic trace checks and V8 profile tests passed with the Release console
+and an AddressSanitizer build of the trace reader. The instrumented offline
+reader also passed synthetic output checks with a controlled worker.
+
+The [local inference test](../tools/test-offline-inference.py) observed the
+approved worker running before a second writer changed the output file.
+The console preserved that writer's bytes and a retry with fresh output
+succeeded. These checks cover the handles at admission and before writing.
+They cannot undo truncation by a shell before launch, prevent a later write
+or control forwarding by a pipe reader. The tests used local fixtures and
+owned listeners. They did not exercise a remote share or establish host-wide
+network isolation. See the [launch rules](COMMAND_REFERENCE.md#restricted-one-shot-launches).
+
 ## Follow-up claim resolution
 
 On 2026-12-12 KST, Windows 11 x64 build 28000.3501 ran the development

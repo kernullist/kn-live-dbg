@@ -13,6 +13,113 @@ import subprocess
 import tempfile
 
 
+def check_outputs(exe, root, trace, legacy_page, legacy_caps):
+    """Use inherited handles so the shell never truncates an artifact first."""
+    checks = 0
+
+    def execute(argv, code, **streams):
+        nonlocal checks
+        handles = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = subprocess.run([exe, *argv], cwd=root, timeout=30, **(handles | streams))
+        assert result.returncode == code, (argv[:4], result.returncode, result.stderr)
+        checks += 1
+        return result
+
+    v8 = runpy.run_path(str(Path(__file__).with_name("test-v8-profile.py")))
+    with tempfile.TemporaryDirectory(dir=root, prefix="output 검증 ") as tmp:
+        work = Path(tmp)
+        profile = work / "example.log"
+        v8["write_log"](profile, [*v8["HEADER"], v8["decl"](), v8["tick"](), "profiler,end"])
+        pin = hashlib.sha256(profile.read_bytes()).hexdigest()
+        sample = execute(["--offline", "!kmon", "trace", profile, "/v8", pin], 0)
+        v8_page = json.loads(sample.stdout)
+        assert v8_page["samples_total"] == 1
+        original = trace.read_bytes()
+        alias = work / "secondary name"
+        os.link(trace, alias)
+        saved = work / "report.json"
+        api = ctypes.windll.kernel32
+        mark = api.SetFileAttributesW
+        mark.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        mark.restype = ctypes.c_int
+
+        for mode in ("offline", "observe"):
+            start = ["--mode", mode]
+            saved.touch(exist_ok=False)
+            # No list of recognized filenames can cover every rejected or
+            # future command. Test both a recognized and an opaque grammar.
+            for channel, argv, code in (
+                ("stdout", [*start, "--offline", "!kmon", "trace", trace], 5),
+                ("stdout", [*start, "--offline", "!diff", trace, trace, "/summary", "/json"], 5),
+                ("stdout", [*start, "trace", trace], 5),
+                ("stdout", [*start, "unknown", "/source", trace], 5),
+                ("stdout", ["--offline", "!kmon", "trace", trace, *start], 2),
+                ("stdout", ["unknown", trace, "--mode=" + mode], 2),
+                ("stdout", [*start, "trace", "-", *start], 2),
+                ("stderr", [*start, "trace", "-", "/unknown", trace], 2),
+                ("stderr", [*start, "trace", "-", "/v8", pin, "/unknown", trace], 2),
+            ):
+                message = getattr(execute(argv, code), channel)
+                assert message and b"saved trace.kntrace" not in message
+                for destination in (alias, saved):
+                    with destination.open("ab") as sink:
+                        result = execute(argv, code, **{channel: sink})
+                    assert not result.stdout and not result.stderr
+                    assert trace.read_bytes() == original and not saved.read_bytes()
+
+            menu = json.loads(execute([*start, "--help"], 0).stdout)
+            cases = [(["--help"], trace, menu, 3),
+                     (["--capabilities"], trace, legacy_caps, 3),
+                     (["trace", "-", "/limit", "2"], trace, legacy_page, 2),
+                     (["trace", "-", "/v8", pin], profile, v8_page, 2)]
+            if mode == "observe":
+                cases.append((["--capabilities", "--probe", "--allow-residency"], trace, None, 3))
+            for tail, input_file, expected, blocked in cases:
+                argv = [*start, *tail]
+                before = input_file.read_bytes()
+                same = work / "same file"
+                os.link(input_file, same)
+                try:
+                    with input_file.open("rb") as source, same.open("ab") as sink:
+                        result = execute(argv, blocked, stdin=source, stdout=sink)
+                        assert not result.stderr and source.tell() == 0
+                    assert input_file.read_bytes() == before
+                finally:
+                    same.unlink()
+                alternate = Path(str(saved) + ":secondary")
+                with input_file.open("rb") as source, alternate.open("wb") as sink:
+                    assert not execute(argv, blocked, stdin=source, stdout=sink).stderr
+                assert not alternate.read_bytes()
+                with input_file.open("rb") as source, saved.open("wb") as sink:
+                    flags = saved.stat().st_file_attributes
+                    assert mark(str(saved), flags | 0x1000)
+                    try:
+                        assert saved.stat().st_file_attributes & 0x1000
+                        assert not execute(argv, blocked, stdin=source, stdout=sink).stderr
+                    finally:
+                        assert mark(str(saved), flags)
+                assert not saved.read_bytes()
+                with input_file.open("rb") as source, saved.open("ab") as sink:
+                    source.seek(1)
+                    assert not execute(argv, 0, stdin=source, stdout=sink).stderr
+                    assert source.tell() == 1
+                result = json.loads(saved.read_bytes())
+                if expected is None:
+                    assert result["probe"]["sample_bytes_matched"] and not result["probe"]["native_probe_attempted"]
+                else:
+                    assert result == expected
+                saved.unlink()
+            for tail in (["trace", "-"], ["trace", "-", "/v8", pin]):
+                corrupt = work / "unavailable"
+                corrupt.write_bytes(b"{}")
+                with corrupt.open("rb") as source, saved.open("xb") as sink:
+                    assert not execute([*start, *tail], 1, stdin=source, stdout=sink).stderr
+                assert json.loads(saved.read_bytes())["status"] == "unavailable"
+                saved.unlink()
+        assert trace.read_bytes() == original and hashlib.sha256(profile.read_bytes()).hexdigest() == pin
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
@@ -54,6 +161,9 @@ def main():
                       if (c["domain"], c["operation"], c["backend"]) == ("session", "restricted_launch", "local_cli"))
         assert launch["availability"] == "not_probed" and launch["consistency"] == "one_shot"
         legacy_page = call(["--offline", "!kmon", "trace", str(trace), "/limit", "2"])
+        output_checks = check_outputs(exe, root, trace, legacy_page, legacy_caps)
+        checks += output_checks
+        print(f"restricted output: {output_checks} file, pipe, syntax and alias results checked")
         env = os.environ.copy()
         env["PATH"] = str(Path(exe).parent) + os.pathsep + env["PATH"]
         example = subprocess.run('cmd.exe /d /c KnLiveDbg.exe --mode offline trace - /limit 2 < "saved trace.kntrace"',

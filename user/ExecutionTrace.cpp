@@ -17,11 +17,11 @@ namespace
     int TraceDiagnostic(DWORD stream, const std::vector<std::wstring>& args, bool inherited, Write write)
     {
         const HANDLE sink = GetStdHandle(stream);
-        if (GetFileType(sink) != FILE_TYPE_DISK) { return write(); }
         if (!inherited) { return args.empty() ? write() : WriteWithDistinctInput(stream, args.front(), write); }
-        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-        if (GetFileType(input) == FILE_TYPE_DISK && !DistinctLocalFileHandles(input, sink)) { return 2; }
-        return write();
+        // Invalid arguments may include arbitrary paths. An unavailable
+        // report for a valid query has only the inherited input to protect.
+        if (stream == STD_ERROR_HANDLE) { return IsLocalConsoleOrPipe(sink) ? write() : 2; }
+        return IsLocalReportOutput(sink, GetStdHandle(STD_INPUT_HANDLE)) ? write() : 2;
     }
 
     const TraceAddressSpace* Space(const ExecutionTrace& trace, const std::wstring& id)
@@ -436,6 +436,11 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
             return 2;
         });
     }
+    const auto reportAllowed = [inherited]
+    {
+        return !inherited || IsLocalReportOutput(GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_INPUT_HANDLE));
+    };
+    if (!reportAllowed()) { return 2; }
     try
     {
         ReferenceArtifact file;
@@ -477,8 +482,10 @@ int RunExecutionTraceCommand(const std::vector<std::wstring>& args, const std::a
                 }
                 else
                 {
-                    std::cout << mcpjson::WideToUtf8(ExecutionTracePageJson(trace,
-                        static_cast<size_t>(offset), static_cast<size_t>(limit))) << "\n";
+                    const auto page = mcpjson::WideToUtf8(ExecutionTracePageJson(trace,
+                        static_cast<size_t>(offset), static_cast<size_t>(limit)));
+                    if (!reportAllowed()) { return 2; }
+                    std::cout << page << "\n";
                     std::cout.flush();
                     return std::cout && !(trace.Etl && trace.Etl->Partial) ? 0 : 1;
                 }

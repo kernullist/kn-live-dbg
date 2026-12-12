@@ -332,6 +332,53 @@ def exercise(root, args):
         with prompt.open("rb") as stdin, output.open("xb") as stdout:
             result = run(stdin=stdin, stdout=stdout)
         assert result.returncode == 0 and not result.stderr and json.loads(output.read_bytes()) == first
+        previous = output.read_bytes()
+        with output.open("ab") as stdout:
+            denied(run(stdout=stdout), 1, b"empty local output")
+        other = Path(str(output) + ":alternate")
+        with other.open("wb") as stdout:
+            denied(run(stdout=stdout), 1, b"distinct from inputs")
+        assert output.read_bytes() == previous and not other.read_bytes()
+        unused = root / "fresh.json"
+        unused.touch()
+        linked = root / "another name"
+        os.link(unused, linked)
+        with linked.open("ab") as stdout:
+            denied(run(stdout=stdout), 1, b"empty local output")
+        linked.unlink()
+        with unused.open("r+b") as stdout:
+            stdout.seek(19)
+            denied(run(stdout=stdout), 1, b"empty local output")
+            assert stdout.tell() == 19
+        import ctypes
+        flags = unused.stat().st_file_attributes
+        mark = ctypes.windll.kernel32.SetFileAttributesW
+        mark.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        mark.restype = ctypes.c_int
+        with unused.open("ab") as stdout:
+            assert mark(str(unused), flags | 0x1000)
+            try:
+                assert unused.stat().st_file_attributes & 0x1000
+                denied(run(stdout=stdout), 1, b"distinct from inputs")
+            finally:
+                assert mark(str(unused), flags)
+        assert not unused.read_bytes()
+        marker = b"owned concurrent output"
+        with prompt.open("rb") as stdin, unused.open("r+b") as destination:
+            with subprocess.Popen([exe, "--offline", "ai", "infer", source, MODEL, worker_pin],
+                                  cwd=root, env=env, stdin=stdin, stdout=destination, stderr=subprocess.PIPE) as broker:
+                wait_for_owned_worker(broker)
+                with unused.open("ab") as writer:
+                    writer.write(marker)
+                _, error = broker.communicate(timeout=95)
+                assert broker.returncode == 1 and b"empty local output" in error, (broker.returncode, error)
+        assert unused.read_bytes() == marker and prompt.read_bytes() == QUESTION
+        # Reuse the previously refused name after the operator selects a fresh file.
+        unused.unlink()
+        with unused.open("xb") as destination:
+            result = run(stdout=destination)
+        assert result.returncode == 0 and not result.stderr and json.loads(unused.read_bytes()) == first
+        print("Verified inference output protection, observed second writer and successful retry")
         alias = root / "input hard link.txt"
         os.link(prompt, alias)
         with prompt.open("rb") as stdin, alias.open("ab") as stdout:

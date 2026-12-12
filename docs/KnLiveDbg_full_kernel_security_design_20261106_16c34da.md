@@ -1195,6 +1195,8 @@ typed tool에는 실제 source·target·scope ID와 제한된 parameter만 전�
 | `collect` | 승인된 callback/ETW 수집·capture와 quota | arbitrary write, 외부 callback 교체, 보호 정책 우회 |
 | `lab` | 소유·허가된 실험 target의 명시적 변경 | 무승인 범위 확대, 일반 sensor에서 실험 권한 상속 |
 
+개발 버전의 `--mode offline`과 `--mode observe`는 거부된 명령의 인자에 어떤 파일이 있는지 추측하지 않는다. 거부 사유와 구문 오류는 로컬 콘솔이나 파이프로만 전달한다. 정상 보고서를 파일로 보낼 때는 고정 로컬 볼륨의 기본 데이터 스트림인지, 입력 파일과 실제로 다른 파일인지 확인한다. 별도 실행하는 `--offline ai`는 비어 있는 단일 링크 파일만 허용하며 추론 후 출력 직전에 다시 검사한다. 셸이 실행 전에 덮어쓴 내용의 복구와 다른 프로세스의 재전송 차단은 이 검사 범위에 포함되지 않는다. [제한 모드 사용법](COMMAND_REFERENCE.md#restricted-one-shot-launches) [출력 검증](VALIDATION.md#restricted-launch-and-inference-output)
+
 장기적으로 배포용 sensor build는 불필요한 write·protection 변경·raw interposition 진입점을 포함하지 않는 구성을 제공하는 편이 좋다. 일반 분석 기능과 lab primitive를 같은 접근 권한으로 노출하지 않는다.
 
 관리자 권한이 이미 target 전체를 제어하는 위협 모델에서 단순 사용자 모드 allow flag는 공격자와의 강한 경계가 아니다. 보호하려는 권한 경계를 실제 배포 구조에 맞게 명시한다. remote credential, controller process, driver session, evidence store 권한은 별도로 보호한다.

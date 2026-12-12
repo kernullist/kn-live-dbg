@@ -130,6 +130,16 @@ the reply as text. It creates no prompt file, transcript, evidence or command
 plan. The local runtime cache holds executable code. Terminal capture, shell
 redirection and operating-system paging or dumps have their own retention.
 
+For any offline AI command, direct output to a local console or pipe, or
+choose a fresh private file on a fixed local volume. The file must be
+resident, empty, positioned at byte zero and have a single hard link.
+Alternate streams are refused. Keep evidence output outside the package.
+The broker checks the file again after inference. If another writer has
+added data, the command exits 1 and leaves those bytes in place. Use a
+separate output per invocation. The check cannot undo a shell's earlier
+truncation or exclude a write after the final check.
+[Redirected output tests](VALIDATION.md#restricted-launch-and-inference-output)
+
 ### Explain a reviewed image or IRP package locally
 
 Prepare a private package with `--offline !kmon redact-image` or `redact-irp`.

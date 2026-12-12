@@ -36,6 +36,7 @@ namespace
 
     bool OnLocalDevice(HANDLE file)
     {
+        if (file == nullptr || file == INVALID_HANDLE_VALUE) { return false; }
         using QueryFile = NTSTATUS (NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, ULONG);
         const auto queryFile = NativeFileFunction<QueryFile>("NtQueryInformationFile");
         constexpr ULONG fileIsRemoteDeviceInformation = 51; // WDK FILE_INFORMATION_CLASS, answered by the I/O manager.
@@ -45,15 +46,17 @@ namespace
             result.Information == sizeof(remote) && !remote;
     }
 
-    bool ResidentLocalDiskFile(HANDLE file)
+    bool ResidentLocalDiskFile(HANDLE file, bool requireReadAccess = true)
     {
         if (file == nullptr || file == INVALID_HANDLE_VALUE) { return false; }
-        // Reopening under the process token must not upgrade an inherited
-        // metadata-only handle. Reject remote devices before filesystem queries.
-        const auto query = NativeFileFunction<decltype(&NtQueryObject)>("NtQueryObject");
-        PUBLIC_OBJECT_BASIC_INFORMATION access{};
-        if (!query || query(file, ObjectBasicInformation, &access, sizeof(access), nullptr) != 0 ||
-            (access.GrantedAccess & ResidentFileAccess) != ResidentFileAccess) { return false; }
+        // Only the input reader reopens a handle. Never upgrade its access.
+        if (requireReadAccess)
+        {
+            const auto query = NativeFileFunction<decltype(&NtQueryObject)>("NtQueryObject");
+            PUBLIC_OBJECT_BASIC_INFORMATION access{};
+            if (!query || query(file, ObjectBasicInformation, &access, sizeof(access), nullptr) != 0 ||
+                (access.GrantedAccess & ResidentFileAccess) != ResidentFileAccess) { return false; }
+        }
         if (!OnLocalDevice(file) || GetFileType(file) != FILE_TYPE_DISK) { return false; }
         std::wstring path(32768, L'\0');
         const DWORD size = GetFinalPathNameByHandleW(file, path.data(), static_cast<DWORD>(path.size()),
@@ -116,6 +119,26 @@ namespace
 
 bool IsLocalFileDevice(HANDLE file) { return OnLocalDevice(file); }
 bool IsResidentLocalReadFile(HANDLE file) { return ResidentLocalDiskFile(file); }
+
+bool IsLocalConsoleOrPipe(HANDLE output)
+{
+    // Classify the device before issuing any console or filesystem queries.
+    if (!OnLocalDevice(output)) { return false; }
+    DWORD mode = 0;
+    const auto type = GetFileType(output);
+    return type == FILE_TYPE_PIPE || (type == FILE_TYPE_CHAR && GetConsoleMode(output, &mode));
+}
+
+bool IsLocalReportOutput(HANDLE output, HANDLE input)
+{
+    if (IsLocalConsoleOrPipe(output)) { return true; }
+    if (!ResidentLocalDiskFile(output, false)) { return false; }
+    if (!input || input == INVALID_HANDLE_VALUE) { return true; }
+    if (!OnLocalDevice(input)) { return false; }
+    const auto type = GetFileType(input);
+    return type == FILE_TYPE_CHAR || type == FILE_TYPE_PIPE ||
+        (type == FILE_TYPE_DISK && DistinctLocalFileHandles(input, output));
+}
 
 bool DistinctLocalFileHandles(HANDLE input, HANDLE output)
 {

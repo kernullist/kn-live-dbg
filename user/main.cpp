@@ -54421,33 +54421,16 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
 {
     // Legacy commands accept different option grammars. A misplaced selector
     // must never be consumed as an ignored argument by one of those handlers.
-    const auto reject = [&](const std::wstring& mode, const wchar_t* reason, int code)
+    // An unrecognised operation can name an artifact anywhere in argv. Never
+    // open it or send a rejection to a disk handle that could alias it.
+    const auto reject = [](const std::wstring& mode, const wchar_t* reason, int code)
     {
-        // A restricted launch cannot open a named artifact to exclude a writable
-        // hard-link alias. Preserve the file and return the policy exit code.
-        if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_DISK)
-        {
-            for (int i = 1; i < argc; ++i)
-            {
-                if (i + 1 < argc && _wcsicmp(argv[i], L"--offline") == 0 && _wcsicmp(argv[i + 1], L"!timeline") == 0)
-                    { return code; }
-                if (i + 1 < argc && _wcsicmp(argv[i], L"ai") == 0 &&
-                    (_wcsicmp(argv[i + 1], L"infer") == 0 || _wcsicmp(argv[i + 1], L"preview") == 0 || _wcsicmp(argv[i + 1], L"explain") == 0 ||
-                     IsAiClaimAction(ToLower(argv[i + 1]))))
-                    { return code; }
-                if (_wcsicmp(argv[i], L"--etl-canary") == 0 || _wcsicmp(argv[i], L"--etl-profile") == 0 ||
-                    _wcsicmp(argv[i], L"--etl-switches") == 0 ||
-                    _wcsicmp(argv[i], L"--etl-disk-io") == 0 || _wcsicmp(argv[i], L"--etl-hard-faults") == 0 ||
-                    _wcsicmp(argv[i], L"--etl-file-lifetime") == 0 ||
-                    _wcsicmp(argv[i], L"--etl-rotation-set") == 0 || _wcsicmp(argv[i], L"--etl-image-lifetime") == 0 ||
-                    _wcsicmp(argv[i], L"--verify-process-image") == 0) { return code; }
-                if (i + 1 < argc && (_wcsicmp(argv[i], capability_probes::SavedEtl.Selector) == 0 ||
-                    _wcsicmp(argv[i], capability_probes::SavedDump.Selector) == 0 ||
-                    ((_wcsicmp(argv[i], L"dump-read") == 0 || _wcsicmp(argv[i], L"dump-image-iat") == 0 || _wcsicmp(argv[i], L"relate") == 0) &&
-                        _wcsicmp(argv[i - 1], L"!kmon") == 0))) { return code; }
-            }
-        }
+        if (!IsLocalConsoleOrPipe(GetStdHandle(STD_OUTPUT_HANDLE))) { return code; }
         return WriteLaunchDecision(mode, reason, code);
+    };
+    const auto reportAllowed = []
+    {
+        return IsLocalReportOutput(GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_INPUT_HANDLE));
     };
     bool selected = false;
     for (int i = 1; i < argc; ++i)
@@ -54471,9 +54454,13 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
     }
     if (argc < 4) { return reject(mode, L"operation_required", 2); }
     const auto operation = ToLower(argv[3]);
-    if (argc == 4 && operation == L"--help") { return WriteLaunchDecision(mode, L"one_shot", 0); }
+    if (argc == 4 && operation == L"--help")
+    {
+        return reportAllowed() ? WriteLaunchDecision(mode, L"one_shot", 0) : 3;
+    }
     if (argc == 4 && operation == L"--capabilities")
     {
+        if (!reportAllowed()) { return 3; }
         return WriteCapabilityJson(SourceCapabilitiesJson(mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT))) ? 0 : 3;
     }
     if (operation == L"trace" && argc >= 5 && std::wstring(argv[4]) == L"-")
@@ -54487,8 +54474,9 @@ static std::optional<int> RunRestrictedLaunch(int argc, wchar_t** argv)
         {
             return reject(mode, L"owned_probe_requires_explicit_residency_consent", ERROR_ACCESS_DENIED);
         }
+        if (!reportAllowed()) { return 3; }
         const auto probe = ProbeOwnedProcessCapabilities();
-        if (!WriteCapabilityJson(SourceCapabilitiesJson(mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT), &probe))) { return 3; }
+        if (!reportAllowed() || !WriteCapabilityJson(SourceCapabilitiesJson(mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT), &probe))) { return 3; }
         return probe.ProcessBytesMatched ? 0 : 1;
     }
     return reject(mode, L"operation_outside_mode", ERROR_ACCESS_DENIED);

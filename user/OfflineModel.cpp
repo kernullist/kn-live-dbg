@@ -19,9 +19,7 @@ namespace
     int Fail(const wchar_t* reason, int code = 1)
     {
         // A redirected diagnostic might alias an input that failed admission.
-        const auto sink = GetStdHandle(STD_ERROR_HANDLE);
-        DWORD mode = 0;
-        if (GetConsoleMode(sink, &mode) || (GetFileType(sink) == FILE_TYPE_PIPE && IsLocalFileDevice(sink)))
+        if (IsLocalConsoleOrPipe(GetStdHandle(STD_ERROR_HANDLE)))
         { fwprintf(stderr, L"offline inference: %ls\n", reason); }
         return code;
     }
@@ -76,6 +74,7 @@ namespace
 
     bool ReadOperatorInput(HANDLE input, std::string& prompt)
     {
+        if (!IsLocalFileDevice(input)) { return false; }
         DWORD mode = 0;
         if (GetConsoleMode(input, &mode))
         {
@@ -96,7 +95,7 @@ namespace
         }
         else
         {
-            if (GetFileType(input) != FILE_TYPE_PIPE || !IsLocalFileDevice(input)) { return false; }
+            if (GetFileType(input) != FILE_TYPE_PIPE) { return false; }
             char chunk[2048];
             for (;;)
             {
@@ -115,15 +114,6 @@ namespace
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, prompt.data(), static_cast<int>(prompt.size()), nullptr, 0) > 0;
     }
 
-    bool AcceptLocalOutput(HANDLE input, HANDLE output)
-    {
-        DWORD mode = 0;
-        if (GetConsoleMode(output, &mode)) { return true; }
-        if (GetFileType(output) == FILE_TYPE_PIPE) { return IsLocalFileDevice(output); }
-        return GetFileType(output) == FILE_TYPE_DISK && IsLocalFileDevice(output) &&
-            (GetFileType(input) != FILE_TYPE_DISK || DistinctLocalFileHandles(input, output));
-    }
-
     std::wstring VolumePath(HANDLE file)
     {
         std::wstring path(32768, L'\0');
@@ -133,15 +123,21 @@ namespace
         return path;
     }
 
+    bool AcceptInferenceOutput(HANDLE output)
+    {
+        if (!IsLocalReportOutput(output, nullptr)) { return false; }
+        if (GetFileType(output) != FILE_TYPE_DISK) { return true; }
+        BY_HANDLE_FILE_INFORMATION info{};
+        LARGE_INTEGER zero{}, offset{};
+        return GetFileInformationByHandle(output, &info) &&
+            info.nNumberOfLinks == 1 && !info.nFileSizeHigh && !info.nFileSizeLow &&
+            SetFilePointerEx(output, zero, &offset, FILE_CURRENT) && offset.QuadPart == 0;
+    }
+
     bool AcceptEvidenceOutput(HANDLE output, const std::wstring& root)
     {
-        if (GetFileType(output) != FILE_TYPE_DISK) { return true; } // Already qualified by AcceptLocalOutput.
-        BY_HANDLE_FILE_INFORMATION info{};
-        constexpr DWORD excluded = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS |
-            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
-        if (!GetFileInformationByHandle(output, &info) || info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow ||
-            (info.dwFileAttributes & excluded))
-            { return false; }
+        if (!AcceptInferenceOutput(output)) { return false; }
+        if (GetFileType(output) != FILE_TYPE_DISK) { return true; }
         const auto directory = CreateFileW((L"\\\\?\\" + root).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
         if (directory == INVALID_HANDLE_VALUE) { return false; }
@@ -177,7 +173,7 @@ namespace
         }
         const auto input = source ? source.get() : GetStdHandle(STD_INPUT_HANDLE);
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (!AcceptLocalOutput(input, output)) { return Fail(L"output must be local and distinct from inputs"); }
+        if (!IsLocalReportOutput(output, input)) { return Fail(L"output must be local and distinct from inputs"); }
         std::wstring proposal;
         if (check)
         {
@@ -228,7 +224,7 @@ namespace
         }
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
         EvidenceDisclosurePackage package;
-        if (!AcceptLocalOutput(GetStdHandle(STD_INPUT_HANDLE), output)) { return Fail(L"expected local output"); }
+        if (!IsLocalReportOutput(output, GetStdHandle(STD_INPUT_HANDLE))) { return Fail(L"expected local output"); }
         if (const auto error = OpenDisclosure(args[3], package)) { return error; }
         if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"expected empty output outside the package"); }
         if (proposed && !ReadFollowupText(args[required + 1], proposal)) { return Fail(L"invalid local proposal", 2); }
@@ -310,6 +306,7 @@ namespace
         if (reviewHash.empty()) { return Fail(L"could not bind claim review"); }
         if (approval.empty())
         {
+            if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
             return WriteCapabilityJson(L"{\"schema\":\"kn.offline_claim_review.v1\",\"review_sha256\":" +
                 Quote(reviewHash) + L",\"request\":" + reviewed + L"}") ? 0 : 3;
         }
@@ -401,9 +398,12 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     if (!preview && !PinLocalProfile(profile)) { return Fail(L"worker profile must reside on a fixed local volume"); }
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!AcceptLocalOutput(input, output) || (GetFileType(output) == FILE_TYPE_DISK &&
+    if (!IsLocalReportOutput(output, input) || (GetFileType(output) == FILE_TYPE_DISK &&
         (!DistinctLocalFileHandles(model.File.Handle(), output) || !DistinctLocalFileHandles(worker.File.Handle(), output))))
-        { return Fail(L"output must be local and distinct from inputs"); }
+    {
+        return Fail(infer ? L"output must be local and distinct from inputs" :
+            L"select an empty output file outside the evidence package on a fixed local volume");
+    }
     ParserWorkerRequest request;
     request.Executable = worker.File.Path;
     request.ExpectedExecutableSha256 = workerHash;
@@ -413,6 +413,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
     std::wstring reviewHash;
     if (infer)
     {
+        if (!AcceptInferenceOutput(output)) { return Fail(L"select an empty local output file for inference"); }
         if (!ReadOperatorInput(input, prompt)) { return Fail(L"expected 1 to 8192 bytes of local UTF-8 input", 2); }
     }
     else
@@ -433,6 +434,7 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
         if (reviewHash.empty()) { return Fail(L"could not bind evidence review"); }
         if (preview)
         {
+            if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
             return WriteCapabilityJson(L"{\"schema\":\"kn.offline_evidence_review.v1\",\"review_sha256\":" +
                 mcpjson::Quote(reviewHash) + L",\"request\":" + reviewed + L"}") ? 0 : 3;
         }
@@ -458,8 +460,12 @@ int RunOfflineModelCommand(const std::vector<std::wstring>& args)
         L",\"model_sha256\":" + mcpjson::Quote(modelHash) + L",\"prompt_tokens\":" + std::to_wstring(reply.PromptTokens) +
         L",\"generated_tokens\":" + std::to_wstring(reply.GeneratedTokens) + L",\"stop\":\"" +
         (reply.ReachedTokenLimit ? L"token_limit" : L"end_of_generation") + L"\",\"text\":" + QuoteModelText(text) + L"}";
-    if (infer) { return WriteCapabilityJson(json) ? 0 : 3; }
     // Another writer can change the caller's output file while the worker is running.
+    if (infer)
+    {
+        if (!AcceptInferenceOutput(output)) { return Fail(L"select an empty local output file for inference"); }
+        return WriteCapabilityJson(json) ? 0 : 3;
+    }
     if (!AcceptEvidenceOutput(output, package.Root)) { return Fail(L"select an empty output file outside the evidence package"); }
     return WriteCapabilityJson(L"{\"schema\":\"kn.offline_evidence_explanation.v1\",\"review_sha256\":" + mcpjson::Quote(reviewHash) +
         L",\"manifest_sha256\":" + mcpjson::Quote(package.ManifestSha256) + L",\"facts_sha256\":" + mcpjson::Quote(package.FactsSha256) +

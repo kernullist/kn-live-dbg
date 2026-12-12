@@ -29,13 +29,27 @@ The 2 MiB input limit also applies here. A pipe, device, metadata-only handle,
 conflicting writer, offline file or unqualified volume produces an unavailable
 result. The parser accepts only trace data. It never resolves paths from the
 record or opens a file named on the command line in these modes.
-A restricted launch that rejects a saved ETL reader emits its decision to
-a pipe or console. If standard output is a disk file, it returns the denial
-or syntax exit code without writing to an input through a hard link.
+
+For a valid request, send the result to a local console, a local pipe or
+the default stream of a resident file on a fixed local volume. Use a
+different file from standard input. The reader checks open file identities
+even if the names differ. If the destination fails these checks, help and
+capability requests return 3 and trace queries return 2.
+
+On current `main`, restricted launch denials and selector errors go to
+standard output only on a local console or pipe. Trace syntax errors use
+the same rule on standard error. With disk redirection the process
+returns the original error code without writing that diagnostic. This
+also covers unknown operations and arguments. A valid trace query whose
+input is unavailable can still write its JSON report to a separate file.
+Always redirect to a new destination. A shell can truncate an existing
+file before KnLiveDbg starts.
 
 To generate text from an approved local GGUF, use the standalone command
 `KnLiveDbg.exe --offline ai infer <model.gguf> <model-sha256> <worker-sha256>`
-and enter the question on standard input. [Local model setup, output and limits](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
+and enter the question on standard input. For redirected disk output,
+choose a new, empty local file with one name and the file position at zero.
+[Local model setup, output and limits](AI_ASSISTED_WORKFLOWS.md#run-a-local-model)
 
 For historical image or IRP counts, `--offline ai preview` takes the model,
 both approved digests and a private disclosure directory. `--offline ai explain`
