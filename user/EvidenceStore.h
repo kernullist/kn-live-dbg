@@ -103,6 +103,7 @@ struct EvidenceStorePageOptions
     std::wstring FileReceipt;
     std::vector<std::wstring> CompareRoots;
     bool Gaps = false;
+    bool Chains = false;
 };
 bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, EvidenceStorePageOptions* page);
 std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,

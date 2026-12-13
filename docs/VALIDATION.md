@@ -7207,6 +7207,32 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Input chains across stores
+
+On 2026-12-13 the [chain checks](../tools/test-store-chains.py) compared
+the native report with a separate recursive walk over the original
+fixture files. A closed image and IRP store contributed eight local
+links. With a sweep in one store, a read and slice in another, and a
+reference in a third, the longest selected branch crossed stores twice.
+Eight peer choices named four distinct files. A second candidate with
+its own local reference was selected ahead of the earlier copy.
+
+The four-store fixture covered blocked prerequisites, a local file
+with a missing input, a payload match despite different outer bytes,
+approval type and length mismatches, unreadable declarations and
+an uncaptured IRP reference. All 27 links and the full digest matched
+across nine pages. A change to outer bytes invalidated the cursor
+even when all choices remained identical. Competing inspections saw
+all four stores busy during the observed hold. Both normal completion
+and process interruption allowed the original query to run again.
+
+The [native harness](../tools/evidence-journal-selftest.cpp) also tests
+a cycle, a complete alternative and an unresolved sibling in memory.
+Those cases exercise graph evaluation independently of on-disk catalog
+formats. The results cover the recognized declarations in stopped
+stores. They provide no evidence of recovery after power loss or
+successful replay of a merged store.
+
 ## Peer input protection
 
 On 2026-12-13 the [file policy checks](../tools/test-store-peer-guard.py)

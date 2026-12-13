@@ -1811,6 +1811,52 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Trace input chains across stores
+
+On current `main`, use `/chains` on a [stopped store comparison](#compare-stopped-stores)
+to check the inputs of matching files too. Set `$exe` to the executable
+and `$root` and `$other` to two stopped local stores.
+
+```powershell
+& $exe --offline '!kmon' store $root /compare $other /chains /limit 100 /json
+```
+
+Repeat `/compare` for up to three peers. Use `/chains` and `/gaps` in
+separate calls. The private `kn.evidence_store_chains.v1` report includes
+locally satisfied links alongside missing, mismatched and unknown inputs.
+
+1. Find the declaring file using `store_index` and `publication_row`.
+   Store numbers follow command order. File positions refer to the full
+   `/artifacts` list. All positions start at zero.
+2. For a non-null `chain_gap_row`, look up that position in the full
+   [gap report](#find-missing-inputs-in-other-stores) to see the expected
+   input. Match the ordered `comparison_sources` and inventory hashes
+   before joining reports.
+3. Follow `chain_choice` into `chain_candidates`. Look up the candidate's
+   store and artifact position as a declaring file to continue. A complete
+   leaf has depth zero. A null choice means the input remains unresolved.
+4. Review **every** input of the publication. A null `publication_chain_depth`
+   means at least one branch could not be completed, even when this row
+   has a choice.
+
+An input can be `local`, `via_peers`, `no_match`, `blocked`,
+`unreadable_catalog` or `not_captured`. A blocked input has a matching
+file but no complete chain through it. Even a local match can depend
+on another store further down its chain.
+
+Exit 0 means the checked declarations resolve locally. Exit 1 with
+`partial` and `local_input_gaps` means the selected stores together
+cover the declarations but local gaps remain. With `unresolved_input_chains`,
+one or more declaring files still lack a complete branch. Keep following
+`next_input_chain_cursor` with `/cursor` in the same store order until empty,
+including on partial pages. The totals and digest cover the entire row set.
+Exit 1 with `unavailable` withholds the rows and totals. Invalid syntax
+returns 2. Keep reports and tokens private.
+
+The query leaves files and policies unchanged. It cannot authorize
+recovery or deletion. See [selection rules](ARCHITECTURE.md#input-chains-across-stores)
+and [validation](VALIDATION.md#input-chains-across-stores).
+
 ### Protect inputs in other stores
 
 On current `main`, stop publication in the target and one to three peers.

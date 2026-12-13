@@ -344,17 +344,25 @@ STORE_GAP_FIELDS = ("gap_totals", "gap_rows_sha256", "gap_offset", "gap_rows_rem
                     "input_gap", "declared_input", "local_input_row", "gap_peers", "peer_input_state", "peer_retention",
                     "peer_has_input_gap", "with_peer_match", "without_peer_match", "only_policy_matches", "matched_peer_paths",
                     "matched_peer_named_bytes", "policy_peer_paths", "policy_peer_named_bytes", "required_schema")
-STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, "guarded_stores", "gc_peer_inventories")
+STORE_CHAIN_FIELDS = ("input_chain_rows", "input_chain_totals", "input_chain_rows_sha256", "next_input_chain_cursor",
+                      "input_chain_offset", "input_chain_rows_remaining", "chain_links", "local_input_links",
+                      "declaring_files", "input_chain_local", "input_chain_via_peers", "input_chain_blocked",
+                      "chain_peer_choices", "chain_peer_paths", "chain_peer_named_bytes", "chain_max_depth",
+                      "chain_max_peer_hops", "chain_gap_row", "input_chain_state", "chain_candidates", "chain_choice",
+                      "chain_input_count", "input_chain_hops", "input_chain_depth", "publication_chain_hops",
+                      "publication_chain_depth")
+STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, "guarded_stores", "gc_peer_inventories")
 STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
                         "kn.evidence_gc_policy.v3", "kn.gc_preserve_peer_inputs.v1",
                         "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
-                        "kn.evidence_store_gaps.v1", "kng1.", "knx1.", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
+                        "kn.evidence_store_gaps.v1", "kn.evidence_store_chains.v1", "knh1.", "kng1.", "knx1.", "kni1.",
+                        "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
-                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps)\.v1"(?=\s*(?:[,}]|$))|\bkn[xg]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains)\.v1"(?=\s*(?:[,}]|$))|\bkn[xgh]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'
                                  r'|"(?:' + '|'.join(STORE_REPORT_FIELDS) + r')"\s*:'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',

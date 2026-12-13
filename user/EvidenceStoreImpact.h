@@ -7,7 +7,7 @@
 
 namespace store_impact
 {
-    // Extra committed edges are requested only for the read-only impact query.
+    // Extra committed edges are requested by the impact and input chain queries.
     // The ordinary inventory already contains loose roots and all IRP referrers.
     struct Declarations
     {

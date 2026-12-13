@@ -1,6 +1,7 @@
 #include "../user/EvidenceJournal.h"
 #include "../user/ImageSweepManifest.h"
 #include "../user/EvidenceStore.h"
+#include "../user/EvidenceStoreChains.h"
 #include "../user/EvidenceStoreImpact.h"
 #include "../user/EvidenceRetention.h"
 #include "../user/AnalystSnapshot.h"
@@ -99,6 +100,34 @@ namespace
         file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         return file.good();
     }
+    void CheckInputChains()
+    {
+        // Exercise cycles without manufacturing cyclic file hashes.
+        // Only a complete alternative can break this dependency loop.
+        store_chains::Graph cycle;
+        for (size_t i = 0; i < 4; ++i) { cycle.Files.emplace_back().Store = i; }
+        const auto edge = [&](size_t owner, size_t source)
+        {
+            auto& input = cycle.Inputs.emplace_back();
+            input.Owner = owner;
+            input.Candidates[input.Count++] = source;
+        };
+        edge(0, 1); edge(1, 0); edge(2, 1);
+        auto alternative = cycle;
+        alternative.Inputs[0].Candidates[1] = 3;
+        alternative.Inputs[0].Count = 2;
+        auto uncertain = alternative;
+        uncertain.Inputs.emplace_back().Owner = 1;
+        const auto start = GetTickCount64();
+        Check(cycle.Solve(start, 10000) && cycle.Blocked == 3 && !cycle.PeerChoices,
+            "input-cycle-and-dependent-remain-unproved");
+        Check(alternative.Solve(start, 10000) && !alternative.Blocked && alternative.ViaPeers == 3 &&
+            alternative.Inputs[0].Choice == 1 && alternative.Files[2].Hops == 3 && alternative.Files[2].Depth == 3,
+            "complete-alternative-breaks-cycle-without-reusing-self");
+        Check(uncertain.Solve(start, 10000) && uncertain.Blocked == 2 && uncertain.ViaPeers == 1,
+            "all-inputs-required-despite-one-complete-dependency");
+    }
+
     void Stage(const std::wstring& selected, const wchar_t* current)
     {
         if (selected == current)
@@ -643,6 +672,7 @@ int wmain(int argc, wchar_t** argv)
         SourcePriorityTests();
         ImpactTests();
         TypedTests(fs::path(argv[1]) / L"typed-controls");
+        CheckInputChains();
         std::cout << "[journal.selftest] passed=" << Passed << " failed=" << Failed << '\n';
         return Failed ? 1 : 0;
     }

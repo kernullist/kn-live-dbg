@@ -488,6 +488,23 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Review a kn.evidence_store_gaps.v1 report."))
         self.assertFalse(AUDIT.inspect("guide.md", b'Read "catalog_family" and "publication_row" together.'))
 
+    def test_store_input_chains(self):
+        fragments = ["knh1.262143." + "2" * 64, "saved knh1.1." + "f" * 32,
+                     json.dumps(dict(schema="kn.evidence_store_chains.v1"))[:-1]]
+        fields = ("input_chain_rows input_chain_totals input_chain_rows_sha256 next_input_chain_cursor "
+                  "input_chain_offset input_chain_rows_remaining chain_links local_input_links declaring_files "
+                  "input_chain_local input_chain_via_peers input_chain_blocked chain_peer_choices chain_peer_paths "
+                  "chain_peer_named_bytes chain_max_depth chain_max_peer_hops chain_gap_row input_chain_state "
+                  "chain_candidates chain_choice chain_input_count input_chain_hops input_chain_depth "
+                  "publication_chain_hops publication_chain_depth")
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields.split())
+        for sample in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(sample=sample, encoding=encoding):
+                    findings = AUDIT.inspect("copy.txt", sample.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in findings})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read chain_candidates in kn.evidence_store_chains.v1."))
+
     def test_guarded_gc(self):
         for row in (dict(schema="kn.evidence_gc_policy.v3"), dict(policy="kn.gc_preserve_peer_inputs.v1"),
                     dict(guarded_stores=[]), dict(gc_peer_inventories=[])):

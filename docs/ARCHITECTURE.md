@@ -995,6 +995,49 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Input chains across stores
+
+The [chain query](COMMAND_REFERENCE.md#trace-input-chains-across-stores)
+uses the same participating publisher barriers as the gap report. Each
+file is identified by store and inventory position. Two copies of the
+same content can have different local inputs. The query takes committed
+image and approval links from journal verification, loose links and IRP
+references from inventory, and alternative providers from the
+[gap survey](#declared-input-gaps). A matching local input stays local.
+For a missing or mismatched input, each exact peer match is a candidate.
+Unreadable catalogs and explicitly uncaptured references have no candidate.
+
+The computation starts at files with no recognized inputs. Each input
+needs one complete provider. Each declaring file needs every input.
+The next provider is chosen by the smallest maximum number of store
+crossings on a branch, then the smallest maximum depth, then store and
+artifact order. Depth counts file links, including local ones. A local
+link adds no crossing. Each selected peer link adds one. Both maxima
+are taken over the selected branches of a file. A closed cycle cannot
+prove itself. A complete alternative can break a cycle. Unresolved
+files have null depth and crossing count.
+
+The three file totals count declaring files that resolve locally, need
+peers or remain blocked. A choice can be valid for one input while a
+sibling branch remains blocked. `chain_peer_choices` counts all direct
+peer choices including those in blocked publications. The path and
+named byte totals count each selected peer file once, regardless of
+the number of consumers. They do not estimate storage savings.
+
+The combined limit is 262,144 rows including matched local links and
+unknown declarations. The existing per-store inspection limits and
+comparison deadline also apply. Rows sort by store and declaring
+file position, then by gap position followed by matched local input
+position. Cursors bind the ordered sources, complete row hash and
+offset in a distinct domain. All file and catalog lookups finish
+under the overlapping barriers. Only copied records and positions
+are used to serialize the result.
+
+Choices describe individual declarations. Different declarations may
+require incompatible bytes at one path. The report cannot establish
+that a merged directory would be consistent, that replay would work
+or that unlisted stores have no dependencies.
+
 ## Peer input protection
 
 The optional `kn.evidence_gc_policy.v3` policy wraps one canonical
