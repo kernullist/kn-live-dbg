@@ -7,6 +7,51 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Resume order after simultaneous Waiting
+
+On 2026-12-13 KST, the Windows x64 development build replayed
+[the paired resumption command](COMMAND_REFERENCE.md#compare-ready-and-resume-order)
+for ten thread selections from one TaskbarLatency ETL.
+[Independent checks](../tools/test-scheduler-resume.py) rebuilt
+thread episodes from TDH, compared 62,025 original context
+switches with TraceEvent and checked the SDK scheduling and
+interrupt rows. A separate sweep over pair endpoints measured
+the union after the first resumption in each selection.
+
+| Selection result | Count |
+| --- | ---: |
+| Shared Waiting pairs | 2,721 |
+| Later Ready thread resumed last | 2,717 |
+| Earlier Ready thread resumed last | 3 |
+| Ready order inside the timing guard | 1 |
+| Final episodes after grouping within each selection | 71 |
+| Remaining Ready parts checked against CPU activity | 111 |
+
+The selections reuse threads and portions of the same trace.
+The counts describe those selections only. Six reports were
+evaluated. One preserved an ambiguous Ready order. Three
+retained 704 ticks each with unresolved context ownership.
+Repeated observations can refer to the same CPU slice.
+
+For threads 8828 and 34248, the three reversals had raw dispatch
+separations of 289, 582 and 724 QPC ticks. Across their ten
+pairs the guarded remaining time was 1,095,134 ticks. Waiting
+accounted for 1,092,319 ticks, transition for 2 and Ready for
+2,813. Of the Ready ticks, 2,109 had the idle thread scheduled
+and 704 lacked a confirmed owner. In another selection a
+single final episode appeared in 657 comparisons. Summing all
+1,573 pair durations in that selection would give 20,902,088,114
+ticks. The measured union was 72,122,593.
+
+The initial comparison accepted inconsistent internal episode
+references. It now checks the original Waiting records, lifetime
+boundaries and CPU table links again. Controls include reversed
+record order, short intervals, repeated final episodes and a
+part limit that withholds CPU totals while preserving order.
+This evidence covers saved traces on current main. It leaves
+processor eligibility, a shared task dependency and causal delay
+unverified. No driver or published v0.0.36 behavior changed.
+
 ## Network activity in a saved trace
 
 On 2026-12-13 KST the Windows x64 development tools compared

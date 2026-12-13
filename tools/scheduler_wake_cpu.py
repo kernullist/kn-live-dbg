@@ -70,36 +70,35 @@ def completion(report, events, candidate, request, irq):
                 completion_record=event["record_ordinal"], **irq.locate(cpu, tick(event["raw_timestamp"])))
 
 
-def schedules(report, result, work, runtime, etl, folder, files):
-    """Reuse already checked full chains. One bounded query covers any remaining selected episodes."""
-    earlier = report.get("scheduler_dispatch")
+def schedules(report, result, work, runtime, etl, folder, files, *, limit=1, section="scheduler_wake_path"):
+    """Reuse full chains and cross-check any new queries against the same tables."""
     existing = {}
-    previous = ()
-    if earlier and earlier["totals"] is not None:
-        previous = earlier["queries"]
-        for batch, q in enumerate(previous):
+    previous = []
+    for origin in ("scheduler_dispatch", "scheduler_wake_path"):
+        earlier = report.get(origin)
+        if origin == section or not earlier or earlier["totals"] is None:
+            continue
+        previous.extend(earlier["queries"])
+        for batch, q in enumerate(earlier["queries"]):
             for r in q["correspondence"]["ranges"]:
-                existing[r["actor"], r["episode"]] = (batch, r["dispatch_pairs"])
+                key = r["actor"], r["episode"]
+                check(key not in existing, "repeated dispatch query for one episode")
+                existing[key] = origin, batch, q, r["dispatch_pairs"]
     missing = [r for r in work if (r["actor"], r["episode"]) not in existing]
     extra = {}
     if missing:
-        extra = dispatch.collect(report, result, runtime, etl, folder, files, 1, work=missing, previous=previous)
+        extra = dispatch.collect(report, result, runtime, etl, folder, files, limit, work=missing, previous=previous)
     for r in work:
         key = r["actor"], r["episode"]
         if key in existing:
-            batch, chain = existing[key]
-            query = earlier["queries"][batch]
-            origin = "scheduler_dispatch"
+            yield existing[key]
         else:
             batch, chain = extra[key]
-            query = result["queries"][batch]
-            origin = "scheduler_wake_path"
-        yield origin, batch, query, chain
+            yield section, batch, result["queries"][batch], chain
 
 
 def residency(report, row, request, schedule):
-    origin, batch, query, chain = schedule
-    begin, end = request["start"], request["stop"]
+    query = schedule[2]
     witness = report["scheduler_io_wake"]["wake_queries"][row["wake_query"]]
     page = witness["page"]
     dispatch_checked = witness["gap"] in (None, "wake_stack_unconfirmed")
@@ -109,6 +108,13 @@ def residency(report, row, request, schedule):
         check(uint(page["decoded_switches"]) == doc["switch_rows"]
               and uint(page["thread_boundary_records"]) == doc["boundary_rows"],
               "different wake switch or thread boundary coverage")
+    target = page["target_dispatch"]["switch_in"] if dispatch_checked else None
+    yield from slices(request, schedule, target)
+
+
+def slices(request, schedule, target=None):
+    origin, batch, query, chain = schedule
+    begin, end = request["start"], request["stop"]
     cursor = begin
     for j in chain:
         pair = query["projection"]["pairs"][j]
@@ -121,8 +127,7 @@ def residency(report, row, request, schedule):
         yield a, b, dict(schedule_section=origin, dispatch_batch=batch, dispatch_pair=j,
                          dispatch_slice_row=link["dispatch_slice_row"], residency=link["residency"])
         cursor = b
-    check(cursor == end and stop["incoming_tid"] == request["tid"], "wake dispatch not reproduced")
-    if dispatch_checked:
-        target = page["target_dispatch"]["switch_in"]
+    check(chain and cursor == end and stop["incoming_tid"] == request["tid"], "wake dispatch not reproduced")
+    if target is not None:
         check(stop["switch_row"] == target["switch_ordinal"] and stop["version"] == target["version"],
               "wake stack and dispatch point to different switches")

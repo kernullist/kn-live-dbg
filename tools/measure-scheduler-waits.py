@@ -203,12 +203,21 @@ def main():
     p.add_argument("--delay-breakdown", action="store_true",
                    help="count shared wall time once with --phases, --traceprocessor and --disk-requests, "
                         "including --fault-io, --interrupts and --dispatch-activity")
+    p.add_argument("--resume-order", action="store_true",
+                   help="compare Ready and switch-in order after simultaneous Waiting with --phases and "
+                        "--traceprocessor, including --interrupts and time after the first resumption")
+    p.add_argument("--resume-batches", action=Once, type=int,
+                   help="maximum extra CPU batches for --resume-order (1 to 512, default 32)")
     p.add_argument("--wake-limit", action=Once, type=int,
                    help="maximum ReadyThread queries and --wake-path episodes for --io-wake (1 to 64, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.resume_order:
+        args.interrupts = True
+    check(args.resume_batches is None or (args.resume_order and 1 <= args.resume_batches <= 512),
+          "invalid resume batch limit")
     if args.delay_breakdown:
         args.fault_io = args.interrupts = args.dispatch_activity = True
     if args.wake_path:
@@ -299,7 +308,7 @@ def main():
                 disk = disk[:3]
             disk_source = {}
         etl_pin = args.etl_sha256.lower()
-        delay_rows = {} if args.delay_breakdown else None
+        delay_rows = {} if args.delay_breakdown or args.resume_order else None
         views = [
             measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages,
                            phases=args.phases, disk_source=disk_source, delay_rows=delay_rows)
@@ -407,6 +416,12 @@ def main():
                 check(file_hash(net_image) == net_pin, "transfer reader changed")
                 report.update(schema="kn.scheduler_wait_overlap.v14", network_activity=transfers)
                 partial |= transfers["status"] == "partial"
+            if args.resume_order:
+                import scheduler_resume
+                resume = scheduler_resume.measure(report, runtime, etl, private, files, delay_rows,
+                                                  args.resume_batches or 32)
+                report.update(schema="kn.scheduler_wait_overlap.v15", scheduler_resume=resume)
+                partial |= resume["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -457,6 +472,8 @@ def main():
                                delay_parts=len(delay["parts"]) if delay["parts"] is not None else None)
             if args.network_io:
                 receipt.update(schema="kn.scheduler_wait_receipt.v14", **network.counts(transfers))
+            if args.resume_order:
+                receipt.update(schema="kn.scheduler_wait_receipt.v15", **scheduler_resume.counts(resume))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

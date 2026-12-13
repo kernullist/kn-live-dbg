@@ -2998,6 +2998,37 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Resume order after simultaneous Waiting
+
+The [resume comparison](../tools/scheduler_resume.py) starts
+with a guarded Waiting/Waiting window and the two episodes that
+produced it. It checks the thread lifetime, original Waiting
+span, ReadyThread record and CPU table correspondence for each
+actor in the same ETL. A later event must agree in record order
+and QPC and be more than two ticks from the other event.
+Compare Ready times and switch-in times separately. Either
+ambiguous order leaves the hypothesis unresolved.
+
+When switch-in order is clear, the remaining interval starts
+one tick after the first switch-in and stops one tick before
+the last, excluding that upper bound. Only the later thread
+contributes Waiting, transition and Ready time there. The
+other thread can block again. Several pairs can therefore
+refer to the same final episode. Their intervals share an end.
+The longest interval covers their union. Groups must be disjoint
+before their times can be added. Do not add this union to the
+shared delay total, which can include a subsequent wait.
+
+The [CPU schedule](../tools/scheduler_wake_cpu.py) covers the
+final actor from Ready through dispatch. Clip the schedule
+to the remaining Ready interval, then split each slice at
+interrupt boundaries. DPC or ISR time replaces the underlying
+scheduled context for those ticks. Retain the original CPU
+slice, thread lifetime references and interrupt fragment for
+replay. Missing context coverage leaves the timing comparison
+intact. A later resumption says nothing on its own about a
+joint completion requirement or a critical path.
+
 ### Network activity in a saved trace
 
 [TransferRecords](../tools/TransferRecords/TransferRecords.cpp)

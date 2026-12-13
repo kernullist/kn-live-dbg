@@ -4461,6 +4461,61 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Compare Ready and resume order
+
+Use `$trace`, `$reader` and `$cpuAdapter` from the
+[shared time example](#account-for-shared-off-cpu-time).
+The disk adapter is optional here. Keep the output and receipt
+private. This TaskbarLatency selection has a known gap in CPU
+ownership and deliberately returns status `partial`.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'resume-order.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '10784', '8828', '--right', '39424', '34248', '--phases',
+               '--traceprocessor', $cpuAdapter, $cpuPin, '--resume-order')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $receipt.status -ne 'partial') { throw 'Unexpected measurement status' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$resume = $report.scheduler_resume
+if (($resume.scope_gaps -join ',') -ne 'resume_owner_unresolved') { throw 'Check CPU coverage' }
+$resume.totals.resume_pair_indices.contrary | ForEach-Object { $resume.pairs[$_] }
+$resume.totals.remaining_context_ticks
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $replay.matched -ne $true) { throw 'Private resume report changed' }
+```
+
+For pair 5, thread 34248 became Ready 59 ticks before thread
+8828 and resumed 289 ticks later. Its remaining Ready interval
+contains 287 ticks after the guard at each end. The CPU that
+next ran thread 34248 had the idle thread scheduled throughout
+those ticks. The trace leaves the thread's eligibility for
+that CPU unknown. [Results and limits](VALIDATION.md#resume-order-after-simultaneous-waiting)
+cover all ten pairs and the 704 ticks of unconfirmed ownership
+in this selection.
+
+`--resume-order` requires `--phases` and `--traceprocessor`,
+enables `--interrupts` and selects report and receipt v15.
+`--resume-batches` bounds additional queries of up to 128
+Ready intervals each. The default is 32 batches and the allowed
+range is 1 through 512. CPU chains already checked by
+`--dispatch-activity` or `--wake-path` can cover some or all of
+the work. Missing CPU data leaves order evidence available and
+the corresponding context totals null. If no simultaneous
+Waiting interval qualifies, pair counts are null.
+
+Use the zero-based `phase_window` and `episode_indices` to check
+the original rows. With `--at-qpc`, `remaining_pairs` lists all
+matching pairs and `remaining_part` identifies a Ready interval
+in `scheduler_resume.parts` if present. A point beyond the shared
+windows still yields `point_outside_guarded_overlap` in the
+phase report. [Timing rules](ARCHITECTURE.md#resume-order-after-simultaneous-waiting)
+explain why the two reports can cover the same tick.
+
 ### Measure saved network activity
 
 On current main, build the x64 reader in a Visual Studio developer

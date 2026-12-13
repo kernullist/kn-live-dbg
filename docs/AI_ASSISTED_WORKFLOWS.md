@@ -516,6 +516,13 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [paired resumptions](COMMAND_REFERENCE.md#compare-ready-and-resume-order),
+identify both thread episodes. Report ambiguous order and reversals
+alongside the count of distinct final episodes. Use the union for
+elapsed time when one episode has several partners. The first thread
+can wait again before the other runs. Establish whether the operation
+needs both threads before drawing a critical path.
+
 For [TCP and UDP activity](COMMAND_REFERENCE.md#measure-saved-network-activity),
 name the ETL, selected QPC interval and observed process record pair.
 Give the number of unplaced events and their bytes before comparing
