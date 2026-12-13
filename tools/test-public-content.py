@@ -467,6 +467,27 @@ class PublicContentTests(unittest.TestCase):
                 self.assertEqual(denied.returncode, 2)
             self.assertFalse(report.exists())
 
+    def test_store_input_gaps(self):
+        rows = [dict(schema="kn.evidence_store_gaps.v1"), dict(gap_rows=[]), dict(gap_totals={}),
+                dict(gap_rows_sha256="1"*64), dict(gap_offset="1"), dict(gap_rows_remaining="2"),
+                dict(next_gap_cursor=""), dict(input_gap="missing"), dict(declared_input=None),
+                dict(local_input_row="1"), dict(gap_peers=[]), dict(peer_input_state="matched"),
+                dict(peer_retention="retired_requires_policy"), dict(peer_has_input_gap=True),
+                dict(with_peer_match="1"), dict(without_peer_match="2"), dict(only_policy_matches="3"),
+                dict(matched_peer_paths="1"), dict(matched_peer_named_bytes="8"), dict(policy_peer_paths="0"),
+                dict(policy_peer_named_bytes="0"), dict(required_schema="raw.bytes")]
+        samples = ["partial " + json.dumps({"result": [row]})[:-2] for row in rows]
+        samples.extend(["kng1.262143." + "a"*64, "saved kng1.1." + "b"*32])
+        samples.append(json.dumps(dict(store_index="1", publication_row="9"), separators=(",", ":"))[:-1] + ",")
+        samples.extend(json.dumps(row, separators=(",", ":"))[1:-1] for row in
+                       (dict(catalog_family="approval"), dict(uncaptured_references="5"), *rows[1:]))
+        for sample in samples:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(sample=sample, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in AUDIT.inspect("copy.txt", sample.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Review a kn.evidence_store_gaps.v1 report."))
+        self.assertFalse(AUDIT.inspect("guide.md", b'Read "catalog_family" and "publication_row" together.'))
+
     def test_store_comparison(self):
         rows = [dict(schema="kn.evidence_store_comparison.v1"), dict(comparison_sources=[]),
                 dict(comparison_rows=[]), dict(comparison_totals={}), dict(comparison_rows_sha256="b"*64),

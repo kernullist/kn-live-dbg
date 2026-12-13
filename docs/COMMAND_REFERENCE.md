@@ -1738,7 +1738,7 @@ path after a failed call. For a manual retirement, continue to use
 
 ### Compare stopped stores
 
-`KnLiveDbg.exe --offline !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/limit 1..4096] [/cursor token] [/json]`
+`KnLiveDbg.exe --offline !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/gaps] [/limit 1..4096] [/cursor token] [/json]`
 
 On current main, stop writers in all selected stores. Set `$exe` to the
 executable and `$root` and `$other` to two distinct local store directories.
@@ -1773,6 +1773,42 @@ or busy roots, missing or damaged originals and stale cursors. Restart
 paging after a change. Invalid options return 2. See the
 [accounting rules](ARCHITECTURE.md#content-shared-across-stores) and
 [comparison checks](VALIDATION.md#stopped-store-comparison).
+
+### Find missing inputs in other stores
+
+On current main, add `/gaps` to a [stopped store comparison](#compare-stopped-stores).
+For example, after stopping writers in both stores, run this in PowerShell.
+
+```powershell
+& $exe --offline '!kmon' store $root /compare $other /gaps /limit 100 /json
+```
+
+The private `kn.evidence_store_gaps.v1` report examines all selected stores
+in both directions. A missing input has no file at its declared local path.
+A mismatched input has a file that fails the recorded conditions. For each
+known input, check `gap_peers` for the result at that path in every other
+store. A peer may hold a matching file with unresolved inputs of its own.
+Check `peer_has_input_gap` and the peer's local retention label before
+reviewing a policy.
+
+Use `store_index` to select the store in command order. Look up
+`publication_row`, `local_input_row` and peer `artifact_row` values as
+zero-based positions in that store's complete `/artifacts` list. Verify
+both hashes in `comparison_sources` before using positions. A null
+`declared_input` means the catalog could not be read or an IRP reference
+was explicitly uncaptured. Neither case supplies a lookup key.
+
+Exit 0 with `verified` means no gaps in the checked declarations. Exit 1
+with `partial` means a local gap remains, even with a matching peer.
+Continue a partial report using `/cursor` and `next_gap_cursor` until
+empty. Preserve the same roots, order and `/gaps`. The totals and
+`gap_rows_sha256` cover the whole selection. Exit 1 with `unavailable`
+withholds the rows and totals. Resolve the reported issue and restart.
+Invalid syntax returns 2. Keep the report and tokens private.
+
+The command does not copy files, repair a store or change policy.
+[Matching rules](ARCHITECTURE.md#declared-input-gaps) and
+[validation](VALIDATION.md#store-input-gaps) describe its limits.
 
 ### Read platform evidence from a saved ETL
 

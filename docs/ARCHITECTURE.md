@@ -957,6 +957,44 @@ identities, collection catalog digests and artifact list digests. A copied
 directory with identical file bytes still has a different identity. The
 cursor checks consistency across reads and grants no authority.
 
+## Declared input gaps
+
+With [`/compare ... /gaps`](COMMAND_REFERENCE.md#find-missing-inputs-in-other-stores),
+the inventory records the declarations behind its missing and mismatched
+input counters. This covers loose image archives, direct and scoped approval
+publications and IRP capture references. Committed originals must still pass
+ordinary journal verification. If a committed file fails that check, the
+entire comparison is unavailable. A matching file elsewhere cannot satisfy
+the journal's local membership requirement.
+
+Each declared input uses its exact relative path. All three families check
+the expected hash and any specified byte count and schema. A sweep can
+name a read or recipe by its unwrapped payload digest. In that case a
+peer must supply the digest from the verified payload. A matching file
+digest alone is insufficient. IRP and image references use different
+paths even for identical bytes. An unreadable catalog yields a single
+uncertainty row. An IRP capture that explicitly recorded zero reference
+bytes yields a separate `not_captured` row. The report makes no inference
+about undeclared inputs or coverage beyond these formats.
+
+Resolution runs while all selected inventories are held. A matching peer
+can itself have an unresolved declaration. `peer_has_input_gap` describes
+its immediate catalog status. A match establishes neither a complete
+dependency chain nor authority to replace an original.
+
+`with_peer_match` and `without_peer_match` count known local declarations.
+`only_policy_matches` counts those whose matches all have the local label
+`uncommitted_requires_policy` or `retired_requires_policy`. These files
+deserve review before local cleanup. The `matched_peer` and `policy_peer`
+path and byte totals count each store and artifact position once across
+all requesting records. A policy label grants no deletion permission.
+
+Rows sort by store, publication position and declared path. All selected
+stores share a ceiling of 262,144 gap rows including uncertainties. Exceeding
+it withholds the report. The ordinary comparison deadline and page bounds
+apply. The cursor uses a separate digest domain and binds the ordered source
+identities, catalog and artifact hashes, full row digest and offset.
+
 ## Private evidence roots
 
 Offline `!kmon init-store <new-root>` initializes a local root with a protected

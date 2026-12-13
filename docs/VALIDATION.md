@@ -7207,6 +7207,29 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Store input gaps
+
+On 2026-12-13 the [input gap checks](../tools/test-store-gaps.py) exercised
+the native journal harness with four disposable stores. Five declarations
+in one store named four matching files in another. Two declarations named
+the same image reference. A byte-identical file in the image folder did
+not satisfy the IRP path. A sweep matched the verified payload of a read
+despite a different outer file hash. That read still lacked its own input.
+
+The larger fixture produced 29 rows over ten pages, including three
+unreadable catalogs and one explicitly uncaptured reference. A scoped
+approval with the wrong schema and one with the wrong length both failed
+to match a peer with the expected file digest. The test computed expected
+matches from the files and compared the local retention labels and catalog
+positions with separate inventory calls. A changed outer file invalidated
+the cursor even when the entire gap row array remained identical.
+
+A separate scoped approval declared 4,097 inputs. The native reader emitted
+4,096 rows and one continuation row. The recombined hash and every required
+path matched the declarations. These tests cover the recognized local
+catalogs and exact peer paths. They do not establish successful replay,
+recovery after power loss or a retention decision for a peer.
+
 ## Stopped store comparison
 
 The [comparison test](../tools/test-store-comparison.py) uses disposable

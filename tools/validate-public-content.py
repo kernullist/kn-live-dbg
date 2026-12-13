@@ -338,14 +338,22 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
                      '"wait_all"', '"qualified_signaled_generations"', '"possible_unsignaled_generations"', '"post_wait_probe_line"', '"event_result"')
 INVENTORY_WORK_SCHEMAS = ("kn.evidence_inventory_work.v1", "kn.evidence_inventory_window.v1", "kn.evidence_inventory_verification.v1",
                           "kn.evidence_inventory_build.v1", "kn.evidence_inventory_build_resume.v1", "kn.evidence_inventory_closure.v1")
-STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
+# A saved gap report may be clipped in the middle of a row, without an opening brace.
+STORE_GAP_FIELDS = ("gap_totals", "gap_rows_sha256", "gap_offset", "gap_rows_remaining", "next_gap_cursor", "gap_rows",
+                    "publication_row", "catalog_family", "uncaptured_references",
+                    "input_gap", "declared_input", "local_input_row", "gap_peers", "peer_input_state", "peer_retention",
+                    "peer_has_input_gap", "with_peer_match", "without_peer_match", "only_policy_matches", "matched_peer_paths",
+                    "matched_peer_named_bytes", "policy_peer_paths", "policy_peer_named_bytes", "required_schema")
+STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_GAP_FIELDS),
+                        "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
-                        "knx1.", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
+                        "kn.evidence_store_gaps.v1", "kng1.", "knx1.", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
-                                 r'|"schema"\s*:\s*"kn\.evidence_store_comparison\.v1"(?=\s*(?:[,}]|$))|\bknx1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps)\.v1"(?=\s*(?:[,}]|$))|\bkn[xg]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
+                                 r'|"(?:' + '|'.join(STORE_GAP_FIELDS) + r')"\s*:'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',
                                  re.MULTILINE)
 IMPACT_FIELDS = ("impact_rows", "impact_totals", "impact_rows_sha256", "retirement_authorized", "impact_rows_remaining",

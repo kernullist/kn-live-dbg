@@ -601,6 +601,10 @@ collection/<id>/
 
 목록 검증에 실패한 저장소가 하나라도 있으면 합계와 행을 내보내지 않는다. 다른 저장소의 원본과 해시가 같아도 누락된 로컬 입력은 미해결로 남는다. 저장소별 보존 정책은 그대로 유지하며 비교 결과로 독립된 백업 수나 회수할 공간을 판정할 수 없다. 결과와 페이지 토큰은 비공개로 관리한다.
 
+현재 main의 [저장소 간 입력 대조](COMMAND_REFERENCE.md#find-missing-inputs-in-other-stores)는 `/compare`에 `/gaps`를 추가해 사용한다. 이미지·승인 기록과 IRP가 요구한 입력 중 로컬 경로에 없거나 선언과 다른 파일을 찾는다. 각 저장소의 같은 상대 경로에서 선언된 해시와 형식, 길이를 대조한다. 선언이 내부 내용의 해시를 지정했으면 외부 파일의 해시로 대신할 수 없다.
+
+하나의 파일을 여러 기록이 요구해도 후보 파일 수와 바이트는 저장소별 경로당 한 번만 집계한다. 다른 곳에 일치하는 파일이 있어도 원래 저장소의 누락 상태를 유지한다. 후보 파일 자체의 입력 누락과 보존 상태도 표시한다. 조회는 파일을 복사하거나 정리 정책을 바꾸지 않는다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.

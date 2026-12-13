@@ -342,6 +342,7 @@
     <ClInclude Include="EvidenceStoreFiles.h" />
     <ClInclude Include="EvidenceStoreImpact.h" />
     <ClInclude Include="EvidenceStoreComparison.h" />
+    <ClInclude Include="EvidenceStoreGaps.h" />
     <ClInclude Include="CollectionRetentionBudget.h" />
     <ClInclude Include="EvidenceRetention.h" />
     <ClInclude Include="ImageRetentionPolicy.h" />
