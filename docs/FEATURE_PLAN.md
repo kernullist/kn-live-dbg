@@ -344,7 +344,11 @@ the installed copy without its sources. A [publication checkpoint](COMMAND_REFER
 allows a prepared copy to be published or verified after a lost
 response with no source stores present. A [copy plan](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)
 supports an earlier restart from a verified byte prefix while the
-originals are available. Recovery of other formats,
+originals are available. If preparation stops after writing the checkpoint,
+the [reply recovery command](COMMAND_REFERENCE.md#recover-a-lost-preparation-reply)
+can rederive its digest from the pinned plan, staged bytes and originals
+before publication. [Interruption trials](VALIDATION.md#lost-preparation-reply)
+cover missing locks, damaged indexes and lost replies. Recovery of other formats,
 automatic coverage of other stores, power-loss testing and automated
 policy for other priority classes remain open.
 

@@ -645,6 +645,10 @@ collection/<id>/
 
 이미 복사한 세그먼트도 순서와 해시 연결, 원본 소속을 다시 검사한다. 기존 인덱스 항목을 원본에서 다시 계산한 값과 대조하고 빠진 항목은 재생성한다. 재검증과 재생이 끝나야 게시용 체크포인트를 확정한다. 그 전까지는 원본 저장소를 유지해야 한다. 프로세스 종료 시험은 전원 장애나 저장 매체 고장에 대한 검증을 대신하지 않는다.
 
+현재 main에서는 계획에 따라 복사한 뒤 체크포인트를 기록하고 준비 결과를 받기 전에 프로세스가 종료되면 [준비 결과 복구](COMMAND_REFERENCE.md#recover-a-lost-preparation-reply)를 요청할 수 있다. 별도로 보관한 복사 계획 해시와 동일한 판독기, 원래 순서의 입력 저장소가 필요하다. 최종 경로에 파일이나 디렉터리가 없어야 하며 임시 복구본과 체크포인트는 모두 남아 있어야 한다.
+
+원본 세그먼트와 트랜잭션에서 인덱스 항목을 다시 계산한다. 복구본의 파일과 잠금 파일, 인덱스, 소유 관계, 참조 수와 재생 결과를 대조하고 체크포인트에 기록됐어야 할 바이트를 계산한다. 기존 체크포인트가 그 값과 정확히 일치할 때만 준비 보고서와 검증값을 반환한다. 검증 중 빠진 파일을 만들거나 복구본을 게시하지 않는다. 게시하려면 검증값을 독립적으로 보관한 뒤 별도로 재개한다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.

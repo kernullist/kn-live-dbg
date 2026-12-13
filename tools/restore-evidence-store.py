@@ -14,10 +14,11 @@ from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
 from store_checkpoint import Checkpoint, STAGE_PREFIX, directory_identity, present
-from store_copy import CopyPaused, CopyPlan, PlannedRestore
+from store_copy import CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
                             cli, compact, disjoint, number, open_reader, plan, reconstruct, sources)
-from windows_private_archive import RenameInfo, encrypted, set_file_info, verified_protection
+from windows_private_archive import (RenameInfo, encrypted, set_file_info, verified_protection,
+                                     verify_pending_file, verify_single_stream)
 
 
 def publish(files, stage, destination, identity):
@@ -52,7 +53,7 @@ def publish(files, stage, destination, identity):
         files.close(handle)
 
 
-def physical(reader, files, root, policy):
+def physical(reader, files, root, policy, *, planned=False):
     # Check every local name, including the derived index. The privacy
     # audit independently bounds the walk and verifies inherited ACLs.
     rows, directories = {}, set()
@@ -75,6 +76,11 @@ def physical(reader, files, root, policy):
                 else:
                     with files.hold(path) as stream:
                         meta = os.fstat(stream.fileno())
+                        if planned:
+                            if path.suffix in (".knprivacy", ".knstorelock", ".knjlock", ".knjindex"):
+                                verify_single_stream(files, stream, meta.st_size)
+                            else:
+                                verify_pending_file(files, stream, policy)
                         check(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= remaining and
                               encrypted(files, stream) == policy["efs_required"], "invalid_install_file")
                         remaining -= meta.st_size
@@ -85,16 +91,16 @@ def physical(reader, files, root, policy):
     return rows, directories
 
 
-def layout(header, members, tree, policy):
+def layout(collections, members, tree, policy):
     rows, directories = tree
     expected = {"store.knprivacy", "store.knstorelock", *members}
     check(rows["store.knprivacy"][1] == policy["policy_sha256"] and rows["store.knstorelock"][0] == 0,
           "installed_policy_changed")
-    for name, (member, _, _) in members.items():
+    for name, (member, *_) in members.items():
         check(rows[name] == (number(member["bytes"]), member["sha256"]), "installed_artifact_changed")
     count = 0
-    check(0 < len(header["collections"]) <= MAX_COLLECTIONS, "collection_count")
-    for entry in header["collections"]:
+    check(0 < len(collections) <= MAX_COLLECTIONS, "collection_count")
+    for entry in collections:
         key = number(entry["id"], (1 << 64) - 1)
         prefix = f"collections/{key}/"
         session, lock = prefix + "session.knsession", prefix + "writer.knjlock"
@@ -115,16 +121,17 @@ def layout(header, members, tree, policy):
     return count
 
 
-def inspect(reader, files, root, args, *, staging=False):
+def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
     policy = verified_protection(reader.query("privacy", root, "/audit"))
     check(policy["audit_complete"] is True, "installed_privacy_incomplete")
     # Native store reads take the coordinator exclusively and may create
     # it if absent. Require it in the stopped tree before calling them.
-    tree = physical(reader, files, root, policy)
+    tree = physical(reader, files, root, policy, planned=expected_tree is not None)
+    check(expected_tree is None or tree == expected_tree, "snapshot_changed")
     check(tree[0].get("store.knstorelock", (None,))[0] == 0, "missing_store_coordinator")
     header, members = reader.inventory(root, None, args.page_size)
     check(sha(compact(header["collections"])) == header["catalog_sha256"], "catalog_digest_mismatch")
-    count = layout(header, members, tree, policy)
+    count = layout(header["collections"], members, tree, policy)
     if staging:
         # Bind the derived bytes to native reuse before publication.
         # The read-only verification path never invokes /index.
@@ -137,7 +144,7 @@ def inspect(reader, files, root, args, *, staging=False):
     restore = Restore(reader, files, root, policy)
     restore.owners.update((name, set(owners)) for name, (_, owners, _) in members.items() if owners)
     replays = [restore.replay(name, members) for name in args.replay]
-    check(physical(reader, files, root, policy) == tree, "snapshot_changed")
+    check(physical(reader, files, root, policy, planned=expected_tree is not None) == tree, "snapshot_changed")
     check(verified_protection(reader.query("privacy", root, "/audit")) == policy, "installed_privacy_changed")
     view = dict(debugger_sha256=args.debugger_sha256, installed_efs=policy["efs_required"],
                 installed_files=len(tree[0]), installed_index_entries=count,
@@ -171,13 +178,14 @@ def finish(reader, files, stage, destination, identity, args, snapshot):
 def install(reader, files, stack, args):
     check(args.snapshot_sha256 is None, "pin_only_for_verification")
     planning, continuing = args.plan_to is not None, args.copy_plan_sha256 is not None
-    target = args.plan_to if planning else (args.prepare_to if args.prepare_to is not None else args.install_to)
+    recovering = args.recover_prepared_to is not None
+    target = next(p for p in (args.plan_to, args.prepare_to, args.recover_prepared_to, args.install_to) if p is not None)
     destination = output_path(reader, files, stack, target)
     check(not present(destination), "destination_exists")
     roots = sources(files, stack, args)
     checkpoint = None
-    if planning or args.prepare_to is not None:
-        checkpoint = Checkpoint(reader, files, stack, destination, args)
+    if planning or args.prepare_to is not None or recovering:
+        checkpoint = Checkpoint(reader, files, stack, destination, args, prepared=recovering)
         disjoint([checkpoint.path.parent, *roots])
         if not planning and not continuing:
             check(not present(checkpoint.path.with_suffix(".knstoreplan")), "copy_plan_pin_required")
@@ -196,7 +204,7 @@ def install(reader, files, stack, args):
     if planning or continuing:
         job = CopyPlan(checkpoint, roots, policies, initial, efs)
     if continuing:
-        record = job.open(args.copy_plan_sha256)
+        record = job.open(args.copy_plan_sha256, prepared=recovering)
         stage_id = record["install_stage_id"]
         args = copy(args)
         args.replay = record["prepared_replay_paths"]
@@ -220,7 +228,16 @@ def install(reader, files, stack, args):
             recheck()
             return job.save(stage_id, policy, args.replay)
 
-        restore = PlannedRestore(reader, files, stage, policy, args.copy_bytes) if continuing else None
+        restore = tree = None
+        if recovering:
+            # No mutating journal operation, even when a lock or index is
+            # missing. Require the exact layout before opening the store.
+            tree = physical(reader, files, stage, policy, planned=True)
+            journals, members = planned
+            layout([entry for entry, _ in journals.values()], members, tree, policy)
+            restore = PreparedRestore(reader, files, stage, policy, tree[0])
+        elif continuing:
+            restore = PlannedRestore(reader, files, stage, policy, args.copy_bytes)
         try:
             result = reconstruct(reader, files, args, roots, initial, planned, stage, stage, policy, restore=restore,
                                  peer_workspace=checkpoint.path.parent if continuing else None)
@@ -231,9 +248,15 @@ def install(reader, files, stack, args):
             check(audit["audit_complete"] is True and audit["policy_sha256"] == expected, "stage_identity_changed")
             return dict(status="copy_paused", debugger_sha256=args.debugger_sha256,
                         **restore.progress(args.copy_plan_sha256))
-        snapshot = inspect(reader, files, stage, args, staging=True)
+        snapshot = inspect(reader, files, stage, args, staging=not recovering, expected_tree=tree)
         check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
         recheck()
+        if recovering:
+            checksum = checkpoint.confirm(stage_id, policy, snapshot, args.replay)
+            check(not present(destination), "destination_exists")
+            result.update(status="prepared", install_checkpoint_sha256=checksum, install_checkpoint_recovered=True,
+                          copy_plan_sha256=args.copy_plan_sha256)
+            return result
         if checkpoint:
             if continuing:
                 check(restore.written + restore.reused == result["recovery_copy_bytes"], "copy_accounting")
@@ -282,15 +305,18 @@ def resume(reader, files, stack, args):
 def run(args):
     with ExitStack() as stack:
         reader, files = open_reader(args, stack)
-        check(args.copy_plan_sha256 is None or (args.prepare_to is not None and not args.replay), "copy_plan_options")
-        check(args.copy_bytes is None or (args.copy_plan_sha256 is not None and 1 <= args.copy_bytes <= MAX_BYTES),
-              "copy_byte_limit")
-        checkpointed = args.plan_to is not None or args.prepare_to is not None or args.resume_to is not None
+        recovering = args.recover_prepared_to is not None
+        check(not recovering or args.copy_plan_sha256 is not None, "copy_plan_pin_required")
+        check(args.copy_plan_sha256 is None or ((args.prepare_to is not None or recovering) and not args.replay),
+              "copy_plan_options")
+        check(args.copy_bytes is None or (not recovering and args.copy_plan_sha256 is not None and
+                                          1 <= args.copy_bytes <= MAX_BYTES), "copy_byte_limit")
+        checkpointed = recovering or args.plan_to is not None or args.prepare_to is not None or args.resume_to is not None
         check(checkpointed == (args.checkpoint is not None) and
               (args.resume_to is not None or args.checkpoint_sha256 is None), "checkpoint_options")
         if args.resume_to is not None:
             result = resume(reader, files, stack, args)
-        elif args.install_to is not None or args.prepare_to is not None or args.plan_to is not None:
+        elif args.install_to is not None or checkpointed:
             result = install(reader, files, stack, args)
         else:
             check(not args.store and not args.acl_only and args.snapshot_sha256 is not None, "verification_options")
@@ -312,6 +338,7 @@ def main(argv):
     parser.add_argument("--copy-plan-sha256", help="pinned plan digest to start or continue a planned preparation")
     parser.add_argument("--copy-bytes", type=int, help="maximum new original bytes for this planned preparation")
     action.add_argument("--prepare-to", help="prepare a verified sibling and checkpoint for a planned destination")
+    action.add_argument("--recover-prepared-to", help="recheck a lost preparation reply with the pinned plan and originals")
     action.add_argument("--resume-to", help="publish or recheck the prepared store at the same destination")
     parser.add_argument("--checkpoint", help="private .knstorecheckpoint file for preparation and resumption")
     parser.add_argument("--checkpoint-sha256", help="independently retained checkpoint digest for resumption")

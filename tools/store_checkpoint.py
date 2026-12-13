@@ -67,7 +67,7 @@ def validate_selection(stage_id, replays):
 
 
 class Checkpoint:
-    def __init__(self, reader, files, stack, destination, args):
+    def __init__(self, reader, files, stack, destination, args, *, prepared=False):
         path = local_path(args.checkpoint)
         check(path.suffix == ".knstorecheckpoint" and not path.name.startswith("."), "checkpoint_name")
         files.parents(stack, path.parent, set())
@@ -77,7 +77,12 @@ class Checkpoint:
         self.program = args.debugger_sha256
         self.policy = verified_protection(reader.query("privacy", path.parent))
         if args.resume_to is None:
-            check(not present(path), "checkpoint_exists")
+            if prepared:
+                check(present(path), "checkpoint_missing")
+                self.lease = stack.enter_context(files.hold(path))
+                verify_pending_file(files, self.lease, self.policy)
+            else:
+                check(not present(path), "checkpoint_exists")
             check(args.acl_only or self.policy["efs_required"], "checkpoint_requires_encryption")
             check(not any(p != Path(p.anchor) and path.parent.samefile(p) for p in reader.program.parents),
                   "output_parent_holds_debugger")
@@ -124,3 +129,13 @@ class Checkpoint:
         expected = self.write_record(self.path, record)
         check(self.read(expected) == record, "checkpoint_readback")
         return expected
+
+    def confirm(self, stage_id, policy, snapshot, replays):
+        # Do not take a path, stage identity or replay selection from an
+        # unacknowledged record. The independently verified plan supplies them.
+        expected = compact(self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays))
+        checksum = sha(expected)
+        data, _ = checked_record(self.lease, self.files, self.policy, checksum)
+        check(data == expected, "checkpoint_binding_mismatch")
+        self.recheck()
+        return checksum

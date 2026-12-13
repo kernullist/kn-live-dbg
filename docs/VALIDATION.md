@@ -7244,6 +7244,44 @@ These trials cover observed process exits on a local filesystem. They
 do not establish recovery after storage damage, a power cut or every
 interruption inside native index publication.
 
+## Lost preparation reply
+
+On 2026-12-14 the [reply recovery test](../tools/test-store-prepared.py)
+ran on Windows with the development x64 Release CLI from `158d3d4`.
+It accepts the same five path arguments as the
+[rehearsal test](#cross-store-recovery). A child process stopped with
+exit 84 after the real checkpoint writer returned and before the
+preparation reply. Neither output pipe contained a receipt. Repeating
+ordinary preparation refused the existing checkpoint.
+
+The [recheck](COMMAND_REFERENCE.md#recover-a-lost-preparation-reply)
+used the retained CLI and plan digests. Two runs with different inventory
+page sizes reproduced the checkpoint digest without taking it as an
+input. Independent source counts covered 220,978 original bytes,
+17 artifacts and two journals. File identities, last write times and
+hashes stayed unchanged during the checks. After both synthetic input
+directories were removed, publication and a fresh verification succeeded
+with nine index entries. The two replay digests matched native IRP and
+image sweep results captured before reconstruction.
+
+Reversed checkpoint replay order, a changed source set, incorrect plan
+pin, competing destination, changed original copy and damaged index
+chunks or heads all blocked recovery. Removing a head or either kind of
+lock file left it absent. An initial implementation accepted an extra
+NTFS data stream on a journal segment. The corrected reader refused it
+and recovered successfully after the test removed the stream.
+
+An EFS run compared the recovered report with the original preparation
+report. The recovery marker replaces the per-call copy counters. The
+test also held the plan and checkpoint exclusively in turn and tried
+identical records under another private root. All three cases failed
+without publication. Windows PowerShell and PowerShell 7 exercised the
+documented commands on an incomplete sweep and preserved that result.
+
+These cases cover process exit before delivery of a planned preparation
+reply. They do not establish recovery without the original inputs or
+the independent plan digest, or durability under storage failures.
+
 ## Store publication checkpoint
 
 On 2026-12-14 the [checkpoint test](../tools/test-store-checkpoint.py)

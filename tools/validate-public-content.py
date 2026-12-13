@@ -365,7 +365,7 @@ STORE_RECOVERY_FIELDS = ("recovered_collection_id", "recovered_from_stores", "re
                          "recovered_journals", "recovered_replays", "recovery_copy_bytes", "recovered_local_links",
                          "recovered_claim_status", "recovered_sweep_complete", "recovered_named_bytes",
                          "installed_snapshot_sha256", "installed_files", "installed_efs", "installed_index_entries",
-                         "install_checkpoint_sha256", "install_stage_id", "install_target_sha256",
+                         "install_checkpoint_sha256", "install_checkpoint_recovered", "install_stage_id", "install_target_sha256",
                          "install_stage_policy_sha256", "install_record_policy_sha256",
                          "prepared_snapshot_sha256", "prepared_replay_paths", "copy_record_name_sha256",
                          "copy_efs_required", "copy_sources_sha256", "copy_survey_sha256", "copy_plan_sha256",

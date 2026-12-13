@@ -236,6 +236,12 @@ class Restore:
                 self.references[name] += 1
             previous = checksum
         check(previous == entry["head_sha256"], "head_changed")
+        self.indexes(folder, entry)
+        return dict(recovered_collection_id=key, recovered_from_stores=stores, session_sha256=entry["session_sha256"],
+                    head_sha256=previous, recovered_index_entries=count + 1)
+
+    def indexes(self, folder, entry):
+        key, count = entry["id"], number(entry["committed_segments"])
         # The recovery reader opens an existing coordinator. Start with
         # an empty local lock, independent of the original writer's state.
         with ExitStack() as stack:
@@ -263,8 +269,6 @@ class Restore:
             # derived JSON. Only a planned retry can start with a partial index.
             check(doc["index_status"] == "ready" and created + reused == count + 1 and
                   ((self.resume_indexes or reused == 0) if first_pass else created == 0), "index_not_reproduced")
-        return dict(recovered_collection_id=key, recovered_from_stores=stores, session_sha256=entry["session_sha256"],
-                    head_sha256=previous, recovered_index_entries=count + 1)
 
     def verify(self, journals, members, page_size):
         header, rows = self.reader.inventory(self.root, None, page_size)

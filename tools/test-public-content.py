@@ -534,7 +534,7 @@ class PublicContentTests(unittest.TestCase):
     def test_store_checkpoint(self):
         for name in ("receipt.knstorecheckpoint", ".knstorecheckpoint.pending-abc"):
             self.assertEqual(AUDIT.path_rule(name.upper()), "private-container-or-capture")
-        fields = ("install_checkpoint_sha256", "install_stage_id", "install_target_sha256",
+        fields = ("install_checkpoint_sha256", "install_checkpoint_recovered", "install_stage_id", "install_target_sha256",
                   "install_stage_policy_sha256", "install_record_policy_sha256",
                   "prepared_snapshot_sha256", "prepared_replay_paths")
         fragments = [json.dumps(dict(schema="kn.evidence_store_checkpoint.v1"))[:-1]]

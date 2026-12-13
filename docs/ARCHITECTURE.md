@@ -1040,6 +1040,36 @@ files or damage to the source stores may require a fresh recovery.
 These checks assume stopped inputs, a trusted local owner and normal
 filesystem behavior. They do not establish power-loss durability.
 
+## Recovering a preparation reply
+
+A process may stop after the checkpoint rename but before its digest
+reaches the caller. [Recovery of the reply](COMMAND_REFERENCE.md#recover-a-lost-preparation-reply)
+starts with the independently pinned plan, the original input stores
+and the original CLI digest. The [installer](../tools/restore-evidence-store.py)
+holds the checkpoint against writes and deletion and the plan exclusively.
+It takes the staging identifier and replay order from the verified plan.
+It checks that the destination is absent and the staged root matches
+the recorded policy.
+
+Before a native inventory can open a coordinator, the installer checks
+the expected directories, lock files, sessions, segments, indexes and
+members against the source plan. It verifies one data stream per file
+and the private file descriptor on each copied original. The
+[reader](../tools/store_copy.py) hashes the source bytes again and
+reconstructs the expected JSON for each index chunk and head from
+the original transactions, segment order and collection totals.
+It compares lengths and hashes without invoking the index builder.
+A missing lock or damaged index prevents recovery.
+
+The reader repeats the ownership counts, local dependency checks and
+selected replays. It verifies the staged tree again and rechecks the
+sources. From the resulting snapshot and the original bindings it
+computes the exact checkpoint bytes. Only a byte match with the held
+record returns the preparation report and digest. The record format
+and the separate [publication check](#store-publication-checkpoint)
+are unchanged. Recovery does not authenticate the original writer or
+establish when the file was created.
+
 ## Store publication checkpoint
 
 The [two-step installer](COMMAND_REFERENCE.md#resume-a-prepared-store-installation)
@@ -1047,7 +1077,7 @@ uses the same verified reconstruction and native index reuse checks as
 [one-step installation](#installed-store-verification). Preparation stops
 before the directory rename. The caller retains the preparation report
 and separately pins the checkpoint digest. Source selection and accounting
-are attested only at preparation. Publication can run with all input
+are checked during preparation or recovery of the reply. Publication can run with all input
 stores offline.
 
 The [checkpoint writer](../tools/store_checkpoint.py) serializes a single

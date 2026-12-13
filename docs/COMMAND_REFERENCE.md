@@ -1856,8 +1856,8 @@ and earlier bytes. Index and verification work is outside this write limit.
   Publication no longer needs the sources or the plan.
 * On `unavailable`, preserve the files for diagnosis. A changed source,
   different prefix, competing worker or invalid digest prevents success.
-  If the record already exists and its trusted digest was lost, keep the
-  originals and start with fresh names.
+  If the record exists but its digest was lost, keep the originals and
+  [recover the preparation reply](#recover-a-lost-preparation-reply).
 
 `copy_written_bytes` counts new original bytes in this call.
 `copy_reused_bytes` includes verified partial prefixes. The completed
@@ -1865,6 +1865,39 @@ file count includes artifacts, sessions and segments. The reused file
 count covers those already sealed when this call encountered them.
 See [copy verification](ARCHITECTURE.md#restartable-store-copy) and
 [interruption trials](VALIDATION.md#restartable-store-copy).
+
+### Recover a lost preparation reply
+
+Use this command on current `main` if a [planned copy](#restart-an-evidence-store-copy)
+wrote its checkpoint but stopped before you received the preparation
+report. It also works if you lost that report before publication. Keep
+all source stores, the staging directory and both record files stopped
+and unchanged. The final destination must still be absent.
+
+Set `$planPin` to the copy plan digest you retained independently when
+planning. Use the original executable and digest, store order, destination
+spelling, checkpoint path and protection choice. Repeat `--acl-only` only
+if you selected it for the plan. The plan supplies the replay list.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --recover-prepared-to $new --checkpoint $record --copy-plan-sha256 $planPin
+```
+
+Require exit 0, `status` equal to `prepared` and
+`install_checkpoint_recovered` equal to `true`. Save the private report
+and keep its `install_checkpoint_sha256` separately as `$recordPin` for
+[publication](#resume-a-prepared-store-installation). The reported
+`recovery_copy_bytes` is the size of the original data checked. This
+command writes no original bytes. It leaves the staged files, indexes
+and checkpoint in place.
+
+If the checkpoint was never written, continue the planned copy.
+If the independent plan digest or an original is unavailable, or any
+check fails, preserve the files for review. Hashing the found checkpoint
+cannot establish that preparation succeeded. A preparation without
+a plan still requires its independently retained checkpoint digest.
+See [the verification procedure](ARCHITECTURE.md#recovering-a-preparation-reply)
+and [interruption tests](VALIDATION.md#lost-preparation-reply).
 
 ### Resume a prepared store installation
 
@@ -1891,6 +1924,8 @@ staging name beside `$new`. Save the private preparation report, including
 the source mapping, counts and ordered replay selections. Store its
 `install_checkpoint_sha256` separately from the checkpoint. A file found
 after a lost preparation response has no independently trusted digest.
+If you started with a copy plan, you can [recheck the preparation](#recover-a-lost-preparation-reply)
+while the originals are available.
 
 To publish, set `$recordPin` to that retained digest. Use the same
 absolute destination spelling, parent directory and executable. Omit

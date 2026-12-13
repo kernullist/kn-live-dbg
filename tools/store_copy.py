@@ -34,7 +34,7 @@ class CopyPlan:
                     copy_record_name_sha256=sha(cp.path.name.encode()), copy_efs_required=self.efs,
                     copy_sources_sha256=self.sources, copy_survey_sha256=self.survey)
 
-    def open(self, expected):
+    def open(self, expected, *, prepared=False):
         cp = self.checkpoint
         # A second preparer must not start writing while another is
         # checking prefixes or handing off the publication checkpoint.
@@ -44,7 +44,8 @@ class CopyPlan:
                                 raw["prepared_replay_paths"])
         check(compact(canonical) == data, "copy_plan_mismatch")
         cp.recheck()
-        check(not present(cp.path), "checkpoint_exists")
+        if not prepared:
+            check(not present(cp.path), "checkpoint_exists")
         return canonical
 
     def save(self, stage_id, policy, replays):
@@ -145,3 +146,59 @@ class PlannedRestore(Restore):
                     return actual, decode(data)
                 check(file_hash(copied) == actual, "member_copy_mismatch")
                 self.completed += 1
+
+
+def index_entry(schema, payload):
+    record = dict(schema=schema, payload_sha256=sha(compact(payload)), payload=payload)
+    data = compact(record)
+    return len(data), sha(data)
+
+
+class PreparedRestore(Restore):
+    """Check the original inputs against a complete tree without repair or publication."""
+
+    def __init__(self, reader, files, destination, protection, rows):
+        super().__init__(reader, files, destination, protection)
+        self.rows = rows
+        self.chunks = []
+
+    def copy(self, source, name, member=None):
+        # The caller already verified the entire stage layout and its member
+        # hashes. Derive the required session, segments and indexes from the
+        # pinned sources, never from a digest supplied by the checkpoint.
+        with held(self.files, source / name) as original:
+            size = os.fstat(original.fileno()).st_size
+            check(0 < size <= self.reader.remaining, "copy_budget")
+            check(self.efs or not encrypted(self.files, original), "encryption_required")
+            self.reader.remaining -= size
+            if member is not None:
+                check(size == number(member["bytes"]) and file_hash(original) == member["sha256"],
+                      "source_changed")
+                return
+            check(size <= MAX_JSON, "record_too_large")
+            data = original.read(size + 1)
+        actual = sha(data)
+        check(len(data) == size and self.rows[name.as_posix()] == (size, actual), "prepared_journal_changed")
+        record = decode(data)
+        if name.suffix == ".knjseg":
+            payload = record["payload"]
+            chunk = dict(collection_id=payload["collection_id"], sequence=payload["sequence"],
+                         segment_sha256=actual, transaction=payload["transaction"])
+            key = name.parent.parent / "indexes" / "chunks" / (actual + ".knjindex")
+            check(self.rows[key.as_posix()] == index_entry("kn.evidence_journal_index_chunk.v1", chunk),
+                  "prepared_chunk_changed")
+            self.chunks.append(actual)
+        return actual, record
+
+    def indexes(self, folder, entry):
+        # /index could create missing files. Reproduce the native envelope,
+        # including the segment order and the exact encoded counters, here.
+        head = dict(collection_id=entry["id"], session_sha256=entry["session_sha256"],
+                    head_sha256=entry["head_sha256"], committed_segments=entry["committed_segments"],
+                    closed=entry["closed"], member_references=entry["member_references"],
+                    unique_paths=entry["unique_paths"], logical_bytes=entry["logical_bytes"],
+                    unique_content_bytes=entry["unique_content_bytes"], chunks=self.chunks)
+        key = folder / "indexes" / "heads" / (entry["head_sha256"] + ".knjindex")
+        check(self.rows[key.as_posix()] == index_entry("kn.evidence_journal_index.v1", head),
+              "prepared_head_changed")
+        self.chunks.clear()

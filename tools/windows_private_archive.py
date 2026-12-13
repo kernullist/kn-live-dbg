@@ -194,6 +194,18 @@ def descriptor_text(descriptor):
         local_free(text)
 
 
+def verify_single_stream(files, stream, expected_size):
+    import msvcrt
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    # A rename carries every NTFS stream, even when a digest covers only the unnamed stream.
+    streams = c.create_string_buffer(4096)
+    default_name = "::$DATA".encode("utf-16-le")
+    check(files.info(handle, 7, streams, len(streams)), "pending file streams could not be verified")
+    following, name_bytes, size = struct.unpack_from("<IIq", streams)
+    check(not following and name_bytes == len(default_name) and size == expected_size and
+          streams.raw[24:24 + name_bytes] == default_name, "pending archive has unexpected data streams")
+
+
 def verify_pending_file(files, stream, protection):
     import msvcrt
     handle = msvcrt.get_osfhandle(stream.fileno())
@@ -207,13 +219,7 @@ def verify_pending_file(files, stream, protection):
     check(bool(attributes[0] & stat.FILE_ATTRIBUTE_ENCRYPTED) == protection["efs_required"],
           "pending file encryption does not match the private store")
 
-    # A rename carries every NTFS stream, even though the report authenticates only the unnamed stream.
-    streams = c.create_string_buffer(4096)
-    default_name = "::$DATA".encode("utf-16-le")
-    check(files.info(handle, 7, streams, len(streams)), "pending file streams could not be verified")
-    following, name_bytes, size = struct.unpack_from("<IIq", streams)
-    check(not following and name_bytes == len(default_name) and size == info.st_size and
-          streams.raw[24:24 + name_bytes] == default_name, "pending archive has unexpected data streams")
+    verify_single_stream(files, stream, info.st_size)
 
     get_security = c.WinDLL("advapi32", use_last_error=True).GetKernelObjectSecurity
     get_security.argtypes, get_security.restype = (w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, c.POINTER(w.DWORD)), w.BOOL
