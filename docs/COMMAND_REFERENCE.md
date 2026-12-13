@@ -5105,6 +5105,55 @@ output collisions return exit 2. Keep the v4 report and receipt private.
 [Evidence rules](ARCHITECTURE.md#hard-faults-during-paired-scheduler-waits) ·
 [Independent checks](VALIDATION.md#hard-faults-during-scheduler-waits)
 
+### Compare system memory before and after hard faults
+
+A hard page fault may finish between two system memory samples. Use
+`--fault-memory-ms` to look for the nearest observation entirely before
+the fault and the nearest entirely after it. Supply a positive whole
+number of milliseconds for the maximum distance **on each side**.
+The option requires `--phases`, `--memory` and `--available-below-bytes`
+and enables [hard fault replay](#measure-hard-faults-during-scheduler-waits).
+
+Use the TaskbarLatency trace, reader and memory adapter from the
+[memory example](#check-system-memory-during-scheduler-waits). The
+600 ms distance and 23,996,000,000 byte threshold exercise this trace.
+Choose both values for the workload under investigation.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$memoryPin = (Get-FileHash -LiteralPath $memoryAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'fault-memory.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--memory', $memoryAdapter, $memoryPin, '--available-below-bytes', '23996000000',
+               '--fault-memory-ms', '600')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Inspect the inputs and any partial report' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$report.scheduler_fault_memory.totals
+$report.scheduler_fault_memory.memory_pairs[0].change_bytes
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+The v16 receipt reports five bracketed faults and one distinct pair.
+In the report, `scheduler_fault_memory.fault_contexts` follows the order
+of `scheduler_faults.selected`. Follow each zero-based `memory_pair`
+to the observed changes in available, modified and committed bytes.
+The sample indices refer to `scheduler_memory.memory_query.correspondence.samples`.
+The signed differences cover the whole time between samples. They
+cannot measure the memory consumed by a particular thread or fault.
+
+Exit 1 covers incomplete evidence or a replay digest mismatch. An
+unavailable measurement has null counts. A completed search with no
+selected faults has zero counts. A missing or distant neighbor leaves
+that fault unbracketed. The report can remain partial when the
+surrounding samples qualify but no sample is inside a shared phase.
+Exit 2 covers invalid inputs and output collisions. Keep reports and
+receipts private. [Interpret the observations](ARCHITECTURE.md#memory-observations-around-hard-faults)
+and [check the measured limits](VALIDATION.md#memory-samples-around-hard-faults).
+
 ### Compare explanations for a recorded wait
 
 Use the file and SHA-256 from a capture above. The Python

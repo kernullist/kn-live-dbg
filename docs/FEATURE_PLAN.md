@@ -266,6 +266,12 @@ still requires incident-specific evidence.
 [boot window comparison](COMMAND_REFERENCE.md#compare-a-dump-with-the-previous-boot-window)
 and [validation results](VALIDATION.md#saved-boot-window-comparison).
 
+P13 can [compare available memory around hard faults](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)
+of two selected threads. It retains missing observations and counts
+a shared pair of samples once. [Saved trace results](VALIDATION.md#memory-samples-around-hard-faults)
+cover changes between observations. Continuous pressure and the
+contribution of an individual thread remain open.
+
 For a hardware error, P13 can compare the [selected WHEA event](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log)
 in a pinned System EVTX with the complete record saved in an AMD64
 dump. The comparison requires matching typed and XML views of one

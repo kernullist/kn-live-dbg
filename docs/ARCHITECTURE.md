@@ -3442,6 +3442,40 @@ No busy interval establishes that the thread could run on a
 particular CPU at the time or would otherwise have run sooner.
 [Independent reconstruction](VALIDATION.md#interrupts-during-scheduler-waits)
 
+### Memory observations around hard faults
+
+The [comparison](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)
+uses two queries on the same held ETL and memory adapter. Both
+projections must agree on the source, QPC rate and reference. Each
+selected fault must match a thread lifetime and a unique SDK row.
+Memory records and faults must share the scheduler logger. Missing
+or conflicting sources leave the comparison unavailable.
+
+For each selected fault, including those outside shared phases, find
+the last memory observation ending strictly before its start and the
+first beginning strictly after its completion. Compare the distance
+from the farther edge of each observation to the corresponding fault
+boundary using integer QPC arithmetic. Equality with the distance limit
+qualifies. A sample touching either fault boundary stays in
+`boundary_samples`. An entire observation strictly inside the fault
+goes in `interior_samples`. Neither can replace a missing neighbor.
+
+Group faults with the same accepted pair of samples. The difference
+in each byte count is the last value minus the first. Inspect every
+observation from the first through the last, including boundary samples.
+A value equal to the threshold counts on the high side. The hypothesis
+lists groups with all observations below the threshold, none below,
+and mixed observations separately. Check the largest gap in ticks and
+the number of distinct observations before interpreting repeated low
+values. No interpolation or continuous pressure estimate is made.
+
+Only [guarded fault fragments](#hard-faults-during-paired-scheduler-waits)
+contribute to the time totals. Each fragment contributes once. A
+missing pair for any active fault makes the fragment unresolved.
+Different classes among simultaneous faults count as mixed. These
+ticks describe fault time grouped by the surrounding samples. They
+cannot establish how long memory was low or why either thread waited.
+
 ### Hard faults during paired scheduler waits
 
 The [hard-fault comparison](COMMAND_REFERENCE.md#measure-hard-faults-during-scheduler-waits)

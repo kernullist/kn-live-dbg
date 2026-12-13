@@ -674,6 +674,14 @@ unmatched observations and the next measurement that could distinguish
 the explanations. A recorded hard fault alone cannot identify the
 cause of the wait or demonstrate memory pressure.
 
+For [memory around hard faults](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults),
+report the time limit on each side, byte threshold, fault count,
+distinct sample pairs and unbracketed faults. Five faults can share a
+single pair of system observations. Cite the largest gap and any
+samples inside the fault before interpreting a change. Distinguish
+evidence of low observed values from evidence of paging I/O or
+sustained pressure.
+
 For [memory during a wait](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits),
 cite the window, both provider rows when present, the SDK snapshot
 rows and the selected threshold in bytes. Give the number of samples

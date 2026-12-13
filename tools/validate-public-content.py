@@ -563,6 +563,7 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.scheduler_wait_overlap.v13", "kn.scheduler_wait_receipt.v13",
                      "kn.scheduler_wait_overlap.v14", "kn.scheduler_wait_receipt.v14",
                      "kn.scheduler_wait_overlap.v15", "kn.scheduler_wait_receipt.v15",
+                     "kn.scheduler_wait_overlap.v16", "kn.scheduler_wait_receipt.v16",
                      "kn.network_activity.v1", "kn.network_activity_receipt.v1", "kn.etl_transfer_records.v1",
                      "kn.mutex_scheduler_owner.v1", "kn.mutex_scheduler_started.v1", "kn.mutex_scheduler_session.v1",
                      "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1",
@@ -627,6 +628,11 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"ready_wall_ticks"', '"ready_dpc"', '"completion_dpc_order"', '"critical_path"', '"interrupt"',
                      '"scheduler_delay"', '"delay_parts"', '"delay_part"', '"delay_observations"', '"joint_observations"',
                      '"scheduler_resume"', '"resume_pairs"', '"remaining_qpc"', '"remaining_part"', '"resume_group"',
+                     '"scheduler_fault_memory"', '"fault_memory_ms"', '"bracketed_faults"', '"unbracketed_faults"',
+                     '"distinct_memory_pairs"', '"guarded_fault_ticks_by_sample_class"', '"before_fault"', '"after_fault"',
+                     '"memory_pair"', '"nearest_ticks"', '"fault_indices"', '"below_samples"', '"all_below"',
+                     '"supporting_memory_pairs"', '"contrary_memory_pairs"', '"mixed_memory_pairs"',
+                     '"unbracketed_fault_indices"', "low_available_memory_around_faults",
                      '"resume_pair_indices"', '"remaining_context_ticks"', '"separation_ticks"', '"order_reversals"', '"ready_order"',
                      '"waiting_observation_ticks"', '"delay_part_indices"', '"neither_observed"', '"different_generation"',
                      '"contrary"',
@@ -751,6 +757,12 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("critical_path", "processor_eligibility_established", "delay_cause_established"),
     ("scheduler_delay",), ("delay_parts",), ("delay_part", "phase_window"), ("delay_part", "memory_sample"),
     ("scheduler_resume",), ("resume_pairs", "order_reversals"), ("resume_pairs", "ready_parts"),
+    ("scheduler_fault_memory",), ("fault_memory_ms",), ("bracketed_faults",), ("unbracketed_faults",),
+    ("distinct_memory_pairs",), ("guarded_fault_ticks_by_sample_class",), ("memory_pair", "interior_samples"),
+    ("before_fault", "after_fault"), ("memory_sample", "nearest_ticks", "farthest_ticks"),
+    ("first_sample", "last_sample", "fault_indices"), ("below_samples", "at_or_above_samples"),
+    ("all_below", "none_below", "mixed", "unresolved"), ("supporting_memory_pairs",),
+    ("contrary_memory_pairs",), ("mixed_memory_pairs",), ("unbracketed_fault_indices",),
     ("remaining_pairs", "remaining_part"), ("resume_group", "remaining_context"), ("remaining_qpc", "remaining_ticks"),
     ("ready_order", "resume_order"), ("last_actor", "separation_ticks"), ("resume_pair_indices", "remaining_wall_ticks"),
     ("thread", "idle", "unresolved", "dpc", "isr"),
@@ -1325,7 +1337,8 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                     return True
             if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
                 return True
-            if key == "candidate" and value in ("whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
+            if key == "candidate" and value in ("low_available_memory_around_faults",
+                                                "whea_publication_between_saved_starts", "same_whea_record_bytes_in_saved_log",
                                                 "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True

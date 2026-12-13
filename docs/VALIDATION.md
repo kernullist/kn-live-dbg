@@ -643,6 +643,50 @@ all interrupt totals. This evidence covers one saved trace on current
 main. It does not establish eligibility to run, dispatch delay caused
 by a handler or support in v0.0.36.
 
+## Memory samples around hard faults
+
+On 2026-12-13 KST, the current main x64 reader replayed the
+[ten thread pairs](#hard-faults-during-scheduler-waits) in the same
+TaskbarLatency ETL. The [new command](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)
+used a 600 ms limit per side and a strict threshold of 23,996,000,000
+available bytes. These are test settings. The clock ran at 10 MHz.
+
+| Left TID / right TID | Faults with both samples / selected | Distinct sample pairs | Observations relative to the threshold | Shared fault ticks |
+| --- | ---: | ---: | --- | ---: |
+| 41796 / 8828 | 1 / 1 | 1 | Mixed | 37,557 |
+| 8932 / 33228 | 5 / 5 | 1 | Mixed | 3,256 |
+| 7988 / 8828 | 1 / 1 | 1 | Mixed | 28,063 |
+| 14984 / 6656 | 2 / 2 | 1 | All below | 38,750 |
+| 8828 / 34248 | 0 / 0 | 0 | No selected faults | 0 |
+| 7992 / 8828 | 1 / 1 | 1 | None below | 40,571 |
+| 9056 / 8828 | 1 / 1 | 1 | None below | 37,253 |
+| 17544 / 8828 | 0 / 1 | 0 | Missing later sample | 38,700 |
+| 39452 / 8828 | 4 / 4 | 3 | All below | 90,065 |
+| 32900 / 8828 | 1 / 1 | 1 | Mixed | 37,463 |
+
+Each row is a separate selection. For TIDs 8932 and 33228 the five
+faults shared two system observations separated by 5,153,173 ticks.
+Available bytes decreased by 696,320. Three faults intersected the
+shared phase windows. Their eight fragments covered 3,256 ticks,
+counting simultaneous activity once. No memory sample was strictly
+inside any of the 17 faults. The first and eighth reports retained
+their missing in-window coverage. The first still had both surrounding
+observations. The eighth kept the unresolved time.
+
+The [regression](../tools/test-scheduler-fault-memory.py) checked
+the original [memory counters](../tools/etl-memory-oracle.cpp) and
+[fault and switch records](../tools/etl-hard-fault-oracle.cpp) with
+separate Windows TDH readers. It exercised a tighter limit, missing
+coverage, output collisions, exact replay and conflicting sources.
+A first synthetic capacity test placed a fragment outside the shortest
+fault. The comparison now checks those bounds. The corrected case
+used 256 overlapping faults and 512 samples. A separate check covered
+15,120 combinations of brackets, clocks and limits.
+
+These results concern one saved trace. They cannot establish sustained
+pressure, thread-specific memory use or the cause of a delay. Published
+v0.0.36 validation is unchanged.
+
 ## Hard faults during scheduler waits
 
 On 2026-12-13 KST the development reader on Windows x64 replayed

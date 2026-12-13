@@ -162,6 +162,9 @@ def main():
                    help="match system memory observations in the saved ETL to --phases windows")
     p.add_argument("--available-below-bytes", action=Once,
                    help="count sampled available bytes strictly below this positive threshold with --memory")
+    p.add_argument("--fault-memory-ms", action=Once, metavar="MS",
+                   help="compare memory before and after each hard fault within this positive distance on each side, "
+                        "requires --phases, --memory and --available-below-bytes, includes --hard-faults")
     p.add_argument("--hard-faults", action="store_true",
                    help="intersect hard faults and --phases, also checking SDK fault rows with --memory")
     p.add_argument("--fault-limit", action=Once, type=int,
@@ -214,6 +217,10 @@ def main():
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.fault_memory_ms is not None:
+        check(args.phases and args.memory and args.available_below_bytes and decimal(args.fault_memory_ms) > 0,
+              "positive --fault-memory-ms requires --phases, --memory and --available-below-bytes")
+        args.hard_faults = True
     if args.resume_order:
         args.interrupts = True
     check(args.resume_batches is None or (args.resume_order and 1 <= args.resume_batches <= 512),
@@ -422,6 +429,11 @@ def main():
                                                   args.resume_batches or 32)
                 report.update(schema="kn.scheduler_wait_overlap.v15", scheduler_resume=resume)
                 partial |= resume["status"] == "partial"
+            if args.fault_memory_ms is not None:
+                import scheduler_fault_memory
+                surrounding = scheduler_fault_memory.measure(report, args.fault_memory_ms)
+                report.update(schema="kn.scheduler_wait_overlap.v16", scheduler_fault_memory=surrounding)
+                partial |= surrounding["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -474,6 +486,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v14", **network.counts(transfers))
             if args.resume_order:
                 receipt.update(schema="kn.scheduler_wait_receipt.v15", **scheduler_resume.counts(resume))
+            if args.fault_memory_ms is not None:
+                receipt.update(schema="kn.scheduler_wait_receipt.v16", **scheduler_fault_memory.counts(surrounding))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

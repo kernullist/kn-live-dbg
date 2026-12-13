@@ -916,6 +916,24 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_hard_fault_memory_context(self):
+        rows = (dict(schema="kn.scheduler_wait_overlap.v16"), dict(schema="kn.scheduler_wait_receipt.v16"),
+                dict(scheduler_fault_memory={}), dict(fault_memory_ms="400"),
+                dict(bracketed_faults=2, unbracketed_faults=0, distinct_memory_pairs=1),
+                dict(guarded_fault_ticks_by_sample_class={}), dict(memory_pair=None, interior_samples=[]),
+                dict(before_fault={}, after_fault=None), dict(memory_sample=1, nearest_ticks="1", farthest_ticks="2"),
+                dict(first_sample=0, last_sample=1, fault_indices=[0]), dict(below_samples=[], at_or_above_samples=[]),
+                dict(candidate="low_available_memory_around_faults"), dict(supporting_memory_pairs=[]),
+                dict(contrary_memory_pairs=[]), dict(mixed_memory_pairs=[]), dict(unbracketed_fault_indices=[]),
+                dict(all_below="0", none_below="1", mixed="4", unresolved="0"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16", "utf-16-be", "utf-16-le"):
+                for text in (json.dumps(row), "log entry\n"+json.dumps(dict(item=[row]), indent=2)[:-4]):
+                    with self.subTest(fields=tuple(row), encoding=encoding):
+                        hits = AUDIT.inspect("transcript.txt", text.encode(encoding))
+                        self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
+        self.assertFalse(AUDIT.inspect("example.json", b'{"before":1,"after":2,"mixed":0,"first_sample":10}'))
+
     def test_saved_whea_window_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v10"), dict(schema="kn.whea_boot_window.v1"),
                 dict(whea_window={}), dict(whea_record_window="previous"), dict(whea_timestamp_window="receiving"),
