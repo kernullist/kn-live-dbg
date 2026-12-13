@@ -124,6 +124,14 @@ class Publications:
             self.ledger_count += 1
             self.ledgers[key] = owner, counts
 
+    def merge(self, other):
+        self.bytes += other.bytes
+        self.case_count += other.case_count
+        self.ledger_count += other.ledger_count
+        for target, records in ((self.cases, other.cases), (self.ledgers, other.ledgers)):
+            for key, value in records.items():
+                check(target.setdefault(key, value) == value, "case_publication_mismatch")
+
     def assessment(self):
         observed = defaultdict(list)
         declarations = defaultdict(list)
@@ -249,6 +257,7 @@ class Packed:
 
 class Inventory:
     def __init__(self, reader, source, header):
+        self.context = {}
         self.copies = {}
         self.origins = []
         self.merged = Publications()
@@ -314,6 +323,7 @@ class Inventory:
                       case_pack_named_bytes=self.named_bytes)
         if self.images:
             result.update(schema="kn.case_inventory_transfer.v2", case_pack_images=self.images)
+        result.update(self.context)
         return result
 
 
@@ -340,8 +350,7 @@ def descriptor(reader_pin, efs, records, selections=None):
     return result
 
 
-def unpack(reader, stream, reader_pin, efs):
-    stream.seek(0)
+def read_header(stream, reader_pin, efs):
     magic = take(stream, len(MAGIC))
     check(magic in (MAGIC, IMAGE_MAGIC), "invalid_case_archive")
     raw = frame(stream, MAX_HEADER)
@@ -350,6 +359,12 @@ def unpack(reader, stream, reader_pin, efs):
     header = descriptor(reader_pin, efs, document["case_pack_sources"],
                         document["case_pack_images"] if magic == IMAGE_MAGIC else None)
     check(raw == compact(header), "case_header_changed")
+    return magic, raw, header
+
+
+def unpack(reader, stream, reader_pin, efs):
+    stream.seek(0)
+    _, _, header = read_header(stream, reader_pin, efs)
     inventory = Inventory(reader, Packed(stream), header)
     check(not stream.read(1), "extra_case_archive_bytes")
     return inventory

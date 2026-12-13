@@ -6623,6 +6623,51 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Combined case archives
+
+On 2026-12-14 KST, the [Windows combination test](../tools/test-case-archive-combine.py)
+used stopped synthetic v1 inventories and [direct image fixtures](#direct-images-in-case-archives).
+It independently built the expected v3 body from the original package
+bytes, checked input hashes, per-input exclusive bytes and the counts
+of named, distinct and shared payloads, then restored after removing the
+originals from the test workspace.
+
+* Separately archived cases and their matching ledger reconciled across
+  inputs. Both inputs and the combined report retained partial status.
+  A second, incompatible ledger produced one conflicting collection.
+  With no shared payload across the two original inputs, the v3 header
+  increased the total file size by 659 bytes.
+* A child exited after flushing half a case. Reordering the inputs or
+  substituting a different ledger blocked continuation. Another child
+  exited after renaming the complete package. Repeating the request with
+  `--resume` confirmed the original bytes without rewriting the file.
+  Truncation, trailing data and changes to an unselected input failed
+  even when the caller supplied a new digest for the outer package.
+* Four packages held four snapshot occurrences and three image selections
+  with one shared reference. The inputs occupied 4,363,161 file bytes.
+  The combination occupied 2,240,007 bytes. It removed 2,124,288 bytes
+  of repeated payload across inputs and added 1,134 bytes of framing.
+  The full recovery preserved the separate
+  names, including a BOM variant. The selected EFS plan reused 513 bytes
+  after a pause. Changing or omitting the selected number failed without
+  modifying that prefix. An image-only selection restored without a case
+  index. The prior native reader also checked closure and image replay.
+
+A separate trial combined four identical packages with four snapshots
+each. It verified all 16 source positions, the whole-package plan and
+the fourth input on its own. The helper from `9317f3f` produced matching
+v1 and v2 package bytes and retry reports, verified the recovered v1
+selection and rejected v3. Additional checks rejected hard-linked input,
+a changed image replay digest and a competing output file. The documented
+[commands](COMMAND_REFERENCE.md#combine-sealed-case-archives) ran with
+Windows PowerShell 5.1 and PowerShell 7.6 on mixed EFS inputs.
+
+A format-only test used four independently framed groups of 64 repeated
+image selections. It checked all 256 positions and both physical objects
+without installing 256 journals. These trials do not measure the 8 GiB
+limit, distinct high-volume image replay, retention enforcement, concurrent
+publication or power-loss recovery.
+
 ## Planned case archive restore
 
 On 2026-12-14 KST, the [Windows restart test](../tools/test-case-restore-plan.py)

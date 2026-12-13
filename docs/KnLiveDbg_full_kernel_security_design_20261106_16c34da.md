@@ -566,6 +566,8 @@ secondary image view는 직접 매핑 기준과 별도 recipe version으로 지�
 
 [재개 시험](VALIDATION.md#planned-case-archive-restore)에서는 새 디렉터리의 식별자에 맞춰 산출한 인덱스와 남은 청크를 비교한다. 확정된 이미지 저널은 모든 파일을 검증한 뒤 재사용한다. 게시 응답을 받지 못한 경우 같은 계획으로 최종 디렉터리를 다시 검증할 수 있다. 복원이 완료돼도 원본별 누락 기록은 유지한다.
 
+현재 main의 [사건 보관본 합치기](COMMAND_REFERENCE.md#combine-sealed-case-archives)는 동일한 판독기로 만든 v1·v2 보관본 2~4개를 순서대로 묶는다. 원본 디렉터리가 사라져도 각 보관본의 해시와 길이를 재구성해 확인한 뒤 전체 또는 지정한 입력 하나를 복원할 수 있다. 같은 내용의 파일은 한 번만 저장하고 목록과 이미지 선택의 순서는 유지한다. [합본 검증](VALIDATION.md#combined-case-archives)에서는 사건과 원장이 서로 다른 입력에 있을 때 합산 수치가 일치해도 각 입력의 누락 기록과 합본의 부분 상태를 유지했다. 공유 바이트와 입력별 고유 바이트는 보존 판단을 위한 집계값이며 원본 삭제를 승인하지 않는다.
+
 [사건 목록 검증](VALIDATION.md#case-inventory-archive-recovery)과 [이미지 복구 검증](VALIDATION.md#direct-images-in-case-archives)은 Windows에서 합성 자료를 사용했다. 실시간 쓰기, 다른 부속 기록, 보관본의 자동 보존 정책, 수집자 인증과 전원 장애 복구는 별도로 검증해야 한다.
 
 ### 12.2. append-only 사건 저장소

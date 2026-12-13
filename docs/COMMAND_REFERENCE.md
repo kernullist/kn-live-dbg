@@ -1833,6 +1833,50 @@ the plan and archive digests until verification succeeds. See the
 [restart checks](ARCHITECTURE.md#planned-case-archive-restore) and
 [Windows trials](VALIDATION.md#planned-case-archive-restore).
 
+### Combine sealed case archives
+
+On current main, use the [archive setup](#archive-and-restore-case-inventories)
+with a new `.kncasepack` path in `$archive`. For `$firstPack` and
+`$secondPack`, supply each original package and its independently retained
+`case_pack_sha256`. Keep the two files stopped and in their initialized
+private directories. Both packages must use the same pinned reader.
+Use an EFS destination if any input requires EFS.
+
+```powershell
+$parts = @('--input', $firstPack, $firstPin, '--input', $secondPack, $secondPin)
+python -B $tool @common combine @parts
+python -B $tool @common combine @parts --resume
+```
+
+Use the second command only to retry with identical inputs in the same
+order. Repeat `--input PACKAGE SHA256` for two to four distinct v1 or v2
+files. Identical content in separate files retains both positions. A v3
+combination cannot itself be an input. Compaction leaves the inputs intact.
+Keep their digests and the new `case_pack_sha256` separately.
+
+Use the new digest in `$packPin`. The ordinary restore and verify commands
+cover the full combination. To recover only the second input, choose a new
+destination in `$copy` and run the following commands separately.
+
+```powershell
+$one = @('--archive-sha256', $packPin, '--to', $copy, '--input-number', 2)
+python -B $tool @common restore @one
+python -B $tool @common verify @one
+```
+
+The input number starts at one. Use the same number on `plan-restore`
+and every retry of a [planned restore](#restart-a-case-archive-restore).
+The reader checks every input before copying any files. The selected
+report uses the original local source and image numbers and gives the
+original digest in `case_selected_input_sha256`. Its status covers only
+the selected input. Whole-package reports retain each original status
+in `case_pack_inputs`. An incomplete input keeps the overall status
+`partial_inventory` even when the combined ledger counts agree. Check
+`case_pack_state` on exit 1.
+
+[Storage counts and limits](ARCHITECTURE.md#combined-case-archives) ·
+[Recovery checks](VALIDATION.md#combined-case-archives)
+
 ### Collection retirement impact
 
 `KnLiveDbg.exe --offline !kmon store <artifact-root> /impact <collection-id> [/scan-receipt token] [/file-receipt token] [/limit 1..4096] [/cursor token] [/json]`

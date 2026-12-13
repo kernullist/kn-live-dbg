@@ -375,7 +375,9 @@ and verifies its ledger, derived indexes and retained original assessment.
 A [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
 can continue from a checked byte prefix, reuse complete journals and verify
 a publication after a lost reply. [Recovery trials](VALIDATION.md#planned-case-archive-restore)
-cover both package formats.
+cover both package formats. [Combining sealed inputs](COMMAND_REFERENCE.md#combine-sealed-case-archives)
+adds cross-package sharing, per-input closure and recovery of a selected
+input with its original numbering.
 Other companion records, live publication and retention enforcement on
 these archives remain open.
 

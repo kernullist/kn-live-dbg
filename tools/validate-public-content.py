@@ -16,7 +16,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2")
+PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3")
 PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
@@ -387,13 +387,21 @@ CASE_PACK_FIELDS = ("case_pack_reader_sha256", "case_pack_efs", "case_pack_sourc
                     "case_restore_record_policy_sha256", "case_restore_path_sha256", "case_restore_target_sha256",
                     "case_restore_efs", "case_restore_plan_sha256", "case_restore_total_bytes", "case_restore_written_bytes",
                     "case_restore_reused_bytes", "case_restore_completed_files", "case_restore_reused_files",
-                    "case_image_replay_sha256", "case_pack_image_catalog_sha256", "case_pack_image_artifacts_sha256")
+                    "case_image_replay_sha256", "case_pack_image_catalog_sha256", "case_pack_image_artifacts_sha256",
+                    "case_pack_inputs", "case_input_sha256", "case_input_file_bytes", "case_input_policy_sha256",
+                    "case_input_efs", "case_input_status", "case_input_closure", "case_input_source_offset",
+                    "case_input_source_count", "case_input_image_offset", "case_input_image_count", "case_input_members",
+                    "case_input_named_bytes", "case_input_objects", "case_input_object_bytes", "case_input_exclusive_objects",
+                    "case_input_exclusive_bytes", "case_pack_input_file_bytes", "case_pack_shared_bytes",
+                    "case_pack_cross_input_duplicate_bytes", "case_pack_within_input_duplicate_bytes",
+                    "case_selected_input_number", "case_selected_input_sha256")
 STORE_REPORT_FIELDS = (*CASE_PACK_FIELDS, *STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, *STORE_RECOVERY_FIELDS,
                        "guarded_stores", "gc_peer_inventories", "routine_stores", "pooled_routine_named_byte_target",
                        "routine_named_bytes", "retention_sha256", "pooled_routine_named_bytes_before", "pooled_routine_named_bytes_after")
 STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1",
                         "kn.case_inventory_pack.v1", "kn.case_inventory_transfer.v1",
                         "kn.case_inventory_pack.v2", "kn.case_inventory_transfer.v2",
+                        "kn.case_inventory_pack.v3", "kn.case_inventory_transfer.v3",
                         *INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
                         "kn.evidence_gc_policy.v3", "kn.gc_preserve_peer_inputs.v1", "kn.evidence_retirement_policy.v3",
                         "kn.evidence_retirement.v3", "kn.retire_pooled_routine_excess.v1",
@@ -405,7 +413,7 @@ STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1",
                         "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
-                                 r'|"schema"\s*:\s*"kn\.case_inventory_(?:(?:pack|transfer)\.v[12]|restore_plan\.v1)"(?=\s*(?:[,}]|$))'
+                                 r'|"schema"\s*:\s*"kn\.case_inventory_(?:(?:pack|transfer)\.v[123]|restore_plan\.v1)"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'

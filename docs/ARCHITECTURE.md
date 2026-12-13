@@ -1188,6 +1188,49 @@ Each attempt remains subject to the archive limits and deadlines.
 Only planned work can continue. The plan carries no authorization to
 delete, replace or publish an unchecked directory.
 
+### Combined case archives
+
+The [combiner](../tools/case_archive_group.py) reads two to four sealed
+v1 or v2 inputs under private file handles. It checks their hashes, reader
+binding and protection before use and again before publishing. It compares
+an existing prefix on retry and replays each distinct direct image with
+the pinned native reader before sealing. No original source directories
+are needed. Inputs and output must remain under exclusive operator control.
+
+`KNCASEP3` adds a length-prefixed compact header with ordered input hashes,
+lengths and store policy observations. Each embedded package retains its
+header, manifest and chunk frames and all raw digest fields. Only the first
+occurrence of a distinct payload is stored across the group. On read, a
+later reference uses that payload's earlier offset. The reader hashes the
+reconstructed bytes of every original package and checks each length before
+accepting even a single selected input. It never follows a nested v3 group.
+
+The [v3 report](COMMAND_REFERENCE.md#combine-sealed-case-archives) uses
+zero-based source and image offsets in `case_pack_inputs`. Each offset
+counts preceding entries of that kind. Full recovery numbers the sources
+and image collections consecutively from one. Repeated snapshots and image
+selections keep their own positions. The restore plan binds any selected
+input number as well as the digest of the entire combination.
+
+* `case_pack_named_bytes` counts each occurrence. Subtract
+  `case_pack_within_input_duplicate_bytes` to count each payload once per
+  input. Subtract `case_pack_cross_input_duplicate_bytes` as well to get
+  `case_pack_object_bytes`, the global distinct payload total.
+* `case_pack_shared_bytes` counts each payload present in multiple inputs
+  once. Each input's `case_input_exclusive_bytes` counts distinct bytes
+  present only there. Their sum across inputs plus the shared bytes equals
+  the global total.
+* `case_pack_input_file_bytes` includes original framing and metadata.
+  The output also carries metadata, so the payload savings alone cannot
+  predict the change in file size or disk allocation.
+
+The 8 GiB named, 9 GiB packaged and 65,536 audit entry limits apply to the
+entire group. Four inputs can describe up to 16 snapshots and 256 direct
+image selections within those limits and the native deadlines. Combining
+does not establish physical independence, completeness of live collection
+or permission to discard an input. Restoring recomputes native closure
+and checks the generated journals against the selected records.
+
 ## Restartable store copy
 
 The [planned copy](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)

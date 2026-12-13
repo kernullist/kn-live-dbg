@@ -1,6 +1,6 @@
 """Rebuild direct-image collections with the native writer and check their complete file sets."""
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 
 from case_image_inputs import PUBLICATION, members, replay
@@ -104,6 +104,30 @@ class ImageJournals:
             committed_segments="2", closed=True, member_references="3", unique_paths="3", logical_bytes=logical,
             unique_content_bytes=logical, chunks=chunks))
 
+    @contextmanager
+    def materialize(self, reader, files, stream, workspace, efs, row):
+        names = ("recipe.knverify", row["case_image_reference_sha256"] + ".knblob")
+        with replay_directory(workspace, prefix=".kncase-recovery-") as source, \
+                files.hold(source, directory=True):
+            for name, (key, size) in zip(names, members(row)):
+                reader.budget()
+                stream.seek(self.locations[key][0])
+                data = take(stream, size)
+                check(sha(data) == key, "case_image_object_changed")
+                with (source / name).open("xb") as output:
+                    check(encrypted(files, output) == efs and output.write(data) == size, "case_image_write_failed")
+                del data
+            yield source
+
+    def check_replays(self, reader, files, stream, workspace, efs):
+        reports = {}
+        for row in self.rows:
+            key = row["case_image_file_sha256"]
+            if key not in reports:
+                with self.materialize(reader, files, stream, workspace, efs, row) as source:
+                    reports[key] = replay(reader, source, row)
+            check(reports[key] == row["case_image_replay_sha256"], "case_image_report_changed")
+
     def install(self, reader, files, stream, folder, efs, *, workspace=None, checked=None):
         # Give the native writer a private input directory for only one capture.
         # No archived string is used as a filename except a validated SHA-256.
@@ -116,19 +140,8 @@ class ImageJournals:
                     f"image-captures/session-{number}.kncaptureledger" in checked and \
                     all(p in checked for p in self.files if p.startswith(f"collections/{number}/")):
                 continue
-            names = ("recipe.knverify", row["case_image_reference_sha256"] + ".knblob")
-            # Planned retries keep disposable native inputs outside the
-            # resumable tree so a stopped writer cannot add a journal member.
-            with replay_directory(workspace or folder, prefix=".kncase-recovery-") as source, \
-                    files.hold(source, directory=True):
-                for name, (key, size) in zip(names, members(row)):
-                    reader.budget()
-                    stream.seek(self.locations[key][0])
-                    data = take(stream, size)
-                    check(sha(data) == key, "case_image_object_changed")
-                    with (source / name).open("xb") as output:
-                        check(encrypted(files, output) == efs and output.write(data) == size, "case_image_write_failed")
-                    del data
+            # Keep disposable native inputs outside a planned resumable tree.
+            with self.materialize(reader, files, stream, workspace or folder, efs, row) as source:
                 result = reader.query("journal-image", source, folder, number)
                 check(result["schema"] == "kn.image_capture_collection.v1" and result["status"] == "archived" and
                       result["capture_committed"] is True and result["closed"] is True and result["indexed"] is True and

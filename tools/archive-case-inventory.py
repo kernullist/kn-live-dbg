@@ -1,4 +1,4 @@
-"""Pack stopped v1 case inventories, restore a private copy or verify it without the originals."""
+"""Pack or combine stopped case inventories, restore a private copy or verify it without the originals."""
 import argparse
 from contextlib import ExitStack
 import os
@@ -8,10 +8,11 @@ import subprocess
 import sys
 import uuid
 
+import case_archive_group as group
 from case_image_inputs import MAX_IMAGES, ImageSources, members
 from case_image_journal import ImageJournals, exact_names
 from case_inventory_pack import (BOM, IMAGE_MAGIC, MAGIC, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries,
-                                 read_file, take, unpack)
+                                 read_file, take)
 from case_inventory_restore import planned_restore
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
@@ -71,36 +72,93 @@ def seal(reader, files, stack, args, archive, policy):
     def observations():
         return [closure(reader, *triple) for triple in inputs]
 
-    pending = archive.with_suffix(".kncasepart")
-    sealed, partial = present(archive), present(pending)
-    check(not (sealed and partial) and (args.resume or not (sealed or partial)), "case_archive_conflict")
     images = ImageSources(reader, files, stack, selections, efs)
     initial = header()
     before = observations()
     image_bytes = sum(size for row in images.records for _, size in members(row))
     check(sum(size for _, size in before) + image_bytes <= MAX_BYTES, "case_byte_limit")
+
+    def capture(writer):
+        writer.append(IMAGE_MAGIC if selections else MAGIC)
+        writer.frame(compact(initial))
+        captured = Inventory(reader, Capture(files, inputs, writer, efs, images), initial)
+        return captured
+
+    def confirm(restored):
+        check(before == [(entry["case_source_closure"], entry["case_source_bytes"]) for entry in restored.origins],
+              "case_readback_changed")
+        images.confirm()
+        check(observations() == before and header() == initial, "case_source_changed")
+
+    return publish_package(reader, files, args, archive, policy, capture, confirm)
+
+
+def combine_packages(reader, files, stack, args, archive, policy):
+    check(2 <= len(args.input) <= 4, "case_input_count")
+    seen, parents, leases = set(), set(), []
+
+    def observe(path, stream, pin):
+        reader.budget()
+        protection = verified_protection(reader.query("privacy", path.parent))
+        verify_pending_file(files, stream, protection)
+        size = os.fstat(stream.fileno()).st_size
+        check(0 < size <= MAX_PACKAGE and file_hash(stream) == pin, "case_archive_pin_mismatch")
+        return dict(case_input_sha256=pin, case_input_file_bytes=size,
+                    case_input_policy_sha256=protection["policy_sha256"], case_input_efs=protection["efs_required"])
+
+    for name, expected in args.input:
+        path = local_path(name)
+        check(path.suffix == ".kncasepack", "case_archive_extension")
+        files.parents(stack, path.parent, parents)
+        stream = stack.enter_context(files.hold(path))
+        identity = files.file_key(stream)
+        check(any(identity[1]) and identity not in seen and
+              not (present(archive) and archive.samefile(path)), "case_input_repeated")
+        seen.add(identity)
+        leases.append((path, stream, digest(expected)))
+
+    def header():
+        return group.descriptor(args.debugger_sha256, policy["efs_required"], [observe(*lease) for lease in leases])
+
+    initial = header()
+
+    def capture(writer):
+        streams = []
+        for _, stream, _ in leases:
+            stream.seek(0)
+            streams.append(stream)
+        return group.combine(reader, initial, streams, writer=writer)
+
+    def confirm(restored):
+        check(header() == initial, "case_input_changed")
+
+    return publish_package(reader, files, args, archive, policy, capture, confirm)
+
+
+def publish_package(reader, files, args, archive, policy, capture, confirm_sources):
+    efs = policy["efs_required"]
+    pending = archive.with_suffix(".kncasepart")
+    sealed, partial = present(archive), present(pending)
+    check(not (sealed and partial) and (args.resume or not (sealed or partial)), "case_archive_conflict")
     context = (files.hold(archive) if sealed else
                private_archive_stream(files, pending, policy, create=not partial))
     with context as stream:
         verify_pending_file(files, stream, policy)
         writer = PrefixWriter(stream, sealed)
-        writer.append(IMAGE_MAGIC if selections else MAGIC)
-        writer.frame(compact(initial))
-        captured = Inventory(reader, Capture(files, inputs, writer, efs, images), initial)
+        captured = capture(writer)
         ImageJournals(captured)  # The complete derived tree must fit the private audit before sealing.
         checksum = writer.finish()
         if not sealed:
             stream.flush()
             os.fsync(stream.fileno())
-        restored = unpack(reader, stream, args.debugger_sha256, efs)
+        restored = group.open_package(reader, stream, args.debugger_sha256, efs)
         check(restored.report() == captured.report() and restored.copies == captured.copies and
-              restored.locations == captured.locations and
-              before == [(entry["case_source_closure"], entry["case_source_bytes"]) for entry in restored.origins],
-              "case_readback_changed")
+              restored.locations == captured.locations, "case_readback_changed")
+        if args.command == "combine":
+            ImageJournals(restored).check_replays(reader, files, stream, archive.parent, efs)
 
         def confirm():
-            images.confirm()
-            check(observations() == before and header() == initial, "case_source_changed")
+            confirm_sources(restored)
             same_policy(reader, archive.parent, policy)
             verify_pending_file(files, stream, policy)
             reader.budget()
@@ -218,13 +276,15 @@ def run(args):
         policy = verified_protection(reader.query("privacy", archive.parent))
         if args.command == "pack":
             report = seal(reader, files, stack, args, archive, policy)
+        elif args.command == "combine":
+            report = combine_packages(reader, files, stack, args, archive, policy)
         else:
             stream = stack.enter_context(files.hold(archive))
             verify_pending_file(files, stream, policy)
             check(0 < os.fstat(stream.fileno()).st_size <= MAX_PACKAGE and
                   file_hash(stream) == digest(args.archive_sha256), "case_archive_pin_mismatch")
             efs = policy["efs_required"]
-            inventory = unpack(reader, stream, args.debugger_sha256, efs)
+            inventory = group.open_package(reader, stream, args.debugger_sha256, efs, args.input_number)
             journals = ImageJournals(inventory)
             folder = local_path(args.to)
             check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
@@ -267,12 +327,17 @@ def main(argv=None):
     pack.add_argument("--recipe", action="append", default=[], nargs=2, metavar=("DIRECTORY", "SHA256"),
                       help="up to 64 direct image directories and the physical hash of each recipe.knverify")
     pack.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed pack")
+    combine = commands.add_parser("combine", allow_abbrev=False, help="compact two to four pinned v1 or v2 packages")
+    combine.add_argument("--input", required=True, action="append", nargs=2, metavar=("PACKAGE", "SHA256"),
+                         help="one sealed input in the desired order, repeat for each file")
+    combine.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed combination")
     for name, help_text in (("restore", "restore once or continue an independently pinned plan"),
                             ("verify", "check a published directory against the package"),
                             ("plan-restore", "bind a fresh private staging directory before copying any payload")):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text)
         command.add_argument("--archive-sha256", required=True, help="previously retained pack digest")
         command.add_argument("--to", required=True, help="private recovery root, new for restore")
+        command.add_argument("--input-number", type=int, help="recover just this one-based input of a combined package")
         command.set_defaults(copy_bytes=None, plan=None)
         if name != "verify":
             command.add_argument("--acl-only", action="store_true", help="omit EFS for an ACL-only pack")

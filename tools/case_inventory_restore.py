@@ -43,6 +43,8 @@ class RestorePlan:
                           case_restore_record_policy_sha256=self.policy["policy_sha256"],
                           case_restore_path_sha256=target_digest(files, self.path),
                           case_restore_target_sha256=target_digest(files, target))
+        if args.input_number is not None:
+            self.scope["case_selected_input_number"] = args.input_number
         if args.command == "plan-restore":
             check(not present(target), "destination_exists")
             check(not present(self.path), "case_plan_exists")
@@ -263,8 +265,9 @@ def planned_restore(reader, files, stack, stream, args, target, inventory, journ
 
     def progress(state):
         row = dict(case_pack_state=state, case_pack_sha256=args.archive_sha256, status=package["status"], **copy.counters())
-        if "schema" in package:
-            row["schema"] = package["schema"]
+        for key in ("schema", "case_selected_input_number", "case_selected_input_sha256"):
+            if key in package:
+                row[key] = package[key]
         return row
 
     if args.command == "plan-restore":
