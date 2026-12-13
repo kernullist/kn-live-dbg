@@ -380,6 +380,8 @@ STORE_RECOVERY_FIELDS = ("recovered_collection_id", "recovered_from_stores", "re
                          "prepared_snapshot_sha256", "prepared_replay_paths", "copy_record_name_sha256",
                          "copy_efs_required", "copy_sources_sha256", "copy_survey_sha256", "copy_plan_sha256",
                          "copy_written_bytes", "copy_reused_bytes", "copy_completed_files", "copy_reused_files",
+                         "copy_phase", "copy_total_files", "copy_total_bytes", "copy_partial_files",
+                         "copy_partial_bytes", "copy_index_entries", "copy_total_index_entries",
                          "copy_retention_sha256", "source_retention", "recovered_retention", "retention_roots",
                          "retention_classes", "retention_failure_ledgers", "retention_priority",
                          "retention_paths", "retention_named_bytes", "closure_last_write_filetime")

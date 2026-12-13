@@ -1,4 +1,5 @@
 """Bind a stopped private store, its publication target and replay order to a held checkpoint."""
+from contextlib import contextmanager
 import ctypes as c
 import os
 from pathlib import Path
@@ -15,6 +16,32 @@ from windows_private_archive import RenameInfo, publish_archive, set_file_info, 
 MAX_CHECKPOINT = 128 << 10
 MAX_RETENTION_CHECKPOINT = 2 << 20  # Up to four histories of 1,024 closed collections.
 STAGE_PREFIX = ".knstore-recovery-"
+
+
+COORDINATOR = "store.knstorelock"
+
+
+@contextmanager
+def coordinator(files, root, *, exclusive=False, busy="store_busy"):
+    # Pin the existing name without requesting data access during the
+    # native read. Native inventory takes an exclusive OPEN_ALWAYS lease.
+    # We must never let it recreate a disappeared coordinator.
+    access, share = (0x80000000, 0) if exclusive else (0x80, 3)
+    handle = files.create(str(root / COORDINATOR), access, share, None, 3, 0x00300000, None)
+    if handle == c.c_void_p(-1).value:
+        error = c.get_last_error()
+        check(error != 32, busy)
+        check(error not in (2, 3), "missing_store_coordinator")
+        raise c.WinError(error)
+    try:
+        info = (c.c_uint32 * 2)()
+        check(files.info(handle, 9, info, c.sizeof(info)) and
+              not info[0] & (0x10 | 0x400 | 0x1000 | 0x40000 | 0x400000), "invalid_store_coordinator")
+        identity = (c.c_ubyte * 24)()
+        check(files.info(handle, 18, identity, c.sizeof(identity)) and any(identity[8:]), "invalid_store_coordinator")
+        yield bytes(identity)
+    finally:
+        files.close(handle)
 
 
 def present(path):

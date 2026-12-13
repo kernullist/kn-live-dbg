@@ -2399,9 +2399,48 @@ and earlier bytes. Index and verification work is outside this write limit.
 `copy_written_bytes` counts new original bytes in this call.
 `copy_reused_bytes` includes verified partial prefixes. The completed
 file count includes artifacts, sessions and segments. The reused file
-count covers those already sealed when this call encountered them.
+count covers those already sealed before this call, including files
+beyond a gap. To check progress without writing, [inspect the copy](#inspect-an-interrupted-evidence-store-copy).
 See [copy verification](ARCHITECTURE.md#restartable-store-copy) and
 [interruption trials](VALIDATION.md#restartable-store-copy).
+
+### Inspect an interrupted evidence store copy
+
+On current main, use this command with the [original copy plan](#restart-an-evidence-store-copy)
+while the sources and staging directory are still available. Stop writers
+and cleanup jobs. Keep the same reader, destination, checkpoint name,
+ordered stores and independently saved plan digest. Repeat `--acl-only`
+and `--retention` if used for planning. Leave out `--copy-bytes` and
+`--replay`. Keep the report private.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --inspect-copy-to $new --checkpoint $record --copy-plan-sha256 $planPin
+```
+
+On exit 0 with `copy_inspected`, use `copy_phase` to see what remains.
+
+| Phase | What the helper checked |
+|---|---|
+| `originals` | At least one artifact, session or segment is missing or still has a temporary name. |
+| `indexes` | All originals are sealed. One or more index chunks or heads are missing. |
+| `verification` | All expected originals and derived index entries match. Preparation must still verify the store and write the checkpoint. |
+
+* Compare `copy_completed_files` with `copy_total_files` and
+  `copy_reused_bytes` with `copy_total_bytes`. Reused bytes include
+  `copy_partial_bytes` in `copy_partial_files` provisional files.
+  A full-length prefix can still need sealing. Inspection reports zero
+  `copy_written_bytes`. It counts each sealed file in `copy_reused_files`.
+* Compare `copy_index_entries` with `copy_total_index_entries`. Counts
+  include verified entries after a gap. Indexes have a separate count
+  and do not consume the original byte allowance.
+* Use `--prepare-to` with the same plan to continue from any phase.
+  Inspection never fills a gap, runs selected replays or publishes.
+  If a checkpoint exists, use its [saved digest](#resume-a-prepared-store-installation)
+  or [recover the lost preparation reply](#recover-a-lost-preparation-reply).
+  On a mismatch preserve the inputs, plan and stage for review.
+
+[How the copy is checked](ARCHITECTURE.md#checking-an-interrupted-store-copy) ·
+[Windows trials](VALIDATION.md#interrupted-store-copy-inspection)
 
 ### Recover a lost preparation reply
 

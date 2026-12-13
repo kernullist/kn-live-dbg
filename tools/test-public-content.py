@@ -551,7 +551,8 @@ class PublicContentTests(unittest.TestCase):
             self.assertEqual(AUDIT.path_rule(name.upper()), "private-container-or-capture")
         fields = ("copy_record_name_sha256", "copy_efs_required", "copy_sources_sha256", "copy_survey_sha256",
                   "copy_plan_sha256", "copy_written_bytes", "copy_reused_bytes", "copy_completed_files",
-                  "copy_reused_files")
+                  "copy_reused_files", "copy_phase", "copy_total_files", "copy_total_bytes", "copy_partial_files",
+                  "copy_partial_bytes", "copy_index_entries", "copy_total_index_entries")
         fragments = [json.dumps(dict(schema="kn.evidence_store_copy_plan.v1"))[:-1]]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
         for fragment in fragments:

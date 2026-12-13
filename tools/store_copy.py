@@ -2,13 +2,14 @@
 from contextlib import ExitStack
 import hashlib
 import os
+from pathlib import Path
 
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from retained_corpus import CHUNK
 from saved_etl_comparison import digest
-from store_checkpoint import checked_record, path_identity, present, validate_selection
-from store_recovery import MAX_BYTES, MAX_JSON, Restore, compact, decode, number
+from store_checkpoint import COORDINATOR, checked_record, path_identity, present, validate_selection
+from store_recovery import MAX_BYTES, MAX_JSON, MAX_PATHS, Restore, compact, decode, number
 from windows_private_archive import (encrypted, held, private_archive_stream, seal_archive,
                                      verify_pending_file)
 
@@ -63,6 +64,11 @@ class CopyPaused(Exception):
     """The requested new-byte budget was exhausted before preparation finished."""
 
 
+def pending_name(name):
+    # Include the suffix. Files such as .knreads and .knslice can share a stem.
+    return name.with_name(sha(name.as_posix().encode()) + ".knstorepart")
+
+
 class PlannedRestore(Restore):
     resume_indexes = True
 
@@ -109,9 +115,7 @@ class PlannedRestore(Restore):
 
     def copy(self, source, name, member=None):
         destination = self.root / name
-        # Include the suffix in the digest. A .knreads file and its
-        # .knslice can share a stem and must never share a partial file.
-        pending = destination.with_name(sha(destination.relative_to(self.root).as_posix().encode()) + ".knstorepart")
+        pending = self.root / pending_name(destination.relative_to(self.root))
         with held(self.files, source / name) as original, ExitStack() as stack:
             size = os.fstat(original.fileno()).st_size
             check(0 < size <= self.reader.remaining, "copy_budget")
@@ -166,10 +170,17 @@ class PreparedRestore(Restore):
         self.rows = rows
         self.chunks = []
 
+    def original(self, path, size, actual, stream, journal):
+        check(self.rows[path.as_posix()] == (size, actual),
+              "prepared_journal_changed" if journal else "installed_artifact_changed")
+
+    def index(self, path, expected, issue):
+        check(self.rows[path.as_posix()] == expected, issue)
+
     def copy(self, source, name, member=None):
-        # The caller already verified the entire stage layout and its member
-        # hashes. Derive the required session, segments and indexes from the
-        # pinned sources, never from a digest supplied by the checkpoint.
+        # Derive the session, segments and indexes from the pinned sources,
+        # never from a digest supplied by the stage or checkpoint.
+        self.reader.budget()
         with held(self.files, source / name) as original:
             size = os.fstat(original.fileno()).st_size
             check(0 < size <= self.reader.remaining, "copy_budget")
@@ -178,19 +189,20 @@ class PreparedRestore(Restore):
             if member is not None:
                 check(size == number(member["bytes"]) and file_hash(original) == member["sha256"],
                       "source_changed")
+                self.original(Path(name), size, member["sha256"], original, False)
                 return
             check(size <= MAX_JSON, "record_too_large")
             data = original.read(size + 1)
-        actual = sha(data)
-        check(len(data) == size and self.rows[name.as_posix()] == (size, actual), "prepared_journal_changed")
+            check(len(data) == size, "prepared_journal_changed")
+            actual = sha(data)
+            self.original(name, size, actual, original, True)
         record = decode(data)
         if name.suffix == ".knjseg":
             payload = record["payload"]
             chunk = dict(collection_id=payload["collection_id"], sequence=payload["sequence"],
                          segment_sha256=actual, transaction=payload["transaction"])
             key = name.parent.parent / "indexes" / "chunks" / (actual + ".knjindex")
-            check(self.rows[key.as_posix()] == index_entry("kn.evidence_journal_index_chunk.v1", chunk),
-                  "prepared_chunk_changed")
+            self.index(key, index_entry("kn.evidence_journal_index_chunk.v1", chunk), "prepared_chunk_changed")
             self.chunks.append(actual)
         return actual, record
 
@@ -203,6 +215,88 @@ class PreparedRestore(Restore):
                     unique_paths=entry["unique_paths"], logical_bytes=entry["logical_bytes"],
                     unique_content_bytes=entry["unique_content_bytes"], chunks=self.chunks)
         key = folder / "indexes" / "heads" / (entry["head_sha256"] + ".knjindex")
-        check(self.rows[key.as_posix()] == index_entry("kn.evidence_journal_index.v1", head),
-              "prepared_head_changed")
+        self.index(key, index_entry("kn.evidence_journal_index.v1", head), "prepared_head_changed")
         self.chunks.clear()
+
+
+class CopyInspection(PreparedRestore):
+    """Compare a possibly sparse stage to every pinned source, without creating names."""
+
+    def __init__(self, reader, files, destination, policy, tree):
+        rows, self.directories = tree
+        super().__init__(reader, files, destination, policy, rows)
+        self.names, self.parents, self.parts = set(), set(), set()
+        self.completed = self.total = self.reused = self.partial = 0
+        self.entries = self.index_count = 0
+        marker = self.expect(Path("store.knprivacy"))
+        check(marker in rows and rows[marker][1] == policy["policy_sha256"], "installed_policy_changed")
+        self.lock(Path(COORDINATOR))
+
+    def expect(self, path):
+        key = path.as_posix()
+        check(key not in self.names, "duplicate_copy_entry")
+        self.names.add(key)
+        self.parents.update(p.as_posix() for p in path.parents if p != Path("."))
+        check(len(self.names) + len(self.parents) <= MAX_PATHS, "snapshot_entry_limit")
+        return key
+
+    def lock(self, name):
+        # Native recovery may not have created these yet.
+        key = self.expect(name)
+        check(key not in self.rows or self.rows[key][0] == 0, "invalid_copy_lock")
+
+    def original(self, path, size, actual, stream, journal):
+        key = self.expect(path)
+        pending = pending_name(path).as_posix()
+        self.total += 1
+        if key in self.rows:
+            check(pending not in self.rows, "copy_name_conflict")
+            check(self.rows[key][0] == size, "copy_length_mismatch")
+            check(self.rows[key][1] == actual, "journal_copy_mismatch" if journal else "member_copy_mismatch")
+            self.completed += 1
+            self.reused += size
+        elif pending in self.rows:
+            # Even a full-length prefix is unsealed. A gap elsewhere must
+            # not hide a conflict here or turn this into a completed file.
+            length, checksum = self.rows[pending]
+            check(length <= size, "copy_prefix_too_long")
+            stream.seek(0)
+            prefix = hashlib.sha256()
+            while stream.tell() < length:
+                self.reader.budget()
+                block = stream.read(min(CHUNK, length - stream.tell()))
+                check(block, "copy_prefix_mismatch")
+                prefix.update(block)
+            check(prefix.hexdigest() == checksum, "copy_prefix_mismatch")
+            self.partial += length
+            self.parts.add(pending)
+
+    def index(self, path, expected, issue):
+        key = self.expect(path)
+        self.index_count += 1
+        if key in self.rows:
+            super().index(path, expected, issue)
+            self.entries += 1
+
+    def indexes(self, folder, entry):
+        self.lock(folder / "writer.knjlock")
+        super().indexes(folder, entry)
+
+    def measure(self, roots, journals, members):
+        for name, (member, index) in members.items():
+            self.copy(roots[index], name, member)
+        for _, (entry, stores) in sorted(journals.items()):
+            self.collection(roots[stores[0]], entry, members, stores)
+        check(self.rows.keys() <= self.names | self.parts and self.directories <= self.parents,
+              "unexpected_copy_layout")
+        if self.completed != self.total:
+            phase = "originals"
+        elif self.entries != self.index_count:
+            phase = "indexes"
+        else:
+            phase = "verification"
+        return dict(copy_phase=phase, copy_written_bytes=0, copy_total_files=self.total,
+                    copy_total_bytes=MAX_BYTES - self.reader.remaining, copy_completed_files=self.completed,
+                    copy_reused_files=self.completed, copy_reused_bytes=self.reused + self.partial,
+                    copy_partial_files=len(self.parts), copy_partial_bytes=self.partial,
+                    copy_index_entries=self.entries, copy_total_index_entries=self.index_count)

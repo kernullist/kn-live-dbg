@@ -7667,6 +7667,34 @@ These trials cover observed process exits on a local filesystem. They
 do not establish recovery after storage damage, a power cut or every
 interruption inside native index publication.
 
+## Interrupted store copy inspection
+
+On current main, 2026-12-14 KST, the [Windows test](../tools/test-store-inspect-copy.py)
+planned an EFS installation from three stopped stores. It counted the
+original artifact names, session bytes and committed segments directly,
+including one shared journal under two sources. It compared file IDs,
+write times and checksums before and after inspection and refused retries.
+
+* The empty plan, 257-byte prefix and a full but unsealed file gave
+  distinct byte counts. The provisional file never counted as completed.
+  A different plan pin, changed store order, a 100 ns shift in a pinned
+  closure time or a missing source coordinator prevented inspection.
+* The test exited before checkpoint creation and inspected the complete
+  copy. With the first index chunk missing, corruption of a later chunk
+  or head blocked both inspection and preparation. The missing chunk
+  stayed absent. The previous implementation had recreated that chunk
+  before reporting the later conflict.
+* With an earlier original missing, an altered later segment stopped
+  recovery. Two valid partial files held 31 and 83 bytes. Both prefixes
+  counted toward reuse. After a successful retry, the test checked
+  the recreated index and published and verified the store without the
+  sources.
+
+The [inspection command](COMMAND_REFERENCE.md#inspect-an-interrupted-evidence-store-copy)
+checks a pinned plan before the checkpoint exists. It assumes stopped
+inputs and staging files. These process stops do not establish durability
+after power loss or a media failure.
+
 ## Lost preparation reply
 
 On 2026-12-14 the [reply recovery test](../tools/test-store-prepared.py)

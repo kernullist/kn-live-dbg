@@ -1402,6 +1402,30 @@ files or damage to the source stores may require a fresh recovery.
 These checks assume stopped inputs, a trusted local owner and normal
 filesystem behavior. They do not establish power-loss durability.
 
+## Checking an interrupted store copy
+
+The [inspector](../tools/store_copy.py) runs before a planned preparation
+continues. The [inspection command](COMMAND_REFERENCE.md#inspect-an-interrupted-evidence-store-copy)
+stops after this check. Both calls pin the existing coordinator in each
+source before native comparison, then hold the plan exclusively during
+the stage check. Missing source coordinators stop the call. The native
+comparison would otherwise create them.
+
+The reader walks the private stage, checks the individual streams and
+hashes the original files, temporary prefixes and indexes. A separate
+pass over the ordered input union follows the journal links and derives
+the expected chunks and heads from the original transactions. It checks
+every present entry, including those that follow missing files. It
+rejects extra names, conflicting final and provisional files and any
+mismatch before creating a directory, extending a prefix or invoking
+native index recovery on the stage.
+
+The final comparison covers the source survey, stage tree and protection
+policy. The inspection uses the original 8 GiB bound independently of
+the preparation pass. Counts cover all verified positions, including
+prefixes past a hole. An inspection does not establish replay results,
+authorize publication or reserve the stage after the plan handle closes.
+
 ## Recovering a preparation reply
 
 A process may stop after the checkpoint rename but before its digest

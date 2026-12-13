@@ -11,8 +11,8 @@ import uuid
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
-from store_checkpoint import Checkpoint, STAGE_PREFIX, present, publish
-from store_copy import CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
+from store_checkpoint import Checkpoint, STAGE_PREFIX, coordinator, present, publish
+from store_copy import CopyInspection, CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
                             cli, compact, disjoint, number, open_reader, plan, recheck_sources, reconstruct, sources)
 from store_retention import check_closures, check_history
@@ -150,18 +150,25 @@ def install(reader, files, stack, args):
     check(args.snapshot_sha256 is None, "pin_only_for_verification")
     planning, continuing = args.plan_to is not None, args.copy_plan_sha256 is not None
     recovering = args.recover_prepared_to is not None
-    target = next(p for p in (args.plan_to, args.prepare_to, args.recover_prepared_to, args.install_to) if p is not None)
+    inspection = getattr(args, "inspect_copy_to", None)
+    target = next(p for p in (args.plan_to, args.prepare_to, inspection,
+                              args.recover_prepared_to, args.install_to) if p is not None)
     destination = output_path(reader, files, stack, target)
     check(not present(destination), "destination_exists")
     roots = sources(files, stack, args)
     checkpoint = None
-    if planning or args.prepare_to is not None or recovering:
+    if planning or args.prepare_to is not None or recovering or inspection is not None:
         checkpoint = Checkpoint(reader, files, stack, destination, args, prepared=recovering)
         disjoint([checkpoint.path.parent, *roots])
         if not planning and not continuing:
             check(not present(checkpoint.path.with_suffix(".knstoreplan")), "copy_plan_pin_required")
     for parent in destination.parents:
         check(not any(parent.samefile(root) for root in roots), "overlapping_roots")
+    if continuing:
+        # Native comparison opens coordinators with OPEN_ALWAYS. The plan
+        # already observed these stores. Never recreate a missing lock.
+        for root in roots:
+            stack.enter_context(coordinator(files, root))
     efs = not args.acl_only
     policies = check_sources(reader, roots, efs)
     initial = reader.paths(roots)
@@ -209,6 +216,19 @@ def install(reader, files, stack, args):
             layout([entry for entry, _ in journals.values()], members, tree, policy)
             restore = PreparedRestore(reader, files, stage, policy, tree[0])
         elif continuing:
+            # Validate the whole tree before the first mutating operation.
+            # The independent read pass must not spend the copy byte limit.
+            existing = physical(reader, files, stage, policy, planned=True)
+            survey = CopyInspection(copy(reader), files, stage, policy, existing)
+            progress = survey.measure(roots, journals, members)
+            recheck()
+            checkpoint.recheck()
+            check(not present(checkpoint.path), "checkpoint_exists")
+            check(physical(reader, files, stage, policy, planned=True) == existing and
+                  verified_protection(reader.query("privacy", stage, "/audit")) == policy, "snapshot_changed")
+            if inspection is not None:
+                return dict(status="copy_inspected", debugger_sha256=args.debugger_sha256,
+                            copy_plan_sha256=args.copy_plan_sha256, **progress)
             restore = PlannedRestore(reader, files, stage, policy, args.copy_bytes)
         try:
             result = reconstruct(reader, files, args, roots, initial, planned, stage, stage, policy, restore=restore,
@@ -218,8 +238,12 @@ def install(reader, files, stack, args):
             checkpoint.recheck()
             audit = verified_protection(reader.query("privacy", stage, "/audit"))
             check(audit["audit_complete"] is True and audit["policy_sha256"] == expected, "stage_identity_changed")
+            # A gap can precede already complete originals. Count the
+            # verified later entries even if this call never reached them.
             return dict(status="copy_paused", debugger_sha256=args.debugger_sha256,
-                        **restore.progress(args.copy_plan_sha256))
+                        copy_plan_sha256=args.copy_plan_sha256, copy_written_bytes=restore.written,
+                        copy_reused_bytes=progress["copy_reused_bytes"], copy_reused_files=progress["copy_reused_files"],
+                        copy_completed_files=progress["copy_completed_files"] + restore.completed - restore.reused_files)
         snapshot = inspect(reader, files, stage, args, staging=not recovering, expected_tree=tree)
         check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
         recheck()
@@ -282,12 +306,14 @@ def run(args):
     with ExitStack() as stack:
         reader, files = open_reader(args, stack)
         recovering = args.recover_prepared_to is not None
-        check(not recovering or args.copy_plan_sha256 is not None, "copy_plan_pin_required")
-        check(args.copy_plan_sha256 is None or ((args.prepare_to is not None or recovering) and not args.replay),
-              "copy_plan_options")
-        check(args.copy_bytes is None or (not recovering and args.copy_plan_sha256 is not None and
+        inspecting = getattr(args, "inspect_copy_to", None) is not None
+        check(not (recovering or inspecting) or args.copy_plan_sha256 is not None, "copy_plan_pin_required")
+        check(args.copy_plan_sha256 is None or ((args.prepare_to is not None or recovering or inspecting)
+                                                and not args.replay), "copy_plan_options")
+        check(args.copy_bytes is None or (args.prepare_to is not None and args.copy_plan_sha256 is not None and
                                           1 <= args.copy_bytes <= MAX_BYTES), "copy_byte_limit")
-        checkpointed = recovering or args.plan_to is not None or args.prepare_to is not None or args.resume_to is not None
+        checkpointed = recovering or inspecting or any(
+            target is not None for target in (args.plan_to, args.prepare_to, args.resume_to))
         check(checkpointed == (args.checkpoint is not None) and
               (args.resume_to is not None or args.checkpoint_sha256 is None), "checkpoint_options")
         if args.resume_to is not None:
@@ -313,6 +339,7 @@ def main(argv):
     action.add_argument("--plan-to", help="reserve a verified private stage and bind a restartable copy plan")
     parser.add_argument("--copy-plan-sha256", help="pinned plan digest to start or continue a planned preparation")
     parser.add_argument("--copy-bytes", type=int, help="maximum new original bytes for this planned preparation")
+    action.add_argument("--inspect-copy-to", help="check a pinned copy and all staged prefixes without writing")
     action.add_argument("--prepare-to", help="prepare a verified sibling and checkpoint for a planned destination")
     action.add_argument("--recover-prepared-to", help="recheck a lost preparation reply with the pinned plan and originals")
     action.add_argument("--resume-to", help="publish or recheck the prepared store at the same destination")
