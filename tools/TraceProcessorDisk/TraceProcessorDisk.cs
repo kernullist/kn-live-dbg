@@ -86,6 +86,28 @@ internal static class TraceProcessorDisk
         }
     }
 
+    private static object DurationFields(TraceDuration duration)
+    {
+        if (!duration.HasValue) { return null; }
+        return new { nanoseconds = duration.Nanoseconds.ToString(Culture), is_partial = duration.IsPartial };
+    }
+
+    private static object ServiceRow(int index, IDiskActivity r)
+    {
+        return new {
+            table_row = index,
+            io_duration = DurationFields(r.IODuration),
+            disk_service_duration = DurationFields(r.DiskServiceDuration),
+            storport_duration = DurationFields(r.StorportDriverDiskServiceDuration),
+            queue_at_init = r.QueueDepthAtInitializeTime,
+            queue_at_complete = r.QueueDepthAtCompleteTime,
+            before_before = r.QueueCountInitializedBeforeCompletedBefore,
+            before_after = r.QueueCountInitializedBeforeCompletedAfter,
+            after_before = r.QueueCountInitializedAfterCompletedBefore,
+            after_after = r.QueueCountInitializedAfterCompletedAfter
+        };
+    }
+
     private static int Main(string[] args)
     {
         try { return Run(args); }
@@ -95,7 +117,8 @@ internal static class TraceProcessorDisk
     private static int Run(string[] args)
     {
         if (args.Length == 6 && args[1] == "--file-operations") { return FileOperationContext.Run(args); }
-        bool peers = args.Length == 4 && args[1] == "--disk-peers";
+        bool service = args.Length == 4 && args[1] == "--disk-service";
+        bool peers = service || (args.Length == 4 && args[1] == "--disk-peers");
         uint pid = 0, tid = 0;
         long start, stop;
         if (!peers && (args.Length != 5 || !UInt32.TryParse(args[1], NumberStyles.None, Culture, out pid) ||
@@ -113,6 +136,7 @@ internal static class TraceProcessorDisk
             var first = new DiskEvents();
             var history = new DiskEvents();
             var selected = new List<ActivityRow>();
+            var durations = new List<object>();
             object clock, modules;
             int total, matches = 0, unplaced = 0;
             using (var trace = TraceProcessor.Create(args[0], settings))
@@ -150,6 +174,7 @@ internal static class TraceProcessorDisk
                     {
                         selected.Add(new ActivityRow { Row = i + 1, Packet = packet, Start = lo, Stop = hi, Disk = r.Disk,
                             Bytes = r.Size.Bytes, Operation = r.IOType.ToString().ToLowerInvariant(), Source = r.Source.ToString() });
+                        if (service) { durations.Add(ServiceRow(i + 1, r)); }
                     }
                 }
                 var assemblies = Array.FindAll(AppDomain.CurrentDomain.GetAssemblies(), a =>
@@ -165,7 +190,7 @@ internal static class TraceProcessorDisk
             if (first.Total != history.Total || first.Invalid != history.Invalid || first.Unassigned != history.Unassigned) { return 1; }
             string pin;
             using (var sha = SHA256.Create()) { pin = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant(); }
-            Console.WriteLine(new JavaScriptSerializer().Serialize(new {
+            object result = new {
                 schema = peers ? "kn.traceprocessor_disk_peers.v1" : "kn.traceprocessor_disk_requests.v1",
                 source_sha256 = pin, source_bytes = file.Length, clock, loaded_processing_modules = modules,
                 query_filter = new { pid = peers ? (uint?)null : pid, tid = peers ? (uint?)null : tid,
@@ -173,7 +198,12 @@ internal static class TraceProcessorDisk
                 disk_events = history.Total, invalid_events = history.Invalid, unassigned_events = history.Unassigned,
                 activity_rows = total, matched_activities = matches, unplaced_activities = unplaced, matched_events = history.Matches,
                 selected_packets = keys.First.Count, packet_limit_hit = keys.Overflow, row_limit = Limit,
-                events = history.Rows, activities = selected.ConvertAll(r => r.Project(keys)) }));
+                events = history.Rows, activities = selected.ConvertAll(r => r.Project(keys)) };
+            if (service)
+            {
+                result = new { schema = "kn.traceprocessor_disk_service.v1", disk_history = result, service_rows = durations };
+            }
+            Console.WriteLine(new JavaScriptSerializer().Serialize(result));
             return 0;
         }
     }

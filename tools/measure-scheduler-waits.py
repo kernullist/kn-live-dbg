@@ -188,6 +188,9 @@ def main():
     p.add_argument("--disk-peers", action="store_true",
                    help="compare simultaneous requests on each recorded disk with one extra all-issuer query "
                         "using --phases and --disk-requests")
+    p.add_argument("--disk-service", action="store_true",
+                   help="compare TraceProcessor queue counts and service durations with original disk histories "
+                        "using --phases and --disk-requests, including --disk-peers")
     p.add_argument("--network-io", action=Once, nargs=2, metavar=("TRANSFER_READER", "SHA256"),
                    help="place saved TCP and UDP transfers in --phases by observed process generation")
     p.add_argument("--network-pages", action=Once, type=int,
@@ -244,6 +247,8 @@ def main():
         args.process_generations = True
     check(args.network_pages is None or (args.network_io and 1 <= args.network_pages <= 32), "invalid transfer page budget")
     check(args.disk_limit is None or (args.disk_requests and 1 <= args.disk_limit <= 32), "invalid disk query limit")
+    if args.disk_service:
+        args.disk_peers = True
     check(not args.disk_peers or args.disk_requests, "disk peers require --disk-requests")
     check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory and not args.hard_faults),
           "phase options require --phases")
@@ -443,6 +448,11 @@ def main():
                 peers = scheduler_disk_peers.measure(report, disk, etl, private, files)
                 report.update(schema="kn.scheduler_wait_overlap.v17", scheduler_disk_peers=peers)
                 partial |= peers["status"] == "partial"
+            if args.disk_service:
+                import scheduler_disk_service
+                service = scheduler_disk_service.measure(report, disk, etl, private, files)
+                report.update(schema="kn.scheduler_wait_overlap.v18", scheduler_disk_service=service)
+                partial |= service["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -499,6 +509,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v16", **scheduler_fault_memory.counts(surrounding))
             if args.disk_peers:
                 receipt.update(schema="kn.scheduler_wait_receipt.v17", **scheduler_disk_peers.counts(peers))
+            if args.disk_service:
+                receipt.update(schema="kn.scheduler_wait_receipt.v18", **scheduler_disk_service.counts(service))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

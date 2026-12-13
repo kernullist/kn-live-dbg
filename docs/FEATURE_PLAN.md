@@ -270,7 +270,11 @@ P13 can [compare simultaneous disk requests](COMMAND_REFERENCE.md#compare-concur
 from all recorded issuers during shared waits. The
 [ten saved selections](VALIDATION.md#concurrent-requests-on-the-same-disk)
 distinguish overlap within the selection from requests outside it.
-Measuring device queue and service intervals remains open.
+The [service comparison](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts)
+checks the SDK queue counts against complete request histories.
+[Recorded estimates](VALIDATION.md#disk-service-and-queue-comparison)
+retain their partial flags. Physical service and device queue
+intervals still require independent device records.
 
 P13 can [compare available memory around hard faults](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)
 of two selected threads. It retains missing observations and counts

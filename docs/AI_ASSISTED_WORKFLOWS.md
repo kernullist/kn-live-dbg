@@ -645,6 +645,13 @@ union had an outside request and how much had none observed. A missing
 comparison leaves this question open. Seek device queue and service
 observations before attributing a delay to competing I/O.
 
+For [disk service comparisons](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts),
+cite both original records, the SDK row and the previous completion
+on the same disk. Separate the queue at initiation from the requests
+still active during the shared wait. Check the partial flags before
+interpreting durations. A matching arithmetic estimate or a partial
+Storport zero cannot establish the time spent on the device.
+
 For [recorded process generations](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows),
 follow the selected window to each actor binding. For a Ready
 interval, also follow its dispatch part to the scheduled thread.

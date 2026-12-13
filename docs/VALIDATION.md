@@ -514,6 +514,47 @@ tested separately with controlled inputs. The comparison cannot
 establish queue contention or physical device service time.
 Published v0.0.36 validation is unchanged.
 
+## Disk service and queue comparison
+
+On 2026-12-13 KST the Windows x64 development tools ran the
+[service query](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts)
+on the [ten disk selections](#disk-requests-across-shared-scheduler-windows)
+in one TaskbarLatency ETL. The [TDH reader](../tools/etl-hard-fault-oracle.cpp)
+decoded 120 complete requests and one later initiation. An independent
+C# program read the six queue fields and three durations directly from
+the same SDK table. The [regression](../tools/test-scheduler-disk-service.py)
+compared each original interval with every other interval on that disk
+and checked all six counters for every completion.
+
+All 120 rows matched the reconstructed counts. Fourteen service
+projections were shorter than the reported response. All 120 matched
+the [numerical comparison](ARCHITECTURE.md#disk-service-and-queue-comparison)
+at 10 MHz. Rows 14, 20, 28, 37 and 74 exceeded their I/O durations
+by 100 ns. Clamping to elapsed time would hide these five differences.
+Every duration carried the SDK partial flag, including every Storport
+value of zero.
+
+| SDK row | I/O duration (ns) | Reported response (ns) | SDK service (ns) | Previous completion row |
+| ---: | ---: | ---: | ---: | ---: |
+| 18 | 387,200 | 385,700 | 334,300 | 17 |
+| 19 | 255,600 | 255,100 | 200 | 18 |
+| 64 | 2,722,300 | 2,721,800 | 2,001,000 | 63 |
+
+Read 64 had one other request outstanding at initiation and one
+at completion. Write 63 completed first. Write 65 began during the
+read and completed later. The read covered 27,074 guarded ticks,
+including 563 with no other observed request on that disk.
+
+All 15 selected requests had matching counts and partial durations.
+The nine selections containing requests returned 1. Selection 5
+returned 0 with no selected requests. Of 341,794 guarded disk ticks
+across selections, 303,055 had empty queues at issue, 38,380 had
+other requests outstanding at issue and 359 had a mixture. The
+selections share records. Controlled cases included 360 combinations
+of event order and disk assignment, tied times, missing values and
+conflicting counts. Device queue time, physical service and causation
+remain open. Published v0.0.36 validation is unchanged.
+
 ## Disk requests across shared scheduler windows
 
 On 2026-12-13 KST the Windows x64 development tools ran the

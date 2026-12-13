@@ -1058,6 +1058,8 @@ provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 �
 
 두 스레드가 함께 CPU를 배정받지 못한 동안 선택한 디스크 요청과 [같은 디스크 번호의 다른 요청](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)이 겹친 시간을 계산한다. 전체 발행자의 요청 이력을 원본 순번과 시각, 완료 기록의 디스크 번호로 대조한다. 선택한 요청끼리 겹친 시간과 선택 밖 요청이 함께 진행된 시간을 구분하고, 동시에 여러 요청이 있어도 경과 시간은 한 번만 센다. [저장한 추적의 대조 결과](VALIDATION.md#concurrent-requests-on-the-same-disk)로는 장치의 실제 큐 길이나 특정 요청이 지연을 일으켰는지 확정할 수 없다.
 
+[디스크 서비스 시간과 큐 기록 비교](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts)는 두 스레드의 공통 대기 구간 밖에서 시작하거나 끝난 요청도 원본에서 확인한다. 요청 시작과 완료 시점의 미완료 요청 수, 먼저 시작한 요청과 나중에 시작한 요청의 완료 순서를 Microsoft의 표와 대조한다. 서비스 시간이 전체 I/O 시간보다 길어도 원래 값을 남긴다. [실측한 추적](VALIDATION.md#disk-service-and-queue-comparison)에서는 모든 소요 시간에 부분 데이터 표시가 있어 장치의 실제 처리 시간이나 큐 지연은 미확정으로 남겼다.
+
 ### 17.4. 크래시·메모리 손상·누수 진단
 
 Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/allocation 상태, 이전 관측 변화를 연결한다. crash stack의 마지막 driver를 원인으로 자동 지정하지 않는다. 피해자가 뒤늦게 잘못된 메모리를 사용한 경우와 최초 손상 주체가 다른 경우를 분리한다.

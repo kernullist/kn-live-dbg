@@ -3350,6 +3350,54 @@ disk. The trace cannot establish physical device identity, queue depth,
 service time or a causal wait dependency.
 [Command](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)
 
+### Disk service and queue comparison
+
+The [service query](../tools/scheduler_disk_service.py) uses the
+[peer histories](#concurrent-requests-on-the-same-disk) and the same
+leased adapter. It starts at the first disk event and ends at the last
+completion. A request may have begun before either thread blocked. A
+completion after both resumed can change the completion counts. The
+[adapter](../tools/TraceProcessorDisk/TraceProcessorDisk.cs) projects
+the [SDK activity fields](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.disk.idiskactivity?view=trace-processor-dotnet-1.0)
+in table order alongside the complete history. Both queries must agree
+on the source, clock, packet events and row identities in their common
+range. Each endpoint must match its native record. The 2,048 event and
+2,048 activity limits apply. An unmatched initiation must follow the
+last completion in record order and QPC.
+
+For each recorded disk number, endpoints must have increasing QPC in
+record order. A tie or inversion withholds the comparison. At initiation
+the count excludes the new request. At completion it excludes the
+finishing request. Each overlapping pair contributes once to each
+request's four counters. The first word of `before_after`, for example,
+means the other request began earlier. The second means it finished
+later. All six counts must match before the hypothesis uses that row.
+
+`issue_queue_ticks` classifies each original guarded disk fragment by
+the counts **at initiation** of the selected requests active in that
+fragment. Each tick belongs to one class. The initial queues were all
+empty, all nonempty, mixed or unconfirmed. An initially busy queue can
+be empty by the time a guarded fragment begins. For contemporaneous
+overlap use `scheduler_disk_peers`.
+
+The numerical comparison checks SDK I/O duration against the two
+timestamps. For service duration it tests the smaller of the reported
+response ticks and the gap since the previous completion on that disk.
+With no preceding completion it uses the response alone. The comparison
+uses integer QPC scaling and accepts a difference under one nanosecond.
+This is a testable estimate. A disagreement remains visible. No duration
+is clipped to the observed I/O interval or assigned to a wait.
+
+The report retains missing durations, explicit zero and the SDK
+[partial flag](https://learn.microsoft.com/en-us/dotnet/api/microsoft.windows.eventtracing.traceduration.ispartial?view=trace-processor-dotnet-1.0)
+separately. A partial I/O or service duration on a contributing request
+keeps the comparison partial even when the numbers agree. Missing
+service data, a service value above the I/O duration, a conflicting
+queue count or unconfirmed elapsed duration also leaves a gap.
+A partial Storport zero cannot establish zero device work. Hardware
+queue delay and device service time remain unknown.
+[Command](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts)
+
 ### Process generations in scheduler windows
 
 [Process evidence](../tools/scheduler_processes.py) uses only the

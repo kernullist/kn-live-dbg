@@ -916,6 +916,27 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_disk_service_and_queue_counts(self):
+        cases = (dict(schema="kn.scheduler_wait_overlap.v18"), dict(schema="kn.scheduler_wait_receipt.v18"),
+                 dict(schema="kn.traceprocessor_disk_service.v1"), dict(scheduler_disk_service={}),
+                 dict(service_filter_qpc=["1", "2"]), dict(disk_history={}, service_rows=[]),
+                 dict(io_duration=None, disk_service_duration=None, storport_duration=None),
+                 dict(nanoseconds="0", is_partial=True), dict(queue_at_init=2, queue_at_complete=0),
+                 dict(before_before=1, before_after=0, after_before=0, after_after=2),
+                 dict(reconstructed_queue={}), dict(service_minus_io_ns="-10"), dict(service_matches_bound=False),
+                 dict(selected_service_rows=[]), dict(service_requests=1, queue_matches=0),
+                 dict(partial_service_requests=1), dict(issue_queue_ticks={}),
+                 dict(busy_at_issue="0", mixed_at_issue="1"), dict(empty_issue_rows=[]), dict(busy_issue_rows=[]),
+                 dict(unconfirmed_issue_rows=[]), dict(candidate="another_request_at_every_selected_disk_initiation"))
+        for row in cases:
+            for enc in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                for msg in (json.dumps(row), "data\n"+json.dumps(dict(event=[row]), indent=2)[:-4]):
+                    with self.subTest(fields=tuple(row), encoding=enc):
+                        hits = AUDIT.inspect("copy.log", msg.encode(enc))
+                        self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
+        for clean in (dict(nanoseconds="1"), dict(is_partial=False), dict(service_requests=3), dict(queue_matches=1)):
+            self.assertFalse(AUDIT.inspect("ordinary.json", json.dumps(clean).encode()))
+
     def test_same_disk_concurrency(self):
         rows = (dict(schema="kn.scheduler_wait_overlap.v17"), dict(schema="kn.scheduler_wait_receipt.v17"),
                 dict(schema="kn.traceprocessor_disk_peers.v1"), dict(scheduler_disk_peers={}),

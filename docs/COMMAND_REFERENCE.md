@@ -4949,6 +4949,51 @@ output paths return 2. Keep both files and receipts private.
 [Accounting rules](ARCHITECTURE.md#concurrent-requests-on-the-same-disk)
 · [Measurements](VALIDATION.md#concurrent-requests-on-the-same-disk)
 
+### Compare disk service estimates and queue counts
+
+Use `$reader`, `$trace`, both pins, the freshly built `$diskAdapter`,
+`$diskPin` and an empty private `$folder` from the
+[shared disk example](#compare-disk-requests-with-shared-wait-windows).
+This TaskbarLatency example selects a read that overlapped two writes.
+TraceProcessor marked its durations as partial, so both commands return
+1. Check the replay flag separately.
+
+```powershell
+$servicePath = Join-Path $folder 'service.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '4556', '7988', '--right', '10784', '8828', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--disk-service', '--at-qpc', '6024545157410')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $servicePath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $receipt.partial_service_requests -ne 1) { throw 'Check the saved inputs' }
+$report = Get-Content -LiteralPath $servicePath -Raw | ConvertFrom-Json
+$service = $report.scheduler_disk_service
+$detail = $service.service_details | Where-Object table_row -eq 64
+$detail | Format-List init_record, complete_record, previous_completion_row, completion_gap_ticks, service_minus_io_ns
+$detail.reconstructed_queue | Format-List
+$row = $service.service_query.page.service_rows[$detail.table_row - 1]
+$row.disk_service_duration | Format-List
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $replay.matched -ne $true) { throw 'Replay differs' }
+```
+
+`--disk-service` requires `--phases` and `--disk-requests ZIP SHA256`.
+It includes [same-disk overlap](#compare-concurrent-requests-on-the-same-disk)
+and one additional query for the complete request histories. In the
+private v18 report, `selected_service_rows` lists one-based SDK row
+numbers for requests in the guarded disk union. Locate each result in
+`service_details` by `table_row`. Use `history_totals` for the entire
+recording and `totals` for contributing requests only.
+
+Row 64 began with one write outstanding. That write finished before the
+read. A later write remained outstanding at read completion. The SDK
+reported 2,001,000 ns of partial service data. The signed difference
+from its I/O duration is −721,300 ns. Neither value establishes queue
+delay. Exit 1 retains incomplete comparisons, missing reader support
+or replay mismatches. Exit 2 covers invalid inputs, conflicting record
+identities and occupied outputs. Keep the report and receipts private.
+[Interpretation](ARCHITECTURE.md#disk-service-and-queue-comparison)
+· [Results](VALIDATION.md#disk-service-and-queue-comparison)
+
 ### Check process generations in scheduler windows
 
 Add `--process-generations` to `--phases` for a v7 report. The selected
