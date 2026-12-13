@@ -17,6 +17,7 @@ import tempfile
 import zipfile
 
 import etl_handoff as study
+import etl_handoff_contrast_checks as contrast_checks
 import etl_handoff_markers as marker_rows
 import etl_handoff_residency_checks as residency_checks
 import etl_handoff_scheduling as dispatch
@@ -170,7 +171,9 @@ def independent(package, report, oracle, folder):
                         "join_timer_overlap": sweep(join, timer), "work_window_overlap": sweep((t[3], t[4]), (t[5], t[7]))}
             if "caller_delay_ms" in cfg:
                 delay = truth["caller_delay_call"]
-                if cfg["caller_delay_ms"]:
+                pause = slot.get("caller_delay_ms", cfg["caller_delay_ms"])
+                assert truth["caller_delay_ms"] == pause
+                if pause:
                     lo, hi = map(int, delay)
                     assert t[4] <= lo <= hi <= t[11]
                     expected["caller_delay_call"] = hi-lo
@@ -345,6 +348,9 @@ def archive_controls(args, folder, replay, report):
     assert result["measured_pairs"] == report["planned_pairs"]-1 and result["unavailable_pairs"] == 1
     assert result["observations"][0]["reason"] == "not_located" and result["observations"][1]["measurement"] is not None
     assert result["pairs"][0]["candidate_minus_baseline_ns"] is None
+    if "long_caller_ms" in report["plan"]:
+        contrast_checks.partial(result, "not_located")
+        assert receipt["compared_blocks"] == receipt["caller_blocks"]-1
     if combined:
         residency_checks.gaps(limited, folder/"join-missing.json", invoke, pin, report["planned_pairs"], None)
     if "join_path_summary" in report:
@@ -368,6 +374,12 @@ def archive_controls(args, folder, replay, report):
         assert partial["measured_pairs"] == report["planned_pairs"] == partial["timer_path_pairs"]+1
         assert changed["observations"][0]["measurement"]["timer_path"] == dict(status="unqualified", reason="invalid_timer_probe_sequence")
         assert changed["pairs"][0]["timer_path_change_ns"] is None and changed["changes"] == report["changes"]
+        if "long_caller_ms" in report["plan"]:
+            assert partial["compared_blocks"] == partial["caller_blocks"]
+            contrast = changed["caller_contrast"]
+            assert contrast["interaction_ns"]["timer_pending"]["unavailable_blocks"] == 1
+            assert contrast["blocks"][0]["short_minus_long_ns"]["timer_pending"] is None
+            assert contrast["interaction_ns"]["activity"] == report["caller_contrast"]["interaction_ns"]["activity"]
         if combined:
             residency_checks.gaps(flags, folder/"join-no-signal.json", invoke, pin, report["planned_pairs"], "timer_unqualified")
         assert invoke([*flags, "--check-report", pin(destination)], 1) == dict(partial, status="matched")
@@ -570,6 +582,10 @@ def main():
         assert receipt["report_sha256"] == pin(output) and invoke([*replay, "--check-report", pin(output)], 0)["status"] == "matched"
         report = json.loads(output.read_bytes())
         markers = independent(args.package, report, args.oracle, folder)
+        if "long_caller_ms" in report["plan"]:
+            contrast_checks.verify(report, receipt, WINDOW["private"])
+            if args.check_controls:
+                contrast_checks.controls(report)
         if args.traceprocessor:
             checked = None
             if args.check_marker_report:
@@ -579,8 +595,13 @@ def main():
                 assert receipt["report_sha256"] == pin(dest) and receipt["traceprocessor_status"] == "matched"
                 assert invoke([*flags, "--check-report", pin(dest)], 0) == dict(receipt, status="matched")
                 checked = json.loads(dest.read_bytes())
-                assert checked["schema"] == ("kn.etl_handoff_study.v5" if report["plan"].get("observe_timer") else "kn.etl_handoff_study.v4")
+                expected_schema = "kn.etl_handoff_study.v5" if report["plan"].get("observe_timer") else "kn.etl_handoff_study.v4"
+                assert checked["schema"] == ("kn.etl_handoff_study.v7" if "long_caller_ms" in report["plan"] else expected_schema)
                 assert checked["traceprocessor"]["matched_markers"] == markers
+                if "long_caller_ms" in report["plan"]:
+                    contrast_checks.verify(checked, receipt, WINDOW["private"])
+                    if args.check_controls:
+                        contrast_checks.controls(checked)
                 summary = checked["traceprocessor"]
                 assert receipt["traceprocessor_pairs"] == summary["measured_pairs"] == report["planned_pairs"]
                 assert summary["changes"] == {k: report["changes"][k] for k in marker_rows.PHASES}

@@ -93,7 +93,8 @@ def reference(m):
 
 
 def check_report(original, result, private):
-    assert result["schema"] == "kn.etl_handoff_study.v6" and result["status"] == "complete"
+    expected = "kn.etl_handoff_study.v7" if "long_caller_ms" in original["plan"] else "kn.etl_handoff_study.v6"
+    assert result["schema"] == expected and result["status"] == "complete"
     assert result["qualification"]["timer_causality_established"] is False
     assert result["qualification"]["scheduler_timeline"] is None
     summary = result["timer_residency_summary"]
@@ -149,7 +150,11 @@ def replay(flags, folder, invoke, pin, private, original):
     assert receipt["report_sha256"] == pin(path) and receipt["timer_residency_pairs"] == original["planned_pairs"]
     assert invoke([*args, "--check-report", pin(path)], 0) == dict(receipt, status="matched")
     private(receipt)
-    check_report(original, json.loads(path.read_bytes()), private)
+    result = json.loads(path.read_bytes())
+    check_report(original, result, private)
+    if "long_caller_ms" in original["plan"]:
+        import etl_handoff_contrast_checks
+        etl_handoff_contrast_checks.verify(result, receipt, private)
 
 
 def gaps(flags, path, invoke, pin, expected, reason):

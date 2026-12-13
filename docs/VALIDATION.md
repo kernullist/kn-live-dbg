@@ -7,6 +7,41 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Two caller delays at a worker join
+
+On 2026-12-13 KST, four Windows x64 development studies used
+[registered caller pauses](COMMAND_REFERENCE.md#compare-two-caller-delays-at-a-worker-join).
+The private fixture retained 40 ETLs in ten four-run blocks.
+The independent Windows reader and separately filtered Microsoft
+TraceProcessor tables agreed on all 1,434 marker headers.
+[Endpoint checks](../tools/etl_handoff_contrast_checks.py)
+enumerated the four-run combinations and checked the summaries
+for each execution order. The activity column gives the median
+signed worker change at the short pause minus the change at the
+long pause, rounded to milliseconds with three decimal places.
+
+| Worker timer in ms | Caller pauses in ms | Observers | Blocks | Activity in ms | Exposure verdict |
+| --- | --- | --- | ---: | ---: | --- |
+| 100 to 330 | 20 and 520 | Timer and scheduling | 4 | +201.985 | 4 supporting |
+| 330 to 100 | 0 and 520 | Neither | 2 | −227.074 | 2 supporting |
+| 180 to 180 | 15 and 420 | Timer | 2 | +4.831 | 2 controls |
+| 120 to 380 | 25 and 250 | Scheduling | 2 | +129.383 | 2 supporting |
+
+In the first study, the median interaction for exposed worker time
+lay between 201.687 and 202.405 ms, rounded outwards. The corresponding
+off-CPU interval during timer pending ranged from −13.162 to +237.880 ms.
+It includes zero. The control also shows timing variation with unchanged
+worker settings. These small studies leave host load and the instant
+of worker exit uncertain. They establish no product speedup or root cause.
+
+Checks covered lost recordings, an unavailable timer signal, inconsistent
+marker evidence and the case where the short pause had no positive
+exposure change. All 19 selected earlier report digests reproduced.
+The PowerShell example also completed in Windows PowerShell and
+PowerShell 7, with eight separate recordings per shell. These checks
+used private process sessions on current main. They exercised no driver
+or system collection and do not extend published release validation.
+
 ## Resume order after simultaneous Waiting
 
 On 2026-12-13 KST, the Windows x64 development build replayed

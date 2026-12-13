@@ -2998,6 +2998,38 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Caller delay and worker exposure
+
+The [two-pause experiment](COMMAND_REFERENCE.md#compare-two-caller-delays-at-a-worker-join)
+tests whether arriving at the join later reduces the visible cost of
+changing the worker timer. Each block registers four fresh processes.
+The seed, iteration count and worker order are fixed within a block.
+The next block in the pair reverses both orderings. The following two
+blocks swap the association between caller and worker order. Inspect
+both order breakdowns for drift.
+
+[The comparison](../tools/etl_handoff_contrast.py) checks slot order,
+workload identity, activity, source and measured intervals before
+subtracting signed changes. The lower endpoint is the lower short
+change minus the upper long change. The upper endpoint uses the other
+two limits. Each arm uses its own QPC frequency. Medians of the lower
+and upper endpoints bound the sample median. These bounds describe
+measurement uncertainty. They do not estimate sampling error.
+
+For the exposure verdict, orient the subtraction toward increasing
+worker delay. Measured caller pauses, arrival times and worker timer
+calls must follow their registered ordering. Support requires a
+positive short-pause exposure change and a positive lower bound on
+its reduction. A definite reversal at the long pause leaves this
+interpretation unresolved. Equal worker settings form a control.
+The reported intervals always retain the candidate-minus-baseline
+direction.
+
+Missing arms or failed requested marker correspondence leave the
+block unmeasured. A missing timer observation alone can leave the
+activity comparison intact. Every metric retains its own denominator.
+The exact worker exit instant and outside load remain unobserved.
+
 ### Resume order after simultaneous Waiting
 
 The [resume comparison](../tools/scheduler_resume.py) starts

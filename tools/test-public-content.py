@@ -201,6 +201,22 @@ class PublicContentTests(unittest.TestCase):
                 clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("cut.txt", clipped)})
 
+    def test_private_handoff_caller_comparison(self):
+        rows = (dict(schema="kn.etl_handoff_plan.v5"), dict(schema="kn.etl_handoff_plan_receipt.v5"),
+                dict(schema="kn.etl_handoff_study.v7"), dict(schema="kn.etl_handoff_study_receipt.v7"),
+                dict(caller_contrast={}), dict(caller_blocks=2, compared_blocks=1), dict(long_caller_ms=110),
+                dict(caller_slot=1, gap="source_unavailable"), dict(caller_level="short", caller_delay_ms=4),
+                dict(first_caller="short", first_worker="candidate"), dict(short_worker_pair=1, long_worker_pair=2),
+                dict(short_minus_long_ns=None), dict(exposure_evidence="control", exposure_reason="same_worker_setting"),
+                dict(exposure_blocks={}), dict(measured_blocks=3, interaction_ns={}), dict(by_first_caller={}),
+                dict(by_first_worker={}))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                partial = ("excerpt\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("log.txt", partial)})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"short":1,"long":2,"slot":3,"gap":"offline"}'))
+
     def test_private_handoff_timer_residency(self):
         rows = (dict(schema="kn.etl_handoff_study.v6"), dict(schema="kn.etl_handoff_study_receipt.v6"),
                 dict(timer_residency_summary={}), dict(timer_residency_change_ns={}), dict(timer_residency_pairs=2),

@@ -166,6 +166,8 @@ HANDOFF_SCHEMAS = ("kn.owned_etl_handoff.v1", "kn.owned_etl_handoff.v2", "kn.own
                    "kn.etl_handoff_capture.v1", "kn.etl_handoff_capture_receipt.v1", "kn.traceprocessor_activity_markers.v1",
                    "kn.etl_handoff_study.v5", "kn.etl_handoff_study_receipt.v5",
                    "kn.etl_handoff_study.v6", "kn.etl_handoff_study_receipt.v6",
+                   "kn.etl_handoff_plan.v5", "kn.etl_handoff_plan_receipt.v5",
+                   "kn.etl_handoff_study.v7", "kn.etl_handoff_study_receipt.v7",
                    *(f"kn.etl_handoff_{kind}{receipt}.v{version}" for kind in ("plan", "study")
                      for receipt in ("", "_receipt") for version in (1, 2, 3, 4)))
 ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_receipt.v1", "kn.etl_activity_waits.v2",
@@ -837,6 +839,10 @@ HANDOFF_FIELDS = tuple(frozenset(keys) for keys in (
     ("timer_set_start_record", "timer_set_stop_record"), ("marker_start_qpc", "wait_result"),
     ("timer_path_change_ns",), ("timer_path_pairs",), ("before_timer_set", "timer_pending"), ("timer_pending_ticks",),
     ("timer_residency_change_ns",), ("timer_residency_pairs",), ("timer_residency_summary",),
+    ("caller_contrast",), ("caller_blocks", "compared_blocks"), ("long_caller_ms",), ("caller_slot", "gap"),
+    ("caller_level", "caller_delay_ms"), ("first_caller", "first_worker"), ("short_worker_pair", "long_worker_pair"),
+    ("short_minus_long_ns",), ("exposure_evidence", "exposure_reason"), ("exposure_blocks",),
+    ("measured_blocks", "interaction_ns"), ("by_first_caller",), ("by_first_worker",),
     ("caller_dispatch_record",), ("timer_arm_records",), ("overlap_support",), ("timer_causality_established",),
     ("last_timeout_record", "first_signal_record"), ("timer_return_record",), ("pending_in_join_ticks",),
     ("off_cpu_while_pending_ticks",), ("off_cpu_outside_pending_ticks",), ("off_cpu_while_pending",),

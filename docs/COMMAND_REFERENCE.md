@@ -6075,6 +6075,55 @@ candidate-minus-baseline change in nanoseconds. The plan also accepts
 `--observe-scheduling` to measure the caller's off-CPU time in the same
 run. [Timer bounds and source events](TRACE_IMPORT.md#timer-signal-on-the-callers-join-path)
 
+### Compare two caller delays at a worker join
+
+Use the recorder and reader paths `$recorder` and `$reader` from
+[the handoff example](#measure-a-caller-waiting-for-a-worker).
+Run at the repository root. This starts eight private recordings
+of the fixture in a new directory. Keep the output local.
+
+```powershell
+$out = [IO.Directory]::CreateDirectory([IO.Path]::Combine([IO.Path]::GetTempPath(), [guid]::NewGuid().ToString('N'))).FullName
+$tool = 'tools/measure-etl-handoff.py'
+$rp = (Get-FileHash -LiteralPath $recorder -Algorithm SHA256).Hash
+$ep = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$plan = python -B $tool plan --pairs 4 --baseline-ms 100 --candidate-ms 330 --caller-delay-ms 20 --long-caller-ms 520 --timeout-ms 120000 --recorder-sha256 $rp --exe-sha256 $ep --output "$out\plan.json" | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Registration failed' }
+$saved = python -B $tool capture --plan "$out\plan.json" --plan-sha256 $plan.plan_sha256 --recorder $recorder --output "$out\originals.zip" | ConvertFrom-Json
+if ($LASTEXITCODE -eq 2) { throw 'Acquisition failed' }
+$query = @('replay', '--package', "$out\originals.zip", '--sha256', $saved.package_sha256, '--plan-sha256', $plan.plan_sha256, '--exe', $reader)
+$receipt = python -B $tool @query --output "$out\report.json" | ConvertFrom-Json
+if ($LASTEXITCODE -eq 2) { throw 'Replay failed' }
+$report = Get-Content -LiteralPath "$out\report.json" -Raw | ConvertFrom-Json
+$comparison = $report.caller_contrast
+$comparison.exposure_blocks
+$comparison.interaction_ns.exposed_worker
+$comparison.blocks | Select-Object block, first_caller, first_worker, exposure_reason
+python -B $tool @query --check-report $receipt.report_sha256
+```
+
+`--long-caller-ms` selects a v5 plan and v7 report. Register 4, 8,
+12 or 16 worker pairs in total. The long pause must exceed the short
+pause (`--caller-delay-ms`, default zero) and be at most 1,000 ms.
+Each block compares the same two worker delays twice with one seed.
+Eight pairs cover all four combinations of caller and worker order.
+
+Read `compared_blocks` against `caller_blocks` in the receipt.
+For each block, subtract the long-pause worker change from the
+short-pause worker change. Both changes are candidate minus baseline.
+A positive activity result means the signed difference was larger
+with the shorter pause. Decreasing the candidate timer can reverse
+the sign. Compare both original pairs and the
+[exposure bounds](ARCHITECTURE.md#caller-delay-and-worker-exposure)
+before interpreting it. A missing recording leaves its block in the
+denominator. Exit 1 retains partial results or reports a digest mismatch.
+An admission or output failure returns 2.
+
+The optional timer and scheduling observations work with either
+pause. Register both to use `--timer-residency` on replay. If you
+request [independent table rows](#retain-independent-table-rows-for-a-thread-handoff),
+a block also needs agreement on both worker pairs.
+
 ### Measure caller time off CPU during a worker timer
 
 In an x64 Developer PowerShell at the repository root, use a new

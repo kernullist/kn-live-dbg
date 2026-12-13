@@ -9,6 +9,7 @@ import tempfile
 from uuid import uuid4
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import etl_handoff as study
 import etl_handoff_markers
 import etl_handoff_residency
@@ -67,7 +68,7 @@ def capture_slot(cfg, slot, activity, program, binary, directory, files, stack, 
     args = [".", "--handoff", activity, str(slot["seed"]), str(cfg["steps"]), str(slot["delay_ms"])]
     if "caller_delay_ms" in cfg:
         args[1] = "--handoff-scheduling" if cfg.get("observe_scheduling") else "--handoff-join"
-        args.append(str(cfg["caller_delay_ms"]))
+        args.append(str(slot["caller_delay_ms"] if "long_caller_ms" in cfg else cfg["caller_delay_ms"]))
         if cfg.get("observe_timer"):
             args.append("--observe-timer")
     attempt = run_reader(program, args, folder, cfg["timeout_ms"], LIMIT, files, binary, capture_identity=True)
@@ -260,12 +261,17 @@ def replay(args, output, files, stack, held, directory):
         rows = [observe(cfg, slot, study.activity_id(acquisition, plan_pin, slot), result, archive, exe, binary, directory, files, args.join_path, runtime)
                 for slot, result in zip(cfg["slots"], outcomes, strict=True)]
     report = study.summarize(cfg, plan_pin, expected, acquisition, env, rows, args.join_path)
+    if "long_caller_ms" in cfg:
+        report["schema"] = "kn.etl_handoff_study.v7"
     if runtime:
         report["traceprocessor"] = etl_handoff_markers.summarize(report, runtime[2])
-        if not cfg.get("observe_timer"):
+        if not cfg.get("observe_timer") and "long_caller_ms" not in cfg:
             report["schema"] = "kn.etl_handoff_study.v4"
     if args.timer_residency:
         etl_handoff_residency.summarize(report)
+    if "long_caller_ms" in cfg:
+        import etl_handoff_contrast
+        etl_handoff_contrast.summarize(report)
     data = encoded(report)
     if output:
         report_pin = publish_new(output, lambda out: out.write(data))
@@ -282,6 +288,9 @@ def replay(args, output, files, stack, held, directory):
         receipt["timer_path_pairs"] = report["timer_path_summary"]["measured_pairs"]
     if "timer_residency_summary" in report:
         receipt["timer_residency_pairs"] = report["timer_residency_summary"]["measured_pairs"]
+    if "caller_contrast" in report:
+        contrast = report["caller_contrast"]
+        receipt.update(caller_blocks=contrast["planned_blocks"], compared_blocks=contrast["measured_blocks"])
     if runtime:
         receipt["traceprocessor_status"] = report["traceprocessor"]["status"]
         receipt["traceprocessor_pairs"] = report["traceprocessor"]["measured_pairs"]
@@ -300,7 +309,8 @@ def execute(args):
             check(not os.path.lexists(output), "choose a new private output file")
         if args.command == "plan":
             cfg = study.plan(str(uuid4()), args.pairs, args.steps, args.baseline_ms, args.candidate_ms, args.timeout_ms,
-                             args.recorder_sha256.lower(), args.exe_sha256.lower(), args.caller_delay_ms, args.observe_scheduling, args.observe_timer)
+                             args.recorder_sha256.lower(), args.exe_sha256.lower(), args.caller_delay_ms,
+                             args.observe_scheduling, args.observe_timer, args.long_caller_ms)
             pin = publish_new(output, lambda out: out.write(encoded(cfg)))
             return dict(schema=cfg["schema"].replace("plan.", "plan_receipt."), plan_sha256=pin, planned_pairs=cfg["pairs"]), 0
         if args.command == "replay" and not output:
@@ -323,6 +333,9 @@ def main():
     new.add_argument("--baseline-ms", type=int, required=True, help="baseline relative timer delay (0..1000 ms)")
     new.add_argument("--candidate-ms", type=int, required=True, help="candidate relative timer delay (0..1000 ms)")
     new.add_argument("--caller-delay-ms", type=int, help="record two thread-handle probes around the join after this fixed caller delay (0..1000 ms)")
+    new.add_argument("--long-caller-ms", type=int,
+                     help="repeat the worker comparison at a longer caller delay, up to 1000 ms, "
+                          "with --pairs 4, 8, 12 or 16 in total (short delay defaults to 0)")
     new.add_argument("--observe-scheduling", action="store_true", help="record per-thread dispatch counts and observe the caller's wait chain during the join")
     new.add_argument("--observe-timer", action="store_true", help="probe the same one-shot timer independently and bound its pending time after caller arrival")
     new.add_argument("--timeout-ms", type=int, default=15000, help="deadline per process (1..120000 ms)")

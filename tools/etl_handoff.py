@@ -29,17 +29,32 @@ def guid(value):
     return value
 
 
-def plan(study, pairs, steps, baseline_ms, candidate_ms, timeout_ms, recorder_pin, reader_pin, caller_delay_ms=None, observe_scheduling=False, observe_timer=False):
+def plan(study, pairs, steps, baseline_ms, candidate_ms, timeout_ms, recorder_pin, reader_pin, caller_delay_ms=None,
+         observe_scheduling=False, observe_timer=False, long_caller_ms=None):
     namespace = UUID(guid(study))
     check(2 <= uint(pairs, MAX_PAIRS) and 1 <= uint(steps, 1_000_000) and 1 <= uint(timeout_ms, 120_000), "invalid study bounds")
     delays = {"baseline": uint(baseline_ms, 1000), "candidate": uint(candidate_ms, 1000)}
+    if long_caller_ms is not None:
+        caller_delay_ms = 0 if caller_delay_ms is None else uint(caller_delay_ms, 1000)
+        check(pairs % 4 == 0 and caller_delay_ms < uint(long_caller_ms, 1000),
+              "two caller settings need 4, 8, 12 or 16 pairs and an increasing caller delay")
     slots = []
     for pair in range(1, pairs + 1):
-        seed = int.from_bytes(hashlib.sha256(namespace.bytes + bytes([pair])).digest()[:4], "little")
-        order = ("baseline", "candidate") if (namespace.int + pair) % 2 else ("candidate", "baseline")
+        block, order_bit, extra = pair, (namespace.int + pair) % 2, {}
+        if long_caller_ms is not None:
+            # A block has two adjacent pairs with the same worker order and seed.
+            # Reverse both orders in the next block. Flip their association every two blocks.
+            block = (pair+1)//2
+            long_first = (namespace.int + block) % 2
+            long_pause = long_first != (pair-1) % 2
+            order_bit = ((namespace.int >> 1) + block + (block-1)//2) % 2
+            extra = dict(block=block, caller_level="long" if long_pause else "short",
+                         caller_delay_ms=long_caller_ms if long_pause else caller_delay_ms)
+        seed = int.from_bytes(hashlib.sha256(namespace.bytes + bytes([block])).digest()[:4], "little")
+        order = ("baseline", "candidate") if order_bit else ("candidate", "baseline")
         for role in order:
             slots.append(dict(slot=len(slots) + 1, pair=pair, role=role, seed=seed, delay_ms=delays[role],
-                              ticket=str(uuid5(namespace, f"{pair}/{role}"))))
+                              ticket=str(uuid5(namespace, f"{pair}/{role}")), **extra))
     result = dict(schema="kn.etl_handoff_plan.v1", study_id=study, pairs=pairs, steps=steps, baseline_ms=baseline_ms,
                   candidate_ms=candidate_ms, timeout_ms=timeout_ms, recorder_sha256=digest(recorder_pin),
                   reader_sha256=digest(reader_pin), slots=slots)
@@ -51,17 +66,20 @@ def plan(study, pairs, steps, baseline_ms, candidate_ms, timeout_ms, recorder_pi
         result.update(schema="kn.etl_handoff_plan.v3", observe_scheduling=True)
     if observe_timer:
         result.update(schema="kn.etl_handoff_plan.v4", observe_scheduling=observe_scheduling, observe_timer=True)
+    if long_caller_ms is not None:
+        result.update(schema="kn.etl_handoff_plan.v5", observe_scheduling=observe_scheduling, observe_timer=observe_timer,
+                      long_caller_ms=long_caller_ms)
     return result
 
 
 def registered(value):
     keys = "study_id pairs steps baseline_ms candidate_ms timeout_ms recorder_sha256 reader_sha256".split()
-    if type(value) is dict and value.get("schema") in ("kn.etl_handoff_plan.v2", "kn.etl_handoff_plan.v3", "kn.etl_handoff_plan.v4"):
-        keys.append("caller_delay_ms")
-        if value["schema"] in ("kn.etl_handoff_plan.v3", "kn.etl_handoff_plan.v4"):
-            keys.append("observe_scheduling")
-        if value["schema"] == "kn.etl_handoff_plan.v4":
-            keys.append("observe_timer")
+    extras = ["caller_delay_ms", "observe_scheduling", "observe_timer", "long_caller_ms"]
+    if type(value) is dict:
+        for i in range(1, len(extras)+1):
+            if value.get("schema") == f"kn.etl_handoff_plan.v{i+1}":
+                keys.extend(extras[:i])
+                break
     fields(value, "schema slots " + " ".join(keys), "handoff plan")
     expected = plan(*(value[k] for k in keys))
     check(encoded(value) == encoded(expected), "plan differs from its registered workloads and arm order")
@@ -157,7 +175,8 @@ def measure(cfg, slot, activity, truth, process, page, source_hash, size, join_p
     require(truth["schema"] == ("kn.owned_etl_handoff.v4" if observed_timer else expected_schema) and truth["provider_id"] == PROVIDER and
             guid(truth["session_id"]) != activity and truth["activity_id"] == activity, "workload_identity_mismatch")
     if probed:
-        require(uint(truth["caller_delay_ms"], 1000) == cfg["caller_delay_ms"], "workload_mismatch")
+        pause_ms = slot["caller_delay_ms"] if "long_caller_ms" in cfg else cfg["caller_delay_ms"]
+        require(uint(truth["caller_delay_ms"], 1000) == pause_ms, "workload_mismatch")
     require((uint(truth["seed"], UINT32), uint(truth["steps"]), uint(truth["delay_ms"])) ==
             (slot["seed"], cfg["steps"], slot["delay_ms"]) and
             uint(truth["caller_result"], UINT32) == checksum(slot["seed"], cfg["steps"]) and
@@ -235,7 +254,7 @@ def measure(cfg, slot, activity, truth, process, page, source_hash, size, join_p
         probes = []
         if probed:
             pause_ticks = 0
-            if cfg["caller_delay_ms"]:
+            if pause_ms:
                 pause = bracket(truth["caller_delay_call"])
                 require(spans[3][1] <= pause[0] <= pause[1] <= spans[10][0], "caller_delay_outside_markers")
                 pause_ticks = pause[1] - pause[0]

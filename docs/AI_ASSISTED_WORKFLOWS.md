@@ -509,6 +509,13 @@ One reader can leave while another still blocks the writer. A recursive
 owner can release once and retain the mutex. Check the attempt's return
 and the final control probes before describing a persistent cycle.
 
+When comparing [two caller delays](COMMAND_REFERENCE.md#compare-two-caller-delays-at-a-worker-join),
+give the signed worker change at each pause and the count of complete
+blocks. Check the two execution orders and whether the caller actually
+arrived later. A shorter observed join can hide time already spent in
+the caller. Check whole-activity time and keep equal worker settings
+as a control. Keep the raw plans, archives and report fragments local.
+
 For a [caller joining a worker with a pending timer](COMMAND_REFERENCE.md#measure-caller-time-off-cpu-during-a-worker-timer),
 quote the interval for `off_cpu_while_pending`, its pair count and the
 arm order. Check the WCT sightings, timer observations and dispatch
