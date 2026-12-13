@@ -6623,6 +6623,51 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Planned case archive restore
+
+On 2026-12-14 KST, the [Windows restart test](../tools/test-case-restore-plan.py)
+used synthetic stopped inputs, the development x64 Release reader and
+a previous reader. These checks cover current main. Use the same arguments
+as the [direct image test](#direct-images-in-case-archives). The test
+removed the original input directories before planning either restore.
+
+* A v1 ACL-only archive supplied one case and 130 occurrences of the same
+  ledger. A child process stopped after flushing 131,071 case bytes.
+  A retry compared every retained byte and appended 19 bytes. Further
+  exits followed the first inventory chunk, preceded the directory rename
+  and followed the rename before a reply. The last retry verified all
+  131 files and both chunks. Both readers agreed on the closure and index.
+* An EFS v2 archive combined a case missing its ledger with three image
+  selections sharing one reference. The copy stopped after 257 reference
+  bytes and continued for one byte. Two more children each stopped after
+  a different native journal closed. The first journal's contents and
+  file times remained unchanged. The final call reused five complete
+  payload files. All three prior-reader reports and independent claim
+  checks matched. Publication and verification retained `partial_inventory`.
+* The test rejected an incorrect plan digest, a changed target binding
+  even with a new digest, a held plan, competing names, an extra entry,
+  an alternate stream, changed partial and completed files, a changed
+  chunk and a changed journal head. EFS requirements applied to the plan
+  and the restored files.
+
+In a separate planned restore of 4,101 small ledger files, a byte limit
+left 4,096 complete files and seven bytes of the next file. The next
+call reused 1,007,623 bytes and wrote 1,223 more. The 4,096 file IDs
+were unchanged. Both readers verified 33 chunks, 4,099 duplicate ledgers
+and a dropped count of 36,893,488,147,419,103,230. This checks a large
+number of names with repeated content. The 8 GiB ceiling was not tested.
+
+The documented commands ran in Windows PowerShell 5.1 and PowerShell
+7.6. Both used an EFS plan, paused at 65,536 bytes and restored the
+remaining 1,100,109 bytes before verification. The previous helper
+from `161a98b` and current main produced identical image-only packages
+and verification reports on the same inputs and installed directory.
+
+Process termination can leave private scratch files beside the plan.
+The tests used disposable parent directories and no live publishers.
+They do not establish recovery after power loss, media errors or
+arbitrary interruptions inside native writes.
+
 ## Direct images in case archives
 
 On 2026-12-14 the [direct image archive test](../tools/test-case-image-archive.py)

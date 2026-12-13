@@ -1702,12 +1702,14 @@ package. A mismatch, two competing files, a changed or missing member or
 an invalid original prevents confirmation. Leave failed work private for
 inspection. No command deletes originals or replaces an occupied destination.
 
-Restore creates `cases` and a fresh `inventory` under a private sibling
-named `.kncase-recovery-*`. The verified directory is renamed as a unit
-and checked again at `$copy`. If interrupted before that rename, inspect
-the private staging directory and use a fresh destination for another attempt.
+For snapshots, restore creates `cases` and a fresh `inventory` under a
+private sibling named `.kncase-recovery-*`. The verified directory is
+renamed as a unit and checked again at `$copy`. To continue after an
+interruption, [create a restore plan](#restart-a-case-archive-restore)
+before copying. If a one-step restore stops before that rename, inspect
+the private stage and use a fresh destination for another attempt.
 If the destination exists after a lost response, use `verify` against it.
-The two recovery commands require the sealed file and no original directories.
+Recovery requires the sealed file and no original directories.
 Keep the EFS account keys available. Restore defaults to EFS and accepts
 `--acl-only` only for an ACL-only package. Encrypted inputs require an
 encrypted archive.
@@ -1773,6 +1775,63 @@ resulting `.kncapture` file. Package verification also checks ledgers,
 shared references and indexes without recreating missing files.
 [Format and limits](ARCHITECTURE.md#direct-images-in-case-packages) ·
 [Recovery tests](VALIDATION.md#direct-images-in-case-archives)
+
+### Restart a case archive restore
+
+To keep verified work across interruptions, start with `plan-restore`
+instead of a one-step restore. Use the [archive setup](#archive-and-restore-case-inventories)
+and a new `$copy`. The sealed archive and the reader with their independent
+digests are required on every attempt. The original source directories
+can be offline. Keep the archive, plan and staging area private and
+stop other writers.
+
+Use a new `.kncaseplan` directly under an initialized private root outside
+the destination tree. The example keeps it beside an EFS archive. For an
+ACL-only archive and an ACL-only plan, add `--acl-only` to `$job` before
+creating the plan. The default EFS restore requires an EFS plan directory.
+
+```powershell
+$record = Join-Path (Split-Path -Parent $archive) 'restore.kncaseplan'
+$job = @('--archive-sha256', $packPin, '--to', $copy, '--plan', $record)
+python -B $tool @common plan-restore @job
+```
+
+Require `restore_planned`. Save `case_restore_plan_sha256` separately
+as `$planPin` before copying. Keep the record and the private sibling
+`.kncase-recovery-*` in place. The plan binds both paths, the archive
+digest, reader and protection settings. Run each command separately.
+
+```powershell
+python -B $tool @common restore @job --plan-sha256 $planPin --copy-bytes 65536
+python -B $tool @common restore @job --plan-sha256 $planPin
+python -B $tool @common verify --archive-sha256 $packPin --to $copy
+```
+
+* `restore_paused` means more bytes are needed. Repeat the first command
+  with the same plan or omit the limit to finish. Only one process can
+  use that plan at a time. A small package may finish on the first call.
+* `restored` confirms the published directory. A retry after publication
+  returns `verified` only if the final directory is the one bound to this
+  plan and the complete verification passes. The last command independently
+  checks the copy against the archive without using the plan.
+* Check `case_pack_state` even on exit 1. The plan and each retry preserve
+  `partial_inventory` if the package has gaps. An `unavailable` result
+  provides no verified progress. Preserve conflicting files for review.
+
+`--copy-bytes` accepts 1 through 8,589,934,592. It caps new case, ledger,
+capture and reference bytes for the call. Compare `case_restore_written_bytes`
+and `case_restore_reused_bytes` with `case_restore_total_bytes`. Duplicate
+case names occupy separate files. Each shared image reference counts once.
+`case_restore_completed_files` includes newly sealed files and the
+`case_restore_reused_files` already complete on entry. The counters exclude
+archive reads, private scratch space, generated indexes and journal metadata.
+
+An abrupt stop may leave a private scratch directory beside the plan.
+A retry ignores scratch directories and never adopts an unplanned stage.
+Unexpected native pending files in the stage require inspection. Keep
+the plan and archive digests until verification succeeds. See the
+[restart checks](ARCHITECTURE.md#planned-case-archive-restore) and
+[Windows trials](VALIDATION.md#planned-case-archive-restore).
 
 ### Collection retirement impact
 

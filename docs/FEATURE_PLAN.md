@@ -372,6 +372,10 @@ interrupted writes and previous-reader replay. Optional
 [direct image selections](COMMAND_REFERENCE.md#include-direct-images-in-a-case-archive)
 can also stand alone. Restore commits a native journal per selection
 and verifies its ledger, derived indexes and retained original assessment.
+A [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
+can continue from a checked byte prefix, reuse complete journals and verify
+a publication after a lost reply. [Recovery trials](VALIDATION.md#planned-case-archive-restore)
+cover both package formats.
 Other companion records, live publication and retention enforcement on
 these archives remain open.
 

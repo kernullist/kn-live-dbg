@@ -1152,6 +1152,42 @@ coordinators or derived files stop verification before a reader can
 recreate them. A committed journal alone cannot establish that the
 original assessment was reproducible.
 
+### Planned case archive restore
+
+The [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
+uses the same v1 and v2 packages as one-step restore. Before copying any
+payload, the [planner](../tools/case_inventory_restore.py) initializes a
+private sibling and publishes a small `.kncaseplan` with a fresh stage ID.
+The record binds the archive digest, reader digest, protection policies,
+record and destination names and parent identities. The initialized
+policy binds the volume, file ID and creation time of the stage.
+A retry opens the plan exclusively, checks its independently retained
+SHA-256, rebuilds the expected record and requires the exact bytes.
+
+Each attempt checks the entire archive. The restore order comes from
+the snapshot rows followed by the physical image paths in selection
+order. Each completed file must match its length and digest. Only the
+next path may have a partial file. Its `.kncasepart` name includes a
+digest of the relative path. The helper compares every existing byte
+with the held archive before appending. It reads back a paused prefix
+and seals a complete file under its final name without replacement.
+
+After all originals match, the native builder derives fresh chunks for
+the staged cases directory in private scratch space beside the plan.
+The helper checks retained chunks against this build, fills missing
+ones and publishes the manifest last. The native image writer can reuse
+the restored captures and references. A complete journal bypasses the
+writer only after every expected file matches. The final checks still
+include closure, journal membership, original-policy replay and private
+tree verification. A second check follows the directory rename.
+No original collection directories are required.
+
+A retry refuses a missing or conflicting stage and destination, a
+different plan binding, foreign entries and changed retained bytes.
+Each attempt remains subject to the archive limits and deadlines.
+Only planned work can continue. The plan carries no authorization to
+delete, replace or publish an unchecked directory.
+
 ## Restartable store copy
 
 The [planned copy](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)

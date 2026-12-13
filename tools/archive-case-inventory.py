@@ -12,6 +12,7 @@ from case_image_inputs import MAX_IMAGES, ImageSources, members
 from case_image_journal import ImageJournals, exact_names
 from case_inventory_pack import (BOM, IMAGE_MAGIC, MAGIC, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries,
                                  read_file, take, unpack)
+from case_inventory_restore import planned_restore
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import digest, local_path, write_result
@@ -229,19 +230,23 @@ def run(args):
             check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
             files.parents(stack, folder.parent, set())
             expected = None
-            if args.command == "restore":
+            if args.command in ("restore", "plan-restore"):
                 check(not (efs and args.acl_only), "encryption_required")
                 for parent in (folder.parent, *folder.parent.parents):
                     check(not os.path.samestat(parent.stat(), archive.parent.stat()), "overlapping_roots")
-                expected = install(reader, files, stream, folder, inventory, args.acl_only, journals)
-            stack.enter_context(files.hold(folder, directory=True))
-            disjoint([archive.parent, folder])
-            verified = verify_root(reader, files, folder, inventory, efs, journals)
-            check(expected is None or verified == expected, "case_install_changed")
+            if args.plan is not None:
+                report = planned_restore(reader, files, stack, stream, args, folder, inventory, journals, policy, verify_root)
+            else:
+                if args.command == "restore":
+                    expected = install(reader, files, stream, folder, inventory, args.acl_only, journals)
+                stack.enter_context(files.hold(folder, directory=True))
+                disjoint([archive.parent, folder])
+                verified = verify_root(reader, files, folder, inventory, efs, journals)
+                check(expected is None or verified == expected, "case_install_changed")
+                report = dict(**inventory.report(), case_pack_state="restored" if expected else "verified",
+                              case_pack_sha256=args.archive_sha256, case_pack_verified_snapshot_sha256=verified[0],
+                              case_pack_verified_policy_sha256=verified[1], **verified[2])
             verify_pending_file(files, stream, policy)
-            report = dict(**inventory.report(), case_pack_state="restored" if expected else "verified",
-                          case_pack_sha256=args.archive_sha256, case_pack_verified_snapshot_sha256=verified[0],
-                          case_pack_verified_policy_sha256=verified[1], **verified[2])
         same_policy(reader, archive.parent, policy)
         reader.budget()
         return report
@@ -262,15 +267,28 @@ def main(argv=None):
     pack.add_argument("--recipe", action="append", default=[], nargs=2, metavar=("DIRECTORY", "SHA256"),
                       help="up to 64 direct image directories and the physical hash of each recipe.knverify")
     pack.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed pack")
-    for name in ("restore", "verify"):
-        command = commands.add_parser(name, allow_abbrev=False)
+    for name, help_text in (("restore", "restore once or continue an independently pinned plan"),
+                            ("verify", "check a published directory against the package"),
+                            ("plan-restore", "bind a fresh private staging directory before copying any payload")):
+        command = commands.add_parser(name, allow_abbrev=False, help=help_text)
         command.add_argument("--archive-sha256", required=True, help="previously retained pack digest")
         command.add_argument("--to", required=True, help="private recovery root, new for restore")
-        if name == "restore":
+        command.set_defaults(copy_bytes=None, plan=None)
+        if name != "verify":
             command.add_argument("--acl-only", action="store_true", help="omit EFS for an ACL-only pack")
+            command.add_argument("--plan", required=name == "plan-restore",
+                                 help="private .kncaseplan file, new for plan-restore")
+        if name == "restore":
+            command.add_argument("--plan-sha256", help="independently retained plan digest, required with --plan")
+            command.add_argument("--copy-bytes", type=int, help="limit newly written payload bytes on a planned retry")
     args = parser.parse_args(argv)
     if args.command == "pack" and not (args.snapshot or args.recipe):
         parser.error("pack requires --snapshot or --recipe")
+    if args.command == "restore":
+        if (args.plan is None) != (args.plan_sha256 is None):
+            parser.error("restore needs both --plan and --plan-sha256 for a planned copy")
+        if args.copy_bytes is not None and (args.plan is None or not 1 <= args.copy_bytes <= MAX_BYTES):
+            parser.error("--copy-bytes requires a plan and a limit from 1 through 8589934592")
     report = dict(schema="kn.case_inventory_transfer.v1", status="unavailable", deletion_authorized=False,
                   collector_authenticated=False, power_loss_durability_established=False, execution_observed=False)
     try:

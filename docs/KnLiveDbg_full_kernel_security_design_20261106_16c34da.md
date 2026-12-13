@@ -562,6 +562,10 @@ secondary image view는 직접 매핑 기준과 별도 recipe version으로 지�
 
 현재 main의 [직접 이미지 보관](COMMAND_REFERENCE.md#include-direct-images-in-a-case-archive)은 `recipe.knverify`와 해당 해시의 참조 파일을 최대 64쌍까지 선택한다. 이미지 기록만 보관하거나 사건 목록과 함께 보관할 수 있다. 같은 보관 파일에 들어갔다는 사실로 두 자료의 대상이나 관측 시각이 같다고 판단하지 않는다. 복구하면 선택 순서대로 새 컬렉션을 만들고 참조 파일을 공유한다. 각 저널의 원본과 종료 기록, 파생 인덱스를 대조한 뒤 당시 정책으로 재생한 결과까지 확인한다. 원래 판정을 기록하지 않은 이전 형식은 그 상태를 유지한다.
 
+현재 main의 [사건 보관본 복원 계획](COMMAND_REFERENCE.md#restart-a-case-archive-restore)은 복사를 시작하기 전에 보관본과 판독기 해시, 복원 대상, 비공개 임시 저장소의 식별값과 보호 정책을 고정한다. 원본 수집 경로가 사라져도 보관본과 계획의 검증값을 별도로 보관했다면 확정된 파일과 부분 파일의 바이트를 대조한 뒤 이어 쓸 수 있다. 같은 참조 파일은 한 번만 복원하고, 사건 목록의 중복 항목은 각각 복원한다.
+
+[재개 시험](VALIDATION.md#planned-case-archive-restore)에서는 새 디렉터리의 식별자에 맞춰 산출한 인덱스와 남은 청크를 비교한다. 확정된 이미지 저널은 모든 파일을 검증한 뒤 재사용한다. 게시 응답을 받지 못한 경우 같은 계획으로 최종 디렉터리를 다시 검증할 수 있다. 복원이 완료돼도 원본별 누락 기록은 유지한다.
+
 [사건 목록 검증](VALIDATION.md#case-inventory-archive-recovery)과 [이미지 복구 검증](VALIDATION.md#direct-images-in-case-archives)은 Windows에서 합성 자료를 사용했다. 실시간 쓰기, 다른 부속 기록, 보관본의 자동 보존 정책, 수집자 인증과 전원 장애 복구는 별도로 검증해야 한다.
 
 ### 12.2. append-only 사건 저장소

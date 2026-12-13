@@ -104,13 +104,23 @@ class ImageJournals:
             committed_segments="2", closed=True, member_references="3", unique_paths="3", logical_bytes=logical,
             unique_content_bytes=logical, chunks=chunks))
 
-    def install(self, reader, files, stream, folder, efs):
+    def install(self, reader, files, stream, folder, efs, *, workspace=None, checked=None):
         # Give the native writer a private input directory for only one capture.
         # No archived string is used as a filename except a validated SHA-256.
         for row in self.rows:
             number = row["case_image_collection_id"]
+            # The planned copier already matched both originals and verified
+            # every retained journal file by its exact expected digest. Only
+            # complete histories may bypass the writer. Always replay below.
+            if checked is not None and "store.knstorelock" in checked and \
+                    f"image-captures/session-{number}.kncaptureledger" in checked and \
+                    all(p in checked for p in self.files if p.startswith(f"collections/{number}/")):
+                continue
             names = ("recipe.knverify", row["case_image_reference_sha256"] + ".knblob")
-            with replay_directory(folder, prefix=".kncase-recovery-") as source, files.hold(source, directory=True):
+            # Planned retries keep disposable native inputs outside the
+            # resumable tree so a stopped writer cannot add a journal member.
+            with replay_directory(workspace or folder, prefix=".kncase-recovery-") as source, \
+                    files.hold(source, directory=True):
                 for name, (key, size) in zip(names, members(row)):
                     reader.budget()
                     stream.seek(self.locations[key][0])
