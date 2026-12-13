@@ -488,6 +488,24 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Review a kn.evidence_store_gaps.v1 report."))
         self.assertFalse(AUDIT.inspect("guide.md", b'Read "catalog_family" and "publication_row" together.'))
 
+    def test_store_paths(self):
+        fragments = ["knp1.262143." + "a" * 64, "saved knp1.1." + "5" * 32,
+                     json.dumps(dict(schema="kn.evidence_store_paths.v1"))[:-1]]
+        fields = ("store_path_rows store_path_totals store_path_rows_sha256 next_store_path_cursor "
+                  "store_path_offset store_path_rows_remaining store_relative_path path_requirement_state "
+                  "path_input_count path_pin_count path_variant_count path_provider_count unsupported_path_inputs "
+                  "path_file_matches matched_path_requirements covers_path_requirements path_conflicts "
+                  "path_conflict_field first_requirement other_requirement requirement_origin requirement_value "
+                  "store_path_count path_declarations path_journal_pins covered_input_paths conflicting_input_paths "
+                  "unmet_input_paths variant_file_paths unreadable_catalogs uncaptured_references input_paths_covered")
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields.split())
+        for sample in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(sample=sample, encoding=encoding):
+                    findings = AUDIT.inspect("copy.txt", sample.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in findings})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read path_conflicts in kn.evidence_store_paths.v1."))
+
     def test_store_input_chains(self):
         fragments = ["knh1.262143." + "2" * 64, "saved knh1.1." + "f" * 32,
                      json.dumps(dict(schema="kn.evidence_store_chains.v1"))[:-1]]

@@ -340,7 +340,7 @@ INVENTORY_WORK_SCHEMAS = ("kn.evidence_inventory_work.v1", "kn.evidence_inventor
                           "kn.evidence_inventory_build.v1", "kn.evidence_inventory_build_resume.v1", "kn.evidence_inventory_closure.v1")
 # A saved gap report may be clipped in the middle of a row, without an opening brace.
 STORE_GAP_FIELDS = ("gap_totals", "gap_rows_sha256", "gap_offset", "gap_rows_remaining", "next_gap_cursor", "gap_rows",
-                    "publication_row", "catalog_family", "uncaptured_references",
+                    "publication_row", "catalog_family", "unreadable_catalogs", "uncaptured_references",
                     "input_gap", "declared_input", "local_input_row", "gap_peers", "peer_input_state", "peer_retention",
                     "peer_has_input_gap", "with_peer_match", "without_peer_match", "only_policy_matches", "matched_peer_paths",
                     "matched_peer_named_bytes", "policy_peer_paths", "policy_peer_named_bytes", "required_schema")
@@ -351,18 +351,26 @@ STORE_CHAIN_FIELDS = ("input_chain_rows", "input_chain_totals", "input_chain_row
                       "chain_max_peer_hops", "chain_gap_row", "input_chain_state", "chain_candidates", "chain_choice",
                       "chain_input_count", "input_chain_hops", "input_chain_depth", "publication_chain_hops",
                       "publication_chain_depth")
-STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, "guarded_stores", "gc_peer_inventories")
+STORE_PATH_FIELDS = ("store_path_rows", "store_path_totals", "store_path_rows_sha256", "next_store_path_cursor",
+                     "store_path_offset", "store_path_rows_remaining", "store_relative_path", "path_requirement_state",
+                     "path_input_count", "path_pin_count", "path_variant_count", "path_provider_count",
+                     "unsupported_path_inputs", "path_file_matches", "matched_path_requirements", "covers_path_requirements",
+                     "path_conflicts", "path_conflict_field", "first_requirement", "other_requirement", "requirement_origin",
+                     "requirement_value", "store_path_count", "path_declarations", "path_journal_pins", "covered_input_paths",
+                     "conflicting_input_paths", "unmet_input_paths", "variant_file_paths", "input_paths_covered")
+STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, "guarded_stores", "gc_peer_inventories")
 STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
                         "kn.evidence_gc_policy.v3", "kn.gc_preserve_peer_inputs.v1",
                         "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
-                        "kn.evidence_store_gaps.v1", "kn.evidence_store_chains.v1", "knh1.", "kng1.", "knx1.", "kni1.",
+                        "kn.evidence_store_gaps.v1", "kn.evidence_store_chains.v1", "kn.evidence_store_paths.v1",
+                        "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
-                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains)\.v1"(?=\s*(?:[,}]|$))|\bkn[xgh]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains|paths)\.v1"(?=\s*(?:[,}]|$))|\bkn[xghp]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'
                                  r'|"(?:' + '|'.join(STORE_REPORT_FIELDS) + r')"\s*:'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',

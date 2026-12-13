@@ -6,6 +6,7 @@
 #include "EvidenceStoreGaps.h"
 #include "EvidenceStoreFiles.h"
 #include "EvidenceStoreImpact.h"
+#include "EvidenceStorePaths.h"
 #include "EvidenceRetention.h"
 #include "AnalystSnapshot.h"
 #include "BoundedObservationJson.h"
@@ -1736,6 +1737,7 @@ EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifact
                 const bool matched = found != artifacts.end() && found->second.Verified &&
                     MatchesApprovalInput(input.second, found->second.Artifact);
                 if (gaps && !matched) { gaps->Record(catalogEntry.first, L"approval", input.second); }
+                if (impact && impact->Paths) { impact->Paths->Require(catalogEntry.first, input.first, input.second); }
                 if (found == artifacts.end())
                 {
                     ++out.MissingApprovalInputs;
@@ -1757,6 +1759,7 @@ EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifact
                 const auto found = artifacts.find(input.first);
                 const bool matched = found != artifacts.end() && found->second.Verified &&
                     MatchesImageArchiveInput(input.second, found->second.Artifact, found->second.ImagePayloadSha256);
+                if (impact && impact->Paths) { impact->Paths->Require(catalogEntry.first, input.first, input.second); }
                 if (gaps && !matched)
                 {
                     gaps->Record(catalogEntry.first, L"image", {input.first, input.second.Sha256, {}, input.second.Bytes},
@@ -1798,6 +1801,7 @@ EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifact
             const bool matched = found != artifacts.end() && found->second.Verified &&
                 found->second.Artifact.Sha256 == input.Sha256 && found->second.Artifact.Bytes == input.Bytes;
             if (gaps && !matched) { gaps->Record(entry.first, L"irp", {path, input.Sha256, L"raw.bytes", input.Bytes}); }
+            if (impact && impact->Paths) { impact->Paths->Require(entry.first, path, {input.Sha256, input.Bytes, false}, L"raw.bytes"); }
             if (found == artifacts.end()) { ++out.MissingIrpReferences; capture.IrpCatalog = L"inputs_incomplete"; continue; }
             auto& file = found->second;
             if (!matched) { ++out.MismatchedIrpReferences; }
@@ -2021,6 +2025,7 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
         if (key == L"/artifacts" && !parsed.Artifacts) { parsed.Artifacts = true; }
         else if (key == L"/gaps" && !parsed.Gaps) { parsed.Gaps = true; }
         else if (key == L"/chains" && !parsed.Chains) { parsed.Chains = true; }
+        else if (key == L"/paths" && !parsed.Paths) { parsed.Paths = true; }
         else if (key == L"/compare" && ++i < options.size())
         {
             if (parsed.CompareRoots.size() >= store_comparison::MaxStores - 1 ||
@@ -2054,7 +2059,8 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
         }
         else { return false; }
     }
-    if ((parsed.Gaps || parsed.Chains) && (parsed.CompareRoots.empty() || (parsed.Gaps && parsed.Chains))) { return false; }
+    const auto modes = int(parsed.Gaps) + int(parsed.Chains) + int(parsed.Paths);
+    if (modes > 1 || (modes && parsed.CompareRoots.empty())) { return false; }
     if (!parsed.CompareRoots.empty() && (parsed.ScanCatalog || parsed.ScanFiles || parsed.Artifacts || parsed.Retention ||
         !parsed.ImpactCollection.empty() || !parsed.ScanReceipt.empty() || !parsed.FileReceipt.empty())) { return false; }
     if (!parsed.ImpactCollection.empty() && (parsed.ScanCatalog || parsed.ScanFiles || parsed.Artifacts || parsed.Retention))
@@ -2299,6 +2305,49 @@ namespace
             L",\"chain_max_depth\":" + N(graph.Longest) + L",\"chain_max_peer_hops\":" + N(graph.MaxHops) + L"}";
     }
 
+    std::wstring PathRowJson(const std::wstring& name, const store_paths::Path& row)
+    {
+        std::wstring copies = L"[", conflicts = L"[";
+        for (const auto& file : row.Files)
+        {
+            if (copies.size() > 1) { copies += L","; }
+            copies += L"{\"store_index\":" + N(file.Store) + L",\"artifact_row\":" + N(file.Row) +
+                L",\"matched_path_requirements\":" + N(file.Matches) +
+                L",\"covers_path_requirements\":" + B(!row.Needs.empty() && file.Matches == row.Needs.size()) + L"}";
+        }
+        for (size_t i = 0; i < store_paths::FieldCount; ++i)
+        {
+            const auto& pair = row.Conflicts[i];
+            if (pair.Second == store_paths::Absent) { continue; }
+            const auto witness = [&](size_t index)
+            {
+                const auto& need = row.Needs[index];
+                return L"{\"store_index\":" + N(need.Store) + L",\"artifact_row\":" + N(need.Row) +
+                    L",\"requirement_origin\":" + mcpjson::Quote(need.Journal ? L"journal" : L"declaration") +
+                    L",\"requirement_value\":" + mcpjson::Quote(need.Value(i)) + L"}";
+            };
+            if (conflicts.size() > 1) { conflicts += L","; }
+            conflicts += L"{\"path_conflict_field\":" + mcpjson::Quote(store_paths::Fields[i]) +
+                L",\"first_requirement\":" + witness(pair.First) + L",\"other_requirement\":" + witness(pair.Second) + L"}";
+        }
+        return L"{\"store_relative_path\":" + mcpjson::Quote(name) +
+            L",\"path_requirement_state\":" + mcpjson::Quote(row.State) +
+            L",\"path_input_count\":" + N(row.Needs.size() - row.Pins) + L",\"path_pin_count\":" + N(row.Pins) +
+            L",\"path_variant_count\":" + N(row.Variants) + L",\"path_provider_count\":" + N(row.Providers) +
+            L",\"unsupported_path_inputs\":" + N(row.Unsupported) + L",\"path_file_matches\":" + copies +
+            L"],\"path_conflicts\":" + conflicts + L"]}";
+    }
+
+    std::wstring PathTotals(const store_paths::Survey& paths)
+    {
+        return L"{\"store_path_count\":" + N(paths.Rows.size()) + L",\"path_declarations\":" + N(paths.Declarations) +
+            L",\"path_journal_pins\":" + N(paths.Pins) + L",\"covered_input_paths\":" + N(paths.Covered) +
+            L",\"conflicting_input_paths\":" + N(paths.Conflicts) + L",\"unmet_input_paths\":" + N(paths.Unmet) +
+            L",\"variant_file_paths\":" + N(paths.VariantPaths) + L",\"unsupported_path_inputs\":" + N(paths.Unsupported) +
+            L",\"unreadable_catalogs\":" + N(paths.Unreadable) + L",\"uncaptured_references\":" + N(paths.Uncaptured) +
+            L",\"input_paths_covered\":" + B(paths.CoveredInputs()) + L"}";
+    }
+
     Handle StoreDirectory(const fs::path& absolute, std::wstring& identity)
     {
         auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
@@ -2318,7 +2367,7 @@ namespace
         const uint64_t start = GetTickCount64();
         const bool dependencies = page.Gaps || page.Chains;
         const std::wstring prefix = L"{\"schema\":" +
-            mcpjson::Quote(page.Chains ? L"kn.evidence_store_chains.v1" :
+            mcpjson::Quote(page.Paths ? L"kn.evidence_store_paths.v1" : page.Chains ? L"kn.evidence_store_chains.v1" :
                 page.Gaps ? L"kn.evidence_store_gaps.v1" : L"kn.evidence_store_comparison.v1") + L","
             L"\"scope\":\"image_and_irp_collection_namespace\",\"coordination\":\"participating_publishers\","
             L"\"deletion_authorized\":false,\"disk_allocation_established\":false,"
@@ -2326,14 +2375,17 @@ namespace
         const auto fail = [&](const std::wstring& issue)
         {
             return prefix + L",\"status\":\"unavailable\",\"issue\":" + mcpjson::Quote(issue) +
-                (page.Chains ? L",\"input_chain_rows\":[],\"next_input_chain_cursor\":\"\"}" :
+                (page.Paths ? L",\"store_path_rows\":[],\"next_store_path_cursor\":\"\"}" :
+                    page.Chains ? L",\"input_chain_rows\":[],\"next_input_chain_cursor\":\"\"}" :
                     page.Gaps ? L",\"gap_rows\":[],\"next_gap_cursor\":\"\"}" :
                     L",\"comparison_rows\":[],\"next_comparison_cursor\":\"\"}");
         };
         if (page.CompareRoots.empty() || page.CompareRoots.size() >= store_comparison::MaxStores ||
-            page.Limit > StorePageMaxRows || (page.Chains && page.Gaps)) { return fail(L"comparison_invalid_options"); }
+            page.Limit > StorePageMaxRows || (page.Chains && page.Gaps) || (page.Paths && dependencies))
+            { return fail(L"comparison_invalid_options"); }
 
         store_comparison::Accounting totals;
+        store_paths::Survey paths(StoreMaxReferences);
         store_chains::Graph chains;
         store_gaps::Survey gaps(StoreMaxReferences);
         store_gaps::Stores views{};
@@ -2347,6 +2399,7 @@ namespace
             bool complete = false;
             const auto& folder = index ? page.CompareRoots[index - 1] : root;
             store_impact::Declarations declarations;
+            if (page.Paths) { declarations.Paths = &paths; }
             const auto result = EvidenceStoreAccess::Inspect(folder, {},
                 [&](const EvidenceStoreInventory& s, const fs::path& absolute, auto&)
                 {
@@ -2357,7 +2410,15 @@ namespace
                     if (!identities.insert(identity).second) { issue = L"comparison_duplicate_root"; return; }
                     const auto key = DirectoryKey(identity);
                     if (!Digest(key)) { issue = L"comparison_hash_failed"; return; }
-                    if (dependencies)
+                    if (page.Paths)
+                    {
+                        if (declarations.Exhausted || !paths.CloseStore(s))
+                        {
+                            issue = declarations.Exhausted || paths.Exhausted ? L"path_budget_exhausted" : paths.Issue;
+                            return;
+                        }
+                    }
+                    else if (dependencies)
                     {
                         if (!gaps.CloseStore(s))
                         {
@@ -2382,11 +2443,13 @@ namespace
                         if (observer) { observer(L"store_comparison_held"); }
                         complete = !dependencies || gaps.Resolve(views, start, DeadlineMs);
                         if (!complete) { issue = L"comparison_deadline_exhausted"; }
+                        else if (page.Paths && !paths.Resolve(views, start, DeadlineMs))
+                            { complete = false; issue = paths.Issue; }
                         else if (page.Chains && !chains.Resolve(gaps, start, DeadlineMs))
                             { complete = false; issue = chains.Issue; }
                     }
                     views[index] = nullptr;
-                }, true, {}, {}, {}, page.Chains ? &declarations : nullptr, start, dependencies ? &gaps : nullptr);
+                }, true, {}, {}, {}, (page.Chains || page.Paths) ? &declarations : nullptr, start, dependencies ? &gaps : nullptr);
             if (result.Status != L"verified" || !complete)
             {
                 if (issue.empty()) { issue = result.Issue.empty() ? L"comparison_incomplete_store" : result.Issue; }
@@ -2397,8 +2460,9 @@ namespace
         if (!inspect(inspect, 0)) { return fail(issue); }
         sources += L"]";
 
-        const auto rowCount = page.Chains ? chains.Inputs.size() : page.Gaps ? gaps.Rows.size() : totals.Groups.size();
-        const std::wstring tag = page.Chains ? L"knh1." : page.Gaps ? L"kng1." : L"knx1.";
+        const auto rowCount = page.Paths ? paths.Rows.size() : page.Chains ? chains.Inputs.size() :
+            page.Gaps ? gaps.Rows.size() : totals.Groups.size();
+        const std::wstring tag = page.Paths ? L"knp1." : page.Chains ? L"knh1." : page.Gaps ? L"kng1." : L"knx1.";
         size_t offset = 0;
         if (!page.Cursor.empty())
         {
@@ -2421,11 +2485,14 @@ namespace
         size_t emitted = 0;
         if (!append(L"[")) { return fail(L"comparison_hash_failed"); }
         auto group = totals.Groups.cbegin();
+        auto path = paths.Rows.cbegin();
         for (size_t position = 0; position < rowCount; ++position)
         {
-            const auto row = page.Chains ? InputChainRow(chains, chains.Inputs[position], gaps) :
+            const auto row = page.Paths ? PathRowJson(path->first, path->second) :
+                page.Chains ? InputChainRow(chains, chains.Inputs[position], gaps) :
                 page.Gaps ? GapRow(gaps.Rows[position], gaps.StoreCount) : ComparisonRow(group->first, group->second);
-            if (!dependencies) { ++group; }
+            if (page.Paths) { ++path; }
+            else if (!dependencies) { ++group; }
             if ((position && !append(L",")) || !append(row)) { return fail(L"comparison_hash_failed"); }
             if (position == offset + emitted && emitted < (page.Limit ? page.Limit : StorePageMaxRows) &&
                 batch.size() + row.size() + 2 <= StoreDetailUnits)
@@ -2443,7 +2510,7 @@ namespace
         const auto cursor = [&](size_t index)
         {
             const auto number = std::to_wstring(index);
-            const auto seal = Hash((page.Chains ? L"kn.store_chain_cursor.v1|" :
+            const auto seal = Hash((page.Paths ? L"kn.store_path_cursor.v1|" : page.Chains ? L"kn.store_chain_cursor.v1|" :
                 page.Gaps ? L"kn.store_gap_cursor.v1|" : L"kn.store_comparison_cursor.v1|") +
                 sources + L"|" + digest + L"|" + number);
             return Digest(seal) ? tag + number + L"." + seal : std::wstring();
@@ -2453,6 +2520,17 @@ namespace
         if (remaining && !emitted) { return fail(L"comparison_row_exceeds_budget"); }
         const auto next = remaining ? cursor(offset + emitted) : std::wstring();
         if (remaining && next.empty()) { return fail(L"comparison_hash_failed"); }
+        if (page.Paths)
+        {
+            const auto reason = paths.ResultIssue();
+            const bool complete = !*reason;
+            if (ready) { *ready = complete; }
+            return prefix + L",\"status\":" + mcpjson::Quote(complete ? L"verified" : L"partial") +
+                L",\"issue\":" + mcpjson::Quote(reason) + L",\"comparison_sources\":" + sources +
+                L",\"store_path_totals\":" + PathTotals(paths) + L",\"store_path_rows_sha256\":" + mcpjson::Quote(digest) +
+                L",\"store_path_offset\":" + N(offset) + L",\"store_path_rows_remaining\":" + N(remaining) +
+                L",\"next_store_path_cursor\":" + mcpjson::Quote(next) + L",\"store_path_rows\":" + batch + L"]}";
+        }
         if (page.Chains)
         {
             const bool complete = gaps.Rows.empty() && !chains.Blocked;
@@ -2490,7 +2568,7 @@ namespace
 std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
     const std::function<void(const wchar_t*)>& observer)
 {
-    if (!page.CompareRoots.empty() || page.Gaps || page.Chains) { return CompareStores(root, page, ready, observer); }
+    if (!page.CompareRoots.empty() || page.Gaps || page.Chains || page.Paths) { return CompareStores(root, page, ready, observer); }
     if (page.ScanFiles) { return store_files::Scan(root, page, ready, observer); }
     if (page.ScanCatalog) { return EvidenceStoreAccess::ScanCatalog(root, page, ready, observer); }
     if (!page.ImpactCollection.empty())

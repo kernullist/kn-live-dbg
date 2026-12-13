@@ -36,6 +36,8 @@ if ($LASTEXITCODE -ne 0) { throw "Stopped store comparison controls failed with 
 if ($LASTEXITCODE -ne 0) { throw "Store input gap controls failed with exit code $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-store-chains.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "Store input chain controls failed with exit code $LASTEXITCODE" }
+& python (Join-Path $PSScriptRoot 'test-store-paths.py') --exe $exe --fixtures $output
+if ($LASTEXITCODE -ne 0) { throw "Store path requirement controls failed with exit code $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-store-peer-guard.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "Store peer retention controls failed with exit code $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-store-catalog-scan.py') --exe $exe --fixtures $output

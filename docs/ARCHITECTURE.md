@@ -995,6 +995,44 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Shared path requirements
+
+The [path query](COMMAND_REFERENCE.md#check-shared-paths-across-stores)
+joins the full inventory of each participant to every named input,
+including inputs absent everywhere. It includes committed and loose
+image and approval declarations and IRP references. A declaring file
+contributes once per input path in its store. One or more active
+journal references to a verified file in that store add one requirement
+for the original file digest, schema and size. Retirement removes that
+requirement when the last active reference goes away. A remaining file
+can still declare inputs or supply a match.
+
+File and inner payload hashes are separate constraints. Missing type
+and length constraints accept any value. For each conflicting field
+the report gives the first specified value and the first different
+one, ordered by store and declaring path, with the journal after the
+declaration at an identical position. Each copy is checked against
+every requirement at that path. Distinct file hashes count as variants,
+even when both files wrap the same payload. A copy with no requirements
+counts as a file only.
+
+`unsupported_path_inputs` counts named declarations with no matching
+file anywhere. A zero count can coexist with conflicting requirements,
+or with individual matches that no single file can provide together.
+Unreadable catalogs and uncaptured references prevent a positive
+`input_paths_covered` result without inventing a required path.
+The query reconciles missing and mismatched local counts with each
+inventory while all participating publisher barriers overlap.
+
+The union of observed and required paths and the number of declarations
+including unknowns each have a separate limit of 262,144. Journal
+requirements are bounded by the participating inventories. Rows sort
+by relative path. Every page binds the complete row digest and ordered
+sources to its cursor. The ordinary comparison deadline and page limits
+apply. This checks recognized requirements under the image and IRP
+namespace. It cannot establish that the journals can be merged, that
+a dependency cycle can be resolved, or that a replay will succeed.
+
 ## Input chains across stores
 
 The [chain query](COMMAND_REFERENCE.md#trace-input-chains-across-stores)

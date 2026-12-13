@@ -7207,6 +7207,31 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Shared path requirements
+
+On 2026-12-13 the [path checks](../tools/test-store-paths.py) read the
+original members from disposable journal segments and independently
+matched input declarations against file bytes. Eight declarations and
+eleven pinned paths came from a closed image and IRP store. Two journal
+references to the same image reference counted as one pinned path.
+
+Two locally complete sweeps requested different payloads under one
+relative path. Each declaration had a match and the [chain query](#input-chains-across-stores)
+succeeded. The path query identified the two incompatible declarations.
+In another pair of stores, a different wrapper preserved the payload
+but changed the journal's file digest and length. After retirement of
+one collection, the conflict cleared, the variant remained visible and
+the original cursor was rejected. Scoped approvals also disagreed on
+schema and length. The [native controls](../tools/evidence-journal-selftest.cpp)
+cover separate file and payload matches with no common provider.
+
+The four-store report matched all 16 rows and the full digest across
+six pages. Changing outer bytes invalidated the cursor even when the
+rows stayed identical. Competing inspections observed all four stores
+busy. The same query succeeded after normal completion and interruption
+of the holder. These checks cover stopped local stores and the recognized
+input formats. They establish no replay or recovery guarantee.
+
 ## Input chains across stores
 
 On 2026-12-13 the [chain checks](../tools/test-store-chains.py) compared

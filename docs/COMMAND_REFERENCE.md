@@ -1811,6 +1811,54 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Check shared paths across stores
+
+On current `main`, use `/paths` to check whether a single file at each
+relative path can satisfy all known requirements for that name. Two
+[complete chains](#trace-input-chains-across-stores) can still require
+different files at the same path. Set `$exe` to the executable and
+`$root` and `$other` to stopped local stores.
+
+```powershell
+& $exe --offline '!kmon' store $root /compare $other /paths /limit 100 /json
+```
+
+Repeat `/compare` for up to three peers. Run `/paths`, `/gaps` and
+`/chains` separately. Keep the `kn.evidence_store_paths.v1` report,
+including its relative names and cursors, private.
+
+| Path state | What to check |
+| --- | --- |
+| `covered` | At least one observed copy satisfies all requirements. Find it in `path_file_matches` using `covers_path_requirements`. |
+| `conflict` | Two requirements disagree on the same field. Inspect each pair in `path_conflicts`. |
+| `no_common_file` | No observed file satisfies the full set. Check the individual match counts even if each declaration has a match somewhere. |
+| `unconstrained` | No recognized input or active journal requires this path. Review any variants separately. |
+
+Store numbers follow command order. Each `artifact_row` is a zero-based
+position in that store's complete `/artifacts` list. For a conflict it
+identifies the file declaring the input or the original required by the
+journal. For a match it identifies the candidate itself. Compare the
+inventory hashes in `comparison_sources` before joining reports.
+
+Exit 0 means the checked requirements are covered locally with no
+divergent file versions. Exit 1 with `partial` reports the first applicable
+issue in this order. Review the full totals for other issues.
+
+1. `conflicting_path_requirements` identifies contradictory constraints.
+2. `unresolved_path_inputs` covers missing common files, unreadable
+   catalogs and explicitly uncaptured references.
+3. `local_input_gaps` means at least one local input needs another store.
+4. `multiple_file_variants` means the bytes differ at a shared path.
+
+For the last two cases, `input_paths_covered` can still be true. Follow
+`next_store_path_cursor` with `/cursor` in the same store order until
+empty, including on partial pages. Exit 1 with `unavailable` withholds
+rows and totals. Invalid usage returns 2 and output failure returns 3.
+
+This check leaves evidence and policies unchanged. It cannot authorize
+deletion or establish replay. See the [matching rules](ARCHITECTURE.md#shared-path-requirements)
+and [validation](VALIDATION.md#shared-path-requirements).
+
 ### Trace input chains across stores
 
 On current `main`, use `/chains` on a [stopped store comparison](#compare-stopped-stores)
@@ -1821,7 +1869,7 @@ and `$root` and `$other` to two stopped local stores.
 & $exe --offline '!kmon' store $root /compare $other /chains /limit 100 /json
 ```
 
-Repeat `/compare` for up to three peers. Use `/chains` and `/gaps` in
+Repeat `/compare` for up to three peers. Use `/chains`, [`/paths`](#check-shared-paths-across-stores) and `/gaps` in
 separate calls. The private `kn.evidence_store_chains.v1` report includes
 locally satisfied links alongside missing, mismatched and unknown inputs.
 

@@ -617,6 +617,10 @@ collection/<id>/
 
 다른 저장소까지 합쳐 모든 선언을 충족해도 로컬의 누락 상태는 남긴다. 선택한 다른 저장소의 파일은 여러 번 참조해도 경로와 용량을 한 번씩 집계한다. 이 조회는 파일을 수정하거나 정리를 승인하지 않는다. 서로 다른 선언이 같은 경로에 다른 내용을 요구할 수도 있다. 모든 저장소의 자동 탐색과 일관된 복구본의 재생 검증은 남아 있다.
 
+현재 main의 [공유 경로 검사](COMMAND_REFERENCE.md#check-shared-paths-across-stores)는 `/compare /paths`로 각 상대 경로의 요구 조건을 모두 만족하는 파일이 있는지 확인한다. 예를 들어 두 저장소의 조회 기록이 각각 온전해도 같은 경로의 입력에 서로 다른 해시를 요구할 수 있다. 전체 파일과 내부 데이터의 해시는 구분하며 길이와 형식은 선언에 명시된 경우에만 비교한다. 유효한 저널이 지정한 원본은 저장소와 경로별로 한 번씩 요구 조건에 넣는다.
+
+조건이 충돌하면 필드별로 근거가 되는 기록 두 개를 표시한다. 충돌이 없어도 모든 조건을 함께 만족하는 파일을 찾지 못하면 해당 경로를 미충족으로 남긴다. 다른 저장소 덕분에 입력을 모두 찾은 경우에도 로컬 누락과 파일 버전 차이를 보고한다. 읽을 수 없는 목록과 수집하지 않은 참조가 있으면 전체 충족을 확정하지 않는다. 이 결과는 파일 병합이나 삭제를 승인하지 않으며 실제 재생 여부는 별도로 검증해야 한다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.

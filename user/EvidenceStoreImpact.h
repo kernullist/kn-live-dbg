@@ -1,13 +1,14 @@
 #pragma once
 
 #include "EvidenceStore.h"
+#include "EvidenceStorePaths.h"
 #include <algorithm>
 #include <map>
 #include <set>
 
 namespace store_impact
 {
-    // Extra committed edges are requested by the impact and input chain queries.
+    // The impact, chain and path queries need the verified committed edges.
     // The ordinary inventory already contains loose roots and all IRP referrers.
     struct Declarations
     {
@@ -15,6 +16,7 @@ namespace store_impact
         std::set<std::wstring> Uncertain;
         uint64_t Edges = 0;
         bool Exhausted = false;
+        store_paths::Survey* Paths = nullptr;
 
         template<class Inputs>
         void Record(const std::wstring& parent, const Inputs& inputs, uint64_t limit)
@@ -28,7 +30,11 @@ namespace store_impact
                     Exhausted = true;
                     return;
                 }
-                if (Parents[input.first].insert(parent).second) { ++Edges; }
+                if (Parents[input.first].insert(parent).second)
+                {
+                    ++Edges;
+                    if (Paths) { Paths->Require(parent, input.first, input.second); }
+                }
             }
         }
     };

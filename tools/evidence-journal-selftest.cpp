@@ -3,6 +3,7 @@
 #include "../user/EvidenceStore.h"
 #include "../user/EvidenceStoreChains.h"
 #include "../user/EvidenceStoreImpact.h"
+#include "../user/EvidenceStorePaths.h"
 #include "../user/EvidenceRetention.h"
 #include "../user/AnalystSnapshot.h"
 #include "../user/ContentHash.h"
@@ -52,7 +53,9 @@ namespace
             "shared branch dominates a free branch and protects deeper inputs");
 
         Declarations declarations;
-        const std::map<std::wstring, int> inputs{ {L"input", 0} };
+        store_paths::Survey paths(2);
+        declarations.Paths = &paths;
+        const std::map<std::wstring, EvidenceJournalMember> inputs{ {L"input", {L"input", std::wstring(64, L'a'), L"raw.bytes", 5}} };
         declarations.Record(L"first", inputs, 2);
         declarations.Record(L"first", inputs, 2);
         declarations.Record(L"second", inputs, 2);
@@ -60,6 +63,7 @@ namespace
         Check(declarations.Edges == 2 && !declarations.Exhausted, "one edge per physical referrer and input");
         declarations.Record(L"third", inputs, 2);
         Check(declarations.Exhausted && declarations.Edges == 2, "stop at the declaration budget");
+        Check(paths.Declarations == 2 && paths.Rows.at(L"input").Needs.size() == 2, "path survey deduplicates journal edges");
     }
     void SourcePriorityTests()
     {
@@ -100,6 +104,42 @@ namespace
         file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         return file.good();
     }
+    void CheckPathRequirements()
+    {
+        const std::wstring fileHash(64, L'a'), payloadHash(64, L'b');
+        EvidenceStoreInventory first;
+        EvidenceStoreArtifact file;
+        file.Artifact = {L"data", fileHash, L"kn.image_reads.v1", 42};
+        file.ImagePayloadSha256 = payloadHash;
+        file.Verified = true;
+        first.Artifacts.push_back(file);
+        file.Artifact.Path = L"publisher";
+        first.Artifacts.push_back(file);
+        const auto evaluate = [&](bool separate)
+        {
+            auto second = first;
+            if (separate)
+            {
+                first.Artifacts[0].ImagePayloadSha256.assign(64, L'c');
+                second.Artifacts[0].Artifact.Sha256.assign(64, L'd');
+            }
+            store_paths::Survey survey(2);
+            survey.Require(L"publisher", L"data", ImageArchiveInput{fileHash, 42, false});
+            if (!survey.CloseStore(first)) { throw std::runtime_error("first store"); }
+            survey.Require(L"publisher", L"data", ImageArchiveInput{payloadHash, 0, true});
+            if (!survey.CloseStore(second) || !survey.Resolve({&first, &second}, GetTickCount64(), 10000))
+                { throw std::runtime_error("path resolution"); }
+            return survey;
+        };
+        const auto same = evaluate(false);
+        Check(same.CoveredInputs() && same.Rows.at(L"data").Providers == 2, "distinct hash domains can share a provider");
+        const auto split = evaluate(true);
+        Check(!split.CoveredInputs() && !split.Conflicts && !split.Unsupported && split.Unmet == 1,
+            "independent matches need not imply a common file or contradictory hashes");
+        store_paths::Survey bounded(1);
+        Check(!bounded.CloseStore(first) && bounded.Exhausted, "path union limit applies to loose names too");
+    }
+
     void CheckInputChains()
     {
         // Exercise cycles without manufacturing cyclic file hashes.
@@ -673,6 +713,7 @@ int wmain(int argc, wchar_t** argv)
         ImpactTests();
         TypedTests(fs::path(argv[1]) / L"typed-controls");
         CheckInputChains();
+        CheckPathRequirements();
         std::cout << "[journal.selftest] passed=" << Passed << " failed=" << Failed << '\n';
         return Failed ? 1 : 0;
     }

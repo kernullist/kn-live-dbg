@@ -733,7 +733,7 @@ namespace
         { L"dump-image-iat", L"!kmon dump-image-iat <user-minidump> <dump-sha256> <reference-pe> <pe-sha256> <export-name> [/declaration] [/json]", L"read one loaded import slot from a saved user minidump" },
         { L"evidence", L"!kmon evidence <directory> [/inventory snapshot-directory] [/inventory-cursor token] [/pid N] [/role name] [/limit N] [/cursor token] [/json]", L"query private retained evidence; direct --offline /inventory also accepts /closure" },
         { L"replay", L"!kmon replay <file.kncase> [/json]", L"reconstruct static facts from stored original bytes" },
-        { L"store", L"!kmon store <artifact-root> [/scan-catalog | /scan-files | /impact <collection-id> | /compare <other-root> [/gaps | /chains] | /scan-receipt token | /file-receipt token] [/json]", L"verify a stopped store or compare content, gaps or input chains across stores" },
+        { L"store", L"!kmon store <artifact-root> [/scan-catalog | /scan-files | /impact <collection-id> | /compare <other-root> [/gaps | /chains | /paths] | /scan-receipt token | /file-receipt token] [/json]", L"verify a stopped store or compare content, gaps, input chains or path requirements across stores" },
         { L"replay-irp", L"!kmon replay-irp <capture.knirp> [/json]", L"replay IRP reads and evaluate scoped claims" },
         { L"why", L"!kmon why <file.kncase> [/json]", L"evidence provenance, supported facts and missing requirements" },
         { L"surfaces", L"!kmon surfaces <pid> [/json] [/save <path>] [/module-start <N>] [/handle-start <N>]", L"TLS, KCT and WorkerFactory references" },
