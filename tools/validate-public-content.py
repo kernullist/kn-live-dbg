@@ -175,6 +175,7 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
                           "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1",
+                          "kn.traceevent_ready_inline_frames.v1",
                           "kn.traceevent_directory_stack.v1", "kn.traceevent_directory_driver.v1", "kn.traceevent_directory_driver.v2",
                           "kn.traceevent_directory_driver_terminals.v1", "kn.traceevent_directory_ready_records.v1")
 LOADER_WINDOW_SCHEMA = "kn.image_loader_window.v1"
@@ -527,6 +528,7 @@ WAIT_PLAN_SCHEMAS = ("kn.wait_investigation.v1", "kn.wait_claim_proposal.v1", "k
                      "kn.scheduler_wait_overlap.v8", "kn.scheduler_wait_receipt.v8",
                      "kn.scheduler_wait_overlap.v9", "kn.scheduler_wait_receipt.v9",
                      "kn.scheduler_wait_overlap.v10", "kn.scheduler_wait_receipt.v10",
+                     "kn.scheduler_wait_overlap.v11", "kn.scheduler_wait_receipt.v11",
                      "kn.mutex_scheduler_owner.v1", "kn.mutex_scheduler_started.v1", "kn.mutex_scheduler_session.v1",
                      "kn.mutex_scheduler_receipt.v1", "kn.mutex_scheduler_cleanup.v1",
                      "kn.retained_mutex_waits.v1", "kn.retained_mutex_assessment.v1",
@@ -584,6 +586,8 @@ WAIT_PLAN_MARKERS = (*WAIT_PLAN_SCHEMAS, '"evidence_ids"', '"required_evidence_g
                      '"lifetime_selector"', '"lifetime_index"', '"fault_file_key_value"', '"active_lifetimes"',
                      '"lifetime_coverage"', '"shared_request_ticks"', '"lifetime_coverage_ticks"', '"all_bracketed"',
                      '"shared_open"', '"lifetime_bindings"',
+                     '"scheduler_io_wake"', '"wake_episodes"', '"wake_queries"', '"wake_selector"', '"wake_candidates"',
+                     '"wake_episode"', '"file_end_phase"', '"guarded_disk"', '"supporting_wake_candidates"',
                      '"owner_sha256"', '"start_win32"', '"stop_win32"', '"retry_stop_win32"', '"process_bindings"', '"wait_lifetimes"',
                      '"unqualified_switch_ins"', '"waiting_overlaps"', '"payload_pid"', '"requested_utf16le"',
                      '"native_name_utf16le"', '"name_utf16le"', '"mutex_nodes"', '"mutex_node"', '"mutex_observation"',
@@ -693,6 +697,10 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("lifetime_coverage", "file_generations"), ("shared_request_ticks", "unresolved_open_fragments"),
     ("lifetime_coverage_ticks", "actor"), ("all_bracketed", "some_bracketed", "none_bracketed"),
     ("shared_open", "separate_opens", "unresolved"), ("lifetime_bindings", "file_fragment"),
+    ("scheduler_io_wake",), ("wake_episodes", "matched_wake_stacks"), ("wake_queries", "wake_limit"),
+    ("wake_selector", "reader"), ("wake_candidates", "ready_record"), ("wake_episode", "disk_fragments"),
+    ("file_end_phase", "dispatch_to_file_end_ticks"), ("guarded_disk", "unsplit_waiting"),
+    ("supporting_wake_candidates", "contrary_wake_candidates"), ("wake_candidates", "wake_episodes"),
     ("fault_fragments", "phase_windows"), ("fault_interval", "episode"), ("fault_table_row", "fault_record"),
     ("fault_table_row", "io_100ns"), ("fault_indices", "phase_window"), ("left_only", "right_only", "both"),
     ("supporting_fragments", "contrary_fragments"), ("transition_fragments", "state_ticks"),
@@ -840,6 +848,7 @@ ETL_ROTATION_MARKERS = (*ETL_ROTATION_SCHEMAS, '"expected_inventory_sha256"', '"
 READY_ORIGIN_FIELDS = tuple(frozenset(keys) for keys in (
     ("trigger_record", "same_tick_trigger_records"), ("matching_stack_records", "unplaced_inline_records"),
     ("stack_payload_sha256", "stack_payload_bytes"), ("stack_payload_sha256", "frames"), ("frame_index", "payload_offset"),
+    ("inline_frame_count", "indexed_frame_count"),
     ("image_before_record", "image_after_record"), ("before_rsds", "after_rsds"), ("rva", "guid", "age", "function"),
     ("requested_ready_record", "source_sha256"), ("source_cpu_context", "target_dispatch"),
     ("readying_tid", "readying_pid"), ("switch_in", "header_binding"), ("preceding_thread_event", "off_cpu_relation"),
@@ -858,6 +867,7 @@ READY_ORIGIN_FIELDS = tuple(frozenset(keys) for keys in (
 ))
 READY_ORIGIN_MARKERS = (*ACTIVITY_WAITS_SCHEMAS, '"requested_ready_record"', '"source_cpu_context"', '"readying_pid"', '"header_binding"',
                         '"same_tick_trigger_records"', '"matching_stack_records"', '"stack_payload_sha256"', '"payload_offset"',
+                        '"inline_frame_count"',
                         '"image_before_record"', '"before_rsds"', '"function"',
                         '"off_cpu_relation"', '"ready_total"', '"source_tid"', '"switch_in_cpu"', '"requested_ready_records"',
                         '"thread_wait_ticks"', '"ready_position"', '"source_running_overlap_ticks"', '"source_lifetimes"',

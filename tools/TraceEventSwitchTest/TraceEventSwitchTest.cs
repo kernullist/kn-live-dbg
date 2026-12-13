@@ -36,6 +36,8 @@ internal static class TraceEventSwitchTest
             { return ReadyStackEvidence.DirectoryNames(args[0], args[2], args[3], args[4]); }
             if ((args.Length == 3 || args.Length == 4) && args[1] == "--ready-stack")
             { return ReadyStackEvidence.Run(args[0], args[2], args.Length == 4 ? args[3] : null); }
+            if (args.Length == 3 && args[1] == "--ready-inline-frames")
+            { return ReadyStackEvidence.Run(args[0], args[2], null, inlineOnly: true); }
             if (args.Length == 4 && (args[1] == "--ready-stack-records" || args[1] == "--directory-ready-stack-records"))
             {
                 long tick;

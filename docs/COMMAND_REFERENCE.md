@@ -4461,6 +4461,57 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Compare disk completion with ReadyThread and dispatch
+
+Use the pinned reader, saved TaskbarLatency trace and disk package
+from [the file comparison](#check-file-operations-and-hard-faults-in-shared-windows).
+The reader must support `--ready-stack`. Keep both the full report
+and its receipt private.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'io-wake.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--fault-io', '--io-wake', '--at-qpc', '6024508055852')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Wake comparison failed or incomplete' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$wake = $report.scheduler_io_wake
+$pair = $wake.candidates[$wake.point.wake_candidates[0]]
+$episode = $wake.episodes[$pair.wake_episode]
+$episode | Select-Object ready_record, wait_to_completion_ticks, completion_to_ready_ticks, ready_to_dispatch_ticks
+$query = $wake.wake_queries[$episode.wake_query]
+$query.page.relationship
+$query.page.ready_stack | Select-Object stack_relation, same_tick_trigger_records, matching_stack_records
+$pair.file_endings
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $replay.matched -ne $true) { throw 'Private wake report changed' }
+```
+
+At this tick two requests overlap. For disk row 17 the issuer
+spent 892 ticks waiting up to completion and another 25 ticks
+waiting before ReadyThread record 123,953. It resumed 133 ticks
+later. The file operation ended 95 ticks after dispatch. Only 359
+of the first 892 ticks are in the selected shared window. The
+DPC context leaves the waking thread and wait dependency unknown.
+
+`--io-wake` requires `--phases` and `--disk-requests` and includes
+`--file-operations`. Add `--fault-io` for hard fault comparisons
+or `--file-lifetimes` for observed opens. The v11 report and
+receipt preserve the other requested comparisons. All references
+into arrays are zero-based. `--wake-limit` accepts 1 through 64
+original stack queries and defaults to 32. A budget shortfall leaves
+unqueried episodes with a null `wake_query`. Missing or ambiguous
+stacks leave a null `stack_record`. Check these fields before indexing
+a partial result. More than 4,096 request and episode pairs or
+65,536 pair and context references leave wake totals unavailable.
+Exit 1 covers partial results and replay mismatches. Invalid options
+or inconsistent evidence return 2.
+
 ### Compare file lifetimes in shared waits
 
 Use the pinned TaskbarLatency input, reader and disk adapter from

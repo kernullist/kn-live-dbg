@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [disk completion and ReadyThread](COMMAND_REFERENCE.md#compare-disk-completion-with-readythread-and-dispatch),
+cite the issuer generation and the original switch, completion,
+ReadyThread and file end records. Report the full time off CPU and
+the guarded overlap separately. List competing completions and
+unresolved orderings before discussing delay. A DPC can interrupt a
+busy thread. Its stack context does not identify a waking thread.
+Keep the request that satisfied the wait unknown without a link to
+the waited object.
+
 For [file lifetimes during shared waits](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits),
 follow the context back to the file start, operation end, create
 completion and close. State whether each name was observed before,

@@ -55,6 +55,7 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_ready_thread_stacks(self):
         rows = (dict(schema="kn.etl_ready_stack.v1"), dict(schema="kn.traceevent_ready_stack.v1"),
+                dict(schema="kn.traceevent_ready_inline_frames.v1"), dict(inline_frame_count=3, indexed_frame_count=9),
                 dict(schema="kn.traceevent_ready_stack_records.v1"), dict(schema="kn.traceevent_directory_stack.v1"),
                 dict(schema="kn.traceevent_directory_driver.v1"), dict(schema="kn.traceevent_directory_driver.v2"),
                 dict(schema="kn.traceevent_directory_driver_terminals.v1"), dict(schema="kn.traceevent_directory_ready_records.v1"),
@@ -1436,6 +1437,12 @@ class PublicContentTests(unittest.TestCase):
                    dict(schema="kn.scheduler_wait_overlap.v8"), dict(schema="kn.scheduler_wait_receipt.v8"),
                    dict(schema="kn.scheduler_wait_overlap.v9"), dict(schema="kn.scheduler_wait_receipt.v9"),
                    dict(schema="kn.scheduler_wait_overlap.v10"), dict(schema="kn.scheduler_wait_receipt.v10"),
+                   dict(schema="kn.scheduler_wait_overlap.v11"), dict(schema="kn.scheduler_wait_receipt.v11"),
+                   dict(scheduler_io_wake={}), dict(wake_episodes=2, matched_wake_stacks=1),
+                   dict(wake_queries=[], wake_limit=1), dict(wake_selector=8, reader={}),
+                   dict(wake_candidates=[1], ready_record=12), dict(wake_episode=0, disk_fragments=[0]),
+                   dict(file_end_phase="waiting", dispatch_to_file_end_ticks=None), dict(guarded_disk="1", unsplit_waiting="1"),
+                   dict(supporting_wake_candidates=[], contrary_wake_candidates=[]), dict(wake_candidates=[], wake_episodes=[]),
                    dict(scheduler_file_lifetimes={}), dict(observed_file_opens=1, file_contexts=2),
                    dict(lifetime_queries=[], context_bindings=[]), dict(name_selectors=[1, 4], reader={}),
                    dict(lifetime_selector=3, file_generation=None), dict(lifetime_index=1, file_context=0),

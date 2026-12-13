@@ -1018,6 +1018,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠지거나 이벤트가 손실된 쌍도 분모에 남긴다. 발행기는 완료 상태와 전송량을 읽은 직후 QPC를 기록한 다음 저널에 출력한다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [실측과 손실 대조군](VALIDATION.md#comparing-two-live-directory-issuers)
 
+같은 대기 구간에서 요청을 낸 스레드의 수명과 대기 회차를 기준으로 디스크 요청을 묶는다. 요청 시작, CPU 이탈, 디스크 완료, ReadyThread, CPU 재배정, 파일 작업 종료의 순서를 원본 순번과 QPC로 대조한다. 한 회차 안에 여러 완료 후보가 있거나 경계가 불명확하면 임의의 완료에 대기 시간을 배분하지 않는다. 두 스레드의 관측 구간이 겹치는 시간과 스레드별 전체 대기 시간은 분리한다. DPC가 실행된 CPU의 스택으로 대기를 해제한 스레드나 원인 요청을 확정할 수 없다. [완료 및 재실행 비교](COMMAND_REFERENCE.md#compare-disk-completion-with-readythread-and-dispatch) · [원본과 대조군](VALIDATION.md#disk-completion-and-resumption)
+
 같은 대기 구간에서 디스크 요청을 감싸는 파일 작업마다 열기 완료와 닫기 사이에 작업 시작과 완료가 들어가는지 원본 순번과 QPC로 확인한다. 같은 객체 값이 여러 번 쓰여도 닫기 경계를 넘어 연결하지 않는다. 두 스레드의 파일 키와 파일 객체 값은 따로 비교한다. 읽은 뒤에 기록된 이름만으로 당시의 경로나 열기 수명을 확정할 수 없다. 두 스레드 모두 디스크 요청이 진행 중인 시간은 같은 열기가 확인된 구간, 서로 다른 열기가 확인된 구간, 판단을 유보한 구간으로 나눈다. [파일 수명 비교](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits) · [원본과 대조군](VALIDATION.md#file-lifetimes-in-shared-waits)
 
 두 스레드가 동시에 CPU를 배정받지 못한 구간에서 각 디스크 요청을 감싸는 파일 작업을 대조한다. 파일 및 디스크 작업의 시작·완료와 하드 폴트를 같은 질의에서 읽고, 폴트가 보고한 객체 값과 읽기 크기·범위를 계층별로 비교한다. 같은 바이트 범위를 읽었어도 파일 객체 값은 다를 수 있다. 일치 후보가 여러 개인 경우와 기록이 부족한 경우를 따로 표시한다. 비교 결과로 파일의 영속적인 정체성이나 대기 원인을 확정하지 않는다. [파일 작업 조회](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows) · [원본 기록 검증](VALIDATION.md#file-operations-and-faults-in-shared-scheduler-windows)

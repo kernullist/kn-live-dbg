@@ -188,14 +188,19 @@ def main():
                    help="compare file open intervals and recorded name keys, including --file-operations")
     p.add_argument("--lifetime-limit", action=Once, type=int,
                    help="maximum enclosing file contexts for --file-lifetimes (1 to 64, default 32)")
+    p.add_argument("--io-wake", action="store_true",
+                   help="place disk completions against issuer ReadyThread stacks and dispatch, including --file-operations")
+    p.add_argument("--wake-limit", action=Once, type=int,
+                   help="maximum original ReadyThread queries for --io-wake (1 to 64, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
     if args.fault_io:
         args.hard_faults = args.file_operations = True
-    if args.file_lifetimes:
+    if args.file_lifetimes or args.io_wake:
         args.file_operations = True
+    check(args.wake_limit is None or (args.io_wake and 1 <= args.wake_limit <= 64), "invalid wake limit")
     check(args.lifetime_limit is None or (args.file_lifetimes and 1 <= args.lifetime_limit <= 64), "invalid lifetime limit")
     check(not args.file_operations or args.disk_requests, "file operations require --disk-requests")
     check(args.file_pages is None or (args.file_operations and 1 <= args.file_pages <= 64), "invalid file page limit")
@@ -355,6 +360,11 @@ def main():
                                                              args.lifetime_limit or 32)
                 report.update(schema="kn.scheduler_wait_overlap.v10", scheduler_file_lifetimes=lifetimes)
                 partial |= lifetimes["status"] == "partial"
+            if args.io_wake:
+                import scheduler_io_wake
+                wake = scheduler_io_wake.measure(report, (exe, image, etl, private, files), args.wake_limit or 32)
+                report.update(schema="kn.scheduler_wait_overlap.v11", scheduler_io_wake=wake)
+                partial |= wake["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -391,6 +401,11 @@ def main():
             if args.file_lifetimes:
                 opens = lifetimes["observed_opens"]
                 receipt.update(schema="kn.scheduler_wait_receipt.v10", observed_file_opens=len(opens) if opens is not None else None)
+            if args.io_wake:
+                totals = wake["totals"]
+                receipt.update(schema="kn.scheduler_wait_receipt.v11",
+                               wake_episodes=len(wake["episodes"]) if totals is not None else None,
+                               matched_wake_stacks=totals["matched_wake_stacks"] if totals is not None else None)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

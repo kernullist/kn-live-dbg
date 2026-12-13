@@ -8,7 +8,7 @@ from owned_module_benchmark import check, decimal, fields, uint
 from saved_etl_comparison import MIB, digest, original
 
 
-def read(executable, image, args, directory, files, query):
+def read(executable, image, args, directory, files, query, *, failure="file_lifetime_reader_unavailable"):
     # Exit 1 can be a complete answer about missing boundaries. Keep the native record in either case.
     attempt = run_reader(executable, list(map(str, args)), directory, 60000, 2*MIB, files, image)
     receipt = reader_receipt(attempt)
@@ -16,7 +16,7 @@ def read(executable, image, args, directory, files, query):
     raw, intact = original(attempt["stdout"], 2*MIB)
     if (receipt["state"] != "exited" or receipt["exit_code"] not in (0, 1) or not raw or not intact or
             receipt["stderr_bytes"] or receipt["image_binding"] != dict(status="matched", win32_status=0)):
-        raise Unavailable("file_lifetime_reader_unavailable")
+        raise Unavailable(failure)
     query["page"] = decode(raw)
 
 

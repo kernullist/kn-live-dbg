@@ -2998,6 +2998,33 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Disk completion and resumption
+
+[Wake comparison](../tools/scheduler_io_wake.py) groups each disk
+fragment by issuer and original off-CPU episode. One request can
+span several episodes. Several requests can share one episode.
+Each request and episode pair retains its guarded fragments, enclosing
+file ends and, when available, the read comparisons from those
+fragments. A point selects only the pairs active at that tick.
+
+Both QPC and source record order must place the request start before
+switch-out and completion strictly inside Waiting to support that
+ordering. Other strict placements supply counterexamples. A tie or
+a conflict leaves the order unresolved. The full episode splits at
+completion only if a single observed request qualifies and no other
+candidate completion could be inside Waiting. Otherwise the report
+retains the full Waiting duration. Ready ends at dispatch. Per-issuer
+totals count a complete episode once. The guarded disk total covers
+only the union of selected fragments and can be much smaller.
+
+The [ReadyThread check](../tools/scheduler_ready_reader.py) compares
+the pinned source and clock, target lifetime, switches and Ready
+record with the independent scheduler pass. It retains the original
+inline stack only as a qualified match for a unique trigger and
+payload. A missing stack leaves the time comparison available.
+Even a unique stack cannot identify the waited object, a causal
+request or the critical path.
+
 ### File lifetimes in shared waits
 
 [Lifetime comparison](../tools/scheduler_file_lifetimes.py) starts

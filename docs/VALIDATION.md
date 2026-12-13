@@ -7,6 +7,36 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Disk completion and resumption
+
+On 2026-12-13 KST the Windows x64 development tools compared
+[the same ten thread selections](#file-lifetimes-in-shared-waits)
+in one saved public TaskbarLatency trace. The [wake report](COMMAND_REFERENCE.md#compare-disk-completion-with-readythread-and-dispatch)
+linked 18 guarded disk fragments to 15 issuer episodes. All 15
+requests started before switch-out and completed during Waiting.
+ReadyThread followed completion by 17 to 170 ticks at 10 MHz.
+The issuers resumed before the enclosing file operations ended.
+All 15 ReadyThread events reported DPC context. One selection
+had no disk request in the shared windows. A separate incomplete
+CPU ownership comparison kept its original partial status.
+
+The [replay test](../tools/test-scheduler-io-wake.py) uses TDH
+to reconstruct the thread boundaries, switches, ReadyThread and
+file records. TraceEvent reads the original stack bytes and checks
+their order against the indexed stack. The 15 original stacks
+contained 379 frames. Five indexed stacks had a further 116 frames
+in total. Only the original frames were compared by module, build
+and relative offset. The strict whole-stack mode rejected a longer
+indexed stack. A separate six-stack regression retained its original
+132 frames.
+
+Controls cover a competing completion, tied and conflicting
+coordinates, missing file context, ambiguous stack selection,
+a query shortfall and exact report replay. The sample cannot tell
+which request satisfied the wait or how much time it caused.
+These results cover current main on saved input. No live driver
+or published v0.0.36 behavior was tested.
+
 ## File lifetimes in shared waits
 
 On 2026-12-13 KST the Windows x64 development tools compared the

@@ -120,12 +120,12 @@ internal static partial class ReadyStackEvidence
         return 0;
     }
 
-    internal static int Run(string path, string selection, string directory)
+    internal static int Run(string path, string selection, string directory, bool inlineOnly = false)
     {
-        using (File.OpenRead(path)) { return Compare(path, selection, directory); }
+        using (File.OpenRead(path)) { return Compare(path, selection, directory, inlineOnly); }
     }
 
-    private static int Compare(string path, string selection, string directory)
+    private static int Compare(string path, string selection, string directory, bool inlineOnly)
     {
         var wanted = new HashSet<long>();
         foreach (string value in selection.Split(','))
@@ -144,7 +144,7 @@ internal static partial class ReadyStackEvidence
                 if (!wanted.Contains(tick)) { return; }
                 stacks.Add(tick, ReadStack(e, hash));
             };
-            if (!source.Process() || stacks.Count != wanted.Count) { return 1; }
+            if (!source.Process() || source.EventsLost != 0 || stacks.Count != wanted.Count) { return 1; }
         }
 
         string etlx = Path.Combine(Path.GetTempPath(), "kn-ready-" + Guid.NewGuid().ToString("N") + ".etlx");
@@ -169,8 +169,17 @@ internal static partial class ReadyStackEvidence
                     if (!wanted.Remove(tick) || e.ProcessorNumber != stack.Cpu)
                     { throw new InvalidDataException("Ambiguous ready event"); }
                     var frames = new List<object>();
+                    int indexed = 0;
                     for (var item = e.CallStack(); item != null; item = item.Caller)
                     {
+                        if (++indexed > 4096) { throw new InvalidDataException("Excessive indexed stack depth"); }
+                        // ETLX can extend a kernel stack with callers absent from the original StackWalk.
+                        // Compare every recorded frame in order. Never report an extra caller as an inline frame.
+                        if (indexed > stack.Addresses.Length)
+                        {
+                            if (!inlineOnly) { throw new InvalidDataException("Frame count mismatch"); }
+                            continue;
+                        }
                         var code = item.CodeAddress;
                         var image = code.ModuleFile;
                         ulong raw = stack.Addresses[frames.Count];
@@ -184,6 +193,14 @@ internal static partial class ReadyStackEvidence
                             function = PublicName(image.PdbName, image.PdbSignature, image.PdbAge, rva, directory, reader, symbols) });
                     }
                     if (frames.Count != stack.Addresses.Length) { throw new InvalidDataException("Frame count mismatch"); }
+                    if (inlineOnly)
+                    {
+                        Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_inline_frames.v1",
+                            qpc = tick.ToString(CultureInfo.InvariantCulture), cpu = stack.Cpu, width = stack.Width,
+                            pid = stack.Pid, tid = stack.Tid, stack_payload_sha256 = stack.Sha256,
+                            indexed_frame_count = indexed, inline_frame_count = frames.Count, frames }));
+                        continue;
+                    }
                     Console.WriteLine(json.Serialize(new { schema = "kn.traceevent_ready_stack.v1",
                         qpc = tick.ToString(CultureInfo.InvariantCulture), cpu = stack.Cpu,
                         width = stack.Width, pid = stack.Pid, tid = stack.Tid, stack_payload_sha256 = stack.Sha256, frames }));
