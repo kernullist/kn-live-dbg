@@ -7207,6 +7207,39 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Collection retirement impact
+
+On 2026-12-13, the [independent check](../tools/test-store-impact.py)
+ran on Windows x64 with the journal harness and the Release offline CLI.
+It hashed the original files, replayed the segment hash chains and counted
+distinct paths. Eight image membership entries produced seven paths and
+2,380 named bytes. A second journal contributed four IRP paths and 885
+named bytes. The two reference files had identical contents at different
+paths. The comparison kept them separate.
+
+The check retired each collection on its own disposable copy and reopened
+the inventory. The referring paths and physical hashes agreed with the
+forecast. A sweep still named a read and its slice. The reference they
+used had five incoming declarations and depth two. The IRP reference had
+one incoming declaration. All three failure ledgers stayed protected.
+The [query](COMMAND_REFERENCE.md#collection-retirement-impact) left the
+original fixture files unchanged.
+
+Four pages with both receipts reproduced the complete image result and
+its digest. A second owner retained the shared file. A loose sweep held
+the read and indirectly held its reference, including when the declared
+hash disagreed. An approval outside the journals also held the reference.
+An unreadable sweep made five possible inputs uncertain. A regression
+check keeps that uncertainty off the closure ledger in the same directory
+and the unrelated IRP collection. A busy store, damaged member, changed
+receipt, wrong selection and stale or altered cursor withheld the rows.
+
+The native [graph checks](../tools/evidence-journal-selftest.cpp) cover a
+cycle, its downstream input, an independent chain, competing parents and
+the reference cap. These small fixtures exercise declarations in one
+stopped store. They cannot establish reclaimed disk space, identify
+every possible consumer or authorize a deletion. No release is implied.
+
 ## Closed collection retirement on 2026-11-23
 
 Two closed image collections shared a PE in a disposable store. The preceding

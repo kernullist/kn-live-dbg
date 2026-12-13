@@ -28,6 +28,8 @@ if ($LASTEXITCODE -ne 0) { throw "Evidence journal controls failed: $LASTEXITCOD
 if ($LASTEXITCODE -ne 0) { throw "Evidence journal independent validation failed: $LASTEXITCODE; fixtures=$fixtures" }
 & python (Join-Path $PSScriptRoot 'test-evidence-store.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "Evidence store independent validation failed: $LASTEXITCODE" }
+& python (Join-Path $PSScriptRoot 'test-store-impact.py') --exe $exe --fixtures $output
+if ($LASTEXITCODE -ne 0) { throw "Collection retirement impact controls failed with exit code $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-store-catalog-scan.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "Resumable collection scan controls failed: $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-store-file-scan.py') --exe $exe --fixtures $output

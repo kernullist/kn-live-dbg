@@ -2,6 +2,7 @@
 #include "EvidenceStore.h"
 #include "EvidenceStoreCatalog.h"
 #include "EvidenceStoreFiles.h"
+#include "EvidenceStoreImpact.h"
 #include "EvidenceRetention.h"
 #include "AnalystSnapshot.h"
 #include "BoundedObservationJson.h"
@@ -467,6 +468,7 @@ struct EvidenceJournal::Impl
     std::unique_ptr<EvidenceStoreLease> StoreLease;
     std::map<std::wstring, std::pair<EvidenceJournalMember, Handle>>* SharedMembers = nullptr;
     std::map<std::wstring, IrpReferenceCatalog>* StoreIrpCatalogs = nullptr;
+    store_impact::Declarations* Impact = nullptr;
     uint64_t* SharedReadBytes = nullptr;
     uint64_t* SharedReferences = nullptr;
     const wchar_t* SharedBudgetIssue = nullptr;
@@ -793,6 +795,7 @@ struct EvidenceJournal::Impl
         if (t.Kind == L"image_source" && kind == ImageArchiveKind::Capture) { added.SourceClaimBinding = std::move(catalog.SourceClaimBinding); }
         if (kind == ImageArchiveKind::Reads || kind == ImageArchiveKind::Slice || (t.Kind == L"image_source" && kind == ImageArchiveKind::Capture))
             { added.ImagePayloads.emplace(root.Path, std::move(catalog.PayloadSha256)); }
+        if (Impact) { Impact->Record(root.Path, catalog.Inputs, StoreMaxReferences); }
         return Timely();
     }
     bool VerifyMembers(const EvidenceJournalTransaction& t, VerifiedMembers* added, bool ledgersOnly = false)
@@ -870,6 +873,7 @@ struct EvidenceJournal::Impl
             }
             if (declared.size() + 1 != t.Members.size())
                 { return Fail(scoped ? L"scope_approval_dependency_set_mismatch" : L"approval_dependency_set_mismatch"); }
+            if (Impact) { Impact->Record(root->Path, declared, StoreMaxReferences); }
         }
         return true;
     }
@@ -1333,7 +1337,7 @@ struct EvidenceStoreAccess
     static EvidenceStoreInventory Inspect(const std::wstring& artifactRoot, const std::set<std::wstring>& deletionPaths,
         const std::function<void(const EvidenceStoreInventory&, const fs::path&, EvidenceJournal::Impl&)>& action,
         bool retention = false, const std::wstring& scanReceipt = {}, const std::wstring& fileReceipt = {},
-        const std::function<void(const wchar_t*)>& observer = {});
+        const std::function<void(const wchar_t*)>& observer = {}, store_impact::Declarations* impact = nullptr);
     static bool ReadCollection(EvidenceJournal::Impl& reader, const fs::path& root, const std::wstring& id);
     static std::wstring ScanCatalog(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
         const std::function<void(const wchar_t*)>& observer);
@@ -1420,7 +1424,8 @@ std::wstring EvidenceStoreAccess::ScanCatalog(const std::wstring& rootPath, cons
 
 EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifactRoot, const std::set<std::wstring>& deletionPaths,
     const std::function<void(const EvidenceStoreInventory&, const fs::path&, EvidenceJournal::Impl&)>& action,
-    bool retention, const std::wstring& scanReceipt, const std::wstring& fileReceipt, const std::function<void(const wchar_t*)>& observer)
+    bool retention, const std::wstring& scanReceipt, const std::wstring& fileReceipt, const std::function<void(const wchar_t*)>& observer,
+    store_impact::Declarations* impact)
 {
     EvidenceStoreInventory out;
     out.StartedTick = GetTickCount64();
@@ -1499,6 +1504,7 @@ EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifact
             d.Started = out.StartedTick;
             d.SharedMembers = &cache; d.SharedReadBytes = &out.ReadBytes; d.SharedReferences = &references;
             d.StoreIrpCatalogs = &irpCatalogs;
+            d.Impact = impact;
             const bool ok = ReadCollection(d, root, id);
             if ((!scanReceipt.empty() || !fileReceipt.empty()) && (d.SharedBudgetIssue || GetTickCount64() - out.StartedTick > DeadlineMs))
                 { out.Issue = d.SharedBudgetIssue ? d.SharedBudgetIssue : L"deadline_exhausted"; return finish(); }
@@ -1784,24 +1790,32 @@ EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifact
         for (auto& pair : artifacts)
         {
             // An unreadable declaration cannot exclude any original in its input families.
-            if (pair.second.Retention == L"uncommitted_requires_policy" && (unreadableDirectApproval || unreadableScopedApproval) &&
+            const bool unknownApproval = (unreadableDirectApproval || unreadableScopedApproval) &&
                 (pair.first.rfind(L"image-references/", 0) == 0 || ApprovalInputPath(pair.first) ||
-                    (unreadableDirectApproval && DirectPath(pair.first)) || (unreadableScopedApproval && ScopeInputPath(pair.first))))
+                    (unreadableDirectApproval && DirectPath(pair.first)) || (unreadableScopedApproval && ScopeInputPath(pair.first)));
+            const bool unknownIrp = unknownIrpReference && pair.first.rfind(L"irp-reference-", 0) == 0;
+            const bool unknownImage = (unknownImageReference && pair.first.rfind(L"image-references/", 0) == 0) ||
+                (unknownSweepInputs && pair.first.rfind(L"image-reads/", 0) == 0) ||
+                (unknownSourceCases && pair.first.rfind(L"image-captures/case-", 0) == 0);
+            // The read directory also holds closure ledgers, including those
+            // for IRP collections. No image declaration takes a ledger as input.
+            if (impact && (unknownApproval || unknownIrp || unknownImage) && !FailureLedger(pair.second.Artifact.Schema))
+                { impact->Uncertain.insert(pair.first); }
+            if (pair.second.Retention == L"uncommitted_requires_policy" && unknownApproval)
                 { pair.second.Retention = L"unresolved_approval_input_protected"; }
             if (pair.second.Retention == L"uncommitted_requires_policy")
             {
                 if (!pair.second.IrpReferrers.empty()) { pair.second.Retention = L"irp_replay_reference_protected"; }
-                else if (unknownIrpReference && pair.first.rfind(L"irp-reference-", 0) == 0)
+                else if (unknownIrp)
                     { pair.second.Retention = L"unresolved_irp_reference_protected"; }
                 else if (!pair.second.ImageReferrers.empty()) { pair.second.Retention = L"uncommitted_image_input_protected"; }
-                else if ((unknownImageReference && pair.first.rfind(L"image-references/", 0) == 0) ||
-                    (unknownSweepInputs && pair.first.rfind(L"image-reads/", 0) == 0) ||
-                    (unknownSourceCases && pair.first.rfind(L"image-captures/case-", 0) == 0))
+                else if (unknownImage)
                     { pair.second.Retention = L"unresolved_image_input_protected"; }
             }
             if (pair.second.JournalReferences != 0 && !observed.count(pair.first))
                 { physicalComplete = false; out.Issue = L"committed_path_missing_from_inventory"; }
         }
+        if (impact && impact->Edges > StoreMaxReferences - references) { impact->Exhausted = true; }
         out.RetiredDeclaredPaths = retiredPaths.size();
         uint64_t missingRetiredPaths = 0;
         for (auto& pair : retiredPaths)
@@ -1982,6 +1996,11 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
     {
         const auto key = LowerAscii(options[i]);
         if (key == L"/artifacts" && !parsed.Artifacts) { parsed.Artifacts = true; }
+        else if (key == L"/impact" && parsed.ImpactCollection.empty() && ++i < options.size())
+        {
+            if (!Id(options[i])) { return false; }
+            parsed.ImpactCollection = options[i];
+        }
         else if (key == L"/retention" && !parsed.Retention) { parsed.Retention = true; }
         else if (key == L"/scan-catalog" && !parsed.ScanCatalog) { parsed.ScanCatalog = true; }
         else if (key == L"/scan-files" && !parsed.ScanFiles) { parsed.ScanFiles = true; }
@@ -2004,14 +2023,136 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
         }
         else { return false; }
     }
+    if (!parsed.ImpactCollection.empty() && (parsed.ScanCatalog || parsed.ScanFiles || parsed.Artifacts || parsed.Retention))
+        { return false; }
     if (parsed.ScanCatalog || parsed.ScanFiles)
     {
         if ((parsed.ScanCatalog && parsed.ScanFiles) || parsed.Artifacts || parsed.Retention || !parsed.ScanReceipt.empty() || !parsed.FileReceipt.empty() ||
             parsed.Limit > (parsed.ScanFiles ? store_files::MaxWindow : store_catalog::MaxWindow) || (parsed.ScanCatalog && parsed.Cursor.size() > 150)) { return false; }
     }
-    else if (parsed.Cursor.size() > 80 || (!parsed.Artifacts && (parsed.Limit || !parsed.Cursor.empty()))) { return false; }
+    else if (parsed.Cursor.size() > 80 || (!parsed.Artifacts && parsed.ImpactCollection.empty() && (parsed.Limit || !parsed.Cursor.empty()))) { return false; }
     *page = std::move(parsed);
     return true;
+}
+
+namespace
+{
+    std::wstring ImpactRowJson(const EvidenceStoreInventory& store, const store_impact::Row& row)
+    {
+        using store_impact::Reason;
+        const auto& file = store.Artifacts[row.Artifact];
+        const bool layered = row.State == Reason::NoParent || row.State == Reason::Internal;
+        std::wstring matched = L"[", mismatched = L"[";
+        for (const auto& parent : row.Parents)
+        {
+            auto& list = parent.second ? matched : mismatched;
+            if (list.size() > 1) { list += L","; }
+            list += N(parent.first);
+        }
+        return L"{\"artifact_row\":" + N(row.Artifact) + L",\"artifact\":" + MemberJson(file.Artifact) +
+            L",\"impact_reason\":" + mcpjson::Quote(store_impact::Names[static_cast<size_t>(row.State)]) +
+            L",\"declaration_depth\":" + (layered ? N(row.Depth) : L"null") +
+            L",\"unknown_referrer_possible\":" + B(row.Uncertain) + L",\"matched_referrer_rows\":" + matched +
+            L"],\"mismatched_referrer_rows\":" + mismatched + L"]}";
+    }
+
+    std::wstring ImpactJson(const EvidenceStoreInventory& store, const store_impact::Declarations& declarations,
+        const EvidenceStorePageOptions& page, bool* ready)
+    {
+        if (ready) { *ready = false; }
+        const auto& id = page.ImpactCollection;
+        const auto prefix = L"{\"schema\":\"kn.evidence_retirement_impact.v1\",\"collection_id\":" + mcpjson::Quote(id) +
+            L",\"catalog_sha256\":" + mcpjson::Quote(store.CatalogSha256) +
+            L",\"artifacts_sha256\":" + mcpjson::Quote(store.ArtifactsSha256) +
+            L",\"inventory_status\":" + mcpjson::Quote(store.Status) +
+            L",\"started_tick\":" + N(store.StartedTick) + L",\"ended_tick\":" + N(store.EndedTick) +
+            L",\"scope\":\"observed_image_and_irp_declarations\",\"retirement_authorized\":false,\"deletion_authorized\":false,"
+            L"\"disk_allocation_established\":false,\"uncommitted_dependents_resolved\":false";
+        const auto fail = [&](const std::wstring& issue)
+        {
+            return prefix + L",\"status\":\"unavailable\",\"issue\":" + mcpjson::Quote(issue) +
+                L",\"impact_totals\":null,\"impact_rows\":[],\"next_impact_cursor\":\"\"}";
+        };
+        if (store.Status != L"verified") { return fail(store.Issue.empty() ? L"incomplete_store" : store.Issue); }
+        if (declarations.Exhausted) { return fail(L"impact_reference_budget_exhausted"); }
+        const auto collection = std::find_if(store.Collections.begin(), store.Collections.end(), [&](const auto& c) { return c.Id == id; });
+        if (collection == store.Collections.end()) { return fail(L"collection_not_found"); }
+        const auto& source = collection->Recovery;
+        if (!source.RetirementSha256.empty() || !source.Closed) { return fail(L"active_closed_collection_required"); }
+
+        store_impact::Graph graph;
+        if (!graph.Build(store, declarations, id) || graph.Rows.size() != source.UniquePaths)
+            { return fail(L"impact_membership_conflict"); }
+        const auto& rows = graph.Rows;
+        size_t offset = 0;
+        if (!page.Cursor.empty())
+        {
+            const auto end = page.Cursor.find(L'.', 5);
+            if (page.Cursor.rfind(L"kni1.", 0) != 0 || end == std::wstring::npos || end > 10)
+                { return fail(L"impact_cursor_mismatch"); }
+            const auto number = page.Cursor.substr(5, end-5);
+            if (!Id(number)) { return fail(L"impact_cursor_mismatch"); }
+            offset = std::stoul(number);
+            if (!offset || offset >= rows.size()) { return fail(L"impact_cursor_mismatch"); }
+        }
+
+        std::array<RetirementCount, static_cast<size_t>(store_impact::Reason::Count)> totals{};
+        static_assert(std::size(store_impact::Names) == static_cast<size_t>(store_impact::Reason::Count));
+        RetirementCount all;
+        ContentHash hash;
+        const auto append = [&](const std::wstring& value)
+        {
+            const auto bytes = mcpjson::WideToUtf8(value);
+            return hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        };
+        if (!append(L"[")) { return fail(L"impact_hash_failed"); }
+        std::wstring batch = L"[";
+        size_t emitted = 0;
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            if (GetTickCount64() - store.StartedTick > DeadlineMs) { return fail(L"impact_deadline_exhausted"); }
+            const auto& row = rows[i];
+            const auto bytes = store.Artifacts[row.Artifact].Artifact.Bytes;
+            totals[static_cast<size_t>(row.State)].Add(bytes);
+            all.Add(bytes);
+            const auto json = ImpactRowJson(store, row);
+            if ((i && !append(L",")) || !append(json)) { return fail(L"impact_hash_failed"); }
+            if (i == offset + emitted && emitted < (page.Limit ? page.Limit : StorePageMaxRows) &&
+                batch.size() + json.size() + 2 <= StoreDetailUnits)
+            {
+                if (emitted) { batch += L","; }
+                batch += json;
+                ++emitted;
+            }
+        }
+        if (!append(L"]")) { return fail(L"impact_hash_failed"); }
+        const auto digest = hash.Finish();
+        if (!Digest(digest)) { return fail(L"impact_hash_failed"); }
+        const auto cursor = [&](size_t index)
+        {
+            const auto number = std::to_wstring(index);
+            const auto seal = Hash(L"kn.retirement_impact_cursor.v1|" + id + L"|" + store.CatalogSha256 + L"|" +
+                store.ArtifactsSha256 + L"|" + digest + L"|" + number);
+            return Digest(seal) ? L"kni1." + number + L"." + seal : std::wstring();
+        };
+        if (offset && page.Cursor != cursor(offset)) { return fail(L"impact_cursor_mismatch"); }
+        const auto remaining = rows.size() - offset - emitted;
+        if (remaining && !emitted) { return fail(L"impact_row_exceeds_budget"); }
+        const auto next = remaining ? cursor(offset+emitted) : std::wstring();
+        if (remaining && next.empty()) { return fail(L"impact_hash_failed"); }
+        std::wstring counts = L"{\"all\":" + RetirementCountJson(all);
+        for (size_t i = 0; i < totals.size(); ++i)
+        {
+            counts += L"," + mcpjson::Quote(store_impact::Names[i]) + L":" + RetirementCountJson(totals[i]);
+        }
+        if (ready) { *ready = !graph.Partial; }
+        return prefix + L",\"status\":" + mcpjson::Quote(graph.Partial ? L"partial" : L"evaluated") +
+            L",\"issue\":" + mcpjson::Quote(graph.Partial ? L"unresolved_declarations" : L"") +
+            L",\"session_sha256\":" + mcpjson::Quote(source.SessionSha256) + L",\"head_sha256\":" + mcpjson::Quote(source.HeadSha256) +
+            L",\"impact_totals\":" + counts + L"},\"impact_rows_sha256\":" + mcpjson::Quote(digest) +
+            L",\"impact_offset\":" + N(offset) + L",\"impact_rows_remaining\":" + N(remaining) +
+            L",\"next_impact_cursor\":" + mcpjson::Quote(next) + L",\"impact_rows\":" + batch + L"]}";
+    }
 }
 
 std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
@@ -2019,6 +2160,12 @@ std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePag
 {
     if (page.ScanFiles) { return store_files::Scan(root, page, ready, observer); }
     if (page.ScanCatalog) { return EvidenceStoreAccess::ScanCatalog(root, page, ready, observer); }
+    if (!page.ImpactCollection.empty())
+    {
+        store_impact::Declarations declarations;
+        const auto snapshot = EvidenceStoreAccess::Inspect(root, {}, {}, false, page.ScanReceipt, page.FileReceipt, observer, &declarations);
+        return ImpactJson(snapshot, declarations, page, ready);
+    }
     const auto inventory = EvidenceStoreAccess::Inspect(root, {}, {}, page.Retention, page.ScanReceipt, page.FileReceipt, observer);
     return EvidenceStoreInventoryJson(inventory, page, ready);
 }

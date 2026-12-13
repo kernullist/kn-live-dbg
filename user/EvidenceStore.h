@@ -96,6 +96,7 @@ struct EvidenceStorePageOptions
     uint64_t Limit = 0;
     std::wstring Cursor;
     bool Retention = false;
+    std::wstring ImpactCollection;
     bool ScanCatalog = false;
     std::wstring ScanReceipt;
     bool ScanFiles = false;

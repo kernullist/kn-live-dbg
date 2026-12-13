@@ -467,6 +467,21 @@ class PublicContentTests(unittest.TestCase):
                 self.assertEqual(denied.returncode, 2)
             self.assertFalse(report.exists())
 
+    def test_store_retirement_impact(self):
+        rows = (dict(schema="kn.evidence_retirement_impact.v1"), dict(impact_rows=[]), dict(impact_totals=None),
+                dict(impact_rows_sha256="0"*64), dict(retirement_authorized=False), dict(impact_rows_remaining="2"),
+                dict(next_impact_cursor=""), dict(impact_reason="external_referrer"), dict(declaration_depth="2"),
+                dict(impact_offset="1"), dict(artifact_row="2"),
+                dict(matched_referrer_rows=["1"]), dict(mismatched_referrer_rows=["4"]),
+                dict(unknown_referrer_possible=True), dict(shared_owner={}, internal_referrers={}))
+        samples = ["partial " + json.dumps({"result": [row]})[:-2] for row in rows]
+        samples.extend(["kni1.123." + "f"*64, "saved kni1.1." + "a"*32])
+        for sample in samples:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(sample=sample, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in AUDIT.inspect("copy.txt", sample.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Page a kn.evidence_retirement_impact.v1 report."))
+
     def test_store_catalog_scan_exports(self):
         samples = [json.dumps(dict(schema="kn.store_catalog_scan.v1")), json.dumps(dict(namespace_sha256="x", namespace_entries="2")),
                    json.dumps(dict(next_scan_cursor="held", scan_receipt="")),

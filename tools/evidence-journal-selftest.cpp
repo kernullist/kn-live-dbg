@@ -1,6 +1,7 @@
 #include "../user/EvidenceJournal.h"
 #include "../user/ImageSweepManifest.h"
 #include "../user/EvidenceStore.h"
+#include "../user/EvidenceStoreImpact.h"
 #include "../user/EvidenceRetention.h"
 #include "../user/AnalystSnapshot.h"
 #include "../user/ContentHash.h"
@@ -21,6 +22,43 @@ namespace
     {
         if (ok) { ++Passed; }
         else { ++Failed; std::cerr << "[journal.selftest] FAIL " << name << '\n'; }
+    }
+    void ImpactTests()
+    {
+        using namespace store_impact;
+        Graph graph;
+        graph.Rows.resize(8);
+        const auto link = [&](size_t parent, size_t input)
+        {
+            graph.Rows[parent].Children.push_back(input);
+            ++graph.Rows[input].Pending;
+        };
+        link(0, 1);
+        link(1, 0);
+        link(1, 2);
+        link(3, 2);
+        link(3, 4);
+        link(4, 5);
+        link(6, 5);
+        link(5, 7);
+        graph.Rows[6].State = Reason::Shared;
+        graph.Resolve();
+        Check(graph.Partial && graph.Rows[0].State == Reason::Cycle && graph.Rows[1].State == Reason::Cycle &&
+            graph.Rows[2].State == Reason::Cycle, "cycle and downstream remain unranked");
+        Check(graph.Rows[3].State == Reason::NoParent && graph.Rows[4].State == Reason::Internal &&
+            graph.Rows[4].Depth == 1, "independent chain keeps its rank");
+        Check(graph.Rows[5].State == Reason::Held && graph.Rows[7].State == Reason::Held,
+            "shared branch dominates a free branch and protects deeper inputs");
+
+        Declarations declarations;
+        const std::map<std::wstring, int> inputs{ {L"input", 0} };
+        declarations.Record(L"first", inputs, 2);
+        declarations.Record(L"first", inputs, 2);
+        declarations.Record(L"second", inputs, 2);
+        declarations.Record(L"first", inputs, 2);
+        Check(declarations.Edges == 2 && !declarations.Exhausted, "one edge per physical referrer and input");
+        declarations.Record(L"third", inputs, 2);
+        Check(declarations.Exhausted && declarations.Edges == 2, "stop at the declaration budget");
     }
     void SourcePriorityTests()
     {
@@ -531,7 +569,8 @@ int wmain(int argc, wchar_t** argv)
         {
             std::vector<std::wstring> flags(argv + 3, argv + argc);
             if (std::none_of(flags.begin(), flags.end(), [](const auto& flag) {
-                return _wcsicmp(flag.c_str(), L"/scan-catalog") == 0 || _wcsicmp(flag.c_str(), L"/scan-files") == 0 || _wcsicmp(flag.c_str(), L"/artifacts") == 0;
+                return _wcsicmp(flag.c_str(), L"/scan-catalog") == 0 || _wcsicmp(flag.c_str(), L"/scan-files") == 0 ||
+                    _wcsicmp(flag.c_str(), L"/impact") == 0 || _wcsicmp(flag.c_str(), L"/artifacts") == 0;
             })) { flags.emplace_back(L"/artifacts"); }
             EvidenceStorePageOptions page;
             if (!ParseEvidenceStorePageOptions(flags, &page)) { return 2; }
@@ -601,6 +640,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc != 2) { return 2; }
         Tests(argv[1]);
         SourcePriorityTests();
+        ImpactTests();
         TypedTests(fs::path(argv[1]) / L"typed-controls");
         std::cout << "[journal.selftest] passed=" << Passed << " failed=" << Failed << '\n';
         return Failed ? 1 : 0;

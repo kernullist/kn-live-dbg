@@ -857,9 +857,36 @@ protected input denies the entire policy. A separate operation can withdraw an
 eligible loose root. The next inventory checks every remaining referrer.
 Legacy IRP declarations can leave the exact dependency unknown. The result
 retains `uncommitted_dependents_resolved:false` across the full store.
-Priority-based GC selection, full dependency-impact analysis, other-family transfer/redaction controls
-and large-store continuation remain required work. All policy/audit/report artifacts
-are private evidence; there is no automatic external upload.
+Priority-based GC selection, dependencies outside the observed formats,
+transfer and redaction controls for other families and large-store continuation
+remain open. All policies, audits and reports stay private.
+
+## Dependencies of one closed collection
+
+On current main, `store /impact` projects what still names a file if one
+active closed collection gives up its membership. It reads the same stopped
+store under the inventory lease. The journal verifier also records declared
+inputs of committed images and approvals. The inventory already supplies
+loose declarations and IRP inputs. This matters when a committed sweep becomes
+a loose file. Its declaration survives retirement.
+
+Each selected path appears once, even if several transactions mention it.
+Rows link to physical files in the full artifact inventory. A matching
+reference uses the declaring format's digest basis. A mismatching reference
+still counts as a reference. The graph follows declarations from a file to
+its inputs, keeping ledgers, other owners, outside referrers and potential
+inputs of unreadable catalogs in that order of precedence. It propagates
+those holds to their inputs before computing the longest remaining chain
+from any row with no incoming declaration. A cycle and everything still
+waiting on it stay unranked. Only mismatches, uncertainty or unresolved
+cycles affecting this selection make a returned graph partial.
+
+The extra declarations share the 262,144 reference budget with the inventory.
+The report is private. It covers the observed image and IRP formats within
+one store and measures bytes by name. It cannot establish relationships in
+other stores or grant authority to retire a collection or delete files.
+See [the offline command](COMMAND_REFERENCE.md#collection-retirement-impact)
+and [the comparison with retired copies](VALIDATION.md#collection-retirement-impact).
 
 ## Private evidence roots
 

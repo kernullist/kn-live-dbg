@@ -906,6 +906,9 @@ inventory, cursor mismatch and a row exceeding the page budget. Exit 2 means
 invalid grammar and exit 3 means offline output failure. The returned
 report grants no deletion authority. See [scope, coordination and bounds](ARCHITECTURE.md#image-store-membership-inventory).
 
+Before retiring a collection, [check which files would still be referenced](#collection-retirement-impact)
+with `store <artifact-root> /impact <collection-id>`.
+
 `KnLiveDbg.exe --offline !kmon retire-collection <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply] [/json]`
 ends an identified closed collection's retention. Save a verified store
 inventory and prepare the private policy with
@@ -1656,6 +1659,43 @@ lists label `providerTypeId` separately from opaque layout IDs and show the inde
 hash and unchecked runtime-invariant status. MCP `symbol.search` adds size
 availability, index hashes and a coverage note; incomplete results set `truncated`.
 See [index scope and limits](ARCHITECTURE.md#live-symbol-and-type-index-broker).
+
+### Collection retirement impact
+
+`KnLiveDbg.exe --offline !kmon store <artifact-root> /impact <collection-id> [/scan-receipt token] [/file-receipt token] [/limit 1..4096] [/cursor token] [/json]`
+
+On current main, stop the writers and select an active closed collection.
+For example, set `$exe` and `$root` to the executable and the private store.
+This PowerShell command inspects collection 7.
+
+```powershell
+& $exe --offline '!kmon' store $root /impact 7 /limit 100 /json
+```
+
+Read the private `kn.evidence_retirement_impact.v1` result before preparing a
+retirement policy. Each row describes a distinct present path. The totals
+count named bytes once per path. A failure ledger, another owner, an outside
+referrer, an unreadable catalog or a chain from a retained file keeps
+`declaration_depth` null. Zero means no observed declaration names this file.
+A positive depth measures the longest chain of internal declarations.
+A sweep can still name a read after retirement, and that read can still
+name a reference file. No depth grants permission to remove a file.
+
+To identify a referrer, fetch `/artifacts` separately. Require matching
+`catalog_sha256` and `artifacts_sha256`. Interpret `artifact_row`,
+`matched_referrer_rows` and `mismatched_referrer_rows` as zero-based positions
+in the complete artifact list, including earlier pages. Preserve both
+receipts if used. Pass a nonempty `next_impact_cursor` to `/cursor` with
+the same selection until empty. The default limit is 4,096 rows. Each page
+rechecks the store and repeats the totals and `impact_rows_sha256` for the
+whole selection. Restart after a mismatch. Keep tokens and output private.
+
+Exit 0 means `evaluated` for the [observed declarations](ARCHITECTURE.md#dependencies-of-one-closed-collection).
+Exit 1 with `partial` preserves rows with uncertainty, a mismatching input
+or a cycle. Check `unknown_referrer_possible` even when a stronger reason
+applies. Exit 1 with `unavailable` withholds rows and totals, including for
+an ineligible collection, a changed receipt, a busy store or an invalid
+cursor. Exit 2 indicates invalid syntax. Exit 3 indicates an output failure.
 
 ### Read platform evidence from a saved ETL
 

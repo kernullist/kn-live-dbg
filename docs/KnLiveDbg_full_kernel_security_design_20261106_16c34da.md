@@ -589,6 +589,10 @@ collection/<id>/
 
 메모리·심벌·경로에는 자격 증명과 개인정보·비공개 게임 코드가 들어갈 수 있다. 로컬 암호화, 주체별 접근권한, 외부 전송 전 최소화·승인, redaction 파생본과 원본의 연결을 설계한다. 자동 공개 업로드나 바이너리·메모리의 기본 외부 전송은 하지 않는다.
 
+현재 main의 [보존 종료 영향 조회](COMMAND_REFERENCE.md#collection-retirement-impact)는 기록이 끝났고 아직 보존 중인 컬렉션 하나를 대상으로 한다. 저장소 기록을 멈춘 뒤 `!kmon store <artifact-root> /impact <collection-id>`로 원본 경로별 소유자와 이미지·승인 기록·IRP의 참조 관계를 확인한다. 같은 원본을 여러 번 기록해도 한 경로로 집계한다. 종료 뒤에도 남는 선언을 따라가며 그 입력까지 보존 대상으로 표시한다.
+
+선언 깊이는 저장소 안에서 확인한 참조 관계를 나타낸다. 실제 삭제 순서나 회수할 디스크 공간은 이 값으로 결정할 수 없다. 원본과 선언이 일치하지 않거나 참조 여부가 불확실하면 관련 행과 함께 `partial`을 반환한다. 검증이 끝나지 않은 저장소에서는 행과 합계를 내보내지 않는다. 조회 결과와 페이지 토큰은 비공개로 관리하고 보존 종료와 삭제는 각각 별도 정책으로 검토한다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.
