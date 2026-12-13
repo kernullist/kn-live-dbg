@@ -7,6 +7,43 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## File operations and faults in shared scheduler windows
+
+On 2026-12-13 KST the Windows x64 development tools repeated the
+[ten disk selections](#disk-requests-across-shared-scheduler-windows)
+on the same public TaskbarLatency ETL. These are observations from
+one trace and can share records. The [file comparison](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows)
+used 10 file table queries and 19 native pages. The
+[regression](../tools/test-scheduler-files.py) independently paired
+file operations from [TDH windows](../tools/etl-hard-fault-oracle.cpp)
+around the disk endpoints. It checked the original field values and
+recomputed both verdicts for each actor's share of each overlap.
+
+All 15 disk reads had an enclosing file read and a hard fault on
+the same issuer. There were 18 disk fragments and 20 comparisons
+of an actor's time in those fragments. The three reads in selection
+2 contributed to eight such comparisons. The fifth selection had no
+contributing reads. The ninth retained its unresolved CPU owner.
+
+| Comparison with the fault | Reads | Ticks summed by actor |
+| --- | ---: | ---: |
+| Disk fields matched and file range agreed | 7 | 120,355 |
+| Disk fields differed and file range was disjoint | 8 | 224,195 |
+
+The file object's reported value differed from the fault's in all
+15 cases. Even an exact range and a matching disk completion left
+contrary file evidence. The 344,550 ticks include simultaneous
+activity on both threads. They cannot be attributed to a single
+request or added to the wall-clock wait.
+
+In a separate replay control, changing the reported file object
+relationships to agree produced one matching file read per span in
+selection 2. Withholding the fault object values left both layers
+unresolved. Restricting the reader to two pages preserved the file
+coverage and left the fault comparison unavailable. These checks
+cover current main. They establish neither persistent file identity
+nor the cause of a wait, and do not cover v0.0.36.
+
 ## Disk requests across shared scheduler windows
 
 On 2026-12-13 KST the Windows x64 development tools ran the

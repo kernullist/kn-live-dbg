@@ -4461,6 +4461,60 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Check file operations and hard faults in shared windows
+
+Use `$reader`, `$trace` and the trusted `$diskAdapter` from the
+[shared disk example](#compare-disk-requests-with-shared-wait-windows).
+The disk package must include `FileOperationRecords.exe`. Select
+`--file-operations` for enclosing operations alone. The example
+uses `--fault-io`, which includes both `--file-operations` and
+`--hard-faults`. Both options require `--phases` and `--disk-requests`.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'file-reads.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--fault-io', '--at-qpc', '6024508055852')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the disk adapter version' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$ops = $report.scheduler_files
+$match = $ops.fault_comparison
+$span = $match.spans[$ops.point.fault_file_spans[0]]
+$pair = $match.pairs[$span.read_pairs[0]]
+$pair.disk_fields | Select-Object fault_record, disk_table_row, fault_disk_object_value, disk_read_fields_match
+$fileRead = $pair.file_reads[0]
+$fileRead | Select-Object file_table_row, file_byte_range, fault_file_object_value, file_read_fields_match
+$ops.contexts[$fileRead.file_context]
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+At this tick both actors have a read in flight. For the left actor,
+fault record 123,971 agrees with disk row 17 on timing, object value
+and transfer size. File read row 6 covers the same 4,096 bytes at
+offset 162,816, but the recorded object value differs from the fault.
+
+The private v9 report uses zero-based indexes for its internal
+references. The SDK rows and original record ordinals start at one.
+Follow the point's `fault_file_spans` to `read_pairs`. Each pair
+retains separate file and disk comparisons. `one_match` and
+`several_matches` count positive candidates. `different` means
+every candidate failed at least one comparison. `incomplete` marks
+unresolved evidence and `no_read` covers overlap without a disk read.
+
+`--file-pages N` allows 1 to 64 native operation queries across
+both actors, default 32. Exhaustion leaves the affected result null.
+If only the combined fault comparison is unavailable, the file
+coverage remains available. Exit 1 indicates partial coverage or
+a replay mismatch. Invalid inputs, conflicting records and output
+collisions return 2. Keep the receipt and report private.
+[Evidence rules](ARCHITECTURE.md#file-operations-and-faults-in-shared-scheduler-windows)
+· [Validation](VALIDATION.md#file-operations-and-faults-in-shared-scheduler-windows)
+
 ### Compare disk requests with shared wait windows
 
 Use the original TaskbarLatency ETL and reader from the

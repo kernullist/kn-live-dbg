@@ -1018,6 +1018,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠지거나 이벤트가 손실된 쌍도 분모에 남긴다. 발행기는 완료 상태와 전송량을 읽은 직후 QPC를 기록한 다음 저널에 출력한다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [실측과 손실 대조군](VALIDATION.md#comparing-two-live-directory-issuers)
 
+두 스레드가 동시에 CPU를 배정받지 못한 구간에서 각 디스크 요청을 감싸는 파일 작업을 대조한다. 파일 및 디스크 작업의 시작·완료와 하드 폴트를 같은 질의에서 읽고, 폴트가 보고한 객체 값과 읽기 크기·범위를 계층별로 비교한다. 같은 바이트 범위를 읽었어도 파일 객체 값은 다를 수 있다. 일치 후보가 여러 개인 경우와 기록이 부족한 경우를 따로 표시한다. 비교 결과로 파일의 영속적인 정체성이나 대기 원인을 확정하지 않는다. [파일 작업 조회](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows) · [원본 기록 검증](VALIDATION.md#file-operations-and-faults-in-shared-scheduler-windows)
+
 저장된 ETL에서 두 스레드의 대기 시간과 디스크 요청이 겹치는 구간을 비교한다. 발행 스레드와 프로세스의 수명, 요청 시작·완료 순번, Microsoft 디스크 표의 행과 시각을 대조한다. 같은 식별값이 다시 쓰이면 앞선 요청의 완료 뒤에 시작한 요청을 따로 센다. 완료를 확인할 수 없으면 해당 비교를 미완료로 남긴다. 동시 요청은 전체 경과 시간에 한 번만 반영하고, 발행 스레드별로 Waiting·Ready·전환 구간을 나눈다. 같은 스레드의 하드 페이지 폴트와 겹친 시간은 별도로 표시한다. 겹친 시간만으로 대기 대상이나 장치 처리 시간을 확정할 수 없다. [명령](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows) · [원본 대조](VALIDATION.md#disk-requests-across-shared-scheduler-windows)
 
 저장된 ETL 한 개에서 두 스레드의 대기 구간과 다음 실행 CPU에 배정된 스레드를 프로세스 수명 기록과 연결한다. 각 스레드의 관측 구간 전체를 감싸는 인접한 프로세스 기록 두 건을 원본 순번과 QPC 양쪽에서 확인한다. PID와 키가 재사용됐거나 경계를 확인할 수 없으면 해당 시간을 미확인으로 남긴다. 추적 시작·종료 때의 상태 기록은 실제 생성·종료 시각과 구분한다. 같은 수명 구간에 속한 스레드가 실행됐어도 대기 원인은 미확정이다. [프로세스 수명 대조](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows) · [검증 범위](VALIDATION.md#process-generations-in-scheduler-windows)

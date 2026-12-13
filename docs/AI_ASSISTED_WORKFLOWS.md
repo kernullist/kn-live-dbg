@@ -516,6 +516,14 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [file reads during shared waits](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows),
+identify the actor, process and thread brackets, disk and file table
+rows, and original operation and fault records. Compare fault fields
+with the disk completion and the enclosing file read separately.
+Retain contrary evidence even when the byte ranges agree. A matching
+read does not identify the waited object or establish why a thread
+was woken.
+
 When comparing [disk requests and scheduler waits](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows),
 report both the elapsed union and the issuer's state. Cite the
 original initiation and completion ordinals, thread binding, disk

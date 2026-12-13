@@ -2998,6 +2998,59 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### File operations and faults in shared scheduler windows
+
+[File evidence](../tools/scheduler_file_reader.py) reuses the
+[disk selection](#disk-requests-across-shared-scheduler-windows)
+for each contributing thread generation. For a nonempty selection,
+a separate SDK query must return the same disk rows, operations and
+times. The enclosing reads, writes and flushes must agree with the
+source hash, count, clock and PID/TID filter. A file row can enclose
+several disk requests. Multiple enclosing file rows stay visible.
+An SDK row or endpoint already assigned to another file operation
+cannot be assigned again.
+
+Native selectors retrieve both endpoints of both operations.
+[Endpoint checks](../tools/etl_file_operations.py) require a strict
+nesting order by ordinal, compatible timestamps inside the thread
+bracket, the same issuer and logger, and consistent packet histories
+within each layer. Transfer sizes, flags, offsets and completion
+status must agree with the file table. The equality labels for
+packets and file objects have meaning within one query only.
+Repeated original records must retain their source fields and
+the presence of reported values even when local labels change.
+
+[Window accounting](../tools/scheduler_files.py) counts active disk
+requests with file context for each actor and fragment. Each tick
+goes to one of three categories according to whether all, some or
+none of the actor's active requests have enclosing records. Query
+ranges may include time between windows. Only the guarded fragments
+contribute to elapsed time.
+
+For a selected hard fault and disk read that overlap on the same
+actor, the operation reader retrieves the fault and all relevant
+endpoints together. Each [field comparison](../tools/etl_fault_io.py)
+uses the complete operations. The disk side checks containment in the
+fault, reported file object values and positive transfer size. The
+file side checks containment, reported object values, synchronous
+paging flags, successful completion and equality of the returned
+range with the fault read. These are separate tests. Disk and file
+rows can give different answers. Intervals for a pair use the
+original times. Totals use the guarded disk and fault intersections.
+
+Each actor gets one verdict per layer per intersection. Multiple
+positive candidates remain ambiguous. Missing comparison fields
+can leave a single apparent match unresolved. The report retains
+supporting and contrary spans, unknowns and the next observation
+needed. No comparison establishes persistent file identity or a
+causal wait.
+
+Each SDK query allows 128 requests, 128 file rows and 128 links.
+Native pages contain up to 128 selected ordinals each. A report
+admits up to 4,096 read combinations and limits fragment links
+and fault references to 65,536 each.
+[Command](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows)
+
 ### Disk requests across shared scheduler windows
 
 The [disk reader](../tools/scheduler_disk_reader.py) takes the source

@@ -178,10 +178,20 @@ def main():
                    help="compare observed disk request lifetimes with --phases, including --process-generations")
     p.add_argument("--disk-limit", action=Once, type=int,
                    help="maximum disk SDK queries across selected thread generations (1 to 32, default 8)")
+    p.add_argument("--file-operations", action="store_true",
+                   help="compare enclosing file operations with --disk-requests on both selected threads")
+    p.add_argument("--fault-io", action="store_true",
+                   help="compare read fields with --disk-requests, including --file-operations and --hard-faults")
+    p.add_argument("--file-pages", action=Once, type=int,
+                   help="maximum original operation pages for --file-operations and --fault-io (1 to 64, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.fault_io:
+        args.hard_faults = args.file_operations = True
+    check(not args.file_operations or args.disk_requests, "file operations require --disk-requests")
+    check(args.file_pages is None or (args.file_operations and 1 <= args.file_pages <= 64), "invalid file page limit")
     if args.disk_requests:
         args.process_generations = True
     check(args.disk_limit is None or (args.disk_requests and 1 <= args.disk_limit <= 32), "invalid disk query limit")
@@ -248,7 +258,11 @@ def main():
         if args.disk_requests:
             import etl_traceprocessor
             files.parents(stack, private, parents)
-            disk = etl_traceprocessor.admit(args.disk_requests, private, files, stack, parents, disk=True)
+            disk = etl_traceprocessor.admit(args.disk_requests, private, files, stack, parents, disk=True,
+                                            file_records=args.file_operations)
+            if args.file_operations:
+                file_reader = disk[3], disk[2].pop("file_record_reader_sha256")
+                disk = disk[:3]
             disk_source = {}
         etl_pin = args.etl_sha256.lower()
         views = [
@@ -322,6 +336,12 @@ def main():
                                                   args.disk_limit or 8)
                 report.update(schema="kn.scheduler_wait_overlap.v8", scheduler_disk=requests)
                 partial |= requests["status"] == "partial"
+            if args.file_operations:
+                import scheduler_files
+                operations = scheduler_files.measure(report, disk, file_reader, etl, private, files,
+                                                     args.fault_io, args.file_pages or 32)
+                report.update(schema="kn.scheduler_wait_overlap.v9", scheduler_files=operations)
+                partial |= operations["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -349,6 +369,12 @@ def main():
             if args.disk_requests:
                 count = len(requests["fragments"]) if requests["totals"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v8", disk_fragments=count)
+            if args.file_operations:
+                count = len(operations["contexts"]) if operations["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v9", file_contexts=count)
+                if args.fault_io:
+                    matches = operations["fault_comparison"]
+                    receipt["fault_disk_pairs"] = len(matches["pairs"]) if matches is not None else None
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]
