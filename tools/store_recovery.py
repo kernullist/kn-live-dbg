@@ -109,7 +109,7 @@ class Reader:
                   chains["local_input_links"] == chains["chain_links"], "restored_chain_failure")
             return number(chains["chain_links"], MAX_REFERENCES)
 
-    def inventory(self, root, source, page_size):
+    def inventory(self, root, source, page_size, *, budget_peer=False):
         # Verify the entire serialized artifact table, including ownership,
         # without retaining the potentially large arrays of reverse links.
         header, cursor, rows = None, "", {}
@@ -129,8 +129,11 @@ class Reader:
                 if source:
                     check(source["artifact_count"] == str(total) and
                           all(page[k] == source[k] for k in ("artifacts_sha256", "catalog_sha256")), "source_changed")
-                check(page["open_collections"] == page["retired_collections"] == page["unresolved_collections"] == "0"
-                      and page["closed_collections"] == page["collections_observed"] == str(len(page["collections"])),
+                retired = number(page["retired_collections"], MAX_COLLECTIONS) if budget_peer else 0
+                count = len(page["collections"])
+                check(page["open_collections"] == page["unresolved_collections"] == "0" and
+                      page["retired_collections"] == str(retired) and retired <= count and
+                      page["closed_collections"] == str(count - retired) and page["collections_observed"] == str(count),
                       "inactive_or_open_collection")
                 header = page
             check(all(page[k] == header[k] for k in ("catalog_sha256", "artifacts_sha256", "collections", "artifact_rows_total"))
@@ -152,7 +155,15 @@ class Reader:
         table.update(b"]")
         check(table.hexdigest() == header["artifacts_sha256"], "inventory_digest_mismatch")
         if self.retention_files:
-            header["stable_retention"] = summarize(self, root, header, rows)
+            active = header
+            if budget_peer and retired:
+                # Retirement removes ownership. Keep retired rows in the pinned
+                # catalog, but exclude them from the active closure checks.
+                entries = [row for row in header["collections"] if row["status"] != "retired"]
+                check(str(len(entries)) == header["closed_collections"], "retirement_count_changed")
+                inactive = number(header["unattributed_files"], MAX_PATHS) + number(header["retired_only_files"], MAX_PATHS)
+                active = dict(header, collections=entries, unattributed_files=str(inactive))
+            header["stable_retention"] = summarize(self, root, active, rows)
         return header, rows
 
 

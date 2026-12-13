@@ -9,6 +9,7 @@ import sys
 import uuid
 
 import case_archive_group as group
+from case_budget_pool import CaseBudgetPool
 from case_image_inputs import MAX_IMAGES, ImageSources, members
 from case_image_journal import ImageJournals, exact_names
 from case_inventory_pack import (BOM, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries, magic_for,
@@ -261,6 +262,8 @@ def install(reader, files, stream, folder, inventory, acl_only, journals):
         journals.install(reader, files, stream, stage, not acl_only)
         expected = verify_root(reader, files, stage, inventory, not acl_only, journals)
         check(expected[:2] == (snapshot, policy["policy_sha256"]), "case_stage_changed")
+        if journals.retention:
+            journals.retention.confirm()
     publish(files, stage, folder, policy["root_identity"])
     return expected
 
@@ -314,9 +317,11 @@ def run(args):
             inventory = group.open_package(reader, stream, args.debugger_sha256, efs, args.input_number)
             journals = ImageJournals(inventory)
             if args.retention:
-                journals.retention = CaseRetention(reader, stream, inventory, journals, args.max_routine_bytes)
+                pool = CaseBudgetPool(reader, files, stack, args, archive) if args.budget_store else None
+                journals.retention = CaseRetention(reader, stream, inventory, journals, args.max_routine_bytes, pool)
             report = recover(reader, files, stack, stream, args, archive, policy, inventory, journals)
             if journals.retention:
+                journals.retention.confirm()
                 report.update(case_retention=journals.retention.summary, **journals.retention.binding,
                               case_retention_verified=report["case_pack_state"] in ("restored", "verified"))
             verify_pending_file(files, stream, policy)
@@ -333,7 +338,7 @@ def main(argv=None):
     parser.add_argument("--debugger", required=True, help="installed offline KnLiveDbg executable")
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of this reader")
     parser.add_argument("--archive", required=True, help="file ending in .kncasepack under a private store")
-    parser.set_defaults(retention=False, max_routine_bytes=None)
+    parser.set_defaults(retention=False, max_routine_bytes=None, budget_store=[])
     commands = parser.add_subparsers(dest="command", required=True)
     pack = commands.add_parser("pack", allow_abbrev=False, help="capture pinned snapshots, recipes and acquisition reports")
     pack.add_argument("--snapshot", action="append", default=[], nargs=3, metavar=("CASES", "INDEX", "SHA256"),
@@ -356,6 +361,8 @@ def main(argv=None):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text)
         command.add_argument("--archive-sha256", required=True, help="previously retained pack digest")
         command.add_argument("--input-number", type=int, help="recover just this one-based input of a combined package")
+        command.add_argument("--budget-store", action="append", default=[], metavar="ROOT",
+                             help="include one stopped store in the routine allowance, up to three in order")
         if name == "assess-retention":
             command.set_defaults(retention=True)
             continue
@@ -373,9 +380,13 @@ def main(argv=None):
         if name == "restore":
             command.add_argument("--copy-bytes", type=int, help="limit newly written payload bytes on a planned retry")
     args = parser.parse_args(argv)
+    if len(args.budget_store) > 3:
+        parser.error("--budget-store accepts at most three stopped stores")
     if args.max_routine_bytes is not None:
-        if not 0 <= args.max_routine_bytes <= MAX_BYTES:
-            parser.error("--max-routine-bytes requires a limit from 0 through 8589934592")
+        maximum = MAX_BYTES * (1 + len(args.budget_store))
+        if not 0 <= args.max_routine_bytes <= maximum:
+            parser.error(f"--max-routine-bytes requires a limit from 0 through {maximum}")
+    if args.max_routine_bytes is not None or args.budget_store:
         args.retention = True
     if args.command == "pack":
         if not (args.snapshot or args.recipe or args.acquisition):

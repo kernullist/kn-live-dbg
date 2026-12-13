@@ -6623,6 +6623,34 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Shared case restore allowance
+
+On current main, 2026-12-14 KST, the
+[stopped-store trial](../tools/test-case-budget-pool.py) used private
+Windows fixtures and an EFS case archive. Two successful and two failed
+acquisitions shared a reference. Original report and claim lengths gave
+an independent routine charge. The older native reader confirmed each
+store's total. Retiring one repeated observation in the third store
+deleted no file and left only the repeated failure report charge there.
+
+* The destination and three peers together fit at the exact byte limit.
+  One byte less stopped both planning and one-step recovery before any
+  stage appeared. Duplicate peers and intersections with the destination,
+  plan or archive were refused.
+* After 257 bytes, changing the order or membership of the list or
+  shifting one active closure time by 100 ns blocked reuse. A missing
+  coordinator stayed missing. Inspection with the original inputs saw
+  the same prefix. The retry reused it.
+* The test paused the real publisher on both sides of the rename. Each
+  native check on every peer reported `store_busy` at both pauses.
+  After verification the peer files and times matched the pre-plan
+  observations. A fresh verification below the shared limit failed.
+
+These [commands](COMMAND_REFERENCE.md#share-a-case-restore-allowance-with-existing-stores)
+require stopped writers. The tests cover the named fixtures and cooperating
+local readers. They do not measure free space, reserve future capacity,
+exercise a running driver or establish crash durability.
+
 ## Inspecting interrupted case restores
 
 On 2026-12-14 KST the [inspection trial](../tools/test-case-inspect-restore.py)

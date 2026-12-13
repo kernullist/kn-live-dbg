@@ -524,7 +524,8 @@ class PublicContentTests(unittest.TestCase):
         fragments = [json.dumps(dict(schema="kn.case_inventory_" + kind + version))[:-1]
                      for kind in ("pack", "transfer") for version in (".v1", ".v2", ".v3", ".v4")]
         fragments.extend(json.dumps(dict(schema=schema))[:-1] for schema in (
-            "kn.case_inventory_restore_plan.v1", "kn.case_inventory_restore_plan.v2", "kn.case_restore_retention.v1"))
+            "kn.case_inventory_restore_plan.v1", "kn.case_inventory_restore_plan.v2",
+            "kn.case_inventory_restore_plan.v3", "kn.case_restore_retention.v1", "kn.case_restore_retention.v2"))
         fragments.extend(json.dumps({field: None})[1:-1] for field in AUDIT.CASE_PACK_FIELDS)
         for fragment in fragments:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

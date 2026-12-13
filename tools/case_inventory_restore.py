@@ -44,7 +44,8 @@ class RestorePlan:
                           case_restore_path_sha256=target_digest(files, self.path),
                           case_restore_target_sha256=target_digest(files, target))
         if retention:
-            self.scope.update(schema="kn.case_inventory_restore_plan.v2", **retention.binding)
+            schema = "kn.case_inventory_restore_plan.v3" if retention.pool else "kn.case_inventory_restore_plan.v2"
+            self.scope.update(schema=schema, **retention.binding)
         if args.input_number is not None:
             self.scope["case_selected_input_number"] = args.input_number
         if args.command == "plan-restore":
@@ -61,6 +62,8 @@ class RestorePlan:
                 self.pin = sha(data)
 
                 def write(stream):
+                    if retention:
+                        retention.confirm()
                     check(stream.write(data) == len(data), "case_plan_write")
                     self.confirm()
                     check(not present(target), "destination_exists")
@@ -343,6 +346,8 @@ def planned_restore(reader, files, stack, stream, args, target, inventory, journ
     staged, published = present(plan.stage), present(target)
     check(staged != published, "ambiguous_case_restore" if staged else "case_restore_missing")
     if staged:
+        if journals.retention and journals.retention.pool:
+            journals.retention.pool.separate(plan.stage)
         with files.hold(plan.stage, directory=True):
             policy = plan.check_stage(plan.stage, plan.stage_pin)
             seen = copy.inspect(journals, bool(inventory.origins))
@@ -374,6 +379,8 @@ def planned_restore(reader, files, stack, stream, args, target, inventory, journ
             expected = verify(reader, files, plan.stage, inventory, plan.efs, journals)
             check(expected[:2] == (snapshot, plan.stage_pin), "case_stage_changed")
             plan.confirm()
+            if journals.retention:
+                journals.retention.confirm()
         publish(files, plan.stage, target, policy["root_identity"])
 
     # A retry after a lost reply can verify the same directory, but cannot

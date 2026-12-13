@@ -390,6 +390,9 @@ input with its original numbering.
 The [case restore budget](COMMAND_REFERENCE.md#limit-routine-bytes-during-case-recovery)
 can refuse a restore above the routine allowance. Forecast and native
 counts must agree before publication when this option is enabled.
+On current main, callers can [share this allowance](COMMAND_REFERENCE.md#share-a-case-restore-allowance-with-existing-stores)
+with up to three stopped stores. A pinned plan checks their inventories
+in order on every retry. The check reserves no space between calls.
 Other companion records, live publication and automatic retirement of
 archive files remain open.
 

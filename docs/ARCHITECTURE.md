@@ -1212,11 +1212,11 @@ on disk.
 The [assessment](COMMAND_REFERENCE.md#limit-routine-bytes-during-case-recovery)
 checks the archive digest, framing and member bytes. It forecasts
 charges without running a restore or asserting successful native replay.
-The optional ceiling applies to the `routine_only` class in one
+By default the ceiling applies to the `routine_only` class in one
 destination. It cannot authorize deletion or change retention policy
 for the source, archive or other stores.
 
-A plan with retention enabled uses `kn.case_inventory_restore_plan.v2`.
+With retention enabled and no peers, a plan uses `kn.case_inventory_restore_plan.v2`.
 It binds the ceiling, if any, and the SHA-256 of the compact UTF-8
 `case_retention` object. The totals, per-collection heads, priorities,
 keeper IDs and routine charges must survive every retry. File times
@@ -1227,8 +1227,43 @@ groups and failure ledger totals with this projection. It checks the
 native closure file times against the corresponding terminal segments.
 The separate inventory check covers legacy names, hashes and closure.
 A disagreement stops publication. An existing stage remains available
-for inspection. Omitting both retention options retains the original
+for inspection. Omitting all retention options retains the original
 v1 plan and report behavior.
+
+### Case recovery across stopped stores
+
+The [case budget reader](../tools/case_budget_pool.py) accepts an ordered
+list of existing stores from [the caller](COMMAND_REFERENCE.md#share-a-case-restore-allowance-with-existing-stores).
+The destination remains a separate store. Each participant keeps its own
+first observations and shared path accounting. A collection that has
+finished retirement stays in the catalog. Its former originals contribute
+only through surviving active owners. Recovery of a store from source
+journals still refuses retired sources.
+
+The helper pins the existing coordinator name before the native reader
+takes its exclusive lock. It reads all artifact pages, checks the serialized
+catalog and artifact digests, and recomputes the priority totals from
+owners and paths. It checks the terminal segment bytes and last-write
+time of each active closure. After the native read it takes an exclusive
+handle to the same coordinator. All peers remain locked through destination
+publication and verification. A busy store stops the request.
+
+A temporary comparison covers the local trees on both sides of the
+handoff, before publication and before returning success. It covers
+directory identities, file identities, lengths, last-write times and
+content hashes. The coordinator itself must remain an empty single-link
+file. Each walk permits up to 65,536 entries, eight levels below the
+root and 16 GiB of file data. This comparison includes files outside
+the routine allowance. Writers outside the native coordination protocol
+must also be stopped.
+
+For each peer, `case_store_retention_sha256` binds directory identity,
+the local privacy policy digest when present, the catalog and artifact
+digests and the checked active retention summary. The ordered digests
+and charges enter `kn.case_restore_retention.v2`. A
+`kn.case_inventory_restore_plan.v3` binds that summary digest and the
+optional shared limit. A retry rechecks all participants. Without peers
+the previous summary and plan formats still apply.
 
 ### Planned case archive restore
 

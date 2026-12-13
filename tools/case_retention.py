@@ -66,7 +66,8 @@ def classifications(reader, stream, inventory):
 
 
 class CaseRetention:
-    def __init__(self, reader, stream, inventory, journals, limit):
+    def __init__(self, reader, stream, inventory, journals, limit, pool=None):
+        self.pool = pool
         classes, self.copies = classifications(reader, stream, inventory)
         paths, sizes, routine, exclusive = Counter(), Counter(), Counter(), Counter()
         ledgers = set(journals.ledgers.values())
@@ -103,8 +104,17 @@ class CaseRetention:
                             retention_failure_ledgers=total("ledger"), case_legacy_cases=total("legacy_case"),
                             case_legacy_ledgers=total("legacy_ledger"), case_retention_paths=sum(paths.values()),
                             case_retention_named_bytes=sum(sizes.values()), case_routine_bytes=sizes["routine_only"])
+        charged = sizes["routine_only"]
+        if pool:
+            charged += sum(peer["case_routine_bytes"] for peer in pool.peers)
+            self.summary.update(schema="kn.case_restore_retention.v2", case_budget_stores=pool.peers,
+                                case_pool_routine_bytes=charged)
         self.binding = dict(case_retention_sha256=sha(compact(self.summary)), case_max_routine_bytes=limit)
-        check(limit is None or sizes["routine_only"] <= limit, "case_routine_budget_exceeded")
+        check(limit is None or charged <= limit, "case_routine_budget_exceeded")
+
+    def confirm(self):
+        if self.pool:
+            self.pool.confirm()
 
     def verify(self, catalog):
         # Reader.inventory has already checked the native class totals

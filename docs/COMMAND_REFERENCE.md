@@ -1863,7 +1863,8 @@ python -B $tool @common restore @selection --plan $record --plan-sha256 $planPin
 python -B $tool @common verify @selection
 ```
 
-* `--max-routine-bytes` accepts 0 through 8,589,934,592, inclusive.
+* For one destination, `--max-routine-bytes` accepts 0 through
+  8,589,934,592, inclusive.
   It includes `--retention`. With a zero allowance, all protected
   originals and ledgers can still be restored if no routine bytes are
   required. An excess returns `case_routine_budget_exceeded` before
@@ -1881,6 +1882,62 @@ python -B $tool @common verify @selection
 
 [Accounting rules](ARCHITECTURE.md#case-restore-retention-budget) ·
 [Recovery tests](VALIDATION.md#case-restore-retention-checks)
+
+### Share a case restore allowance with existing stores
+
+On current main, add `--budget-store ROOT` once for each of one to three
+existing evidence stores. Use [the archive setup](#archive-and-restore-case-inventories).
+Stop writers in all participating stores. Each must be a distinct local
+directory with an existing `store.knstorelock`, a complete inventory and
+no open or unresolved collection. Keep the archive and plan roots and the
+restore destination outside every participant. The helper also checks
+access to the complete directory trees. Keep these reports private.
+
+Set `$first` and `$second` to the stores that must share this allowance.
+Use these same paths in the same order for the whole job.
+
+```powershell
+$peers = @('--budget-store', $first, '--budget-store', $second)
+python -B $tool @common assess-retention --archive-sha256 $packPin @peers
+```
+
+Under `case_retention`, check the new copy's `case_routine_bytes`,
+the ordered `case_budget_stores` entries and `case_pool_routine_bytes`.
+The last figure adds the new charge and the active routine bytes in
+all listed stores. Identical content in different stores counts in each.
+A shared file within one store counts once at its strongest active
+priority. Closure ledgers and paths with no active owner do not consume
+this allowance. The assessment neither retires a collection nor deletes
+a file.
+
+This example sets a combined limit of 1 MiB. Use new plan and destination
+names and run each command separately. After `restore_planned`, retain
+`case_restore_plan_sha256` independently as `$planPin`.
+
+```powershell
+$record = Join-Path (Split-Path -Parent $archive) 'shared.kncaseplan'
+$job = @('--archive-sha256', $packPin, '--to', $copy, '--max-routine-bytes', 1048576) + $peers
+python -B $tool @common plan-restore @job --plan $record
+python -B $tool @common inspect-restore @job --plan $record --plan-sha256 $planPin
+python -B $tool @common restore @job --plan $record --plan-sha256 $planPin
+python -B $tool @common verify @job
+```
+
+* With peers, the upper bound for `--max-routine-bytes` is 8 GiB times
+  the number of stores including the destination. A one-step restore
+  uses the same limit. Omit the ceiling to check the combined figures
+  without enforcing a target.
+* The [plan](#restart-a-case-archive-restore) also binds the participating
+  inventories. If a peer changes or goes offline, keep the stage and
+  the plan for inspection. Do not drop a peer to continue. A standalone
+  `verify` recomputes the current amounts. Use `inspect-restore` with the
+  pinned plan to check the original participants after publication.
+* Check `status` separately for partial inventories. Successful verification
+  covers the named stores at that time. It reserves no space between
+  calls and cannot account for a store you left out.
+
+[Budget checks](ARCHITECTURE.md#case-recovery-across-stopped-stores) ·
+[Windows tests](VALIDATION.md#shared-case-restore-allowance)
 
 ### Restart a case archive restore
 
