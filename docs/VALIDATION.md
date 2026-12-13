@@ -7547,6 +7547,41 @@ current `main`. They do not establish recovery from media failure or
 power loss, persistent exclusion of writers, or coverage of other
 evidence formats.
 
+## Direct image replay during store recovery
+
+On 2026-12-14 the [direct image recovery test](../tools/test-store-capture-recovery.py)
+ran on Windows with the development x64 Release reader. These results
+describe current `main`. Use `--exe` and `--previous-cli` for the current
+and prior offline readers, `--producer` for the journal test executable,
+`--images` for the synthetic direct recipe fixtures and `--fixtures` for
+a disposable parent directory.
+
+One trial split a managed v3 recipe and its reference between two stores.
+A third held an unrelated closed journal. Local replay failed at the
+source. The [rehearsal](COMMAND_REFERENCE.md#rehearse-recovery-across-stores)
+and installation both reproduced the original result with empty collection
+lists for both files. A missing or changed reference prevented recovery.
+A separate journal closed successfully with a changed saved assessment.
+Journal recovery alone passed. Selecting that capture failed replay and
+left no preparation checkpoint or installed directory.
+
+Two closed collections, 2 and 10, shared one reference. A third store
+supplied a bare v1 recipe. Only the reference listed both collections.
+The bare capture retained an empty list and no recorded assessment.
+One v2 publication reproduced a budget limit with zero compared bytes.
+The test checked each replay digest against native stdout from the prior
+reader and checked the claims against the retained reads and reference.
+
+The copy paused after 17 bytes of a capture. A resumed child exited
+after writing the retention checkpoint and before returning a reply.
+With sources present the test recovered the reply, checked protected
+bytes and compared closure times against the final segment files.
+After the test removed its temporary source trees, publication and
+repeated verification succeeded. Reordered or missing selections, a
+wrong checkpoint digest, a changed capture and a changed reference
+each prevented verification. These checks cover stopped local fixtures.
+They establish neither collector identity nor recovery after power loss.
+
 ## Cross-store recovery
 
 On 2026-12-14 the [recovery test](../tools/test-store-recovery.py)

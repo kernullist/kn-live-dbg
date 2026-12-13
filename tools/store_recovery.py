@@ -11,13 +11,14 @@ import subprocess
 import sys
 import time
 
+import direct_image_replay as direct
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from retained_corpus import CHUNK
 from saved_etl_comparison import digest, local_path, write_result
 from store_retention import (MAX_BYTES, MAX_COLLECTIONS, MAX_JSON, MAX_PATHS, check_history,
                              checked_sources, stable_page, summarize)
-from windows_private_archive import encrypted, held, native_result, replay_directory, verified_protection
+from windows_private_archive import encrypted, held, native_result, replay_directory, verified_protection, verify_single_stream
 
 
 MAX_SEGMENTS = 8192
@@ -25,6 +26,7 @@ MAX_REFERENCES = 262144
 INDEX_KEYS = ("session_sha256", "head_sha256", "committed_segments", "member_references", "unique_paths",
               "logical_bytes", "unique_content_bytes")
 REPLAYS = {".knirp": ("replay-irp", "kn.irp_replay.v1"),
+           ".kncapture": ("replay-image", direct.REPLAY),
            ".knslice": ("replay-image", "kn.image_slice_replay.v1"),
            ".knsweep": ("replay-image", "kn.image_sweep_replay.v1")}
 
@@ -314,12 +316,50 @@ class Restore:
             result["recovered_retention"] = header["stable_retention"]
         return result
 
+    def direct_inputs(self, stack, source, member, members):
+        size = number(member["bytes"], direct.MAX_CAPTURE)
+        check(size > 0 and os.fstat(source.fileno()).st_size == size, "replay_member_changed")
+        verify_single_stream(self.files, source, size)
+        data = source.read(size + 1)
+        check(len(data) == size and sha(data) == member["sha256"], "replay_member_changed")
+        document = decode(data)
+        schema, recipe, reference = direct.identity(document)
+        path = "image-references/" + reference + ".knblob"
+        check(schema == member["schema"] and path in members, "replay_reference_unavailable")
+        blob = members[path][0]
+        length = number(blob["bytes"], direct.MAX_REFERENCE)
+        check(length > 0 and blob["sha256"] == reference and blob["schema"] == "raw.bytes",
+              "replay_reference_mismatch")
+        stream = stack.enter_context(held(self.files, self.root / path))
+        verify_single_stream(self.files, stream, length)
+        check(file_hash(stream) == reference, "replay_reference_mismatch")
+        return document, recipe, reference, path
+
+    def direct_record(self, report, name, document, recipe, reference, path):
+        issue = "selected_replay_mismatch"
+        direct.check_original(report, document["schema"], recipe, reference, issue)
+        original = report["original_claim_replay"]
+        if document["schema"] == direct.PUBLICATION:
+            check(document["publication_sha256"] == original["publication_sha256"] and
+                  compact(document["payload"]["recorded_claim"]) == compact(report["claim_assessment"]), issue)
+        # A loose capture may resolve to a blob used by other collections.
+        # Only verified journal transactions establish membership of each path.
+        return dict(recovered_recipe_sha256=recipe, recovered_reference_sha256=reference,
+                    recovered_publication_sha256=original["publication_sha256"] or None,
+                    recovered_assessment_sha256=original["recorded_assessment_sha256"] or None,
+                    recovered_capture_collections=sorted(self.owners.get(name, ()), key=int),
+                    recovered_reference_collections=sorted(self.owners.get(path, ()), key=int))
+
     def replay(self, name, members):
         check(name in members and Path(name).suffix in REPLAYS, "unsupported_replay_selection")
         command, schema = REPLAYS[Path(name).suffix]
         member = members[name][0]
-        with held(self.files, self.root / name) as source:
-            check(file_hash(source) == member["sha256"], "replay_member_changed")
+        with ExitStack() as stack:
+            source = stack.enter_context(held(self.files, self.root / name))
+            if schema == direct.REPLAY:
+                inputs = self.direct_inputs(stack, source, member, members)
+            else:
+                check(file_hash(source) == member["sha256"], "replay_member_changed")
             result = native_result(self.reader.program, command, self.root / name, timeout=self.reader.budget())
             report = decode(result.stdout)
             check(result.returncode == 0 and report["schema"] == schema and report["status"] == "replayed" and
@@ -332,6 +372,8 @@ class Restore:
                 check(report["summary_matched"] is True and report["reference_status"] == "verified",
                       "irp_reference_not_reproduced")
                 record.update(qualified_observation_reproduced=report["qualified_observation_reproduced"])
+            elif schema == direct.REPLAY:
+                record.update(self.direct_record(report, name, *inputs))
             else:
                 check(report["mode"] == "original_policy" and report["proof"] is not None, "image_proof_unavailable")
                 if Path(name).suffix == ".knsweep":
@@ -437,7 +479,7 @@ def cli(parser, argv, schema, operation):
         return 2
     parser.add_argument("--debugger", required=True, help="installed offline KnLiveDbg executable")
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of the executable")
-    parser.add_argument("--replay", action="append", default=[], help="exact inventory path to a .knirp, .knsweep or .knslice")
+    parser.add_argument("--replay", action="append", default=[], help="exact inventory path to a .knirp, .kncapture, .knsweep or .knslice")
     parser.add_argument("--page-size", type=int, default=4096, help="artifact rows per native query, 1 to 4096")
     parser.add_argument("--retention", action="store_true",
                         help="bind source and recovered collection write times, priorities and protected bytes")

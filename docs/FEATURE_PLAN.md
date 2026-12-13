@@ -341,7 +341,10 @@ identifies incomplete branches. The [path report](COMMAND_REFERENCE.md#check-sha
 checks whether each relative path has a file satisfying all recognized
 inputs and active journal requirements. A [recovery rehearsal](COMMAND_REFERENCE.md#rehearse-recovery-across-stores)
 rebuilds compatible closed journals together, rechecks global ownership
-and replays selected IRP captures, slices and sweeps in private storage.
+and replays selected IRP captures, direct images, slices and sweeps in
+private storage. [Direct image trials](VALIDATION.md#direct-image-replay-during-store-recovery)
+check the original assessment and distinguish journal membership of the
+capture from that of its shared reference.
 The [installer](COMMAND_REFERENCE.md#install-and-verify-a-recovered-store)
 can keep that combined store under a new private root and recheck
 the installed copy without its sources. A [publication checkpoint](COMMAND_REFERENCE.md#resume-a-prepared-store-installation)

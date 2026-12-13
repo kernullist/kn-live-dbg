@@ -30,7 +30,7 @@ def originals(roots):
     for number, root in enumerate(roots):
         for path in root.rglob("*"):
             name = path.relative_to(root).as_posix()
-            if not path.is_file() or name == "store.knstorelock" or name.startswith("collections/"):
+            if not path.is_file() or name in ("store.knstorelock", "store.knprivacy") or name.startswith("collections/"):
                 continue
             data = path.read_bytes()
             assert names.setdefault(name, data) == data

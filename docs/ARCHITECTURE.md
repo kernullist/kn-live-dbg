@@ -1343,6 +1343,21 @@ files once per name. An empty peer lets the chain reader check that
 everything now resolves locally. The workspace audit and any selected
 native replays run before cleanup.
 
+For a selected direct image, the reader holds both the managed
+`.kncapture` and the `.knblob` addressed by its recipe through native
+replay. It verifies both files against the recovered inventory and
+checks the [original-policy result](../tools/direct_image_replay.py)
+against the recipe and reference digests. A publication must reproduce
+its recorded assessment. A bare recipe has no recorded assessment.
+The capture file digest covers its physical bytes, including any wrapper.
+
+Collection IDs come from the verified transactions for each path.
+A reference shared by two collections gives neither collection ownership
+of a loose capture. The installer repeats these checks from the verified
+inventory. Its snapshot binds the ordered results, including both lists
+of collection IDs. A plan or checkpoint carries the selected paths in
+order. It cannot substitute a replay result for the next verification.
+
 The reader allows 8 GiB of copied original data, 1,024 collections,
 65,536 observed paths, 262,144 journal references and 8,192 segments
 per collection. The native readers retain their own limits. A shared

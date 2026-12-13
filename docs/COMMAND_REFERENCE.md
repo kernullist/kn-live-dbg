@@ -2191,8 +2191,10 @@ distinct stopped local stores. Set `$new` to an unused directory name
 under an existing local parent outside the source trees. Choose a parent
 that does not contain the CLI anywhere below it. The debugger lease can
 block publication there (`output_parent_holds_debugger`).
-Set `$member` to the exact relative
-path of a recorded IRP capture, image slice or sweep from `/artifacts`.
+Set `$member` to the exact relative path of an IRP capture, managed
+direct image, slice or sweep from `/artifacts`. See the
+[rehearsal](#rehearse-recovery-across-stores) for accepted file types
+and the meaning of the replay fields.
 
 ```powershell
 python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --install-to $new --replay $member
@@ -2259,8 +2261,11 @@ python -B tools/rehearse-store-recovery.py --debugger $exe --debugger-sha256 $pi
 ```
 
 Repeat `--store` for additional participants. Repeat `--replay` for up to
-128 distinct IRP captures, image slices or sweeps. The default artifact
-page size is 4,096. Use `--page-size` from 1 through 4,096 to reduce it.
+128 distinct paths ending in `.knirp`, `.kncapture`, `.knslice` or `.knsweep`.
+For a direct image, select the managed `.kncapture` under `image-captures/`.
+The tool resolves its hash-named `.knblob` under `image-references/`.
+A standalone `recipe.knverify` is outside the store inventory. The default
+artifact page size is 4,096. Use `--page-size` from 1 through 4,096 to reduce it.
 Use a console or a pipe for both output streams. Direct file redirection
 is refused because a file could also be an original. Keep the
 `kn.evidence_store_recovery.v1` result private.
@@ -2276,6 +2281,21 @@ is refused because a file could also be an original. Keep the
 * Exit 1 with `unavailable` withholds success records. Resolve the
   reported issue before retrying from the original stores. Exit 2
   indicates usage or output failure.
+
+For a direct image, compare `recovered_file_sha256` with the physical
+capture file and `recovered_recipe_sha256` with the enclosed recipe digest.
+`recovered_reference_sha256` identifies the verified reference bytes.
+A reproduced publication includes `recovered_publication_sha256` and
+`recovered_assessment_sha256`. Both are null for a bare recipe with
+`recovered_claim_status` equal to `not_recorded`. A saved assessment
+that cannot be reproduced fails the requested replay even if journal
+recovery succeeds.
+
+Read `recovered_capture_collections` and `recovered_reference_collections`
+separately. Each lists the collection IDs that recorded that exact path
+in numeric order. An empty capture list means the capture is outside the
+journals, even if the reference lists several collections. These checks
+do not authenticate the collector.
 
 A [path check](#check-shared-paths-across-stores) can succeed while
 two different journal histories use the same collection ID. Review

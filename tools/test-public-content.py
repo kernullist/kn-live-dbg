@@ -494,6 +494,8 @@ class PublicContentTests(unittest.TestCase):
                   "recovered_artifacts_sha256 recovered_counts recovered_replay_path recovered_file_sha256 "
                   "recovered_replay_schema recovered_replay_sha256 recovered_journal_member recovery_input_status "
                   "recovered_journals recovered_replays recovery_copy_bytes recovered_local_links "
+                  "recovered_recipe_sha256 recovered_reference_sha256 recovered_publication_sha256 "
+                  "recovered_assessment_sha256 recovered_capture_collections recovered_reference_collections "
                   "recovered_claim_status recovered_sweep_complete recovered_named_bytes")
         fragments = [json.dumps(dict(schema="kn.evidence_store_recovery.v1"))[:-1]]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields.split())

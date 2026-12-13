@@ -85,6 +85,10 @@
 *.knreads
 *.knverify
 *.knverify.pending-*
+*.kncapture
+*.kncapture.pending-*
+*.kncaptureledger
+*.kncaptureledger.pending-*
 *.knapprovalarchive
 *.knapprovalarchive.pending-*
 *.knpubhistory

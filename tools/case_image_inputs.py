@@ -2,6 +2,7 @@
 import os
 import stat
 
+from direct_image_replay import MAX_CAPTURE, MAX_REFERENCE, PUBLICATION, RECIPES, check_original, identity
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest
@@ -10,22 +11,13 @@ from windows_private_archive import encrypted, native_result, verify_single_stre
 
 
 MAX_IMAGES = 64
-MAX_CAPTURE = 4 << 20
-MAX_REFERENCE = 64 << 20
-PUBLICATION = "kn.image_claim_publication.v1"
-RECIPES = ("kn.image_recipe.v1", "kn.image_recipe.v2", "kn.image_recipe.v3")
 
 
 def facts(data):
-    # The pinned reader validates the native canonical spelling, read set
-    # and policy. Resolve only the hash-named dependency from this document.
-    document = decode(data)
-    wrapped = document["schema"] == PUBLICATION
-    recipe = document["payload"]["recipe"] if wrapped else document
-    check(recipe["schema"] in RECIPES, "unknown_case_recipe")
-    return dict(case_image_schema=document["schema"], case_image_recipe_sha256=digest(recipe["recipe_sha256"]),
-                case_image_reference_sha256=digest(recipe["payload"]["reference_sha256"]),
-                case_image_claim_status="reproduced" if wrapped else "not_recorded")
+    schema, recipe, reference = identity(decode(data))
+    return dict(case_image_schema=schema, case_image_recipe_sha256=recipe,
+                case_image_reference_sha256=reference,
+                case_image_claim_status="reproduced" if schema == PUBLICATION else "not_recorded")
 
 
 def descriptor(row, number):
@@ -51,15 +43,9 @@ def replay(reader, path, record):
     reader.budget()
     check(result.returncode == 0, "case_image_replay_failed")
     report = decode(result.stdout)
-    original = report["original_claim_replay"]
-    recorded = record["case_image_schema"] == PUBLICATION
-    check(report["schema"] == "kn.image_replay.v1" and report["status"] == "replayed" and
-          report["mode"] == "original_policy" and report["execution_observed"] is False and
-          report["collector_authenticated"] is False and report["recorded_result"] == report["result"] and
-          report["recipe_sha256"] == report["proof"]["recipe_sha256"] == record["case_image_recipe_sha256"] and
-          original["status"] == record["case_image_claim_status"] and
-          original["original_claim_policy_reproduced"] is recorded and
-          original["assessment_matches_current_report"] is recorded, "case_image_replay_mismatch")
+    check_original(report, record["case_image_schema"], record["case_image_recipe_sha256"],
+                   record["case_image_reference_sha256"], "case_image_replay_mismatch")
+    check(report["original_claim_replay"]["status"] == record["case_image_claim_status"], "case_image_replay_mismatch")
     return sha(result.stdout)
 
 
