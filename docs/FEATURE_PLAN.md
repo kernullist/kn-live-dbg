@@ -322,8 +322,11 @@ P06 now includes a read-only [retirement impact report](COMMAND_REFERENCE.md#col
 for one closed collection in a stopped store. It traces declarations from
 surviving image, approval and IRP records to the inputs they still name.
 [Retired copies](VALIDATION.md#collection-retirement-impact) exercise the
-distinction between losing an owner and losing the last reference. Other
-formats, relationships between stores and automatic selection for GC remain open.
+distinction between losing an owner and losing the last reference.
+The [routine file selector](ARCHITECTURE.md#routine-file-selection) can use
+all pages of a new inventory and the original budget retirement receipts
+to prepare one bounded GC batch. Other priority classes, dependencies
+outside the observed formats and relationships between stores remain open.
 
 P06 also covers interrupted publication at the 8 GiB user-minidump input
 limit. The reader holds the selected checkpoint while hashing it. Recovery

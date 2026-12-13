@@ -7207,6 +7207,30 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Routine file selection
+
+On 2026-12-13 the [routine GC checks](../tools/test-routine-gc-policy.py)
+ran against the journal harness and the x64 Release offline CLI. Each run
+made 57 policy helper calls and applied six batches in disposable stores.
+The test compared the policy bytes with explicit path selection, verified
+the selected hashes against the files, reopened the store and repeated each
+operation ID. No retry deleted another file.
+
+A four-page image inventory selected the sweep and two unreferenced files.
+After removal, a fresh inventory selected the two inputs of the sweep.
+The next pass selected their shared reference. The ledger survived all
+three passes. A new declaration between review and apply caused a denial
+with no deletions. For two routine IRP collections the final reference
+required both retirement receipts. A separate journal with 131 eligible
+paths selected the expected 128 by size and path and passed native preflight.
+
+The checks also rejected manual or altered receipts, incomplete and
+reordered pages, contradictory counts, protected rows, mismatched budget
+arithmetic and occupied policy filenames. These tests exercise the
+[selection and preflight contract](COMMAND_REFERENCE.md#select-files-after-routine-retirement)
+on generated originals. They do not measure recovered disk blocks or
+establish durability across a power loss.
+
 ## Collection retirement impact
 
 On 2026-12-13, the [independent check](../tools/test-store-impact.py)

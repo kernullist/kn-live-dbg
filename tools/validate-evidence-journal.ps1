@@ -42,6 +42,8 @@ if ($LASTEXITCODE -ne 0) { throw "Evidence GC independent validation failed: $LA
 if ($LASTEXITCODE -ne 0) { throw "Closed collection retirement controls failed: $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-collection-retention-budget.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "Cross-collection routine budget controls failed: $LASTEXITCODE" }
+& python (Join-Path $PSScriptRoot 'test-routine-gc-policy.py') --exe $exe --fixtures $output
+if ($LASTEXITCODE -ne 0) { throw "Routine file selection controls failed with exit code $LASTEXITCODE" }
 & python (Join-Path $PSScriptRoot 'test-irp-journal.py') --exe $exe --fixtures $output
 if ($LASTEXITCODE -ne 0) { throw "IRP journal independent validation failed: $LASTEXITCODE" }
 Write-Output "[journal.validation] fixtures=$fixtures"

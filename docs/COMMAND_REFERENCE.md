@@ -945,7 +945,8 @@ for the maximum exclusive bytes per withdrawal. Preflight with
 `KnLiveDbg.exe --offline !kmon retire-collection <artifact-root> routine.json`.
 Add `/apply` to publish the retirement receipt. Refresh the inventory before
 selecting another collection. A separate file GC policy is required to reclaim
-physical files. [Cross-collection routine budget](ARCHITECTURE.md#cross-collection-routine-budget)
+physical files. See the [cross-collection routine budget](ARCHITECTURE.md#cross-collection-routine-budget)
+and [file selection after retirement](#select-files-after-routine-retirement).
 
 `KnLiveDbg.exe --offline !kmon gc <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json]`
 preflights an explicit policy by default. Prepare one with
@@ -1696,6 +1697,44 @@ or a cycle. Check `unknown_referrer_possible` even when a stronger reason
 applies. Exit 1 with `unavailable` withholds rows and totals, including for
 an ineligible collection, a changed receipt, a busy store or an invalid
 cursor. Exit 2 indicates invalid syntax. Exit 3 indicates an output failure.
+
+### Select files after routine retirement
+
+On current main, use `--gc-retired-routine` after a successful
+`--retire-excess-routine` retirement. It creates one private file policy.
+It has no apply mode. The receipt must be the original
+`collections/<id>/retirement.knretirement` in the stopped store.
+
+Save a fresh `store <artifact-root> /artifacts` result after retirement.
+If the result spans several pages, follow each `next_artifact_cursor` and
+save each page separately. Pass the first as `--inventory` and append
+`--inventory-page <file>` for every later page in order. Use the same
+scan receipts throughout. A partial page set cannot establish the batch.
+
+For a single page, set `$inventory` to the saved file, `$policy` to a new
+private filename, `$exe` to the current executable and `$root` to the store.
+From the repository root, prepare and preflight a policy for collection 7.
+
+```powershell
+python tools/new-evidence-gc-policy.py --inventory $inventory --gc-retired-routine "$root\collections\7\retirement.knretirement" --reason "routine archive budget" --output $policy
+if ($LASTEXITCODE -ne 0) { throw "No new routine file policy" }
+& $exe --offline '!kmon' gc $root $policy
+```
+
+Repeat `--gc-retired-routine <receipt>` to review several collections.
+A shared path needs a matching routine receipt for every former owner.
+The [selection rules](ARCHITECTURE.md#routine-file-selection) choose one
+receipt and up to 128 files. The default `--byte-limit` is 128 MiB and
+`--minimum-age-seconds` defaults to 86,400. The native preflight checks
+file age. A recent file can cause it to deny the entire batch.
+
+Review the exact paths and hashes in the policy before any separate apply.
+After a completed operation, refresh the inventory and use a new policy
+filename. An input can become eligible only after its last referrer has
+gone. Exit 1 from the helper includes no eligible files, inconsistent
+inputs and output collisions. Never reuse a policy left at the output
+path after a failed call. For a manual retirement, continue to use
+`--from-retired-collection` and explicit `--path` arguments.
 
 ### Read platform evidence from a saved ETL
 

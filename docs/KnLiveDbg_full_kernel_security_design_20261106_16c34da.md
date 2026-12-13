@@ -593,6 +593,10 @@ collection/<id>/
 
 선언 깊이는 저장소 안에서 확인한 참조 관계를 나타낸다. 실제 삭제 순서나 회수할 디스크 공간은 이 값으로 결정할 수 없다. 원본과 선언이 일치하지 않거나 참조 여부가 불확실하면 관련 행과 함께 `partial`을 반환한다. 검증이 끝나지 않은 저장소에서는 행과 합계를 내보내지 않는다. 조회 결과와 페이지 토큰은 비공개로 관리하고 보존 종료와 삭제는 각각 별도 정책으로 검토한다.
 
+반복 관측 예산을 초과해 보존을 종료한 뒤에는 [파일 정리 정책 생성기](COMMAND_REFERENCE.md#select-files-after-routine-retirement)에 종료 영수증과 종료 후 목록의 모든 페이지를 전달할 수 있다. 생성기는 영수증의 원본 해시와 저널 식별자, 종료 당시의 예산 차감량, 현재 목록의 경로별 소유·참조 상태를 대조한다. 여러 컬렉션이 공유했던 원본은 모든 이전 소유자의 반복 관측 종료 영수증을 검토한 경우에만 후보로 둔다.
+
+한 번에 한 영수증과 최대 128개 원본을 기존 GC 정책에 기록한다. 이 단계에서는 파일을 삭제하지 않는다. 실제 정리 전에는 선택한 원본의 해시와 보존 기간, 남은 참조를 다시 검사한다. 작업 후에는 새 목록을 만들어 이전까지 참조되던 입력을 다시 평가한다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.

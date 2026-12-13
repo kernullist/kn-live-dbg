@@ -857,9 +857,39 @@ protected input denies the entire policy. A separate operation can withdraw an
 eligible loose root. The next inventory checks every remaining referrer.
 Legacy IRP declarations can leave the exact dependency unknown. The result
 retains `uncommitted_dependents_resolved:false` across the full store.
-Priority-based GC selection, dependencies outside the observed formats,
+GC selection for other priority classes, dependencies outside the observed formats,
 transfer and redaction controls for other families and large-store continuation
 remain open. All policies, audits and reports stay private.
+
+## Routine file selection
+
+The [private policy helper](COMMAND_REFERENCE.md#select-files-after-routine-retirement)
+connects the routine budget to file GC. The catalog and artifact hashes
+inside a routine retirement receipt describe the store **before** retirement.
+The helper matches the original receipt bytes, collection ID, session and
+journal head to a **new** inventory. It checks the recorded budget reduction,
+recomputes the current catalog and artifact digests, and reconciles the
+ordered pages with the current ownership and presence counts. It needs
+every page even when enough files appear on the first one.
+
+Only verified, matching `retired_requires_policy` originals qualify.
+An active owner, surviving declaration, unresolved input, replacement or
+failure ledger keeps the file out. Every former owner must have a reviewed
+v2 routine receipt. Among receipts with a file that fits, the earliest
+recorded retirement wins. Numeric collection ID breaks ties. Within that
+collection the helper considers larger files first, breaking ties by path.
+It skips files that exceed the remaining byte allowance and stops at 128
+selections. This greedy rule makes the batch reproducible. It offers no
+guarantee of maximum space recovery.
+
+The output uses the existing `kn.evidence_gc_policy.v2` format. It binds
+the winning receipt and exact members in path order. Other supplied
+receipts inform selection only. The native consumer checks the named
+receipt, identity, age, live owners and current dependencies again. It
+cannot infer the operator's priority decisions from a saved file policy.
+A new policy requires a fresh review. Resume an interrupted operation
+with its original policy and operation ID. The [disposable store checks](VALIDATION.md#routine-file-selection)
+cover shared ownership and successive groups of eligible files.
 
 ## Dependencies of one closed collection
 

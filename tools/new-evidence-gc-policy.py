@@ -1,5 +1,6 @@
 """Prepare a private collection retirement or file GC policy from a stopped-store inventory."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,26 +17,32 @@ def collection(snapshot, identifier):
 
 
 def file_policy(args, snapshot):
+    retired = args.from_retired_collection
+    rows = snapshot["artifacts"]
+    paths = args.paths
+    if args.gc_retired_routine:
+        retired, rows = routine_files(args, snapshot)
+        paths = [row["artifact"]["path"] for row in rows]
     if (snapshot["artifacts_included"] is not True or not 0 < args.byte_limit <= 128 * 1024 * 1024 or
-            not 0 < len(args.paths) <= 128 or len(set(args.paths)) != len(args.paths)):
+            not 0 < len(paths) <= 128 or len(set(paths)) != len(paths)):
         raise ValueError("invalid file selection")
-    if args.from_retired_collection is None:
+    if retired is None:
         policy = {"schema": "kn.evidence_gc_policy.v1", "policy": "kn.gc_explicit_uncommitted.v1"}
         retention = "uncommitted_requires_policy"
     else:
-        root = collection(snapshot, args.from_retired_collection)
+        root = collection(snapshot, retired)
         if root["status"] != "retired" or not re.fullmatch("[0-9a-f]{64}", root["retirement_sha256"]):
             raise ValueError("verified retirement receipt required")
         policy = {"schema": "kn.evidence_gc_policy.v2", "policy": "kn.gc_explicit_retired.v1",
                   "retired_collection_id": root["id"], "retirement_sha256": root["retirement_sha256"]}
         retention = "retired_requires_policy"
     selected = []
-    for path in sorted(args.paths):
-        found = [row for row in snapshot["artifacts"] if row["artifact"]["path"] == path]
+    for path in sorted(paths):
+        found = [row for row in rows if row["artifact"]["path"] == path]
         if (len(found) != 1 or found[0]["verified"] is not True or found[0]["retention"] != retention or
                 found[0]["collections"] or found[0]["journal_references"] != "0" or
-                (args.from_retired_collection is not None and (found[0]["retired_original_matched"] is not True or
-                 args.from_retired_collection not in found[0]["retired_collections"]))):
+                (retired is not None and (found[0]["retired_original_matched"] is not True or
+                 retired not in found[0]["retired_collections"]))):
             raise ValueError("selected path is absent, duplicated, omitted or protected")
         member = found[0]["artifact"]
         if (any(not isinstance(member[key], str) for key in ("path", "sha256", "bytes", "schema")) or
@@ -82,11 +89,196 @@ def routine_candidate(snapshot, target, age, cap):
     return min(eligible)[2]
 
 
+def canonical(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def unique_fields(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate JSON field")
+    return result
+
+
+def read_document(path, limit):
+    if not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("expected a bounded report file")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("report too large")
+    return data, json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_fields)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def routine_receipts(snapshot, paths):
+    # These are the original receipts, never the preflight result or a
+    # reconstruction of the policy. Their inventory digests predate retirement.
+    if not 1 <= len(paths) <= 1024:
+        raise ValueError("invalid receipt count")
+    reviewed = {}
+    for path in paths:
+        data, record = read_document(path, 128 * 1024)
+        body = record["payload"]
+        rule = body["policy"]
+        key = rule["collection_id"]
+        root = collection(snapshot, key)
+        if (key in reviewed or root["status"] != "retired" or root["retirement_sha256"] != digest(data) or
+                record["schema"] != "kn.evidence_retirement.v2" or record["payload_sha256"] != digest(canonical(body)) or
+                rule["schema"] != "kn.evidence_retirement_policy.v2" or rule["policy"] != "kn.retire_routine_excess.v1" or
+                any(rule[field] != root[field] for field in ("session_sha256", "head_sha256")) or
+                any(rule[field] != body[field] or not re.fullmatch("[0-9a-f]{64}", rule[field])
+                    for field in ("catalog_sha256", "artifacts_sha256"))):
+            raise ValueError("a matching routine retirement receipt is required")
+        observed = count(body, "observed_filetime")
+        written = count(body, "closure_last_write_filetime")
+        before = count(body, "routine_named_bytes_before")
+        exclusive = count(body["exclusive_nonledger"], "named_bytes")
+        groups = [body[field] for field in ("exclusive_nonledger", "shared_nonledger", "failure_ledgers")]
+        if (not 0 < written <= observed or (observed - written) // 10_000_000 < count(rule, "minimum_age_seconds") or
+                sum(count(group, "paths") for group in groups) != count(root, "unique_paths") or
+                any(count(group, "paths") > count(group, "named_bytes") for group in groups) or
+                not count(body["failure_ledgers"], "paths") or not count(body["exclusive_nonledger"], "paths") or
+                not count(rule, "routine_named_byte_target") < before <= 8 * 1024**3 or
+                not 0 < exclusive <= count(rule, "exclusive_byte_limit") <= 1024**3 or
+                before - exclusive != count(body, "routine_named_bytes_after")):
+            raise ValueError("inconsistent routine retirement accounting")
+        reviewed[key] = (observed, int(key))
+    return reviewed
+
+
+def check_catalog(page, catalog, total):
+    roots = page["collections"]
+    retired = {r["id"] for r in roots if r["status"] == "retired"}
+    if (not isinstance(roots, list) or not 1 <= len(roots) <= 1024 or
+            len({r["id"] for r in roots}) != len(roots) or digest(canonical(roots)) != catalog or
+            any(r["closed"] is not True or r["status"] not in ("retired", "verified_prefix") for r in roots) or
+            len(roots) != count(page, "collections_observed") or len(retired) != count(page, "retired_collections") or
+            len(roots) - len(retired) != count(page, "closed_collections") or count(page, "observed_artifact_files") != total or
+            any(count(page, field) for field in ("open_collections", "unresolved_collections", "unverified_artifact_files",
+                                                 "retired_unobserved_paths"))):
+        raise ValueError("inventory totals disagree with the catalog")
+    return retired
+
+
+def artifact_pages(first, rest):
+    """Reassemble one inventory in native path order without retaining the full report."""
+    total = count(first, "artifact_rows_total")
+    catalog = first["catalog_sha256"]
+    artifacts = first["artifacts_sha256"]
+    if not 1 <= total <= 65536 or len(rest) >= total:
+        raise ValueError("invalid inventory size")
+    rows_hash = hashlib.sha256(b"[")
+    offset = 0
+    previous = ""
+    counters = ("retired_declared_paths", "retired_absent_paths", "retired_changed_paths",
+                "retired_only_files", "retired_only_named_bytes")
+    expected = tuple(count(first, field) for field in counters)
+    present = changed = files = named_bytes = 0
+    for filename in (None, *rest):
+        page = first if filename is None else read_document(filename, 64 * 1024**2)[1]
+        retired = check_catalog(page, catalog, total)
+        rows = page["artifacts"]
+        end = offset + len(rows)
+        if (page["schema"] != "kn.evidence_store_inventory.v1" or page["status"] != "verified" or
+                page["scope"] != "image_and_irp_collection_namespace" or page["catalog_complete"] is not True or
+                page["membership_complete"] is not True or page["artifact_inventory_complete"] is not True or
+                page["artifacts_included"] is not True or page["deletion_authorized"] is not False or
+                page["catalog_sha256"] != catalog or page["artifacts_sha256"] != artifacts or
+                tuple(count(page, field) for field in counters) != expected or count(page, "artifact_rows_total") != total or
+                not isinstance(rows, list) or not 1 <= len(rows) <= 4096 or end > total or
+                count(page, "artifact_row_offset") != offset or count(page, "artifact_rows_emitted") != len(rows) or
+                count(page, "artifact_rows_omitted") != total - len(rows) or count(page, "artifact_rows_remaining") != total - end):
+            raise ValueError("incomplete or inconsistent inventory page")
+        token = ""
+        if end < total:
+            seal = digest(f"kn.store_artifact_cursor.v1|{catalog}|{artifacts}|{end}".encode("ascii"))
+            token = f"kns1.{end}.{seal}"
+        if page["artifact_page_status"] != ("more" if token else "complete") or page["next_artifact_cursor"] != token:
+            raise ValueError("invalid inventory continuation")
+        for row in rows:
+            name = row["artifact"]["path"]
+            if row["verified"] is not True or not isinstance(name, str) or name <= previous:
+                raise ValueError("unverified or unordered artifact")
+            if "retired_collections" in row:
+                owners = row["retired_collections"]
+                if (not isinstance(owners, list) or not owners or len(set(owners)) != len(owners) or
+                        not retired.issuperset(owners) or not isinstance(row["retired_original_matched"], bool)):
+                    raise ValueError("inconsistent historical owners")
+                present += 1
+                if not row["retired_original_matched"]:
+                    changed += 1
+                elif count(row, "journal_references") == 0:
+                    files += 1
+                    named_bytes += count(row["artifact"], "bytes")
+            if previous:
+                rows_hash.update(b",")
+            rows_hash.update(canonical(row))
+            previous = name
+            yield row
+        offset = end
+    rows_hash.update(b"]")
+    declared, absent, changed_paths, only_files, only_bytes = expected
+    if present + absent != declared or (changed, files, named_bytes) != (changed_paths, only_files, only_bytes):
+        raise ValueError("retirement totals disagree with physical files")
+    if offset != total or rows_hash.hexdigest() != artifacts:
+        raise ValueError("complete inventory digest required")
+
+
+def routine_files(args, snapshot):
+    if args.from_retired_collection is not None or not 0 < args.byte_limit <= 128 * 1024**2:
+        raise ValueError("invalid routine file selection")
+    reviewed = routine_receipts(snapshot, args.gc_retired_routine)
+    best = None
+    candidates = []
+    # Consume the complete sequence even when the first page would fill a batch.
+    for row in artifact_pages(snapshot, args.inventory_page):
+        if row["retention"] != "retired_requires_policy":
+            continue
+        owners = row["retired_collections"]
+        member = row["artifact"]
+        name = member["path"]
+        size = count(member, "bytes")
+        if (row["collections"] != [] or row["journal_references"] != "0" or row["retired_original_matched"] is not True or
+                any(field in row for field in ("irp_referrers", "uncommitted_image_referrers", "uncommitted_approval_referrers")) or
+                name.endswith("ledger") or len(name) > 180 or not re.fullmatch(r"(?:[a-z0-9-]+/)?[a-z0-9-]+\.[a-z0-9]+", name) or
+                not re.fullmatch("[0-9a-f]{64}", member["sha256"]) or not 0 < size <= 64 * 1024**2):
+            raise ValueError("inconsistent retired file")
+        if (size > args.byte_limit or not all(key in reviewed for key in owners) or
+                any(row[field] != "resolved" for field in ("image_catalog", "approval_catalog", "irp_catalog") if field in row)):
+            continue
+        # A v2 GC policy binds one receipt. Never mix collections in a batch.
+        rank = min(reviewed[key] for key in owners)
+        if best is None or rank < best:
+            best = rank
+            candidates = []
+        if rank == best:
+            candidates.append((size, name, row))
+    if best is None:
+        raise ValueError("no eligible routine files")
+    selected = []
+    remaining = args.byte_limit
+    for size, _, row in sorted(candidates, key=lambda item: (-item[0], item[1])):
+        if size <= remaining:
+            selected.append(row)
+            remaining -= size
+            if len(selected) == 128 or not remaining:
+                break
+    return str(best[1]), selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--inventory-page", type=Path, action="append", default=[],
+                        help="next /artifacts page in order for --gc-retired-routine (repeat for later pages)")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--path", action="append", dest="paths")
+    selection.add_argument("--gc-retired-routine", type=Path, action="append", metavar="RECEIPT",
+                           help="prepare a single GC batch from reviewed routine retirement receipts (repeatable)")
     selection.add_argument("--retire-collection", metavar="ID")
     selection.add_argument("--retire-excess-routine", metavar="TARGET_BYTES", type=int,
                            help="select one closed routine collection when its store-wide byte budget is exceeded")
@@ -97,9 +289,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.inventory.stat().st_size > 64 * 1024 * 1024:
-            raise ValueError("inventory too large")
-        snapshot = json.loads(args.inventory.read_text(encoding="utf-8-sig"))
+        if args.inventory_page and not args.gc_retired_routine:
+            raise ValueError("additional pages require routine file selection")
+        snapshot = read_document(args.inventory, 64 * 1024**2)[1]
         if (snapshot["schema"] != "kn.evidence_store_inventory.v1" or snapshot["status"] != "verified" or
                 snapshot["scope"] not in ("image_collection_namespace", "image_and_irp_collection_namespace") or snapshot["catalog_complete"] is not True or
                 snapshot.get("artifact_page_status", "complete") not in ("not_requested", "complete", "more") or
@@ -124,7 +316,7 @@ def main():
                 policy.update(schema="kn.evidence_retirement_policy.v2", policy="kn.retire_routine_excess.v1",
                               routine_named_byte_target=str(budget), catalog_sha256=snapshot["catalog_sha256"],
                               artifacts_sha256=snapshot["artifacts_sha256"])
-        raw = json.dumps(policy, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = canonical(policy)
         if len(raw) > 128 * 1024:
             raise ValueError("policy too large")
         # Create-new only. An interrupted partial file is rejected by the collector;
@@ -133,10 +325,10 @@ def main():
             file.write(raw)
             file.flush()
             os.fsync(file.fileno())
-    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError, RecursionError) as error:
         print("Policy creation failed (" + type(error).__name__ + "); no deletion was requested.")
         return 1
-    command = "gc" if args.paths else "retire-collection"
+    command = "gc" if args.paths or args.gc_retired_routine else "retire-collection"
     print(f"Private policy created. Preflight it with --offline !kmon {command}.")
     return 0
 
