@@ -3483,6 +3483,39 @@ up to 256 schedule queries and the comparison stops at 65,536
 fragment-to-fault references. Incomplete source coverage or unresolved
 matches withhold the fault totals and explanations.
 
+### Pool allocation age and byte-time
+
+The [pool age query](COMMAND_REFERENCE.md#compare-pool-allocations-at-a-fixed-age)
+replays the same pinned ETL and ordered work as the group diagnosis.
+It requires a qualified process and thread generation, loss-free
+intervals, a common trace clock and enough time in both the steady
+and followup phases. The input group index selects a tag and raw
+pool type in that activity only.
+
+The [reader](../tools/TraceProcessorPool/PoolAgeRound.cs) measures
+age from each allocation's birth. For a requested age of H nanoseconds,
+a recorded free at elapsed time t contributes its size times
+`min(t, H)` byte-nanoseconds. It survives the cutoff only if t exceeds H.
+A free observed after the followup marker still settles this comparison.
+With no recorded free, the last observation marker supplies the
+elapsed time. A shorter observation puts the allocation in
+`age_censored` and leaves the rest of its lifetime unknown.
+
+The reader records four cells per birth round. Each retains count,
+bytes, byte-nanoseconds and the earliest matching interval with its
+multiplicity. It uses integer products and decimal strings for sums
+that can exceed 64 bits. State grows with the bounded group and
+round counts. It does not retain an additional list of intervals.
+
+The [comparison](../tools/pool_lifetime_age.py) checks the counts,
+bytes and examples against the original release phases. Its lower
+bound counts survivors with observed support. The upper bound adds
+all unresolved allocations. For byte-time, the two bounds differ by
+the unobserved part of those intervals through H. Both exclude warmup
+from steady totals. Each steady round supplies support, counterevidence
+or a gap for the hypothesis of a survivor in every round. Observing a
+survivor cannot establish ownership, reachability or a leak.
+
 ### Memory observations during scheduler waits
 
 The [memory query](COMMAND_REFERENCE.md#check-system-memory-during-scheduler-waits)

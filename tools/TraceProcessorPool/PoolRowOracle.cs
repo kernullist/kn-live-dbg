@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Web.Script.Serialization;
 using Microsoft.Windows.EventTracing;
 using Microsoft.Windows.EventTracing.Memory;
@@ -37,6 +38,31 @@ internal static class PoolRowOracle
             .OrderBy(x => x.Key.Birth).ThenBy(x => x.Key.Free).ThenBy(x => x.Key.Size).FirstOrDefault();
         return new { sums = Totals(members), example = first == null ? null :
             new long?[] { first.Key.Birth, first.Key.Free, first.Key.Size, first.Count() } };
+    }
+
+    private static object AgeCell(IEnumerable<Life> subset, long end, long age)
+    {
+        var members = subset.ToList();
+        BigInteger sum = 0;
+        foreach (var life in members)
+        {
+            var until = BigInteger.Min((BigInteger)life.Birth + age, life.Free ?? end);
+            sum += (until - life.Birth) * life.Size;
+        }
+        return new { members = Cell(members), age_exposure_byte_ns = sum.ToString(CultureInfo.InvariantCulture) };
+    }
+
+    private static object AgeTable(IEnumerable<Life> group, long[] times, long[] cuts, long end, long age)
+    {
+        return cuts.Select((cut, index) => {
+            var members = group.Where(x => x.Birth > times[index] && x.Birth < cut).ToArray();
+            return new[] {
+                AgeCell(members.Where(x => x.Free.HasValue && x.Free.Value <= (decimal)x.Birth + age), end, age),
+                AgeCell(members.Where(x => x.Free.HasValue && x.Free.Value > (decimal)x.Birth + age), end, age),
+                AgeCell(members.Where(x => !x.Free.HasValue && end >= (decimal)x.Birth + age), end, age),
+                AgeCell(members.Where(x => !x.Free.HasValue && end < (decimal)x.Birth + age), end, age)
+            };
+        });
     }
 
     private static int Main(string[] args)
@@ -84,7 +110,7 @@ internal static class PoolRowOracle
             late = Totals(g.Where(x => x.Free > end)), open = Totals(g.Where(x => !x.Free.HasValue))
         });
         var json = new JavaScriptSerializer();
-        if (args.Length == 5)
+        if (args.Length == 5 || args.Length == 6)
         {
             var diagnosed = args[4].Split(',').Select(s => {
                 int index = Int32.Parse(s, CultureInfo.InvariantCulture);
@@ -98,7 +124,14 @@ internal static class PoolRowOracle
                 });
                 return new { index, g.Key.tag, g.Key.pool_type, byBirth };
             });
-            Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_diagnosis_oracle.v1", times, sums, diagnosed }));
+            if (args.Length == 6)
+            {
+                long age = Int32.Parse(args[5], CultureInfo.InvariantCulture) * 1000000L;
+                int selected = Int32.Parse(args[4], CultureInfo.InvariantCulture);
+                var age_oracle = AgeTable(groups[selected], times, cuts, end, age);
+                Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_age_oracle.v1", times, sums, diagnosed, age_oracle }));
+            }
+            else Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_diagnosis_oracle.v1", times, sums, diagnosed }));
         }
         else Console.WriteLine(json.Serialize(new { schema = "kn.pool_lifetime_oracle.v1", times, sums }));
         return 0;

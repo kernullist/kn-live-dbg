@@ -4067,6 +4067,46 @@ start with HRESULT 0x80070005. The local check exercised the file
 workloads and the interval controls. A pinned invalid ETL produced a
 reproducible unavailable-reader receipt.
 
+## Pool allocation age across repeated work
+
+On 2026-12-13 KST the current main Release reader and
+[age comparison](COMMAND_REFERENCE.md#compare-pool-allocations-at-a-fixed-age)
+were checked with controlled trace-relative intervals. Two inputs
+produced identical earlier group and release tables. Both allocated
+19 bytes and freed them before the same cutoff. One 16-byte allocation
+lasted 2 ms in the first input and 6 ms in the second.
+
+| Observation at age 5 ms | First input | Second input |
+| --- | ---: | ---: |
+| Live bytes | 0 | 16 |
+| Byte-nanoseconds accumulated through that age | 35,000,000 | 83,000,000 |
+
+The [interval controls](../tools/test_pool_age.py) include a free
+exactly at the cutoff, a free one nanosecond later, identical intervals,
+a missing free and products wider than 64 bits. A separate check across
+60 inputs compared 7,896 intervals and 960 cells with direct calculations.
+34 inputs had complete age coverage and 26 had bounds. Reversing the
+input order preserved the results.
+
+The initial comparison accepted a byte-time of 70,000,000 when two
+release examples accounted for 71,000,000. The final check uses distinct
+examples from both partitions and rejects that change. A simulated
+reader response exercised report publication, replay, conflicting
+inputs and occupied outputs. These controls do not process a real ETL.
+
+On this non-elevated Windows host WPR denied recording with
+`0x80070005`. The workload still verified file-handle lifetimes. A
+PowerShell check initially failed to find its hashing command. Checking
+the saved digest in Python reproduced the unavailable-reader example in
+both Windows PowerShell and PowerShell 7.
+
+The [Windows pool workload](../tools/test-pool-lifetimes.py) includes
+a [separate SDK table query](../tools/TraceProcessorPool/PoolRowOracle.cs)
+for a 25 ms age. It checks the original allocation and free timestamps
+for each group selected in the four eligible activities. Both paths use
+TraceProcessor. Object ownership, reachability and production leak rates
+remain outside this test. Published release validation is unchanged.
+
 ## Competing explanations for kernel pool lifetimes
 
 The controlled intervals include two groups with identical per-round

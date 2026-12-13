@@ -26,8 +26,7 @@ def timestamp(value):
     return value
 
 
-def check_cell(cell, outcome, low, high, boundaries, last, cleanup, end):
-    fields(cell, "total example", "pool release cell")
+def check_example(cell, low, high, boundaries):
     count, size = totals(cell["total"])
     example = cell["example"]
     if not count:
@@ -39,10 +38,20 @@ def check_cell(cell, outcome, low, high, boundaries, last, cleanup, end):
     check(low < birth < high and copies and unit and
           unit * copies + count - copies <= size and (copies < count or unit * copies == size),
           "example does not fit its birth round or byte total")
+    if free is not None:
+        check(timestamp(free) >= birth and free not in boundaries, "ambiguous example free")
+    return count, size
+
+
+def check_cell(cell, outcome, low, high, boundaries, last, cleanup, end):
+    fields(cell, "total example", "pool release cell")
+    count, size = check_example(cell, low, high, boundaries)
+    if not count:
+        return count, size
+    free = cell["example"]["free_ns"]
     if free is None:
         actual = "no_observed_free"
     else:
-        check(timestamp(free) >= birth and free not in boundaries, "ambiguous example free")
         if free < last:
             actual = "freed_by_last_round"
         elif free < cleanup:

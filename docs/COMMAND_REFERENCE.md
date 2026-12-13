@@ -5531,6 +5531,53 @@ list. A reader built before this option returns `reader_unavailable`.
 An ordinary study can still be replayed with its original adapter.
 [Controlled and recorded comparisons](VALIDATION.md#competing-explanations-for-kernel-pool-lifetimes)
 
+### Compare pool allocations at a fixed age
+
+Add `--age-ms` to the [group diagnosis](#compare-explanations-for-a-kernel-pool-allocation-group).
+Reuse `$report` and `$detailArgs` with the original ETL, adapter, activity, observation
+minimums and group index. Choose 1–2,147,483,647 whole milliseconds.
+This example compares one tag and pool type 25 ms after each allocation.
+
+```powershell
+$ageArgs = $detailArgs + @('--age-ms', '25')
+$ageFile = Join-Path (Get-Item -LiteralPath $report).DirectoryName ('pool-age-' + [guid]::NewGuid().ToString('N') + '.json')
+$ageReceipt = python -I -B tools/measure-pool-lifetimes.py @ageArgs --output $ageFile | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Pool age input rejected' }
+$ageReport = Get-Content -LiteralPath $ageFile -Raw | ConvertFrom-Json
+$comparison = $ageReport.pool_age_comparison
+$ageReport.status
+$comparison.reason
+$comparison.hypothesis | Format-List state, age_support, age_counterevidence, age_unknown
+$comparison.steady.survivors_at_age | Format-List
+$comparison.steady | Select-Object exposure_lower_byte_ns, exposure_upper_byte_ns
+python -I -B tools/measure-pool-lifetimes.py @ageArgs --check-report $ageReceipt.report_sha256
+```
+
+Read `pool_projection.age_by_birth_round` for the original counts, bytes,
+representative intervals and byte-time. A free at exactly the requested
+age counts as released. A later free establishes that the allocation was
+still live at that age, including when the free followed the final marker.
+With no free recorded, the reader uses the followup end marker. An
+allocation too young at that marker contributes to the upper bound on
+survivors only.
+
+`pool_age_comparison.steady` excludes warmup. Its exposure bounds sum
+the allocated bytes multiplied by the elapsed nanoseconds up to the
+requested age. An unresolved lifetime contributes its observed duration
+to the lower bound and the requested duration to the upper bound.
+These totals are decimal strings. Compare them alongside the number
+and size of allocations born in each round. The hypothesis asks whether
+each steady round supplied at least one survivor. An empty round leaves
+that round unresolved.
+
+Exit 0 requires a measured comparison and a matching digest on replay.
+Exit 1 includes a short observation, an unavailable reader or a digest
+mismatch. With `age_followup_incomplete`, the base projection is measured
+and the comparison retains bounds. A missing or unqualified base
+projection supplies no age hypothesis. Exit 2 indicates an input or
+publication error. Keep these reports private.
+[Measurement rules](ARCHITECTURE.md#pool-allocation-age-and-byte-time) · [Validation](VALIDATION.md#pool-allocation-age-across-repeated-work)
+
 ## Native investigation
 
 | Question | Commands | Interpretation |

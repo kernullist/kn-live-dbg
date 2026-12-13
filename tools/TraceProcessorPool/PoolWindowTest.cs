@@ -31,6 +31,17 @@ internal static class PoolWindowTest
 
     private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--project-age")
+        {
+            var json = new JavaScriptSerializer();
+            var work = Window().ConvertCuts(t => t * 1000000);
+            var cohort = new PoolCohorts(work, true, Int32.Parse(args[1]));
+            foreach (var life in json.Deserialize<long?[][]>(Console.In.ReadToEnd()))
+                cohort.Record(life[0].Value, life[1], life[2].Value);
+            Console.WriteLine(json.Serialize(new { selected_group = cohort.Report("Test", 0, true),
+                releases_by_birth_round = cohort.ReleasesByBirthRound(), age_by_birth_round = cohort.Ages }));
+            return;
+        }
         if (args.SequenceEqual(new[] { "--project-diagnosis" }))
         {
             var json = new JavaScriptSerializer();

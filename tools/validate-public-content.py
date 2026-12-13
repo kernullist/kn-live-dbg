@@ -235,6 +235,8 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.pool_lifetime_rows.v1", "kn.pool_lifetime_study.v1", "kn.pool_lifetime_receipt.v1", "kn.pool_lifetime_oracle.v1",
                        "kn.pool_lifetime_diagnosis.v1", "kn.pool_lifetime_diagnosis_rows.v1",
                        "kn.pool_lifetime_diagnosis_receipt.v1", "kn.pool_lifetime_diagnosis_oracle.v1",
+                       "kn.pool_lifetime_age.v1", "kn.pool_lifetime_age_rows.v1",
+                       "kn.pool_lifetime_age_receipt.v1", "kn.pool_lifetime_age_oracle.v1",
                        "kn.io_change_wait_any.v1", "kn.io_change_wait_all.v1", "kn.io_change_wait_assessment.v1", "kn.io_change_wait_timing.v1",
                        "kn.io_change_thread_any_capture.v1", "kn.io_change_thread_all_capture.v1", "kn.io_change_thread_study.v1",
                        "kn.io_change_thread_capture_receipt.v1", "kn.io_change_thread_receipt.v1", "kn.io_rename_actor.v1",
@@ -276,7 +278,13 @@ IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.
                        "kn.io_thread_port_capture_receipt.v1", "kn.io_thread_port_receipt.v1",
                        "kn.io_thread_wait_capture.v1", "kn.io_thread_wait_capture_receipt.v1", "kn.io_thread_waits.v1", "kn.io_thread_waits_receipt.v1",
                        "kn.io_thread_wait_witness.v1")
+POOL_AGE_FIELDS = ("pool_age_ms", "age_by_birth_round", "age_exposure_byte_ns", "age_censored",
+                   "freed_by_age", "freed_after_age", "unfreed_at_age", "pool_age_comparison",
+                   "survivors_at_age", "exposure_lower_byte_ns", "exposure_upper_byte_ns",
+                   "age_support", "age_counterevidence", "age_unknown", "age_oracle")
 IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"signal_window"', '"signal_by_line"',
+                     *(f'"{field}"' for field in POOL_AGE_FIELDS), "allocation_live_at_age_in_each_steady_round",
+                     '"by_birth_round"',
                      '"request_node_id"', '"member_generations"', '"call_tick_ms"', '"directory_identity"', '"condition_ids"', '"node_id"',
                      'kn.io_lifetime_claim_policy.v1', '"evidence_lines"', '"disputed_wait_lines"', '"packet_correspondence"',
                      '"pool_projection"', '"pool_row_counts"', '"outstanding_at_round_end"', '"no_observed_free_by_birth_round"',
@@ -467,6 +475,8 @@ IO_TIMING_FIELDS = tuple(frozenset(fields) for fields in (
     ("pool_projection",), ("pool_row_counts",), ("outstanding_at_round_end",), ("no_observed_free_by_birth_round",),
     ("round_end_qpc",), ("round_end_ns",), ("pool_groups",), ("pool_clock_rows",), ("actor_lifecycle_rows",), ("open_by_birth",),
     ("releases_by_birth_round",), ("birth_ns", "free_ns", "matching_rows"), ("byBirth", "pool_type"),
+    *((field,) for field in POOL_AGE_FIELDS),
+    ("by_birth_round", "steady"),
     ("notification_buffer_hex",), ("rename_info_hex",), ("file_id_info_hex",), ("final_name_utf16le",),
     ("changed_file_id_info_hex",), ("parent_id_info_hex",), ("file_id_le",), ("parent_file_id_le",), ("normalized_name_sha256",),
     ("wait_event_handle",), ("thread_reference", "file_reference"),
@@ -1308,7 +1318,8 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                     return True
             if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
                 return True
-            if key == "candidate" and value in ("saved_context_at_reported_instruction", "exception_context_at_reported_instruction"):
+            if key == "candidate" and value in ("saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+                                                "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:
                 return True

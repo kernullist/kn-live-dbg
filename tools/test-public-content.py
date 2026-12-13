@@ -19,6 +19,21 @@ SPEC.loader.exec_module(AUDIT)
 
 
 class PublicContentTests(unittest.TestCase):
+    def test_pool_age_fragments(self):
+        records = [dict(schema="kn.pool_lifetime_age"+kind+".v1") for kind in ("", "_rows", "_receipt", "_oracle")]
+        records.extend({key: 1} for key in ("pool_age_ms", "age_by_birth_round", "age_exposure_byte_ns", "age_censored",
+                                           "freed_by_age", "freed_after_age", "unfreed_at_age", "pool_age_comparison",
+                                           "survivors_at_age", "exposure_lower_byte_ns", "exposure_upper_byte_ns",
+                                           "age_support", "age_counterevidence", "age_unknown", "age_oracle"))
+        records.append(dict(candidate="allocation_live_at_age_in_each_steady_round", state="unresolved"))
+        records.append(dict(reason="trace_loss", by_birth_round=[], steady=None, hypothesis=None, attributed_cause=None))
+        for record in records:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                sample = "log\n" + json.dumps({"result": [record]})[:-2]
+                with self.subTest(record=record, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("copy.txt", sample.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("other.json", b'{"age":10,"count":2,"bytes":3}'))
+
     def test_pool_lifetime_studies(self):
         records = [dict(schema="kn.pool_lifetime_" + kind + ".v1") for kind in
                    ("rows", "study", "receipt", "oracle", "diagnosis", "diagnosis_rows", "diagnosis_receipt", "diagnosis_oracle")]

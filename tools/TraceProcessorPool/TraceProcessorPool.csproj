@@ -19,12 +19,14 @@
   <ItemGroup>
     <Compile Include="..\TraceProcessorModules.cs" Link="TraceProcessorModules.cs" />
     <Compile Include="PoolWindow.cs" />
+    <Compile Include="PoolAgeRound.cs" />
     <Compile Include="SystemMemory.cs" />
     <Compile Include="HardFaultRows.cs" />
     <Compile Include="PoolActorEvents.cs" />
     <Compile Include="TraceProcessorPool.cs" />
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Numerics" />
     <Reference Include="System.Web.Extensions" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="[1.0.3]" PrivateAssets="All" />
     <PackageReference Include="Microsoft.Windows.EventTracing.Events" Version="[1.12.10]" />

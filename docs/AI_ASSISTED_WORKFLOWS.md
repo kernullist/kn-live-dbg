@@ -334,6 +334,16 @@ Model explanations remain interpretations. Keep the underlying bytes, identity,
 coverage, warnings and command output. A name, signature or model confidence
 cannot turn an unread region into verified evidence.
 
+## Review a pool allocation age comparison
+
+For a [fixed-age report](COMMAND_REFERENCE.md#compare-pool-allocations-at-a-fixed-age),
+state the workload, selected tag and type, requested age and number
+of steady rounds. Cite both survivor bounds and check which rounds
+are missing observations. Report recorded frees separately from
+missing frees. Keep warmup separate. When the bounds differ, ask for
+a longer followup. Establish the owning object's references before
+calling retained memory a leak. Keep raw ETLs and reports local.
+
 ## Compare two stacks from one dump
 
 When using [the exception-context report](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context),

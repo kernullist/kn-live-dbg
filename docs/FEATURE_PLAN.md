@@ -303,6 +303,11 @@ selected group's original observation. The report records the ownership
 and behavioral evidence still needed for causal attribution.
 [Pool diagnosis](COMMAND_REFERENCE.md#compare-explanations-for-a-kernel-pool-allocation-group)
 
+For the same group, [allocation age](COMMAND_REFERENCE.md#compare-pool-allocations-at-a-fixed-age)
+separates observed frees from allocations followed for too little time.
+It reports bounds on surviving bytes and byte-time for each birth round
+and combines the steady rounds separately from warmup.
+
 The optional saved ETL platform probe records the source Windows build, CPU
 architecture, per-processor feature masks and boot security configuration when
 their original rows are present. The CPU vendor option records each processor's

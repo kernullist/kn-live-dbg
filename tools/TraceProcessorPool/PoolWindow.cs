@@ -132,12 +132,19 @@ internal sealed class PoolCohorts
     private readonly PoolTotal warmAtLast = new PoolTotal();
     private readonly PoolTotal[] releases = Outcomes.Select(name => new PoolTotal()).ToArray();
     private readonly PoolReleaseCell[,] releaseByBirth;
+    private readonly long ageNs;
+    internal readonly PoolAgeRound[] Ages;
 
-    internal PoolCohorts(PoolWindow source, bool diagnose = false)
+    internal PoolCohorts(PoolWindow source, bool diagnose = false, int ageMs = 0)
     {
         window = source;
         issued = Totals(); live = Totals(); stillOpen = Totals();
         if (diagnose) releaseByBirth = new PoolReleaseCell[live.Length, Outcomes.Length];
+        if (ageMs > 0)
+        {
+            ageNs = ageMs * 1000000L;
+            Ages = window.Cuts.Select(cut => new PoolAgeRound()).ToArray();
+        }
     }
 
     private PoolTotal[] Totals()
@@ -150,6 +157,7 @@ internal sealed class PoolCohorts
     {
         int cohort = ~window.Cuts.BinarySearch(birth);
         issued[cohort].Add(size);
+        if (Ages != null) Ages[cohort].Record(birth, free, size, window.End, ageNs);
         for (int i = cohort; i < live.Length && (!free.HasValue || free.Value > window.Cuts[i]); ++i)
             live[i].Add(size);
         long last = window.Cuts.Last();

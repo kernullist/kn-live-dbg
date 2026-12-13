@@ -25,6 +25,7 @@ from etl_reader_process import WindowsFiles
 import etl_traceprocessor as sdk
 from saved_etl_comparison import outputs_safe
 from test_pool_diagnosis import check_original, controlled_cases, guide_check
+from test_pool_age import age_controls, check_age_table, guide_age
 
 PROFILE = HERE/"TraceProcessorPool"/"PoolWorkload.wprp"
 PROVIDER = uuid.UUID("5e4181bc-8b62-4dfc-aebb-d598a186fa0a")
@@ -179,11 +180,13 @@ def record(root, wpr, activities, denied):
     return source, actors
 
 
-def study(root, source, activity, adapter, label, steady=100, followup=75, group=None):
+def study(root, source, activity, adapter, label, steady=100, followup=75, group=None, age=None):
     args = [*PYTHON, HERE/"measure-pool-lifetimes.py", "--etl", source, "--sha256", pin(source), "--activity", str(activity),
             "--adapter", adapter, pin(adapter), "--min-steady-ms", str(steady), "--min-followup-ms", str(followup)]
     if group is not None:
         args.extend(["--diagnose-group", str(group)])
+    if age is not None:
+        args.extend(["--age-ms", str(age)])
     target = root/(label+".json")
     receipt = json.loads(run([*args, "--output", target], (0, 1)))
     check(receipt["report_sha256"] == pin(target), "pool report pin mismatch")
@@ -192,7 +195,7 @@ def study(root, source, activity, adapter, label, steady=100, followup=75, group
     return report, args, receipt
 
 
-def oracle_check(compiler, source, adapter, projections, diagnoses):
+def oracle_check(compiler, source, adapter, projections, diagnoses, ages):
     outcomes = {}
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         image, _, _ = sdk.admit((adapter, pin(adapter)), Path(temp), WindowsFiles(), stack, set(), pool=True)
@@ -200,15 +203,16 @@ def oracle_check(compiler, source, adapter, projections, diagnoses):
         oracle = folder/"PoolRowOracle.exe"
         references = [compiler.parent/"netstandard.dll", *folder.glob("Microsoft.Windows.EventTracing.*.dll")]
         run([compiler, "/nologo", "/warnaserror", "/target:exe", "/platform:x64", "/out:"+str(oracle),
-             "/r:System.Web.Extensions.dll", *("/r:"+str(p) for p in references), HERE/"TraceProcessorPool/PoolRowOracle.cs"])
+             "/r:System.Web.Extensions.dll", "/r:System.Numerics.dll", *("/r:"+str(p) for p in references),
+             HERE/"TraceProcessorPool/PoolRowOracle.cs"])
         shutil.copyfile(str(image)+".config", str(oracle)+".config")
         for mode, projection in projections.items():
             w = projection["work_window"]
             times = [w["begin_qpc"], *w["round_end_qpc"], w["cleanup_complete_qpc"], w["observation_end_qpc"]]
             report = diagnoses[mode]
             data = json.loads(run([oracle, source, str(w["process_id"]), str(w["thread_id"]), ",".join(map(str, times)),
-                                   str(report["group_index"])]))
-            check(data["schema"] == "kn.pool_lifetime_diagnosis_oracle.v1" and
+                                   str(report["group_index"]), "25"]))
+            check(data["schema"] == "kn.pool_lifetime_age_oracle.v1" and
                   data["times"] == [w["begin_ns"], *w["round_end_ns"], w["cleanup_complete_ns"], w["observation_end_ns"]],
                   "original counter conversion differs")
             indexed = {(r["tag"], r["pool_type"]):r for r in data["sums"]}
@@ -226,6 +230,8 @@ def oracle_check(compiler, source, adapter, projections, diagnoses):
                     check([value["count"], value["bytes"]] == raw[source_field], "original release totals differ")
             selected, = data["diagnosed"]
             outcomes[mode] = check_original(report, projection, indexed[selected["tag"], selected["pool_type"]], selected)
+            count, size, area = check_age_table(ages[mode], report, data["age_oracle"])
+            print(mode, "steady births live at 25 ms", count, "bytes", size, "byte-ns through age", area, flush=True)
             print(mode, "diagnosis group", report["group_index"], "of", len(groups), "steady late/censored", *outcomes[mode],
                   "states", [h["state"] for h in report["diagnosis"]["hypotheses"]], flush=True)
     return outcomes
@@ -269,17 +275,19 @@ def exercise(root, adapter, denied, reference):
     compiler = system/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     tests = root/"pool-tests.exe"
     run([compiler, "/nologo", "/warnaserror", "/target:exe", "/r:System.Web.Extensions.dll", "/out:"+str(tests),
-         HERE/"TraceProcessorPool/PoolWindow.cs", HERE/"TraceProcessorPool/PoolWindowTest.cs"])
+         "/r:System.Numerics.dll", HERE/"TraceProcessorPool/PoolWindow.cs", HERE/"TraceProcessorPool/PoolAgeRound.cs",
+         HERE/"TraceProcessorPool/PoolWindowTest.cs"])
     print(run([tests]).decode("ascii").strip(), flush=True)
     controlled_cases(tests)
+    age_controls(tests)
     activities = {mode:uuid.uuid4() for mode in MODES}
     source, actors = record(root, system/"System32/wpr.exe", activities, denied)
     if denied:
         check(not source.exists(), "denied WPR start produced a trace")
-        oracle_check(compiler, source, adapter, {}, {})
+        oracle_check(compiler, source, adapter, {}, {}, {})
     else:
         print("Original WPR pool ETL bytes", source.stat().st_size, flush=True)
-        eligible, diagnoses = {}, {}
+        eligible, diagnoses, ages = {}, {}, {}
         for mode in MODES:
             report, args, receipt = study(root, source, activities[mode], adapter, mode)
             projection = report["pool_projection"]
@@ -318,9 +326,24 @@ def exercise(root, adapter, denied, reference):
                   json.loads(run([*cmd, "--check-report", receipt["report_sha256"]]))["verification"] == "matched",
                   "same ETL did not reproduce its diagnosis")
             diagnoses[mode] = report
-        outcomes = oracle_check(compiler, source, adapter, eligible, diagnoses)
+            age_report, age_cmd, age_receipt = study(root, source, activities[mode], adapter, "age-"+mode, group=index, age=25)
+            check(age_receipt["schema"] == "kn.pool_lifetime_age_receipt.v1" and
+                  json.loads(run([*age_cmd, "--check-report", age_receipt["report_sha256"]]))["verification"] == "matched",
+                  "same ETL did not reproduce the age comparison")
+            ages[mode] = age_report
+        outcomes = oracle_check(compiler, source, adapter, eligible, diagnoses, ages)
         check(outcomes["late"][0] > 0 and outcomes["retained"][1] > 0, "original steady cohorts did not exercise late and censored lifetimes")
         guide_check(root, source, activities["retained"], adapter, root/"retained.json", "measured")
+        guide_age(root, source, activities["retained"], adapter, root/"retained.json", "measured")
+        idx = diagnoses["retained"]["group_index"]
+        limited, cmd, receipt = study(root, source, activities["retained"], adapter, "age-long", group=idx, age=2**31-1)
+        comparison = limited["pool_age_comparison"]
+        possible = comparison["steady"]["survivors_at_age"]
+        check(limited["status"] == "partial" and comparison["reason"] == "age_followup_incomplete" and
+              possible["lower"]["count"] == 0 and possible["upper"]["count"] == outcomes["retained"][1] and
+              json.loads(run([*cmd, "--check-report", receipt["report_sha256"]], (1,)))["verification"] == "matched",
+              "long-horizon comparison lost unresolved steady allocations")
+        print("Age beyond observation retained", possible["upper"]["count"], "unresolved steady allocations.", flush=True)
         print("All per-round counts and bytes and all five free outcomes match a direct SDK table query for four workers.", flush=True)
         late = sum(g["freed_later_in_trace"]["bytes"] for g in eligible["late"]["pool_groups"])
         retained = sum(g["no_observed_free"]["bytes"] for g in eligible["retained"]["pool_groups"])
@@ -350,6 +373,10 @@ def exercise(root, adapter, denied, reference):
             report = study(root, etl, activity, adapter, "diagnose-"+label, group=index, followup=followup)[0]
             check(report["status"] == "partial" and report["diagnosis"]["reason"] == reason and
                   not report["diagnosis"]["facts"] and not report["diagnosis"]["hypotheses"], "partial source supplied a claim")
+            aged = study(root, etl, activity, adapter, "age-"+label, group=index, followup=followup, age=25)[0]
+            comparison = aged["pool_age_comparison"]
+            check(aged["status"] == "partial" and comparison["reason"] == reason and comparison["steady"] is None and
+                  comparison["hypothesis"] is None and not comparison["by_birth_round"], "partial source supplied age data")
 
     # A pinned ordinary file is admissible to the wrapper but cannot yield a measured ETL.
     invalid = root/"invalid.etl"
@@ -365,11 +392,22 @@ def exercise(root, adapter, denied, reference):
               not old_report["diagnosis"]["hypotheses"], "v1 adapter appeared to support diagnosis")
     if denied:
         guide_check(root, invalid, activities["cache"], adapter, root/"invalid.json", "reader_unavailable")
+        guide_age(root, invalid, activities["cache"], adapter, root/"invalid.json", "reader_unavailable")
     invalid_detail, detail_cmd, detail_receipt = study(root, invalid, activities["cache"], adapter, "invalid-diagnosis", group=0)
     check(invalid_detail["diagnosis"]["reason"] == "reader_unavailable" and not invalid_detail["diagnosis"]["hypotheses"] and
           json.loads(run([*detail_cmd, "--check-report", detail_receipt["report_sha256"]], (1,)))["verification"] == "matched",
           "unavailable diagnosis changed on replay")
     check(json.loads(run([*detail_cmd, "--check-report", "0"*64], (1,)))["verification"] == "mismatch", "bad digest matched")
+    aged, aged_cmd, receipt = study(root, invalid, activities["cache"], adapter, "invalid-age", group=0, age=25)
+    check(aged["status"] == "reader_unavailable" and aged["pool_age_comparison"]["hypothesis"] is None and
+          json.loads(run([*aged_cmd, "--check-report", receipt["report_sha256"]], (1,)))["verification"] == "matched",
+          "failed age reader did not reproduce")
+    check(json.loads(run([*detail_cmd, "--age-ms", "26", "--check-report", receipt["report_sha256"]], (1,)))["verification"]
+          == "mismatch", "failed receipt not bound to the requested age")
+    for cli, value in ((command, "25"), (detail_cmd, "0"), (detail_cmd, "-1"), (detail_cmd, "2147483648")):
+        rejected = root/("rejected-age-"+value+".json")
+        run([*cli, "--age-ms", value, "--output", rejected], (2,))
+        check(not rejected.exists(), "invalid age request published output")
     for invalid_index in ("-1", "256"):
         rejected = root/("group-" + invalid_index + ".json")
         run([*command, "--diagnose-group", invalid_index, "--output", rejected], (2,))
