@@ -344,6 +344,16 @@ missing frees. Keep warmup separate. When the bounds differ, ask for
 a longer followup. Establish the owning object's references before
 calling retained memory a leak. Keep raw ETLs and reports local.
 
+## Compare a hardware error with the saved System log
+
+For [a WHEA archive result](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log),
+report the selected record number, whether Windows returned consistent
+typed fields and XML, and whether the complete payload matched the dump.
+A difference can be as small as one byte of padding. Leave the comparison
+open if either record is unavailable. Check host and boot evidence before
+linking the event to a restart. Keep the archive, dump and private report
+off external services.
+
 ## Compare two stacks from one dump
 
 When using [the exception-context report](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context),

@@ -117,6 +117,8 @@ namespace
         std::vector<std::pair<std::wstring, std::wstring>> namedData;
         size_t manifestPropertyLimit = 3;
         std::wstring providerGuid, xmlDigest, payloadDigest, metadata = L"null";
+        const WheaArchive* archive = nullptr;
+        unsigned propertyIndex = 0;
         std::vector<uint8_t> payload;
         int high = -1;
         const wchar_t* payloadError = nullptr;
@@ -157,7 +159,7 @@ namespace
             }
             if (depth > 2) { return field == None || Reject(L"nested_event_value"); }
             field = None;
-            const bool strictData = kind == Kind::CiPolicy || kind == Kind::Whql || kind == Kind::CiSigning || kind == Kind::SystemManifest;
+            const bool strictData = archive || kind == Kind::CiPolicy || kind == Kind::Whql || kind == Kind::CiSigning || kind == Kind::SystemManifest;
             if (strictData && group == Group::Data && (!namespaced || name != L"Data"))
             { return Reject(L"unsupported_event_template"); }
             if (!namespaced) { return true; }
@@ -175,7 +177,16 @@ namespace
             if (group == Group::Data && name == L"Data")
             {
                 std::wstring key;
-                if (Attribute(reader, L"Name", key))
+                const bool named = Attribute(reader, L"Name", key);
+                if (archive)
+                {
+                    ++propertyIndex;
+                    if (!named || key.empty() || propertyIndex > archive->propertyCount ||
+                        (key == L"Length") != (propertyIndex + 1 == archive->propertyCount) ||
+                        (key == L"RawData") != (propertyIndex == archive->propertyCount))
+                    { return Reject(L"event_property_order_mismatch"); }
+                }
+                if (named)
                 {
                     if (kind == Kind::Reboot)
                     {
@@ -345,6 +356,9 @@ namespace
         {
             const auto identity = Metadata(L"Microsoft-Windows-WHEA-Logger", WheaProvider);
             if (!identity) { return; }
+            if (archive && (identity->recordId != archive->recordId || identity->id != archive->eventId ||
+                identity->version != archive->version || identity->fileTime != archive->fileTime))
+            { status = L"event_metadata_disagreement"; return; }
             const auto id = identity->id;
             // Version-zero WHEA-Logger manifest templates expose Length and RawData together.
             if (identity->version != 0 || !((id >= 1 && id <= 3) || (id >= 16 && id <= 29) || (id >= 40 && id <= 47)))
@@ -357,6 +371,8 @@ namespace
             if (!seen[Length]) { status = L"event_payload_missing"; return; }
             if (!declaredBytes || !*declaredBytes || *declaredBytes != *decodedBytes)
             { status = L"event_length_mismatch"; return; }
+            if (archive && (propertyIndex != archive->propertyCount || payload != archive->payload))
+            { status = L"event_payload_disagreement"; return; }
             payloadDigest = ContentHash::Bytes(payload);
             if (payloadDigest.empty()) { status = L"event_hash_unavailable"; return; }
             if (dump.status != L"linked") { status = L"dump_record_unavailable"; return; }
@@ -366,7 +382,28 @@ namespace
 
         WheaEventComparison Result(const WheaRecord& dump) const
         {
-            return {L"{\"schema\":\"kn.whea_event_comparison.v1\",\"status\":" + Quote(status) +
+            std::wstring prefix = L"{\"schema\":\"kn.whea_event_comparison.v1\"";
+            if (archive)
+            {
+                const auto& a = *archive;
+                prefix = L"{\"schema\":\"kn.whea_event_comparison.v2\",\"whea_archive\":{\"log_sha256\":" +
+                    (a.digest.empty() ? L"null" : Quote(a.digest)) + L",\"log_bytes\":" +
+                    (a.digest.empty() ? L"null" : std::to_wstring(a.bytes)) + L",\"requested_record_id\":" +
+                    Quote(std::to_wstring(a.recordId)) + L",\"win32_error\":" +
+                    (a.error ? std::to_wstring(*a.error) : L"null") + L",\"typed_whea_fields\":";
+                if (a.propertyCount)
+                {
+                    const auto hash = ContentHash::Bytes(a.payload);
+                    prefix += L"{\"event_id\":" + std::to_wstring(a.eventId) + L",\"version\":" +
+                        std::to_wstring(a.version) + L",\"filetime_100ns\":" + Quote(std::to_wstring(a.fileTime)) +
+                        L",\"property_count\":" + std::to_wstring(a.propertyCount) + L",\"payload_bytes\":" +
+                        std::to_wstring(a.payload.size()) + L",\"payload_sha256\":" +
+                        (hash.empty() ? L"null" : Quote(hash)) + L"}";
+                }
+                else { prefix += L"null"; }
+                prefix += L"}";
+            }
+            return {prefix + L",\"status\":" + Quote(status) +
                 L",\"xml_sha256\":" + (xmlDigest.empty() ? L"null" : Quote(xmlDigest)) + L",\"xml_bytes\":" +
                 (xmlDigest.empty() ? L"null" : std::to_wstring(xmlBytes)) + L",\"event\":" + metadata +
                 L",\"declared_payload_bytes\":" + (declaredBytes ? std::to_wstring(*declaredBytes) : L"null") +
@@ -374,7 +411,7 @@ namespace
                 L",\"payload_sha256\":" + (payloadDigest.empty() ? L"null" : Quote(payloadDigest)) +
                 L",\"dump_record_sha256\":" + (dump.status == L"linked" ? Quote(dump.digest) : L"null") +
                 L",\"same_payload_bytes\":" + (samePayload ? (*samePayload ? L"true" : L"false") : L"null") +
-                L",\"source_authenticated\":false}", samePayload, dump.status == L"linked", !payloadDigest.empty()};
+                L",\"source_authenticated\":false}", samePayload, dump.status == L"linked", !payloadDigest.empty(), archive != nullptr};
         }
     };
 
@@ -1084,17 +1121,38 @@ etl_platform::WhqlScope etl_platform::ClassifyWhqlCandidate(const EVT_VARIANT* m
 
 std::wstring WheaEventComparison::Hypothesis() const
 {
-    const std::wstring paths = L"[\"/whea_record/captured_sha256\",\"/whea_event/xml_sha256\","
+    const std::wstring source = archived ?
+        L"\"/whea_event/whea_archive/log_sha256\",\"/whea_event/whea_archive/requested_record_id\","
+        L"\"/whea_event/whea_archive/typed_whea_fields\"," : L"";
+    const std::wstring paths = L"[" + source + L"\"/whea_record/captured_sha256\",\"/whea_event/xml_sha256\","
         L"\"/whea_event/event\",\"/whea_event/payload_sha256\"]";
     const bool same = samePayload.value_or(false);
     std::wstring missing;
     if (!dumpAvailable) { missing = Quote(L"/whea_record/status"); }
     if (!eventAvailable) { missing += (missing.empty() ? L"" : L",") + Quote(L"/whea_event/status"); }
-    return L"{\"candidate\":\"same_whea_record_bytes_in_event_export\",\"state\":" +
+    return L"{\"candidate\":" + Quote(archived ? L"same_whea_record_bytes_in_saved_log" :
+        L"same_whea_record_bytes_in_event_export") + L",\"state\":" +
         Quote(!samePayload ? L"unresolved" : same ? L"supported_by_payloads" : L"different_payloads") +
         L",\"support\":" + (same ? paths : L"[]") + L",\"contrary\":" + (samePayload && !same ? paths : L"[]") +
         L",\"missing\":[" + missing + L"]" +
         L",\"next\":" + Quote(same ? L"verify_event_origin_host_boot_and_time" : L"locate_the_original_event_for_the_saved_record") + L"}";
+}
+
+WheaEventComparison CompareWheaArchive(const WheaArchive& archive, const WheaRecord& dump)
+{
+    Event event;
+    event.archive = &archive;
+    if (archive.failure) { event.status = archive.failure; }
+    else if (archive.xml.empty() || archive.xml.size() > MaxXmlBytes || archive.digest.empty() ||
+        archive.propertyCount < 2 || archive.payload.empty()) { event.status = L"event_properties_unavailable"; }
+    else
+    {
+        event.xmlBytes = archive.xml.size();
+        event.xmlDigest = ContentHash::Bytes(archive.xml);
+        if (event.xmlDigest.empty()) { event.status = L"event_hash_unavailable"; }
+        else if (Parse(archive.xml.data(), static_cast<UINT>(event.xmlBytes), event)) { event.Compare(dump); }
+    }
+    return event.Result(dump);
 }
 
 WheaEventComparison CompareSavedWheaEvent(const std::wstring& name, const std::wstring& pin, const WheaRecord& dump)

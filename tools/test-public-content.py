@@ -916,6 +916,21 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_saved_whea_archive_and_fragments(self):
+        rows = (dict(schema="kn.crash_diagnosis.v9"), dict(schema="kn.whea_event_comparison.v2"),
+                dict(whea_archive={}), dict(typed_whea_fields=None), dict(xml_sha256="0"*64, declared_payload_bytes=10),
+                dict(candidate="same_whea_record_bytes_in_saved_log"),
+                dict(provider="Fixture", channel="System", event_record_id="2", system_time_utc="test"),
+                dict(typed_whea_fields={}, requested_record_id="2", log_sha256="0"*64),
+                dict(filetime_100ns="1000", property_count=2, payload_bytes=1, payload_sha256="a"*64))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clip = ("log\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"property_count":2,"payload_bytes":10}'))
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"meta":{"channel":"System","system_time_utc":"test"}}'))
+
     def test_saved_exception_context_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v8"), dict(exception_context={}), dict(context_record_read={}),
                 dict(exception_record_read=None), dict(exception_read_offset=0), dict(exception_prefix_sha256="a"*64),

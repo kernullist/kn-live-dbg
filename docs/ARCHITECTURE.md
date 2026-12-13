@@ -7446,6 +7446,30 @@ missing evidence. Matching bytes corroborate the representation in the
 two inputs. Export provenance, host identity, boot identity and the
 cause of the crash remain separate questions.
 
+### Reading a WHEA record from an archive
+
+The [saved System log comparison](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log)
+uses the same 256 MiB archive bound, file lease and unique record selection
+as the [reboot query](#saved-reboot-event-comparison). It discards the
+record if the file fails revalidation. A record number is a positive
+unsigned 64-bit value. The report stores it as a decimal string.
+
+Windows renders the selected handle as typed system properties, typed
+user properties and XML. Both views must identify the same System
+provider by name and GUID, event ID, version, record ID and exact
+100 ns timestamp. The version-zero templates above have between 2 and
+25 properties. The reader checks the expected count for each ID, the
+positions of `Length` and `RawData`, their types and the binary length.
+The typed bytes must match the decoded XML payload in full. Each body
+and XML rendering is limited to 256 KiB. The XML hash covers the UTF-16LE
+bytes before the terminating null.
+
+Only then can the reader compare the payload with the [stop-linked
+record](#stop-linked-whea-records). Both renderings use the Windows event
+service API and the same record. Their agreement cannot establish that
+the archive and dump came from the same boot. A reboot selection in the
+same command keeps its own outcome.
+
 ### Saved reboot event comparison
 
 The offline crash command accepts a separately pinned, fixed-drive EVTX

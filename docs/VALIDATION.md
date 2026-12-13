@@ -7,6 +7,55 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## WHEA comparison from a saved System log
+
+On 2026-12-13 KST the current main x64 Release controller compared a
+[synthetic System EVTX](../tools/whea_archive_fixture.py) with a
+generated AMD64 dump using [the archive command](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log).
+The first file record carried System record number 214527. Selecting
+number 1 returned `record_not_found`. Windows and libevtx 20260705
+read the same event number and 930 error-record bytes. The first libevtx
+attempt failed on a relative path with mixed separators. Using the
+resolved Windows path allowed the separate read.
+
+| Controlled observation | Comparison | Exit |
+| --- | --- | ---: |
+| Complete payload and linked dump | Equal | 0 |
+| One padding byte changed in the dump | Different | 0 |
+| Only 80 record bytes saved in the dump | Unresolved | 1 |
+| Wrong archive digest or missing record | Unresolved | 1 |
+| Invalid record number or input used as output | No comparison | 2 |
+
+The [seven CLI tests](../tools/test-whea-archive.py) also checked
+unsigned IDs through the 64-bit maximum, a held writer, a junction,
+repeated output and a separate restart selection. Nine selected records
+from other providers and one duplicate ID in an isolated copy produced
+no comparison. The [parser tests](../tools/reboot-event-parser-selftest.cpp)
+separately varied the typed ID, version, timestamp, property count and
+payload against an unchanged XML view.
+
+A separate local check exercised all 25 version-zero layouts from the
+installed provider with generated field values. Windows selected each
+record and libevtx recovered the expected payload. Six controls changed
+the channel, ID, version, property count, field name or declared length.
+Each withheld the comparison. The guide reproduced equal, different and
+incomplete results in Windows PowerShell 5.1 and PowerShell 7. The first
+5.1 run inherited the PowerShell 7 module path and could not find
+`Get-FileHash`. Running each shell with its own default modules resolved it.
+
+The first SDK debugger run timed out while reading a saved test record.
+All nine WHEA record tests passed on a separate run. Ninety comparisons
+across report versions 1 through 8 preserved output bytes and exit codes.
+Public content checks first missed 24 constructed fragments, then nine
+nested event identities from actual command output. The revised checks
+caught all 78 extracts from five reports across three encodings.
+The full controller build retained the previous warning counts.
+
+This evidence covers generated hardware-error records. No incident
+archive and matching physical crash dump were available. The tests
+cannot establish hardware failure, a common boot or deployment readiness.
+Published release validation is unchanged.
+
 ## Exception stacks in generated AMD64 dumps
 
 On 2026-12-13 KST the current main x64 Release controller ran the

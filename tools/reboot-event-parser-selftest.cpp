@@ -1,4 +1,6 @@
 #include "../user/RebootEvent.h"
+#include "../user/WheaEvent.h"
+#include "../user/WheaRecord.h"
 #include "../user/EtlBootEvent.h"
 #include "../user/ContentHash.h"
 #include <filesystem>
@@ -15,6 +17,63 @@ namespace
     {
         if (!ok) { throw std::runtime_error(label); }
         ++checked;
+    }
+
+    void CheckWheaArchive()
+    {
+        // Separate copies let the two Windows projections disagree in this test.
+        const std::wstring xml =
+            L"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+            L"<Provider Name='Microsoft-Windows-WHEA-Logger' Guid='{C26C4F3C-3F66-4E99-8F8A-39405CFED220}'/>"
+            L"<EventID>1</EventID><Version>0</Version><TimeCreated SystemTime='2020-12-30T00:00:00.1234567Z'/>"
+            L"<EventRecordID>214527</EventRecordID><Channel>System</Channel></System><EventData>"
+            L"<Data Name='Length'>3</Data><Data Name='RawData'>0123ab</Data></EventData></Event>";
+        WheaArchive row;
+        row.failure = nullptr;
+        row.recordId = 214527;
+        row.eventId = 1;
+        row.fileTime = 132537600001234567;
+        row.propertyCount = 2;
+        row.payload = {1, 0x23, 0xab};
+        row.digest.assign(64, L'a');
+        row.bytes = 69632;
+        const auto first = reinterpret_cast<const uint8_t*>(xml.data());
+        row.xml.assign(first, first + xml.size() * sizeof(wchar_t));
+        WheaRecord dump;
+        dump.status = L"linked";
+        dump.captured = row.payload.size();
+        dump.digest = ContentHash::Bytes(row.payload);
+        Check(CompareWheaArchive(row, dump).samePayload == true, "consistent WHEA projections");
+        auto unresolved = [&](const WheaArchive& changed, const wchar_t* reason) {
+            const auto result = CompareWheaArchive(changed, dump);
+            Check(!result.samePayload && !result.eventAvailable, "projection conflict was compared to dump");
+            Check(result.report.find(L"\"status\":\"" + std::wstring(reason) + L"\"") != std::wstring::npos,
+                "WHEA disagreement status");
+        };
+        auto changed = row;
+        ++changed.recordId;
+        unresolved(changed, L"event_metadata_disagreement");
+        changed = row;
+        ++changed.fileTime;
+        unresolved(changed, L"event_metadata_disagreement");
+        changed = row;
+        ++changed.version;
+        unresolved(changed, L"event_metadata_disagreement");
+        changed = row;
+        ++changed.eventId;
+        unresolved(changed, L"event_metadata_disagreement");
+        changed = row;
+        ++changed.propertyCount;
+        unresolved(changed, L"event_property_order_mismatch");
+        changed = row;
+        changed.payload.back() ^= 1;
+        unresolved(changed, L"event_payload_disagreement");
+        changed = row;
+        changed.payload.pop_back();
+        unresolved(changed, L"event_payload_disagreement");
+        changed = row;
+        changed.failure = L"event_source_changed_or_unreadable";
+        unresolved(changed, changed.failure);
     }
 
     const std::wstring document =
@@ -127,7 +186,7 @@ namespace
             Check(data.version == version && data.time == 133536816000000001ull && data.computer == L"fixture.example" &&
                 data.name == L"a&b" && data.id.empty() && data.status == 0 && data.options == 0x80000001 &&
                 data.hash == L"0080ff", "3099 checked time, text lengths, option bits and hash bytes");
-            Check(version ? !data.type && data.guid == L"abcdef01-1234-5678-9abc-0123456789ab" : data.type == 0 && data.guid.empty(),
+            Check(version ? !data.type && data.guid == L"abcdef01-1234-5678-9abc-0123456789ab" : data.type == 0ul && data.guid.empty(),
                 "3099 versioned policy identity");
             Check(version == 2 ? data.optionsV2 == 0xffffffff : !data.optionsV2, "3099 versioned second option word");
             GUID nativeGuid = {0xabcdef01,0x1234,0x5678,{0x9a,0xbc,0x01,0x23,0x45,0x67,0x89,0xab}};
@@ -225,7 +284,7 @@ namespace
                 {
                     add(2); add(0);
                     if (layout.find(L"IsAutoEnabled") != layout.npos) { add(1); }
-                    Check(value.config == 2 && value.testMode == 0 && value.autoEnabled.has_value() == (v.size() == 3), "Wininit configuration layout");
+                    Check(value.config == 2ul && value.testMode == 0ul && value.autoEnabled.has_value() == (v.size() == 3), "Wininit configuration layout");
                 }
                 else if (layout.find(L"Level") != layout.npos) { add(UINT32_MAX); Check(value.level == UINT32_MAX, "historical Level preserved"); }
                 const auto n = static_cast<DWORD>(v.size());
@@ -249,7 +308,7 @@ namespace
         { Check(read(documentFor(15,body),value) != nullptr, "unexpected Wininit empty payload"); }
         Check(read(documentFor(16,L"<EventData/>"),value) != nullptr && read(documentFor(18,L""),value) != nullptr, "missing Level or other event");
         auto raw = documentFor(14,payload(field(L"Config",L"3") + field(L"IsTestConfig",L"7") + field(L"IsAutoEnabled",L"9")));
-        Check(!read(raw,value) && !value.KnownConfig() && value.config == 3 && value.testMode == 7 && value.autoEnabled == 9, "unknown configuration words retained");
+        Check(!read(raw,value) && !value.KnownConfig() && value.config == 3ul && value.testMode == 7ul && value.autoEnabled == 9ul, "unknown configuration words retained");
         for (const auto& pair : {std::make_pair(L"Microsoft-Windows-Wininit",L"Other"),{L"206f6dea",L"106f6dea"},
             {L"<Channel>System",L"<Channel>Application"},{L">5</EventRecordID>",L">4</EventRecordID>"},{L">0</Version>",L">1</Version>"}})
         { auto bad = raw; bad.replace(bad.find(pair.first), wcslen(pair.first), pair.second); Check(read(bad,value) != nullptr, "Wininit identity mismatch"); }
@@ -736,6 +795,7 @@ int wmain(int argc, wchar_t** argv)
             return 0;
         }
         if (argc != 1) { return 2; }
+        CheckWheaArchive();
         for (unsigned v = 2; v <= 10; ++v)
         {
             const auto r = Parse(Replace(L">10</Version>", L">" + std::to_wstring(v) + L"</Version>"), L"dump_stop_unqualified");

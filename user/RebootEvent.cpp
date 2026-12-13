@@ -1,4 +1,5 @@
 #include "RebootEvent.h"
+#include "WheaEvent.h"
 #include "WerReports.h"
 #include "McpJson.h"
 #include "SavedEtlInput.h"
@@ -167,7 +168,7 @@ namespace
     }
 
     bool RenderValues(EVT_HANDLE context, EVT_HANDLE event, std::vector<EVT_VARIANT>& values, std::optional<DWORD>& error,
-        DWORD expectedCount = EvtSystemPropertyIdEND, DWORD limit = 65536)
+        DWORD expectedCount = EvtSystemPropertyIdEND, DWORD limit = 65536, DWORD* renderedBytes = nullptr)
     {
         DWORD used = 0, count = 0;
         auto render = [&] { return EvtRender(context, event, EvtRenderEventValues,
@@ -181,6 +182,7 @@ namespace
         }
         if (count != expectedCount || used < count * sizeof(EVT_VARIANT) || used > values.size() * sizeof(EVT_VARIANT))
         { error = ERROR_INVALID_DATA; return false; }
+        if (renderedBytes) { *renderedBytes = used; }
         return true;
     }
 
@@ -517,6 +519,66 @@ namespace
         if (history && result.xmlFileTime) { ReadHistory(path, event.get(), *history, result.eventVersion); }
     }
 
+    // Field counts for the version-zero WHEA-Logger templates ending in Length, RawData.
+    DWORD WheaPropertyCount(unsigned id)
+    {
+        switch (id)
+        {
+        case 1: case 2: case 3: return 2;
+        case 16: case 17: case 22: case 23: case 40: case 41: case 46: case 47: return 25;
+        case 18: case 19: return 17;
+        case 20: case 21: return 9;
+        case 24: case 25: case 42: case 43: return 16;
+        case 26: case 27: case 44: case 45: return 14;
+        case 28: case 29: return 21;
+        default: return 0;
+        }
+    }
+
+    const wchar_t* ReadWheaRecord(const std::wstring& path, WheaArchive& row)
+    {
+        SelectedRecord selected;
+        if (auto failure = selected.Open(path, row.recordId, row.error)) { return failure; }
+        const auto event = selected.event.get();
+        EventHandle sys(EvtCreateRenderContext(0, nullptr, EvtRenderContextSystem), EvtClose);
+        if (!sys) { row.error = GetLastError(); return L"event_render_failed"; }
+        std::vector<EVT_VARIANT> meta(EvtSystemPropertyIdEND);
+        if (!RenderValues(sys.get(), event, meta, row.error)) { return L"event_render_failed"; }
+        constexpr GUID provider = {0xc26c4f3c,0x3f66,0x4e99,{0x8f,0x8a,0x39,0x40,0x5c,0xfe,0xd2,0x20}};
+        if (!MatchesGuid(meta[EvtSystemProviderGuid], provider) ||
+            EventString(meta[EvtSystemProviderName]) != L"Microsoft-Windows-WHEA-Logger" ||
+            EventString(meta[EvtSystemChannel]) != L"System") { return L"different_event_source"; }
+        if (meta[EvtSystemEventRecordId].Type != EvtVarTypeUInt64 ||
+            meta[EvtSystemEventRecordId].UInt64Val != row.recordId) { return L"record_id_mismatch"; }
+        if (meta[EvtSystemEventID].Type != EvtVarTypeUInt16 || meta[EvtSystemVersion].Type != EvtVarTypeByte ||
+            meta[EvtSystemTimeCreated].Type != EvtVarTypeFileTime) { return L"event_metadata_incomplete"; }
+        row.eventId = meta[EvtSystemEventID].UInt16Val;
+        row.version = meta[EvtSystemVersion].ByteVal;
+        row.fileTime = meta[EvtSystemTimeCreated].FileTimeVal;
+        const DWORD count = WheaPropertyCount(row.eventId);
+        if (row.version || !count) { return L"unsupported_event_template"; }
+        EventHandle body(EvtCreateRenderContext(0, nullptr, EvtRenderContextUser), EvtClose);
+        if (!body) { row.error = GetLastError(); return L"event_render_failed"; }
+        std::vector<EVT_VARIANT> fields(count);
+        DWORD used = 0;
+        if (!RenderValues(body.get(), event, fields, row.error, count, MaxRenderedBytes, &used))
+        { return L"event_properties_unavailable"; }
+        const auto& length = fields[count - 2];
+        const auto& raw = fields[count - 1];
+        if (length.Type != EvtVarTypeUInt32 || raw.Type != EvtVarTypeBinary || !raw.BinaryVal ||
+            !raw.Count || length.UInt32Val != raw.Count) { return L"event_properties_invalid"; }
+        const auto offset = reinterpret_cast<uintptr_t>(raw.BinaryVal) - reinterpret_cast<uintptr_t>(fields.data());
+        if (offset < count * sizeof(EVT_VARIANT) || offset > used || raw.Count > used - offset)
+        { return L"event_properties_invalid"; }
+        row.propertyCount = count;
+        row.payload.assign(raw.BinaryVal, raw.BinaryVal + raw.Count);
+        std::vector<wchar_t> xml;
+        if (auto failure = RenderXml(event, xml, row.error)) { return failure; }
+        const auto data = reinterpret_cast<const uint8_t*>(xml.data());
+        row.xml.assign(data, data + (xml.size() - 1) * sizeof(wchar_t));
+        return nullptr;
+    }
+
     void ReadWerRecord(const std::wstring& path, WerRecordKind kind, WerRecord& row)
     {
         SelectedRecord selected;
@@ -801,6 +863,23 @@ bool ParseEventRecordId(const std::wstring& decimal, uint64_t& result)
     }
     result = value;
     return value != 0;
+}
+
+WheaArchive ReadWheaArchive(const std::wstring& name, const std::wstring& pin, uint64_t recordId)
+{
+    WheaArchive result;
+    result.recordId = recordId;
+    etl_profile::SavedEtlInput archive;
+    if (auto failure = OpenEventArchive(archive, name, pin, result.digest, result.bytes, &result.error))
+    { result.failure = failure; return result; }
+    result.failure = ReadWheaRecord(archive.PinnedVolumePath(), result);
+    if (!archive.Revalidated())
+    {
+        result = WheaArchive{};
+        result.recordId = recordId;
+        result.failure = L"event_source_changed_or_unreadable";
+    }
+    return result;
 }
 
 WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, WerRecordKind kind, uint64_t reportId, uint64_t restartId)

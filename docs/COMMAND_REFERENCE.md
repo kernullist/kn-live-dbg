@@ -7051,6 +7051,43 @@ the Windows event record ID and the timestamp from the export. Verifying
 which host and boot produced them requires independent evidence.
 [Event comparison boundaries](ARCHITECTURE.md#saved-whea-event-comparison)
 
+### Compare a WHEA record in a saved System log
+
+With a saved System EVTX, select one WHEA-Logger event by its
+`System/EventRecordID`. Use the decimal number from the event's XML.
+This example uses the [test record](../tools/whea_archive_fixture.py).
+Replace the number with the record under investigation.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$log = Get-Item -LiteralPath '.\System.evtx'
+$dumpPin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$logPin = (Get-FileHash -LiteralPath $log.FullName -Algorithm SHA256).Hash
+$record = '214527'
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --whea --event-log $log.FullName --event-sha256 $logPin --event-record-id $record
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Check the arguments and output destination.' }
+$report = $json | ConvertFrom-Json
+$report.status
+$report.whea_event | Format-List status, same_payload_bytes, payload_bytes
+$report.whea_event.whea_archive | Format-List requested_record_id, log_sha256, typed_whea_fields, win32_error
+```
+
+This option selects `kn.crash_diagnosis.v9` and
+`kn.whea_event_comparison.v2`. Choose one of `--event-log` and
+`--event-xml`. You can append the [reboot selection](#compare-a-reboot-event-with-a-saved-dump)
+with its own pin and `--record-id`. The two selections are independent.
+
+Exit 0 requires a completed comparison with a linked dump record. Check
+`same_payload_bytes` for agreement or disagreement. Exit 1 includes
+missing evidence and input failures. Check the top-level status first.
+A wrong pin, absent or repeated record ID, unqualified dump or conflict
+between typed properties and rendered XML leaves the comparison unresolved.
+The original archive digest covers the file. The XML digest covers the
+Windows rendering of the selected record. Keep both inputs and all reports
+private. [How the two views are checked](ARCHITECTURE.md#reading-a-whea-record-from-an-archive)
+and [test limits](VALIDATION.md#whea-comparison-from-a-saved-system-log).
+
 ### Compare a reboot event with a saved dump
 
 Add `--reboot-log`, the archive's SHA-256 and an explicit record ID to

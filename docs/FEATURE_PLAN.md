@@ -266,6 +266,13 @@ still requires incident-specific evidence.
 [boot window comparison](COMMAND_REFERENCE.md#compare-a-dump-with-the-previous-boot-window)
 and [validation results](VALIDATION.md#saved-boot-window-comparison).
 
+For a hardware error, P13 can compare the [selected WHEA event](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log)
+in a pinned System EVTX with the complete record saved in an AMD64
+dump. The comparison requires matching typed and XML views of one
+event. The [validation](VALIDATION.md#whea-comparison-from-a-saved-system-log)
+covers a synthetic record. An incident with independent host and boot
+evidence remains open.
+
 With System and Application exports, an investigator can also compare a
 Windows bugcheck report with its BlueScreen submissions by the recorded
 report GUID and stop tuple. A selected Event 41 can be corroborated across

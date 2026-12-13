@@ -23,7 +23,8 @@ PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
 REBOOT_REPORT_SCHEMAS = ("kn.crash_diagnosis.v4", "kn.reboot_timeline.v1", "kn.crash_diagnosis.v5",
                          "kn.reboot_clock_history.v1", "kn.crash_diagnosis.v6", "kn.reboot_boot_window.v1", "kn.wer_report_comparison.v1",
-                         "kn.crash_diagnosis.v7", "kn.crash_diagnosis.v8")
+                         "kn.crash_diagnosis.v7", "kn.crash_diagnosis.v8", "kn.crash_diagnosis.v9",
+                         "kn.whea_event_comparison.v2")
 EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exception_record_read",
                             "context_record_read", "exception_control", "exception_record", "first_matches_exception",
                             "exception_data_hr", "exception_control_hr", "context_stack_hr", "exception_read_offset",
@@ -37,7 +38,8 @@ FAULT_SITE_FIELDS = ("fault_site", "matching_loaded_ranges", "stop_parameter", "
                      "stop_irql", "page_fault_type", "matches_saved_ip", "matches_selected_ip", "matching_frame_indices",
                      "same_loaded_range", "loaded_list_complete", "code_bytes_verified", "triage_entry_offset",
                      "triage_directory", "top_range_confirmed")
-REBOOT_EVIDENCE_FIELDS = ("header_system_filetime", "header_uptime_100ns", "dbgeng_unix_seconds", "dbgeng_uptime_seconds",
+REBOOT_EVIDENCE_FIELDS = ("whea_archive", "typed_whea_fields", "declared_payload_bytes",
+                       "header_system_filetime", "header_uptime_100ns", "dbgeng_unix_seconds", "dbgeng_uptime_seconds",
                        "event_xml_filetime", "event_typed_filetime", "event_minus_dump_100ns", "estimated_dump_boot_filetime",
                        "clock_old_filetime", "clock_new_filetime", "clock_typed_old_filetime", "clock_typed_new_filetime",
                        "clock_delta_100ns", "boot_start_record_id", "boot_start_xml_filetime", "boot_start_typed_filetime",
@@ -803,6 +805,7 @@ ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("case_id", "sample_family", "partition", "independence_group"), ("supplied_source_partition", "case_id", "acquisition"),
 ))
 DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REBOOT_EVIDENCE_FIELDS), "same_recorded_bugcheck_report",
+                         "same_whea_record_bytes_in_saved_log", '"filetime_100ns"', '"property_count"', '"system_time_utc"',
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
                          '"base"', "saved_context_at_reported_instruction",
                          *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
@@ -1002,6 +1005,8 @@ ETL_ROW_MARKERS = (*TRACE_QUERY_SCHEMAS, *LOADER_WINDOW_MARKERS, *READY_ORIGIN_M
 
 DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     *((field,) for field in REBOOT_EVIDENCE_FIELDS),
+    ("filetime_100ns", "property_count", "payload_sha256"),
+    ("provider", "channel", "event_record_id", "system_time_utc"),
     *((field,) for field in FAULT_SITE_FIELDS),
     *((field,) for field in EXCEPTION_CONTEXT_FIELDS),
     ("table_offset", "declared_entries", "entry_stride"),
@@ -1221,7 +1226,6 @@ DETACHED_FIELD_SETS = LOADER_WINDOW_FIELDS + RETAINED_FIELDS + READY_ORIGIN_FIEL
     ("type_guid", "revision", "offset", "length", "sha256"),
     ("notify_type", "creator", "revision", "record_id"),
     ("bank", "status", "valid", "matches_stop_status"),
-    ("provider", "channel", "event_record_id", "system_time_utc"),
     ("requested_record_id", "log_sha256", "same_stop_tuple"),
     ("valid_bits", "physical_address", "physical_address_mask", "error_type"),
     ("relation", "node_indices", "thread_created", "target_tid", "target_created"),
@@ -1318,7 +1322,8 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                     return True
             if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
                 return True
-            if key == "candidate" and value in ("saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
+            if key == "candidate" and value in ("same_whea_record_bytes_in_saved_log",
+                                                "saved_context_at_reported_instruction", "exception_context_at_reported_instruction",
                                                 "allocation_live_at_age_in_each_steady_round"):
                 return True
             if key == "schema" and value in schemas:

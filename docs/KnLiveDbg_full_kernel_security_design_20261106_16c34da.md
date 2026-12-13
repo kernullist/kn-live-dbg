@@ -1074,6 +1074,8 @@ memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. w
 
 2026-12-13 KST에 Windows Server 2025에서 한 번 수집한 추적으로 [할당 후 25ms의 잔존량과 이후 해제 기록](VALIDATION.md#measured-pool-lifetimes-at-25-ms)을 대조했다. 워밍업을 제외한 네 라운드에서 `late`와 `retained`의 선택 그룹은 각각 25ms 시점에 48건, 19,968바이트가 남았다. `late`에서는 후속 관측 구간이 끝난 뒤 48건 모두 해제됐다. `retained`에서는 추적이 끝날 때까지 해제 기록이 없었다. 같은 시점의 잔존량만으로 누수를 판정할 수 없다.
 
+저장한 System EVTX에서 [WHEA 이벤트 한 건을 선택](COMMAND_REFERENCE.md#compare-a-whea-record-in-a-saved-system-log)할 때는 원본 파일의 SHA-256과 이벤트 레코드 번호를 함께 고정한다. 같은 번호가 여러 번 나오면 판정을 보류한다. Windows가 반환한 속성과 XML에서 공급자, 이벤트 ID와 버전, 레코드 번호, 100ns 단위 시각, 오류 데이터 길이와 전체 바이트가 일치해야 한다. 이때만 덤프의 0x124 중지 인수가 가리킨 오류 기록과 비교한다. 한 바이트만 달라도 차이를 보고한다. 내용이 같아도 같은 호스트와 부팅 회차에서 발생했는지, 어떤 부품이 원인인지는 별도 증거로 확인해야 한다. [검증 범위](VALIDATION.md#whea-comparison-from-a-saved-system-log)
+
 ### 17.5. 진단과 탐지의 공동 보고
 
 보고서는 “원인 후보”, “지지 사실”, “반증”, “미관측 범위”, “다음에 필요한 관측”을 갖는다. 보안 사건과 정상 장애가 같은 kernel primitive를 사용하더라도, 악성 의도를 전제하지 않고 동일한 증거에서 서로 다른 가설을 비교한다.
