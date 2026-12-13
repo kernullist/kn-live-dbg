@@ -995,6 +995,47 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Store publication checkpoint
+
+The [two-step installer](COMMAND_REFERENCE.md#resume-a-prepared-store-installation)
+uses the same verified reconstruction and native index reuse checks as
+[one-step installation](#installed-store-verification). Preparation stops
+before the directory rename. The caller retains the preparation report
+and separately pins the checkpoint digest. Source selection and accounting
+are attested only at preparation. Publication can run with all input
+stores offline.
+
+The [checkpoint writer](../tools/store_checkpoint.py) serializes a single
+canonical UTF-8 `kn.evidence_store_checkpoint.v1` document of at most
+128 KiB. It binds the planned absolute destination and the volume, file
+ID and creation time of its parent, the staging identifier, both private
+root policies, the CLI digest, the prepared snapshot digest and the
+ordered replay paths. It stores the hash of the target binding. It
+contains no absolute source or destination path. The writer creates a
+private file exclusively, flushes and rehashes it, publishes by handle
+without replacement and rereads the result. An EFS stage requires an
+EFS checkpoint root.
+
+Resumption holds the checkpoint file and checks its owner, protection,
+encryption, single link and stream, byte digest and canonical encoding.
+The stage name is derived only from a bounded lowercase hexadecimal
+identifier. The reader requires a matching target and exactly one
+candidate under the held parent. The candidate policy must match before
+inventory and replay. The reader recomputes the snapshot without
+constructing indexes or supplying any peer data.
+
+If the staging name remains, the installer renames the verified directory
+by identity. An open file inside the store can briefly prevent the
+rename. For access or sharing errors, the installer keeps the same
+directory handle and retries for up to two seconds while the destination
+is absent. It then reopens the final path and checks the snapshot and
+absence of the staging name again. If the final name already exists, resumption
+can only verify it. This handles an acknowledgement lost after a successful
+rename. A checkpoint authorizes no replacement, repair, cleanup or source
+deletion. The check depends on a trusted retained digest and stopped
+stores. The checkpoint file flush and directory rename give no guarantee
+of persistence through a power failure.
+
 ## Installed store verification
 
 The [installer](COMMAND_REFERENCE.md#install-and-verify-a-recovered-store)

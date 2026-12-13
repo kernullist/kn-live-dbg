@@ -1,19 +1,21 @@
 """Install a new private Windows evidence store or check it without the source stores."""
 import argparse
+from copy import copy
 from contextlib import ExitStack
 import ctypes as c
-from ctypes import wintypes as w
 import os
 from pathlib import Path
 import stat
 import sys
+import time
 import uuid
 
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
+from store_checkpoint import Checkpoint, STAGE_PREFIX, directory_identity, present
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, Restore, check_sources,
-                            cli, compact, number, open_reader, plan, reconstruct, sources)
+                            cli, compact, disjoint, number, open_reader, plan, reconstruct, sources)
 from windows_private_archive import RenameInfo, encrypted, set_file_info, verified_protection
 
 
@@ -25,19 +27,26 @@ def publish(files, stage, destination, identity):
     if handle == c.c_void_p(-1).value:
         raise c.WinError(c.get_last_error())
     try:
-        basic, file_id = (c.c_longlong * 5)(), (c.c_ubyte * 24)()
-        if not (files.info(handle, 0, basic, c.sizeof(basic)) and files.info(handle, 18, file_id, c.sizeof(file_id))):
-            raise c.WinError(c.get_last_error())
-        check(basic[4] & 0x10 and not basic[4] & (0x400 | 0x1000 | 0x40000 | 0x400000), "invalid_stage")
-        volume = int.from_bytes(bytes(file_id[:8]), "little")
-        check(f"{volume}:{bytes(file_id[8:]).hex()}:{basic[0]}" == identity, "stage_identity_changed")
+        check(directory_identity(files, handle) == identity, "stage_identity_changed")
         name = str(destination).encode("utf-16-le")
         buffer = c.create_string_buffer(RenameInfo.name.offset + len(name) + 2)
         info = RenameInfo.from_buffer(buffer)
         info.length = len(name)
         c.memmove(c.addressof(buffer) + RenameInfo.name.offset, name, len(name))
         # FileRenameInfo on a zeroed buffer leaves ReplaceIfExists false.
-        set_file_info(handle, 3, buffer)
+        # An open descendant can temporarily block the rename even with
+        # DELETE access on this directory. Follow native init-store's
+        # bounded retry, keeping the same handle and never replacing a name.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                set_file_info(handle, 3, buffer)
+                break
+            except OSError as exc:
+                if exc.winerror not in (5, 32) or time.monotonic() >= deadline or present(destination):
+                    raise
+                time.sleep(0.025)
+                check(directory_identity(files, handle) == identity, "stage_identity_changed")
     finally:
         files.close(handle)
 
@@ -137,22 +146,44 @@ def inspect(reader, files, root, args, *, staging=False):
     return dict(installed_snapshot_sha256=fingerprint, **view)
 
 
-def install(reader, files, stack, args):
-    check(args.snapshot_sha256 is None, "pin_only_for_verification")
-    destination = local_path(args.install_to)
+def output_path(reader, files, stack, value):
+    destination = local_path(value)
     files.parents(stack, destination.parent, set())
-    check(not os.path.lexists(destination), "destination_exists")
     # The executable lease denies directory writes on every non-volume
     # ancestor. Windows needs a writable parent to publish both renames.
     check(not any(p != Path(p.anchor) and destination.parent.samefile(p) for p in reader.program.parents),
           "output_parent_holds_debugger")
+    return destination
+
+
+def finish(reader, files, stage, destination, identity, args, snapshot):
+    # Never remove a path on failure. A late conflict or interruption can
+    # leave a private staging directory for the owner to inspect.
+    reader.budget()
+    publish(files, stage, destination, identity)
+    with files.hold(destination, directory=True):
+        check(inspect(reader, files, destination, args) == snapshot, "published_store_changed")
+        if args.resume_to is not None:
+            check(not present(stage), "checkpoint_copy_ambiguous")
+
+
+def install(reader, files, stack, args):
+    check(args.snapshot_sha256 is None, "pin_only_for_verification")
+    preparing = args.prepare_to is not None
+    destination = output_path(reader, files, stack, args.prepare_to if preparing else args.install_to)
+    check(not present(destination), "destination_exists")
     roots = sources(files, stack, args)
+    checkpoint = None
+    if preparing:
+        checkpoint = Checkpoint(reader, files, stack, destination, args)
+        disjoint([checkpoint.path.parent, *roots])
     for parent in destination.parents:
         check(not any(parent.samefile(root) for root in roots), "overlapping_roots")
     check_sources(reader, roots, not args.acl_only)
     initial = reader.paths(roots)
     planned = plan(reader, roots, initial, args.page_size)
-    stage = destination.with_name(".knstore-recovery-" + uuid.uuid4().hex)
+    stage_id = uuid.uuid4().hex
+    stage = destination.with_name(STAGE_PREFIX + stage_id)
     policy = verified_protection(reader.query("init-store", stage, *(["/acl-only"] if args.acl_only else [])))
     check(policy["initialized"] is True and policy["efs_required"] == (not args.acl_only), "install_policy")
     with files.hold(stage, directory=True):
@@ -165,19 +196,56 @@ def install(reader, files, stack, args):
         check(reader.paths(roots) == initial, "source_changed")
         check_sources(reader, roots, not args.acl_only)
         reader.budget()
-    # Never remove a path on failure. A late conflict or interruption can
-    # leave a private staging directory for the owner to inspect.
-    publish(files, stage, destination, policy["root_identity"])
-    with files.hold(destination, directory=True):
-        check(inspect(reader, files, destination, args) == snapshot, "published_store_changed")
+        if checkpoint:
+            check(not present(destination), "destination_exists")
+            expected = checkpoint.save(stage_id, policy, snapshot, args.replay)
+            result.update(status="prepared", install_checkpoint_sha256=expected)
+            return result
+    finish(reader, files, stage, destination, policy["root_identity"], args, snapshot)
     result.update(snapshot, status="installed")
     return result
+
+
+def resume(reader, files, stack, args):
+    check(not args.store and not args.replay and not args.acl_only and args.snapshot_sha256 is None and
+          args.checkpoint_sha256 is not None, "resume_options")
+    destination = output_path(reader, files, stack, args.resume_to)
+    checkpoint = Checkpoint(reader, files, stack, destination, args)
+    record = checkpoint.read(args.checkpoint_sha256)
+    stage = destination.with_name(STAGE_PREFIX + record["install_stage_id"])
+    pending, final = present(stage), present(destination)
+    check(pending or final, "checkpoint_copy_missing")
+    check(not (pending and final), "checkpoint_copy_ambiguous")
+    candidate = stage if pending else destination
+    options = copy(args)
+    options.replay = record["prepared_replay_paths"]
+    with files.hold(candidate, directory=True):
+        policy = verified_protection(reader.query("privacy", candidate))
+        check(policy["policy_sha256"] == record["install_stage_policy_sha256"], "checkpoint_store_mismatch")
+        check(checkpoint.policy["efs_required"] or not policy["efs_required"], "checkpoint_requires_encryption")
+        snapshot = inspect(reader, files, candidate, options)
+        check(snapshot["installed_snapshot_sha256"] == record["prepared_snapshot_sha256"], "checkpoint_snapshot_mismatch")
+        checkpoint.recheck()
+        if final:
+            # A lost acknowledgement cannot prove which process renamed
+            # the directory. Only attest to the verified destination.
+            check(not present(stage), "checkpoint_copy_ambiguous")
+            snapshot.update(status="verified", install_checkpoint_sha256=args.checkpoint_sha256)
+            return snapshot
+    finish(reader, files, stage, destination, policy["root_identity"], options, snapshot)
+    snapshot.update(status="installed", install_checkpoint_sha256=args.checkpoint_sha256)
+    return snapshot
 
 
 def run(args):
     with ExitStack() as stack:
         reader, files = open_reader(args, stack)
-        if args.install_to is not None:
+        checkpointed = args.prepare_to is not None or args.resume_to is not None
+        check(checkpointed == (args.checkpoint is not None) and
+              (args.resume_to is not None or args.checkpoint_sha256 is None), "checkpoint_options")
+        if args.resume_to is not None:
+            result = resume(reader, files, stack, args)
+        elif args.install_to is not None or args.prepare_to is not None:
             result = install(reader, files, stack, args)
         else:
             check(not args.store and not args.acl_only and args.snapshot_sha256 is not None, "verification_options")
@@ -195,6 +263,10 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--install-to", help="new directory under an existing local parent")
+    action.add_argument("--prepare-to", help="prepare a verified sibling and checkpoint for a planned destination")
+    action.add_argument("--resume-to", help="publish or recheck the prepared store at the same destination")
+    parser.add_argument("--checkpoint", help="private .knstorecheckpoint file for preparation and resumption")
+    parser.add_argument("--checkpoint-sha256", help="independently retained checkpoint digest for resumption")
     action.add_argument("--verify-installed", help="reopen the installed directory without the sources")
     parser.add_argument("--snapshot-sha256", help="independently retained installation digest for verification")
     parser.add_argument("--store", action="append", default=[], help="two to four stopped inputs for installation")

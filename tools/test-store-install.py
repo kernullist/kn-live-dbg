@@ -159,6 +159,7 @@ def publication(args, work):
 
     operation, publish = module["run"], module["publish"]
     options = argparse.Namespace(debugger=args.exe, debugger_sha256=pin(args.exe), page_size=4096, replay=[],
+                                 prepare_to=None, resume_to=None, checkpoint=None, checkpoint_sha256=None,
                                  install_to=None, store=[source, empty], acl_only=True, snapshot_sha256=None)
 
     def interrupt(files, stage, dest, identity):

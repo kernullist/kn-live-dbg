@@ -516,6 +516,21 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read installed_snapshot_sha256 in kn.evidence_store_install.v1."))
 
+    def test_store_checkpoint(self):
+        for name in ("receipt.knstorecheckpoint", ".knstorecheckpoint.pending-abc"):
+            self.assertEqual(AUDIT.path_rule(name.upper()), "private-container-or-capture")
+        fields = ("install_checkpoint_sha256", "install_stage_id", "install_target_sha256",
+                  "install_stage_policy_sha256", "install_record_policy_sha256",
+                  "prepared_snapshot_sha256", "prepared_replay_paths")
+        fragments = [json.dumps(dict(schema="kn.evidence_store_checkpoint.v1"))[:-1]]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, encoding=encoding):
+                    results = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Check install_checkpoint_sha256 before resuming."))
+
     def test_store_paths(self):
         fragments = ["knp1.262143." + "a" * 64, "saved knp1.1." + "5" * 32,
                      json.dumps(dict(schema="kn.evidence_store_paths.v1"))[:-1]]

@@ -1811,6 +1811,51 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Resume a prepared store installation
+
+On current `main`, use [restore-evidence-store.py](../tools/restore-evidence-store.py)
+in two steps when you need to retry publication after a process stops or
+a reply is lost. The checkpoint covers a fully reconstructed store.
+An interruption during the initial copy still requires the originals.
+
+Use the [installation prerequisites](#install-and-verify-a-recovered-store)
+for `$exe`, `$pin`, `$root`, `$other`, `$new` and `$member`. Keep the
+stores stopped and the originals safe. Set `$record` to a new file such
+as `plan.knstorecheckpoint` directly inside a separate private root
+created with `!kmon init-store`. Keep that root outside the source and
+destination trees. Choose an EFS root for the default installation mode.
+For unencrypted inputs, `--acl-only` can be selected during preparation.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --prepare-to $new --checkpoint $record --replay $member
+```
+
+Exit 0 with `prepared` leaves the verified directory under a private
+staging name beside `$new`. Save the private preparation report, including
+the source mapping, counts and ordered replay selections. Store its
+`install_checkpoint_sha256` separately from the checkpoint. A file found
+after a lost preparation response has no independently trusted digest.
+
+To publish, set `$recordPin` to that retained digest. Use the same
+absolute destination spelling, parent directory and executable. Omit
+source paths and replay options. The checkpoint supplies the selections.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --resume-to $new --checkpoint $record --checkpoint-sha256 $recordPin
+```
+
+Repeat the second command after an interruption. Exit 0 with `installed`
+means this invocation renamed and verified the store. Exit 0 with
+`verified` means the expected store was already at the destination and
+passed the checks. Both return `installed_snapshot_sha256` for later
+[verification](#install-and-verify-a-recovered-store).
+
+If both names exist, neither exists, or any binding differs, preserve
+the remaining files for review. No command removes a previous attempt,
+chooses a winner or repairs an index during resumption. Keep the record,
+reports and digests private. See the [checkpoint format](ARCHITECTURE.md#store-publication-checkpoint)
+and [interruption tests](VALIDATION.md#store-publication-checkpoint).
+
 ### Install and verify a recovered store
 
 On current `main`, [restore-evidence-store.py](../tools/restore-evidence-store.py)
@@ -1857,8 +1902,10 @@ Retain the installation report for the source mapping and counts.
 Exit 1 with `unavailable` withholds a verified digest. Exit 2 indicates
 usage or output failure. A conflict, crash or lost response can leave
 a private staging directory or a published directory without a trusted
-result. Preserve it for review. A retry needs a fresh destination and
-the originals. The tool never adopts or removes an earlier attempt.
+result. Preserve it for review. Retrying a one-step installation needs
+a fresh destination and the originals. To enable a source-independent
+retry, [prepare a checkpoint](#resume-a-prepared-store-installation)
+before publication.
 See the [snapshot definition](ARCHITECTURE.md#installed-store-verification)
 and [validation limits](VALIDATION.md#installed-store-verification).
 

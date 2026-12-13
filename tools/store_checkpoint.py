@@ -1,0 +1,109 @@
+"""Bind a stopped private store, its publication target and replay order to a held checkpoint."""
+import ctypes as c
+import os
+from pathlib import Path
+import re
+
+from owned_module_benchmark import check, sha
+from saved_etl_comparison import digest, local_path
+from store_recovery import REPLAYS, compact, decode, relative
+from windows_private_archive import publish_archive, verified_protection, verify_pending_file
+
+
+MAX_CHECKPOINT = 128 << 10
+STAGE_PREFIX = ".knstore-recovery-"
+
+
+def present(path):
+    # Treat an inaccessible or ambiguous object as an error, never as a free name.
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def directory_identity(files, handle):
+    # Match the native private-root identity, including the creation time
+    # in case the filesystem recycles a previously used directory ID.
+    basic, file_id = (c.c_longlong * 5)(), (c.c_ubyte * 24)()
+    if not (files.info(handle, 0, basic, c.sizeof(basic)) and files.info(handle, 18, file_id, c.sizeof(file_id))):
+        raise c.WinError(c.get_last_error())
+    check(basic[4] & 0x10 and not basic[4] & (0x400 | 0x1000 | 0x40000 | 0x400000), "invalid_directory")
+    volume = int.from_bytes(bytes(file_id[:8]), "little")
+    check(basic[0] and any(file_id[8:]), "missing_directory_identity")
+    return f"{volume}:{bytes(file_id[8:]).hex()}:{basic[0]}"
+
+
+def target_digest(files, destination):
+    # The caller holds the entire existing parent chain through publication.
+    handle = files.create(str(destination.parent), 0x80, 3, None, 3, 0x02300000, None)
+    if handle == c.c_void_p(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        return sha(compact([directory_identity(files, handle), str(destination)]))
+    finally:
+        files.close(handle)
+
+
+class Checkpoint:
+    def __init__(self, reader, files, stack, destination, args):
+        path = local_path(args.checkpoint)
+        check(path.suffix == ".knstorecheckpoint" and not path.name.startswith("."), "checkpoint_name")
+        files.parents(stack, path.parent, set())
+        check(not any(p.samefile(path.parent) for p in destination.parents), "checkpoint_overlaps_target")
+        self.path, self.reader, self.files, self.stack = path, reader, files, stack
+        self.target = target_digest(files, destination)
+        self.program = args.debugger_sha256
+        self.policy = verified_protection(reader.query("privacy", path.parent))
+        if args.prepare_to is not None:
+            check(not present(path), "checkpoint_exists")
+            check(args.acl_only or self.policy["efs_required"], "checkpoint_requires_encryption")
+            check(not any(p != Path(p.anchor) and path.parent.samefile(p) for p in reader.program.parents),
+                  "output_parent_holds_debugger")
+
+    def record(self, stage_id, stage_policy, snapshot, replays):
+        check(type(stage_id) is str and re.fullmatch("[0-9a-f]{32}", stage_id), "checkpoint_stage_id")
+        check(type(replays) is list and len(replays) <= 128 and
+              all(Path(relative(item)).suffix in REPLAYS for item in replays) and
+              len(replays) == len(set(replays)), "checkpoint_replays")
+        return dict(schema="kn.evidence_store_checkpoint.v1", debugger_sha256=self.program,
+                    install_stage_id=stage_id, install_target_sha256=self.target,
+                    install_stage_policy_sha256=digest(stage_policy),
+                    install_record_policy_sha256=self.policy["policy_sha256"],
+                    prepared_snapshot_sha256=digest(snapshot), prepared_replay_paths=replays)
+
+    def read(self, expected):
+        # No path, replay selection or status from the file is used before
+        # its bytes match the operator's independently retained digest.
+        expected = digest(expected)
+        source = self.stack.enter_context(self.files.hold(self.path))
+        verify_pending_file(self.files, source, self.policy)
+        check(0 < os.fstat(source.fileno()).st_size <= MAX_CHECKPOINT, "checkpoint_size")
+        data = source.read(MAX_CHECKPOINT + 1)
+        check(sha(data) == expected, "checkpoint_digest_mismatch")
+        raw = decode(data)
+        record = self.record(raw["install_stage_id"], raw["install_stage_policy_sha256"],
+                             raw["prepared_snapshot_sha256"], raw["prepared_replay_paths"])
+        check(compact(record) == data, "checkpoint_binding_mismatch")
+        self.recheck()
+        return record
+
+    def recheck(self):
+        current = verified_protection(self.reader.query("privacy", self.path.parent))
+        check(current["policy_sha256"] == self.policy["policy_sha256"], "checkpoint_policy_changed")
+
+    def save(self, stage_id, policy, snapshot, replays):
+        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays)
+        data = compact(record)
+        check(len(data) <= MAX_CHECKPOINT, "checkpoint_size")
+        expected = sha(data)
+
+        def write(stream):
+            check(stream.write(data) == len(data), "checkpoint_write")
+            self.recheck()
+            return dict(archive_sha256=expected)
+
+        publish_archive(self.path, self.files, self.policy, write, pending_prefix=".knstorecheckpoint.pending-")
+        check(self.read(expected) == record, "checkpoint_readback")
+        return expected

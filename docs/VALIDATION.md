@@ -7207,6 +7207,44 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Store publication checkpoint
+
+On 2026-12-14 the [checkpoint test](../tools/test-store-checkpoint.py)
+used the development x64 Release CLI from `158d3d4` with the same
+arguments as the [rehearsal test](#cross-store-recovery). Two stopped
+synthetic stores held separate image and IRP journals. The combined
+copy restored the inputs of a sweep that failed in its original store.
+The test compared the preparation counts with the original files and
+journal segments, then removed both source directories.
+
+A child process exited immediately before the actual rename. The complete
+staging tree and private checkpoint remained byte-identical. A second
+child exited immediately after the rename and before returning a result.
+A fresh process verified the destination and all nine derived index
+entries. The three replay hashes matched independent sweep, slice and
+IRP reads. A normal retry from the staging name returned `installed`
+and a repeat returned `verified`.
+
+Replacing the destination parent while keeping the path and private stage
+unchanged failed the target check. A competing directory, a reclaimed
+staging name after rename, a missing copy, changed artifacts or index,
+invalid checkpoint digest, duplicate keys, excessive size and changed
+replay order all prevented a successful result. No recovery attempt
+repaired a damaged index or deleted the competing files.
+
+An open policy file caused Windows to refuse a directory rename. The
+test released the reader after observing the refusal and confirmed
+that the next attempt used the same directory handle. Keeping the file
+open exhausted the retry window and left the staging tree intact.
+
+Separate checks covered EFS preparation, publication, verification and
+privacy audits. Copying the exact record bytes with equivalent file
+protection to another private root failed. The
+[command examples](COMMAND_REFERENCE.md#resume-a-prepared-store-installation)
+also ran under Windows PowerShell and PowerShell 7. These trials exercise
+process exits on one development system. No power interruption, media
+corruption recovery or continuous writer exclusion was tested.
+
 ## Installed store verification
 
 On 2026-12-14 the [installation test](../tools/test-store-install.py)
