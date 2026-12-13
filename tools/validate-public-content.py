@@ -22,7 +22,12 @@ PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa",
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
 REBOOT_REPORT_SCHEMAS = ("kn.crash_diagnosis.v4", "kn.reboot_timeline.v1", "kn.crash_diagnosis.v5",
-                         "kn.reboot_clock_history.v1", "kn.crash_diagnosis.v6", "kn.reboot_boot_window.v1", "kn.wer_report_comparison.v1")
+                         "kn.reboot_clock_history.v1", "kn.crash_diagnosis.v6", "kn.reboot_boot_window.v1", "kn.wer_report_comparison.v1",
+                         "kn.crash_diagnosis.v7")
+FAULT_SITE_FIELDS = ("fault_site", "matching_loaded_ranges", "stop_parameter", "module_query", "operation_parameter",
+                     "stop_irql", "page_fault_type", "matches_saved_ip", "matches_selected_ip", "matching_frame_indices",
+                     "same_loaded_range", "loaded_list_complete", "code_bytes_verified", "triage_entry_offset",
+                     "triage_directory", "top_range_confirmed")
 REBOOT_EVIDENCE_FIELDS = ("header_system_filetime", "header_uptime_100ns", "dbgeng_unix_seconds", "dbgeng_uptime_seconds",
                        "event_xml_filetime", "event_typed_filetime", "event_minus_dump_100ns", "estimated_dump_boot_filetime",
                        "clock_old_filetime", "clock_new_filetime", "clock_typed_old_filetime", "clock_typed_new_filetime",
@@ -779,6 +784,8 @@ ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
     ("case_id", "sample_family", "partition", "independence_group"), ("supplied_source_partition", "case_id", "acquisition"),
 ))
 DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REBOOT_EVIDENCE_FIELDS), "same_recorded_bugcheck_report",
+                         *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
+                         '"base"', "saved_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
 DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS, '"disk_event_ordinal"', '"high_res_response_ticks"', '"longest_response_ties"',
@@ -975,6 +982,9 @@ ETL_ROW_MARKERS = (*TRACE_QUERY_SCHEMAS, *LOADER_WINDOW_MARKERS, *READY_ORIGIN_M
 
 DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     *((field,) for field in REBOOT_EVIDENCE_FIELDS),
+    *((field,) for field in FAULT_SITE_FIELDS),
+    ("table_offset", "declared_entries", "entry_stride"),
+    ("lookup_hr", "parameters_hr"), ("index", "base", "size", "name"),
     ("expected_header_sha256", "digest_scope"), ("availability_scope", "range_evidence"),
     ("range_state", "captured_bytes", "unobserved_bytes"), ("range_offset", "state", "span_sha256"),
     ("physical_read_sequence", "native_status_domain", "win32_status"), ("range_offset", "translation_state", "translation_reason"),
@@ -1286,6 +1296,8 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                 if "paths" in keys and "named_bytes" in keys:
                     return True
             if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
+                return True
+            if key == "candidate" and value == "saved_context_at_reported_instruction":
                 return True
             if key == "schema" and value in schemas:
                 return True

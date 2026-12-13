@@ -1058,6 +1058,10 @@ provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 �
 
 Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/allocation 상태, 이전 관측 변화를 연결한다. crash stack의 마지막 driver를 원인으로 자동 지정하지 않는다. 피해자가 뒤늦게 잘못된 메모리를 사용한 경우와 최초 손상 주체가 다른 경우를 분리한다.
 
+저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
+
+지원하는 작은 덤프에서는 원본 모듈 표의 시작 주소와 크기를 항목 수까지 포함해 디버거 목록과 대조한다. 중복된 시작 주소의 항목이 합쳐지거나 크기가 0인 항목이 빠져 목록이 달라지면 오류 명령과 참조 주소의 모듈 판정을 보류한다. 스택 맨 위 프레임의 모듈 후보도 같은 검사를 통과해야 한다. 다른 덤프 형식에서는 디버거의 모듈 목록만 사용한다.
+
 memory leak는 snapshot 간 단순 tag 증가만으로 확정하지 않는다. workload, allocation lifetime, 정상 cache/warmup, free 상태를 비교하고 충분한 기간과 동일 부하가 확보됐을 때 후보를 좁힌다. WHEA/hardware 오류는 악성코드 탐지와 별도 원인 가설로 보존한다.
 
 커널 풀 수명 보고서는 한 ETL에서 작업 스레드의 생성 시각, 반복 작업의 완료 마커, Microsoft TraceProcessor의 할당·해제 구간을 대조한다. 워밍업과 같은 입력을 같은 순서로 처리한 각 라운드에서 살아 있는 바이트 수와 마지막 관측까지 해제되지 않은 할당을 집계한다. 워밍업부터 유지된 양, 정리 중 해제된 양, 관측 종료 후 같은 추적에서 해제된 양을 따로 볼 수 있다. 후보 판정에는 작업별 최소 관측 기간과 손실 없는 추적이 필요하다. [커널 풀 수명 비교](COMMAND_REFERENCE.md#compare-kernel-pool-lifetimes-across-repeated-work)

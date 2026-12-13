@@ -901,6 +901,22 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_saved_fault_site_and_fragments(self):
+        rows = (dict(schema="kn.crash_diagnosis.v7"), dict(fault_site={}), dict(stop_parameter=4, address="0x1"),
+                dict(matching_loaded_ranges=2), dict(module_query={}, module_offset="0x1"),
+                dict(operation_parameter=3), dict(stop_irql="0x2"), dict(page_fault_type="0x0"),
+                dict(matches_saved_ip=False), dict(matches_selected_ip=None), dict(matching_frame_indices=[1]),
+                dict(same_loaded_range=True), dict(loaded_list_complete=False), dict(code_bytes_verified=False),
+                dict(triage_entry_offset=0), dict(triage_directory={}), dict(table_offset=1, declared_entries=2, entry_stride=3),
+                dict(lookup_hr="0x0", parameters_hr="0x0"), dict(index=0, base="0x1", size=4, name="fixture"),
+                dict(candidate="saved_context_at_reported_instruction", state="unresolved"), dict(top_range_confirmed=False))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                for text in (json.dumps(row), "log\n"+json.dumps({"fragment": [row]})[:-2], json.dumps(row)[:-1]):
+                    with self.subTest(row=row, encoding=encoding):
+                        self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("log.txt", text.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"instruction":1,"reference":2,"address":3,"status":"ok"}'))
+
     def test_saved_reboot_event_and_comparison(self):
         self.assertIsNotNone(AUDIT.path_rule("system.EvTx"))
         self.assertIsNotNone(AUDIT.path_rule("system.EVTX.zip"))

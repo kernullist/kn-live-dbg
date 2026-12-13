@@ -7,6 +7,44 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Reported instructions in generated kernel dumps
+
+On 2026-12-13 KST the Windows x64 Release controller from current
+main used [the fault-site option](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump)
+on generated AMD64 triage data with known stop fields, two image
+ranges and a saved stack. The fixtures contain no executable images.
+[Integration tests](../tools/test-crash-fault-site.py) compared
+the stop parameters, module names and extents with a separate Windows
+SDK debugger session for 0xA, 0xD1 and 0x50. The debugger sessions
+share technology. The independently written bytes supply the expected
+addresses and ranges.
+
+The primary case put the reported instruction in the second frame
+and the reference in the first frame's module. The saved IP differed
+from the reported instruction. A first version accepted a repeated
+base and an empty range after DbgEng reduced the list. Comparing
+the original directory with the debugger list withheld both results.
+A further check found that the saved-frame hypothesis still accepted
+the first match. The final build keeps the lookup and leaves that
+hypothesis unresolved for overlapping, repeated and filtered ranges.
+
+| Check | Observed result |
+| --- | --- |
+| Additional generated dumps | 84 dumps, 168 locations agreed with direct byte reads |
+| Instructions | 48 inside one range, 36 outside |
+| References | 59 inside one range, 25 outside |
+| [Native checks](../tools/crash-fault-site-selftest.cpp) | 38,400 access encodings, 8,288 range comparisons and limit cases |
+| Earlier v1 through v6 formats | 45 matching exit codes and byte-identical outputs |
+| PowerShell example | Windows PowerShell and PowerShell 7, each with located, missing and unrelated stops |
+
+Validation covers the generated layout and the installed debugger.
+The earlier-format checks used generated inputs and failure controls
+for optional event channels. They do not establish behavior on all
+small-dump layouts or on a full production dump. No real crash,
+system event correlation, driver exercise, executable-byte verification
+or attribution of a prior write was part of the fault-site study.
+Published release validation is unchanged.
+
 ## Two caller delays at a worker join
 
 On 2026-12-13 KST, four Windows x64 development studies used

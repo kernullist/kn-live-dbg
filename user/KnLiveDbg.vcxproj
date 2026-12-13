@@ -535,6 +535,7 @@
     <ClInclude Include="ProcessImageCapture.h" />
     <ClInclude Include="ProcessImageSourceReceipt.h" />
     <ClInclude Include="CrashDumpDiagnosis.h" />
+    <ClInclude Include="CrashFaultSite.h" />
     <ClInclude Include="RebootEvent.h" />
     <ClInclude Include="WerReports.h" />
     <ClInclude Include="ArtifactOutput.h" />

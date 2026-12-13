@@ -6829,6 +6829,62 @@ through a hard link. Keep the dump
 and the JSON private. Module ranges, stack coordinates and stop
 parameters can identify the target. [Dump diagnosis evidence](ARCHITECTURE.md#typed-crash-dump-diagnosis)
 
+### Locate the reported instruction in a saved kernel dump
+
+For an AMD64 dump, add `--fault-site` immediately after the SHA-256
+digest. Use a private directory and put the current Release controller
+on `PATH`. This option selects `kn.crash_diagnosis.v7`.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$pin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $pin --fault-site
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Diagnosis failed' }
+$report = $json | ConvertFrom-Json
+$report.status
+$report.fault_site | Select-Object status, complete
+$site = $report.fault_site.details
+if ($null -ne $site) {
+    $site | Select-Object access_kind, matches_saved_ip, matches_selected_ip, matching_frame_indices
+    $site.instruction, $site.reference | Select-Object stop_parameter, range_state, module_offset
+}
+$report.assessment.hypotheses | Select-Object candidate, state
+```
+
+Read the two statuses separately. The outer status reports agreement
+on the stop tuple. The inner status describes the location comparison.
+Parameter numbers start at one. The instruction column identifies the
+reported instruction address. The reference column identifies the memory
+address involved in the access.
+
+| Stop | Instruction | Reference | Operation | Other field |
+| --- | ---: | ---: | ---: | --- |
+| [0xA](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0xa--irql-not-less-or-equal) | 4 | 1 | 3 | IRQL in 2 |
+| [0xD1](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0xd1--driver-irql-not-less-or-equal) | 4 | 1 | 3 | IRQL in 2 |
+| [0x50](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x50--page-fault-in-nonpaged-area) | 3 when known | 1 | 2 | Page fault type in 4 |
+
+A zero reference remains observable. A zero instruction address is
+unavailable. An empty frame list for the instruction means no matching
+IP among the returned frames. A null list means there was no comparison.
+Use [the range and context rules](ARCHITECTURE.md#reported-fault-instruction-and-reference)
+before naming a component. The module at the top of the saved stack
+may differ from both locations.
+
+For small dumps, check `triage_directory.status` and the original
+entry offsets. When the raw table disagrees with the debugger,
+`incomplete_module_list` withholds the location. On other dump types,
+the raw table comparison is unavailable. See `top_range_confirmed`
+before using the first frame's module lookup.
+
+Exit 0 requires a recognized access, a uniquely located instruction and
+either a uniquely located reference or a reference outside all reported
+loaded ranges. Exit 1 includes incomplete results, other stop codes and
+input failures. Exit 2 covers usage and output failures. Optional
+[reboot evidence](#compare-a-reboot-event-with-a-saved-dump) follows
+`--fault-site` and retains its own status. Choose one of `--fault-site`
+and `--whea` per invocation. Keep the dump and all results private.
+
 ### Read the WHEA record from a saved bugcheck
 
 Add `--whea` to request `kn.crash_diagnosis.v2`. On a qualified `0x124`

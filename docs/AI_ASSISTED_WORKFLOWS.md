@@ -334,6 +334,17 @@ Model explanations remain interpretations. Keep the underlying bytes, identity,
 coverage, warnings and command output. A name, signature or model confidence
 cannot turn an unread region into verified evidence.
 
+## Compare a reported fault with the saved stack
+
+For [saved fault-site evidence](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump),
+name the stop code and the two parameter positions. Distinguish a
+reported instruction, a referenced address and the location of the
+saved frame. Check each range result, whether a frame was available
+and whether the IPs agree. A component at any of these locations can
+be the victim of earlier corruption. Leave the first writer unresolved
+until separate evidence establishes when the data changed. Keep raw
+addresses, stack data and debugger output local.
+
 ## Check claims about a recorded wait
 
 The offline WCT investigation accepts claims from an analyst or a model. Give

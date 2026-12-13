@@ -7265,6 +7265,53 @@ allocation history and causal attribution require other sources.
 The one-shot client uses typed calls with local search paths, module
 symbol loading and image mapping disabled. [WHEA stop parameters](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x124---whea-uncorrectable-error)
 
+### Reported fault instruction and reference
+
+[Fault-site diagnosis](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump)
+requires the same pinned AMD64 dump, matching stop code and parameters,
+a successful initial debugger break and ordinary dump attributes.
+It compares the instruction from the stop record with the saved and
+selected IPs and every returned frame. Stack evidence remains bounded
+to 32 frames. The saved-context hypothesis cites both agreeing and
+conflicting observations. The unwind remains unverified.
+
+The reader requests the [loaded module count](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugsymbols-getnumbermodules)
+and up to 4,096 [indexed ranges](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugsymbols-getmoduleparameters).
+A failed or incomplete enumeration, an invalid base, an empty or
+overflowing range or an unloaded entry prevents using that inventory.
+For each address independently, count the containing ranges with an
+exclusive upper bound. A unique hit also needs agreement on index,
+base and size from the [address lookup](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugsymbols-getmodulebyoffset).
+A name is optional. Two addresses share a reported module only when
+both locations qualify and their module indices agree.
+
+For the supported AMD64 small-dump layout, the reader checks the
+directory at file offset 0x2000, its declared extent and the TRGD
+signature before reading the bounded table of 0x90-byte entries.
+It compares the multiset of base and size pairs with the debugger's
+list. The debugger can merge repeated bases or omit entries. A lost
+entry, changed extent or unrecognized directory leaves the inventory
+unconfirmed. A qualified address links back to its original entry by
+file offset. Other dump types have only the debugger inventory.
+The saved-frame hypothesis also needs a confirmed top range. A raw
+first-hit lookup can remain visible under the debugger frames even
+when this hypothesis is unresolved.
+
+For 0x50, the reader compares the header build with the
+[debugger target build](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugcontrol4-getsystemversionvalues).
+A read has encoding zero. Nonzero operations need equal known builds
+on one side of the [version 1507 boundary](https://learn.microsoft.com/en-us/windows/release-health/release-information).
+Build 10240 itself leaves those operations unresolved. Earlier x64 builds
+use 1 for a write. Later ones use 2 for a write and 0x10 for execution.
+For 0xA and 0xD1, 0, 1 and 8 denote read, write and execute respectively.
+Only 0xD1 also accepts 2 for execute. Unknown encodings preserve the
+raw field without inferring an operation.
+
+This comparison reads debugger metadata. It does not follow either
+address, verify executable bytes, identify the first writer or assign
+responsibility for earlier corruption. All observations share one
+dump and its provenance limits.
+
 ### Stop-linked WHEA records
 
 The optional WHEA query requires a saved AMD64 kernel target at its

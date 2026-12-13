@@ -1,4 +1,5 @@
 #include "CrashDumpDiagnosis.h"
+#include "CrashFaultSite.h"
 #include "WheaRecord.h"
 #include "WheaEvent.h"
 #include "RebootEvent.h"
@@ -10,9 +11,12 @@
 #include <mindumpdef.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <optional>
+#include <utility>
 
 namespace
 {
@@ -42,7 +46,10 @@ namespace
         bool initialStop = false;
         bool atLimit = false;
         bool topInModule = false;
+        crash_site::Matches topLookup;
         std::optional<bool> topMatches;
+        std::optional<uint64_t> selectedIp;
+        std::vector<uint64_t> frameIps;
 
         bool Call(const wchar_t* name, HRESULT hr)
         {
@@ -66,7 +73,8 @@ namespace
             L"." + std::to_wstring(HIWORD(info->dwFileVersionLS)) + L"." + std::to_wstring(LOWORD(info->dwFileVersionLS)));
     }
 
-    std::wstring Module(IDebugSymbols3& symbols, ULONG64 ip, bool& contained)
+    std::wstring Module(IDebugSymbols3& symbols, ULONG64 ip, bool& contained,
+        const crash_site::Matches* expected = nullptr, crash_site::Matches* observed = nullptr)
     {
         ULONG index = 0;
         ULONG64 base = 0;
@@ -77,8 +85,9 @@ namespace
         const HRESULT query = symbols.GetModuleParameters(1, &base, 0, &m);
         result += L",\"parameters_hr\":" + Hex(static_cast<ULONG>(query));
         contained = query == S_OK && m.Base == base && !(m.Flags & DEBUG_MODULE_UNLOADED) &&
-            ip >= base && ip - base < m.Size;
+            ip >= base && ip - base < m.Size && (!expected || expected->Confirms(index, base, m.Size));
         if (!contained) { return result + L",\"range\":null}"; }
+        if (observed) { observed->Observe(index, base, m.Size, ip); }
         wchar_t name[260]{};
         ULONG used = 0;
         const HRESULT named = symbols.GetModuleNameStringWide(DEBUG_MODNAME_MODULE, index, base, name,
@@ -99,8 +108,9 @@ namespace
         for (ULONG i = 0; i < used; ++i)
         {
             const auto& f = frames[i];
+            e.frameIps.push_back(f.InstructionOffset);
             bool contained = false;
-            auto module = Module(symbols, f.InstructionOffset, contained);
+            auto module = Module(symbols, f.InstructionOffset, contained, nullptr, i == 0 ? &e.topLookup : nullptr);
             if (i == 0)
             {
                 e.topInModule = contained;
@@ -116,8 +126,243 @@ namespace
         e.frames += L"]";
     }
 
+    // Only the bounded AMD64 small-dump layout exercised by the fixture is supported here.
+    // DbgEng may coalesce repeated bases or omit entries before GetNumberModules.
+    struct TriageDirectory
+    {
+        using Extent = std::pair<uint64_t, uint32_t>;
+        static constexpr DWORD Stride = 0x90;
+        const wchar_t* status = L"unrecognized_directory";
+        DWORD offset = 0, count = 0;
+        std::vector<Extent> entries;
+
+        void Read(HANDLE file, uint64_t bytes)
+        {
+            std::array<DWORD, 16> fields{};
+            DWORD got = 0;
+            if (!approved_file::ReadAt(file, 0x2000, fields.data(), sizeof(fields), &got) || got != sizeof(fields))
+            { return; }
+            const DWORD size = fields[1], end = fields[2];
+            offset = fields[12];
+            count = fields[13];
+            if (size > bytes || end > size || size-end < 4 || offset < 0x2050 || offset > end ||
+                count == 0 || count > crash_site::MaxLoaded || count > (end-offset)/Stride) { return; }
+            std::array<char, 4> signature{};
+            if (!approved_file::ReadAt(file, end, signature.data(), 4, &got) || got != 4 ||
+                std::memcmp(signature.data(), "TRGD", 4) != 0) { return; }
+            const DWORD length = count * Stride;
+            std::vector<unsigned char> raw(length);
+            if (!approved_file::ReadAt(file, offset, raw.data(), length, &got) || got != length) { return; }
+            for (DWORD i = 0; i < count; ++i)
+            {
+                const auto entry = raw.data() + i*Stride;
+                uint64_t base = 0;
+                uint32_t span = 0;
+                std::memcpy(&base, entry + 0x38, sizeof(base));
+                std::memcpy(&span, entry + 0x48, sizeof(span));
+                entries.emplace_back(base, span);
+            }
+            status = L"debugger_ranges_unavailable";
+        }
+
+        bool Compare(const std::vector<DEBUG_MODULE_PARAMETERS>& modules)
+        {
+            if (entries.empty()) { return false; }
+            if (entries.size() != modules.size()) { status = L"loaded_count_mismatch"; return false; }
+            auto raw = entries;
+            std::vector<Extent> indexed;
+            for (const auto& m : modules) { indexed.emplace_back(m.Base, m.Size); }
+            std::sort(raw.begin(), raw.end());
+            std::sort(indexed.begin(), indexed.end());
+            if (raw != indexed) { status = L"loaded_ranges_mismatch"; return false; }
+            status = L"matched";
+            return true;
+        }
+
+        std::wstring OffsetOf(const crash_site::Matches& m) const
+        {
+            const auto it = std::find(entries.begin(), entries.end(), Extent{m.base, m.size});
+            return it == entries.end() ? L"null" : std::to_wstring(offset + (it - entries.begin()) * Stride);
+        }
+
+        std::wstring Json() const
+        {
+            return L"{\"status\":" + Quote(status) + L",\"table_offset\":" + std::to_wstring(offset) +
+                L",\"declared_entries\":" + std::to_wstring(count) + L",\"entry_stride\":" + std::to_wstring(Stride) + L"}";
+        }
+    };
+
+    struct FaultSite
+    {
+        std::optional<TriageDirectory> directory;
+        std::optional<bool> topConfirmed;
+        const wchar_t* status = L"stop_data_unavailable";
+        bool complete = false;
+        std::wstring details = L"null";
+        std::wstring context = L"unresolved", support = L"[]", contrary = L"[]";
+
+        std::wstring Json() const
+        {
+            return L"{\"status\":" + Quote(status) + L",\"complete\":" + Bool(complete) +
+                L",\"details\":" + details + L",\"code_bytes_verified\":false,\"allocation_history\":null,"
+                L"\"first_writer\":null}";
+        }
+
+        std::wstring Hypothesis() const
+        {
+            return L"{\"candidate\":\"saved_context_at_reported_instruction\",\"state\":" + Quote(context) +
+                L",\"support\":" + support + L",\"contrary\":" + contrary +
+                L",\"next\":\"compare_the_original_fault_context_and_verify_instruction_bytes\"}";
+        }
+    };
+
+    struct FaultAddress
+    {
+        uint64_t address;
+        unsigned parameter;
+        crash_site::Matches matches{};
+        bool located = false;
+
+        std::wstring Json(IDebugSymbols3& symbols, bool listed, const std::optional<TriageDirectory>& directory)
+        {
+            const bool known = address != 0 || parameter == 1;
+            std::wstring query = L"null";
+            const wchar_t* state = L"missing_instruction";
+            if (known)
+            {
+                if (!listed) { state = L"ranges_unavailable"; }
+                else if (!matches.count) { state = L"outside_reported_ranges"; }
+                else if (matches.count > 1) { state = L"ambiguous_ranges"; }
+                else
+                {
+                    query = Module(symbols, address, located, &matches);
+                    state = located ? L"located" : L"range_unconfirmed";
+                }
+            }
+            return L"{\"stop_parameter\":" + std::to_wstring(parameter) +
+                L",\"address\":" + (known ? Hex(address) : L"null") +
+                L",\"range_state\":" + Quote(state) +
+                L",\"matching_loaded_ranges\":" + (known && listed ? std::to_wstring(matches.count) : L"null") +
+                L",\"triage_entry_offset\":" + (located && directory ? directory->OffsetOf(matches) : L"null") +
+                L",\"module_offset\":" + (located ? Hex(address - matches.base) : L"null") +
+                L",\"module_query\":" + query + L"}";
+        }
+    };
+
+    void ReadFaultSite(IDebugControl& control, IDebugSymbols3& symbols, Engine& e, const SavedCrashStop& stop,
+        bool ordinaryDump, ULONG headerBuild, std::optional<uint64_t> savedIp, FaultSite& out)
+    {
+        if (!e.stop) { return; }
+        if (!(*e.stop == stop)) { out.status = L"conflicting_stop_data"; return; }
+        if (!ordinaryDump) { out.status = L"unqualified_dump_attributes"; return; }
+        if (!e.initialStop) { out.status = L"initial_stop_unavailable"; return; }
+        if (!crash_site::Supported(stop.code)) { out.status = L"different_stop_code"; return; }
+
+        const bool page = stop.code == 0x50;
+        FaultAddress instruction{stop.args[page ? 2 : 3], page ? 3u : 4u}, reference{stop.args[0], 1};
+        const uint64_t operation = stop.args[page ? 1 : 2];
+        std::optional<uint32_t> build;
+        if (page)
+        {
+            ComPtr<IDebugControl4> version;
+            if (e.Call(L"version_interface", control.QueryInterface(IID_PPV_ARGS(version.GetAddressOf()))))
+            {
+                ULONG platform = 0, major = 0, minor = 0, kdMinor = 0;
+                if (e.Call(L"target_version", version->GetSystemVersionValues(&platform, &major, &minor, nullptr, &kdMinor))
+                    && platform == VER_PLATFORM_WIN32_NT && kdMinor) { build = kdMinor; }
+            }
+        }
+        const auto access = crash_site::Access(stop.code, operation, headerBuild, build);
+
+        // A by-offset lookup returns the first hit. Require a unique match in the indexed list too.
+        ULONG loaded = 0, unloaded = 0;
+        const bool counted = e.Call(L"module_counts", symbols.GetNumberModules(&loaded, &unloaded));
+        bool listed = false;
+        crash_site::Matches top;
+        if (counted && loaded && loaded <= crash_site::MaxLoaded)
+        {
+            std::vector<DEBUG_MODULE_PARAMETERS> all(loaded);
+            listed = e.Call(L"loaded_ranges", symbols.GetModuleParameters(loaded, nullptr, 0, all.data()));
+            if (listed && out.directory) { listed = out.directory->Compare(all); }
+            for (ULONG i = 0; listed && i < loaded; ++i)
+            {
+                const auto& m = all[i];
+                listed = !(m.Flags & DEBUG_MODULE_UNLOADED) &&
+                    instruction.matches.Observe(i, m.Base, m.Size, instruction.address) &&
+                    reference.matches.Observe(i, m.Base, m.Size, reference.address) &&
+                    (e.frameIps.empty() || top.Observe(i, m.Base, m.Size, e.frameIps.front()));
+            }
+        }
+        if (listed && e.topInModule)
+        {
+            out.topConfirmed = e.topLookup.count == 1 &&
+                top.Confirms(e.topLookup.index, e.topLookup.base, e.topLookup.size);
+        }
+        const auto siteJson = instruction.Json(symbols, listed, out.directory);
+        const auto refJson = reference.Json(symbols, listed, out.directory);
+        const auto ip = instruction.address;
+        const auto agrees = [ip](std::optional<uint64_t> other) {
+            return ip && other && *other ? Bool(ip == *other) : L"null";
+        };
+        std::wstring hits;
+        if (ip && e.frames != L"null")
+        {
+            for (size_t i = 0; i < e.frameIps.size(); ++i)
+            {
+                if (e.frameIps[i] == ip)
+                {
+                    if (!hits.empty()) { hits += L","; }
+                    hits += std::to_wstring(i);
+                }
+            }
+            hits = L"[" + hits + L"]";
+        }
+        if (ip && savedIp)
+        {
+            constexpr auto evidence = L"[\"/header/control_context\",\"/header/bugcheck\",\"/dbgeng/bugcheck\","
+                L"\"/fault_site/details/instruction\"]";
+            if (*savedIp != ip)
+            {
+                out.context = L"different_saved_instruction";
+                out.contrary = evidence;
+            }
+            else
+            {
+                out.support = evidence;
+                if (e.sameContext == false || e.topMatches == false)
+                {
+                    out.context = L"context_conflict";
+                    out.contrary = e.sameContext == false ? L"[\"/header/control_context\",\"/dbgeng/selected_context\"]" :
+                        L"[\"/header/control_context\",\"/dbgeng/frames/0\"]";
+                }
+                else { out.context = e.topMatches == true ? L"saved_and_top_agree" : L"saved_ip_agrees"; }
+            }
+        }
+        out.complete = access && instruction.located && (reference.located || !reference.matches.count);
+        out.status = !ip ? L"instruction_unavailable" : counted && loaded > crash_site::MaxLoaded ? L"module_limit" :
+            !listed ? L"incomplete_module_list" : !instruction.located ? L"instruction_unresolved" :
+            !access ? L"unknown_operation" : !out.complete ? L"reference_unresolved" : L"located";
+        out.details = L"{\"instruction\":" + siteJson + L",\"reference\":" + refJson +
+            L",\"operation_parameter\":" + (page ? L"2" : L"3") + L",\"operation_value\":" + Hex(operation) +
+            L",\"access_kind\":" + (access ? Quote(access) : L"null") +
+            L",\"stop_irql\":" + (page ? L"null" : Hex(stop.args[1])) +
+            L",\"page_fault_type\":" + (page ? Hex(stop.args[3]) : L"null") +
+            L",\"header_build\":" + std::to_wstring(headerBuild) +
+            L",\"debugger_build\":" + (build ? std::to_wstring(*build) : L"null") +
+            L",\"loaded_count\":" + (counted ? std::to_wstring(loaded) : L"null") +
+            L",\"triage_directory\":" + (out.directory ? out.directory->Json() : L"null") +
+            L",\"top_range_confirmed\":" + (out.topConfirmed ? Bool(*out.topConfirmed) : L"null") +
+            L",\"unloaded_count\":" + (counted ? std::to_wstring(unloaded) : L"null") +
+            L",\"loaded_limit\":" + std::to_wstring(crash_site::MaxLoaded) + L",\"loaded_list_complete\":" + Bool(listed) +
+            L",\"same_loaded_range\":" + (instruction.located && reference.located ?
+                Bool(instruction.matches.index == reference.matches.index) : L"null") +
+            L",\"matches_saved_ip\":" + agrees(savedIp) + L",\"matches_selected_ip\":" + agrees(e.selectedIp) +
+            L",\"matching_frame_indices\":" + (hits.empty() ? L"null" : hits) + L"}";
+    }
+
     void Inspect(HANDLE file, const CONTEXT& headerContext, bool hasContext, Engine& e,
-        const SavedCrashStop& headerStop, bool ordinaryDump, WheaRecord* record, SavedCrashClock* clock)
+        const SavedCrashStop& headerStop, bool ordinaryDump, WheaRecord* record, SavedCrashClock* clock,
+        ULONG headerBuild, FaultSite* fault)
     {
         const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         e.Call(L"com_initialize", initialized);
@@ -199,6 +444,7 @@ namespace
                     if (e.Call(L"registers", client.As(&registers)))
                     {
                         const bool gotIp = e.Call(L"instruction_offset", registers->GetInstructionOffset(&ip));
+                        if (gotIp) { e.selectedIp = ip; }
                         const bool gotSp = e.Call(L"stack_offset", registers->GetStackOffset(&sp));
                         e.selected = L"{\"ip\":" + (gotIp ? Hex(ip) : L"null") + L",\"sp\":" + (gotSp ? Hex(sp) : L"null") + L"}";
                         if (hasContext)
@@ -208,6 +454,11 @@ namespace
                         }
                     }
                     ReadStack(*control.Get(), *symbols.Get(), headerContext, e);
+                }
+                if (fault)
+                {
+                    ReadFaultSite(*control.Get(), *symbols.Get(), e, headerStop, ordinaryDump, headerBuild,
+                        hasContext ? std::optional<uint64_t>(headerContext.Rip) : std::nullopt, *fault);
                 }
             }
         }
@@ -233,7 +484,7 @@ namespace
 
     struct Options
     {
-        bool whea = false, wheaEvent = false, compareTime = false, bootWindow = false;
+        bool fault = false, whea = false, wheaEvent = false, compareTime = false, bootWindow = false;
         size_t rebootArg = 0;
         uint64_t recordId = 0, firstClockRecord = 0;
     };
@@ -242,7 +493,12 @@ namespace
     {
         if (args.size() < 3 || args[1] != L"--sha256" || !IsDigest(args[2])) { return false; }
         size_t i = 3;
-        if (i < args.size() && args[i] == L"--whea")
+        if (i < args.size() && args[i] == L"--fault-site")
+        {
+            options.fault = true;
+            ++i;
+        }
+        else if (i < args.size() && args[i] == L"--whea")
         {
             options.whea = true;
             ++i;
@@ -279,7 +535,8 @@ std::wstring SavedCrashStop::Json() const
 
 static int Diagnose(const std::vector<std::wstring>& args, const Options& options)
 {
-    const unsigned version = options.bootWindow ? 6 : options.firstClockRecord ? 5 : options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
+    const unsigned version = options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
+        options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
     std::filesystem::path path;
     symbol_artifacts::Directories parents;
@@ -305,9 +562,14 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     Engine e;
     const bool ordinaryDump = knownAttributes && !h.Attributes.LiveDumpGeneratedDump && !h.Attributes.DumpIsGeneratedOffline;
     WheaRecord record;
+    FaultSite fault;
+    if (options.fault && h.DumpType == DUMP_TYPE_TRIAGE && ordinaryDump && crash_site::Supported(stop.code))
+    {
+        fault.directory.emplace().Read(source.Handle(), source.Bytes());
+    }
     SavedCrashClock clock{h.SystemTime.QuadPart, h.SystemUpTime.QuadPart};
     Inspect(source.Handle(), context, hasContext, e, stop, ordinaryDump, options.whea ? &record : nullptr,
-        options.compareTime ? &clock : nullptr);
+        options.compareTime ? &clock : nullptr, h.MinorVersion, options.fault ? &fault : nullptr);
     const auto event = options.wheaEvent ? CompareSavedWheaEvent(args[5], LowerDigest(args[7]), record) : WheaEventComparison{};
     const bool match = e.stop && *e.stop == stop;
     const bool stopEvidence = e.initialStop && ordinaryDump;
@@ -338,6 +600,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L"},\"initial_stop\":" + Bool(e.initialStop) + L",\"target\":" + e.type + L",\"execution_status\":" + e.execution + L",\"bugcheck\":" +
         (e.stop ? e.stop->Json() : L"null") + L",\"selected_context\":" + e.selected +
         L",\"frames\":" + e.frames + L",\"frame_limit_reached\":" + Bool(e.atLimit) + L"}";
+    if (options.fault) { report += L",\"fault_site\":" + fault.Json(); }
     if (options.whea) { report += L",\"whea_record\":" + record.Json(); }
     if (options.wheaEvent) { report += L",\"whea_event\":" + event.report; }
     if (reboot) { report += L",\"reboot_event\":" + reboot->Json(); }
@@ -349,7 +612,8 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"header_context_matches_stack_top\":" + (e.topMatches ? Bool(*e.topMatches) : L"null") +
         L",\"unwind_quality\":\"unverified\",\"host_crash_verified\":false,\"attributed_cause\":null,\"hypotheses\":[";
     const bool whea = match && stop.code == 0x124;
-    const bool located = match && stop.code && e.sameContext.value_or(true) && e.topInModule && e.topMatches.value_or(false);
+    const bool located = match && stop.code && e.sameContext.value_or(true) && e.topInModule && e.topMatches.value_or(false) &&
+        (!options.fault || fault.topConfirmed == true);
     report += L"{\"candidate\":\"whea_reported_condition\",\"state\":" +
         Quote(whea ? (stopEvidence ? L"supported_by_stop_tuple" : L"code_recorded_only") :
             (match && stop.code ? L"different_stop_code" : L"unresolved")) +
@@ -357,20 +621,23 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"contrary\":" + (match && stop.code && !whea ? L"[\"/header/bugcheck\",\"/dbgeng/bugcheck\"]" : L"[]") +
         L",\"next\":" + Quote(options.whea && record.status == L"linked" ? L"inspect_the_linked_whea_sections" :
             L"inspect_the_corresponding_whea_error_record") + L"},";
+    if (options.fault) { report += fault.Hypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
     if (options.wheaEvent) { report += event.Hypothesis() + L","; }
     if (reboot) { report += reboot->Hypothesis(timeline ? &*timeline : nullptr, boots ? &*boots : nullptr) + L","; }
     if (history) { report += history->Hypothesis() + L","; }
     report += L"{\"candidate\":\"component_present_at_stop\",\"state\":" +
         Quote(located ? L"mapped_frame_observed" : L"unresolved") +
-        L",\"support\":" + (located ?
-            L"[\"/header/control_context\",\"/dbgeng/frames/0\"]" : L"[]") +
+        L",\"support\":" + (!located ? L"[]" : options.fault ?
+            L"[\"/header/control_context\",\"/dbgeng/frames/0\",\"/fault_site/details/top_range_confirmed\"]" :
+            L"[\"/header/control_context\",\"/dbgeng/frames/0\"]") +
         L",\"contrary\":" + (e.sameContext && !*e.sameContext ? L"[\"/header/control_context\",\"/dbgeng/selected_context\"]" :
-            (e.topMatches && !*e.topMatches ? L"[\"/header/control_context\",\"/dbgeng/frames/0\"]" : L"[]")) +
+            e.topMatches == false ? L"[\"/header/control_context\",\"/dbgeng/frames/0\"]" :
+            fault.topConfirmed == false ? L"[\"/dbgeng/frames/0\",\"/fault_site/details/top_range_confirmed\"]" : L"[]") +
         L",\"next\":\"verify_unwind_and_inspect_the_fault_context\"},";
     report += L"{\"candidate\":\"earlier_corruption\",\"state\":\"unresolved\",\"support\":[],\"contrary\":[],"
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";
-    return WriteCapabilityJson(report) ? (match ? 0 : 1) : 2;
+    return WriteCapabilityJson(report) ? (match && (!options.fault || fault.complete) ? 0 : 1) : 2;
 }
 
 int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
@@ -382,7 +649,7 @@ int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
         auto usage = [&] {
             return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args.front(), [] {
                 std::wcerr << L"usage: KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> "
-                    L"[--whea [--event-xml <file> --event-sha256 <digest>]] "
+                    L"[--fault-site | --whea [--event-xml <file> --event-sha256 <digest>]] "
                     L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window]]]]\n";
                 return 2;
             });
