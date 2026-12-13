@@ -6623,6 +6623,55 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Case inventory archive recovery
+
+On 2026-12-14 the [Windows archive test](../tools/test-case-inventory-pack.py)
+used synthetic case publications, v1 snapshots, local private ACL and EFS
+roots and two x64 Release readers. These results apply to current main.
+Copying the original files to another directory and reusing the old index
+gave `source_directory_changed`. Rebuilding the index let both readers
+check the new directory.
+
+* Two inventories contained five member names and three distinct byte
+  sequences. The second copy of a case with a UTF-8 BOM occupied its own
+  object. All three case files still counted as one logical publication.
+  The single ledger reported three admissions, one write, two failures and
+  one drop. With the sources removed, the recovered files matched the
+  original bytes. Both readers queried the new snapshot and the previous
+  reader reproduced the original case replay. An ordinary query on each
+  reader reported one invalid file for the repeated ledger. The native
+  global closure check reported one duplicate ledger and no missing writes.
+* A split case and ledger reconciled together. The two separate source
+  assessments and overall transfer status remained partial. Four snapshots
+  with different ledgers under the same name preserved the conflict.
+  A separate 4,101-file inventory restored 33 chunks from two distinct
+  ledger objects. The second object occurred only in the final row.
+  Admissions, failures and drops each totaled 36,893,488,147,419,103,230.
+* Child processes exited inside a case write, after archive publication
+  and after directory publication. Tests checked a changed prefix, a cut
+  inside a length field, excess bytes, a concurrent destination, a replaced
+  staging directory and verification after losing a successful reply.
+  Wrong pins, missing and invalid members, altered originals, alternate
+  streams and an attempted encryption downgrade failed closed.
+* Adding a BOM to a rebuilt chunk initially passed logical digest checks.
+  The helper now rejects that change to generated metadata and retains
+  BOM variants of original files. The public file checks cover partial
+  packages, backup names and private reports in UTF-8 and UTF-16.
+
+To repeat the test on a local volume with EFS, supply `--exe` and
+`--previous-cli` pointing to readers with v1 closure support,
+`--producer` pointing to the [bundle self-test](../tools/evidence-bundle-selftest.cpp)
+and `--fixtures` pointing to a disposable parent. Run with Python assertions
+enabled. The existing store installation, checkpoint and restartable copy
+tests also passed after sharing their directory publication routine.
+
+The documented PowerShell commands produced identical archive bytes in
+Windows PowerShell 5.1 and PowerShell 7.6 with the same reader and inputs.
+These checks used stopped inputs and simulated process loss on one host.
+They do not establish a media or power-loss guarantee, concurrent capture
+safety, provenance of the collector or preservation of separate companion
+files. See the [operator procedure](COMMAND_REFERENCE.md#archive-and-restore-case-inventories).
+
 ## Global publication closure for legacy inventories on 2026-11-24
 
 On `c8526ef`, 70 names for the same synthetic bundle and a separate ledger

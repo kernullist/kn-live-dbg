@@ -782,7 +782,8 @@ scan with gaps returns `partial_inventory` and the measured global counts.
 Exit 0 indicates reconciled publication counts and bytes, 1 indicates gaps
 or an incomplete scan, 2 indicates invalid arguments, and 3 indicates output
 failure. The command always writes JSON. Case filters and cursors apply to the
-ordinary paged query.
+ordinary paged query. To preserve a selected group of snapshots for use
+after the original directories are gone, [archive and restore case inventories](#archive-and-restore-case-inventories).
 
 `KnLiveDbg.exe --offline !kmon init-store <new-root> [/acl-only] [/json]`
 creates a new private local root under an existing directory. By default it
@@ -1661,6 +1662,67 @@ lists label `providerTypeId` separately from opaque layout IDs and show the inde
 hash and unchecked runtime-invariant status. MCP `symbol.search` adds size
 availability, index hashes and a coverage note; incomplete results set `truncated`.
 See [index scope and limits](ARCHITECTURE.md#live-symbol-and-type-index-broker).
+
+### Archive and restore case inventories
+
+Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on
+current main with Windows, Python 3.11 or later and a stopped local source.
+Keep all paths on fixed local volumes. Use the installed offline executable
+in `$exe` with its independently trusted lowercase SHA-256 in `$readerPin`.
+For each original directory `$cases`, use a completed v1 index directory
+`$index` and the retained `snapshot_digest` in `$snapshot`. The tool only
+includes the listed `.kncase` and `.knledger` files. Later additions,
+companion records such as `.knverify` and inventory build checkpoints
+stay outside the package.
+
+Set `$archive` to a new `.kncasepack` directly inside a separate private
+root created by `init-store`. Set `$copy` to a new directory in an existing
+parent outside that root. Run these PowerShell commands individually.
+Use the second line that runs `pack` only for a retry. Before restoring,
+set `$packPin` to the `case_pack_sha256` you retained from the completed
+pack in a separate trusted location. The executable pin must match the
+original pack even when verifying without the sources.
+
+```powershell
+$tool = 'tools/archive-case-inventory.py'
+$common = @('--debugger', $exe, '--debugger-sha256', $readerPin, '--archive', $archive)
+$inputs = @('--snapshot', $cases, $index, $snapshot)
+python -B $tool @common pack @inputs
+python -B $tool @common pack @inputs --resume
+python -B $tool @common restore --archive-sha256 $packPin --to $copy
+python -B $tool @common verify --archive-sha256 $packPin --to $copy
+```
+
+Repeat `--snapshot CASES INDEX SHA256` in order for up to four distinct
+snapshots. Keep each source and index stopped through publication.
+The packer compares the entire private `.kncasepart` against those inputs
+on retry. It can continue a matching prefix or confirm an existing complete
+package. A mismatch, two competing files, a changed or missing member or
+an invalid original prevents confirmation. Leave failed work private for
+inspection. No command deletes originals or replaces an occupied destination.
+
+Restore creates `cases` and a fresh `inventory` under a private sibling
+named `.kncase-recovery-*`. The verified directory is renamed as a unit
+and checked again at `$copy`. If interrupted before that rename, inspect
+the private staging directory and use a fresh destination for another attempt.
+If the destination exists after a lost response, use `verify` against it.
+The two recovery commands require the sealed file and no original directories.
+Keep the EFS account keys available. Restore defaults to EFS and accepts
+`--acl-only` only for an ACL-only package. Encrypted inputs require an
+encrypted archive.
+
+Read private JSON via a console or pipe. Check both exit status and
+`case_pack_state` (`packed`, `restored` or `verified`). Exit 0 means
+all source and combined publication counts and bytes reconcile. Exit 1
+with `partial_inventory` and a completed state preserves gaps or conflicts.
+Even a reconciled union can have incomplete individual sources. For
+publication totals use `/closure`. In an ordinary paged query a second
+ledger for one collection counts as an invalid file even when its bytes
+are identical. Global closure counts that copy once. Exit 1 with
+`unavailable` gives no verified result. Exit 2 covers argument and output
+errors. A lost response cannot establish whether publication occurred.
+See [case archive limits](ARCHITECTURE.md#case-inventory-archives) and
+[recovery trials](VALIDATION.md#case-inventory-archive-recovery).
 
 ### Collection retirement impact
 

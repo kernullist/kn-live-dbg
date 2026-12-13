@@ -191,7 +191,7 @@ def exercise(args, work):
     from unittest.mock import patch
     identity = json.loads((stage / "store.knprivacy").read_bytes())["root_identity"]
     attempts, blocked = [], []
-    rename = module["set_file_info"]
+    rename = publish.__globals__["set_file_info"]
 
     def release(handle, kind, value):
         attempts.append(handle)

@@ -556,9 +556,11 @@ secondary image view는 직접 매핑 기준과 별도 recipe version으로 지�
 
 ### 12.1. 현재 inventory 확장을 인정한다
 
-현재 `/inventory`는 4,096개 legacy directory 한계를 넘는 immutable membership snapshot을 생성하고 inventory cursor와 result cursor를 구분한다. 따라서 “대용량 조회가 전혀 없다”는 과거 지적은 더 이상 정확하지 않다. 그러나 build는 중단 후 새 디렉터리에서 다시 시작해야 하고, 집계·중복 제거는 query window 범위이며, 원본 파일을 다시 검증하는 계약이다. [R03] [R05]
+기존 설계의 `/inventory`는 4,096개를 넘는 파일의 구성 목록을 고정하고 목록 커서와 결과 커서를 구분한다. [R03] [R05] 현재 main의 `inventory /resume`은 중단된 빌드를 이어 갈 수 있다. 일반 조회의 집계 범위는 현재 창이다. `evidence /inventory <index> /closure`는 전체 목록의 원본을 다시 읽고 중복, 누락, 상충하는 수집 기록과 게시 바이트 수를 대조한다.
 
-다음 작업은 숫자 상한을 무제한으로 키우는 것이 아니라 **재개 가능한 publication journal과 index, 전역 membership·보존 정책**이다.
+2026-12-14 현재 main의 [사건 목록 보관·복구 도구](COMMAND_REFERENCE.md#archive-and-restore-case-inventories)는 쓰기를 멈춘 v1 목록 1~4개의 해시를 확인한다. 목록에 포함된 `.kncase`와 `.knledger`의 원본 바이트가 같으면 한 번만 저장한다. 이름과 각 목록에서의 등장 순서는 모두 보존한다. 복구 시 새 디렉터리의 식별자에 맞춰 인덱스를 다시 만들고, 원본 바이트와 수집별 집계를 대조한다. 합산 결과가 맞아도 개별 원본의 누락은 그대로 표시한다.
+
+[Windows 검증](VALIDATION.md#case-inventory-archive-recovery)은 합성 자료를 사용했다. 이 도구의 범위에는 `.knverify` 등 별도 기록, 실시간 쓰기, 보관본의 자동 보존 정책, 수집자 인증과 전원 장애 복구가 포함되지 않는다.
 
 ### 12.2. append-only 사건 저장소
 

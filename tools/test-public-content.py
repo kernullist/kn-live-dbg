@@ -504,6 +504,21 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read recovered_counts in kn.evidence_store_recovery.v1."))
 
+    def test_case_inventory_archive(self):
+        for name in ("a.KNCASEPACK", "q.kncasepart", "x.kncasepart.tmp", "a.kncasepack.bak"):
+            self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
+        self.assertEqual(AUDIT.path_rule(".kncase-recovery-example/cases/note"), "local-state-directory")
+        self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("copy.bin", b"KNCASEP1")})
+        fragments = [json.dumps(dict(schema="kn.case_inventory_" + kind + ".v1"))[:-1]
+                     for kind in ("pack", "transfer")]
+        fragments.extend(json.dumps({field: None})[1:-1] for field in AUDIT.CASE_PACK_FIELDS)
+        for fragment in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, encoding=encoding):
+                    results = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read case_pack_state in kn.case_inventory_transfer.v1."))
+
     def test_installed_store(self):
         self.assertEqual(AUDIT.path_rule(".kn-private-incomplete/notes"), "local-state-directory")
         fragments = [json.dumps(dict(schema="kn.evidence_store_install.v1"))[:-1]]

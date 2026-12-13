@@ -11,6 +11,10 @@
 *.dump
 *.kncase
 *.kncase.pending-*
+*.kncasepack
+*.kncasepack.*
+*.kncasepart
+*.kncasepart.*
 *.knpubtime
 *.knpubtime.pending-*
 *.knarrival
@@ -94,6 +98,7 @@
 .knquery-replay-*/
 .knapproval-replay-*/
 .knstore-recovery-*/
+.kncase-recovery-*/
 .kn-private-*/
 .kniat-replay-*/
 .kniat-recover-*

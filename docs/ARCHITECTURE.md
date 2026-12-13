@@ -1068,6 +1068,51 @@ one of these times after preparation stops publication or verification.
 The checks assume stopped stores and the usual filesystem clock semantics.
 There is no independent proof of when a collector observed an event.
 
+## Case inventory archives
+
+On current main the [offline archive helper](COMMAND_REFERENCE.md#archive-and-restore-case-inventories)
+binds one to four ordered v1 snapshot digests to an installed reader.
+The operator supplies a trusted reader digest and retains the package
+digest separately. The helper checks native global closure before capture and before
+publication. Each archived source keeps its manifest, chunks, member names
+and a separate publication assessment derived from the originals.
+Later directory entries do not join the group. A valid incomplete
+publication history can be transported. A missing, changed or invalid
+listed original prevents a verified transfer.
+
+A `.kncasepack` begins with the eight bytes `KNCASEP1` and a compact JSON
+header binding reader, encryption requirement, snapshot order and any
+immediate source and index policy digests. Header, manifest and chunk frames
+each use a little-endian 32-bit byte count. The manifest precedes its chunks.
+Each chunk is followed by its rows in order. Every row carries a 32-byte
+SHA-256 of the complete original with its optional UTF-8 BOM. The first
+occurrence also carries the original bytes at the length given in the row.
+Later references share that object across all snapshots. The raw file hash
+therefore serves a different purpose from the case payload digest used
+to reconcile publications. Even equal filenames across stores retain
+separate occurrences and can represent distinct content.
+
+A new private root has a different filesystem identity. The original
+v1 index remains in the package for provenance. Restored names encode the
+one-based source number and zero-based row ordinal, for example
+`s2-000007.kncase`. The helper never extracts paths from archived names.
+It builds a new native v1 index and compares each name, byte count,
+whole-file hash and logical digest. It also checks global closure against
+the union of all logical publications and checks the private tree before
+and after publication. A later verification compares the same material
+without the sources. Creation times, file identities and original recording
+conditions cannot be reconstructed from the package.
+
+Limits are 8 GiB of named original bytes, 9 GiB including archive metadata
+and 65,536 private audit entries. For N restored files reserve four entries
+for the policy, two directories and manifest, plus one chunk per started
+group of 128. Each native build and closure retains its own 120-second
+cooperative deadline. The helper has a 30-minute cooperative limit and
+a 180-second cap per reader process. It requires stopped inputs and a
+private workspace with no competing writers. Checks at separate read
+times cannot provide an atomic snapshot, collector authentication,
+permission to transfer or delete data, or a power-loss guarantee.
+
 ## Restartable store copy
 
 The [planned copy](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)
@@ -5329,7 +5374,8 @@ per-collection reconciliation. The reader retains names, digest sets and
 collection counts in memory. The result describes the committed membership
 at the individual read times. Publisher authentication and the identity of
 each historical publication require evidence beyond the ledger's counts and
-byte total. Each retry rechecks the originals.
+byte total. Each retry rechecks the originals. The [case inventory archive](#case-inventory-archives)
+uses this same check on each input and on its newly indexed copy.
 
 The `--offline !kmon` entry point runs these file commands before elevation,
 driver service or symbol initialization.

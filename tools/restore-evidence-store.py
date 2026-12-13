@@ -2,56 +2,21 @@
 import argparse
 from copy import copy
 from contextlib import ExitStack
-import ctypes as c
 import os
 from pathlib import Path
 import stat
 import sys
-import time
 import uuid
 
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
-from store_checkpoint import Checkpoint, STAGE_PREFIX, directory_identity, present
+from store_checkpoint import Checkpoint, STAGE_PREFIX, present, publish
 from store_copy import CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
                             cli, compact, disjoint, number, open_reader, plan, recheck_sources, reconstruct, sources)
 from store_retention import check_closures, check_history
-from windows_private_archive import (RenameInfo, encrypted, set_file_info, verified_protection,
-                                     verify_pending_file, verify_single_stream)
-
-
-def publish(files, stage, destination, identity):
-    # Reacquire DELETE only after the readers have closed. Bind that very
-    # handle to the volume, file ID and birth time from native init-store.
-    check(stage.parent == destination.parent, "different_publication_parent")
-    handle = files.create(str(stage), 0x10080, 3, None, 3, 0x02300000, None)
-    if handle == c.c_void_p(-1).value:
-        raise c.WinError(c.get_last_error())
-    try:
-        check(directory_identity(files, handle) == identity, "stage_identity_changed")
-        name = str(destination).encode("utf-16-le")
-        buffer = c.create_string_buffer(RenameInfo.name.offset + len(name) + 2)
-        info = RenameInfo.from_buffer(buffer)
-        info.length = len(name)
-        c.memmove(c.addressof(buffer) + RenameInfo.name.offset, name, len(name))
-        # FileRenameInfo on a zeroed buffer leaves ReplaceIfExists false.
-        # An open descendant can temporarily block the rename even with
-        # DELETE access on this directory. Follow native init-store's
-        # bounded retry, keeping the same handle and never replacing a name.
-        deadline = time.monotonic() + 2
-        while True:
-            try:
-                set_file_info(handle, 3, buffer)
-                break
-            except OSError as exc:
-                if exc.winerror not in (5, 32) or time.monotonic() >= deadline or present(destination):
-                    raise
-                time.sleep(0.025)
-                check(directory_identity(files, handle) == identity, "stage_identity_changed")
-    finally:
-        files.close(handle)
+from windows_private_archive import encrypted, verified_protection, verify_pending_file, verify_single_stream
 
 
 def physical(reader, files, root, policy, *, planned=False):
