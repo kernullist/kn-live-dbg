@@ -339,17 +339,24 @@ IO_TIMING_MARKERS = (*IO_LIFETIME_SCHEMAS, '"tick_field"', '"start_tick_ms"', '"
 INVENTORY_WORK_SCHEMAS = ("kn.evidence_inventory_work.v1", "kn.evidence_inventory_window.v1", "kn.evidence_inventory_verification.v1",
                           "kn.evidence_inventory_build.v1", "kn.evidence_inventory_build_resume.v1", "kn.evidence_inventory_closure.v1")
 STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
-                        "kn.evidence_retirement_impact.v1", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
+                        "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
+                        "knx1.", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_comparison\.v1"(?=\s*(?:[,}]|$))|\bknx1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',
                                  re.MULTILINE)
 IMPACT_FIELDS = ("impact_rows", "impact_totals", "impact_rows_sha256", "retirement_authorized", "impact_rows_remaining",
                  "impact_offset", "next_impact_cursor", "artifact_row", "impact_reason", "declaration_depth", "unknown_referrer_possible",
                  "matched_referrer_rows", "mismatched_referrer_rows")
-STORE_RETENTION_MARKERS = (*(f'"{key}"' for key in IMPACT_FIELDS), '"internal_referrers"',
+COMPARISON_FIELDS = ("comparison_sources", "comparison_rows", "comparison_totals", "comparison_rows_sha256",
+                     "comparison_offset", "comparison_rows_remaining", "next_comparison_cursor", "directory_sha256",
+                     "independent_replicas_established", "cross_store_replay_established", "strongest_active_class",
+                     "repeated_within_store_bytes", "repeated_across_stores_bytes", "failure_ledger_paths",
+                     "unresolved_hold_paths", "retired_only_paths", "artifact_rows")
+STORE_RETENTION_MARKERS = (*(f'"{key}"' for key in IMPACT_FIELDS + COMPARISON_FIELDS), '"internal_referrers"',
                            '"output_id"', '"originals_sha256"', '"reused_entries"', '"raw_witness_prefix"', '"verification_seal"', '"file_namespace_sha256"', '"next_file_cursor"', '"file_receipt"', '"block_sha256"',
                            '"namespace_sha256"', '"next_scan_cursor"', '"scan_receipt"', '"input_matched"', '"uncommitted_approval_referrers"', '"approval_catalog"',
                            '"uncommitted_image_referrers"', '"image_catalog"', '"digest_basis"', '"irp_catalog"', '"irp_referrers"', '"root_committed"',
@@ -357,7 +364,7 @@ STORE_RETENTION_MARKERS = (*(f'"{key}"' for key in IMPACT_FIELDS), '"internal_re
                            '"next_artifact_cursor"', '"artifact_page_status"', '"routine_paths"', '"routine_named_byte_target"',
                            '"routine_named_bytes_before"', '"named_bytes"', '"duplicate_case_files"', '"byte_mismatch_collections"')
 STORE_RETENTION_FIELDS = tuple(frozenset(fields) for fields in (
-    *((key,) for key in IMPACT_FIELDS), ("shared_owner", "internal_referrers"),
+    *((key,) for key in IMPACT_FIELDS + COMPARISON_FIELDS), ("shared_owner", "internal_referrers"),
     ("source_id", "output_id", "catalog_sha256"), ("chunk_sha256", "originals_sha256"), ("reused_entries", "verified_entries"),
     ("verified_through", "verification_seal"), ("verified_through", "raw_witness_prefix"), ("raw_witness_prefix", "verification_seal"),
     ("unique_bundles", "duplicate_case_files"), ("observed_canonical_bytes", "byte_mismatch_collections"),

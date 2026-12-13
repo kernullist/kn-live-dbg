@@ -101,6 +101,7 @@ struct EvidenceStorePageOptions
     std::wstring ScanReceipt;
     bool ScanFiles = false;
     std::wstring FileReceipt;
+    std::vector<std::wstring> CompareRoots;
 };
 bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, EvidenceStorePageOptions* page);
 std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,

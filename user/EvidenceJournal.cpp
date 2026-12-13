@@ -1,6 +1,7 @@
 #include "EvidenceJournal.h"
 #include "EvidenceStore.h"
 #include "EvidenceStoreCatalog.h"
+#include "EvidenceStoreComparison.h"
 #include "EvidenceStoreFiles.h"
 #include "EvidenceStoreImpact.h"
 #include "EvidenceRetention.h"
@@ -36,6 +37,7 @@ namespace
     using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
     uint64_t FileTimeValue(FILETIME time);
     uint64_t CurrentFileTime();
+    bool GcIdentity(HANDLE file, std::wstring* identity, uint64_t* lastWrite, bool directory);
     Handle Own(HANDLE handle) { return Handle(handle == INVALID_HANDLE_VALUE ? nullptr : handle, &CloseHandle); }
     using store_catalog::NativePath;
     std::wstring Hash(const std::wstring& text)
@@ -1337,7 +1339,8 @@ struct EvidenceStoreAccess
     static EvidenceStoreInventory Inspect(const std::wstring& artifactRoot, const std::set<std::wstring>& deletionPaths,
         const std::function<void(const EvidenceStoreInventory&, const fs::path&, EvidenceJournal::Impl&)>& action,
         bool retention = false, const std::wstring& scanReceipt = {}, const std::wstring& fileReceipt = {},
-        const std::function<void(const wchar_t*)>& observer = {}, store_impact::Declarations* impact = nullptr);
+        const std::function<void(const wchar_t*)>& observer = {}, store_impact::Declarations* impact = nullptr,
+        uint64_t comparisonStart = 0);
     static bool ReadCollection(EvidenceJournal::Impl& reader, const fs::path& root, const std::wstring& id);
     static std::wstring ScanCatalog(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
         const std::function<void(const wchar_t*)>& observer);
@@ -1425,10 +1428,10 @@ std::wstring EvidenceStoreAccess::ScanCatalog(const std::wstring& rootPath, cons
 EvidenceStoreInventory EvidenceStoreAccess::Inspect(const std::wstring& artifactRoot, const std::set<std::wstring>& deletionPaths,
     const std::function<void(const EvidenceStoreInventory&, const fs::path&, EvidenceJournal::Impl&)>& action,
     bool retention, const std::wstring& scanReceipt, const std::wstring& fileReceipt, const std::function<void(const wchar_t*)>& observer,
-    store_impact::Declarations* impact)
+    store_impact::Declarations* impact, uint64_t comparisonStart)
 {
     EvidenceStoreInventory out;
-    out.StartedTick = GetTickCount64();
+    out.StartedTick = comparisonStart ? comparisonStart : GetTickCount64();
     const auto finish = [&]()
     {
         if (!out.ArtifactInventoryComplete)
@@ -1996,6 +1999,12 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
     {
         const auto key = LowerAscii(options[i]);
         if (key == L"/artifacts" && !parsed.Artifacts) { parsed.Artifacts = true; }
+        else if (key == L"/compare" && ++i < options.size())
+        {
+            if (parsed.CompareRoots.size() >= store_comparison::MaxStores - 1 ||
+                options[i].empty() || options[i].front() == L'/') { return false; }
+            parsed.CompareRoots.push_back(options[i]);
+        }
         else if (key == L"/impact" && parsed.ImpactCollection.empty() && ++i < options.size())
         {
             if (!Id(options[i])) { return false; }
@@ -2023,6 +2032,8 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
         }
         else { return false; }
     }
+    if (!parsed.CompareRoots.empty() && (parsed.ScanCatalog || parsed.ScanFiles || parsed.Artifacts || parsed.Retention ||
+        !parsed.ImpactCollection.empty() || !parsed.ScanReceipt.empty() || !parsed.FileReceipt.empty())) { return false; }
     if (!parsed.ImpactCollection.empty() && (parsed.ScanCatalog || parsed.ScanFiles || parsed.Artifacts || parsed.Retention))
         { return false; }
     if (parsed.ScanCatalog || parsed.ScanFiles)
@@ -2030,7 +2041,8 @@ bool ParseEvidenceStorePageOptions(const std::vector<std::wstring>& options, Evi
         if ((parsed.ScanCatalog && parsed.ScanFiles) || parsed.Artifacts || parsed.Retention || !parsed.ScanReceipt.empty() || !parsed.FileReceipt.empty() ||
             parsed.Limit > (parsed.ScanFiles ? store_files::MaxWindow : store_catalog::MaxWindow) || (parsed.ScanCatalog && parsed.Cursor.size() > 150)) { return false; }
     }
-    else if (parsed.Cursor.size() > 80 || (!parsed.Artifacts && parsed.ImpactCollection.empty() && (parsed.Limit || !parsed.Cursor.empty()))) { return false; }
+    else if (parsed.Cursor.size() > 80 || (!parsed.Artifacts && parsed.ImpactCollection.empty() &&
+        parsed.CompareRoots.empty() && (parsed.Limit || !parsed.Cursor.empty()))) { return false; }
     *page = std::move(parsed);
     return true;
 }
@@ -2155,9 +2167,158 @@ namespace
     }
 }
 
+namespace
+{
+    std::wstring ComparisonRow(const std::wstring& digest, const store_comparison::Content& group)
+    {
+        std::wstring members = L"[";
+        for (const auto& member : group.Members)
+        {
+            if (members.size() > 1) { members += L","; }
+            members += L"{\"store_index\":" + N(member.Store) + L",\"artifact_rows\":[";
+            for (size_t i = 0; i < member.Rows.size(); ++i)
+            {
+                if (i) { members += L","; }
+                members += N(member.Rows[i]);
+            }
+            members += L"]}";
+        }
+        return L"{\"content_sha256\":" + mcpjson::Quote(digest) + L",\"bytes\":" + N(group.Bytes) +
+            L",\"active_paths\":" + N(group.Active) + L",\"retired_only_paths\":" + N(group.RetiredOnly) +
+            L",\"unattributed_paths\":" + N(group.Unattributed) + L",\"failure_ledger_paths\":" + N(group.Ledgers) +
+            L",\"strongest_active_class\":" + mcpjson::Quote(group.Active ? CollectionPriorityName(group.Priority) : L"none") +
+            L",\"journal_references\":" + N(group.JournalReferences) + L",\"catalog_referrers\":" + N(group.CatalogReferrers) +
+            L",\"unresolved_hold_paths\":" + N(group.UnresolvedHolds) + L",\"members\":" + members + L"]}";
+    }
+
+    std::wstring CompareStores(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
+        const std::function<void(const wchar_t*)>& observer)
+    {
+        if (ready) { *ready = false; }
+        const uint64_t start = GetTickCount64();
+        const std::wstring prefix = L"{\"schema\":\"kn.evidence_store_comparison.v1\","
+            L"\"scope\":\"image_and_irp_collection_namespace\",\"coordination\":\"participating_publishers\","
+            L"\"deletion_authorized\":false,\"disk_allocation_established\":false,"
+            L"\"independent_replicas_established\":false,\"cross_store_replay_established\":false";
+        const auto fail = [&](const std::wstring& issue)
+        {
+            return prefix + L",\"status\":\"unavailable\",\"issue\":" + mcpjson::Quote(issue) +
+                L",\"comparison_rows\":[],\"next_comparison_cursor\":\"\"}";
+        };
+        if (page.CompareRoots.empty() || page.CompareRoots.size() >= store_comparison::MaxStores ||
+            page.Limit > StorePageMaxRows) { return fail(L"comparison_invalid_options"); }
+
+        store_comparison::Accounting totals;
+        std::set<std::wstring> identities;
+        std::wstring sources = L"[", issue;
+        // Inspect invokes the callback before releasing its exclusive lease.
+        // Nest at most four such inspections, sharing the first deadline. Never
+        // retain a pointer into an inventory beyond its own callback.
+        const auto inspect = [&](auto& self, size_t index) -> bool
+        {
+            bool complete = false;
+            const auto& folder = index ? page.CompareRoots[index - 1] : root;
+            const auto result = EvidenceStoreAccess::Inspect(folder, {},
+                [&](const EvidenceStoreInventory& s, const fs::path& absolute, auto&)
+                {
+                    if (s.Status != L"verified" || !s.Budget.Observed) { return; }
+                    auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                    uint64_t ignored = 0;
+                    std::wstring identity;
+                    if (!directory || !GcIdentity(directory.get(), &identity, &ignored, true))
+                        { issue = L"comparison_identity_unavailable"; return; }
+                    if (!identities.insert(identity).second) { issue = L"comparison_duplicate_root"; return; }
+                    const auto key = Hash(L"kn.store_directory.v1|" + identity);
+                    if (!Digest(key)) { issue = L"comparison_hash_failed"; return; }
+                    if (!totals.Add(index, s)) { issue = L"comparison_membership_conflict"; return; }
+                    if (index) { sources += L","; }
+                    sources += L"{\"directory_sha256\":" + mcpjson::Quote(key) + L",\"catalog_sha256\":" + mcpjson::Quote(s.CatalogSha256) +
+                        L",\"artifacts_sha256\":" + mcpjson::Quote(s.ArtifactsSha256) + L",\"artifact_count\":" + N(s.Artifacts.size()) +
+                        L",\"unreadable_catalogs\":" + N(s.UnreadableApprovalCatalogs + s.UnreadableImageCatalogs + s.UnreadableIrpCatalogs) +
+                        L",\"missing_inputs\":" + N(s.MissingApprovalInputs + s.MissingImageInputs + s.MissingIrpReferences) +
+                        L",\"mismatched_inputs\":" + N(s.MismatchedApprovalInputs + s.MismatchedImageInputs + s.MismatchedIrpReferences) + L"}";
+                    if (GetTickCount64() - start > DeadlineMs) { issue = L"comparison_deadline_exhausted"; return; }
+                    if (index < page.CompareRoots.size()) { complete = self(self, index + 1); return; }
+                    if (observer) { observer(L"store_comparison_held"); }
+                    complete = true;
+                }, true, {}, {}, {}, nullptr, start);
+            if (result.Status != L"verified" || !complete)
+            {
+                if (issue.empty()) { issue = result.Issue.empty() ? L"comparison_incomplete_store" : result.Issue; }
+                return false;
+            }
+            return true;
+        };
+        if (!inspect(inspect, 0)) { return fail(issue); }
+        sources += L"]";
+
+        size_t offset = 0;
+        if (!page.Cursor.empty())
+        {
+            const auto end = page.Cursor.find(L'.', 5);
+            if (page.Cursor.rfind(L"knx1.", 0) != 0 || end == std::wstring::npos || end > 11)
+                { return fail(L"comparison_cursor_mismatch"); }
+            const auto number = page.Cursor.substr(5, end - 5);
+            if (!Id(number)) { return fail(L"comparison_cursor_mismatch"); }
+            offset = std::stoul(number);
+            if (!offset || offset >= totals.Groups.size()) { return fail(L"comparison_cursor_mismatch"); }
+        }
+
+        ContentHash hash;
+        const auto append = [&](const std::wstring& value)
+        {
+            const auto bytes = mcpjson::WideToUtf8(value);
+            return hash.Add(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        };
+        std::wstring batch = L"[";
+        size_t position = 0, emitted = 0;
+        if (!append(L"[")) { return fail(L"comparison_hash_failed"); }
+        for (const auto& entry : totals.Groups)
+        {
+            const auto row = ComparisonRow(entry.first, entry.second);
+            if ((position && !append(L",")) || !append(row)) { return fail(L"comparison_hash_failed"); }
+            if (position == offset + emitted && emitted < (page.Limit ? page.Limit : StorePageMaxRows) &&
+                batch.size() + row.size() + 2 <= StoreDetailUnits)
+            {
+                if (emitted) { batch += L","; }
+                batch += row;
+                ++emitted;
+            }
+            ++position;
+            if (GetTickCount64() - start > DeadlineMs) { return fail(L"comparison_deadline_exhausted"); }
+        }
+        if (GetTickCount64() - start > DeadlineMs) { return fail(L"comparison_deadline_exhausted"); }
+        if (!append(L"]")) { return fail(L"comparison_hash_failed"); }
+        const auto digest = hash.Finish();
+        if (!Digest(digest)) { return fail(L"comparison_hash_failed"); }
+        const auto cursor = [&](size_t index)
+        {
+            const auto number = std::to_wstring(index);
+            const auto seal = Hash(L"kn.store_comparison_cursor.v1|" + sources + L"|" + digest + L"|" + number);
+            return Digest(seal) ? L"knx1." + number + L"." + seal : std::wstring();
+        };
+        if (offset && page.Cursor != cursor(offset)) { return fail(L"comparison_cursor_mismatch"); }
+        const auto remaining = totals.Groups.size() - offset - emitted;
+        if (remaining && !emitted) { return fail(L"comparison_row_exceeds_budget"); }
+        const auto next = remaining ? cursor(offset + emitted) : std::wstring();
+        if (remaining && next.empty()) { return fail(L"comparison_hash_failed"); }
+        if (ready) { *ready = true; }
+        return prefix + L",\"status\":\"verified\",\"issue\":\"\",\"comparison_sources\":" + sources +
+            L",\"comparison_totals\":{\"named_paths\":" + N(totals.Paths) + L",\"named_bytes\":" + N(totals.NamedBytes) +
+            L",\"distinct_contents\":" + N(totals.Groups.size()) + L",\"distinct_bytes\":" + N(totals.DistinctBytes) +
+            L",\"shared_contents\":" + N(totals.SharedGroups) + L",\"repeated_within_store_bytes\":" + N(totals.WithinStoreBytes) +
+            L",\"repeated_across_stores_bytes\":" + N(totals.AcrossStoresBytes) + L"},\"comparison_rows_sha256\":" + mcpjson::Quote(digest) +
+            L",\"comparison_offset\":" + N(offset) + L",\"comparison_rows_remaining\":" + N(remaining) +
+            L",\"next_comparison_cursor\":" + mcpjson::Quote(next) + L",\"comparison_rows\":" + batch + L"]}";
+    }
+}
+
 std::wstring QueryEvidenceStore(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
     const std::function<void(const wchar_t*)>& observer)
 {
+    if (!page.CompareRoots.empty()) { return CompareStores(root, page, ready, observer); }
     if (page.ScanFiles) { return store_files::Scan(root, page, ready, observer); }
     if (page.ScanCatalog) { return EvidenceStoreAccess::ScanCatalog(root, page, ready, observer); }
     if (!page.ImpactCollection.empty())

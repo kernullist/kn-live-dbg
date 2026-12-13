@@ -467,6 +467,23 @@ class PublicContentTests(unittest.TestCase):
                 self.assertEqual(denied.returncode, 2)
             self.assertFalse(report.exists())
 
+    def test_store_comparison(self):
+        rows = [dict(schema="kn.evidence_store_comparison.v1"), dict(comparison_sources=[]),
+                dict(comparison_rows=[]), dict(comparison_totals={}), dict(comparison_rows_sha256="b"*64),
+                dict(comparison_offset="0"), dict(comparison_rows_remaining="3"), dict(next_comparison_cursor=""),
+                dict(directory_sha256="a"*64), dict(independent_replicas_established=False),
+                dict(cross_store_replay_established=False), dict(strongest_active_class="routine_only"),
+                dict(repeated_within_store_bytes="2"), dict(repeated_across_stores_bytes="1"),
+                dict(failure_ledger_paths="1"), dict(unresolved_hold_paths="0"), dict(retired_only_paths="2"),
+                dict(artifact_rows=["3"])]
+        samples = ["partial " + json.dumps({"result": [row]})[:-2] for row in rows]
+        samples.extend(["knx1.262143." + "f"*64, "saved knx1.1." + "a"*32])
+        for sample in samples:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(sample=sample, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in AUDIT.inspect("copy.txt", sample.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Compare kn.evidence_store_comparison.v1 reports."))
+
     def test_store_retirement_impact(self):
         rows = (dict(schema="kn.evidence_retirement_impact.v1"), dict(impact_rows=[]), dict(impact_totals=None),
                 dict(impact_rows_sha256="0"*64), dict(retirement_authorized=False), dict(impact_rows_remaining="2"),

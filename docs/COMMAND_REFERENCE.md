@@ -1736,6 +1736,44 @@ inputs and output collisions. Never reuse a policy left at the output
 path after a failed call. For a manual retirement, continue to use
 `--from-retired-collection` and explicit `--path` arguments.
 
+### Compare stopped stores
+
+`KnLiveDbg.exe --offline !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/limit 1..4096] [/cursor token] [/json]`
+
+On current main, stop writers in all selected stores. Set `$exe` to the
+executable and `$root` and `$other` to two distinct local store directories.
+
+```powershell
+& $exe --offline '!kmon' store $root /compare $other /limit 100 /json
+```
+
+The private `kn.evidence_store_comparison.v1` report counts named files in
+the image and IRP inventory. `distinct_bytes` counts each file digest once.
+`repeated_within_store_bytes` counts additional paths for the same content
+in each store. `repeated_across_stores_bytes` counts one copy in each
+additional store. The three figures sum to `named_bytes`. For example, if
+one store has two names for a five-byte file and another has one, the
+three contributions are five bytes each.
+
+Each row groups one content digest. `store_index` starts at zero in command
+order. To look up `artifact_rows`, run `store <root> /artifacts /retention`
+on that store. Match both `catalog_sha256` and `artifacts_sha256` against
+the corresponding entry in `comparison_sources`. Use zero-based positions
+across the complete artifact list. Check missing inputs and unreadable
+catalogs separately. A match in another store cannot restore a missing
+local reference or grant permission to retire or delete a file.
+
+Pass a nonempty `next_comparison_cursor` to `/cursor` with the same roots
+in the same order until it is empty. Each call verifies every store again
+and repeats the totals. The default page holds up to 4,096 digests. Keep
+the report and cursors private. Run other store modes separately.
+
+Exit 1 with `unavailable` withholds all rows and totals. Check for repeated
+or busy roots, missing or damaged originals and stale cursors. Restart
+paging after a change. Invalid options return 2. See the
+[accounting rules](ARCHITECTURE.md#content-shared-across-stores) and
+[comparison checks](VALIDATION.md#stopped-store-comparison).
+
 ### Read platform evidence from a saved ETL
 
 On current `main`, the saved ETL capability probe can read the trace header

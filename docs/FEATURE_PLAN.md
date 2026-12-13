@@ -325,8 +325,11 @@ surviving image, approval and IRP records to the inputs they still name.
 distinction between losing an owner and losing the last reference.
 The [routine file selector](ARCHITECTURE.md#routine-file-selection) can use
 all pages of a new inventory and the original budget retirement receipts
-to prepare one bounded GC batch. Other priority classes, dependencies
-outside the observed formats and relationships between stores remain open.
+to prepare one bounded GC batch. A [comparison of two to four stopped stores](COMMAND_REFERENCE.md#compare-stopped-stores)
+separates duplicate names within a store from repeated content across stores
+and reports the strongest active priority per digest. Dependencies across
+stores or outside the observed formats and automated policy for other
+priority classes remain open.
 
 P06 also covers interrupted publication at the 8 GiB user-minidump input
 limit. The reader holds the selected checkpoint while hashing it. Recovery

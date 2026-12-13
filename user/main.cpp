@@ -23083,6 +23083,7 @@ static void PrintKmonHelp()
     std::wcout << L"  !kmon store <artifact-root> /scan-catalog|/scan-files [/limit 1..1024] [/cursor token] [/json]\n";
     std::wcout << L"  !kmon store <artifact-root> [/scan-receipt token] [/file-receipt token] [/retention] [/artifacts [/limit 1..4096] [/cursor token]] [/json]\n";
     std::wcout << L"  !kmon store <artifact-root> /impact <collection-id> [/scan-receipt token] [/file-receipt token] [/limit 1..4096] [/cursor token] [/json]\n";
+    std::wcout << L"  !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/limit 1..4096] [/cursor token] [/json]\n";
     std::wcout << L"  --offline !kmon gc <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json] (offline CLI only)\n";
     std::wcout << L"  --offline !kmon retire-collection <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply] [/json] (offline CLI only)\n";
     std::wcout << L"  !kmon evidence <directory> [/inventory snapshot-directory] [/inventory-cursor token] [/pid N] [/role name] [/limit N] [/cursor token] [/json]\n";
@@ -23974,6 +23975,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
         {
             std::wcerr << L"usage: !kmon store <artifact-root> [/scan-receipt token] [/file-receipt token] [/retention] [/artifacts [/limit 1..4096] [/cursor token]] [/json]\n";
             std::wcerr << L"       !kmon store <artifact-root> /impact <collection-id> [/scan-receipt token] [/file-receipt token] [/limit 1..4096] [/cursor token] [/json]\n";
+            std::wcerr << L"       !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/limit 1..4096] [/cursor token] [/json]\n";
             std::wcerr << L"       !kmon store <artifact-root> /scan-catalog|/scan-files [/limit 1..1024] [/cursor token] [/json]\n";
             return 2;
         }

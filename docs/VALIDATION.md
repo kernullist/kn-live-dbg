@@ -7207,6 +7207,34 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Stopped store comparison
+
+The [comparison test](../tools/test-store-comparison.py) uses disposable
+image and IRP stores. It groups the original files by their bytes and checks
+the local inventory positions, the priority of active owners, the reference
+counts and the SHA-256 of the full row array. On 2026-12-13 the native
+journal harness returned 13 groups over seven pages at a limit of two.
+The shared five-byte input occurred at five paths across four stores.
+After one copy retired, seven paths changed ownership status and all byte
+totals stayed constant.
+
+The test waited for the signal that all four leases were held. Each single
+inspection and a reverse-order comparison failed while the leases were held.
+All four stores reopened after release. Reordering identical copies, using a
+replacement directory, changing one loose file without changing its size
+or retiring a collection invalidated the previous cursor. An absent or
+damaged committed file prevented comparison even with matching bytes
+elsewhere. Missing, mismatched and unreadable loose declarations remained
+visible in the source counts.
+
+A separate native trial used 4,099 names for 4,097 distinct eight-byte
+contents. Three hard links named one file across two stores. The default
+page and its continuation reconstructed the full digest array. The report
+counted 32,792 named bytes, 32,776 distinct bytes and eight repeated bytes
+in each category. The trial measured neither storage allocation nor
+independent backups. The full four-store resource ceiling and power loss
+remain untested.
+
 ## Routine file selection
 
 On 2026-12-13 the [routine GC checks](../tools/test-routine-gc-policy.py)

@@ -918,6 +918,45 @@ other stores or grant authority to retire a collection or delete files.
 See [the offline command](COMMAND_REFERENCE.md#collection-retirement-impact)
 and [the comparison with retired copies](VALIDATION.md#collection-retirement-impact).
 
+## Content shared across stores
+
+On current main the [offline comparison](COMMAND_REFERENCE.md#compare-stopped-stores)
+uses two to four stopped local roots. Each inspection takes an exclusive
+publisher lease before reading and enters the next inspection while the
+lease and verified files are still held. Lock acquisition fails immediately
+on contention. This keeps earlier inventories pinned through verification
+of the last root. Coordination applies to participating publishers. A
+missing zero-byte coordination file may be created under an existing root.
+
+Each store uses the ordinary full inventory limits. All inspections and row
+generation share a cooperative 120-second deadline. The comparison accepts
+no scan receipts. An open collection, an incomplete inventory, a busy
+directory or an unavailable directory identity prevents the entire report.
+Unreadable loose catalogs, missing inputs and mismatched inputs have separate
+counts for each store. Verified file membership alone cannot establish replay.
+
+The accounting key is SHA-256 of the original file bytes. A digest must have
+one size. Each store contributes that size once per digest, plus the bytes
+of any additional names within it. Matching digests across stores contribute
+one global copy plus one repeat per additional store. Hard links still count
+by name. These figures establish neither allocation nor independent backups.
+
+A path with current owners counts as active. A matching retired original
+without an active owner counts as retired only. Other present paths count
+as unattributed. The strongest active class follows the local priority order
+of first observation, gap, unclassified, routine and empty. With no active
+owner the class is `none`. Failure ledgers and unresolved local holds count
+separately. `catalog_referrers` counts the approval, image and IRP referrer
+entries present in the ordinary artifact rows, including mismatches. It
+does not reconstruct dependencies across directories or change local policy.
+
+Rows sort by digest. A page holds at most 4,096 groups and 16 Mi UTF-16
+code units of detail. The cursor binds the offset, the digest of the full
+row array and the ordered source records. These include hashed directory
+identities, collection catalog digests and artifact list digests. A copied
+directory with identical file bytes still has a different identity. The
+cursor checks consistency across reads and grants no authority.
+
 ## Private evidence roots
 
 Offline `!kmon init-store <new-root>` initializes a local root with a protected

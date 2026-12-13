@@ -32,6 +32,7 @@ CollectionPriority ReadImageSourcePriority(const std::wstring& status, const std
 CollectionPriority ReadLedgerPriority(const std::wstring& json, const std::wstring& id, bool irp,
     uint64_t transactions, uint64_t sweeps, const std::array<uint64_t, 5>& imageTickets);
 CollectionPriority CombineCollectionPriority(CollectionPriority a, CollectionPriority b);
+const wchar_t* CollectionPriorityName(CollectionPriority priority);
 void AccountCollectionRetention(EvidenceStoreInventory& store);
 const EvidenceStoreCollection* SelectRoutineRetirement(const EvidenceStoreInventory& store, uint64_t target,
     uint64_t minimumAgeSeconds, uint64_t exclusiveByteLimit);

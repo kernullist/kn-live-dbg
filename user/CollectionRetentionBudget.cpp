@@ -208,6 +208,9 @@ CollectionPriority ReadLedgerPriority(const std::wstring& json, const std::wstri
 CollectionPriority CombineCollectionPriority(CollectionPriority a, CollectionPriority b)
 { return (std::min)(a, b); }
 
+const wchar_t* CollectionPriorityName(CollectionPriority priority)
+{ return Names[Index(priority)]; }
+
 void AccountCollectionRetention(EvidenceStoreInventory& store)
 {
     ClassifySourceCopies(store);
@@ -275,7 +278,7 @@ std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store)
         if (c.Recovery.Status != L"verified_prefix" || !c.Recovery.Closed) { continue; }
         if (roots.size() > 1) { roots += L","; }
         const auto& r = c.Retention;
-        roots += L"{\"collection_id\":" + mcpjson::Quote(c.Id) + L",\"class\":" + mcpjson::Quote(Names[Index(r.Priority)]) +
+        roots += L"{\"collection_id\":" + mcpjson::Quote(c.Id) + L",\"class\":" + mcpjson::Quote(CollectionPriorityName(r.Priority)) +
             L",\"closure_last_write_filetime\":" + N(r.ClosureWritten) + L",\"routine_paths\":" + N(r.RoutinePaths) +
             L",\"exclusive_routine_bytes\":" + N(r.ExclusiveRoutineBytes) + SourceCopyJson(r.Source) + L"}";
     }

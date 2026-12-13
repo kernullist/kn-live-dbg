@@ -597,6 +597,10 @@ collection/<id>/
 
 한 번에 한 영수증과 최대 128개 원본을 기존 GC 정책에 기록한다. 이 단계에서는 파일을 삭제하지 않는다. 실제 정리 전에는 선택한 원본의 해시와 보존 기간, 남은 참조를 다시 검사한다. 작업 후에는 새 목록을 만들어 이전까지 참조되던 입력을 다시 평가한다.
 
+현재 main의 [저장소 비교](COMMAND_REFERENCE.md#compare-stopped-stores)는 기록을 멈춘 로컬 저장소 2~4곳을 함께 잠그고 이미지·IRP 원본의 바이트를 검증한다. 같은 내용이 한 저장소의 여러 경로에 있을 때와 여러 저장소에 있을 때의 중복량을 나눠 집계한다. 결과에는 내용별로 보존 중인 소유자의 가장 높은 우선순위, 보존이 끝난 경로 수, 실패 기록과 참조 횟수를 표시한다.
+
+목록 검증에 실패한 저장소가 하나라도 있으면 합계와 행을 내보내지 않는다. 다른 저장소의 원본과 해시가 같아도 누락된 로컬 입력은 미해결로 남는다. 저장소별 보존 정책은 그대로 유지하며 비교 결과로 독립된 백업 수나 회수할 공간을 판정할 수 없다. 결과와 페이지 토큰은 비공개로 관리한다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.
