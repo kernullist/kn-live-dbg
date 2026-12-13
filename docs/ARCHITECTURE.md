@@ -794,6 +794,42 @@ the separate receipt-bound file GC operation and checks surviving referrers.
 Cross-session observation identity, automatic background reclamation and
 storage quotas for other evidence families remain open.
 
+## Pooled routine retention
+
+With [an explicit group of stopped stores](COMMAND_REFERENCE.md#share-a-routine-budget-across-stopped-stores),
+the v3 policy sums the same routine charges over two to four local
+directories. Two copies in separate stores contribute twice. A path with
+an active, stronger owner within its store contributes nothing to this
+budget. The total measures named bytes under active ownership. It says
+nothing about allocation, independent backups or space that file GC can
+reclaim.
+
+The policy generator matches each inventory to the corresponding
+comparison source and ranks eligible closures at the earliest reported
+query time. It orders by last write time, numeric collection ID and
+directory digest. The selected directory comes first in the policy.
+Each entry binds the directory, catalog, artifact list, routine byte count
+and SHA-256 of the compact UTF-8 retention object in native field order.
+Only the query's `observed_filetime` is set to the string `0` for hashing.
+Every closure time remains in the digest.
+
+Native preflight and application take the other store leases in policy
+order, then the target, sharing one inspection deadline. The caller supplies
+all paths. The reader rechecks identities, recomputes each charge and ranks
+the candidates at a single current time. The operation publishes at most
+one receipt in the target. Its combined debit equals the selected root's
+exclusive routine bytes. An exact retry checks the same ordered directories
+and complete stores, then returns the historical receipt without another
+budget decision. Peers may have changed since that receipt. Additional
+selections need fresh reports. Scan receipts, if supplied, cover the
+target only. Peers must fit the ordinary inspection bounds.
+
+A v3 retirement is visible to the journal and inventory readers. An older
+reader that cannot interpret the receipt cannot verify membership. The
+[automatic routine file selection](#routine-file-selection) requires a
+fresh comparison with the same directories in policy order. It produces
+a guarded file policy. Explicit local policies remain separate.
+
 ## Explicit uncommitted-artifact GC
 
 `--offline !kmon gc <root> <policy.json>` preflights a private

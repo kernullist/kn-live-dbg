@@ -101,13 +101,19 @@ namespace
         return a.Path == b.Path && a.Sha256 == b.Sha256 && a.Bytes == b.Bytes && a.Schema == b.Schema;
     }
     constexpr const wchar_t* RetirementFile = L"retirement.knretirement";
+    struct RoutineStore
+    {
+        std::wstring Directory, Catalog, Artifacts, Retention;
+        uint64_t Bytes = 0;
+    };
     struct RetirementPolicy
     {
         std::wstring Id, Session, Head, Reason;
         uint64_t Age = 0, ExclusiveByteLimit = 0;
         bool RoutineBudget = false;
-        uint64_t RoutineTarget = 0;
+        uint64_t RoutineTarget = 0, PoolBytes = 0;
         std::wstring ReviewedCatalog, ReviewedArtifacts;
+        std::vector<RoutineStore> Pool;
     };
     struct RetirementCount
     {
@@ -124,13 +130,31 @@ namespace
     };
     std::wstring RetirementPolicyJson(const RetirementPolicy& p)
     {
-        const std::wstring schema = p.RoutineBudget ? L"kn.evidence_retirement_policy.v2" : L"kn.evidence_retirement_policy.v1";
-        return L"{\"schema\":" + mcpjson::Quote(schema) + L",\"collection_id\":" + mcpjson::Quote(p.Id) +
+        const auto schema = !p.Pool.empty() ? L"kn.evidence_retirement_policy.v3" :
+            p.RoutineBudget ? L"kn.evidence_retirement_policy.v2" : L"kn.evidence_retirement_policy.v1";
+        auto value = L"{\"schema\":" + mcpjson::Quote(schema) + L",\"collection_id\":" + mcpjson::Quote(p.Id) +
             L",\"session_sha256\":" + mcpjson::Quote(p.Session) + L",\"head_sha256\":" + mcpjson::Quote(p.Head) +
             L",\"reason\":" + mcpjson::Quote(p.Reason) + L",\"minimum_age_seconds\":" + N(p.Age) +
-            L",\"exclusive_byte_limit\":" + N(p.ExclusiveByteLimit) + (p.RoutineBudget ?
-                L",\"policy\":\"kn.retire_routine_excess.v1\",\"routine_named_byte_target\":" + N(p.RoutineTarget) +
-                L",\"catalog_sha256\":" + mcpjson::Quote(p.ReviewedCatalog) + L",\"artifacts_sha256\":" + mcpjson::Quote(p.ReviewedArtifacts) : L"") + L"}";
+            L",\"exclusive_byte_limit\":" + N(p.ExclusiveByteLimit);
+        if (!p.Pool.empty())
+        {
+            value += L",\"policy\":\"kn.retire_pooled_routine_excess.v1\",\"pooled_routine_named_byte_target\":" +
+                N(p.RoutineTarget) + L",\"routine_stores\":[";
+            for (const auto& item : p.Pool)
+            {
+                if (value.back() != L'[') { value += L","; }
+                value += L"{\"directory_sha256\":" + mcpjson::Quote(item.Directory) + L",\"catalog_sha256\":" +
+                    mcpjson::Quote(item.Catalog) + L",\"artifacts_sha256\":" + mcpjson::Quote(item.Artifacts) +
+                    L",\"retention_sha256\":" + mcpjson::Quote(item.Retention) + L",\"routine_named_bytes\":" + N(item.Bytes) + L"}";
+            }
+            value += L"]";
+        }
+        else if (p.RoutineBudget)
+        {
+            value += L",\"policy\":\"kn.retire_routine_excess.v1\",\"routine_named_byte_target\":" + N(p.RoutineTarget) +
+                L",\"catalog_sha256\":" + mcpjson::Quote(p.ReviewedCatalog) + L",\"artifacts_sha256\":" + mcpjson::Quote(p.ReviewedArtifacts);
+        }
+        return value + L"}";
     }
     bool ParseRetirementPolicy(const std::wstring& json, RetirementPolicy& p)
     {
@@ -138,8 +162,30 @@ namespace
         if (!o.Parse(json)) { return false; }
         p.Id = o.String(L"collection_id"); p.Head = o.String(L"head_sha256");
         p.Session = o.String(L"session_sha256"); p.Reason = o.String(L"reason");
-        p.RoutineBudget = o.String(L"schema") == L"kn.evidence_retirement_policy.v2";
-        if (p.RoutineBudget)
+        const auto schema = o.String(L"schema");
+        p.RoutineBudget = schema == L"kn.evidence_retirement_policy.v2" || schema == L"kn.evidence_retirement_policy.v3";
+        if (schema == L"kn.evidence_retirement_policy.v3")
+        {
+            std::vector<std::wstring> rows;
+            std::set<std::wstring> directories;
+            if (!Array(json, L"routine_stores", store_comparison::MaxStores, &rows) || rows.size() < 2 ||
+                !Number(json, L"pooled_routine_named_byte_target", &p.RoutineTarget)) { return false; }
+            for (const auto& row : rows)
+            {
+                IndexedObject item;
+                if (!item.Parse(row)) { return false; }
+                auto& entry = p.Pool.emplace_back();
+                entry.Directory = item.String(L"directory_sha256"); entry.Catalog = item.String(L"catalog_sha256");
+                entry.Artifacts = item.String(L"artifacts_sha256"); entry.Retention = item.String(L"retention_sha256");
+                if (!Digest(entry.Directory) || !directories.insert(entry.Directory).second || !Digest(entry.Catalog) ||
+                    !Digest(entry.Artifacts) || !Digest(entry.Retention) || !Number(row, L"routine_named_bytes", &entry.Bytes) ||
+                    entry.Bytes > StoreMaxReadBytes) { return false; }
+                p.PoolBytes += entry.Bytes;
+            }
+            if (p.PoolBytes <= p.RoutineTarget || !p.Pool.front().Bytes) { return false; }
+            p.ReviewedCatalog = p.Pool.front().Catalog; p.ReviewedArtifacts = p.Pool.front().Artifacts;
+        }
+        else if (p.RoutineBudget)
         {
             p.ReviewedCatalog = o.String(L"catalog_sha256"); p.ReviewedArtifacts = o.String(L"artifacts_sha256");
             if (!Digest(p.ReviewedCatalog) || !Digest(p.ReviewedArtifacts) || !Number(json, L"routine_named_byte_target", &p.RoutineTarget) ||
@@ -154,12 +200,36 @@ namespace
     { return L"{\"paths\":" + N(c.Paths) + L",\"named_bytes\":" + N(c.Bytes) + L"}"; }
     std::wstring RetirementReceiptJson(const RetirementRecord& r)
     {
-        return Envelope(r.Policy.RoutineBudget ? L"kn.evidence_retirement.v2" : L"kn.evidence_retirement.v1", L"{\"policy\":" + RetirementPolicyJson(r.Policy) +
+        const auto schema = !r.Policy.Pool.empty() ? L"kn.evidence_retirement.v3" :
+            r.Policy.RoutineBudget ? L"kn.evidence_retirement.v2" : L"kn.evidence_retirement.v1";
+        std::wstring amounts;
+        if (!r.Policy.Pool.empty())
+        {
+            amounts = L",\"pooled_routine_named_bytes_before\":" + N(r.RoutineBefore) +
+                L",\"pooled_routine_named_bytes_after\":" + N(r.RoutineAfter);
+        }
+        else if (r.Policy.RoutineBudget)
+        {
+            amounts = L",\"routine_named_bytes_before\":" + N(r.RoutineBefore) + L",\"routine_named_bytes_after\":" + N(r.RoutineAfter);
+        }
+        return Envelope(schema, L"{\"policy\":" + RetirementPolicyJson(r.Policy) +
             L",\"observed_filetime\":" + N(r.Observed) + L",\"closure_last_write_filetime\":" + N(r.ClosureWritten) +
             L",\"catalog_sha256\":" + mcpjson::Quote(r.Catalog) + L",\"artifacts_sha256\":" + mcpjson::Quote(r.Artifacts) +
             L",\"exclusive_nonledger\":" + RetirementCountJson(r.Exclusive) + L",\"shared_nonledger\":" + RetirementCountJson(r.Shared) +
-            L",\"failure_ledgers\":" + RetirementCountJson(r.Ledgers) + (r.Policy.RoutineBudget ?
-                L",\"routine_named_bytes_before\":" + N(r.RoutineBefore) + L",\"routine_named_bytes_after\":" + N(r.RoutineAfter) : L"") + L"}");
+            L",\"failure_ledgers\":" + RetirementCountJson(r.Ledgers) + amounts + L"}");
+    }
+    bool CheckRoutineReceipt(const std::wstring& payload, RetirementRecord& r)
+    {
+        const auto& p = r.Policy;
+        if (!p.RoutineBudget) { return true; }
+        const bool local = p.Pool.empty();
+        return p.ReviewedCatalog == r.Catalog && p.ReviewedArtifacts == r.Artifacts &&
+            Number(payload, local ? L"routine_named_bytes_before" : L"pooled_routine_named_bytes_before", &r.RoutineBefore) &&
+            Number(payload, local ? L"routine_named_bytes_after" : L"pooled_routine_named_bytes_after", &r.RoutineAfter) &&
+            (local ? r.RoutineBefore <= StoreMaxReadBytes :
+                r.RoutineBefore == p.PoolBytes && r.Exclusive.Bytes <= p.Pool.front().Bytes) &&
+            r.RoutineBefore > p.RoutineTarget && r.Exclusive.Bytes && r.Exclusive.Bytes <= r.RoutineBefore &&
+            r.RoutineAfter == r.RoutineBefore - r.Exclusive.Bytes;
     }
     bool ParseRetirementRecord(const std::wstring& json, RetirementRecord& r)
     {
@@ -180,10 +250,7 @@ namespace
             r.Observed >= r.ClosureWritten && (r.Observed - r.ClosureWritten) / 10000000 >= r.Policy.Age &&
             count(L"exclusive_nonledger", r.Exclusive) && count(L"shared_nonledger", r.Shared) && count(L"failure_ledgers", r.Ledgers) &&
             r.Exclusive.Bytes <= r.Policy.ExclusiveByteLimit &&
-            (!r.Policy.RoutineBudget || (r.Policy.ReviewedCatalog == r.Catalog && r.Policy.ReviewedArtifacts == r.Artifacts &&
-                Number(payload, L"routine_named_bytes_before", &r.RoutineBefore) && Number(payload, L"routine_named_bytes_after", &r.RoutineAfter) &&
-                r.RoutineBefore <= StoreMaxReadBytes && r.RoutineBefore > r.Policy.RoutineTarget && r.Exclusive.Bytes &&
-                r.Exclusive.Bytes <= r.RoutineBefore && r.RoutineAfter == r.RoutineBefore - r.Exclusive.Bytes)) && RetirementReceiptJson(r) == json;
+            CheckRoutineReceipt(payload, r) && RetirementReceiptJson(r) == json;
     }
     bool MemberValid(const EvidenceJournalMember& m, const std::wstring& id)
     {
@@ -1351,7 +1418,8 @@ struct EvidenceStoreAccess
         const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer,
         const EvidenceStoreReceipts& receipts, const std::vector<std::wstring>& peerRoots);
     static EvidenceRetirementResult Retire(const std::wstring& root, const std::wstring& policyPath,
-        bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts);
+        bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts,
+        const std::vector<std::wstring>& poolRoots);
 };
 
 bool EvidenceStoreAccess::ReadCollection(EvidenceJournal::Impl& reader, const fs::path& root, const std::wstring& id)
@@ -1998,7 +2066,7 @@ bool ParseEvidenceRetentionOptions(const std::vector<std::wstring>& flags, bool 
             }
         }
         else if (key == L"/json" && !json) { json = true; }
-        else if (key == L"/peer" && !retireCollection)
+        else if (key == (retireCollection ? L"/pool" : L"/peer"))
         {
             if (++i == flags.size() || flags[i].empty() || flags[i].front() == L'/' ||
                 parsed.PeerRoots.size() >= store_comparison::MaxStores - 1) { return false; }
@@ -2815,8 +2883,35 @@ std::wstring EvidenceGcPolicyJson(const EvidenceGcPolicy& p)
         L"\"guarded_stores\":[" + stores + L"],\"selection\":" + selection + L"}";
 }
 
+namespace
+{
+    // Inspect holds all participating publisher barriers until the action returns.
+    // Evaluate every candidate at one instant. Directory identity breaks exact
+    // ties between stores containing copies of the same collection.
+    const wchar_t* CheckRoutinePool(const RetirementRecord& record, const EvidenceStoreInventory& target,
+        const std::vector<const EvidenceStoreInventory*>& peers, const EvidenceStoreCollection& selected)
+    {
+        const auto& policy = record.Policy;
+        for (size_t i = 0; i < policy.Pool.size(); ++i)
+        {
+            const auto& expected = policy.Pool[i];
+            const auto& store = i ? *peers.at(i - 1) : target;
+            if (!store.Budget.Observed || expected.Catalog != store.CatalogSha256 || expected.Artifacts != store.ArtifactsSha256 ||
+                expected.Bytes != store.Budget.ByPriority[static_cast<size_t>(CollectionPriority::Routine)].Bytes ||
+                expected.Retention != Hash(CollectionRetentionBudgetJson(store, true)))
+                { return L"routine_pool_inventory_changed"; }
+            const auto best = SelectRoutineRetirement(store, 0, policy.Age, policy.ExclusiveByteLimit, record.Observed);
+            if (!i && best != &selected) { return L"routine_pool_candidate_changed_or_ineligible"; }
+            if (i && best && (EarlierRoutineRoot(*best, selected) || (!EarlierRoutineRoot(selected, *best) &&
+                expected.Directory < policy.Pool.front().Directory))) { return L"routine_pool_earlier_candidate"; }
+        }
+        return nullptr;
+    }
+}
+
 EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, const std::wstring& policyPath,
-    bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts)
+    bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts,
+    const std::vector<std::wstring>& poolRoots)
 {
     EvidenceRetirementResult result;
     result.Apply = apply;
@@ -2831,8 +2926,13 @@ EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, c
         if (!policyOwner.Data->Read(fs::absolute(policyPath).lexically_normal(), 8192, &policyLease, &result.PolicySha256, &size, &json))
             { result.Issue = L"retirement_policy_unavailable"; return result; }
         if (!ParseRetirementPolicy(json, record.Policy)) { result.Issue = L"invalid_retirement_policy"; return result; }
+        const auto& pool = record.Policy.Pool;
+        if (poolRoots.size() != (pool.empty() ? 0 : pool.size() - 1))
+            { result.Status = L"denied"; result.Issue = L"routine_pool_set_mismatch"; return result; }
+        const uint64_t start = pool.empty() ? 0 : GetTickCount64();
+        std::vector<const EvidenceStoreInventory*> peers;
         bool called = false;
-        const auto snapshot = Inspect(root, {}, [&](const EvidenceStoreInventory& store, const fs::path& absolute, EvidenceJournal::Impl& reader)
+        const auto execute = [&](const EvidenceStoreInventory& store, const fs::path& absolute, EvidenceJournal::Impl& reader)
         {
             called = true;
             try
@@ -2840,6 +2940,14 @@ EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, c
                 const auto& policy = record.Policy;
                 if (store.Status != L"verified") { result.Issue = L"retirement_requires_complete_closed_store"; return; }
                 result.Status = L"denied";
+                Handle directory{nullptr, &CloseHandle};
+                if (!pool.empty())
+                {
+                    std::wstring identity;
+                    directory = StoreDirectory(absolute, identity);
+                    if (!directory || DirectoryKey(identity) != pool.front().Directory)
+                        { result.Issue = L"routine_pool_target_mismatch"; return; }
+                }
                 const auto found = std::find_if(store.Collections.begin(), store.Collections.end(), [&](const auto& c) { return c.Id == policy.Id; });
                 if (found == store.Collections.end() || !found->Recovery.Closed || found->Recovery.SessionSha256 != policy.Session ||
                     found->Recovery.HeadSha256 != policy.Head) { result.Issue = L"retirement_root_mismatch"; return; }
@@ -2875,9 +2983,19 @@ EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, c
                     if (policy.ReviewedCatalog != store.CatalogSha256 || policy.ReviewedArtifacts != store.ArtifactsSha256)
                         { result.Issue = L"routine_budget_inventory_changed"; return; }
                     if (found->Retention.Priority != CollectionPriority::Routine) { result.Issue = L"routine_budget_root_protected"; return; }
-                    record.RoutineBefore = store.Budget.ByPriority[static_cast<size_t>(CollectionPriority::Routine)].Bytes;
-                    if (record.RoutineBefore <= policy.RoutineTarget) { result.Issue = L"routine_budget_within_target"; return; }
-                    if (SelectRoutineRetirement(store, policy.RoutineTarget, policy.Age, policy.ExclusiveByteLimit) != &*found ||
+                    if (!pool.empty())
+                    {
+                        if (const auto issue = CheckRoutinePool(record, store, peers, *found)) { result.Issue = issue; return; }
+                        record.RoutineBefore = policy.PoolBytes;
+                    }
+                    else
+                    {
+                        record.RoutineBefore = store.Budget.ByPriority[static_cast<size_t>(CollectionPriority::Routine)].Bytes;
+                        if (record.RoutineBefore <= policy.RoutineTarget) { result.Issue = L"routine_budget_within_target"; return; }
+                        if (SelectRoutineRetirement(store, policy.RoutineTarget, policy.Age, policy.ExclusiveByteLimit) != &*found)
+                            { result.Issue = L"routine_budget_candidate_changed_or_ineligible"; return; }
+                    }
+                    if ((!pool.empty() && !reader.Timely()) ||
                         found->Retention.ClosureWritten != record.ClosureWritten || !record.Exclusive.Bytes ||
                         record.Exclusive.Bytes != found->Retention.ExclusiveRoutineBytes || record.Exclusive.Bytes > record.RoutineBefore)
                         { result.Issue = L"routine_budget_candidate_changed_or_ineligible"; return; }
@@ -2898,16 +3016,47 @@ EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, c
                 result.ReceiptSha256 = std::move(digest); result.Status = L"retired";
             }
             catch (...) { result.Status = L"incomplete"; result.Issue = L"retirement_execution_exception"; }
-        }, record.Policy.RoutineBudget, receipts.Catalog, receipts.Files, observer);
-        if (!called) { result.Issue = snapshot.Issue.empty() ? L"retirement_inventory_unavailable" : snapshot.Issue; }
+        };
+        // Pin peers first. A published receipt can be read back after other
+        // retirements, but never via a different set of directories.
+        const auto inspect = [&](auto& self, size_t index) -> void
+        {
+            if (index == poolRoots.size())
+            {
+                const auto snapshot = Inspect(root, {}, execute, record.Policy.RoutineBudget,
+                    receipts.Catalog, receipts.Files, observer, nullptr, start);
+                if (!called) { result.Issue = snapshot.Issue.empty() ? L"retirement_inventory_unavailable" : snapshot.Issue; }
+                return;
+            }
+            bool accepted = false;
+            Inspect(poolRoots[index], {}, [&](const EvidenceStoreInventory& store, const fs::path& absolute, auto&)
+            {
+                if (store.Status != L"verified" || !store.Budget.Observed) { return; }
+                std::wstring identity;
+                const auto directory = StoreDirectory(absolute, identity);
+                if (!directory || DirectoryKey(identity) != pool[index + 1].Directory)
+                    { result.Issue = L"routine_pool_peer_mismatch"; return; }
+                peers.push_back(&store);
+                self(self, index + 1);
+                peers.pop_back();
+                accepted = true;
+            }, true, {}, {}, {}, nullptr, start);
+            if (!accepted)
+            {
+                result.Status = L"denied";
+                if (result.Issue.empty()) { result.Issue = L"routine_pool_peer_unavailable"; }
+            }
+        };
+        inspect(inspect, 0);
     }
     catch (...) { result.Status = L"incomplete"; result.Issue = L"retirement_inspection_exception"; }
     return result;
 }
 
 EvidenceRetirementResult RetireEvidenceCollection(const std::wstring& root, const std::wstring& policyPath,
-    bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts)
-{ return EvidenceStoreAccess::Retire(root, policyPath, apply, observer, receipts); }
+    bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts,
+    const std::vector<std::wstring>& poolRoots)
+{ return EvidenceStoreAccess::Retire(root, policyPath, apply, observer, receipts, poolRoots); }
 
 std::wstring EvidenceRetirementResultJson(const EvidenceRetirementResult& r)
 {

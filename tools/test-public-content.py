@@ -704,6 +704,18 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {row["rule"] for row in AUDIT.inspect("export.txt", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", b"Use the kn.store_file_scan.v1 schema."))
 
+    def test_pooled_retirement(self):
+        rows = [dict(schema="kn.evidence_retirement_policy.v3"), dict(schema="kn.evidence_retirement.v3"),
+                dict(policy="kn.retire_pooled_routine_excess.v1"), dict(routine_stores=[]),
+                dict(pooled_routine_named_byte_target="1"), dict(retention_sha256="fixture"),
+                dict(routine_named_bytes="4"), dict(pooled_routine_named_bytes_before="6"),
+                dict(pooled_routine_named_bytes_after="2")]
+        for row in rows:
+            for raw in (json.dumps(row), "receipt\n" + json.dumps(row)[:-1]):
+                for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("export.txt", raw.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Review kn.evidence_retirement.v3 and routine_stores."))
+
     def test_store_retention_operation_output(self):
         for schema in ("kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1"):
             sample = json.dumps(dict(schema=schema, status="planned", issue=""))
@@ -1046,7 +1058,7 @@ class PublicContentTests(unittest.TestCase):
                        "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
                        "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                        "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",
-                       "kn.evidence_gc_policy.v1", "kn.evidence_gc_policy.v2", "kn.evidence_gc_policy.v3", "kn.evidence_retirement_policy.v1", "kn.evidence_retirement_policy.v2", "kn.evidence_retirement.v1", "kn.evidence_retirement.v2", "kn.evidence_collection_retention.v1", "kn.evidence_retirement_result.v1", "kn.evidence_gc_operation.v1", "kn.evidence_gc_intent.v1", "kn.evidence_gc_receipt.v1", "kn.evidence_gc_result.v1", "kn.image_retention.v1", "kn.evidence_private_store.v1", "kn.evidence_privacy.v1",
+                       "kn.evidence_gc_policy.v1", "kn.evidence_gc_policy.v2", "kn.evidence_gc_policy.v3", "kn.evidence_retirement_policy.v1", "kn.evidence_retirement_policy.v2", "kn.evidence_retirement_policy.v3", "kn.evidence_retirement.v1", "kn.evidence_retirement.v2", "kn.evidence_retirement.v3", "kn.evidence_collection_retention.v1", "kn.evidence_retirement_result.v1", "kn.evidence_gc_operation.v1", "kn.evidence_gc_intent.v1", "kn.evidence_gc_receipt.v1", "kn.evidence_gc_result.v1", "kn.image_retention.v1", "kn.evidence_private_store.v1", "kn.evidence_privacy.v1",
                     "kn.minimized_image_facts.v1", "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v1", "kn.redaction_manifest.v2", "kn.disclosure_package.v1", "kn.disclosure_review.v1", "kn.disclosure_transfer_intent.v1", "kn.disclosure_transfer_result.v1",
                        "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                        "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",

@@ -247,23 +247,30 @@ void AccountCollectionRetention(EvidenceStoreInventory& store)
     }
 }
 
-const EvidenceStoreCollection* SelectRoutineRetirement(const EvidenceStoreInventory& store, uint64_t target, uint64_t age, uint64_t cap)
+bool EarlierRoutineRoot(const EvidenceStoreCollection& left, const EvidenceStoreCollection& right)
 {
+    return left.Retention.ClosureWritten != right.Retention.ClosureWritten ?
+        left.Retention.ClosureWritten < right.Retention.ClosureWritten : NumericIdBefore(left.Id, right.Id);
+}
+
+const EvidenceStoreCollection* SelectRoutineRetirement(const EvidenceStoreInventory& store, uint64_t target, uint64_t age,
+    uint64_t cap, uint64_t asOf)
+{
+    if (!asOf) { asOf = store.Budget.Observed; }
     if (!store.Budget.Observed || store.Budget.ByPriority[Index(Priority::Routine)].Bytes <= target) { return nullptr; }
     const EvidenceStoreCollection* best = nullptr;
     for (const auto& c : store.Collections)
     {
         const auto& r = c.Retention;
         if (c.Recovery.Status != L"verified_prefix" || !c.Recovery.Closed || r.Priority != Priority::Routine ||
-            !r.ExclusiveRoutineBytes || r.ExclusiveRoutineBytes > cap || !r.ClosureWritten || store.Budget.Observed < r.ClosureWritten ||
-            (store.Budget.Observed - r.ClosureWritten) / 10000000 < age) { continue; }
-        if (!best || r.ClosureWritten < best->Retention.ClosureWritten || (r.ClosureWritten == best->Retention.ClosureWritten &&
-            NumericIdBefore(c.Id, best->Id))) { best = &c; }
+            !r.ExclusiveRoutineBytes || r.ExclusiveRoutineBytes > cap || !r.ClosureWritten || asOf < r.ClosureWritten ||
+            (asOf - r.ClosureWritten) / 10000000 < age) { continue; }
+        if (!best || EarlierRoutineRoot(c, *best)) { best = &c; }
     }
     return best;
 }
 
-std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store)
+std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store, bool stable)
 {
     if (!store.Budget.Observed)
         { return L"{\"schema\":\"kn.evidence_collection_retention.v1\",\"status\":\"unavailable\",\"classes\":[],\"roots\":[]}"; }
@@ -282,6 +289,6 @@ std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store)
             L",\"closure_last_write_filetime\":" + N(r.ClosureWritten) + L",\"routine_paths\":" + N(r.RoutinePaths) +
             L",\"exclusive_routine_bytes\":" + N(r.ExclusiveRoutineBytes) + SourceCopyJson(r.Source) + L"}";
     }
-    return L"{\"schema\":\"kn.evidence_collection_retention.v1\",\"status\":\"verified\",\"observed_filetime\":" + N(store.Budget.Observed) +
+    return L"{\"schema\":\"kn.evidence_collection_retention.v1\",\"status\":\"verified\",\"observed_filetime\":" + N(stable ? 0 : store.Budget.Observed) +
         L",\"classes\":" + lanes + L"],\"failure_ledgers\":{" + Usage(store.Budget.Ledgers) + L"},\"roots\":" + roots + L"]}";
 }

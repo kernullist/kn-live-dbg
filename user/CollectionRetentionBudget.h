@@ -35,5 +35,6 @@ CollectionPriority CombineCollectionPriority(CollectionPriority a, CollectionPri
 const wchar_t* CollectionPriorityName(CollectionPriority priority);
 void AccountCollectionRetention(EvidenceStoreInventory& store);
 const EvidenceStoreCollection* SelectRoutineRetirement(const EvidenceStoreInventory& store, uint64_t target,
-    uint64_t minimumAgeSeconds, uint64_t exclusiveByteLimit);
-std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store);
+    uint64_t minimumAgeSeconds, uint64_t exclusiveByteLimit, uint64_t asOf = 0);
+bool EarlierRoutineRoot(const EvidenceStoreCollection& left, const EvidenceStoreCollection& right);
+std::wstring CollectionRetentionBudgetJson(const EvidenceStoreInventory& store, bool stable = false);

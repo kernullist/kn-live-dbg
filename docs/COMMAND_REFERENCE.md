@@ -909,7 +909,7 @@ report grants no deletion authority. See [scope, coordination and bounds](ARCHIT
 Before retiring a collection, [check which files would still be referenced](#collection-retirement-impact)
 with `store <artifact-root> /impact <collection-id>`.
 
-`KnLiveDbg.exe --offline !kmon retire-collection <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply] [/json]`
+`KnLiveDbg.exe --offline !kmon retire-collection <artifact-root> <policy.json> [/pool <root>]... [/scan-receipt token] [/file-receipt token] [/apply] [/json]`
 ends an identified closed collection's retention. Save a verified store
 inventory and prepare the private policy with
 `python tools/new-evidence-gc-policy.py --inventory inventory.json --retire-collection 7 --reason "retention period ended" --output retire.json`.
@@ -1699,6 +1699,62 @@ applies. Exit 1 with `unavailable` withholds rows and totals, including for
 an ineligible collection, a changed receipt, a busy store or an invalid
 cursor. Exit 2 indicates invalid syntax. Exit 3 indicates an output failure.
 
+### Share a routine budget across stopped stores
+
+On current main, use a comparison and one `/retention` inventory per store
+to select one closed routine collection across two to four stores. Stop
+publication in all of them. Run from the repository root. Set `$exe` to the current executable,
+`$first` and `$second` to stopped stores, and `$records` to a new, empty
+private directory outside both stores. Set `$targetBytes` to the combined
+target in bytes, for example `134217728` for 128 MiB. The default minimum
+age is 24 hours. Keep these reports, the policy and receipts private.
+
+```powershell
+$stores = @($first, $second)
+$report = & $exe --offline '!kmon' store $first /compare $second /limit 1 /json
+if ($LASTEXITCODE) { throw 'comparison failed' }
+$report | Set-Content -Encoding utf8 "$records\comparison.json"
+for ($i = 0; $i -lt $stores.Count; $i++) {
+    $report = & $exe --offline '!kmon' store $stores[$i] /retention /json
+    if ($LASTEXITCODE) { throw 'inventory failed' }
+    $report | Set-Content -Encoding utf8 "$records\store-$i.json"
+}
+python tools/new-evidence-gc-policy.py --inventory "$records\store-0.json" --pool-stores "$records\comparison.json" --pool-inventory "$records\store-1.json" --retire-excess-routine $targetBytes --reason 'shared routine budget' --output "$records\pool.json"
+if ($LASTEXITCODE) { throw 'no policy created' }
+```
+
+The helper prints the selected store's position, counting from one.
+For three or four stores, repeat `/compare` and `--pool-inventory` in the
+same order. The first inventory always corresponds to the comparison root.
+Each store contributes its own named routine bytes, even for identical
+content elsewhere. Shared paths within a store count once. The oldest
+eligible closure wins, then the lowest numeric ID and then the lowest
+directory digest. `--byte-limit` caps the exclusive bytes released by one
+retirement. The helper returns 1 without creating a policy if usage is at
+or below target, no collection qualifies or the inputs disagree.
+
+Use the selected store as the target. Pass every other store with `/pool`
+in the original relative order. If position two was selected in this pair, preflight as follows.
+
+```powershell
+& $exe --offline '!kmon' retire-collection $second "$records\pool.json" /pool $first /json
+if ($LASTEXITCODE) { throw 'preflight failed' }
+```
+
+Review the record, then add `/apply` to publish one retirement receipt.
+The command checks the live inventories and the winner again while holding
+all stores. A change in any closure time, priority or inventory requires a
+fresh policy. After publication, the same policy and directories can return
+the original receipt even if a peer has since changed. To select another
+collection, repeat the comparison and all inventories.
+
+The v3 receipt records the combined before and after totals. Earlier builds
+cannot read this receipt. Check reader compatibility before applying.
+Retirement deletes no files. To use the [routine file selector](#select-files-after-routine-retirement)
+with a pooled receipt, supply `--guard-stores` with a **new** comparison in
+policy order, selected store first. Use [peer protection](#protect-inputs-in-other-stores)
+for file GC preflight and application.
+
 ### Select files after routine retirement
 
 On current main, use `--gc-retired-routine` after a successful
@@ -1712,7 +1768,11 @@ save each page separately. Pass the first as `--inventory` and append
 `--inventory-page <file>` for every later page in order. Use the same
 scan receipts throughout. A partial page set cannot establish the batch.
 
-For a single page, set `$inventory` to the saved file, `$policy` to a new
+For a [pooled retirement](#share-a-routine-budget-across-stopped-stores),
+add `--guard-stores` with a fresh target-first comparison in policy order.
+Supply every other directory via `/peer` in that order when running GC.
+
+For a local retirement with one page, set `$inventory` to the saved file, `$policy` to a new
 private filename, `$exe` to the current executable and `$root` to the store.
 From the repository root, prepare and preflight a policy for collection 7.
 

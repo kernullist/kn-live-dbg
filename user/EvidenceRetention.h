@@ -73,5 +73,6 @@ struct EvidenceRetirementResult
 
 // A single create-new record withdraws a closed root. Physical cleanup uses GC.
 EvidenceRetirementResult RetireEvidenceCollection(const std::wstring& root, const std::wstring& policyPath,
-    bool apply, const std::function<void(const wchar_t*)>& observer = {}, const EvidenceStoreReceipts& receipts = {});
+    bool apply, const std::function<void(const wchar_t*)>& observer = {}, const EvidenceStoreReceipts& receipts = {},
+    const std::vector<std::wstring>& poolRoots = {});
 std::wstring EvidenceRetirementResultJson(const EvidenceRetirementResult& result);

@@ -624,7 +624,7 @@ int wmain(int argc, wchar_t** argv)
             if (!ParseEvidenceRetentionOptions(flags, retire, options) || options.Apply) { return 2; }
             if (retire)
             {
-                const auto result = RetireEvidenceCollection(argv[2], argv[3], mode == L"apply", observe, options.Receipts);
+                const auto result = RetireEvidenceCollection(argv[2], argv[3], mode == L"apply", observe, options.Receipts, options.PeerRoots);
                 std::cout << mcpjson::WideToUtf8(EvidenceRetirementResultJson(result)) << std::endl;
                 if (!std::cout) { return 3; }
                 return result.Status == L"planned" || result.Status == L"retired" ? 0 : 1;

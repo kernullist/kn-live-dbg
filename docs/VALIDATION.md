@@ -7207,6 +7207,46 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Pooled routine retention
+
+On 2026-12-14 KST, the x64 Release offline command and the journal test
+binary exercised [a shared routine budget](COMMAND_REFERENCE.md#share-a-routine-budget-across-stopped-stores)
+on disposable local stores. The test uses the synthetic image and IRP
+producer, known admission classes, journal member paths and filesystem
+sizes to compute expected charges independently. The first two routine
+image collections share an original. Three older collections hold a first
+observation, a gap and a legacy ledger.
+
+The four stores together held 6,787 routine bytes. Each store by itself
+was within a 6,786-byte target. The oldest eligible closures had IDs 7 and
+12 and equal last-write times. Selecting 7 from the second store released
+757 bytes of active ownership. The new total was 6,030 bytes. Repeating the
+inventory selected 12 and kept its shared path charged. Identical copies
+with the same ID and time in two directories selected the same directory
+in both comparison orders.
+
+The tests changed closure times by one 100 ns tick, supplied a replacement
+directory with identical files, omitted and reordered peers, changed a
+debit and recomputed the receipt checksum. They checked that a policy
+could not be created from inconsistent class, owner and ledger totals.
+The journal harness signaled immediately before and after publishing a
+receipt. All four stores were busy at both signals. Interrupting the
+process at the first signal left no receipt. After the second signal,
+retry returned the one existing receipt. The originals remained byte
+identical. The guarded file policy passed preflight without deleting a file.
+
+From the repository root, set `$exe` to the current x64 executable,
+`$producer` to the matching journal test binary, `$previous` to the
+pre-v3 reader and `$fixtures` to a private scratch directory.
+
+```powershell
+python tools/test-store-pool.py --exe $exe --producer $producer --previous-cli $previous --fixtures $fixtures
+```
+
+This covers process interruption and cooperating local publishers.
+Physical disk recovery, power loss, uncoordinated writers, remote volumes
+and deployment readiness remain unverified.
+
 ## Retention during store recovery
 
 On 2026-12-14 the [Windows retention test](../tools/test-store-retention-recovery.py)
