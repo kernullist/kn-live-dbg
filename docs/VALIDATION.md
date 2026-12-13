@@ -6623,6 +6623,67 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Direct images in case archives
+
+On 2026-12-14 the [direct image archive test](../tools/test-case-image-archive.py)
+ran on Windows with synthetic stopped inputs and two x64 Release
+readers. This is current-main validation. The test used the
+[image claim oracle](../tools/image_claim_oracle.py) to derive evidence
+and coverage from the reference and retained reads independently of
+the managed journal.
+
+* An encrypted mixed package retained nine selections sharing one
+  reference. Three were bare v1, v2 and v3 recipes. Six carried recorded
+  claims, including an intentionally repeated input. Source directories
+  were removed before recovery. All nine managed reports matched their
+  original bytes in the previous reader. The native store contained
+  nine closed journals and 27 derived index files. The unaccompanied
+  case still produced partial publication closure.
+* A child stopped halfway through a reference write. An order change
+  failed without altering the saved prefix. The original order resumed.
+  Another child exited after one real journal closure. A fresh restore
+  left that staging tree and prior failed work intact. Standalone ACL
+  recovery with no snapshot also passed.
+* An altered recorded claim with a recomputed publication hash passed
+  structural journal admission. Original-policy replay returned
+  `recorded_claim_assessment_mismatch` and the package helper refused
+  it. Tests also covered a missing reference, pending recipe, wrong
+  pins, an encryption downgrade and 65 selections. Truncation, trailing
+  bytes, changed format and altered object, recipe or replay hashes
+  prevented publication even with a new outer package digest.
+* Changes to the installed recipe, reference, ledger, session, journal
+  segment, index chunk and index head were detected individually.
+  Verification refused an additional data stream and missing locks or
+  indexes without repairing them. File contents and last-write times
+  were compared across verification.
+
+A separate scale trial repeated one owned image 64 times alongside
+four distinct snapshots of equal ledger content. The resulting 132
+input occurrences occupied three raw objects. The previous reader
+verified 64 closed collections, 128 segments, 129 managed paths, 192
+derived indexes and 910 private audit entries. This exercises the
+selection limits with repeated inputs. The full byte limits and a
+64-image set of distinct large references were not tested.
+
+In a second trial three recipes referenced a 13 KiB file once and an
+8 MiB file twice. Both ownership sets and all three original reports
+matched. The input total was 16,916,303 bytes and the five distinct
+objects occupied 8,527,695 bytes before framing.
+
+The helper from `ed446da` and current main produced byte-identical v1
+packages and reports from the same snapshot. Each restored the other's
+package and verified the result after the source directory was gone.
+The old helper rejected v2 without creating a destination. Windows
+PowerShell 5.1 and PowerShell 7.6 produced the same mixed package from
+the [documented commands](COMMAND_REFERENCE.md#include-direct-images-in-a-case-archive).
+
+Run the test with Python assertions enabled. Supply `--exe` and
+`--previous-cli` with original-policy and journal support, `--producer`
+with the [case producer](../tools/evidence-bundle-selftest.cpp),
+`--images` with the owned image recipe fixture directory and `--fixtures`
+with a disposable local parent supporting EFS. These results give no
+live capture, collector authentication or power-loss guarantee.
+
 ## Case inventory archive recovery
 
 On 2026-12-14 the [Windows archive test](../tools/test-case-inventory-pack.py)

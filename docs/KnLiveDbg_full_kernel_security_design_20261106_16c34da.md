@@ -560,7 +560,9 @@ secondary image view는 직접 매핑 기준과 별도 recipe version으로 지�
 
 2026-12-14 현재 main의 [사건 목록 보관·복구 도구](COMMAND_REFERENCE.md#archive-and-restore-case-inventories)는 쓰기를 멈춘 v1 목록 1~4개의 해시를 확인한다. 목록에 포함된 `.kncase`와 `.knledger`의 원본 바이트가 같으면 한 번만 저장한다. 이름과 각 목록에서의 등장 순서는 모두 보존한다. 복구 시 새 디렉터리의 식별자에 맞춰 인덱스를 다시 만들고, 원본 바이트와 수집별 집계를 대조한다. 합산 결과가 맞아도 개별 원본의 누락은 그대로 표시한다.
 
-[Windows 검증](VALIDATION.md#case-inventory-archive-recovery)은 합성 자료를 사용했다. 이 도구의 범위에는 `.knverify` 등 별도 기록, 실시간 쓰기, 보관본의 자동 보존 정책, 수집자 인증과 전원 장애 복구가 포함되지 않는다.
+현재 main의 [직접 이미지 보관](COMMAND_REFERENCE.md#include-direct-images-in-a-case-archive)은 `recipe.knverify`와 해당 해시의 참조 파일을 최대 64쌍까지 선택한다. 이미지 기록만 보관하거나 사건 목록과 함께 보관할 수 있다. 같은 보관 파일에 들어갔다는 사실로 두 자료의 대상이나 관측 시각이 같다고 판단하지 않는다. 복구하면 선택 순서대로 새 컬렉션을 만들고 참조 파일을 공유한다. 각 저널의 원본과 종료 기록, 파생 인덱스를 대조한 뒤 당시 정책으로 재생한 결과까지 확인한다. 원래 판정을 기록하지 않은 이전 형식은 그 상태를 유지한다.
+
+[사건 목록 검증](VALIDATION.md#case-inventory-archive-recovery)과 [이미지 복구 검증](VALIDATION.md#direct-images-in-case-archives)은 Windows에서 합성 자료를 사용했다. 실시간 쓰기, 다른 부속 기록, 보관본의 자동 보존 정책, 수집자 인증과 전원 장애 복구는 별도로 검증해야 한다.
 
 ### 12.2. append-only 사건 저장소
 

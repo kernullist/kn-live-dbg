@@ -8,7 +8,9 @@ import subprocess
 import sys
 import uuid
 
-from case_inventory_pack import (BOM, MAGIC, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries,
+from case_image_inputs import MAX_IMAGES, ImageSources, members
+from case_image_journal import ImageJournals, exact_names
+from case_inventory_pack import (BOM, IMAGE_MAGIC, MAGIC, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries,
                                  read_file, take, unpack)
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
@@ -43,9 +45,11 @@ def protected(reader, path, encrypted):
 
 
 def seal(reader, files, stack, args, archive, policy):
-    check(1 <= len(args.snapshot) <= 4, "case_source_count")
+    check(len(args.snapshot) <= 4 and (args.snapshot or args.recipe), "case_source_count")
+    check(len(args.recipe) <= MAX_IMAGES, "case_image_count")
+    selections = [(local_path(folder), digest(pin)) for folder, pin in args.recipe]
     inputs = [(local_path(folder), local_path(index), digest(pin)) for folder, index, pin in args.snapshot]
-    roots = [folder for pair in inputs for folder in pair[:2]]
+    roots = [folder for pair in inputs for folder in pair[:2]] + [folder for folder, _ in selections]
     directories = set()
     for folder in roots:
         files.parents(stack, folder, directories)
@@ -57,9 +61,11 @@ def seal(reader, files, stack, args, archive, policy):
     efs = policy["efs_required"]
 
     def header():
-        return descriptor(args.debugger_sha256, efs, [
-            dict(case_source_snapshot_sha256=pin, case_source_policy_sha256=protected(reader, cases, efs),
-                 case_inventory_policy_sha256=protected(reader, index, efs)) for cases, index, pin in inputs])
+        sources = [dict(case_source_snapshot_sha256=pin, case_source_policy_sha256=protected(reader, cases, efs),
+                        case_inventory_policy_sha256=protected(reader, index, efs)) for cases, index, pin in inputs]
+        recipes = [dict(**row, case_image_policy_sha256=protected(reader, folder, efs))
+                   for row, (folder, _) in zip(images.records, selections)]
+        return descriptor(args.debugger_sha256, efs, sources, recipes or None)
 
     def observations():
         return [closure(reader, *triple) for triple in inputs]
@@ -67,27 +73,32 @@ def seal(reader, files, stack, args, archive, policy):
     pending = archive.with_suffix(".kncasepart")
     sealed, partial = present(archive), present(pending)
     check(not (sealed and partial) and (args.resume or not (sealed or partial)), "case_archive_conflict")
+    images = ImageSources(reader, files, stack, selections, efs)
     initial = header()
     before = observations()
-    check(sum(size for _, size in before) <= MAX_BYTES, "case_byte_limit")
+    image_bytes = sum(size for row in images.records for _, size in members(row))
+    check(sum(size for _, size in before) + image_bytes <= MAX_BYTES, "case_byte_limit")
     context = (files.hold(archive) if sealed else
                private_archive_stream(files, pending, policy, create=not partial))
     with context as stream:
         verify_pending_file(files, stream, policy)
         writer = PrefixWriter(stream, sealed)
-        writer.append(MAGIC)
+        writer.append(IMAGE_MAGIC if selections else MAGIC)
         writer.frame(compact(initial))
-        captured = Inventory(reader, Capture(files, inputs, writer, efs), initial)
+        captured = Inventory(reader, Capture(files, inputs, writer, efs, images), initial)
+        ImageJournals(captured)  # The complete derived tree must fit the private audit before sealing.
         checksum = writer.finish()
         if not sealed:
             stream.flush()
             os.fsync(stream.fileno())
         restored = unpack(reader, stream, args.debugger_sha256, efs)
         check(restored.report() == captured.report() and restored.copies == captured.copies and
+              restored.locations == captured.locations and
               before == [(entry["case_source_closure"], entry["case_source_bytes"]) for entry in restored.origins],
               "case_readback_changed")
 
         def confirm():
+            images.confirm()
             check(observations() == before and header() == initial, "case_source_changed")
             same_policy(reader, archive.parent, policy)
             verify_pending_file(files, stream, policy)
@@ -109,30 +120,36 @@ def same_policy(reader, path, expected):
     check(policy["policy_sha256"] == expected["policy_sha256"], "private_policy_changed")
 
 
-def exact_names(folder, expected):
-    remaining = set(expected)
-    with os.scandir(folder) as rows:
-        for item in rows:
-            check(item.name in remaining, "unexpected_case_entry")
-            remaining.remove(item.name)
-    check(not remaining, "missing_case_entry")
-
-
-def verify_root(reader, files, folder, inventory, encrypted):
-    cases, index = folder / "cases", folder / "inventory"
-    with files.hold(folder, directory=True), files.hold(cases, directory=True), files.hold(index, directory=True):
+def verify_root(reader, files, folder, inventory, encrypted, journals):
+    with files.hold(folder, directory=True):
         policy = verified_protection(reader.query("privacy", folder, "/audit"))
-        check(policy["efs_required"] or not encrypted, "encryption_required")
+        efs = policy["efs_required"]
+        check(efs or not encrypted, "encryption_required")
         count = len(inventory.copies)
-        check(policy["audit_complete"] is True and number(policy["checked_entries"]) == 4 + count + (count + 127) // 128,
+        expected = 1 + journals.count
+        names = {"store.knprivacy", *journals.children.get("", ())}
+        if inventory.origins:
+            expected += 3 + count + (count + 127) // 128
+            names.update(("cases", "inventory"))
+        check(policy["audit_complete"] is True and number(policy["checked_entries"]) == expected,
               "unexpected_case_layout")
-        exact_names(folder, ("cases", "inventory", "store.knprivacy"))
+        exact_names(folder, names)
+        policy_bytes = read_file(files, folder / "store.knprivacy", MAX_JSON, efs, installed=True)
+        check(sha(policy_bytes) == policy["policy_sha256"], "private_policy_changed")
+        snapshot = verify_cases(reader, files, folder, inventory, efs) if inventory.origins else None
+        images = journals.verify(reader, files, folder, efs)
+        same_policy(reader, folder, policy)
+        return snapshot, policy["policy_sha256"], images
+
+
+def verify_cases(reader, files, folder, inventory, efs):
+    cases, index = folder / "cases", folder / "inventory"
+    with files.hold(cases, directory=True), files.hold(index, directory=True):
         exact_names(cases, inventory.copies)
 
         def read(path, limit):
-            return read_file(files, path, limit, policy["efs_required"], installed=True)
+            return read_file(files, path, limit, efs, installed=True)
 
-        check(sha(read(folder / "store.knprivacy", MAX_JSON)) == policy["policy_sha256"], "private_policy_changed")
         manifest = read(index / "manifest.knindex", MAX_JSON)
         snapshot = sha(manifest)
         metadata = set()
@@ -153,11 +170,10 @@ def verify_root(reader, files, folder, inventory, encrypted):
         exact_names(index, metadata)
         check(closure(reader, cases, index, snapshot) == (inventory.merged.assessment(), inventory.merged.bytes),
               "merged_closure_changed")
-        same_policy(reader, folder, policy)
-        return snapshot, policy["policy_sha256"]
+        return snapshot
 
 
-def install(reader, files, stream, folder, inventory, acl_only):
+def install(reader, files, stream, folder, inventory, acl_only, journals):
     check(not present(folder), "destination_exists")
     stage = folder.with_name(".kncase-recovery-" + uuid.uuid4().hex)
     flags = ["/acl-only"] if acl_only else []
@@ -166,20 +182,24 @@ def install(reader, files, stream, folder, inventory, acl_only):
     cases, index = stage / "cases", stage / "inventory"
     with files.hold(stage, directory=True):
         same_policy(reader, stage, policy)
-        cases.mkdir()
-        with files.hold(cases, directory=True):
-            for name, (_, length, raw, offset) in inventory.copies.items():
-                reader.budget()
-                stream.seek(offset)
-                data = take(stream, length)
-                check(sha(data) == raw, "case_object_changed")
-                with (cases / name).open("xb") as target:
-                    check(target.write(data) == length, "restore_write_failed")
-            built = reader.query("inventory", cases, index)
-            check(built["status"] == "ok" and built["invalid_files"] == "0" and
-                  number(built["entries"]) == len(inventory.copies), "case_rebuild_failed")
-        expected = digest(built["snapshot_digest"]), policy["policy_sha256"]
-        check(verify_root(reader, files, stage, inventory, not acl_only) == expected, "case_stage_changed")
+        snapshot = None
+        if inventory.origins:
+            cases.mkdir()
+            with files.hold(cases, directory=True):
+                for name, (_, length, raw, offset) in inventory.copies.items():
+                    reader.budget()
+                    stream.seek(offset)
+                    data = take(stream, length)
+                    check(sha(data) == raw, "case_object_changed")
+                    with (cases / name).open("xb") as target:
+                        check(target.write(data) == length, "restore_write_failed")
+                built = reader.query("inventory", cases, index)
+                check(built["status"] == "ok" and built["invalid_files"] == "0" and
+                      number(built["entries"]) == len(inventory.copies), "case_rebuild_failed")
+            snapshot = digest(built["snapshot_digest"])
+        journals.install(reader, files, stream, stage, not acl_only)
+        expected = verify_root(reader, files, stage, inventory, not acl_only, journals)
+        check(expected[:2] == (snapshot, policy["policy_sha256"]), "case_stage_changed")
     publish(files, stage, folder, policy["root_identity"])
     return expected
 
@@ -204,6 +224,7 @@ def run(args):
                   file_hash(stream) == digest(args.archive_sha256), "case_archive_pin_mismatch")
             efs = policy["efs_required"]
             inventory = unpack(reader, stream, args.debugger_sha256, efs)
+            journals = ImageJournals(inventory)
             folder = local_path(args.to)
             check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
             files.parents(stack, folder.parent, set())
@@ -212,15 +233,15 @@ def run(args):
                 check(not (efs and args.acl_only), "encryption_required")
                 for parent in (folder.parent, *folder.parent.parents):
                     check(not os.path.samestat(parent.stat(), archive.parent.stat()), "overlapping_roots")
-                expected = install(reader, files, stream, folder, inventory, args.acl_only)
+                expected = install(reader, files, stream, folder, inventory, args.acl_only, journals)
             stack.enter_context(files.hold(folder, directory=True))
             disjoint([archive.parent, folder])
-            verified = verify_root(reader, files, folder, inventory, efs)
+            verified = verify_root(reader, files, folder, inventory, efs, journals)
             check(expected is None or verified == expected, "case_install_changed")
             verify_pending_file(files, stream, policy)
             report = dict(**inventory.report(), case_pack_state="restored" if expected else "verified",
                           case_pack_sha256=args.archive_sha256, case_pack_verified_snapshot_sha256=verified[0],
-                          case_pack_verified_policy_sha256=verified[1])
+                          case_pack_verified_policy_sha256=verified[1], **verified[2])
         same_policy(reader, archive.parent, policy)
         reader.budget()
         return report
@@ -235,8 +256,11 @@ def main(argv=None):
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of this reader")
     parser.add_argument("--archive", required=True, help="file ending in .kncasepack under a private store")
     commands = parser.add_subparsers(dest="command", required=True)
-    pack = commands.add_parser("pack", allow_abbrev=False, help="capture one to four pinned v1 snapshots")
-    pack.add_argument("--snapshot", action="append", required=True, nargs=3, metavar=("CASES", "INDEX", "SHA256"))
+    pack = commands.add_parser("pack", allow_abbrev=False, help="capture pinned snapshots and direct image records")
+    pack.add_argument("--snapshot", action="append", default=[], nargs=3, metavar=("CASES", "INDEX", "SHA256"),
+                      help="up to four completed v1 inventories")
+    pack.add_argument("--recipe", action="append", default=[], nargs=2, metavar=("DIRECTORY", "SHA256"),
+                      help="up to 64 direct image directories and the physical hash of each recipe.knverify")
     pack.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed pack")
     for name in ("restore", "verify"):
         command = commands.add_parser(name, allow_abbrev=False)
@@ -245,6 +269,8 @@ def main(argv=None):
         if name == "restore":
             command.add_argument("--acl-only", action="store_true", help="omit EFS for an ACL-only pack")
     args = parser.parse_args(argv)
+    if args.command == "pack" and not (args.snapshot or args.recipe):
+        parser.error("pack requires --snapshot or --recipe")
     report = dict(schema="kn.case_inventory_transfer.v1", status="unavailable", deletion_authorized=False,
                   collector_authenticated=False, power_loss_durability_established=False, execution_observed=False)
     try:

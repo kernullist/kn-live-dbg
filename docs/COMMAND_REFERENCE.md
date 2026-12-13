@@ -1670,10 +1670,11 @@ current main with Windows, Python 3.11 or later and a stopped local source.
 Keep all paths on fixed local volumes. Use the installed offline executable
 in `$exe` with its independently trusted lowercase SHA-256 in `$readerPin`.
 For each original directory `$cases`, use a completed v1 index directory
-`$index` and the retained `snapshot_digest` in `$snapshot`. The tool only
-includes the listed `.kncase` and `.knledger` files. Later additions,
-companion records such as `.knverify` and inventory build checkpoints
-stay outside the package.
+`$index` and the retained `snapshot_digest` in `$snapshot`. A snapshot
+includes only the listed `.kncase` and `.knledger` files. Later additions
+and inventory build checkpoints stay outside the package. To select
+`recipe.knverify` files with or without snapshots, see
+[direct images](#include-direct-images-in-a-case-archive).
 
 Set `$archive` to a new `.kncasepack` directly inside a separate private
 root created by `init-store`. Set `$copy` to a new directory in an existing
@@ -1723,6 +1724,55 @@ are identical. Global closure counts that copy once. Exit 1 with
 errors. A lost response cannot establish whether publication occurred.
 See [case archive limits](ARCHITECTURE.md#case-inventory-archives) and
 [recovery trials](VALIDATION.md#case-inventory-archive-recovery).
+
+### Include direct images in a case archive
+
+Use the [case archive setup](#archive-and-restore-case-inventories) with
+a fresh `$archive` and `$copy`. Prepare `$tool`, `$common` and `$inputs`
+before running any pack command. Each image directory must contain the
+original `recipe.knverify` and its hash-named `.knblob`. For `$firstImage`
+and `$secondImage`, supply the previously retained lowercase SHA-256 of
+each entire `recipe.knverify` file in `$firstPin` and `$secondPin`.
+The inner recipe and reference have separate hashes.
+
+Run the commands individually. For images alone omit `@inputs` from
+both pack commands. Use `--resume` only for a retry with the same ordered
+selections. Keep the completed `case_pack_sha256` separately as `$packPin`
+for restore and verify.
+
+```powershell
+$direct = @('--recipe', $firstImage, $firstPin, '--recipe', $secondImage, $secondPin)
+python -B $tool @common pack @inputs @direct
+python -B $tool @common pack @inputs @direct --resume
+python -B $tool @common restore --archive-sha256 $packPin --to $copy
+python -B $tool @common verify --archive-sha256 $packPin --to $copy
+```
+
+Each `--recipe DIRECTORY SHA256` selects one direct image. The limit is
+64 per package. Selection order assigns new collection IDs starting at
+1. The helper checks the original comparison policy and any recorded
+claim before sealing the package. A successful replay can reproduce a
+difference or a partial observation. A missing reference, incorrect
+physical hash or unreproducible recorded claim stops the operation.
+There is no fallback to current-policy evaluation.
+
+Image packages use `kn.case_inventory_transfer.v2` for completed reports.
+Each `case_pack_images` entry gives the new collection ID, file and
+reference digests, original replay report digest and claim status.
+A bare recipe keeps `not_recorded`. A wrapper requires `reproduced`.
+The total member and named byte counts include one recipe and one
+reference per selection. Repeated bytes contribute once to object
+storage. With no snapshot, `case_merged_closure` and the restored
+snapshot digest are null. With snapshots, existing gaps still produce
+`partial_inventory` and exit 1.
+
+Restored images are [direct capture collections](ARCHITECTURE.md#direct-image-capture-collections)
+under `$copy`. Find each exact root in `image-captures` by its collection
+ID and physical file hash. The native command `replay-image` accepts the
+resulting `.kncapture` file. Package verification also checks ledgers,
+shared references and indexes without recreating missing files.
+[Format and limits](ARCHITECTURE.md#direct-images-in-case-packages) ·
+[Recovery tests](VALIDATION.md#direct-images-in-case-archives)
 
 ### Collection retirement impact
 

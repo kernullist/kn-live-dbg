@@ -1071,7 +1071,7 @@ There is no independent proof of when a collector observed an event.
 ## Case inventory archives
 
 On current main the [offline archive helper](COMMAND_REFERENCE.md#archive-and-restore-case-inventories)
-binds one to four ordered v1 snapshot digests to an installed reader.
+binds selected v1 snapshot digests and direct images to an installed reader.
 The operator supplies a trusted reader digest and retains the package
 digest separately. The helper checks native global closure before capture and before
 publication. Each archived source keeps its manifest, chunks, member names
@@ -1080,7 +1080,7 @@ Later directory entries do not join the group. A valid incomplete
 publication history can be transported. A missing, changed or invalid
 listed original prevents a verified transfer.
 
-A `.kncasepack` begins with the eight bytes `KNCASEP1` and a compact JSON
+A snapshot-only `.kncasepack` begins with `KNCASEP1` and a compact JSON
 header binding reader, encryption requirement, snapshot order and any
 immediate source and index policy digests. Header, manifest and chunk frames
 each use a little-endian 32-bit byte count. The manifest precedes its chunks.
@@ -1104,7 +1104,7 @@ without the sources. Creation times, file identities and original recording
 conditions cannot be reconstructed from the package.
 
 Limits are 8 GiB of named original bytes, 9 GiB including archive metadata
-and 65,536 private audit entries. For N restored files reserve four entries
+and 65,536 private audit entries. For N restored snapshot files reserve four entries
 for the policy, two directories and manifest, plus one chunk per started
 group of 128. Each native build and closure retains its own 120-second
 cooperative deadline. The helper has a 30-minute cooperative limit and
@@ -1112,6 +1112,45 @@ a 180-second cap per reader process. It requires stopped inputs and a
 private workspace with no competing writers. Checks at separate read
 times cannot provide an atomic snapshot, collector authentication,
 permission to transfer or delete data, or a power-loss guarantee.
+
+### Direct images in case packages
+
+Selecting [direct images](COMMAND_REFERENCE.md#include-direct-images-in-a-case-archive)
+uses the `KNCASEP2` prefix. The same length-prefixed header now records
+zero to four snapshot descriptors and one to 64 ordered image descriptors.
+Each records the complete root and reference digests and byte lengths,
+the inner recipe digest, source policy digest when present, original
+claim status, replay report digest and new collection ID. The packer
+holds the selected files through publication. It runs the pinned reader
+against the originals and checks the recorded policy before writing.
+The header is limited to 64 KiB. Each recipe file is limited to 4 MiB
+and its reference to 64 MiB, subject also to native format limits.
+
+After the snapshot frames, each selection contributes its exact recipe
+file followed by its reference. Lengths come from the header. Only the
+first occurrence of each image object consumes space. Later occurrences
+resolve by SHA-256 and length. All occurrences count toward the shared
+8 GiB input budget. Selections remain independent of case membership.
+Packaging them together establishes no process identity, causal link or
+common capture time.
+
+Restore materializes one pair at a time in a private temporary directory
+and invokes the native [journal writer](#direct-image-capture-collections).
+The store shares hash-named references across collections. Each selection
+gets a separate capture and ledger. Image storage adds four common audit
+entries, 14 per collection and one per distinct reference. A package
+containing only images needs the private policy and these entries.
+There are no synthetic case files or empty snapshots.
+
+Before and after publication the helper independently derives the
+expected session, capture and closure transactions, ledger, index chunks
+and head. It checks all names, counts, bytes and coordinator files before
+asking the native store reader to verify membership and ownership. It
+then replays each managed capture under the original policy and compares
+the full report digest with the one recorded at pack time. Missing
+coordinators or derived files stop verification before a reader can
+recreate them. A committed journal alone cannot establish that the
+original assessment was reproducible.
 
 ## Restartable store copy
 

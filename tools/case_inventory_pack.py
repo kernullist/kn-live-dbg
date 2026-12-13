@@ -7,6 +7,7 @@ import re
 import stat
 import struct
 
+import case_image_inputs as images
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest
 from store_recovery import MAX_BYTES, MAX_JSON, MAX_PATHS, compact, decode, number
@@ -14,6 +15,7 @@ from windows_private_archive import encrypted, verify_single_stream
 
 
 MAGIC = b"KNCASEP1"
+IMAGE_MAGIC = b"KNCASEP2"
 MAX_PACKAGE = 9 << 30
 MAX_HEADER = 64 << 10
 MAX_CHUNK = 256 << 10
@@ -30,7 +32,8 @@ def fit(count):
 def read_file(files, path, limit, efs, *, installed=False):
     with files.hold(path) as stream:
         info = os.fstat(stream.fileno())
-        check(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit, "case_file_size")
+        check(stat.S_ISREG(info.st_mode) and info.st_size <= limit and
+              (info.st_size > 0 or (installed and limit == 0)), "case_file_size")
         if installed:
             check(info.st_nlink == 1 and encrypted(files, stream) == efs, "invalid_installed_file")
         else:
@@ -197,8 +200,15 @@ class PrefixWriter:
 
 
 class Capture:
-    def __init__(self, files, inputs, writer, efs):
+    def __init__(self, files, inputs, writer, efs, image_sources=None):
         self.files, self.inputs, self.writer, self.efs = files, inputs, writer, efs
+        self.image_sources = image_sources
+
+    def image(self, key, size):
+        offset = self.writer.stream.tell()
+        data = self.image_sources.read(key, size)
+        self.writer.append(data)
+        return offset, data
 
     def metadata(self, index, name, limit):
         data = read_file(self.files, self.inputs[index][1] / name, limit, self.efs)
@@ -219,6 +229,12 @@ class Capture:
 class Packed:
     def __init__(self, stream):
         self.stream = stream
+
+    def image(self, key, size):
+        offset = self.stream.tell()
+        data = take(self.stream, size)
+        check(sha(data) == key, "case_image_object_changed")
+        return offset, data
 
     def metadata(self, index, name, limit):
         return frame(self.stream, limit)
@@ -264,19 +280,46 @@ class Inventory:
                 self.merged.add(fact, size)
             self.origins.append(dict(**record, case_source_closure=publication_set.assessment(),
                                      case_source_bytes=publication_set.bytes))
-        self.unique_files = len(objects)
+        self.images = header.get("case_pack_images", [])
+        self.locations = {}
+        self.named_bytes = self.merged.bytes
+        # Image object hashes and lengths are in the v2 header. Store the first
+        # occurrence in selection order, retaining all logical memberships.
+        recipes = {}
+        for record in self.images:
+            for index, (key, size) in enumerate(images.members(record)):
+                reader.budget()
+                self.named_bytes += size
+                check(self.named_bytes <= MAX_BYTES, "case_byte_limit")
+                if key not in self.locations:
+                    offset, data = source.image(key, size)
+                    self.locations[key] = offset, size
+                    self.unique_bytes += size
+                    if index == 0:
+                        recipes[key] = images.facts(data)
+                    del data
+                check(self.locations[key][1] == size, "case_image_size_mismatch")
+                if index == 0:
+                    check(key in recipes and all(record[k] == v for k, v in recipes[key].items()),
+                          "case_image_binding_changed")
+        self.unique_files = len(objects) + len(self.locations)
 
     def report(self):
-        merged = self.merged.assessment()
-        complete = merged["publication_closure_known"] and all(
-            origin["case_source_closure"]["publication_closure_known"] for origin in self.origins)
-        return dict(status="ok" if complete else "partial_inventory", case_pack_sources=self.origins,
-                    case_merged_closure=merged, case_pack_members=len(self.copies), case_pack_objects=self.unique_files,
-                    case_pack_object_bytes=self.unique_bytes, case_pack_named_bytes=self.merged.bytes)
+        merged = self.merged.assessment() if self.origins else None
+        complete = merged is None or (merged["publication_closure_known"] and all(
+            origin["case_source_closure"]["publication_closure_known"] for origin in self.origins))
+        result = dict(status="ok" if complete else "partial_inventory", case_pack_sources=self.origins,
+                      case_merged_closure=merged, case_pack_members=len(self.copies) + 2 * len(self.images),
+                      case_pack_objects=self.unique_files, case_pack_object_bytes=self.unique_bytes,
+                      case_pack_named_bytes=self.named_bytes)
+        if self.images:
+            result.update(schema="kn.case_inventory_transfer.v2", case_pack_images=self.images)
+        return result
 
 
-def descriptor(reader_pin, efs, records):
-    check(type(records) is list and 1 <= len(records) <= 4 and type(efs) is bool, "case_source_count")
+def descriptor(reader_pin, efs, records, selections=None):
+    check(type(records) is list and len(records) <= 4 and (records or selections) and type(efs) is bool,
+          "case_source_count")
     sources = []
     snapshots = set()
     for item in records:
@@ -287,15 +330,25 @@ def descriptor(reader_pin, efs, records):
                     for k in ("case_source_policy_sha256", "case_inventory_policy_sha256")]
         sources.append(dict(case_source_snapshot_sha256=snapshot, case_source_policy_sha256=policies[0],
                             case_inventory_policy_sha256=policies[1]))
-    return dict(schema="kn.case_inventory_pack.v1", case_pack_reader_sha256=digest(reader_pin),
-                case_pack_efs=efs, case_pack_sources=sources)
+    result = dict(schema="kn.case_inventory_pack.v1", case_pack_reader_sha256=digest(reader_pin),
+                  case_pack_efs=efs, case_pack_sources=sources)
+    if selections is not None:
+        check(type(selections) is list and 1 <= len(selections) <= images.MAX_IMAGES, "case_image_count")
+        rows = [images.descriptor(row, i) for i, row in enumerate(selections, 1)]
+        result.update(schema="kn.case_inventory_pack.v2", case_pack_images=rows)
+        check(len(compact(result)) <= MAX_HEADER, "case_header_size")
+    return result
 
 
 def unpack(reader, stream, reader_pin, efs):
     stream.seek(0)
-    check(take(stream, len(MAGIC)) == MAGIC, "invalid_case_archive")
+    magic = take(stream, len(MAGIC))
+    check(magic in (MAGIC, IMAGE_MAGIC), "invalid_case_archive")
     raw = frame(stream, MAX_HEADER)
-    header = descriptor(reader_pin, efs, decode(raw)["case_pack_sources"])
+    document = decode(raw)
+    check(magic == MAGIC or document.get("case_pack_images"), "missing_case_images")
+    header = descriptor(reader_pin, efs, document["case_pack_sources"],
+                        document["case_pack_images"] if magic == IMAGE_MAGIC else None)
     check(raw == compact(header), "case_header_changed")
     inventory = Inventory(reader, Packed(stream), header)
     check(not stream.read(1), "extra_case_archive_bytes")

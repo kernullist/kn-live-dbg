@@ -508,9 +508,10 @@ class PublicContentTests(unittest.TestCase):
         for name in ("a.KNCASEPACK", "q.kncasepart", "x.kncasepart.tmp", "a.kncasepack.bak"):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
         self.assertEqual(AUDIT.path_rule(".kncase-recovery-example/cases/note"), "local-state-directory")
-        self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("copy.bin", b"KNCASEP1")})
-        fragments = [json.dumps(dict(schema="kn.case_inventory_" + kind + ".v1"))[:-1]
-                     for kind in ("pack", "transfer")]
+        for magic in (b"KNCASEP1", b"KNCASEP2"):
+            self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("copy.bin", magic)})
+        fragments = [json.dumps(dict(schema="kn.case_inventory_" + kind + version))[:-1]
+                     for kind in ("pack", "transfer") for version in (".v1", ".v2")]
         fragments.extend(json.dumps({field: None})[1:-1] for field in AUDIT.CASE_PACK_FIELDS)
         for fragment in fragments:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
