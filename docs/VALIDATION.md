@@ -7207,6 +7207,46 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Installed store verification
+
+On 2026-12-14 the [installation test](../tools/test-store-install.py)
+used the development x64 Release CLI from `158d3d4` on synthetic input.
+It takes the same arguments as the [rehearsal test](#cross-store-recovery).
+Three stopped sources included a repeated journal and an obsolete index.
+The installer produced two distinct journals, seven segments, twelve
+references, seventeen observed files, nine derived index entries and
+seventeen local links. An independent walk of the original records
+checked ownership and byte totals.
+
+The test removed its temporary source directories before starting
+a new verification process. Both journals reused every index entry.
+The recovered sweep, slice and IRP replay outputs matched the bytes
+from independent native replays on complete inputs. One-row verification
+reproduced the snapshot from a two-row installation.
+
+The test changed individual artifacts, a segment, the privacy policy
+and derived index files. It removed lock markers and a chunk. Verification
+failed without recreating the missing files. An independent native index
+rebuild restored the chunk. A changed digest, omitted or reordered
+replay selections, an extra file, an overlapping target and redirection
+to a file also failed.
+
+The publication checks injected an interruption, a competing directory,
+replacement of the staging directory and a change under the final name.
+No attempt reported success. The competing contents and incomplete
+directories survived a fresh retry. A parent containing the leased CLI
+was rejected before private initialization. Separate EFS checks covered
+installation, reopening, audit and refusal of a downgrade to ACL alone.
+The [command examples](COMMAND_REFERENCE.md#install-and-verify-a-recovered-store)
+ran in Windows PowerShell and PowerShell 7. Both reproduced the recorded
+incomplete sweep. The independently installed copies required different
+digests.
+
+These checks cover stopped local copies and selected recordings on
+current `main`. They do not establish recovery from media failure or
+power loss, persistent exclusion of writers, or coverage of other
+evidence formats.
+
 ## Cross-store recovery
 
 On 2026-12-14 the [recovery test](../tools/test-store-recovery.py)

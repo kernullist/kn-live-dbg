@@ -995,6 +995,49 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Installed store verification
+
+The [installer](COMMAND_REFERENCE.md#install-and-verify-a-recovered-store)
+shares the [reconstruction logic](../tools/store_recovery.py) and limits
+of the [rehearsal](#cross-store-recovery). It initializes a fresh private
+sibling with the pinned native CLI. The new root has its own identity,
+policy and coordinator files. An empty peer is temporarily created there
+for the local chain check. Source policies and stale indexes stay with
+the sources. A private audit covers the reconstructed tree.
+
+Before publication the installer walks the tree twice around inventory,
+native index reuse and selected replays. It requires exactly the original
+names in the combined inventory, sessions, ordered segments, corresponding
+chunk and head indexes, coordinators and local policy. It also checks
+the directory names. Each walk allows at most 65,536 entries and 16 GiB
+including indexes. The 8 GiB original copy budget still applies.
+File digests cover unnamed streams. They exclude alternate streams,
+timestamps and allocation details. The policy audit checks permissions
+and required encryption separately.
+
+After rechecking the inputs the installer opens the staging directory
+for rename. Its volume, file ID and creation time must match the original
+private root. The same handle publishes the directory without replacement.
+The installer then reopens the final name and compares the result with
+the staged snapshot before returning success.
+
+The snapshot digest binds the private root identity, sorted relative
+file names with lengths and SHA-256 values, executable digest, protection
+mode, file and index counts, catalog and artifact digests and ordered
+replay records. A later check reads the tree twice, repeats inventory,
+audit and selected replay, and compares against the retained digest.
+It requires existing coordinators and skips index construction.
+The initial source mapping, accounting and chain survey belong to the
+installation report. Independent verification cannot reconstruct those
+source decisions.
+
+All participants must stay stopped. Native calls can create empty lock
+markers on input stores. The checks assume a trusted owner and local
+filesystem. Writes between checks, lost responses, external custody and
+power failure remain outside the guarantee. A failed attempt may leave
+a private directory under the staging or final name. The installer
+neither deletes nor reuses that directory.
+
 ## Cross-store recovery
 
 The [offline rehearsal](COMMAND_REFERENCE.md#rehearse-recovery-across-stores)

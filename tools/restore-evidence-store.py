@@ -1,0 +1,206 @@
+"""Install a new private Windows evidence store or check it without the source stores."""
+import argparse
+from contextlib import ExitStack
+import ctypes as c
+from ctypes import wintypes as w
+import os
+from pathlib import Path
+import stat
+import sys
+import uuid
+
+from etl_reader_process import file_hash
+from owned_module_benchmark import check, sha
+from saved_etl_comparison import digest, local_path
+from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, Restore, check_sources,
+                            cli, compact, number, open_reader, plan, reconstruct, sources)
+from windows_private_archive import RenameInfo, encrypted, set_file_info, verified_protection
+
+
+def publish(files, stage, destination, identity):
+    # Reacquire DELETE only after the readers have closed. Bind that very
+    # handle to the volume, file ID and birth time from native init-store.
+    check(stage.parent == destination.parent, "different_publication_parent")
+    handle = files.create(str(stage), 0x10080, 3, None, 3, 0x02300000, None)
+    if handle == c.c_void_p(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        basic, file_id = (c.c_longlong * 5)(), (c.c_ubyte * 24)()
+        if not (files.info(handle, 0, basic, c.sizeof(basic)) and files.info(handle, 18, file_id, c.sizeof(file_id))):
+            raise c.WinError(c.get_last_error())
+        check(basic[4] & 0x10 and not basic[4] & (0x400 | 0x1000 | 0x40000 | 0x400000), "invalid_stage")
+        volume = int.from_bytes(bytes(file_id[:8]), "little")
+        check(f"{volume}:{bytes(file_id[8:]).hex()}:{basic[0]}" == identity, "stage_identity_changed")
+        name = str(destination).encode("utf-16-le")
+        buffer = c.create_string_buffer(RenameInfo.name.offset + len(name) + 2)
+        info = RenameInfo.from_buffer(buffer)
+        info.length = len(name)
+        c.memmove(c.addressof(buffer) + RenameInfo.name.offset, name, len(name))
+        # FileRenameInfo on a zeroed buffer leaves ReplaceIfExists false.
+        set_file_info(handle, 3, buffer)
+    finally:
+        files.close(handle)
+
+
+def physical(reader, files, root, policy):
+    # Check every local name, including the derived index. The privacy
+    # audit independently bounds the walk and verifies inherited ACLs.
+    rows, directories = {}, set()
+    remaining = 2 * MAX_BYTES
+
+    def walk(parent, depth):
+        nonlocal remaining
+        check(depth <= 4, "unexpected_directory")
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                reader.budget()
+                check(len(rows) + len(directories) < MAX_PATHS, "snapshot_entry_limit")
+                path = parent / entry.name
+                name = path.relative_to(root).as_posix()
+                check(name not in rows and name not in directories, "snapshot_changed")
+                if entry.is_dir(follow_symlinks=False):
+                    directories.add(name)
+                    with files.hold(path, directory=True, share_directory_writes=False):
+                        walk(path, depth + 1)
+                else:
+                    with files.hold(path) as stream:
+                        meta = os.fstat(stream.fileno())
+                        check(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= remaining and
+                              encrypted(files, stream) == policy["efs_required"], "invalid_install_file")
+                        remaining -= meta.st_size
+                        rows[name] = (meta.st_size, file_hash(stream))
+
+    walk(root, 0)
+    check(len(rows) + len(directories) == number(policy["checked_entries"], MAX_PATHS), "snapshot_changed")
+    return rows, directories
+
+
+def layout(header, members, tree, policy):
+    rows, directories = tree
+    expected = {"store.knprivacy", "store.knstorelock", *members}
+    check(rows["store.knprivacy"][1] == policy["policy_sha256"] and rows["store.knstorelock"][0] == 0,
+          "installed_policy_changed")
+    for name, (member, _, _) in members.items():
+        check(rows[name] == (number(member["bytes"]), member["sha256"]), "installed_artifact_changed")
+    count = 0
+    check(0 < len(header["collections"]) <= MAX_COLLECTIONS, "collection_count")
+    for entry in header["collections"]:
+        key = number(entry["id"], (1 << 64) - 1)
+        prefix = f"collections/{key}/"
+        session, lock = prefix + "session.knsession", prefix + "writer.knjlock"
+        expected.update((session, lock))
+        check(key and entry["status"] == "verified_prefix" and entry["closed"] is True and
+              entry["pending_files"] == "0" and rows[session][1] == entry["session_sha256"] and
+              rows[lock][0] == 0, "installed_journal_changed")
+        segments = number(entry["committed_segments"], MAX_SEGMENTS)
+        check(segments and count + segments + 1 <= MAX_PATHS, "segment_count")
+        for n in range(1, segments + 1):
+            segment = prefix + f"journal-segments/{n:020}.knjseg"
+            expected.update((segment, prefix + "indexes/chunks/" + rows[segment][1] + ".knjindex"))
+        check(rows[segment][1] == entry["head_sha256"], "installed_head_changed")
+        expected.add(prefix + "indexes/heads/" + entry["head_sha256"] + ".knjindex")
+        count += segments + 1
+    parents = {p.as_posix() for name in expected for p in Path(name).parents if p != Path(".")}
+    check(rows.keys() == expected and directories == parents, "unexpected_install_layout")
+    return count
+
+
+def inspect(reader, files, root, args, *, staging=False):
+    policy = verified_protection(reader.query("privacy", root, "/audit"))
+    check(policy["audit_complete"] is True, "installed_privacy_incomplete")
+    # Native store reads take the coordinator exclusively and may create
+    # it if absent. Require it in the stopped tree before calling them.
+    tree = physical(reader, files, root, policy)
+    check(tree[0].get("store.knstorelock", (None,))[0] == 0, "missing_store_coordinator")
+    header, members = reader.inventory(root, None, args.page_size)
+    check(sha(compact(header["collections"])) == header["catalog_sha256"], "catalog_digest_mismatch")
+    count = layout(header, members, tree, policy)
+    if staging:
+        # Bind the derived bytes to native reuse before publication.
+        # The read-only verification path never invokes /index.
+        for entry in header["collections"]:
+            folder = root / "collections" / entry["id"]
+            reply = reader.query("journal", folder, "/index")
+            check(reply["index_status"] == "ready" and reply["index_created"] == "0" and
+                  reply["index_reused"] == str(1 + number(entry["committed_segments"])) and
+                  reply["head_sha256"] == entry["head_sha256"], "installed_index_changed")
+    restore = Restore(reader, files, root, policy)
+    restore.owners.update((name, set(owners)) for name, (_, owners, _) in members.items() if owners)
+    replays = [restore.replay(name, members) for name in args.replay]
+    check(physical(reader, files, root, policy) == tree, "snapshot_changed")
+    check(verified_protection(reader.query("privacy", root, "/audit")) == policy, "installed_privacy_changed")
+    view = dict(debugger_sha256=args.debugger_sha256, installed_efs=policy["efs_required"],
+                installed_files=len(tree[0]), installed_index_entries=count,
+                recovered_artifacts_sha256=header["artifacts_sha256"], recovered_catalog_sha256=header["catalog_sha256"],
+                recovered_replays=replays)
+    fingerprint = sha(compact(["kn.store_install.v1", policy["root_identity"], sorted(tree[0].items()), view]))
+    return dict(installed_snapshot_sha256=fingerprint, **view)
+
+
+def install(reader, files, stack, args):
+    check(args.snapshot_sha256 is None, "pin_only_for_verification")
+    destination = local_path(args.install_to)
+    files.parents(stack, destination.parent, set())
+    check(not os.path.lexists(destination), "destination_exists")
+    # The executable lease denies directory writes on every non-volume
+    # ancestor. Windows needs a writable parent to publish both renames.
+    check(not any(p != Path(p.anchor) and destination.parent.samefile(p) for p in reader.program.parents),
+          "output_parent_holds_debugger")
+    roots = sources(files, stack, args)
+    for parent in destination.parents:
+        check(not any(parent.samefile(root) for root in roots), "overlapping_roots")
+    check_sources(reader, roots, not args.acl_only)
+    initial = reader.paths(roots)
+    planned = plan(reader, roots, initial, args.page_size)
+    stage = destination.with_name(".knstore-recovery-" + uuid.uuid4().hex)
+    policy = verified_protection(reader.query("init-store", stage, *(["/acl-only"] if args.acl_only else [])))
+    check(policy["initialized"] is True and policy["efs_required"] == (not args.acl_only), "install_policy")
+    with files.hold(stage, directory=True):
+        before = verified_protection(reader.query("privacy", stage, "/audit"))
+        check(before["audit_complete"] is True and before["root_identity"] == policy["root_identity"] and
+              before["policy_sha256"] == policy["policy_sha256"], "stage_identity_changed")
+        result = reconstruct(reader, files, args, roots, initial, planned, stage, stage, policy)
+        snapshot = inspect(reader, files, stage, args, staging=True)
+        check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
+        check(reader.paths(roots) == initial, "source_changed")
+        check_sources(reader, roots, not args.acl_only)
+        reader.budget()
+    # Never remove a path on failure. A late conflict or interruption can
+    # leave a private staging directory for the owner to inspect.
+    publish(files, stage, destination, policy["root_identity"])
+    with files.hold(destination, directory=True):
+        check(inspect(reader, files, destination, args) == snapshot, "published_store_changed")
+    result.update(snapshot, status="installed")
+    return result
+
+
+def run(args):
+    with ExitStack() as stack:
+        reader, files = open_reader(args, stack)
+        if args.install_to is not None:
+            result = install(reader, files, stack, args)
+        else:
+            check(not args.store and not args.acl_only and args.snapshot_sha256 is not None, "verification_options")
+            expected = digest(args.snapshot_sha256)
+            root = local_path(args.verify_installed)
+            files.parents(stack, root, set())
+            result = inspect(reader, files, root, args)
+            check(result["installed_snapshot_sha256"] == expected, "installed_snapshot_mismatch")
+            result.update(status="verified")
+        reader.budget()
+        return result
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--install-to", help="new directory under an existing local parent")
+    action.add_argument("--verify-installed", help="reopen the installed directory without the sources")
+    parser.add_argument("--snapshot-sha256", help="independently retained installation digest for verification")
+    parser.add_argument("--store", action="append", default=[], help="two to four stopped inputs for installation")
+    parser.add_argument("--acl-only", action="store_true", help="explicitly install without EFS for unencrypted inputs")
+    return cli(parser, argv, "kn.evidence_store_install.v1", run)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

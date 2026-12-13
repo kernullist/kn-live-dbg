@@ -504,6 +504,18 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
         self.assertFalse(AUDIT.inspect("guide.md", b"Read recovered_counts in kn.evidence_store_recovery.v1."))
 
+    def test_installed_store(self):
+        self.assertEqual(AUDIT.path_rule(".kn-private-incomplete/notes"), "local-state-directory")
+        fragments = [json.dumps(dict(schema="kn.evidence_store_install.v1"))[:-1]]
+        fields = ("installed_snapshot_sha256", "installed_files", "installed_efs", "installed_index_entries")
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, encoding=encoding):
+                    results = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read installed_snapshot_sha256 in kn.evidence_store_install.v1."))
+
     def test_store_paths(self):
         fragments = ["knp1.262143." + "a" * 64, "saved knp1.1." + "5" * 32,
                      json.dumps(dict(schema="kn.evidence_store_paths.v1"))[:-1]]

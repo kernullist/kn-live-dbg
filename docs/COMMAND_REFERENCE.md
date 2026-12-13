@@ -1811,6 +1811,57 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Install and verify a recovered store
+
+On current `main`, [restore-evidence-store.py](../tools/restore-evidence-store.py)
+can keep the result of a [cross-store recovery](#rehearse-recovery-across-stores)
+in a new private Windows directory. Keep the originals and stop all
+publishers and cleanup jobs. Only the native image and IRP collection
+namespace is eligible. Leave the destination unchanged for subsequent
+verification.
+
+Run from the checkout. Set `$exe` to the installed CLI and `$pin` to its
+independently retained lowercase SHA-256. Set `$root` and `$other` to
+distinct stopped local stores. Set `$new` to an unused directory name
+under an existing local parent outside the source trees. Choose a parent
+that does not contain the CLI anywhere below it. The debugger lease can
+block publication there (`output_parent_holds_debugger`).
+Set `$member` to the exact relative
+path of a recorded IRP capture, image slice or sweep from `/artifacts`.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --install-to $new --replay $member
+```
+
+EFS is required by default. Use `--acl-only` during installation only if
+the inputs permit it and the current-principal ACL alone is appropriate.
+Repeat `--store` for up to four sources. The rehearsal limits and
+`--page-size` apply. Both commands require a console or pipe for stdout
+and stderr. Keep every `kn.evidence_store_install.v1` result private.
+
+On exit 0 with `installed`, save `installed_snapshot_sha256` independently
+of the directory. Keep the CLI digest and ordered `--replay` selections
+with it. To check the directory later, set `$snapshot` to that saved
+digest. Use the same CLI and selections. Omit `--replay` from both
+commands for journal recovery alone.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --verify-installed $new --snapshot-sha256 $snapshot --replay $member
+```
+
+Exit 0 with `verified` confirms the installed root, files, index bytes
+and requested replay results still match. No source directories are
+required. Check each original claim and any incomplete sweep separately.
+Retain the installation report for the source mapping and counts.
+
+Exit 1 with `unavailable` withholds a verified digest. Exit 2 indicates
+usage or output failure. A conflict, crash or lost response can leave
+a private staging directory or a published directory without a trusted
+result. Preserve it for review. A retry needs a fresh destination and
+the originals. The tool never adopts or removes an earlier attempt.
+See the [snapshot definition](ARCHITECTURE.md#installed-store-verification)
+and [validation limits](VALIDATION.md#installed-store-verification).
+
 ### Rehearse recovery across stores
 
 On current `main`, use [rehearse-store-recovery.py](../tools/rehearse-store-recovery.py)
