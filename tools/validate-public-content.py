@@ -344,7 +344,9 @@ STORE_GAP_FIELDS = ("gap_totals", "gap_rows_sha256", "gap_offset", "gap_rows_rem
                     "input_gap", "declared_input", "local_input_row", "gap_peers", "peer_input_state", "peer_retention",
                     "peer_has_input_gap", "with_peer_match", "without_peer_match", "only_policy_matches", "matched_peer_paths",
                     "matched_peer_named_bytes", "policy_peer_paths", "policy_peer_named_bytes", "required_schema")
-STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_GAP_FIELDS),
+STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, "guarded_stores", "gc_peer_inventories")
+STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
+                        "kn.evidence_gc_policy.v3", "kn.gc_preserve_peer_inputs.v1",
                         "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
                         "kn.evidence_store_gaps.v1", "kng1.", "knx1.", "kni1.", "kncs1.", "kncr1.", "knfs1.", "knfr1.")
@@ -353,7 +355,8 @@ STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_sc
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps)\.v1"(?=\s*(?:[,}]|$))|\bkn[xg]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
-                                 r'|"(?:' + '|'.join(STORE_GAP_FIELDS) + r')"\s*:'
+                                 r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'
+                                 r'|"(?:' + '|'.join(STORE_REPORT_FIELDS) + r')"\s*:'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',
                                  re.MULTILINE)
 IMPACT_FIELDS = ("impact_rows", "impact_totals", "impact_rows_sha256", "retirement_authorized", "impact_rows_remaining",
@@ -1616,7 +1619,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.evidence_inventory.v1", "kn.evidence_inventory_chunk.v1", *INVENTORY_WORK_SCHEMAS, "kn.observation_read.v1", "kn.read_set.v1", "kn.type_schema.v1",
                     "kn.evidence_session.v1", "kn.evidence_journal_segment.v1", "kn.evidence_journal_recovery.v1",
                     "kn.evidence_journal_index.v1", "kn.evidence_journal_index_chunk.v1", "kn.evidence_store_inventory.v1",
-                    "kn.evidence_gc_policy.v1", "kn.evidence_gc_policy.v2", "kn.evidence_retirement_policy.v1", "kn.evidence_retirement_policy.v2", "kn.evidence_retirement.v1", "kn.evidence_retirement.v2", "kn.evidence_collection_retention.v1", "kn.evidence_retirement_result.v1", "kn.evidence_gc_operation.v1", "kn.evidence_gc_intent.v1", "kn.evidence_gc_receipt.v1", "kn.evidence_gc_result.v1", "kn.image_retention.v1", "kn.evidence_private_store.v1", "kn.evidence_privacy.v1",
+                    "kn.evidence_gc_policy.v1", "kn.evidence_gc_policy.v2", "kn.evidence_gc_policy.v3", "kn.evidence_retirement_policy.v1", "kn.evidence_retirement_policy.v2", "kn.evidence_retirement.v1", "kn.evidence_retirement.v2", "kn.evidence_collection_retention.v1", "kn.evidence_retirement_result.v1", "kn.evidence_gc_operation.v1", "kn.evidence_gc_intent.v1", "kn.evidence_gc_receipt.v1", "kn.evidence_gc_result.v1", "kn.image_retention.v1", "kn.evidence_private_store.v1", "kn.evidence_privacy.v1",
                     "kn.minimized_image_facts.v1", "kn.minimized_irp_facts.v1", "kn.redaction_manifest.v1", "kn.redaction_manifest.v2", "kn.disclosure_package.v1", "kn.disclosure_review.v1", "kn.disclosure_transfer_intent.v1", "kn.disclosure_transfer_result.v1", *OFFLINE_AI_SCHEMAS,
                     "kn.irp_capture.v1", "kn.irp_capture.v2", "kn.irp_replay.v1", "kn.irp_capture_session.v1", "kn.irp_retention.v1", "kn.irp_retention_keys.v1", "kn.irp_claim_report.v1", "kn.irp_claim_publication.v1", "kn.routed_reads.v1", "kn.image_reads.v1", "kn.image_reads.v2", "kn.image_reads.v3", "kn.image_read_session.v1",
                     "kn.image_slice.v1", "kn.image_slice.v2", "kn.image_slice_proof.v1", "kn.image_slice_inputs.v1", "kn.image_slice_replay.v1",

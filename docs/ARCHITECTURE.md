@@ -995,6 +995,40 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Peer input protection
+
+The optional `kn.evidence_gc_policy.v3` policy wraps one canonical
+uncommitted or retirement-bound selection. Its `guarded_stores` list
+contains the target followed by one to three distinct peer directory
+digests from the [comparison](COMMAND_REFERENCE.md#compare-stopped-stores).
+Only the command supplies paths. The collector checks each digest against
+the directory handle it holds. A copied store at the same path cannot
+replace an enrolled directory. Local v1 and v2 policies retain their
+original encoding and local scope.
+
+At preflight, apply and resume, the collector takes the participating
+publisher barriers for peers in order, then the target. It holds them
+through the last outcome record. Busy stores fail immediately. All scans
+share one deadline. Peer inventories must be complete and their gap counts
+must reconcile within the shared 262,144-row limit. An unreadable catalog
+blocks the operation. An explicitly uncaptured IRP reference has no file
+key. Every pending member must pass local eligibility and the
+[declared input checks](#declared-input-gaps). A single matching peer need
+protects the file even if a third store has another matching copy.
+
+The operation manifest binds the entire policy. Each new intent and
+receipt records the ordered peer directory, catalog and artifact digests
+observed on that attempt. Recovery verifies the checksums and the ordered
+identities. Historical snapshot digests may differ from current ones.
+The collector evaluates all unfinished work against current inputs under
+the barriers. Completed receipts remain historical outcomes. A denial
+leaves all pending files untouched.
+
+This protection covers the named, stopped stores and recognized direct
+declarations. It cannot discover unlisted stores, guarantee cooperation
+by arbitrary writers, repair missing inputs or establish a complete chain
+of dependencies. See [operator steps](COMMAND_REFERENCE.md#protect-inputs-in-other-stores).
+
 ## Private evidence roots
 
 Offline `!kmon init-store <new-root>` initializes a local root with a protected

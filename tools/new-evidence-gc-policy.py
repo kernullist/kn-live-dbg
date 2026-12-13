@@ -114,6 +114,36 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def guard_stores(path, snapshot, selection):
+    # Every comparison page repeats all source identities. The collector
+    # recomputes dependencies while the participating stores are held.
+    report = read_document(path, 64 * 1024**2)[1]
+    if (report["schema"] != "kn.evidence_store_comparison.v1" or report["status"] != "verified" or
+            report["issue"] != "" or report["deletion_authorized"] is not False or
+            report["scope"] != "image_and_irp_collection_namespace" or report["scope"] != snapshot["scope"] or
+            report["coordination"] != "participating_publishers" or report["coordination"] != snapshot["coordination"]):
+        raise ValueError("a verified store comparison is required")
+    sources = report["comparison_sources"]
+    if not isinstance(sources, list) or not 2 <= len(sources) <= 4:
+        raise ValueError("expected a target and one to three peers")
+    stores = []
+    for source in sources:
+        if any(not re.fullmatch("[0-9a-f]{64}", source[key])
+               for key in ("directory_sha256", "catalog_sha256", "artifacts_sha256")):
+            raise ValueError("invalid source digest")
+        for field in ("artifact_count", "unreadable_catalogs", "missing_inputs", "mismatched_inputs"):
+            count(source, field)
+        identity = dict(directory_sha256=source["directory_sha256"])
+        if identity in stores:
+            raise ValueError("duplicate store")
+        stores.append(identity)
+    if (any(sources[0][key] != snapshot[key] for key in ("catalog_sha256", "artifacts_sha256")) or
+            count(sources[0], "artifact_count") != count(snapshot, "observed_artifact_files")):
+        raise ValueError("first comparison source does not match the selected inventory")
+    return dict(schema="kn.evidence_gc_policy.v3", policy="kn.gc_preserve_peer_inputs.v1",
+                guarded_stores=stores, selection=selection)
+
+
 def routine_receipts(snapshot, paths):
     # These are the original receipts, never the preflight result or a
     # reconstruction of the policy. Their inventory digests predate retirement.
@@ -273,6 +303,8 @@ def routine_files(args, snapshot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--guard-stores", type=Path, metavar="COMPARISON",
+                        help="bind file GC to a /compare report, target first, then one to three required peers")
     parser.add_argument("--inventory-page", type=Path, action="append", default=[],
                         help="next /artifacts page in order for --gc-retired-routine (repeat for later pages)")
     selection = parser.add_mutually_exclusive_group(required=True)
@@ -291,6 +323,8 @@ def main():
     try:
         if args.inventory_page and not args.gc_retired_routine:
             raise ValueError("additional pages require routine file selection")
+        if args.guard_stores and not (args.paths or args.gc_retired_routine):
+            raise ValueError("peer protection applies to file GC only")
         snapshot = read_document(args.inventory, 64 * 1024**2)[1]
         if (snapshot["schema"] != "kn.evidence_store_inventory.v1" or snapshot["status"] != "verified" or
                 snapshot["scope"] not in ("image_collection_namespace", "image_and_irp_collection_namespace") or snapshot["catalog_complete"] is not True or
@@ -303,6 +337,8 @@ def main():
         budget = args.retire_excess_routine
         if args.retire_collection is None and budget is None:
             policy = file_policy(args, snapshot)
+            if args.guard_stores:
+                policy = guard_stores(args.guard_stores, snapshot, policy)
         else:
             identifier = args.retire_collection if budget is None else routine_candidate(snapshot, budget, args.minimum_age_seconds, args.byte_limit)
             root = collection(snapshot, identifier)
@@ -330,6 +366,8 @@ def main():
         return 1
     command = "gc" if args.paths or args.gc_retired_routine else "retire-collection"
     print(f"Private policy created. Preflight it with --offline !kmon {command}.")
+    if args.guard_stores:
+        print("Supply /peer <root> for each peer in comparison order at preflight, apply and retry.")
     return 0
 
 

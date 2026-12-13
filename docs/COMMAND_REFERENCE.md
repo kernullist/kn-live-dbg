@@ -948,7 +948,7 @@ selecting another collection. A separate file GC policy is required to reclaim
 physical files. See the [cross-collection routine budget](ARCHITECTURE.md#cross-collection-routine-budget)
 and [file selection after retirement](#select-files-after-routine-retirement).
 
-`KnLiveDbg.exe --offline !kmon gc <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json]`
+`KnLiveDbg.exe --offline !kmon gc <artifact-root> <policy.json> [/peer <root>]... [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json]`
 preflights an explicit policy by default. Prepare one with
 `python tools/new-evidence-gc-policy.py --inventory inventory.json --path image-reads/reads-123-4.knreads --reason "obsolete unpublished observation" --output policy.json`.
 The input must be a successful `store /artifacts` page containing all selected
@@ -957,7 +957,8 @@ use `Set-Content -Encoding utf8`. The helper defaults to a 24-hour minimum file
 age and 128 MiB total named bytes. Repeat `--path` for explicit additional members.
 Review the generated policy and preflight result before using `/apply` with a
 canonical decimal operation ID of at most 20 digits. The same ID resumes that
-exact operation; it cannot select a new policy or another physical root.
+exact operation. To preserve inputs needed in another store, use a
+[guarded file policy](#protect-inputs-in-other-stores).
 
 Retirement changes the catalog recovery rows. Removing a named file changes
 the file scan. Before retrying with receipts, repeat the affected scan and
@@ -1809,6 +1810,46 @@ Invalid syntax returns 2. Keep the report and tokens private.
 The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
+
+### Protect inputs in other stores
+
+On current `main`, stop publication in the target and one to three peers.
+Review the [input gaps](#find-missing-inputs-in-other-stores) first.
+Choose a private `/artifacts` page containing the explicit selection and
+a verified ordinary `/compare` page with the target first. Every comparison
+page includes all participating directory identities. The helper checks
+the target's catalog hash, artifact hash and file count against the inventory.
+Use the same store order throughout.
+
+Run from the checkout. Set `$exe`, `$root` and `$other` to the executable,
+target and peer. Set `$inventory` and `$comparison` to the saved reports,
+`$member` to the relative path under review and `$policy` to a new private
+file. This example prepares a policy and runs preflight only.
+
+```powershell
+python tools/new-evidence-gc-policy.py --inventory $inventory --guard-stores $comparison --path $member --reason "Preserve peer inputs" --output $policy
+if ($LASTEXITCODE -ne 0) { throw "Policy creation failed" }
+& $exe --offline '!kmon' gc $root $policy /peer $other /json
+```
+
+Repeat `/peer <root>` once per peer in comparison order on every preflight,
+`/apply` and retry. The guard also works with `--from-retired-collection`
+and `--gc-retired-routine`. Local v1 and v2 policies and collection retirement
+do not accept peers. Scan and file receipts refer to the target.
+
+The v3 policy binds the directory identities, including the target. The
+collector reopens all stores. A changed identity, unavailable peer or
+unreadable peer catalog blocks the request. A file matching a missing or
+mismatched peer input gets `gc_peer_input_protected`. One denied entry
+stops the whole pending batch. Refresh the inventories and review the
+reported gap before retrying. An earlier completed deletion stays recorded.
+
+Exit 0 indicates a successful plan or completed operation. Exit 1 indicates
+a denied, unavailable or incomplete result, including unresolved outcomes.
+Invalid command syntax returns 2. Keep policies, reports, audit records
+and the ordered `gc_peer_inventories` private. See the
+[scope of protection](ARCHITECTURE.md#peer-input-protection) and
+[validation](VALIDATION.md#peer-input-protection).
 
 ### Read platform evidence from a saved ETL
 

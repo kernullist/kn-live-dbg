@@ -1346,7 +1346,8 @@ struct EvidenceStoreAccess
     static std::wstring ScanCatalog(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
         const std::function<void(const wchar_t*)>& observer);
     static EvidenceGcResult Collect(const std::wstring& root, const std::wstring& policyPath,
-        const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts);
+        const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer,
+        const EvidenceStoreReceipts& receipts, const std::vector<std::wstring>& peerRoots);
     static EvidenceRetirementResult Retire(const std::wstring& root, const std::wstring& policyPath,
         bool apply, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts);
 };
@@ -1992,6 +1993,12 @@ bool ParseEvidenceRetentionOptions(const std::vector<std::wstring>& flags, bool 
             }
         }
         else if (key == L"/json" && !json) { json = true; }
+        else if (key == L"/peer" && !retireCollection)
+        {
+            if (++i == flags.size() || flags[i].empty() || flags[i].front() == L'/' ||
+                parsed.PeerRoots.size() >= store_comparison::MaxStores - 1) { return false; }
+            parsed.PeerRoots.push_back(flags[i]);
+        }
         else if (key == L"/scan-receipt" || key == L"/file-receipt")
         {
             if (!ReadReceiptOption(flags, i, key, parsed.Receipts.Catalog, parsed.Receipts.Files)) { return false; }
@@ -2248,6 +2255,18 @@ namespace
             L",\"policy_peer_named_bytes\":" + N(s.PolicyBytes) + L"}";
     }
 
+    Handle StoreDirectory(const fs::path& absolute, std::wstring& identity)
+    {
+        auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        uint64_t ignored = 0;
+        if (directory && !GcIdentity(directory.get(), &identity, &ignored, true)) { directory.reset(); }
+        return directory;
+    }
+
+    std::wstring DirectoryKey(const std::wstring& identity) { return Hash(L"kn.store_directory.v1|" + identity); }
+
     std::wstring CompareStores(const std::wstring& root, const EvidenceStorePageOptions& page, bool* ready,
         const std::function<void(const wchar_t*)>& observer)
     {
@@ -2283,15 +2302,11 @@ namespace
                 [&](const EvidenceStoreInventory& s, const fs::path& absolute, auto&)
                 {
                     if (s.Status != L"verified" || !s.Budget.Observed) { return; }
-                    auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-                    uint64_t ignored = 0;
                     std::wstring identity;
-                    if (!directory || !GcIdentity(directory.get(), &identity, &ignored, true))
-                        { issue = L"comparison_identity_unavailable"; return; }
+                    const auto directory = StoreDirectory(absolute, identity);
+                    if (!directory) { issue = L"comparison_identity_unavailable"; return; }
                     if (!identities.insert(identity).second) { issue = L"comparison_duplicate_root"; return; }
-                    const auto key = Hash(L"kn.store_directory.v1|" + identity);
+                    const auto key = DirectoryKey(identity);
                     if (!Digest(key)) { issue = L"comparison_hash_failed"; return; }
                     if (page.Gaps)
                     {
@@ -2537,6 +2552,13 @@ namespace
     }
     bool GcPolicyValid(const EvidenceGcPolicy& p)
     {
+        if (!p.GuardedStores.empty())
+        {
+            if (p.GuardedStores.size() < 2 || p.GuardedStores.size() > store_comparison::MaxStores) { return false; }
+            std::set<std::wstring> seen;
+            for (const auto& key : p.GuardedStores)
+                { if (!Digest(key) || !seen.insert(key).second) { return false; } }
+        }
         if (p.RetiredCollection.empty() ? !p.RetirementSha256.empty() : !Id(p.RetiredCollection) || !Digest(p.RetirementSha256)) { return false; }
         if (!Text(p.Reason, 512) || p.MinimumAgeSeconds > 10ull * 366 * 86400 ||
             p.ByteLimit == 0 || p.ByteLimit > GcMaxBytes || p.Members.empty() || p.Members.size() > GcMaxFiles) { return false; }
@@ -2558,14 +2580,27 @@ namespace
             L",\"created_filetime\":" + N(time) + L",\"initial_catalog_sha256\":" + mcpjson::Quote(catalog) +
             L",\"policy\":" + EvidenceGcPolicyJson(p) + L"}");
     }
+    std::wstring GcPeerJson(const std::vector<EvidenceGcPeer>& peers)
+    {
+        if (peers.empty()) { return {}; }
+        std::wstring rows;
+        for (const auto& peer : peers)
+        {
+            if (!rows.empty()) { rows += L","; }
+            rows += L"{\"directory_sha256\":" + mcpjson::Quote(peer.DirectorySha256) +
+                L",\"catalog_sha256\":" + mcpjson::Quote(peer.CatalogSha256) +
+                L",\"artifacts_sha256\":" + mcpjson::Quote(peer.ArtifactsSha256) + L"}";
+        }
+        return L",\"gc_peer_inventories\":[" + rows + L"]";
+    }
     std::wstring GcEntryJson(const EvidenceGcResult& r, const EvidenceGcEntry& e, size_t ordinal,
-        uint64_t time, const std::wstring& catalog, bool intent)
+        uint64_t time, const std::wstring& catalog, bool intent, const std::vector<EvidenceGcPeer>& peers)
     {
         return Envelope(intent ? L"kn.evidence_gc_intent.v1" : L"kn.evidence_gc_receipt.v1",
             L"{\"operation_sha256\":" + mcpjson::Quote(r.OperationSha256) + L",\"ordinal\":" + N(ordinal) +
             L",\"artifact\":" + MemberJson(e.Artifact) + L",\"file_identity\":" + mcpjson::Quote(e.FileIdentity) +
             L",\"last_write_filetime\":" + N(e.LastWriteTime) + L",\"observed_filetime\":" + N(time) +
-            L",\"catalog_sha256\":" + mcpjson::Quote(catalog) + L",\"state\":" + mcpjson::Quote(e.State) +
+            L",\"catalog_sha256\":" + mcpjson::Quote(catalog) + GcPeerJson(peers) + L",\"state\":" + mcpjson::Quote(e.State) +
             L",\"issue\":" + mcpjson::Quote(e.Issue) + L",\"intent_sha256\":" + mcpjson::Quote(e.IntentSha256) + L"}");
     }
     bool ParseGcEntry(const std::wstring& json, const EvidenceGcResult& operation, size_t ordinal, bool intent,
@@ -2587,7 +2622,25 @@ namespace
         }
         else if (!Digest(entry->IntentSha256) || (entry->State != L"deleted_named_entry" && entry->State != L"delete_failed" &&
             entry->State != L"absent_after_intent" && entry->State != L"delete_outcome_unknown")) { return false; }
-        return GcEntryJson(operation, *entry, ordinal, time, catalog, intent) == json;
+        // A previous attempt observed its own catalog and artifact snapshots.
+        // Only the ordered directory identities must agree across attempts.
+        std::vector<EvidenceGcPeer> historical;
+        if (!operation.PeerInventories.empty())
+        {
+            std::vector<std::wstring> rows;
+            if (!Array(payload, L"gc_peer_inventories", store_comparison::MaxStores - 1, &rows) ||
+                rows.size() != operation.PeerInventories.size()) { return false; }
+            for (const auto& row : rows)
+            {
+                auto& peer = historical.emplace_back();
+                if (!mcpjson::GetString(row, L"directory_sha256", &peer.DirectorySha256) ||
+                    peer.DirectorySha256 != operation.PeerInventories[historical.size() - 1].DirectorySha256 ||
+                    !mcpjson::GetString(row, L"catalog_sha256", &peer.CatalogSha256) || !Digest(peer.CatalogSha256) ||
+                    !mcpjson::GetString(row, L"artifacts_sha256", &peer.ArtifactsSha256) || !Digest(peer.ArtifactsSha256))
+                    { return false; }
+            }
+        }
+        return GcEntryJson(operation, *entry, ordinal, time, catalog, intent, historical) == json;
     }
     struct GcFailure { std::wstring Issue; };
 }
@@ -2603,9 +2656,18 @@ std::wstring EvidenceGcPolicyJson(const EvidenceGcPolicy& p)
     const std::wstring prefix = p.RetiredCollection.empty() ? L"{\"schema\":\"kn.evidence_gc_policy.v1\",\"policy\":\"kn.gc_explicit_uncommitted.v1\"" :
         L"{\"schema\":\"kn.evidence_gc_policy.v2\",\"policy\":\"kn.gc_explicit_retired.v1\",\"retired_collection_id\":" +
         mcpjson::Quote(p.RetiredCollection) + L",\"retirement_sha256\":" + mcpjson::Quote(p.RetirementSha256);
-    return prefix + L",\"reason\":" +
+    const auto selection = prefix + L",\"reason\":" +
         mcpjson::Quote(p.Reason) + L",\"minimum_age_seconds\":" + N(p.MinimumAgeSeconds) + L",\"byte_limit\":" +
         N(p.ByteLimit) + L",\"members\":" + members + L"]}";
+    if (p.GuardedStores.empty()) { return selection; }
+    std::wstring stores;
+    for (const auto& key : p.GuardedStores)
+    {
+        if (!stores.empty()) { stores += L","; }
+        stores += L"{\"directory_sha256\":" + mcpjson::Quote(key) + L"}";
+    }
+    return L"{\"schema\":\"kn.evidence_gc_policy.v3\",\"policy\":\"kn.gc_preserve_peer_inputs.v1\","
+        L"\"guarded_stores\":[" + stores + L"],\"selection\":" + selection + L"}";
 }
 
 EvidenceRetirementResult EvidenceStoreAccess::Retire(const std::wstring& root, const std::wstring& policyPath,
@@ -2714,15 +2776,29 @@ std::wstring EvidenceRetirementResultJson(const EvidenceRetirementResult& r)
 bool ParseEvidenceGcPolicy(const std::wstring& json, EvidenceGcPolicy* policy)
 {
     EvidenceGcPolicy p;
-    std::vector<std::wstring> members;
-    if (policy == nullptr || json.size() > GcMaxPolicyBytes || !mcpjson::ValidateDocument(json) ||
-        !mcpjson::GetString(json, L"reason", &p.Reason) || !Number(json, L"minimum_age_seconds", &p.MinimumAgeSeconds) ||
-        !Number(json, L"byte_limit", &p.ByteLimit) || !Array(json, L"members", GcMaxFiles, &members)) { return false; }
     std::wstring schema;
-    if (!mcpjson::GetString(json, L"schema", &schema)) { return false; }
+    if (policy == nullptr || json.size() > GcMaxPolicyBytes || !mcpjson::ValidateDocument(json) ||
+        !mcpjson::GetString(json, L"schema", &schema)) { return false; }
+    std::wstring nested;
+    if (schema == L"kn.evidence_gc_policy.v3")
+    {
+        std::vector<std::wstring> stores;
+        if (!Array(json, L"guarded_stores", store_comparison::MaxStores, &stores) || stores.size() < 2 ||
+            !mcpjson::FindRawValue(json, L"selection", &nested) ||
+            !mcpjson::GetString(nested, L"schema", &schema)) { return false; }
+        for (const auto& row : stores)
+        {
+            if (!mcpjson::GetString(row, L"directory_sha256", &p.GuardedStores.emplace_back())) { return false; }
+        }
+    }
+    const auto& selection = p.GuardedStores.empty() ? json : nested;
+    std::vector<std::wstring> members;
+    if ((schema != L"kn.evidence_gc_policy.v1" && schema != L"kn.evidence_gc_policy.v2") ||
+        !mcpjson::GetString(selection, L"reason", &p.Reason) || !Number(selection, L"minimum_age_seconds", &p.MinimumAgeSeconds) ||
+        !Number(selection, L"byte_limit", &p.ByteLimit) || !Array(selection, L"members", GcMaxFiles, &members)) { return false; }
     if (schema == L"kn.evidence_gc_policy.v2" &&
-        (!mcpjson::GetString(json, L"retired_collection_id", &p.RetiredCollection) || !Id(p.RetiredCollection) ||
-        !mcpjson::GetString(json, L"retirement_sha256", &p.RetirementSha256))) { return false; }
+        (!mcpjson::GetString(selection, L"retired_collection_id", &p.RetiredCollection) || !Id(p.RetiredCollection) ||
+        !mcpjson::GetString(selection, L"retirement_sha256", &p.RetirementSha256))) { return false; }
     for (const auto& row : members)
     {
         EvidenceJournalMember m;
@@ -2736,7 +2812,8 @@ bool ParseEvidenceGcPolicy(const std::wstring& json, EvidenceGcPolicy* policy)
 }
 
 EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const std::wstring& policyPath,
-    const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts)
+    const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer,
+    const EvidenceStoreReceipts& receipts, const std::vector<std::wstring>& peerRoots)
 {
     EvidenceGcResult result;
     result.OperationId = operationId; result.Apply = !operationId.empty();
@@ -2753,16 +2830,21 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
             &result.PolicySha256, &policyBytes, &policyJson)) { result.Issue = L"gc_policy_unavailable"; return result; }
         EvidenceGcPolicy policy;
         if (!ParseEvidenceGcPolicy(policyJson, &policy)) { result.Issue = L"invalid_gc_policy"; return result; }
+        const bool guarded = !policy.GuardedStores.empty();
+        if (peerRoots.size() != (guarded ? policy.GuardedStores.size() - 1 : 0))
+            { result.Status = L"denied"; result.Issue = L"gc_peer_set_mismatch"; return result; }
         result.RetiredCollection = policy.RetiredCollection; result.RetirementSha256 = policy.RetirementSha256;
-        std::set<std::wstring> deletionPaths;
+        std::set<std::wstring> deletionPaths, selected;
         for (const auto& member : policy.Members)
         {
             result.SelectedBytes += member.Bytes;
             if (result.Apply) { deletionPaths.insert(member.Path); }
+            if (guarded) { selected.insert(member.Path); }
         }
+        const uint64_t start = guarded ? GetTickCount64() : 0;
+        store_gaps::Survey gaps(StoreMaxReferences);
         bool called = false;
-        const auto inventory = Inspect(root, deletionPaths, [&](const EvidenceStoreInventory& snapshot, const fs::path& absolute,
-            EvidenceJournal::Impl& reader)
+        const auto execute = [&](const EvidenceStoreInventory& snapshot, const fs::path& absolute, EvidenceJournal::Impl& reader)
         {
             called = true;
             const auto stop = [](const wchar_t* issue) { throw GcFailure{issue}; };
@@ -2776,11 +2858,18 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
                 if (!policy.RetiredCollection.empty() && std::none_of(snapshot.Collections.begin(), snapshot.Collections.end(),
                     [&](const auto& c) { return c.Id == policy.RetiredCollection && c.Recovery.RetirementSha256 == policy.RetirementSha256; }))
                     { result.Status = L"denied"; result.Issue = L"gc_retirement_receipt_mismatch"; return; }
-                auto directory = Own(CreateFileW(NativePath(absolute).c_str(), FILE_READ_ATTRIBUTES,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-                uint64_t ignored = 0;
-                if (!directory || !GcIdentity(directory.get(), &result.RootIdentity, &ignored, true)) { stop(L"gc_root_identity_unavailable"); }
+                const auto directory = StoreDirectory(absolute, result.RootIdentity);
+                if (!directory) { stop(L"gc_root_identity_unavailable"); }
+                if (guarded && DirectoryKey(result.RootIdentity) != policy.GuardedStores.front())
+                    { result.Status = L"denied"; result.Issue = L"gc_target_identity_mismatch"; return; }
+                std::set<std::wstring> protectedPaths;
+                for (const auto& gap : gaps.Rows)
+                {
+                    if (!selected.count(gap.Expected.Path)) { continue; }
+                    const auto row = store_gaps::Locate(snapshot, gap.Expected.Path);
+                    if (row != store_gaps::Absent && store_gaps::Matches(gap, snapshot.Artifacts[row]))
+                        { protectedPaths.insert(gap.Expected.Path); }
+                }
                 const auto operation = absolute / L"retention" / operationId;
                 const auto manifest = operation / L"operation.kngc";
                 const auto exists = [&](const fs::path& path)
@@ -2863,6 +2952,8 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
                             !std::binary_search(found->RetiredCollections.begin(), found->RetiredCollections.end(), policy.RetiredCollection)))
                         { entry.State = L"denied"; entry.Issue = L"selected_file_protected"; }
                     else if (!Same(found->Artifact, entry.Artifact)) { entry.State = L"denied"; entry.Issue = L"selected_file_changed"; }
+                    else if (protectedPaths.count(entry.Artifact.Path))
+                        { entry.State = L"denied"; entry.Issue = L"gc_peer_input_protected"; }
                     else if (file == reader.Files.end() || !GcIdentity(file->second.get(), &entry.FileIdentity, &entry.LastWriteTime))
                         { entry.State = L"denied"; entry.Issue = L"selected_identity_attributes_or_links_unavailable"; }
                     else if (result.ObservedFileTime < entry.LastWriteTime ||
@@ -2875,6 +2966,7 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
                     result.Entries.push_back(std::move(entry));
                 }
                 stage(L"gc_preflight");
+                if (guarded && !reader.Timely()) { stop(L"gc_deadline_exhausted"); }
                 if (denied) { result.Status = L"denied"; result.Issue = L"gc_selection_not_eligible"; return; }
                 if (!result.Apply) { result.Status = L"planned"; return; }
                 if (!resumed)
@@ -2901,7 +2993,7 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
                     {
                         auto intent = entry; intent.State = L"intent"; intent.Issue.clear(); intent.IntentSha256.clear();
                         publish(fs::path(prefix.wstring() + L".kngcintent"), GcEntryJson(result, intent, i + 1,
-                            result.ObservedFileTime, result.CatalogSha256, true), &entry.IntentSha256);
+                            result.ObservedFileTime, result.CatalogSha256, true, result.PeerInventories), &entry.IntentSha256);
                     }
                     stage(L"gc_intent");
                     if (entry.State == L"eligible")
@@ -2928,7 +3020,7 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
                     }
                     stage(L"gc_delete");
                     publish(fs::path(prefix.wstring() + L".kngcreceipt"), GcEntryJson(result, entry, i + 1,
-                        CurrentFileTime(), result.CatalogSha256, false), &entry.ReceiptSha256);
+                        CurrentFileTime(), result.CatalogSha256, false, result.PeerInventories), &entry.ReceiptSha256);
                     stage(L"gc_receipt");
                 }
                 result.Status = std::all_of(result.Entries.begin(), result.Entries.end(), [](const EvidenceGcEntry& entry)
@@ -2936,17 +3028,51 @@ EvidenceGcResult EvidenceStoreAccess::Collect(const std::wstring& root, const st
             }
             catch (const GcFailure& failure) { result.Status = L"incomplete"; result.Issue = failure.Issue; }
             catch (...) { result.Status = L"incomplete"; result.Issue = L"gc_execution_exception"; }
-        }, false, receipts.Catalog, receipts.Files, observer);
-        if (!called) { result.Issue = inventory.Issue.empty() ? L"gc_inventory_unavailable" : inventory.Issue; }
+        };
+        // Inspect peers first and keep each publisher barrier and inventory
+        // pinned through the target's last receipt. Never act on a saved page.
+        const auto inspect = [&](auto& self, size_t index) -> void
+        {
+            if (index == peerRoots.size())
+            {
+                const auto inventory = Inspect(root, deletionPaths, execute, false, receipts.Catalog, receipts.Files,
+                    observer, nullptr, start);
+                if (!called) { result.Issue = inventory.Issue.empty() ? L"gc_inventory_unavailable" : inventory.Issue; }
+                return;
+            }
+            bool accepted = false;
+            Inspect(peerRoots[index], {}, [&](const EvidenceStoreInventory& s, const fs::path& absolute, auto&)
+            {
+                if (s.Status != L"verified" || !s.MembershipComplete || !s.ArtifactInventoryComplete) { return; }
+                std::wstring identity;
+                const auto directory = StoreDirectory(absolute, identity);
+                if (!directory) { return; }
+                const auto& key = policy.GuardedStores[index + 1];
+                if (DirectoryKey(identity) != key) { result.Issue = L"gc_peer_identity_mismatch"; return; }
+                if (!gaps.CloseStore(s) || gaps.Unreadable)
+                    { result.Issue = L"gc_peer_inputs_unresolved"; return; }
+                result.PeerInventories.push_back({key, s.CatalogSha256, s.ArtifactsSha256});
+                accepted = true;
+                self(self, index + 1);
+            }, false, {}, {}, {}, nullptr, start, &gaps);
+            if (!accepted)
+            {
+                result.Status = L"denied";
+                if (result.Issue.empty()) { result.Issue = L"gc_peer_inventory_unavailable"; }
+                result.PeerInventories.clear();
+            }
+        };
+        inspect(inspect, 0);
     }
     catch (...) { result.Status = L"incomplete"; result.Issue = L"gc_inspection_exception"; }
     return result;
 }
 
 EvidenceGcResult CollectEvidenceStore(const std::wstring& root, const std::wstring& policyPath,
-    const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer, const EvidenceStoreReceipts& receipts)
+    const std::wstring& operationId, const std::function<void(const wchar_t*)>& observer,
+    const EvidenceStoreReceipts& receipts, const std::vector<std::wstring>& peerRoots)
 {
-    return EvidenceStoreAccess::Collect(root, policyPath, operationId, observer, receipts);
+    return EvidenceStoreAccess::Collect(root, policyPath, operationId, observer, receipts, peerRoots);
 }
 
 std::wstring EvidenceGcResultJson(const EvidenceGcResult& r)
@@ -2963,7 +3089,8 @@ std::wstring EvidenceGcResultJson(const EvidenceGcResult& r)
     return L"{\"schema\":\"kn.evidence_gc_result.v1\",\"status\":" + mcpjson::Quote(r.Status) + L",\"issue\":" +
         mcpjson::Quote(r.Issue) + L",\"apply\":" + B(r.Apply) + L",\"operation_id\":" + mcpjson::Quote(r.OperationId) +
         L",\"root_identity\":" + mcpjson::Quote(r.RootIdentity) + L",\"policy_sha256\":" + mcpjson::Quote(r.PolicySha256) +
-        L",\"operation_sha256\":" + mcpjson::Quote(r.OperationSha256) + L",\"preflight_catalog_sha256\":" + mcpjson::Quote(r.CatalogSha256) +
+        L",\"operation_sha256\":" + mcpjson::Quote(r.OperationSha256) + GcPeerJson(r.PeerInventories) +
+        L",\"preflight_catalog_sha256\":" + mcpjson::Quote(r.CatalogSha256) +
         L",\"preflight_artifacts_sha256\":" + mcpjson::Quote(r.ArtifactsSha256) + L",\"observed_filetime\":" + N(r.ObservedFileTime) +
         L",\"selected_bytes\":" + N(r.SelectedBytes) + L",\"deleted_this_call\":" + N(r.DeletedThisCall) +
         L",\"deleted_named_bytes_this_call\":" + N(r.DeletedBytesThisCall) + L",\"entries\":" + entries +

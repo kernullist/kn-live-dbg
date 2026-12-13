@@ -605,6 +605,12 @@ collection/<id>/
 
 하나의 파일을 여러 기록이 요구해도 후보 파일 수와 바이트는 저장소별 경로당 한 번만 집계한다. 다른 곳에 일치하는 파일이 있어도 원래 저장소의 누락 상태를 유지한다. 후보 파일 자체의 입력 누락과 보존 상태도 표시한다. 조회는 파일을 복사하거나 정리 정책을 바꾸지 않는다.
 
+현재 main에서는 파일 정리 정책에 [다른 저장소의 입력 보호](COMMAND_REFERENCE.md#protect-inputs-in-other-stores)를 선택할 수 있다. `--guard-stores`로 일반 비교 결과를 지정하면 기존 파일 선택 조건에 대상 저장소와 다른 저장소 1~3곳의 디렉터리 식별값을 순서대로 묶는다. 파일을 정리할 때마다 같은 순서로 `/peer`를 지정한다. 정책 파일에서 경로를 읽어 열지 않는다.
+
+사전 확인과 적용, 재시도 때마다 지정한 저장소를 함께 잠그고 현재 목록을 읽는다. 다른 저장소에서 빠졌거나 선언과 다른 입력을 채울 수 있는 파일이 하나라도 있으면 미처리 묶음 전체를 보존한다. 저장소 식별값이 바뀌거나 다른 저장소의 선언을 읽을 수 없어도 정리를 거부한다. 삭제 의도와 결과에는 당시 검사한 저장소별 목록 해시를 남긴다.
+
+보호 범위는 지정된 저장소와 해석 가능한 직접 참조까지다. 기존 로컬 정책의 범위는 유지한다. 모든 저장소의 자동 탐색과 전체 의존 관계 검증은 남아 있다.
+
 ### 12.4. 관계 그래프의 새 범위
 
 현재 single-bundle `EvidenceGraph`는 유지한다. 그 위에 `TemporalFactStore`와 `JoinPolicyRegistry`를 추가한다. 권장 객체는 process, thread, address space, mapping, code version, driver, device, file, section, callback registration, IRP/request, wait object, policy, evidence다.

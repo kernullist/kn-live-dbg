@@ -11,6 +11,7 @@ struct EvidenceStoreReceipts
 struct EvidenceRetentionOptions
 {
     EvidenceStoreReceipts Receipts;
+    std::vector<std::wstring> PeerRoots;
     bool Apply = false;
     std::wstring OperationId;
 };
@@ -26,6 +27,13 @@ struct EvidenceGcPolicy
     uint64_t MinimumAgeSeconds = 86400;
     uint64_t ByteLimit = 128ull * 1024 * 1024;
     std::vector<EvidenceJournalMember> Members;
+    // v3 pins the target first and then each required peer, never paths.
+    std::vector<std::wstring> GuardedStores;
+};
+
+struct EvidenceGcPeer
+{
+    std::wstring DirectorySha256, CatalogSha256, ArtifactsSha256;
 };
 
 struct EvidenceGcEntry
@@ -44,6 +52,7 @@ struct EvidenceGcResult
     bool Apply = false;
     std::wstring RetiredCollection, RetirementSha256;
     std::vector<EvidenceGcEntry> Entries;
+    std::vector<EvidenceGcPeer> PeerInventories;
 };
 
 std::wstring EvidenceGcPolicyJson(const EvidenceGcPolicy& policy);
@@ -53,7 +62,7 @@ bool ParseEvidenceGcPolicy(const std::wstring& json, EvidenceGcPolicy* policy);
 // under the leases and must not reenter the store. Exceptions stop further work.
 EvidenceGcResult CollectEvidenceStore(const std::wstring& root, const std::wstring& policyPath,
     const std::wstring& operationId = L"", const std::function<void(const wchar_t*)>& observer = {},
-    const EvidenceStoreReceipts& receipts = {});
+    const EvidenceStoreReceipts& receipts = {}, const std::vector<std::wstring>& peerRoots = {});
 std::wstring EvidenceGcResultJson(const EvidenceGcResult& result);
 
 struct EvidenceRetirementResult

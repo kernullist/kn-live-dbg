@@ -560,7 +560,7 @@ int wmain(int argc, wchar_t** argv)
                 if (!std::cout) { return 3; }
                 return result.Status == L"planned" || result.Status == L"retired" ? 0 : 1;
             }
-            const auto result = CollectEvidenceStore(argv[2], argv[3], mode == L"-" ? L"" : mode, observe, options.Receipts);
+            const auto result = CollectEvidenceStore(argv[2], argv[3], mode == L"-" ? L"" : mode, observe, options.Receipts, options.PeerRoots);
             std::cout << mcpjson::WideToUtf8(EvidenceGcResultJson(result)) << std::endl;
             if (!std::cout) { return 3; }
             return result.Status == L"planned" || result.Status == L"completed" ? 0 : 1;

@@ -7207,6 +7207,31 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Peer input protection
+
+On 2026-12-13 the [file policy checks](../tools/test-store-peer-guard.py)
+ran against four disposable local stores. A locally eligible batch
+contained an image reference and an IRP reference with identical bytes.
+After preflight, the first peer acquired a declaration for the image.
+The collector denied the batch and identified only the image file.
+A second peer then required the IRP reference. Both files were protected.
+The extra image copy in the third peer did not release the target copy.
+
+The test also checked a mismatched input using a verified inner payload,
+approval inputs with a wrong schema or size, an unreadable catalog and
+an incomplete journal. Both explicit retired files and the candidates
+selected from a routine retirement receipt respected peer requirements.
+Missing, duplicate, reordered and substituted stores failed closed.
+
+The harness signaled preflight, first intent and first receipt in separate
+processes. At each signal, competing inspections saw all four stores busy.
+After each interruption the test reopened the records and checked named
+file bytes. New peer declarations blocked unfinished work. A later retry
+reused the completed receipt and handled the remaining file once. Changes
+to peer identities or malformed snapshot digests in checksummed records
+were rejected. This covers process interruption and cooperating publishers
+on a local filesystem. Power loss and unlisted stores remain outside the test.
+
 ## Store input gaps
 
 On 2026-12-13 the [input gap checks](../tools/test-store-gaps.py) exercised

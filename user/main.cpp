@@ -23084,7 +23084,7 @@ static void PrintKmonHelp()
     std::wcout << L"  !kmon store <artifact-root> [/scan-receipt token] [/file-receipt token] [/retention] [/artifacts [/limit 1..4096] [/cursor token]] [/json]\n";
     std::wcout << L"  !kmon store <artifact-root> /impact <collection-id> [/scan-receipt token] [/file-receipt token] [/limit 1..4096] [/cursor token] [/json]\n";
     std::wcout << L"  !kmon store <artifact-root> /compare <other-root> [/compare <third-root> [/compare <fourth-root>]] [/gaps] [/limit 1..4096] [/cursor token] [/json]\n";
-    std::wcout << L"  --offline !kmon gc <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json] (offline CLI only)\n";
+    std::wcout << L"  --offline !kmon gc <artifact-root> <policy.json> [/peer <root>]... [/scan-receipt token] [/file-receipt token] [/apply operation-id] [/json] (offline CLI only)\n";
     std::wcout << L"  --offline !kmon retire-collection <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] [/apply] [/json] (offline CLI only)\n";
     std::wcout << L"  !kmon evidence <directory> [/inventory snapshot-directory] [/inventory-cursor token] [/pid N] [/role name] [/limit N] [/cursor token] [/json]\n";
     std::wcout << L"  --offline !kmon evidence <directory> /inventory <snapshot-directory> /closure [/max-bytes N] [/deadline-ms N] [/json]\n";
@@ -23949,11 +23949,12 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
     {
         const bool retire = action == L"retire-collection";
         EvidenceRetentionOptions options;
-        if (args.size() < 4 || args.size() > 11 || args[2].empty() || args[3].empty() ||
+        if (args.size() < 4 || args.size() > (retire ? 11u : 17u) || args[2].empty() || args[3].empty() ||
             (retire && (args[2].front() == L'/' || args[3].front() == L'/')) ||
             !ParseEvidenceRetentionOptions({args.begin() + 4, args.end()}, retire, options))
         {
-            std::wcerr << L"usage: --offline !kmon " << action << L" <artifact-root> <policy.json> [/scan-receipt token] [/file-receipt token] "
+            std::wcerr << L"usage: --offline !kmon " << action << L" <artifact-root> <policy.json> "
+                << (retire ? L"" : L"[/peer <root>]... ") << L"[/scan-receipt token] [/file-receipt token] "
                 << (retire ? L"[/apply]" : L"[/apply operation-id]") << L" [/json]\n";
             return 2;
         }
@@ -23963,7 +23964,7 @@ static int RunKmonOfflineCommand(const std::vector<std::wstring>& args, bool dir
             if (!WriteCapabilityJson(EvidenceRetirementResultJson(result))) { return 3; }
             return result.Status == L"planned" || result.Status == L"retired" ? 0 : 1;
         }
-        const auto result = CollectEvidenceStore(args[2], args[3], options.OperationId, {}, options.Receipts);
+        const auto result = CollectEvidenceStore(args[2], args[3], options.OperationId, {}, options.Receipts, options.PeerRoots);
         if (!WriteCapabilityJson(EvidenceGcResultJson(result))) { return 3; }
         return result.Status == L"planned" || result.Status == L"completed" ? 0 : 1;
     }
