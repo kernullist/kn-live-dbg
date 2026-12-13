@@ -266,6 +266,12 @@ still requires incident-specific evidence.
 [boot window comparison](COMMAND_REFERENCE.md#compare-a-dump-with-the-previous-boot-window)
 and [validation results](VALIDATION.md#saved-boot-window-comparison).
 
+P13 can [compare simultaneous disk requests](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)
+from all recorded issuers during shared waits. The
+[ten saved selections](VALIDATION.md#concurrent-requests-on-the-same-disk)
+distinguish overlap within the selection from requests outside it.
+Measuring device queue and service intervals remains open.
+
 P13 can [compare available memory around hard faults](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)
 of two selected threads. It retains missing observations and counts
 a shared pair of samples once. [Saved trace results](VALIDATION.md#memory-samples-around-hard-faults)

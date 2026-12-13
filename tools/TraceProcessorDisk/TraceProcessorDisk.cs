@@ -55,7 +55,7 @@ internal static class TraceProcessorDisk
             if (packet == 0 || tid == 0 || tid == UInt32.MaxValue) { ++Unassigned; }
             if (!collect)
             {
-                if (tid == target) { keys.Include(packet); }
+                if (target == 0 || tid == target) { keys.Include(packet); }
                 return;
             }
             int first;
@@ -95,13 +95,14 @@ internal static class TraceProcessorDisk
     private static int Run(string[] args)
     {
         if (args.Length == 6 && args[1] == "--file-operations") { return FileOperationContext.Run(args); }
-        uint pid, tid;
+        bool peers = args.Length == 4 && args[1] == "--disk-peers";
+        uint pid = 0, tid = 0;
         long start, stop;
-        if (args.Length != 5 || !UInt32.TryParse(args[1], NumberStyles.None, Culture, out pid) ||
+        if (!peers && (args.Length != 5 || !UInt32.TryParse(args[1], NumberStyles.None, Culture, out pid) ||
             !UInt32.TryParse(args[2], NumberStyles.None, Culture, out tid) ||
-            !Int64.TryParse(args[3], NumberStyles.AllowLeadingSign, Culture, out start) ||
-            !Int64.TryParse(args[4], NumberStyles.AllowLeadingSign, Culture, out stop) || stop <= start ||
-            pid == 0 || pid == UInt32.MaxValue || tid == 0 || tid == UInt32.MaxValue) { return 2; }
+            pid == 0 || pid == UInt32.MaxValue || tid == 0 || tid == UInt32.MaxValue)) { return 2; }
+        if (!Int64.TryParse(args[args.Length - 2], NumberStyles.AllowLeadingSign, Culture, out start) ||
+            !Int64.TryParse(args[args.Length - 1], NumberStyles.AllowLeadingSign, Culture, out stop) || stop <= start) { return 2; }
         string kit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wpt");
         var settings = new TraceProcessorSettings { ToolkitPath = kit, CatalogPath = Path.Combine(kit, "Catalog"),
             AllowLostEvents = false, AllowTimeInversion = false };
@@ -135,7 +136,7 @@ internal static class TraceProcessorDisk
                 for (int i = 0; i < total; ++i)
                 {
                     var r = table[i];
-                    if ((uint?)r.IssuingThread?.Id != tid || (uint?)r.IssuingProcess?.Id != pid) { continue; }
+                    if (!peers && ((uint?)r.IssuingThread?.Id != tid || (uint?)r.IssuingProcess?.Id != pid)) { continue; }
                     var a = r.InitializeTime;
                     var b = r.CompleteTime;
                     if (!a.HasValue || !b.HasValue || a.Context.ClockType != context.ClockType || b.Context.ClockType != context.ClockType)
@@ -164,9 +165,11 @@ internal static class TraceProcessorDisk
             if (first.Total != history.Total || first.Invalid != history.Invalid || first.Unassigned != history.Unassigned) { return 1; }
             string pin;
             using (var sha = SHA256.Create()) { pin = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant(); }
-            Console.WriteLine(new JavaScriptSerializer().Serialize(new { schema = "kn.traceprocessor_disk_requests.v1",
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new {
+                schema = peers ? "kn.traceprocessor_disk_peers.v1" : "kn.traceprocessor_disk_requests.v1",
                 source_sha256 = pin, source_bytes = file.Length, clock, loaded_processing_modules = modules,
-                query_filter = new { pid, tid, start_qpc = start.ToString(Culture), stop_qpc = stop.ToString(Culture) },
+                query_filter = new { pid = peers ? (uint?)null : pid, tid = peers ? (uint?)null : tid,
+                    start_qpc = start.ToString(Culture), stop_qpc = stop.ToString(Culture) },
                 disk_events = history.Total, invalid_events = history.Invalid, unassigned_events = history.Unassigned,
                 activity_rows = total, matched_activities = matches, unplaced_activities = unplaced, matched_events = history.Matches,
                 selected_packets = keys.First.Count, packet_limit_hit = keys.Overflow, row_limit = Limit,

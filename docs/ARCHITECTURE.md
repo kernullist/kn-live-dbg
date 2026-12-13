@@ -3308,6 +3308,48 @@ query budget leaves disk totals null. A missing optional fault
 comparison leaves its own counts null.
 [Command](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows)
 
+### Concurrent requests on the same disk
+
+The optional [comparison](../tools/scheduler_disk_peers.py) starts with
+the [selected requests](#disk-requests-across-shared-scheduler-windows).
+The [disk adapter](../tools/TraceProcessorDisk/TraceProcessorDisk.cs)
+makes one additional query from the first guarded window start to
+the last guarded stop with no PID or TID filter. It returns the complete
+DiskIo event sequence and the SDK activity rows intersecting that range.
+The same 2,048 event and 2,048 row limits apply to this query. The last
+initiation of a packet can lack a completion only if it starts at or
+after the exclusive stop. Its disk event ordinal remains visible.
+
+Every event must agree with the cached native pages. The query checks
+the same ETL bytes, frequency, time origin, record order, logger and
+pointer width. It reconciles each filtered packet history and table row
+with the broader view. Each successive use needs an ordered initiation
+and completion with matching operation and reported issuer. The pair
+must match one SDK row in the range by packet history and both signed
+relative timestamps. The disk number comes from the completion. A
+request outside the selection has no inferred process identity.
+
+The comparison splits each selected fragment at changes in the requests
+on the selected disks. Completions are exclusive. Only requests on
+the same recorded disk number count as peers. Each tick contributes
+to one of four classes across all active disk groups.
+
+| Class | Observation |
+| --- | --- |
+| `no_observed_peer` | Each selected disk has one observed request. |
+| `selected_only` | At least one disk has multiple selected requests. No selected disk has an outside request. |
+| `outside_only` | At least one selected disk has an outside request. Each selected disk has one selected request. |
+| `both` | Both kinds of overlap occur, possibly on different selected disks. |
+
+The sum must equal the original disk union. The sweep admits at most
+65,536 request references before adjacent equal groups are combined.
+A missing completion in scope, ambiguous history or exhausted limit
+withholds the comparison. A measured empty union has zero peer parts
+and no peak. Peak concurrency counts requests in flight on one selected
+disk. The trace cannot establish physical device identity, queue depth,
+service time or a causal wait dependency.
+[Command](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)
+
 ### Process generations in scheduler windows
 
 [Process evidence](../tools/scheduler_processes.py) uses only the

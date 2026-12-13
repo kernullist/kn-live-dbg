@@ -638,6 +638,13 @@ A request in flight during Waiting need not be the object the
 thread awaited. Seek the completion and wakeup relationship before
 attributing a delay.
 
+For [concurrent disk requests](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk),
+check the completion's disk number, the packet history and the original
+record pair for each outside row. Report how much of the selected disk
+union had an outside request and how much had none observed. A missing
+comparison leaves this question open. Seek device queue and service
+observations before attributing a delay to competing I/O.
+
 For [recorded process generations](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows),
 follow the selected window to each actor binding. For a Ready
 interval, also follow its dispatch part to the scheduled thread.

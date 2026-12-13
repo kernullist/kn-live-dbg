@@ -4905,6 +4905,50 @@ output files return 2. Keep the report and receipt private.
 [Evidence rules](ARCHITECTURE.md#disk-requests-across-shared-scheduler-windows)
 · [Validation](VALIDATION.md#disk-requests-across-shared-scheduler-windows)
 
+### Compare concurrent requests on the same disk
+
+Use the [disk request example](#compare-disk-requests-with-shared-wait-windows)
+to set `$reader`, `$readerPin`, `$trace`, `$tracePin`, `$diskAdapter`,
+`$diskPin` and a new private `$folder`. Build the current disk adapter.
+The following point is the completion tick of a write outside the
+selection in the TaskbarLatency recording.
+
+```powershell
+$peerPath = Join-Path $folder 'disk-peers.json'
+$query = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+           '--left', '4556', '7988', '--right', '10784', '8828', '--phases',
+           '--disk-requests', $diskAdapter, $diskPin, '--disk-peers', '--at-qpc', '6024545157410')
+$receipt = python -I -B tools/measure-scheduler-waits.py @query --output $peerPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and disk adapter' }
+$report = Get-Content -LiteralPath $peerPath -Raw | ConvertFrom-Json
+$peers = $report.scheduler_disk_peers
+$peers.totals.peer_class_ticks | Format-List
+$peers.peer_parts[$peers.point.peer_part].same_disk_groups | Format-List
+$peers.peer_requests | Where-Object table_row -eq 63 | Format-List operation, init_record, complete_record
+python -I -B tools/measure-scheduler-waits.py @query --check-report $receipt.report_sha256
+```
+
+The outside request in SDK row 63 stops at this point. Only the selected
+read remains on disk 0. Two distinct outside requests overlapped that
+read for 26,511 of 27,074 guarded ticks. Open `scheduler_disk.native_pages`
+at the recorded ordinals to check the endpoints.
+
+`--disk-peers` requires `--phases` and `--disk-requests ZIP SHA256`.
+It adds one query across all issuers, separate from the per-generation
+`--disk-limit`. The v17 report links `peer_parts` to the original disk
+fragments. Within each disk group, `selected_disk_indices` index
+`scheduler_disk.requests` from zero. Look up `outside_table_rows`
+by the one-based `table_row` in `peer_requests`. The receipt counts
+parts and distinct outside requests with observed overlap.
+
+An older adapter can still answer the earlier disk query. If it rejects
+the extra query, exit 1 preserves the original section and leaves the
+new totals null. Exit 1 also covers partial evidence and replay
+mismatches. Invalid inputs, conflicting record identities and existing
+output paths return 2. Keep both files and receipts private.
+[Accounting rules](ARCHITECTURE.md#concurrent-requests-on-the-same-disk)
+· [Measurements](VALIDATION.md#concurrent-requests-on-the-same-disk)
+
 ### Check process generations in scheduler windows
 
 Add `--process-generations` to `--phases` for a v7 report. The selected

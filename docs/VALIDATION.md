@@ -476,6 +476,44 @@ coverage and left the fault comparison unavailable. These checks
 cover current main. They establish neither persistent file identity
 nor the cause of a wait, and do not cover v0.0.36.
 
+## Concurrent requests on the same disk
+
+On 2026-12-13 KST the Windows x64 development reader and a freshly
+built [disk adapter](../tools/TraceProcessorDisk/TraceProcessorDisk.cs)
+ran the [all-issuer comparison](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)
+on the [ten disk selections](#disk-requests-across-shared-scheduler-windows)
+from TaskbarLatency. The [TDH reader](../tools/etl-hard-fault-oracle.cpp)
+decoded 241 events across 23 packet histories. The
+[regression](../tools/test-scheduler-disk-peers.py) independently
+cut the selected fragments at the other requests' original endpoints.
+Disk event 241 was a write initiation after every query stop. Its
+completion was unobserved.
+
+| Selection | No observed peer (ticks) | Selected peers only | Outside peers only | Distinct outside requests |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 159 | 2,756 | 0 | 0 |
+| 3 | 563 | 0 | 26,511 | 2 |
+| 9 | 80,072 | 0 | 6,530 | 3 |
+
+Selection 5 had no selected request and no peak. The other six
+selections each had a peak of one. Across all ten selections,
+305,997 ticks had no observed peer, 2,756 had only selected peers
+and 33,041 had only outside peers. No tick had both. The sum of
+341,794 ticks matches the selected disk unions. These queries share
+source records and do not represent independent recordings.
+
+In selection 3 the selected read in SDK row 64 overlapped writes
+63 and 65 for 7,064 and 19,447 guarded ticks. At QPC 6024545157410
+the first write completed. The second started 563 ticks later.
+In selection 9 one flush and two writes overlapped the selected
+reads. All observed completions in this recording reported disk 0.
+
+Multiple disk numbers, both peer classes at once, touching intervals,
+signed relative times, truncated histories and reference limits were
+tested separately with controlled inputs. The comparison cannot
+establish queue contention or physical device service time.
+Published v0.0.36 validation is unchanged.
+
 ## Disk requests across shared scheduler windows
 
 On 2026-12-13 KST the Windows x64 development tools ran the

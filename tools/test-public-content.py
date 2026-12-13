@@ -916,6 +916,24 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_same_disk_concurrency(self):
+        rows = (dict(schema="kn.scheduler_wait_overlap.v17"), dict(schema="kn.scheduler_wait_receipt.v17"),
+                dict(schema="kn.traceprocessor_disk_peers.v1"), dict(scheduler_disk_peers={}),
+                dict(peer_filter_qpc=["1", "3"]), dict(peer_requests=[]), dict(later_unpaired_disk_ordinals=[6]),
+                dict(disk_peer_parts=1), dict(peer_parts=[]), dict(selected_disk_index=None), dict(peer_part=0),
+                dict(same_disk_groups=[]), dict(selected_disk_indices=[1], outside_table_rows=[2]),
+                dict(distinct_outside_requests=1), dict(peak_same_disk_requests=3), dict(peer_class_ticks={}),
+                dict(no_observed_peer="0", selected_only="1", outside_only="2", both="3"),
+                dict(supporting_peer_parts=[1]), dict(contrary_peer_parts=[2]),
+                dict(candidate="outside_request_present_throughout_selected_disk_time"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16", "utf-16-be", "utf-16-le"):
+                for text in (json.dumps(row), "entry\n"+json.dumps(dict(body=[row]), indent=2)[:-4]):
+                    with self.subTest(fields=tuple(row), encoding=encoding):
+                        hits = AUDIT.inspect("transcript.txt", text.encode(encoding))
+                        self.assertIn("private-evidence-bundle", {hit["rule"] for hit in hits})
+        self.assertFalse(AUDIT.inspect("example.json", b'{"peer":1,"both":2,"disk_number":0}'))
+
     def test_hard_fault_memory_context(self):
         rows = (dict(schema="kn.scheduler_wait_overlap.v16"), dict(schema="kn.scheduler_wait_receipt.v16"),
                 dict(scheduler_fault_memory={}), dict(fault_memory_ms="400"),

@@ -1056,6 +1056,8 @@ provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 �
 
 [하드 페이지 폴트 전후의 가용 메모리](COMMAND_REFERENCE.md#compare-system-memory-before-and-after-hard-faults)를 비교할 때는 같은 추적의 로거, 시계 기준, 스레드 수명과 원본 레코드를 먼저 대조한다. 폴트 시작 전에 끝난 마지막 표본과 완료 후에 시작된 첫 표본이 각각 지정한 거리 안에 있어야 한다. 경계에 걸친 값과 폴트 내부의 값을 따로 보존한다. 같은 표본 두 개를 공유한 폴트는 한 쌍으로 묶고 중복된 대기 시간은 한 번만 센다. 구간 내 모든 관측값이 기준 미만인 경우와 모두 기준 이상인 경우, 두 값이 섞인 경우를 구분한다. 미관측 구간은 보간하지 않는다. 시스템 전체의 관측값만으로 지속적인 메모리 압력이나 특정 스레드의 대기 원인을 확정하지 않는다. [검증 결과와 한계](VALIDATION.md#memory-samples-around-hard-faults)
 
+두 스레드가 함께 CPU를 배정받지 못한 동안 선택한 디스크 요청과 [같은 디스크 번호의 다른 요청](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)이 겹친 시간을 계산한다. 전체 발행자의 요청 이력을 원본 순번과 시각, 완료 기록의 디스크 번호로 대조한다. 선택한 요청끼리 겹친 시간과 선택 밖 요청이 함께 진행된 시간을 구분하고, 동시에 여러 요청이 있어도 경과 시간은 한 번만 센다. [저장한 추적의 대조 결과](VALIDATION.md#concurrent-requests-on-the-same-disk)로는 장치의 실제 큐 길이나 특정 요청이 지연을 일으켰는지 확정할 수 없다.
+
 ### 17.4. 크래시·메모리 손상·누수 진단
 
 Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/allocation 상태, 이전 관측 변화를 연결한다. crash stack의 마지막 driver를 원인으로 자동 지정하지 않는다. 피해자가 뒤늦게 잘못된 메모리를 사용한 경우와 최초 손상 주체가 다른 경우를 분리한다.

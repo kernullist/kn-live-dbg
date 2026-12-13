@@ -19,14 +19,21 @@ class Unavailable(ValueError):
 
 
 def projection(doc, common, w):
+    a, b = w["start"], w["stop"]
+    return checked_projection(doc, common, a["raw_timestamp"], b["raw_timestamp"],
+                              issuer=(a["header_process_id"], a["header_thread_id"]))
+
+
+def checked_projection(doc, common, start, stop, *, issuer):
     fields(doc, "schema source_sha256 source_bytes clock loaded_processing_modules query_filter disk_events invalid_events "
            "unassigned_events activity_rows matched_activities unplaced_activities matched_events selected_packets packet_limit_hit "
            "row_limit events activities", "disk SDK projection")
-    a, b = w["start"], w["stop"]
-    expected = dict(pid=a["header_process_id"], tid=a["header_thread_id"], start_qpc=a["raw_timestamp"], stop_qpc=b["raw_timestamp"])
-    check(doc["schema"] == "kn.traceprocessor_disk_requests.v1" and doc["source_sha256"] == common["source_sha256"] and
+    pid, tid = issuer if issuer is not None else (None, None)
+    expected = dict(pid=pid, tid=tid, start_qpc=start, stop_qpc=stop)
+    schema = "kn.traceprocessor_disk_peers.v1" if issuer is None else "kn.traceprocessor_disk_requests.v1"
+    check(doc["schema"] == schema and doc["source_sha256"] == common["source_sha256"] and
           uint(doc["source_bytes"]) == common["source_bytes"] and doc["query_filter"] == expected and
-          uint(doc["query_filter"]["pid"]) == expected["pid"] and uint(doc["query_filter"]["tid"]) == expected["tid"],
+          (issuer is None or (uint(doc["query_filter"]["pid"]) == pid and uint(doc["query_filter"]["tid"]) == tid)),
           "disk source or thread filter differs")
     verify_modules(doc["loaded_processing_modules"], ("Disk", "Processes", "Processing"),
                    {"Microsoft.Windows.EventTracing.Cpu.dll", "Microsoft.Windows.EventTracing.Metadata.dll", "System.Memory.dll",
@@ -54,6 +61,8 @@ def projection(doc, common, w):
         raise Unavailable("disk_row_limit")
     if uint(doc["invalid_events"], total) or uint(doc["unassigned_events"], total) or uint(doc["unplaced_activities"], activity_total):
         raise Unavailable("disk_events_unqualified")
+    if issuer is None:
+        check(event_count == total, "incomplete disk history across issuers")
     packets = defaultdict(list)
     last = 0
     for e in doc["events"]:
@@ -181,21 +190,26 @@ def native_endpoints(query, doc, common, tid, pages):
     return selected
 
 
+def matched_request(start, stop, activity, native):
+    a, b = (native[e["disk_ordinal"]] for e in (start, stop))
+    check(a["record_ordinal"] < b["record_ordinal"] and a["cpu_field"] == b["cpu_field"] and
+          uint(b["disk_number"]) == activity["disk"] and (b["transfer_bytes"] is None if b["operation"] == "flush" else
+          uint(b["transfer_bytes"]) == decimal(activity["size_bytes"])), "disk lifetime or completion fields differ")
+    duration = tick(b["raw_timestamp"]) - tick(a["raw_timestamp"])
+    return dict(table_row=activity["table_row"], packet_first_ordinal=start["packet_first_ordinal"], operation=b["operation"],
+                init_record=a["record_ordinal"], complete_record=b["record_ordinal"], init_disk_ordinal=start["disk_ordinal"],
+                complete_disk_ordinal=stop["disk_ordinal"], start_qpc=a["raw_timestamp"], stop_qpc=b["raw_timestamp"],
+                elapsed_ticks=str(duration), reported_response_ticks=str(decimal(b["high_res_response_ticks"])))
+
+
 def bind(w, selected, native):
     bounds = w["thread_evidence"]
     birth, death = (bounds[k]["record_ordinal"] for k in ("before", "after"))
     requests = []
     for start, stop, activity in selected:
-        a, b = (native[e["disk_ordinal"]] for e in (start, stop))
-        check(birth < a["record_ordinal"] < b["record_ordinal"] < death and a["cpu_field"] == b["cpu_field"] and
-              uint(b["disk_number"]) == activity["disk"] and (b["transfer_bytes"] is None if b["operation"] == "flush" else
-              uint(b["transfer_bytes"]) == decimal(activity["size_bytes"])), "disk lifetime or completion fields differ")
-        duration = tick(b["raw_timestamp"]) - tick(a["raw_timestamp"])
-        requests.append(dict(table_row=activity["table_row"], packet_first_ordinal=start["packet_first_ordinal"], operation=b["operation"],
-                             init_record=a["record_ordinal"], complete_record=b["record_ordinal"], init_disk_ordinal=start["disk_ordinal"],
-                             complete_disk_ordinal=stop["disk_ordinal"], start_qpc=a["raw_timestamp"], stop_qpc=b["raw_timestamp"],
-                             elapsed_ticks=str(duration), reported_response_ticks=str(decimal(b["high_res_response_ticks"])),
-                             following_ready_in_wait=None))
+        row = matched_request(start, stop, activity, native)
+        check(birth < row["init_record"] and row["complete_record"] < death, "disk lifetime or completion fields differ")
+        requests.append(dict(row, following_ready_in_wait=None))
     return requests
 
 
