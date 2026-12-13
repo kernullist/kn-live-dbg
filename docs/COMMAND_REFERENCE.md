@@ -4461,6 +4461,56 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Compare disk requests with shared wait windows
+
+Use the original TaskbarLatency ETL and reader from the
+[phase example](#separate-simultaneous-waiting-and-ready-phases).
+Build and select `$diskAdapter` as in the
+[disk activity example](#measure-disk-requests-during-a-thread-activity).
+The following tick is the recorded completion of a left-side read.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'requests.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--hard-faults', '--at-qpc', '6024508056211')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Check the private report and the disk adapter version' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$io = $report.scheduler_disk
+$io.totals.by_side_ticks
+$piece = $io.fragments[$io.point.disk_fragment]
+$request = $io.requests[$piece.disk_indices[0]]
+$request | Select-Object table_row, operation, init_record, complete_record
+$io.totals.actors | Select-Object actor, disk_union_ticks, concurrent_fault_ticks
+python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256
+```
+
+Only the right thread's read remains at this tick. Its SDK row is
+18 and its original event ordinals are 123,911 and 124,059.
+The two threads had reads in flight during 2,915 shared ticks,
+including 2,756 ticks with reads on both sides. Each issuer's disk
+overlap also falls within its hard-fault intervals.
+
+`--disk-requests ZIP SHA256` requires `--phases` and includes
+[`--process-generations`](#check-process-generations-in-scheduler-windows).
+`--disk-limit N` caps SDK queries across both actors at 1 to 32,
+default 8. Add `--hard-faults` to compare the same issuer's recorded
+faults. Without it, fault overlaps and concurrent ticks are null.
+
+The private v8 report keeps all confirmed requests in each query
+range. Only `fragments` count toward shared time. Fragment indexes
+are zero-based. The optional point's `disk_fragment` is null outside
+these fragments. A partial measurement or replay mismatch returns
+1. Invalid arguments, conflicting source identities and existing
+output files return 2. Keep the report and receipt private.
+[Evidence rules](ARCHITECTURE.md#disk-requests-across-shared-scheduler-windows)
+· [Validation](VALIDATION.md#disk-requests-across-shared-scheduler-windows)
+
 ### Check process generations in scheduler windows
 
 Add `--process-generations` to `--phases` for a v7 report. The selected

@@ -104,7 +104,7 @@ def contrast(phases, selected, parts):
     """For each side, compare Waiting with already Ready during that side's recorded faults."""
     results = []
     for side in (0, 1):
-        buckets = {"waiting": [], "ready": [], "transition": []}
+        buckets = {state: [] for state in ("waiting", "ready", "transition")}
         ticks = dict.fromkeys(buckets, 0)
         for i, part in enumerate(parts):
             if not any(selected[j]["actor"] == side for j in part["fault_indices"]):

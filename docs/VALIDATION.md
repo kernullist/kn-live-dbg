@@ -7,6 +7,48 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Disk requests across shared scheduler windows
+
+On 2026-12-13 KST the Windows x64 development tools ran the
+[shared disk query](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows)
+on the [ten scheduler selections](#scheduled-contexts-during-ready-time)
+in one 10 MHz TaskbarLatency ETL. The selections share source records.
+
+The [TDH reader](../tools/etl-hard-fault-oracle.cpp) found 241
+disk events in 23 packet histories. These yielded 17 completed
+reads, 95 writes and 8 flushes. A final write at record 1,091,129
+had no observed completion. It fell outside the selected comparisons.
+The [regression](../tools/test-scheduler-disk.py) checked the two
+native pages and 20 SDK queries, replayed each issuer's scheduler
+records, and cut each window independently at the disk endpoints.
+
+| Selection in the scheduler table | Confirmed requests | Shared ticks with a selected request |
+| --- | ---: | ---: |
+| 1 | 1 | 36,850 |
+| 2 | 3 | 2,915 |
+| 3 | 1 | 27,074 |
+| 4 | 2 | 38,510 |
+| 5 | 0 | 0 |
+| 6 | 1 | 38,340 |
+| 7 | 1 | 36,830 |
+| 8 | 1 | 37,438 |
+| 9 | 4 | 86,602 |
+| 10 | 1 | 37,235 |
+
+All 15 contributing requests were reads. The 18 disk fragments
+totalled 341,794 elapsed ticks across selections. Both issuers had
+reads in flight for 2,756 ticks in selection 2. Counting each issuer
+separately gave 344,550 ticks, all during Waiting and within the same
+issuer's hard-fault intervals. Adding the two durations would count
+the same time twice. The ninth report remained partial because of
+an unresolved CPU owner. Its disk comparison evaluated independently.
+
+The fifth selection had no selected request in the covered windows.
+This result cannot exclude other I/O. The trace cannot determine
+which request caused a wait or how long a device serviced it.
+These results describe current main. They do not establish behavior
+for v0.0.36.
+
 ## Process generations in scheduler windows
 
 On 2026-12-13 KST the Windows x64 development tools replayed the

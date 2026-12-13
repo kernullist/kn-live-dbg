@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+When comparing [disk requests and scheduler waits](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows),
+report both the elapsed union and the issuer's state. Cite the
+original initiation and completion ordinals, thread binding, disk
+table row and phase window. Identify ticks already covered by the
+same issuer's recorded hard faults before comparing explanations.
+A request in flight during Waiting need not be the object the
+thread awaited. Seek the completion and wakeup relationship before
+attributing a delay.
+
 For [recorded process generations](COMMAND_REFERENCE.md#check-process-generations-in-scheduler-windows),
 follow the selected window to each actor binding. For a Ready
 interval, also follow its dispatch part to the scheduled thread.

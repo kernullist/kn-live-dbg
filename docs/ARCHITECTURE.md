@@ -2998,6 +2998,52 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Disk requests across shared scheduler windows
+
+The [disk reader](../tools/scheduler_disk_reader.py) takes the source
+hash, size, log header, raw clock, record and buffer counts, buffer
+comparison and loss markers from both scheduler traversals. Each
+[issuer](#process-generations-in-scheduler-windows) must have a recorded
+thread and process generation. For each contributing thread bracket
+the SDK query spans its first to last shared window, including gaps.
+The filter bounds come from the scheduler. They do not identify
+activity markers in the trace.
+
+The same [disk checks](../tools/etl_disk_waits.py) used for activity
+waits compare native DiskIo events and TraceProcessor histories with
+the SDK Activity table. Each SDK selection must contain the native
+endpoints for that TID and agree on any packet history shared between
+queries. A packet's first ordinal identifies the history within the
+file. Successive uses need separate pairs. A pair needs the same
+operation, issuer, logger and pointer width, positive duration and
+containment in the selected lifetime by QPC and ordinal. Both times
+must match a unique table row. The disk and transfer size are checked
+at completion. No table row or event can be assigned twice.
+
+The [accounting](../tools/scheduler_disk.py) intersects half-open
+intervals from initiation through the tick before completion with
+the guarded windows. A fragment ends whenever the active request set
+or phase changes. The elapsed union counts simultaneous requests once.
+Each issuer also has a union for each state and operation. Different
+operations may overlap. A thread that is Ready during a request
+provides counterevidence to continuous blocking. The phase of the
+other actor can change within a single request.
+
+With hard faults enabled, each comparison links one disk fragment
+and one fault fragment in the same window. Only matching actors and
+thread generations contribute to concurrent ticks. No common file,
+byte range or causal link follows from the timing. The original
+response field is retained separately from elapsed ticks.
+
+Native disk pages are cached once per report, up to 64 pages of
+128 records. SDK selections allow up to 2,048 events and 2,048
+activity rows each. The report limits disk fragment references and
+disk to fault intersections to 65,536 each. A missing issuer bracket,
+ambiguous packet history, missing completion in scope or exhausted
+query budget leaves disk totals null. A missing optional fault
+comparison leaves its own counts null.
+[Command](COMMAND_REFERENCE.md#compare-disk-requests-with-shared-wait-windows)
+
 ### Process generations in scheduler windows
 
 [Process evidence](../tools/scheduler_processes.py) uses only the

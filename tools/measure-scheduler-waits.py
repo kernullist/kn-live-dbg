@@ -34,7 +34,7 @@ def lease(stack, files, path, pin, parents, limit=None):
 
 
 def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *,
-                   dispatch=False, phases=False, lifetimes_only=False):
+                   dispatch=False, phases=False, lifetimes_only=False, disk_source=None):
     spans, queries, omitted = [], [], Counter()
     view = dict(pid=root[0], tid=root[1], lifetimes=None, spans=spans, pages=queries, gaps=[], qpc_hz=None, log_mode=None)
     if phases:
@@ -103,6 +103,10 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
                 log_mode=header["log_header"]["log_mode"],
             )
         check(header == baseline, "ETL changed between scheduler pages")
+        if disk_source is not None:
+            for k in ("source_sha256", "source_bytes", "clock", "log_header", "records_seen", "buffers_processed",
+                      "buffer_comparison", "loss_marker_records"):
+                check(disk_source.setdefault(k, page[k]) == page[k], "scheduler sources differ for disk comparison")
         rows = page["switches"]
         matches = uint(header["interval_source"]["matched_switches"])
         check(
@@ -170,10 +174,17 @@ def main():
                    help="bind --phases and optional --dispatch-activity to recorded thread and process lifetimes")
     p.add_argument("--process-limit", action=Once, type=int,
                    help="maximum extra PID/TID queries with --process-generations and --dispatch-activity (1 to 256, default 64)")
+    p.add_argument("--disk-requests", action=Once, nargs=2, metavar=("DISK_ADAPTER_ZIP", "SHA256"),
+                   help="compare observed disk request lifetimes with --phases, including --process-generations")
+    p.add_argument("--disk-limit", action=Once, type=int,
+                   help="maximum disk SDK queries across selected thread generations (1 to 32, default 8)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.disk_requests:
+        args.process_generations = True
+    check(args.disk_limit is None or (args.disk_requests and 1 <= args.disk_limit <= 32), "invalid disk query limit")
     check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory and not args.hard_faults),
           "phase options require --phases")
     check(args.fault_limit is None or (args.hard_faults and 1 <= args.fault_limit <= 256), "invalid fault limit")
@@ -222,7 +233,7 @@ def main():
             "two distinct selected thread IDs required",
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        runtime = memory = None
+        runtime = memory = disk = disk_source = None
         if args.traceprocessor:
             import etl_traceprocessor
             files.parents(stack, private, parents)
@@ -234,9 +245,15 @@ def main():
             memory_dir.mkdir()
             files.parents(stack, memory_dir, parents)
             memory = etl_traceprocessor.admit(args.memory, memory_dir, files, stack, parents, pool=True)
+        if args.disk_requests:
+            import etl_traceprocessor
+            files.parents(stack, private, parents)
+            disk = etl_traceprocessor.admit(args.disk_requests, private, files, stack, parents, disk=True)
+            disk_source = {}
         etl_pin = args.etl_sha256.lower()
         views = [
-            measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages, phases=args.phases)
+            measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages,
+                           phases=args.phases, disk_source=disk_source)
             for root in roots
         ]
         gaps = sorted({gap for view in views for gap in view["gaps"]})
@@ -299,6 +316,12 @@ def main():
                 processes = scheduler_processes.measure(report, peer, args.process_limit or 64)
                 report.update(schema="kn.scheduler_wait_overlap.v7", scheduler_processes=processes)
                 partial |= processes["status"] == "partial"
+            if args.disk_requests:
+                import scheduler_disk
+                requests = scheduler_disk.measure(report, (exe, image, etl, private, files), disk, disk_source,
+                                                  args.disk_limit or 8)
+                report.update(schema="kn.scheduler_wait_overlap.v8", scheduler_disk=requests)
+                partial |= requests["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -323,6 +346,9 @@ def main():
             if args.process_generations:
                 count = len(processes["generations"]) if processes["totals"] is not None else None
                 receipt.update(schema="kn.scheduler_wait_receipt.v7", observed_process_generations=count)
+            if args.disk_requests:
+                count = len(requests["fragments"]) if requests["totals"] is not None else None
+                receipt.update(schema="kn.scheduler_wait_receipt.v8", disk_fragments=count)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]
