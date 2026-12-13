@@ -7207,6 +7207,43 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Cross-store recovery
+
+On 2026-12-14 the [recovery test](../tools/test-store-recovery.py)
+ran the [documented tool](COMMAND_REFERENCE.md#rehearse-recovery-across-stores)
+with the development x64 Release reader from `158d3d4`. The test counts
+owners, references, names, content and bytes from the original journal
+segments and fixture files. Four stopped stores held three distinct
+closed journals, including a duplicate history. The result contained
+11 segments, 20 journal references, 23 observed files and 24 local
+input links. Pages of two rows reproduced the default result.
+
+A sweep, its slices and the image reference were in different stores.
+The sweep and slice both failed to replay at their original locations.
+After recovery their native stdout hashes and the IRP replay hash
+matched separate invocations on complete fixture inputs. The two
+image files remained outside journal membership. A further run with
+an interrupted sweep reproduced its incomplete result in both Windows
+PowerShell and PowerShell 7.
+
+Two histories under ID 8 passed the path survey but failed recovery.
+The stale source index remained unchanged. A damaged rebuilt head
+failed the second native read. The tests also covered open, retired
+and pending histories, an empty set of journals, changed source
+membership, an interrupted copy, held stores and retries. Output
+redirection to a source file was refused. An EFS source required an
+EFS workspace and the private audit passed after cleanup.
+
+To repeat the four-store test, pass the installed CLI as `--exe`, the
+[Windows journal test binary](../tools/validate-evidence-journal.ps1)
+as `--producer`, an existing scratch directory as `--fixtures`, and
+the run directories from the [IRP binding](../tools/validate-irp-binding.ps1)
+and [image slice](../tools/validate-image-slice.ps1) checks as
+`--irp-fixtures` and `--image-fixtures`. Use Python with assertions
+enabled. These checks cover isolated recovery and the selected
+recordings. They provide no evidence of durable installation,
+arbitrary writer exclusion or survival of a power failure.
+
 ## Shared path requirements
 
 On 2026-12-13 the [path checks](../tools/test-store-paths.py) read the

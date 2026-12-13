@@ -488,6 +488,22 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Review a kn.evidence_store_gaps.v1 report."))
         self.assertFalse(AUDIT.inspect("guide.md", b'Read "catalog_family" and "publication_row" together.'))
 
+    def test_store_recovery(self):
+        self.assertEqual(AUDIT.path_rule(".knstore-recovery-owned/index"), "local-state-directory")
+        fields = ("recovered_collection_id recovered_from_stores recovered_index_entries recovered_catalog_sha256 "
+                  "recovered_artifacts_sha256 recovered_counts recovered_replay_path recovered_file_sha256 "
+                  "recovered_replay_schema recovered_replay_sha256 recovered_journal_member recovery_input_status "
+                  "recovered_journals recovered_replays recovery_copy_bytes recovered_local_links "
+                  "recovered_claim_status recovered_sweep_complete recovered_named_bytes")
+        fragments = [json.dumps(dict(schema="kn.evidence_store_recovery.v1"))[:-1]]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields.split())
+        for fragment in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, encoding=encoding):
+                    results = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read recovered_counts in kn.evidence_store_recovery.v1."))
+
     def test_store_paths(self):
         fragments = ["knp1.262143." + "a" * 64, "saved knp1.1." + "5" * 32,
                      json.dumps(dict(schema="kn.evidence_store_paths.v1"))[:-1]]

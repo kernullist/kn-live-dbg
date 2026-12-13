@@ -134,7 +134,7 @@ def alternatives(values) -> str:
 # Both engines match one lower-case path component. '$' alone also matches before a final newline.
 END_OF_NAME = r"(?![\s\S])"
 PRIVATE_DIRECTORY_NAME = "^" + alternatives(PRIVATE_DIRECTORIES) + END_OF_NAME
-PRIVATE_PARENT = re.compile(PRIVATE_DIRECTORY_NAME + r"|^\.knbench-etl-|^\.knapproval-replay-|^\.kniat-replay-|^\.knquery-replay-")
+PRIVATE_PARENT = re.compile(PRIVATE_DIRECTORY_NAME + r"|^\.knbench-etl-|^\.knapproval-replay-|^\.kniat-replay-|^\.knquery-replay-|^\.knstore-recovery-")
 PRIVATE_FILE_RULES = (
     ("local-state-directory", re.compile(PRIVATE_DIRECTORY_NAME)),
     ("private-operation-journal", re.compile(r"\.knmcpjournal" + END_OF_NAME + r"|\.knmcpjournal\.tmp\.")),
@@ -358,19 +358,26 @@ STORE_PATH_FIELDS = ("store_path_rows", "store_path_totals", "store_path_rows_sh
                      "path_conflicts", "path_conflict_field", "first_requirement", "other_requirement", "requirement_origin",
                      "requirement_value", "store_path_count", "path_declarations", "path_journal_pins", "covered_input_paths",
                      "conflicting_input_paths", "unmet_input_paths", "variant_file_paths", "input_paths_covered")
-STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, "guarded_stores", "gc_peer_inventories")
+STORE_RECOVERY_FIELDS = ("recovered_collection_id", "recovered_from_stores", "recovered_index_entries",
+                         "recovered_catalog_sha256", "recovered_artifacts_sha256", "recovered_counts",
+                         "recovered_replay_path", "recovered_file_sha256", "recovered_replay_schema",
+                         "recovered_replay_sha256", "recovered_journal_member", "recovery_input_status",
+                         "recovered_journals", "recovered_replays", "recovery_copy_bytes", "recovered_local_links",
+                         "recovered_claim_status", "recovered_sweep_complete", "recovered_named_bytes")
+STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, *STORE_RECOVERY_FIELDS,
+                       "guarded_stores", "gc_peer_inventories")
 STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
                         "kn.evidence_gc_policy.v3", "kn.gc_preserve_peer_inputs.v1",
                         "kn.store_catalog_scan.v1", "kn.store_file_scan.v1", "kn.evidence_gc_result.v1", "kn.evidence_retirement_result.v1",
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
                         "kn.evidence_store_gaps.v1", "kn.evidence_store_chains.v1", "kn.evidence_store_paths.v1",
-                        "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
+                        "kn.evidence_store_recovery.v1", "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
-                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains|paths)\.v1"(?=\s*(?:[,}]|$))|\bkn[xghp]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains|paths|recovery)\.v1"(?=\s*(?:[,}]|$))|\bkn[xghp]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'
                                  r'|"(?:' + '|'.join(STORE_REPORT_FIELDS) + r')"\s*:'
                                  r'|\bknc[sr]1\.[0-9]{1,5}\.[0-9a-f]{32,64}|\bknf[sr]1\.[0-9]{1,5}\.[0-9]{1,10}\.[0-9a-f]{32,64}',

@@ -1,0 +1,397 @@
+"""Rebuild and verify stopped evidence stores in disposable private storage on Windows."""
+import argparse
+from collections import Counter, defaultdict
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+from etl_reader_process import WindowsFiles, file_hash
+from owned_module_benchmark import check, encoded, sha
+from retained_corpus import CHUNK
+from saved_etl_comparison import digest, local_path, write_result
+from windows_private_archive import encrypted, held, native_result, replay_directory, verified_protection
+
+
+MAX_BYTES = 8 << 30
+MAX_PATHS = 65536
+MAX_COLLECTIONS = 1024
+MAX_SEGMENTS = 8192
+MAX_REFERENCES = 262144
+MAX_JSON = 2 << 20
+INDEX_KEYS = ("session_sha256", "head_sha256", "committed_segments", "member_references", "unique_paths",
+              "logical_bytes", "unique_content_bytes")
+REPLAYS = {".knirp": ("replay-irp", "kn.irp_replay.v1"),
+           ".knslice": ("replay-image", "kn.image_slice_replay.v1"),
+           ".knsweep": ("replay-image", "kn.image_sweep_replay.v1")}
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    check(len(result) == len(pairs), "duplicate_key")
+    return result
+
+
+def decode(data):
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid_document") from None
+
+
+def number(value, maximum=MAX_BYTES):
+    check(type(value) is str and re.fullmatch(r"(0|[1-9][0-9]{0,19})", value) and int(value) <= maximum,
+          "count_outside_limit")
+    return int(value)
+
+
+def relative(name):
+    # Only use the native inventory's managed namespace. Replay arguments
+    # must match one of those names before they can be used as a path.
+    check(type(name) is str and re.fullmatch(r"(?:[a-z0-9-]+/)?[a-z0-9-]+\.kn[a-z0-9]+", name) and
+          all(not Path(part).is_reserved() for part in name.split("/")), "invalid_artifact_name")
+    return name
+
+
+class Reader:
+    def __init__(self, program):
+        self.program = program
+        self.deadline = time.monotonic() + 1800
+        self.remaining = MAX_BYTES
+
+    def budget(self):
+        left = self.deadline - time.monotonic()
+        check(left > 0, "recovery_deadline")
+        return min(180, left)
+
+    def query(self, *args, partial=False):
+        response = native_result(self.program, *args, timeout=self.budget())
+        self.budget()
+        report = decode(response.stdout)
+        ok = response.returncode == 0
+        check(ok or (partial and response.returncode == 1 and report.get("status") == "partial"),
+              args[0] + "_unavailable")
+        return report
+
+    def paths(self, roots):
+        flags = [item for path in roots[1:] for item in ("/compare", path)]
+        doc = self.query("store", roots[0], *flags, "/paths", "/limit", "1", partial=True)
+        check(doc["schema"] == "kn.evidence_store_paths.v1" and doc["status"] in ("verified", "partial") and
+              len(doc["comparison_sources"]) == len(roots), "path_report_unavailable")
+        totals = doc["store_path_totals"]
+        check(totals["input_paths_covered"] is True, "path_inputs_unresolved")
+        check(totals["variant_file_paths"] == "0", "multiple_file_variants")
+        check(doc["issue"] in ("", "local_input_gaps"), "path_report_unavailable")
+        number(totals["store_path_count"], MAX_PATHS)
+        return doc
+
+    def local_chains(self, restored, workspace):
+        # The comparison reader needs two participants. An empty peer
+        # cannot hide a missing input by supplying an alternative.
+        with replay_directory(workspace, ".knstore-recovery-") as empty:
+            report = self.query("store", restored, "/compare", empty, "/chains", "/limit", "1")
+            check(report["schema"] == "kn.evidence_store_chains.v1" and report["status"] == "verified"
+                  and report["comparison_sources"][1]["artifact_count"] == "0", "restored_chain_failure")
+            chains = report["input_chain_totals"]
+            check(chains["input_chain_via_peers"] == chains["input_chain_blocked"] == "0" and
+                  chains["local_input_links"] == chains["chain_links"], "restored_chain_failure")
+            return number(chains["chain_links"], MAX_REFERENCES)
+
+    def inventory(self, root, source, page_size):
+        # Verify the entire serialized artifact table, including ownership,
+        # without retaining the potentially large arrays of reverse links.
+        header, cursor, rows = None, "", {}
+        table = hashlib.sha256(b"[")
+        while True:
+            more = ("/cursor", cursor) if cursor else ()
+            page = self.query("store", root, "/artifacts", "/limit", str(page_size), *more)
+            check(page["schema"] == "kn.evidence_store_inventory.v1" and page["status"] == "verified" and
+                  page["membership_complete"] is True and page["artifact_inventory_complete"] is True and
+                  page["catalog_complete"] is True and page["artifacts_included"] is True, "incomplete_inventory")
+            total = number(page["artifact_rows_total"], MAX_PATHS)
+            if header is None:
+                if source:
+                    check(source["artifact_count"] == str(total) and
+                          all(page[k] == source[k] for k in ("artifacts_sha256", "catalog_sha256")), "source_changed")
+                check(page["open_collections"] == page["retired_collections"] == page["unresolved_collections"] == "0"
+                      and page["closed_collections"] == page["collections_observed"] == str(len(page["collections"])),
+                      "inactive_or_open_collection")
+                header = page
+            check(all(page[k] == header[k] for k in ("catalog_sha256", "artifacts_sha256", "collections", "artifact_rows_total"))
+                  and page["artifact_row_offset"] == str(len(rows)), "inventory_changed")
+            for record in page.pop("artifacts"):
+                member = record["artifact"]
+                name = relative(member["path"])
+                check(record["verified"] is True and name not in rows and len(rows) < total, "invalid_artifact")
+                if rows:
+                    table.update(b",")
+                table.update(compact(record))
+                rows[name] = member, record["collections"], number(record["journal_references"], MAX_REFERENCES)
+            cursor = page["next_artifact_cursor"]
+            check(page["artifact_rows_remaining"] == str(total - len(rows)) and bool(cursor) == (len(rows) < total),
+                  "invalid_inventory_page")
+            if not cursor:
+                break
+            check(number(page["artifact_row_offset"]) < len(rows), "empty_inventory_page")
+        table.update(b"]")
+        check(table.hexdigest() == header["artifacts_sha256"], "inventory_digest_mismatch")
+        return header, rows
+
+
+def plan(reader, roots, paths, page_size):
+    journals, members = {}, {}
+    for index, (root, source) in enumerate(zip(roots, paths["comparison_sources"])):
+        header, rows = reader.inventory(root, source, page_size)
+        check(sha(compact(header["collections"])) == header["catalog_sha256"], "catalog_digest_mismatch")
+        for entry in header["collections"]:
+            key = entry["id"]
+            check(number(key, (1 << 64) - 1) and entry["status"] == "verified_prefix" and entry["closed"] is True
+                  and entry["pending_files"] == "0" and number(entry["committed_segments"], MAX_SEGMENTS),
+                  "collection_not_final")
+            first, stores = journals.setdefault(key, (entry, []))
+            check(entry == first and index not in stores, "collection_history_conflict")
+            stores.append(index)
+        for name, (member, _, _) in rows.items():
+            check(members.setdefault(name, (member, index))[0] == member, "member_conflict")
+        check(len(journals) <= MAX_COLLECTIONS and len(members) <= MAX_PATHS, "union_outside_limit")
+    check(journals, "no_closed_journal")
+    check(len(members) == number(paths["store_path_totals"]["store_path_count"]), "path_union_mismatch")
+    check(sum(number(row["member_references"]) for row, _ in journals.values()) <= MAX_REFERENCES,
+          "reference_limit")
+    return journals, members
+
+
+class Restore:
+    def __init__(self, reader, files, destination, protection):
+        self.reader, self.files = reader, files
+        self.root = destination
+        self.efs = protection["efs_required"]
+        self.owners = defaultdict(set)
+        self.references = Counter()
+
+    def copy(self, source, name, member=None):
+        # Recreate only the unnamed stream. Never copy indexes, lock state,
+        # cleanup receipts, access policy or unrecognized source files.
+        out = self.root / name
+        with held(self.files, source / name) as original, ExitStack() as stack:
+            size = os.fstat(original.fileno()).st_size
+            check(0 < size <= self.reader.remaining, "copy_budget")
+            if member is not None:
+                check(size == number(member["bytes"]), "source_size_changed")
+            else:
+                check(size <= MAX_JSON, "record_too_large")
+            check(self.efs or not encrypted(self.files, original), "encryption_required")
+            self.reader.remaining -= size
+            directory = self.root
+            for component in out.relative_to(self.root).parts[:-1]:
+                directory /= component
+                directory.mkdir(exist_ok=True)
+                stack.enter_context(self.files.hold(directory, directory=True, share_directory_writes=False))
+            result = hashlib.sha256()
+            with out.open("xb") as output:
+                check(encrypted(self.files, output) == self.efs, "output_encryption")
+                left = size
+                while left:
+                    self.reader.budget()
+                    block = original.read(min(left, CHUNK))
+                    check(block and output.write(block) == len(block), "incomplete_copy")
+                    result.update(block)
+                    left -= len(block)
+            actual = result.hexdigest()
+            if member is not None:
+                check(actual == member["sha256"], "source_hash_changed")
+            with self.files.hold(out) as copied:
+                if member is None:
+                    data = copied.read(size + 1)
+                    check(sha(data) == actual, "journal_copy_mismatch")
+                    return actual, decode(data)
+                check(file_hash(copied) == actual, "member_copy_mismatch")
+
+    def collection(self, source, entry, members, stores):
+        key = entry["id"]
+        folder = Path("collections", key)
+        previous, session = self.copy(source, folder / "session.knsession")
+        check(previous == entry["session_sha256"] and session["payload"]["collection_id"] == key, "session_changed")
+        count = number(entry["committed_segments"])
+        for n in range(1, count + 1):
+            checksum, segment = self.copy(source, folder / "journal-segments" / f"{n:020}.knjseg")
+            payload = segment["payload"]
+            check(payload["collection_id"] == key and payload["sequence"] == str(n)
+                  and payload["previous_sha256"] == previous, "journal_link_mismatch")
+            for member in payload["transaction"]["members"]:
+                name = member["path"]
+                check(name in members and member == members[name][0], "journal_member_mismatch")
+                self.owners[name].add(key)
+                self.references[name] += 1
+            previous = checksum
+        check(previous == entry["head_sha256"], "head_changed")
+        # The recovery reader opens an existing coordinator. Start with
+        # an empty local lock, independent of the original writer's state.
+        with ExitStack() as stack:
+            self.files.parents(stack, self.root / folder, set(), share_directory_writes=False)
+            (self.root / folder / "writer.knjlock").touch(exist_ok=False)
+
+        # Reopen the newly derived index in a second native process. It must
+        # reuse every chunk and the head after checking the original bytes.
+        for created, reused in ((count + 1, 0), (0, count + 1)):
+            doc = self.reader.query("journal", self.root / folder, "/index")
+            check(doc["schema"] == "kn.evidence_journal_recovery.v1" and doc["status"] == "verified_prefix" and
+                  doc["collection_id"] == key and doc["closed"] is True and doc["tail_unknown"] is False and
+                  doc["pending_segment_files"] == "0" and all(doc[k] == entry[k] for k in INDEX_KEYS),
+                  "journal_not_recovered")
+            check(doc["index_status"] == "ready" and (doc["index_created"], doc["index_reused"]) ==
+                  (str(created), str(reused)), "index_not_reproduced")
+        return dict(recovered_collection_id=key, recovered_from_stores=stores, session_sha256=entry["session_sha256"],
+                    head_sha256=previous, recovered_index_entries=count + 1)
+
+    def verify(self, journals, members, page_size):
+        header, rows = self.reader.inventory(self.root, None, page_size)
+        check({c["id"]: c for c in header["collections"]} == {k: v[0] for k, v in journals.items()} and
+              rows.keys() == members.keys(), "restored_membership_mismatch")
+        for name, (member, owners, count) in rows.items():
+            check(member == members[name][0] and sorted(owners) == sorted(self.owners.get(name, ())) and
+                  count == self.references[name], "restored_ownership_mismatch")
+        sizes = {p: number(members[p][0]["bytes"]) for p in self.owners}
+        content = {members[p][0]["sha256"]: size for p, size in sizes.items()}
+        totals = dict(member_references=sum(self.references.values()),
+                      committed_segments=sum(number(entry["committed_segments"]) for entry, _ in journals.values()),
+                      collection_path_references=sum(map(len, self.owners.values())),
+                      logical_reference_bytes=sum(sizes[k] * n for k, n in self.references.items()),
+                      collection_path_bytes=sum(sizes[k] * len(v) for k, v in self.owners.items()),
+                      unique_path_bytes=sum(sizes.values()), unique_content_bytes=sum(content.values()),
+                      unattributed_files=len(rows) - len(sizes), observed_artifact_files=len(rows))
+        check(all(header[k] == str(value) for k, value in totals.items()), "restored_counts_mismatch")
+        totals["recovered_named_bytes"] = sum(number(item["bytes"]) for item, _, _ in rows.values())
+        check(totals["recovered_named_bytes"] == totals["unique_path_bytes"] + number(header["verified_unattributed_bytes"]),
+              "restored_named_bytes_mismatch")
+        check(all(header[k] == "0" for k in ("missing_approval_inputs", "mismatched_approval_inputs",
+                  "missing_image_inputs", "mismatched_image_inputs", "missing_irp_references",
+                  "mismatched_irp_references", "unreadable_approval_catalogs", "unreadable_image_catalogs",
+                  "unreadable_irp_catalogs", "unverified_artifact_files", "unmanaged_entries")), "restored_input_gaps")
+        return dict(recovered_catalog_sha256=header["catalog_sha256"], recovered_artifacts_sha256=header["artifacts_sha256"],
+                    recovered_counts=totals)
+
+    def replay(self, name, members):
+        check(name in members and Path(name).suffix in REPLAYS, "unsupported_replay_selection")
+        command, schema = REPLAYS[Path(name).suffix]
+        member = members[name][0]
+        with held(self.files, self.root / name) as source:
+            check(file_hash(source) == member["sha256"], "replay_member_changed")
+            result = native_result(self.reader.program, command, self.root / name, timeout=self.reader.budget())
+            report = decode(result.stdout)
+            check(result.returncode == 0 and report["schema"] == schema and report["status"] == "replayed" and
+                  report["execution_observed"] is False, "selected_replay_failed")
+            record = dict(recovered_replay_path=name, recovered_file_sha256=member["sha256"],
+                          recovered_replay_schema=schema, recovered_replay_sha256=sha(result.stdout),
+                          recovered_journal_member=name in self.owners,
+                          recovered_claim_status=report["original_claim_replay"]["status"])
+            if command == "replay-irp":
+                check(report["summary_matched"] is True and report["reference_status"] == "verified",
+                      "irp_reference_not_reproduced")
+                record.update(qualified_observation_reproduced=report["qualified_observation_reproduced"])
+            else:
+                check(report["mode"] == "original_policy" and report["proof"] is not None, "image_proof_unavailable")
+                if Path(name).suffix == ".knsweep":
+                    record.update(recovered_sweep_complete=report["proof"]["whole_sweep_complete"])
+            return record
+
+
+def disjoint(roots):
+    # Compare actual ancestor identities as two local spellings can refer to
+    # the same directory even without a reparse point.
+    identities = [root.stat() for root in roots]
+    for i, root in enumerate(roots):
+        for path in (root, *root.parents):
+            info = path.stat()
+            check(not any(i != j and os.path.samestat(info, other) for j, other in enumerate(identities)),
+                  "overlapping_roots")
+
+
+def recover(args):
+    check(os.name == "nt", "windows_required")
+    check(2 <= len(args.store) <= 4 and 1 <= args.page_size <= 4096, "store_or_page_limit")
+    check(len(args.replay) == len(set(args.replay)) <= 128, "replay_selection_limit")
+    program = local_path(args.debugger)
+    workspace = local_path(args.private_workspace)
+    roots = [local_path(value) for value in args.store]
+    files = WindowsFiles()
+    with ExitStack() as stack:
+        binary = stack.enter_context(held(files, program))
+        check(file_hash(binary) == digest(args.debugger_sha256), "debugger_pin_mismatch")
+        directories = set()
+        for folder in [workspace, *roots]:
+            files.parents(stack, folder, directories)
+        disjoint([workspace, *roots])
+        reader = Reader(program)
+        protection = verified_protection(reader.query("privacy", workspace))
+        for root in roots:
+            if (root / "store.knprivacy").exists():
+                source = verified_protection(reader.query("privacy", root))
+                check(protection["efs_required"] or not source["efs_required"], "encryption_required")
+        initial = reader.paths(roots)
+        journals, members = plan(reader, roots, initial, args.page_size)
+        with replay_directory(workspace, ".knstore-recovery-") as temporary:
+            with files.hold(temporary, directory=True):
+                restore = Restore(reader, files, temporary, protection)
+                for name, (entry, index) in members.items():
+                    restore.copy(roots[index], name, entry)
+                receipts = [restore.collection(roots[stores[0]], entry, members, stores)
+                            for _, (entry, stores) in sorted(journals.items())]
+                restored = restore.verify(journals, members, args.page_size)
+                links = reader.local_chains(temporary, workspace)
+                audit = verified_protection(reader.query("privacy", workspace, "/audit"))
+                check(audit["audit_complete"] is True and audit["efs_required"] == protection["efs_required"],
+                      "private_copy_not_verified")
+                replays = [restore.replay(name, members) for name in args.replay]
+                if replays:
+                    check(restore.verify(journals, members, args.page_size) == restored, "restored_store_changed")
+        check(not temporary.exists(), "private_cleanup_incomplete")
+        check(reader.paths(roots) == initial, "source_changed")
+        reader.budget()
+        return dict(status="replayed" if replays else "journals_recovered", debugger_sha256=args.debugger_sha256,
+                    comparison_sources=initial["comparison_sources"], store_path_rows_sha256=initial["store_path_rows_sha256"],
+                    recovery_input_status=initial["status"], recovered_journals=receipts,
+                    recovered_replays=replays, recovery_copy_bytes=MAX_BYTES - reader.remaining,
+                    recovered_local_links=links, **restored)
+
+
+def main(argv):
+    # A file redirection can alias even a nested journal or an old index.
+    # Require a console or pipe for diagnostics as well as the private result.
+    if sys.stdout is None or any(stat.S_ISREG(os.fstat(s.fileno()).st_mode)
+                                 for s in (sys.stdout, sys.stderr) if s is not None):
+        return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--debugger", required=True, help="installed offline KnLiveDbg executable")
+    parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of the executable")
+    parser.add_argument("--private-workspace", required=True, help="separate initialized private root for disposable copies")
+    parser.add_argument("--store", required=True, action="append", help="repeat for two to four stopped local stores")
+    parser.add_argument("--replay", action="append", default=[], help="exact inventory path to a .knirp, .knsweep or .knslice")
+    parser.add_argument("--page-size", type=int, default=4096, help="artifact rows per native query, 1 to 4096")
+    args = parser.parse_args(argv)
+    report = dict(schema="kn.evidence_store_recovery.v1", scope="image_and_irp_collection_namespace",
+                  status="unavailable", deletion_authorized=False,
+                  collector_authenticated=False, power_loss_durability_established=False, execution_observed=False)
+    try:
+        report.update(recover(args))
+    except (OSError, subprocess.TimeoutExpired):
+        report["issue"] = "recovery_io_unavailable"
+    except (KeyError, IndexError, TypeError, AttributeError, RecursionError, OverflowError):
+        report["issue"] = "invalid_recovery_record"
+    except ValueError as exc:
+        report["issue"] = str(exc) if re.fullmatch(r"[a-z_]+", str(exc)) else "invalid_recovery_input"
+    return write_result(encoded(report)) or int(report["status"] == "unavailable")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

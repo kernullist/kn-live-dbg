@@ -995,6 +995,53 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Cross-store recovery
+
+The [offline rehearsal](COMMAND_REFERENCE.md#rehearse-recovery-across-stores)
+uses a pinned executable and the ordered [path survey](#shared-path-requirements)
+to identify sources. The summary covers all paths even with a one-row
+detail page. A partial result is eligible only when the combined files
+cover all inputs and local gaps remain. Every name must have exactly one
+file version. Each paged artifact table must reproduce its native digest
+and match the catalog and artifact digests in the survey.
+
+An active closed journal is identified by its collection ID, session
+hash and terminal segment hash. Identical journals are restored once
+and keep all source positions. Different histories under one ID cannot
+occupy the same collection directory. The recovery reader copies only
+the original sessions, ordered committed segments and observed files
+in the native image and IRP namespace. It checks each hash chain and
+file digest. Loose files stay outside journal membership unless a
+participating journal already names that exact original.
+
+The temporary root inherits protection from the private workspace.
+Fresh coordinator files allow the native reader to open the copies.
+A first native index pass must create every chunk and the head. A
+second process must reuse them all. The restored inventory must agree
+with the union of segments on owners and multiplicities. Logical bytes
+count every reference, collection bytes count each name per collection,
+path bytes count each committed name once and content bytes count each
+committed digest once. `recovered_named_bytes` also includes loose
+files once per name. An empty peer lets the chain reader check that
+everything now resolves locally. The workspace audit and any selected
+native replays run before cleanup.
+
+The reader allows 8 GiB of copied original data, 1,024 collections,
+65,536 observed paths, 262,144 journal references and 8,192 segments
+per collection. The native readers retain their own limits. A shared
+30-minute deadline covers the operation with checks between blocks and
+queries and a 180-second maximum per native process. Cleanup can outlast
+the deadline.
+
+Each native comparison holds its participating publishers together.
+The Python process keeps directory handles and the executable open,
+checks copies against the first survey and repeats that survey after
+cleanup. Separate native calls leave intervals between those barriers.
+The result describes the verified inputs at those checks. It cannot
+certify continuous quiescence, publication authority or crash durability.
+Source readers may create the usual empty coordination marker. No source
+index, retirement policy or deletion receipt is installed in the copy.
+
 ## Shared path requirements
 
 The [path query](COMMAND_REFERENCE.md#check-shared-paths-across-stores)

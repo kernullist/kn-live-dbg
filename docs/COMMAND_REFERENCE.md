@@ -1811,6 +1811,66 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Rehearse recovery across stores
+
+On current `main`, use [rehearse-store-recovery.py](../tools/rehearse-store-recovery.py)
+to check a combined copy of two to four stopped local stores. This is a
+temporary recovery exercise. Keep all originals. Stop publishers and
+cleanup jobs for the entire run.
+
+Set `$exe` to the installed CLI and `$pin` to its independently retained
+lowercase SHA-256. Set `$root` and `$other` to the source directories and
+`$private` to a separate private root initialized with `!kmon init-store`.
+Each directory must be outside the others. Choose a workspace with EFS
+when a source requires it. Use an empty private workspace so that its
+audit covers only the intended material.
+
+Run from the checkout. The first example verifies every closed journal,
+rebuilds its index and reconciles the combined inventory.
+
+```powershell
+python -B tools/rehearse-store-recovery.py --debugger $exe --debugger-sha256 $pin --private-workspace $private --store $root --store $other
+```
+
+To verify a recorded observation as well, set `$member` to an exact
+relative path from `/artifacts`, including the forward slash if present.
+The file and its inputs may be in different stores.
+
+```powershell
+python -B tools/rehearse-store-recovery.py --debugger $exe --debugger-sha256 $pin --private-workspace $private --store $root --store $other --replay $member
+```
+
+Repeat `--store` for additional participants. Repeat `--replay` for up to
+128 distinct IRP captures, image slices or sweeps. The default artifact
+page size is 4,096. Use `--page-size` from 1 through 4,096 to reduce it.
+Use a console or a pipe for both output streams. Direct file redirection
+is refused because a file could also be an original. Keep the
+`kn.evidence_store_recovery.v1` result private.
+
+* Exit 0 with `journals_recovered` confirms the restored journals,
+  indexes, ownership, counts and local input chains. No observation
+  replay was requested.
+* Exit 0 with `replayed` also confirms all selected native replays.
+  Compare each `recovered_replay_sha256` with the SHA-256 of raw
+  redirected native JSON stdout for the same input. Check journal
+  membership, original claim status, sweep completion or IRP qualification
+  separately. A replay can reproduce incomplete evidence.
+* Exit 1 with `unavailable` withholds success records. Resolve the
+  reported issue before retrying from the original stores. Exit 2
+  indicates usage or output failure.
+
+A [path check](#check-shared-paths-across-stores) can succeed while
+two different journal histories use the same collection ID. Review
+both histories on `collection_history_conflict`. This tool also refuses
+variants at one path, open or retired collections, pending segments,
+unresolved inputs and sets with no closed journal. It can fill local
+gaps from peers without changing the source files.
+
+The temporary copy is removed before success. A forced process or
+machine stop may leave a private `.knstore-recovery-*` directory.
+A retry uses a new directory. See [recovery boundaries](ARCHITECTURE.md#cross-store-recovery)
+and [tests](VALIDATION.md#cross-store-recovery).
+
 ### Check shared paths across stores
 
 On current `main`, use `/paths` to check whether a single file at each

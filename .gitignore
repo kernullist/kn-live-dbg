@@ -88,6 +88,7 @@
 *.knquerywork
 .knquery-replay-*/
 .knapproval-replay-*/
+.knstore-recovery-*/
 .kniat-replay-*/
 .kniat-recover-*
 auth.json
