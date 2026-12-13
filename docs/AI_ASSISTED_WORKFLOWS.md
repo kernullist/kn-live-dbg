@@ -573,6 +573,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [critical path changes](COMMAND_REFERENCE.md#compare-changes-along-the-critical-path-of-a-worker-join),
+name the pair or four-run block and give its signed elapsed change.
+Trace `path_sources` to the original slots. Report a leading phase only
+when it beats every alternative for every allowed timing. Include
+opposing changes, ambiguous leads and missing slots. A timer that
+accounts for most of the recorded increase can coincide with a
+descheduled caller. These observations cannot establish the time a
+different implementation would save.
+
 For [paired resumptions](COMMAND_REFERENCE.md#compare-ready-and-resume-order),
 identify both thread episodes. Report ambiguous order and reversals
 alongside the count of distinct final episodes. Use the union for

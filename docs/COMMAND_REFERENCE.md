@@ -6309,6 +6309,43 @@ pause. Register both to use `--timer-residency` on replay. If you
 request [independent table rows](#retain-independent-table-rows-for-a-thread-handoff),
 a block also needs agreement on both worker pairs.
 
+### Compare changes along the critical path of a worker join
+
+Use the saved archive and `$tool`, `$query` and `$out` from
+[the two caller delays](#compare-two-caller-delays-at-a-worker-join).
+Choose a new report name. The replay reads the original ETLs again.
+
+```powershell
+$pathReport = Join-Path $out 'critical-path.json'
+$savedPath = python -I -B $tool @query --critical-path --output $pathReport | ConvertFrom-Json
+if ($LASTEXITCODE -eq 2) { throw 'Critical path replay failed' }
+$study = Get-Content -LiteralPath $pathReport -Raw | ConvertFrom-Json
+$paths = $study.critical_path_changes
+$paths.pair_counts
+$paths.block_counts
+$paths.path_blocks[0].path_comparison.largest_change
+$paths.path_pairs[0].path_comparison.offset_witness
+python -I -B $tool @query --critical-path --check-report $savedPath.report_sha256
+```
+
+The v8 report compares the candidate with the baseline in every pair.
+With two caller pauses it also compares the short-pause change with the
+long-pause change. Without two pauses, read `path_pairs` only. For the
+original ten-event plan, this option includes `--join-path`.
+Register `--observe-timer` before capture to separate the pending timer
+from the rest of the exposed worker interval. If that observation fails,
+the affected comparison stays unavailable. A replay without
+`--critical-path` keeps the earlier report format.
+
+Read `largest_change.supporting` for the phase that changed most in the
+direction of the total, across all allowed timings. A tie can leave this
+list empty. An unchanged total has no direction. Check `max_offset_ns`
+for changes in the opposite direction and `missing_paths` for absent
+evidence. Exit 1 covers partial results and digest mismatches. Exit 2
+covers invalid input and I/O failure. Keep reports and receipts private.
+[Timing rules](ARCHITECTURE.md#changes-along-the-worker-join-path) ·
+[Windows results](VALIDATION.md#critical-path-changes-across-worker-joins)
+
 ### Measure caller time off CPU during a worker timer
 
 In an x64 Developer PowerShell at the repository root, use a new

@@ -99,7 +99,7 @@ def arm_gap(report, row):
     check(row["status"] == "measured" and activity == row["expected_activity_id"]
           and row["session_id"] == truth["session_id"], "caller comparison activity changed")
     source = study.measure(report["plan"], slot, activity, truth, row["process"], page,
-                           row["etl_sha256"], page["source_bytes"])
+                           row["etl_sha256"], page["source_bytes"], join_path=True)
     sdk = row.get("traceprocessor")
     if "traceprocessor" in report:
         pair = report["traceprocessor"]["pairs"][slot["pair"]-1]

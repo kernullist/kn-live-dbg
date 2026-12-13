@@ -216,6 +216,23 @@ class PublicContentTests(unittest.TestCase):
                 clipped = ("trace\n" + json.dumps(row)[:-1]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("cut.txt", clipped)})
 
+    def test_private_handoff_path_comparison(self):
+        rows = (dict(schema="kn.etl_handoff_study.v8"), dict(schema="kn.etl_handoff_study_receipt.v8"),
+                dict(critical_path_changes={}), dict(critical_path_basis="recorded_join_wall_time"),
+                dict(path_phase_order=[]), dict(path_pairs=1), dict(path_blocks=1), dict(path_sources=[]),
+                dict(path_slot=1, coefficient=-1), dict(path_slot=2, path_gap="timer_bounds_unavailable"),
+                dict(missing_paths=[], path_comparison=None), dict(path_change_ns={}), dict(max_offset_ns={}),
+                dict(offset_witness=[]), dict(partition_ticks=["3", "5"]), dict(path_exit_qpc="25"),
+                dict(path_set_qpc="5", path_signal_qpc="15"), dict(phase_leads=[]),
+                dict(tested_phase="timer_pending", against_phase="return_to_stop", lead_ns={}),
+                dict(largest_change=None), dict(largest_by_phase={}), dict(supporting=[], contrary=[], unresolved=[]))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                text = "excerpt\n" + json.dumps({"rows": [row]})[:-2]
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {i["rule"] for i in AUDIT.inspect("copy.log", text.encode(encoding))})
+        self.assertFalse(AUDIT.inspect("other.json", b'{"pair":1,"coefficient":2,"elapsed":17,"supporting":[]}'))
+
     def test_private_handoff_caller_comparison(self):
         rows = (dict(schema="kn.etl_handoff_plan.v5"), dict(schema="kn.etl_handoff_plan_receipt.v5"),
                 dict(schema="kn.etl_handoff_study.v7"), dict(schema="kn.etl_handoff_study_receipt.v7"),

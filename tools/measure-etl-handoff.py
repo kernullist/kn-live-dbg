@@ -258,9 +258,10 @@ def replay(args, output, files, stack, held, directory):
                   "--timer-residency needs a plan with both --observe-scheduling and --observe-timer")
         exe, binary = pinned_image(args.exe, cfg["reader_sha256"], files, stack, held)
         runtime = etl_traceprocessor.admit(args.traceprocessor, directory, files, stack, held) if args.traceprocessor else None
-        rows = [observe(cfg, slot, study.activity_id(acquisition, plan_pin, slot), result, archive, exe, binary, directory, files, args.join_path, runtime)
+        join_path = args.join_path or args.critical_path
+        rows = [observe(cfg, slot, study.activity_id(acquisition, plan_pin, slot), result, archive, exe, binary, directory, files, join_path, runtime)
                 for slot, result in zip(cfg["slots"], outcomes, strict=True)]
-    report = study.summarize(cfg, plan_pin, expected, acquisition, env, rows, args.join_path)
+    report = study.summarize(cfg, plan_pin, expected, acquisition, env, rows, join_path)
     if "long_caller_ms" in cfg:
         report["schema"] = "kn.etl_handoff_study.v7"
     if runtime:
@@ -272,6 +273,9 @@ def replay(args, output, files, stack, held, directory):
     if "long_caller_ms" in cfg:
         import etl_handoff_contrast
         etl_handoff_contrast.summarize(report)
+    if args.critical_path:
+        import etl_handoff_path
+        etl_handoff_path.summarize(report)
     data = encoded(report)
     if output:
         report_pin = publish_new(output, lambda out: out.write(data))
@@ -291,6 +295,11 @@ def replay(args, output, files, stack, held, directory):
     if "caller_contrast" in report:
         contrast = report["caller_contrast"]
         receipt.update(caller_blocks=contrast["planned_blocks"], compared_blocks=contrast["measured_blocks"])
+    if args.critical_path:
+        path = report["critical_path_changes"]
+        receipt["path_pairs"] = path["pair_counts"]["compared"]
+        if path["block_counts"] is not None:
+            receipt["path_blocks"] = path["block_counts"]["compared"]
     if runtime:
         receipt["traceprocessor_status"] = report["traceprocessor"]["status"]
         receipt["traceprocessor_pairs"] = report["traceprocessor"]["measured_pairs"]
@@ -346,6 +355,8 @@ def main():
         acquire.add_argument(flag, required=True)
     verify = sub.add_parser("replay", help="read original ETLs and compute paired differences", allow_abbrev=False)
     verify.add_argument("--join-path", action="store_true", help="also bound the join path for original ten-event recordings")
+    verify.add_argument("--critical-path", action="store_true",
+                        help="compare disjoint phases, competing changes and offsets for each pair and caller block")
     verify.add_argument("--timer-residency", action="store_true",
                         help="bound caller off-CPU time during the join while the worker timer was pending")
     verify.add_argument("--traceprocessor", nargs=2, metavar=("MARKER_ADAPTER_ZIP", "SHA256"),

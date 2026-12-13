@@ -3030,6 +3030,51 @@ block unmeasured. A missing timer observation alone can leave the
 activity comparison intact. Every metric retains its own denominator.
 The exact worker exit instant and outside load remain unobserved.
 
+### Changes along the worker join path
+
+[Critical path replay](COMMAND_REFERENCE.md#compare-changes-along-the-critical-path-of-a-worker-join)
+accounts for the time from activity Start to Stop once. The four
+[join phases](TRACE_IMPORT.md#critical-path-at-a-joined-worker) cover
+arrival, exposed worker time, return from the join and the final marker.
+If the plan includes timer probes, the three
+[timer phases](TRACE_IMPORT.md#timer-signal-on-the-callers-join-path)
+replace the exposed worker interval. The caller pause is already part
+of arrival time. Adding off-CPU time would count some intervals twice.
+
+The [comparison](../tools/etl_handoff_path.py) preserves each slot's
+clock. It bounds timer set, timer signal and worker exit in that order.
+Intervals ending before arrival contribute zero worker time. Between
+successive boundaries each duration is linear in the unknown times.
+For a maximum or minimum, equal times can move together until they
+reach arrival or a range endpoint. This leaves at most seven candidate
+timestamps and 84 ordered triples per arm. The calculation uses exact
+fractions of a nanosecond and optimizes independently across recordings.
+Each arm uses one consistent assignment for all terms in a comparison.
+
+`path_sources` lists the original observation slots and their signed
+coefficients. `elapsed_change_ns` must reproduce the pair or caller
+block change. `path_change_ns` keeps each phase's signed range.
+For `phase_leads`, take the tested phase minus its rival and reverse
+the sign for a decrease in elapsed time. A strictly positive lower
+bound against every rival supports a unique leader. A rival that
+always ties or beats a phase rules that phase out. The other comparisons
+stay unresolved. These tests cannot guarantee that an unresolved
+phase can lead all rivals at once. An unchanged total has no leader.
+
+`max_offset_ns` bounds the sum of changes opposing the net movement.
+At zero net change it counts decreases, which equal increases.
+Maximizing this sum is equivalent to choosing the largest opposing
+sum among all subsets of phases. `offset_witness` records one timing
+assignment attaining it, in each slot's QPC ticks. Use
+`path_phase_order` to read its durations. The witness describes a
+feasible endpoint assignment. Exact signal times remain unknown.
+
+Missing recordings, an unconfirmed requested marker comparison or
+an unavailable requested timer path leave the affected pairs and
+blocks in the denominator. Timing evidence can survive a missing
+scheduler observation. Check the status of each requested analysis
+and the overall report. Equal worker settings measure variation.
+
 ### Resume order after simultaneous Waiting
 
 The [resume comparison](../tools/scheduler_resume.py) starts

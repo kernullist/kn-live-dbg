@@ -19,6 +19,7 @@ import zipfile
 import etl_handoff as study
 import etl_handoff_contrast_checks as contrast_checks
 import etl_handoff_markers as marker_rows
+import etl_handoff_path_checks as path_checks
 import etl_handoff_residency_checks as residency_checks
 import etl_handoff_scheduling as dispatch
 import etl_handoff_scheduling_checks as dispatch_checks
@@ -342,6 +343,7 @@ def archive_controls(args, folder, replay, report):
         outcomes[0].update(retention="not_located", source_bytes=None, source_sha256=None)
 
     limited = repack(folder/"partial.zip", lost)
+    path_checks.replay(limited, folder/"path-missing.json", invoke, pin, WINDOW["private"], "not_located")
     output = folder/"partial.json"
     receipt = invoke([*limited, "--output", output], 1)
     result = json.loads(output.read_bytes())
@@ -368,6 +370,7 @@ def archive_controls(args, folder, replay, report):
             parts["slot-01.etl"] = binary.replace(*descriptors)
             outcomes[0]["source_sha256"] = hashlib.sha256(parts["slot-01.etl"]).hexdigest()
         flags = repack(folder/"absent-timer-signal.zip", absent_timer_signal)
+        path_checks.replay(flags, folder/"path-signal.json", invoke, pin, WINDOW["private"], "timer_bounds_unavailable")
         destination = folder/"absent-timer-signal.json"
         partial = invoke([*flags, "--output", destination], 1)
         changed = json.loads(destination.read_bytes())
@@ -637,6 +640,8 @@ def main():
         assert WINDOW["AUDIT"]["inspect"]("renamed.bin", args.package.read_bytes()[:100])[0]["rule"] == "private-benchmark-package"
         if args.check_controls:
             semantic_controls(report)
+            path_checks.small_clocks()
+            path_checks.replay(replay, folder/"path.json", invoke, pin, WINDOW["private"])
             if "scheduling_summary" in report and "timer_path_summary" in report:
                 residency_checks.controls(report, study.measure)
                 residency_checks.replay(replay, folder, invoke, pin, WINDOW["private"], report)

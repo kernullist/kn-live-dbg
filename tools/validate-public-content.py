@@ -186,6 +186,7 @@ HANDOFF_SCHEMAS = ("kn.owned_etl_handoff.v1", "kn.owned_etl_handoff.v2", "kn.own
                    "kn.etl_handoff_study.v6", "kn.etl_handoff_study_receipt.v6",
                    "kn.etl_handoff_plan.v5", "kn.etl_handoff_plan_receipt.v5",
                    "kn.etl_handoff_study.v7", "kn.etl_handoff_study_receipt.v7",
+                   "kn.etl_handoff_study.v8", "kn.etl_handoff_study_receipt.v8",
                    *(f"kn.etl_handoff_{kind}{receipt}.v{version}" for kind in ("plan", "study")
                      for receipt in ("", "_receipt") for version in (1, 2, 3, 4)))
 ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_receipt.v1", "kn.etl_activity_waits.v2",
@@ -911,6 +912,11 @@ HANDOFF_FIELDS = tuple(frozenset(keys) for keys in (
     ("caller_level", "caller_delay_ms"), ("first_caller", "first_worker"), ("short_worker_pair", "long_worker_pair"),
     ("short_minus_long_ns",), ("exposure_evidence", "exposure_reason"), ("exposure_blocks",),
     ("measured_blocks", "interaction_ns"), ("by_first_caller",), ("by_first_worker",),
+    ("critical_path_changes",), ("critical_path_basis",), ("path_phase_order",), ("path_pairs",), ("path_blocks",),
+    ("path_sources",), ("path_slot",), ("path_gap",), ("missing_paths", "path_comparison"), ("path_change_ns",),
+    ("max_offset_ns",), ("offset_witness",), ("partition_ticks",), ("path_exit_qpc",), ("path_set_qpc", "path_signal_qpc"),
+    ("phase_leads",), ("tested_phase", "against_phase"), ("largest_change",), ("largest_by_phase",),
+    ("supporting", "contrary", "unresolved"),
     ("caller_dispatch_record",), ("timer_arm_records",), ("overlap_support",), ("timer_causality_established",),
     ("last_timeout_record", "first_signal_record"), ("timer_return_record",), ("pending_in_join_ticks",),
     ("off_cpu_while_pending_ticks",), ("off_cpu_outside_pending_ticks",), ("off_cpu_while_pending",),

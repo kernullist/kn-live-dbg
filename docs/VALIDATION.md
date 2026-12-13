@@ -215,6 +215,46 @@ PowerShell 7, with eight separate recordings per shell. These checks
 used private process sessions on current main. They exercised no driver
 or system collection and do not extend published release validation.
 
+## Critical path changes across worker joins
+
+On 2026-12-13 KST the Windows x64 development tools replayed
+[critical path comparisons](COMMAND_REFERENCE.md#compare-changes-along-the-critical-path-of-a-worker-join)
+for 13 registered studies. A separate Windows event reader matched
+3,116 markers in 88 distinct ETLs. The four studies with two caller
+pauses also had 1,434 matching Microsoft TraceProcessor marker headers.
+Each saved report matched a second replay by digest.
+
+Of 44 pairs, 17 had their largest change during the pending timer,
+11 before caller arrival and 10 during the exposed worker interval
+in plans without timer probes. Six pairs had no confirmed leader.
+The 10 four-run blocks reuse pairs from these totals.
+
+In the [100 to 330 ms worker study](#two-caller-delays-at-a-worker-join),
+the pending timer led in all four blocks. All columns below use
+milliseconds. Each block subtracts the long-pause change from the
+short-pause change. The minimum lead compares the pending timer
+with every other phase. The maximum offset accounts for simultaneous
+changes opposing the increase.
+
+| Block | Elapsed change | Pending timer change | Minimum lead | Maximum offset |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | +214.2285 | +179.1489 to +243.4029 | 132.4654 | 30.6255 |
+| 2 | +191.4907 | +158.4767 to +207.9697 | 129.1086 | 22.0135 |
+| 3 | +212.4794 | +171.8634 to +238.4799 | 126.7632 | 30.7286 |
+| 4 | +158.4215 | +117.4072 to +224.8090 | 87.5981 | 97.1597 |
+
+The two blocks with equal worker settings had different results.
+One had no confirmed leader and the other had the largest change
+before caller arrival. The two reversed worker blocks showed net
+decreases. In both, exposed worker time decreased most.
+
+The [clock checks](../tools/etl_handoff_path_checks.py) examined every
+integer timing combination in 100 small examples. In one, adding the
+individual maximum decreases gave three ticks. A single assignment
+allowed at most one tick. These private fixture results measure elapsed
+time. They do not identify the scheduler cause of a change or establish
+a product regression. Published release coverage is unchanged.
+
 ## Resume order after simultaneous Waiting
 
 On 2026-12-13 KST, the Windows x64 development build replayed

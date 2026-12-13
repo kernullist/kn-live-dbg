@@ -266,6 +266,13 @@ still requires incident-specific evidence.
 [boot window comparison](COMMAND_REFERENCE.md#compare-a-dump-with-the-previous-boot-window)
 and [validation results](VALIDATION.md#saved-boot-window-comparison).
 
+P13 can [compare critical path changes](COMMAND_REFERENCE.md#compare-changes-along-the-critical-path-of-a-worker-join)
+in registered worker joins. It tests competing phases across the
+allowed timings and measures how much opposing changes can cancel.
+The [Windows controls](VALIDATION.md#critical-path-changes-across-worker-joins)
+cover both directions and unchanged worker settings. The workload
+and evidence do not establish a product regression.
+
 P13 can [compare simultaneous disk requests](COMMAND_REFERENCE.md#compare-concurrent-requests-on-the-same-disk)
 from all recorded issuers during shared waits. The
 [ten saved selections](VALIDATION.md#concurrent-requests-on-the-same-disk)

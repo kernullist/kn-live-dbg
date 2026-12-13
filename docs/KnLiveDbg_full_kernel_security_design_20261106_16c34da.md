@@ -1060,6 +1060,8 @@ provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 �
 
 [디스크 서비스 시간과 큐 기록 비교](COMMAND_REFERENCE.md#compare-disk-service-estimates-and-queue-counts)는 두 스레드의 공통 대기 구간 밖에서 시작하거나 끝난 요청도 원본에서 확인한다. 요청 시작과 완료 시점의 미완료 요청 수, 먼저 시작한 요청과 나중에 시작한 요청의 완료 순서를 Microsoft의 표와 대조한다. 서비스 시간이 전체 I/O 시간보다 길어도 원래 값을 남긴다. [실측한 추적](VALIDATION.md#disk-service-and-queue-comparison)에서는 모든 소요 시간에 부분 데이터 표시가 있어 장치의 실제 처리 시간이나 큐 지연은 미확정으로 남겼다.
 
+작업 스레드의 종료를 기다리는 실행에서 [전체 소요 시간의 증감에 가장 크게 기여한 구간](COMMAND_REFERENCE.md#compare-changes-along-the-critical-path-of-a-worker-join)을 비교한다. 한 실행의 타이머 설정·신호·작업자 종료 시각은 순서를 지켜야 한다. 허용되는 모든 시각 조합에서 다른 구간보다 변화가 클 때만 한 구간을 고른다. 반대 방향의 변화가 상쇄할 수 있는 최대 시간과 그때의 시각 조합도 보존한다. 관측하지 못한 실행이 있으면 해당 비교를 분모에 남긴다. [Windows 대조 실험](VALIDATION.md#critical-path-changes-across-worker-joins)에서 작업자 타이머 설정을 바꾸지 않아도 소요 시간은 달라졌다. 이 결과로 제품의 성능 회귀나 원인을 확정할 수 없다.
+
 ### 17.4. 크래시·메모리 손상·누수 진단
 
 Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/allocation 상태, 이전 관측 변화를 연결한다. crash stack의 마지막 driver를 원인으로 자동 지정하지 않는다. 피해자가 뒤늦게 잘못된 메모리를 사용한 경우와 최초 손상 주체가 다른 경우를 분리한다.
