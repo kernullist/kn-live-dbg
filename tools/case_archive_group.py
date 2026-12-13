@@ -3,6 +3,7 @@ from collections import Counter
 import hashlib
 import struct
 
+from case_image_inputs import coverage
 from case_image_journal import ImageJournals
 from case_inventory_pack import MAX_HEADER, MAX_PACKAGE, Inventory, frame, read_header, take, unpack
 from owned_module_benchmark import check, sha
@@ -28,7 +29,7 @@ def descriptor(reader_pin, efs, inputs):
 
 
 class Member:
-    """Feed the v1/v2 parser while hashing the exact bytes of one original.
+    """Feed the standalone parser while hashing the exact bytes of one original.
 
     A writer reads from a standalone package. A reader follows the same layout
     in the combined stream, seeking back for payloads first seen in a prior input.
@@ -132,7 +133,7 @@ def combine(reader, header, streams, *, writer=None, selected=None):
                          case_input_image_offset=len(total.images), case_input_image_count=len(child.images),
                          case_input_members=report["case_pack_members"], case_input_named_bytes=child.named_bytes,
                          case_input_objects=len(source.keys),
-                         case_input_object_bytes=sum(locations[k][1] for k in source.keys)))
+                         case_input_object_bytes=sum(locations[k][1] for k in source.keys), **coverage(child.images)))
         memberships.append(source.keys)
         owners.update(source.keys)
         append_input(total, child)

@@ -6623,6 +6623,56 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Case archive acquisition recovery
+
+On 2026-12-14 KST the [Windows acquisition archive test](../tools/test-case-acquisitions.py)
+used the x64 Release reader on current main. A private fixture supplied
+the original capture output, two publications from different operations
+and a single shared reference. A previous native reader replayed the
+original reports before packing and the restored files after the inputs
+were gone.
+
+* Six selections represented four distinct reports. Three selected
+  attempts had claims and three failed. By digest, two had claims and
+  two failed. An open failure and a failure after successful initialization
+  retained their separate outcomes. The packed body matched the first
+  occurrence of each original byte sequence in selection order.
+* Omitting a claim, attaching one to a failure, changing either pin,
+  substituting the other operation and supplying 65 reports all stopped
+  before publication. A packer exited halfway through a real report.
+  Reordering the selections failed without changing the prefix. Retrying
+  with the original inputs reused it.
+* The test combined v1, v2 and v4 packages, checked the compacted bytes
+  and removed the three inputs. A selected EFS restore paused at 193
+  report bytes. A child then exited after the first source journal
+  closed. A truncated ledger stopped the next retry before it wrote
+  another journal. With the ledger restored, the helper reused the
+  checked files, left the first collection unchanged and verified all
+  six journals. An ordinary restore of the entire group also retained
+  one shared reference. Changes to a report, claim, reference or ledger
+  stopped verification and left the changed files in place.
+
+An early retry reported an I/O error that did not recur with tracing.
+The final planned path uses the checked files in place. A separate trial
+of the [interruption fixture](../tools/test-live-image-recipe.py) finished
+one capture before the requested stop. A subsequent isolated run recorded
+both Ctrl-C and Ctrl-Break interruptions. Both reproduced their original
+claims after source removal and retained observation gaps. These trials
+establish the behavior of the supplied records. They do not measure signal
+delivery reliability or all capture attempts on a live machine.
+
+For the original formats, the helper from commit `181115d` and the new
+helper produced identical v1, v2 and v3 files and retry reports on the
+same inputs. Both also verified the same recovered v3 group. A parser
+test admitted four snapshot descriptors and 64 acquisition descriptors
+in a 73,930-byte v4 header. It rejected 15 field changes, truncation
+and a v2 magic prefix. This was a format check only.
+
+The [command examples](COMMAND_REFERENCE.md#keep-acquisition-reports-in-a-case-archive)
+passed on Windows PowerShell 5.1 and PowerShell 7.6. The tests use
+stopped private sources on local Windows storage. They cover process
+interruption, with power loss and storage failure still untested.
+
 ## Combined case archives
 
 On 2026-12-14 KST, the [Windows combination test](../tools/test-case-archive-combine.py)

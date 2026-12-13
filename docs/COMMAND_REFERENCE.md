@@ -1674,7 +1674,8 @@ For each original directory `$cases`, use a completed v1 index directory
 includes only the listed `.kncase` and `.knledger` files. Later additions
 and inventory build checkpoints stay outside the package. To select
 `recipe.knverify` files with or without snapshots, see
-[direct images](#include-direct-images-in-a-case-archive).
+[direct images](#include-direct-images-in-a-case-archive). To keep capture
+attempts, including failures, see [acquisition reports](#keep-acquisition-reports-in-a-case-archive).
 
 Set `$archive` to a new `.kncasepack` directly inside a separate private
 root created by `init-store`. Set `$copy` to a new directory in an existing
@@ -1758,7 +1759,8 @@ difference or a partial observation. A missing reference, incorrect
 physical hash or unreproducible recorded claim stops the operation.
 There is no fallback to current-policy evaluation.
 
-Image packages use `kn.case_inventory_transfer.v2` for completed reports.
+Image packages without acquisition reports use `kn.case_inventory_transfer.v2`
+for completed reports.
 Each `case_pack_images` entry gives the new collection ID, file and
 reference digests, original replay report digest and claim status.
 A bare recipe keeps `not_recorded`. A wrapper requires `reproduced`.
@@ -1775,6 +1777,58 @@ resulting `.kncapture` file. Package verification also checks ledgers,
 shared references and indexes without recreating missing files.
 [Format and limits](ARCHITECTURE.md#direct-images-in-case-packages) ·
 [Recovery tests](VALIDATION.md#direct-images-in-case-archives)
+
+### Keep acquisition reports in a case archive
+
+On current main, prepare `$tool` and `$common` as in the
+[archive setup](#archive-and-restore-case-inventories). Use a fresh archive
+under a separate private root. Stop writers before taking any input.
+Use either the original UTF-8 capture output or the exact `.knsource`
+file. Preserve the original bytes including any final newline.
+
+* For a recorded or interrupted acquisition, pass
+  `--acquisition REPORT SHA256 CASE CLAIM_SHA256`. The case is the
+  direct image directory or its managed `.kncapture` file in
+  `image-captures`. Supply the lowercase SHA-256 of the entire
+  `recipe.knverify` or `.kncapture` file. The tool also checks the
+  reference named in the claim and replays the original operation.
+* For a failed capture, pass just `--acquisition REPORT SHA256`.
+  Initialization can have succeeded even if the capture failed.
+  Attaching a claim to a failure or omitting a published claim stops packing.
+
+For this example, `$report` and `$failed` are the two reports, `$case`
+is the case for the first, and `$reportPin`, `$claimPin` and `$failedPin`
+are independently retained lowercase file digests. Run each command
+separately. Retry packing with `--resume` only for the same inputs.
+Keep the completed `case_pack_sha256` separately as `$packPin` before
+restoring to a new `$copy`.
+
+```powershell
+$attempts = @('--acquisition', $report, $reportPin, $case, $claimPin,
+              '--acquisition', $failed, $failedPin)
+python -B $tool @common pack @attempts
+python -B $tool @common pack @attempts --resume
+python -B $tool @common restore --archive-sha256 $packPin --to $copy
+python -B $tool @common verify --archive-sha256 $packPin --to $copy
+```
+
+The 64 selections per package include direct recipes and acquisitions
+together. You can add snapshots. Collection IDs start at one, first
+for `--recipe` entries and then for `--acquisition` entries in their
+respective orders. Each acquisition produces a new source journal.
+[Planned restore](#restart-a-case-archive-restore) and
+[combined archives](#combine-sealed-case-archives) accept these packages.
+
+A completed transfer containing acquisition reports uses
+`kn.case_inventory_transfer.v4`. Check `case_acquisition_outcomes` for
+the number of recorded, interrupted and failed selections. Compare
+`case_acquisition_distinct_outcomes` to count each report digest once.
+`case_acquisition_claims` counts selected reports with a matching
+publication, including interruptions. Status `ok` describes the transfer
+and any case inventory closure. Check each report's original
+`case_acquisition_status` separately. Unrecorded attempts are unknown.
+[Format](ARCHITECTURE.md#acquisition-reports-in-case-packages) ·
+[Windows tests](VALIDATION.md#case-archive-acquisition-recovery)
 
 ### Restart a case archive restore
 
@@ -1819,7 +1873,7 @@ python -B $tool @common verify --archive-sha256 $packPin --to $copy
   provides no verified progress. Preserve conflicting files for review.
 
 `--copy-bytes` accepts 1 through 8,589,934,592. It caps new case, ledger,
-capture and reference bytes for the call. Compare `case_restore_written_bytes`
+report, capture and reference bytes for the call. Compare `case_restore_written_bytes`
 and `case_restore_reused_bytes` with `case_restore_total_bytes`. Duplicate
 case names occupy separate files. Each shared image reference counts once.
 `case_restore_completed_files` includes newly sealed files and the
@@ -1849,7 +1903,7 @@ python -B $tool @common combine @parts --resume
 ```
 
 Use the second command only to retry with identical inputs in the same
-order. Repeat `--input PACKAGE SHA256` for two to four distinct v1 or v2
+order. Repeat `--input PACKAGE SHA256` for two to four distinct v1, v2 or v4
 files. Identical content in separate files retains both positions. A v3
 combination cannot itself be an input. Compaction leaves the inputs intact.
 Keep their digests and the new `case_pack_sha256` separately.

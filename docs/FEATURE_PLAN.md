@@ -376,7 +376,12 @@ and verifies its ledger, derived indexes and retained original assessment.
 A [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
 can continue from a checked byte prefix, reuse complete journals and verify
 a publication after a lost reply. [Recovery trials](VALIDATION.md#planned-case-archive-restore)
-cover both package formats. [Combining sealed inputs](COMMAND_REFERENCE.md#combine-sealed-case-archives)
+cover the v1 and v2 formats. Current main can also
+[pack acquisition reports](COMMAND_REFERENCE.md#keep-acquisition-reports-in-a-case-archive)
+with their recorded claims or their original failures. The
+[acquisition restore tests](VALIDATION.md#case-archive-acquisition-recovery)
+compare the new ledgers with the supplied reports and a previous reader.
+[Combining sealed inputs](COMMAND_REFERENCE.md#combine-sealed-case-archives)
 adds cross-package sharing, per-input closure and recovery of a selected
 input with its original numbering.
 Other companion records, live publication and retention enforcement on

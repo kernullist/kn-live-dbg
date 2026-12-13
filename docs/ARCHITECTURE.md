@@ -1152,10 +1152,45 @@ coordinators or derived files stop verification before a reader can
 recreate them. A committed journal alone cannot establish that the
 original assessment was reproducible.
 
+### Acquisition reports in case packages
+
+The [packer](COMMAND_REFERENCE.md#keep-acquisition-reports-in-a-case-archive)
+writes `KNCASEP4` only when a report is selected. The standalone layout
+keeps the inventory frames and raises the header limit to 128 KiB for
+the additional receipts. The package still allows four snapshots, 64
+image selections in total, 8 GiB of logical payloads and 9 GiB on disk.
+Packages without acquisitions retain their v1 or v2 encoding.
+
+For each report, the [input reader](../tools/case_image_inputs.py)
+checks the original file hash and length, capture status, initialization
+outcome, open status and original replay digest. A recorded or interrupted
+attempt has a nested direct claim descriptor. The native reader matches
+the operation and result against the original publication. A failed
+attempt carries just the report. The file order is report, optional
+publication and reference. Payloads with identical hashes and sizes
+share storage across selections, including direct recipes.
+
+Each selection becomes a separate collection in the recovered copy.
+The [journal checks](../tools/case_image_journal.py) derive the expected
+members, closure ledger, two segments and indexes independently of the
+native writer. Verification checks those files and the shared reference
+owners before repeating the native replays. Original paths, collection
+IDs, ledger timestamps and live attempt totals cannot be inferred from
+the new journals. The original report and claim bytes survive recovery.
+A planned restore passes the sealed report to the native writer in place.
+The writer resolves the managed claim and reference from that report.
+Interrupting a source commit requires no additional scratch copies.
+
+In a combined package the outer framing stays v3. A completed report
+with acquisitions uses v4, including when the selected input has them.
+Per-input counts are local. The combined distinct count uses the union
+of report hashes. Selecting one input restores its own collection numbers.
+Older helpers that lack v4 support cannot process a group containing it.
+
 ### Planned case archive restore
 
 The [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
-uses the same v1 and v2 packages as one-step restore. Before copying any
+accepts the same v1, v2, v4 and combined packages as one-step restore. Before copying any
 payload, the [planner](../tools/case_inventory_restore.py) initializes a
 private sibling and publishes a small `.kncaseplan` with a fresh stage ID.
 The record binds the archive digest, reader digest, protection policies,
@@ -1191,10 +1226,10 @@ delete, replace or publish an unchecked directory.
 ### Combined case archives
 
 The [combiner](../tools/case_archive_group.py) reads two to four sealed
-v1 or v2 inputs under private file handles. It checks their hashes, reader
+v1, v2 or v4 inputs under private file handles. It checks their hashes, reader
 binding and protection before use and again before publishing. It compares
-an existing prefix on retry and replays each distinct direct image with
-the pinned native reader before sealing. No original source directories
+an existing prefix on retry and replays the distinct direct images and
+acquisition reports with the pinned native reader before sealing. No original source directories
 are needed. Inputs and output must remain under exclusive operator control.
 
 `KNCASEP3` adds a length-prefixed compact header with ordered input hashes,
@@ -1205,7 +1240,7 @@ later reference uses that payload's earlier offset. The reader hashes the
 reconstructed bytes of every original package and checks each length before
 accepting even a single selected input. It never follows a nested v3 group.
 
-The [v3 report](COMMAND_REFERENCE.md#combine-sealed-case-archives) uses
+The [combined report](COMMAND_REFERENCE.md#combine-sealed-case-archives) uses
 zero-based source and image offsets in `case_pack_inputs`. Each offset
 counts preceding entries of that kind. Full recovery numbers the sources
 and image collections consecutively from one. Repeated snapshots and image
@@ -1225,7 +1260,7 @@ input number as well as the digest of the entire combination.
   predict the change in file size or disk allocation.
 
 The 8 GiB named, 9 GiB packaged and 65,536 audit entry limits apply to the
-entire group. Four inputs can describe up to 16 snapshots and 256 direct
+entire group. Four inputs can describe up to 16 snapshots and 256
 image selections within those limits and the native deadlines. Combining
 does not establish physical independence, completeness of live collection
 or permission to discard an input. Restoring recomputes native closure

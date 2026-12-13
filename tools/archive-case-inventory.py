@@ -11,7 +11,7 @@ import uuid
 import case_archive_group as group
 from case_image_inputs import MAX_IMAGES, ImageSources, members
 from case_image_journal import ImageJournals, exact_names
-from case_inventory_pack import (BOM, IMAGE_MAGIC, MAGIC, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries,
+from case_inventory_pack import (BOM, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries, magic_for,
                                  read_file, take)
 from case_inventory_restore import planned_restore
 from etl_reader_process import WindowsFiles, file_hash
@@ -47,11 +47,10 @@ def protected(reader, path, encrypted):
 
 
 def seal(reader, files, stack, args, archive, policy):
-    check(len(args.snapshot) <= 4 and (args.snapshot or args.recipe), "case_source_count")
-    check(len(args.recipe) <= MAX_IMAGES, "case_image_count")
-    selections = [(local_path(folder), digest(pin)) for folder, pin in args.recipe]
+    check(len(args.snapshot) <= 4 and (args.snapshot or args.recipe or args.acquisition), "case_source_count")
+    check(len(args.recipe) + len(args.acquisition) <= MAX_IMAGES, "case_image_count")
     inputs = [(local_path(folder), local_path(index), digest(pin)) for folder, index, pin in args.snapshot]
-    roots = [folder for pair in inputs for folder in pair[:2]] + [folder for folder, _ in selections]
+    roots = [folder for pair in inputs for folder in pair[:2]]
     directories = set()
     for folder in roots:
         files.parents(stack, folder, directories)
@@ -65,21 +64,23 @@ def seal(reader, files, stack, args, archive, policy):
     def header():
         sources = [dict(case_source_snapshot_sha256=pin, case_source_policy_sha256=protected(reader, cases, efs),
                         case_inventory_policy_sha256=protected(reader, index, efs)) for cases, index, pin in inputs]
-        recipes = [dict(**row, case_image_policy_sha256=protected(reader, folder, efs))
-                   for row, (folder, _) in zip(images.records, selections)]
-        return descriptor(args.debugger_sha256, efs, sources, recipes or None)
+        return descriptor(args.debugger_sha256, efs, sources, images.records or None)
 
     def observations():
         return [closure(reader, *triple) for triple in inputs]
 
-    images = ImageSources(reader, files, stack, selections, efs)
+    def image_policy(root):
+        disjoint([archive.parent, root])
+        return protected(reader, root, efs)
+
+    images = ImageSources(reader, files, stack, args.recipe, args.acquisition, efs, image_policy)
     initial = header()
     before = observations()
     image_bytes = sum(size for row in images.records for _, size in members(row))
     check(sum(size for _, size in before) + image_bytes <= MAX_BYTES, "case_byte_limit")
 
     def capture(writer):
-        writer.append(IMAGE_MAGIC if selections else MAGIC)
+        writer.append(magic_for(initial))
         writer.frame(compact(initial))
         captured = Inventory(reader, Capture(files, inputs, writer, efs, images), initial)
         return captured
@@ -321,13 +322,16 @@ def main(argv=None):
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of this reader")
     parser.add_argument("--archive", required=True, help="file ending in .kncasepack under a private store")
     commands = parser.add_subparsers(dest="command", required=True)
-    pack = commands.add_parser("pack", allow_abbrev=False, help="capture pinned snapshots and direct image records")
+    pack = commands.add_parser("pack", allow_abbrev=False, help="capture pinned snapshots, recipes and acquisition reports")
     pack.add_argument("--snapshot", action="append", default=[], nargs=3, metavar=("CASES", "INDEX", "SHA256"),
                       help="up to four completed v1 inventories")
     pack.add_argument("--recipe", action="append", default=[], nargs=2, metavar=("DIRECTORY", "SHA256"),
                       help="up to 64 direct image directories and the physical hash of each recipe.knverify")
+    pack.add_argument("--acquisition", action="append", default=[], nargs="+", metavar="INPUT",
+                      help="REPORT SHA256 plus CASE CLAIM_SHA256 for a recorded or interrupted image. "
+                           "CASE is a directory or managed .kncapture. Up to 64 recipes and reports combined")
     pack.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed pack")
-    combine = commands.add_parser("combine", allow_abbrev=False, help="compact two to four pinned v1 or v2 packages")
+    combine = commands.add_parser("combine", allow_abbrev=False, help="compact two to four pinned v1, v2 or v4 packages")
     combine.add_argument("--input", required=True, action="append", nargs=2, metavar=("PACKAGE", "SHA256"),
                          help="one sealed input in the desired order, repeat for each file")
     combine.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed combination")
@@ -347,8 +351,11 @@ def main(argv=None):
             command.add_argument("--plan-sha256", help="independently retained plan digest, required with --plan")
             command.add_argument("--copy-bytes", type=int, help="limit newly written payload bytes on a planned retry")
     args = parser.parse_args(argv)
-    if args.command == "pack" and not (args.snapshot or args.recipe):
-        parser.error("pack requires --snapshot or --recipe")
+    if args.command == "pack":
+        if not (args.snapshot or args.recipe or args.acquisition):
+            parser.error("pack requires --snapshot, --recipe or --acquisition")
+        if any(len(row) not in (2, 4) for row in args.acquisition):
+            parser.error("--acquisition needs REPORT SHA256 [CASE CLAIM_SHA256]")
     if args.command == "restore":
         if (args.plan is None) != (args.plan_sha256 is None):
             parser.error("restore needs both --plan and --plan-sha256 for a planned copy")

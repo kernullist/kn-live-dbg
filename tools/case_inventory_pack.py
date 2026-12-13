@@ -16,6 +16,8 @@ from windows_private_archive import encrypted, verify_single_stream
 
 MAGIC = b"KNCASEP1"
 IMAGE_MAGIC = b"KNCASEP2"
+ACQUISITION_MAGIC = b"KNCASEP4"
+MAX_ACQUISITION_HEADER = 128 << 10
 MAX_PACKAGE = 9 << 30
 MAX_HEADER = 64 << 10
 MAX_CHUNK = 256 << 10
@@ -292,11 +294,12 @@ class Inventory:
         self.images = header.get("case_pack_images", [])
         self.locations = {}
         self.named_bytes = self.merged.bytes
-        # Image object hashes and lengths are in the v2 header. Store the first
-        # occurrence in selection order, retaining all logical memberships.
-        recipes = {}
+        # Store the first occurrence only. A reused object must still have
+        # the right role and match every row that cites it.
+        facts, reports = {}, {}
         for record in self.images:
-            for index, (key, size) in enumerate(images.members(record)):
+            claim = images.claim_record(record)
+            for key, size in images.members(record):
                 reader.budget()
                 self.named_bytes += size
                 check(self.named_bytes <= MAX_BYTES, "case_byte_limit")
@@ -304,26 +307,36 @@ class Inventory:
                     offset, data = source.image(key, size)
                     self.locations[key] = offset, size
                     self.unique_bytes += size
-                    if index == 0:
-                        recipes[key] = images.facts(data)
+                    if key == record.get("case_acquisition_sha256"):
+                        reports[key] = images.report_facts(decode(data))
+                    elif claim and key == claim["case_image_file_sha256"]:
+                        facts[key] = images.facts(data)
                     del data
                 check(self.locations[key][1] == size, "case_image_size_mismatch")
-                if index == 0:
-                    check(key in recipes and all(record[k] == v for k, v in recipes[key].items()),
-                          "case_image_binding_changed")
+            if images.is_acquisition(record):
+                observed, identifiers = reports[record["case_acquisition_sha256"]]
+                check(all(record[k] == v for k, v in observed.items()), "case_acquisition_changed")
+                images.check_pair(identifiers, claim)
+            if claim:
+                observed = facts.get(claim["case_image_file_sha256"])
+                check(observed and all(claim.get(k) == v for k, v in observed.items()), "case_image_binding_changed")
         self.unique_files = len(objects) + len(self.locations)
 
     def report(self):
         merged = self.merged.assessment() if self.origins else None
         complete = merged is None or (merged["publication_closure_known"] and all(
             origin["case_source_closure"]["publication_closure_known"] for origin in self.origins))
+        count = len(self.copies) + sum(len(images.members(row)) for row in self.images)
         result = dict(status="ok" if complete else "partial_inventory", case_pack_sources=self.origins,
-                      case_merged_closure=merged, case_pack_members=len(self.copies) + 2 * len(self.images),
+                      case_merged_closure=merged, case_pack_members=count,
                       case_pack_objects=self.unique_files, case_pack_object_bytes=self.unique_bytes,
                       case_pack_named_bytes=self.named_bytes)
         if self.images:
             result.update(schema="kn.case_inventory_transfer.v2", case_pack_images=self.images)
         result.update(self.context)
+        coverage = images.coverage(self.images)
+        if coverage:
+            result.update(schema="kn.case_inventory_transfer.v4", **coverage)
         return result
 
 
@@ -346,19 +359,29 @@ def descriptor(reader_pin, efs, records, selections=None):
         check(type(selections) is list and 1 <= len(selections) <= images.MAX_IMAGES, "case_image_count")
         rows = [images.descriptor(row, i) for i, row in enumerate(selections, 1)]
         result.update(schema="kn.case_inventory_pack.v2", case_pack_images=rows)
-        check(len(compact(result)) <= MAX_HEADER, "case_header_size")
+        if any(map(images.is_acquisition, rows)):
+            result.update(schema="kn.case_inventory_pack.v4")
+            check(len(compact(result)) <= MAX_ACQUISITION_HEADER, "case_header_size")
+        else:
+            check(len(compact(result)) <= MAX_HEADER, "case_header_size")
     return result
+
+
+def magic_for(header):
+    if "case_pack_images" not in header:
+        return MAGIC
+    return ACQUISITION_MAGIC if header["schema"] == "kn.case_inventory_pack.v4" else IMAGE_MAGIC
 
 
 def read_header(stream, reader_pin, efs):
     magic = take(stream, len(MAGIC))
-    check(magic in (MAGIC, IMAGE_MAGIC), "invalid_case_archive")
-    raw = frame(stream, MAX_HEADER)
+    check(magic in (MAGIC, IMAGE_MAGIC, ACQUISITION_MAGIC), "invalid_case_archive")
+    raw = frame(stream, MAX_ACQUISITION_HEADER if magic == ACQUISITION_MAGIC else MAX_HEADER)
     document = decode(raw)
     check(magic == MAGIC or document.get("case_pack_images"), "missing_case_images")
     header = descriptor(reader_pin, efs, document["case_pack_sources"],
-                        document["case_pack_images"] if magic == IMAGE_MAGIC else None)
-    check(raw == compact(header), "case_header_changed")
+                        document["case_pack_images"] if magic != MAGIC else None)
+    check(magic == magic_for(header) and raw == compact(header), "case_header_changed")
     return magic, raw, header
 
 

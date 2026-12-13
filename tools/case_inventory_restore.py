@@ -101,7 +101,7 @@ def payloads(inventory, journals):
     # reference is written only once even when selected many times.
     result = {"cases/" + p: (raw, size, offset) for p, (_, size, raw, offset) in inventory.copies.items()}
     for path, (key, length) in journals.files.items():
-        if path.endswith((".kncapture", ".knblob")):
+        if path.endswith((".kncapture", ".knblob", ".knsource")):
             offset, size = inventory.locations[key]
             check(size == length, "case_image_size_mismatch")
             result[path] = key, size, offset
