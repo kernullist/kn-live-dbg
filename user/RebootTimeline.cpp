@@ -1,4 +1,5 @@
 #include "RebootEvent.h"
+#include "WheaEvent.h"
 #include "McpJson.h"
 #include <string_view>
 
@@ -197,7 +198,8 @@ RebootBootAssessment CompareRebootBootWindow(const RebootClockHistory& history, 
     { status = L"boot_marker_order_conflict"; }
 
     const wchar_t* position = L"unresolved";
-    if (std::wstring_view(status) == L"boot_window_observed" && event.dumpQualified && timeline.dumpSecond)
+    result.observed = std::wstring_view(status) == L"boot_window_observed";
+    if (result.observed && event.dumpQualified && timeline.dumpSecond)
     {
         const auto lower = static_cast<int64_t>(*previous->typedTime), upper = static_cast<int64_t>(*receiving->typedTime);
         const auto& second = *timeline.dumpSecond;
@@ -219,5 +221,89 @@ RebootBootAssessment CompareRebootBootWindow(const RebootClockHistory& history, 
         L",\"receiving_clock_changes\":" + (receiving ? receivingClock.Json() : L"null") +
         L",\"dump_position\":" + Quote(position) + L",\"previous_start_in_estimated_boot\":" + Agreement(result.previousStartInEstimate) +
         L",\"same_host_boot_verified\":false}";
+    return result;
+}
+
+// Record sequence and publication time answer separate questions. In particular,
+// an error reported during startup can describe hardware state from an earlier boot.
+WheaBootAssessment CompareWheaBootWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
+    const RebootBootAssessment& boots, const RebootEventComparison& restart,
+    const WheaArchive& row, const WheaEventComparison& comparison)
+{
+    WheaBootAssessment result;
+    const wchar_t* sequence = L"unresolved";
+    const wchar_t* timestamp = L"unresolved";
+    const wchar_t* order = L"unresolved";
+    std::optional<bool> previousById, previousByTime;
+    std::wstring delta = L"null";
+    const auto assess = [&]() -> const wchar_t* {
+        if (row.failure || !comparison.archived || !comparison.eventAvailable) { return L"whea_event_unavailable"; }
+        if (row.digest.empty() || row.digest != restart.logDigest || !row.bytes || row.bytes != restart.logBytes)
+        { return L"archive_identity_conflict"; }
+        // Only a strictly increasing, drained set containing every requested ID
+        // proves that the separately selected record has the anchor's System label.
+        if (!history.complete || !RebootClockHistory::ValidWindow(history.first, history.last) ||
+            history.last != restart.recordId || history.recordsRead != history.last - history.first + 1 ||
+            history.scopedRecords != history.recordsRead || history.unclassified ||
+            row.recordId < history.first || row.recordId >= history.last)
+        { return L"saved_window_incomplete"; }
+        if (!boots.observed || !history.boots || !history.boots->previousStart || !history.boots->receivingStart)
+        { return L"boot_window_unavailable"; }
+        const auto& prior = *history.boots->previousStart;
+        const auto& receiving = *history.boots->receivingStart;
+        if (!prior.Qualified() || !receiving.Qualified() || !restart.typedFileTime || !*restart.typedFileTime ||
+            restart.typedFileTime != restart.xmlFileTime || *restart.typedFileTime > INT64_MAX ||
+            prior.recordId < history.first || prior.recordId >= receiving.recordId || receiving.recordId >= history.last ||
+            *prior.typedTime >= *receiving.typedTime || *receiving.typedTime > *restart.typedFileTime)
+        { return L"boot_window_unavailable"; }
+        if (row.recordId <= prior.recordId || row.recordId == receiving.recordId)
+        { return L"whea_record_outside_boot_pair"; }
+        previousById = row.recordId < receiving.recordId;
+        sequence = *previousById ? L"previous" : L"receiving";
+        if (!row.fileTime || row.fileTime > INT64_MAX) { return L"whea_timestamp_unavailable"; }
+        if (row.fileTime < *prior.typedTime || row.fileTime > *restart.typedFileTime)
+        {
+            timestamp = row.fileTime < *prior.typedTime ? L"before_previous_start" : L"after_restart_record";
+            return L"whea_timestamp_outside_boot_pair";
+        }
+        previousByTime = row.fileTime < *receiving.typedTime;
+        timestamp = *previousByTime ? L"previous" : L"receiving";
+        if (previousById != previousByTime) { return L"whea_sequence_time_conflict"; }
+        if (history.boots->lastShutdown > prior.recordId) { return L"shutdown_marker_observed"; }
+        if (!comparison.samePayload) { return L"dump_record_unavailable"; }
+        if (!*comparison.samePayload) { return L"whea_payload_conflict"; }
+        if (!restart.sameStop) { return L"restart_tuple_unavailable"; }
+        if (!*restart.sameStop) { return L"restart_tuple_conflict"; }
+        if (!boots.insidePrevious || !timeline.dumpSecond) { return L"dump_placement_unresolved"; }
+        if (!*boots.insidePrevious) { return L"dump_outside_previous_window"; }
+        if (!boots.previousStartInEstimate) { return L"dump_uptime_unavailable"; }
+        if (!*boots.previousStartInEstimate) { return L"dump_uptime_conflict"; }
+        const auto& interval = *timeline.dumpSecond;
+        if (interval.first <= 0 || interval.first > interval.last ||
+            interval.first < static_cast<int64_t>(*prior.typedTime) ||
+            interval.last >= static_cast<int64_t>(*receiving.typedTime)) { return L"dump_placement_unresolved"; }
+        const auto when = static_cast<int64_t>(row.fileTime);
+        order = when < interval.first ? L"before_dump_second" :
+            when > interval.last ? L"after_dump_second" : L"within_dump_second";
+        delta = Bounds(when - interval.last, when - interval.first);
+        result.complete = true;
+        return L"compared";
+    };
+    const auto status = assess();
+    const bool placed = previousById && previousByTime && previousById == previousByTime;
+    const bool prior = placed && *previousById;
+    result.report = L"{\"schema\":\"kn.whea_boot_window.v1\",\"status\":" + Quote(status) +
+        L",\"whea_record_window\":" + Quote(sequence) + L",\"whea_timestamp_window\":" + Quote(timestamp) +
+        L",\"whea_publication_order\":" + Quote(order) + L",\"whea_minus_dump_100ns\":" + delta +
+        L",\"fault_occurrence_time_verified\":false,\"same_host_boot_verified\":false}";
+    const std::wstring evidence = L"[\"/whea_event/whea_archive/log_sha256\",\"/whea_event/event\","
+        L"\"/reboot_event/event\",\"/clock_history/saved_window_complete\",\"/boot_window/previous_start\","
+        L"\"/boot_window/receiving_start\",\"/whea_window/whea_record_window\",\"/whea_window/whea_timestamp_window\"]";
+    result.hypothesis = L"{\"candidate\":\"whea_publication_between_saved_starts\",\"state\":" +
+        Quote(!placed ? L"unresolved" : prior ? L"between_saved_starts" : L"during_receiving_startup") +
+        L",\"support\":" + (prior ? evidence : L"[]") + L",\"contrary\":" + (placed && !prior ? evidence : L"[]") +
+        L",\"missing\":" + (placed ? L"[]" : L"[\"/whea_window/status\"]") +
+        L",\"next\":" + Quote(placed ? L"verify_error_occurrence_and_dump_origin_separately" :
+            L"inspect_archive_coverage_and_clock_changes") + L"}";
     return result;
 }

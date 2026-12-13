@@ -354,6 +354,13 @@ open if either record is unavailable. Check host and boot evidence before
 linking the event to a restart. Keep the archive, dump and private report
 off external services.
 
+For a [joint comparison](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers),
+say which boot interval each of the record ID and publication time
+indicates. If the two disagree, keep both observations in the report.
+Quote the bounds only when available. A publication during the next
+startup may describe an earlier error. Leave the fault time and the
+cause open even when the dump bytes match.
+
 ## Compare two stacks from one dump
 
 When using [the exception-context report](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context),

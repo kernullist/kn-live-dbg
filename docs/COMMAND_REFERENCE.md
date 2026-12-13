@@ -7088,6 +7088,55 @@ Windows rendering of the selected record. Keep both inputs and all reports
 private. [How the two views are checked](ARCHITECTURE.md#reading-a-whea-record-from-an-archive)
 and [test limits](VALIDATION.md#whea-comparison-from-a-saved-system-log).
 
+### Place a WHEA event between saved boot markers
+
+To check when Windows recorded the error, select a WHEA-Logger event
+and a later Kernel-Power 41 from **one saved System log**. Choose an
+inclusive range of at most 8,192 System record IDs ending at Event 41.
+Include the last two Kernel-General 12 starts and every intervening
+record. The WHEA ID must be in that range and strictly before Event 41.
+
+The example uses [seven synthetic records](../tools/whea_archive_fixture.py).
+Replace all three decimal IDs with values from your export. Use
+`--whea` without `--event-log` or `--event-xml`.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$log = Get-Item -LiteralPath '.\System.evtx'
+$dumpPin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$logPin = (Get-FileHash -LiteralPath $log.FullName -Algorithm SHA256).Hash
+$first = '214524'
+$whea = '214527'
+$restart = '214530'
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $dumpPin --whea --reboot-log $log.FullName --log-sha256 $logPin --record-id $restart --compare-time --clock-history-from $first --boot-window --whea-record-id $whea
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Check the arguments and output destination.' }
+$report = $json | ConvertFrom-Json
+$report.status
+$report.whea_window | Format-List status, whea_record_window, whea_timestamp_window, whea_publication_order
+$report.whea_window.whea_minus_dump_100ns
+```
+
+In `kn.crash_diagnosis.v10`, read `whea_window` alongside `whea_event`,
+`reboot_event`, `clock_history` and `boot_window`. Inspect the top-level
+status first if the dump could not be opened or its digest failed.
+
+| Window result | Interpretation |
+| --- | --- |
+| Both fields say `previous` | The record number and timestamp place publication between the two saved starts. |
+| Both say `receiving` | Windows recorded the event during the next startup, through the selected Event 41. Try record 214529 in the example. |
+| `whea_sequence_time_conflict` | The record number and timestamp place publication in different intervals. |
+| `compared` | The dump comparison completed. A positive minimum puts publication after the dump second. A negative maximum puts it before. A range spanning zero leaves order within that second unknown. |
+
+Exit 0 means the comparison completed for either interval. Exit 1
+covers missing or conflicting evidence, including a gap in the requested
+range, an unqualified clock, different error bytes or a mismatched stop
+tuple. The time difference remains null in those cases. Keep the
+report private. Publication time alone cannot date the hardware fault
+or identify a failing component.
+[Comparison rules](ARCHITECTURE.md#whea-publication-and-saved-boot-markers)
+and [test results](VALIDATION.md#whea-publication-across-a-saved-restart).
+
 ### Compare a reboot event with a saved dump
 
 Add `--reboot-log`, the archive's SHA-256 and an explicit record ID to

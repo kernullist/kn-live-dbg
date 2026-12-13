@@ -910,14 +910,26 @@ WerArchive ReadWerArchive(const std::wstring& name, const std::wstring& pin, Wer
 }
 
 RebootEventComparison CompareSavedRebootEvent(const std::wstring& name, const std::wstring& pin,
-    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime, RebootClockHistory* history)
+    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime, RebootClockHistory* history, WheaArchive* whea)
 {
     RebootEventComparison result;
     result.recordId = recordId;
     result.dumpQualified = qualifiedDumpStop != nullptr;
     etl_profile::SavedEtlInput archive;
-    if (auto failure = OpenEventArchive(archive, name, pin, result.logDigest, result.logBytes,
-        history ? &result.win32Error : nullptr)) { result.status = failure; return result; }
+    const auto failure = OpenEventArchive(archive, name, pin, result.logDigest, result.logBytes,
+        history ? &result.win32Error : nullptr);
+    const auto hardwareId = whea ? whea->recordId : 0;
+    if (whea)
+    {
+        // Both lookups and the ordered history scan use the same lease and final revalidation.
+        *whea = WheaArchive{};
+        whea->recordId = hardwareId;
+        whea->digest = result.logDigest;
+        whea->bytes = result.logBytes;
+        whea->error = result.win32Error;
+        whea->failure = failure ? failure : ReadWheaRecord(archive.PinnedVolumePath(), *whea);
+    }
+    if (failure) { result.status = failure; return result; }
     ReadRecord(archive.PinnedVolumePath(), result, readTime, history);
     if (!archive.Revalidated())
     {
@@ -925,6 +937,12 @@ RebootEventComparison CompareSavedRebootEvent(const std::wstring& name, const st
         changed.recordId = recordId;
         changed.dumpQualified = result.dumpQualified;
         changed.status = L"event_source_changed_or_unreadable";
+        if (whea)
+        {
+            *whea = WheaArchive{};
+            whea->recordId = hardwareId;
+            whea->failure = changed.status;
+        }
         if (history)
         {
             const bool readBoots = history->boots.has_value();

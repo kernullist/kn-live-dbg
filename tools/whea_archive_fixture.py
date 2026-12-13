@@ -1,4 +1,4 @@
-"""One synthetic System event for the WHEA archive test. There is no input log."""
+"""Fixed synthetic System events for the WHEA archive tests. There is no input log."""
 
 import hashlib
 from pathlib import Path
@@ -11,6 +11,8 @@ from zlib import crc32
 WHEA = runpy.run_path(str(Path(__file__).with_name("test-whea-record.py")))
 RECORD_ID = 214527
 FILETIME = 132537600001234567
+SECOND = 10_000_000
+WINDOW_SHA256 = "49e5f34da7cea1457d7e553ea04a842eeaee05ddb08c9b80d0883aca65788eeb"
 FIXTURE_SHA256 = "c17f9fd6efff44754b2194dac7544cdd2c5d2d90fb12b080b6dd19f40736f134"
 
 
@@ -19,9 +21,17 @@ def sample():
 
 
 def single_record():
-    """Return the fixed test document. No system log writes or imported record bytes."""
+    return _fixture(False)
+
+
+def boot_records():
+    """Two boot starts with identical WHEA bytes on opposite sides of the second start."""
+    return _fixture(True)
+
+
+def _fixture(window):
     payload = sample()
-    chunk = bytearray(512 + 24)
+    chunk = bytearray(512)
     names, buckets = {}, {}
 
     def pack(fmt, *args):
@@ -95,16 +105,17 @@ def single_record():
         chunk.extend(field(17, 33))
 
     def body():
-        element("Data", [("Name", text("Length"))], bytes([13, 0, 0, 8]))
-        element("Data", [("Name", text("RawData"))], bytes([13, 1, 0, 14]))
+        for i, (name, kind, _) in enumerate(data):
+            element("Data", [("Name", text(name))], pack("BHB", 13, i, kind))
 
     def template(number):
         chunk.extend(b"\x0f\x01\x01\x00")
         start = len(chunk) + 10
-        uid = UUID(int=number << 96 | 0x5555666677778888000000000000 | number).bytes_le
+        base = 0x66667777888800000000 if window else 0x5555666677778888000000000000
+        uid = UUID(int=number << 96 | base | number).bytes_le
         chunk.extend(pack("BBII", 12, 1, struct.unpack_from("<I", uid)[0], start))
         chunk.extend(bytes(4) + uid + bytes(4) + b"\x0f\x01\x01\x00")
-        if number == 1:
+        if number % 2:
             element("Event", [("xmlns", text("http://schemas.microsoft.com/win/2004/08/events/event"))], event)
         else:
             element("EventData", value=body)
@@ -119,34 +130,66 @@ def single_record():
         for _, data in items:
             chunk.extend(data)
 
-    # File record 1 deliberately carries a different System/EventRecordID.
-    template(1)
-    metadata = [(4, b"\x02"), (4, b"\0"), (6, bytes(2)), (6, pack("H", 1)), (0, b""),
-                (21, bytes(8)), (17, pack("Q", FILETIME)), (0, b""), (8, pack("I", 12)),
-                (8, pack("I", 34)), (10, pack("Q", RECORD_ID)), (4, b"\0"), (0, b""), (0, b""),
-                (1, wide("Microsoft-Windows-WHEA-Logger")),
-                (15, UUID("c26c4f3c-3f66-4e99-8f8a-39405cfed220").bytes_le), (1, wide("System")), (33, b"")]
-    length_slot = len(chunk) + 4 * len(metadata)
-    fields(metadata)
-    nested = len(chunk)
-    template(2)
-    fields([(8, pack("I", len(payload))), (14, payload)])
-    chunk.append(0)
-    patch(length_slot, "H", len(chunk) - nested)
-    chunk.append(0)
-    while (len(chunk) + 4) % 8:
+    # File ordinals deliberately differ from System/EventRecordID.
+    whea = ("Microsoft-Windows-WHEA-Logger", "c26c4f3c-3f66-4e99-8f8a-39405cfed220")
+    general = ("Microsoft-Windows-Kernel-General", "a68ca8b7-004f-d7b6-a698-07e2de0f1f5d")
+    power = ("Microsoft-Windows-Kernel-Power", "331c3b3a-2005-44c2-ac5e-77220c37d6b4")
+    error = [("Length", 8, pack("I", len(payload))), ("RawData", 14, payload)]
+
+    def start(seconds):
+        return [(name, 8, pack("I", value)) for name, value in
+                (("MajorVersion", 10), ("MinorVersion", 0), ("BuildVersion", 19041), ("QfeVersion", 1))] + [
+                    ("ServiceVersion", 6, bytes(2)), ("BootMode", 8, bytes(4)),
+                    ("StartTime", 17, pack("Q", FILETIME + seconds * SECOND))]
+
+    def restart(code, arguments):
+        return [("BugcheckCode", 8, pack("I", code))] + [
+            (f"BugcheckParameter{i}", 21, pack("Q", value)) for i, value in enumerate(arguments, 1)
+        ] + [("SleepInProgress", 8, bytes(4)), ("PowerButtonTimestamp", 10, bytes(8)),
+             ("BootAppStatus", 8, bytes(4))]
+
+    unchanged = [(name, 17, pack("Q", FILETIME - 80 * SECOND)) for name in ("NewTime", "OldTime")]
+    rows = [(0, whea, 1, 0, error)]
+    if window:
+        rows = [(-140, power, 41, 3, restart(0, (0, 0, 0, 0))),
+                (-120, general, 12, 0, start(-120)),
+                (-80, general, 1, 0, unchanged),
+                *rows,
+                (30, general, 12, 0, start(30)),
+                (32, whea, 1, 0, error),
+                (40, power, 41, 3, restart(0x124, (5, WHEA["ADDRESS"], 0, 0)))]
+    for index, (seconds, provider, event_id, version, data) in enumerate(rows):
+        ticks = FILETIME + seconds * SECOND
+        number = RECORD_ID + index - len(rows) // 2
+        pos = len(chunk)
+        chunk.extend(bytes(24))
+        template(2 * index + 1)
+        metadata = [(4, b"\x02"), (4, b"\0"), (6, bytes(2)), (6, pack("H", event_id)), (0, b""),
+                    (21, bytes(8)), (17, pack("Q", ticks)), (0, b""), (8, pack("I", 12)),
+                    (8, pack("I", 34)), (10, pack("Q", number)), (4, bytes([version])), (0, b""), (0, b""),
+                    (1, wide(provider[0])), (15, UUID(provider[1]).bytes_le), (1, wide("System")), (33, b"")]
+        length_slot = len(chunk) + 4 * len(metadata)
+        fields(metadata)
+        nested = len(chunk)
+        template(2 * index + 2)
+        fields([(kind, value) for _, kind, value in data])
         chunk.append(0)
-    size = len(chunk) + 4 - 512
-    chunk.extend(pack("I", size))
-    patch(512, "IIQQ", 0x2a2a, size, 1, FILETIME)
+        patch(length_slot, "H", len(chunk) - nested)
+        chunk.append(0)
+        while (len(chunk) + 4) % 8:
+            chunk.append(0)
+        size = len(chunk) + 4 - pos
+        chunk.extend(pack("I", size))
+        patch(pos, "IIQQ", 0x2a2a, size, index + 1, ticks)
     for key, offset in buckets.items():
         patch(128 + key * 4, "I", offset)
-    patch(0, "8sQQQQIIII", b"ElfChnk\0", 1, 1, 1, 1, 128, 512, len(chunk), crc32(chunk[512:]))
+    count = len(rows)
+    patch(0, "8sQQQQIIII", b"ElfChnk\0", 1, count, 1, count, 128, pos, len(chunk), crc32(chunk[512:]))
     patch(124, "I", crc32(chunk[:120] + chunk[128:512]))
     header = bytearray(4096)
-    struct.pack_into("<8sQQQIHHHH", header, 0, b"ElfFile\0", 0, 0, 2, 128, 2, 3, 4096, 1)
+    struct.pack_into("<8sQQQIHHHH", header, 0, b"ElfFile\0", 0, 0, count + 1, 128, 2, 3, 4096, 1)
     struct.pack_into("<I", header, 124, crc32(header[:120]))
     raw = bytes(header + chunk + bytes(65536 - len(chunk)))
-    if hashlib.sha256(raw).hexdigest() != FIXTURE_SHA256:
+    if hashlib.sha256(raw).hexdigest() != (WINDOW_SHA256 if window else FIXTURE_SHA256):
         raise ValueError("unexpected WHEA fixture bytes")
     return raw

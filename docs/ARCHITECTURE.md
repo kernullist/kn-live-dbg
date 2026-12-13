@@ -7470,6 +7470,35 @@ service API and the same record. Their agreement cannot establish that
 the archive and dump came from the same boot. A reboot selection in the
 same command keeps its own outcome.
 
+### WHEA publication and saved boot markers
+
+The [joint comparison](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers)
+keeps one read lease on the pinned System archive while selecting both
+unique records and scanning the requested range. A failed final file
+check discards both selections and the history. The entire range must
+be present in increasing ID order, with the same System channel and
+computer label as the endpoint. Every row needs an event ID and a
+provider name. A complete suffix can still support the separate
+boot report when an earlier row is missing.
+
+The `kn.whea_boot_window.v1` report compares two observations. The
+record ID must fall strictly between the last two starts or between
+the later start and Event 41. The typed WHEA time must agree with its
+XML. The earlier time interval includes the previous start and excludes
+the receiving start. The later interval includes the receiving start
+and the endpoint timestamp. A clock step or unresolved change across
+these boots prevents placement. The publication hypothesis can still
+have an answer if the dump differs.
+
+The signed time difference requires agreement on both the complete
+error bytes and all five stop fields, no shutdown marker after the
+previous start, and an uptime estimate containing that start. The
+entire dump second must fit in the earlier interval. Subtract its last
+100 ns tick from the publication time for the minimum and its first
+tick for the maximum. Both bounds are decimal strings. The range
+accounts for second precision only. Host identity, clock accuracy,
+fault occurrence and cause remain unverified.
+
 ### Saved reboot event comparison
 
 The offline crash command accepts a separately pinned, fixed-drive EVTX

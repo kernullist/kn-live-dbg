@@ -273,6 +273,13 @@ event. The [validation](VALIDATION.md#whea-comparison-from-a-saved-system-log)
 covers a synthetic record. An incident with independent host and boot
 evidence remains open.
 
+The [joint boot comparison](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers)
+places the saved WHEA publication by record ID and timestamp, then
+bounds its distance from the dump second when the evidence agrees.
+[Two publications with identical payloads](VALIDATION.md#whea-publication-across-a-saved-restart)
+exercise the previous boot and the receiving startup. Physical fault
+time and component attribution remain open.
+
 With System and Application exports, an investigator can also compare a
 Windows bugcheck report with its BlueScreen submissions by the recorded
 report GUID and stop tuple. A selected Event 41 can be corroborated across

@@ -916,6 +916,18 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_saved_whea_window_and_fragments(self):
+        rows = (dict(schema="kn.crash_diagnosis.v10"), dict(schema="kn.whea_boot_window.v1"),
+                dict(whea_window={}), dict(whea_record_window="previous"), dict(whea_timestamp_window="receiving"),
+                dict(whea_publication_order="within_dump_second"), dict(whea_minus_dump_100ns=None),
+                dict(fault_occurrence_time_verified=False), dict(candidate="whea_publication_between_saved_starts"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clip = ("log\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"interval":{"minimum":"-10","maximum":"2"}}'))
+
     def test_saved_whea_archive_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v9"), dict(schema="kn.whea_event_comparison.v2"),
                 dict(whea_archive={}), dict(typed_whea_fields=None), dict(xml_sha256="0"*64, declared_payload_bytes=10),

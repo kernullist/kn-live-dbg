@@ -7,6 +7,52 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## WHEA publication across a saved restart
+
+On 2026-12-13 KST, the current main x64 Release controller read
+[seven synthetic System records](../tools/whea_archive_fixture.py)
+and a generated AMD64 dump. Two WHEA records had identical 930-byte
+payloads. Both matched the dump and the selected Event 41 matched
+the stop code and all four parameters. Only one WHEA publication
+fell between the two OS starts.
+
+| WHEA record | Recorded interval | Publication minus dump in 100 ns ticks |
+| ---: | --- | ---: |
+| 214527 | Previous boot | −78,765,432 to −68,765,433 |
+| 214529 | Receiving startup | 241,234,568 to 251,234,567 |
+| 214527, dump moved into its second | Previous boot | −8,765,432 to 1,234,567 |
+
+Windows and libevtx 20260705 agreed on seven record identities,
+timestamps and data fields. The initial fixture used pointer fields
+that libevtx read as zero. The final synthetic restart used hexadecimal
+64-bit integers. The comparison ignored trailing fractional zeros only
+after verifying the same 100 ns value. Get-WinEvent independently
+confirmed both OS starts, the zero clock adjustment and the stop fields.
+
+The [six command tests](../tools/test-whea-window.py) covered gaps,
+duplicate and maximum IDs, incompatible options, mismatched inputs
+and redirected output. Thirteen additional controls included both
+directions of disagreement between time and sequence, a one-tick
+clock step, a foreign computer label, a shutdown marker and both
+time boundaries. Each conflict withheld the difference. All eleven
+restart tests ran with this archive, including five previously skipped
+cases. The [parser suite](../tools/reboot-event-parser-selftest.cpp)
+passed 694 checks. The [example](COMMAND_REFERENCE.md#place-a-whea-event-between-saved-boot-markers)
+reproduced both placements and a conflicting uptime in Windows
+PowerShell 5.1 and PowerShell 7.
+
+Across 126 comparisons with the preceding controller, report versions
+1 through 9 kept identical output bytes and exit codes. Twelve joint
+reports preserved the corresponding v6 boot and v9 WHEA evidence.
+The controller build retained the previous warning counts. The public
+content check initially missed 27 truncated fragments. After adding
+the new fields, schemas and hypothesis, all 107 tests passed, along
+with 288 checks on complete and partial results.
+
+These controls do not establish a common host, a physical fault time,
+a root cause or a production incident. Published v0.0.36 validation
+is unchanged.
+
 ## WHEA comparison from a saved System log
 
 On 2026-12-13 KST the current main x64 Release controller compared a

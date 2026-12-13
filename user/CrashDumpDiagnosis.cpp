@@ -601,7 +601,7 @@ namespace
     {
         bool fault = false, exception = false, whea = false, wheaEvent = false, compareTime = false, bootWindow = false;
         size_t rebootArg = 0;
-        uint64_t recordId = 0, firstClockRecord = 0, wheaRecordId = 0;
+        uint64_t recordId = 0, firstClockRecord = 0, wheaRecordId = 0, windowWheaId = 0;
     };
 
     bool ReadOptions(const std::vector<std::wstring>& args, Options& options)
@@ -645,8 +645,12 @@ namespace
             !RebootClockHistory::ValidWindow(options.firstClockRecord, options.recordId)) { return false; }
         i += 2;
         if (i == args.size()) { return true; }
-        options.bootWindow = args.size() - i == 1 && args[i] == L"--boot-window";
-        return options.bootWindow;
+        if (args[i++] != L"--boot-window") { return false; }
+        options.bootWindow = true;
+        if (i == args.size()) { return true; }
+        return options.whea && !options.wheaEvent && args.size() - i == 2 && args[i] == L"--whea-record-id" &&
+            ParseEventRecordId(args[i + 1], options.windowWheaId) && options.windowWheaId >= options.firstClockRecord &&
+            options.windowWheaId < options.recordId;
     }
 }
 
@@ -658,7 +662,8 @@ std::wstring SavedCrashStop::Json() const
 
 static int Diagnose(const std::vector<std::wstring>& args, const Options& options)
 {
-    const unsigned version = options.wheaRecordId ? 9 : options.exception ? 8 : options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
+    const unsigned version = options.windowWheaId ? 10 : options.wheaRecordId ? 9 : options.exception ? 8 :
+        options.fault ? 7 : options.bootWindow ? 6 : options.firstClockRecord ? 5 :
         options.compareTime ? 4 : options.rebootArg ? 3 : options.whea ? 2 : 1;
     const auto expected = LowerDigest(args[2]);
     std::filesystem::path path;
@@ -695,7 +700,7 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     SavedCrashClock clock{h.SystemTime.QuadPart, h.SystemUpTime.QuadPart};
     Inspect(source.Handle(), context, hasContext, e, stop, ordinaryDump, options.whea ? &record : nullptr,
         options.compareTime ? &clock : nullptr, h.MinorVersion, options.fault ? &fault : nullptr);
-    const auto event = options.wheaRecordId ?
+    auto event = options.wheaRecordId ?
         CompareWheaArchive(ReadWheaArchive(args[5], LowerDigest(args[7]), options.wheaRecordId), record) :
         options.wheaEvent ? CompareSavedWheaEvent(args[5], LowerDigest(args[7]), record) : WheaEventComparison{};
     const bool match = e.stop && *e.stop == stop;
@@ -704,15 +709,24 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
     std::optional<RebootTimeline> timeline;
     std::optional<RebootClockHistory> history;
     std::optional<RebootBootAssessment> boots;
+    std::optional<WheaBootAssessment> wheaWindow;
     if (options.rebootArg)
     {
         const auto i = options.rebootArg;
         if (options.firstClockRecord) { history = RebootClockHistory{options.firstClockRecord, options.recordId}; }
         if (options.bootWindow) { history->boots.emplace(); }
+        WheaArchive hardware;
+        hardware.recordId = options.windowWheaId;
         reboot = CompareSavedRebootEvent(args[i + 1], LowerDigest(args[i + 3]), options.recordId,
-            match && stopEvidence && stop.code ? &stop : nullptr, options.compareTime, history ? &*history : nullptr);
+            match && stopEvidence && stop.code ? &stop : nullptr, options.compareTime, history ? &*history : nullptr,
+            options.windowWheaId ? &hardware : nullptr);
         if (options.compareTime) { timeline = CompareRebootTime(clock, *reboot); }
         if (options.bootWindow) { boots = CompareRebootBootWindow(*history, *timeline, *reboot); }
+        if (options.windowWheaId)
+        {
+            event = CompareWheaArchive(hardware, record);
+            wheaWindow = CompareWheaBootWindow(*history, *timeline, *boots, *reboot, hardware, event);
+        }
     }
     if (!source.Unchanged()) { return Failure(version, L"source_changed_or_unreadable"); }
     const auto status = !e.stop ? L"header_only" : !match ? L"conflicting_stop_data" : L"matched_stop_data";
@@ -729,11 +743,12 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"frames\":" + e.frames + L",\"frame_limit_reached\":" + Bool(e.atLimit) + L"}";
     if (options.fault) { report += (options.exception ? L",\"exception_context\":" : L",\"fault_site\":") + fault.Json(); }
     if (options.whea) { report += L",\"whea_record\":" + record.Json(); }
-    if (options.wheaEvent) { report += L",\"whea_event\":" + event.report; }
+    if (options.wheaEvent || wheaWindow) { report += L",\"whea_event\":" + event.report; }
     if (reboot) { report += L",\"reboot_event\":" + reboot->Json(); }
     if (timeline) { report += L",\"reboot_timeline\":" + timeline->report; }
     if (history) { report += L",\"clock_history\":" + history->Json(); }
     if (boots) { report += L",\"boot_window\":" + boots->report; }
+    if (wheaWindow) { report += L",\"whea_window\":" + wheaWindow->report; }
     report += L",\"assessment\":{\"header_context_matches_selected\":" +
         std::wstring(e.sameContext ? Bool(*e.sameContext) : L"null") +
         L",\"header_context_matches_stack_top\":" + (e.topMatches ? Bool(*e.topMatches) : L"null") +
@@ -750,7 +765,8 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
             L"inspect_the_corresponding_whea_error_record") + L"},";
     if (options.fault) { report += fault.Hypothesis() + L","; }
     if (options.whea) { report += record.Hypothesis() + L","; }
-    if (options.wheaEvent) { report += event.Hypothesis() + L","; }
+    if (options.wheaEvent || wheaWindow) { report += event.Hypothesis() + L","; }
+    if (wheaWindow) { report += wheaWindow->hypothesis + L","; }
     if (reboot) { report += reboot->Hypothesis(timeline ? &*timeline : nullptr, boots ? &*boots : nullptr) + L","; }
     if (history) { report += history->Hypothesis() + L","; }
     const std::wstring topPointer = options.exception ? L"/exception_context/details/top_range_confirmed" :
@@ -766,7 +782,8 @@ static int Diagnose(const std::vector<std::wstring>& args, const Options& option
         L",\"next\":\"verify_unwind_and_inspect_the_fault_context\"},";
     report += L"{\"candidate\":\"earlier_corruption\",\"state\":\"unresolved\",\"support\":[],\"contrary\":[],"
         L"\"next\":\"compare_prior_object_and_allocation_history\"}]}}";
-    const bool complete = match && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value());
+    const bool complete = match && (!options.fault || fault.complete) && (!options.wheaRecordId || event.samePayload.has_value()) &&
+        (!wheaWindow || wheaWindow->complete);
     return WriteCapabilityJson(report) ? (complete ? 0 : 1) : 2;
 }
 
@@ -782,7 +799,8 @@ int RunCrashDumpDiagnosis(const std::vector<std::wstring>& args)
             return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args.front(), [] {
                 std::wcerr << L"usage: KnLiveDbg.exe --crash-diagnose <local-kernel-dump> --sha256 <digest> "
                     L"[--fault-site | --exception-context | --whea [--event-xml <file> --event-sha256 <digest> | --event-log <local.evtx> --event-sha256 <digest> --event-record-id <decimal>]] "
-                    L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window]]]]\n";
+                    L"[--reboot-log <local.evtx> --log-sha256 <digest> --record-id <decimal> [--compare-time [--clock-history-from <first-record-id> [--boot-window [--whea-record-id <decimal>]]]]]\n"
+                    L"  --whea-record-id requires --whea and one reboot log without a separate event input.\n";
                 return 2;
             });
         };

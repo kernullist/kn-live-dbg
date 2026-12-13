@@ -79,6 +79,16 @@ struct RebootBootAssessment
 {
     std::optional<bool> insidePrevious, previousStartInEstimate;
     std::wstring report;
+    bool observed = false;
+};
+
+struct WheaArchive;
+struct WheaEventComparison;
+
+struct WheaBootAssessment
+{
+    std::wstring report, hypothesis;
+    bool complete = false;
 };
 
 struct RebootEventComparison
@@ -104,7 +114,11 @@ void DecodeRebootEvent(const BYTE* xml, UINT byteCount, RebootEventComparison& c
 const wchar_t* DecodeRebootClockChange(const BYTE* xml, UINT byteCount, RebootClockChange& change);
 const wchar_t* DecodeRebootBootStart(const BYTE* xml, UINT byteCount, RebootBootStart& start);
 RebootEventComparison CompareSavedRebootEvent(const std::wstring& path, const std::wstring& pin,
-    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime = false, RebootClockHistory* history = nullptr);
+    uint64_t recordId, const SavedCrashStop* qualifiedDumpStop, bool readTime = false, RebootClockHistory* history = nullptr,
+    WheaArchive* whea = nullptr);
 RebootTimeline CompareRebootTime(const SavedCrashClock& dump, const RebootEventComparison& event);
 RebootBootAssessment CompareRebootBootWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
     const RebootEventComparison& event);
+WheaBootAssessment CompareWheaBootWindow(const RebootClockHistory& history, const RebootTimeline& timeline,
+    const RebootBootAssessment& boots, const RebootEventComparison& restart,
+    const WheaArchive& row, const WheaEventComparison& comparison);

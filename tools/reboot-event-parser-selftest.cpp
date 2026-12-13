@@ -736,6 +736,73 @@ namespace
         Check(limit.contiguousFrom == UINT64_MAX - 1 && limit.lastRead == UINT64_MAX, "full-width contiguous record IDs");
     }
 
+    void CheckWheaWindow()
+    {
+        RebootClockHistory history{1, 10};
+        history.status = L"saved_window_observed";
+        history.complete = true;
+        history.recordsRead = history.scopedRecords = 10;
+        auto& b = history.boots.emplace();
+        for (uint64_t i = 1; i <= history.last; ++i) { b.ObserveRecord(i, true); }
+        b.previousStart = RebootBootStart{2, 0, 100, 100, {}, L"observed"};
+        b.receivingStart = RebootBootStart{7, 0, 200, 200, {}, L"observed"};
+        RebootEventComparison restart;
+        restart.recordId = 10; restart.dumpQualified = true; restart.sameStop = true;
+        restart.xmlFileTime = restart.typedFileTime = 210;
+        restart.logDigest = L"same"; restart.logBytes = 10;
+        RebootTimeline timeline;
+        timeline.estimatedBoot = RebootTimeline::Bounds{99, 100};
+        timeline.dumpSecond = RebootTimeline::Bounds{150, 159};
+        WheaArchive row;
+        row.failure = nullptr; row.digest = restart.logDigest; row.bytes = restart.logBytes;
+        WheaEventComparison comparison;
+        comparison.archived = comparison.eventAvailable = true;
+        comparison.samePayload = true;
+        auto test = [&](uint64_t id, uint64_t ticks, const wchar_t* value, bool complete = false) {
+            row.recordId = id; row.fileTime = ticks;
+            const auto boots = CompareRebootBootWindow(history, timeline, restart);
+            const auto result = CompareWheaBootWindow(history, timeline, boots, restart, row, comparison);
+            Check(result.complete == complete && result.report.find(value) != std::wstring::npos &&
+                (result.report.find(L"\"whea_minus_dump_100ns\":null") == std::wstring::npos) == complete,
+                "WHEA boot window qualification");
+            return result;
+        };
+        test(1, 110, L"whea_record_outside_boot_pair");
+        test(7, 200, L"whea_record_outside_boot_pair");
+        test(3, 0, L"whea_timestamp_unavailable");
+        test(3, UINT64_MAX, L"whea_timestamp_unavailable");
+        test(3, 99, L"before_previous_start");
+        test(3, 100, L"before_dump_second", true);
+        test(3, 149, L"\"minimum\":\"-10\",\"maximum\":\"-1\"", true);
+        test(3, 150, L"within_dump_second", true);
+        test(3, 159, L"within_dump_second", true);
+        test(3, 160, L"\"minimum\":\"1\",\"maximum\":\"10\"", true);
+        test(6, 199, L"after_dump_second", true);
+        test(6, 200, L"whea_sequence_time_conflict");
+        test(8, 199, L"whea_sequence_time_conflict");
+        test(8, 200, L"after_dump_second", true);
+        test(9, 210, L"after_dump_second", true);
+        test(9, 211, L"after_restart_record");
+        row.bytes++; test(3, 130, L"archive_identity_conflict"); row.bytes--;
+        row.digest = L"other"; test(3, 130, L"archive_identity_conflict"); row.digest = restart.logDigest;
+        history.complete = false; test(3, 130, L"saved_window_incomplete"); history.complete = true;
+        history.scopedRecords--; test(3, 130, L"saved_window_incomplete"); history.scopedRecords++;
+        history.changes.push_back(RebootClockChange{4, 0, 10, 11, 10, 11, {}, L"observed"});
+        test(3, 130, L"boot_window_unavailable");
+        history.changes.back().typedNewTime.reset(); test(3, 130, L"boot_window_unavailable");
+        history.changes.clear();
+        b.lastShutdown = 6; test(3, 130, L"shutdown_marker_observed"); b.lastShutdown = 0;
+        restart.sameStop.reset(); test(3, 130, L"restart_tuple_unavailable"); restart.sameStop = true;
+        comparison.samePayload = false;
+        Check(test(8, 200, L"whea_payload_conflict").hypothesis.find(L"during_receiving_startup") != std::wstring::npos,
+            "archived publication independent of dump match");
+        comparison.samePayload = true;
+        timeline.dumpSecond = RebootTimeline::Bounds{199, 200};
+        test(3, 130, L"dump_placement_unresolved");
+        timeline.dumpSecond = RebootTimeline::Bounds{200, 209};
+        test(3, 130, L"dump_outside_previous_window");
+    }
+
     void CheckClock()
     {
         constexpr int64_t t = 133536816000000000LL, ticks = 10000000;
@@ -796,6 +863,7 @@ int wmain(int argc, wchar_t** argv)
         }
         if (argc != 1) { return 2; }
         CheckWheaArchive();
+        CheckWheaWindow();
         for (unsigned v = 2; v <= 10; ++v)
         {
             const auto r = Parse(Replace(L">10</Version>", L">" + std::to_wstring(v) + L"</Version>"), L"dump_stop_unqualified");
