@@ -1437,6 +1437,25 @@ inventory. Its snapshot binds the ordered results, including both lists
 of collection IDs. A plan or checkpoint carries the selected paths in
 order. It cannot substitute a replay result for the next verification.
 
+When [source replay](COMMAND_REFERENCE.md#verify-recovered-image-source-reports)
+is selected, the [source reader](../tools/store_source_replay.py) checks
+the report digest in the filename against the inventory and the held
+file. A published claim has a separate physical digest even though its
+filename contains the **report** digest. The reader holds that file and
+its recipe's reference while checking both original-policy image replay
+and native source replay. The latter verifies the operation, target,
+original result and interruption state. The result includes the two
+native output digests separately. A failed acquisition needs only its
+source report for replay.
+
+For a journal member the reader also checks the owning collection,
+the complete original input set and the exact closure ledger. Only that
+ledger contributes an archived attempt. The snapshot binds the ordered
+results and counts for selected report paths and distinct report bytes.
+A loose report can resolve its claim and reference across the recovered
+store without gaining an owner. These counts cannot establish how many
+live attempts went unreported.
+
 The reader allows 8 GiB of copied original data, 1,024 collections,
 65,536 observed paths, 262,144 journal references and 8,192 segments
 per collection. The native readers retain their own limits. A shared

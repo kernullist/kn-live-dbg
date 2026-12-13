@@ -12,6 +12,7 @@ import sys
 import time
 
 import direct_image_replay as direct
+import store_source_replay as acquisition
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from retained_corpus import CHUNK
@@ -27,6 +28,7 @@ INDEX_KEYS = ("session_sha256", "head_sha256", "committed_segments", "member_ref
               "logical_bytes", "unique_content_bytes")
 REPLAYS = {".knirp": ("replay-irp", "kn.irp_replay.v1"),
            ".kncapture": ("replay-image", direct.REPLAY),
+           ".knsource": ("replay-image-source", acquisition.REPLAY),
            ".knslice": ("replay-image", "kn.image_slice_replay.v1"),
            ".knsweep": ("replay-image", "kn.image_sweep_replay.v1")}
 
@@ -316,13 +318,16 @@ class Restore:
             result["recovered_retention"] = header["stable_retention"]
         return result
 
-    def direct_inputs(self, stack, source, member, members):
-        size = number(member["bytes"], direct.MAX_CAPTURE)
+    def read_member(self, source, member, limit):
+        size = number(member["bytes"], limit)
         check(size > 0 and os.fstat(source.fileno()).st_size == size, "replay_member_changed")
         verify_single_stream(self.files, source, size)
         data = source.read(size + 1)
         check(len(data) == size and sha(data) == member["sha256"], "replay_member_changed")
-        document = decode(data)
+        return decode(data)
+
+    def direct_inputs(self, stack, source, member, members):
+        document = self.read_member(source, member, direct.MAX_CAPTURE)
         schema, recipe, reference = direct.identity(document)
         path = "image-references/" + reference + ".knblob"
         check(schema == member["schema"] and path in members, "replay_reference_unavailable")
@@ -350,22 +355,32 @@ class Restore:
                     recovered_capture_collections=sorted(self.owners.get(name, ()), key=int),
                     recovered_reference_collections=sorted(self.owners.get(path, ()), key=int))
 
+    def run_replay(self, command, schema, name, *args):
+        result = native_result(self.reader.program, command, self.root / name, *args, timeout=self.reader.budget())
+        report = decode(result.stdout)
+        check(result.returncode == 0 and report["schema"] == schema and report["status"] == "replayed" and
+              report["execution_observed"] is False, "selected_replay_failed")
+        return report, sha(result.stdout)
+
+    def selection(self, names, members):
+        rows = [self.replay(name, members) for name in names]
+        return dict(recovered_replays=rows, **acquisition.coverage(rows, members))
+
     def replay(self, name, members):
         check(name in members and Path(name).suffix in REPLAYS, "unsupported_replay_selection")
         command, schema = REPLAYS[Path(name).suffix]
         member = members[name][0]
         with ExitStack() as stack:
             source = stack.enter_context(held(self.files, self.root / name))
+            if schema == acquisition.REPLAY:
+                return acquisition.replay(self, stack, source, name, members, command)
             if schema == direct.REPLAY:
                 inputs = self.direct_inputs(stack, source, member, members)
             else:
                 check(file_hash(source) == member["sha256"], "replay_member_changed")
-            result = native_result(self.reader.program, command, self.root / name, timeout=self.reader.budget())
-            report = decode(result.stdout)
-            check(result.returncode == 0 and report["schema"] == schema and report["status"] == "replayed" and
-                  report["execution_observed"] is False, "selected_replay_failed")
+            report, replay_sha256 = self.run_replay(command, schema, name)
             record = dict(recovered_replay_path=name, recovered_file_sha256=member["sha256"],
-                          recovered_replay_schema=schema, recovered_replay_sha256=sha(result.stdout),
+                          recovered_replay_schema=schema, recovered_replay_sha256=replay_sha256,
                           recovered_journal_member=name in self.owners,
                           recovered_claim_status=report["original_claim_replay"]["status"])
             if command == "replay-irp":
@@ -439,16 +454,16 @@ def reconstruct(reader, files, args, roots, initial, planned, destination, works
     audit = verified_protection(reader.query("privacy", workspace, "/audit"))
     check(audit["audit_complete"] is True and audit["efs_required"] == protection["efs_required"],
           "private_copy_not_verified")
-    replays = [restore.replay(name, members) for name in args.replay]
-    if replays or reader.retention_files:
+    selection = restore.selection(args.replay, members)
+    if args.replay or reader.retention_files:
         check(restore.verify(journals, members, args.page_size) == restored, "restored_store_changed")
     if observations is not None:
         check_history(observations, restored["recovered_retention"])
         restored["source_retention"] = observations
-    return dict(status="replayed" if replays else "journals_recovered", debugger_sha256=args.debugger_sha256,
+    return dict(status="replayed" if args.replay else "journals_recovered", debugger_sha256=args.debugger_sha256,
                 comparison_sources=initial["comparison_sources"], store_path_rows_sha256=initial["store_path_rows_sha256"],
                 recovery_input_status=initial["status"], recovered_journals=receipts,
-                recovered_replays=replays, recovery_copy_bytes=MAX_BYTES - reader.remaining,
+                **selection, recovery_copy_bytes=MAX_BYTES - reader.remaining,
                 recovered_local_links=links, **restored)
 
 
@@ -479,7 +494,8 @@ def cli(parser, argv, schema, operation):
         return 2
     parser.add_argument("--debugger", required=True, help="installed offline KnLiveDbg executable")
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of the executable")
-    parser.add_argument("--replay", action="append", default=[], help="exact inventory path to a .knirp, .kncapture, .knsweep or .knslice")
+    parser.add_argument("--replay", action="append", default=[],
+                        help="exact inventory path to a .knirp, .knsource, .kncapture, .knsweep or .knslice")
     parser.add_argument("--page-size", type=int, default=4096, help="artifact rows per native query, 1 to 4096")
     parser.add_argument("--retention", action="store_true",
                         help="bind source and recovered collection write times, priorities and protected bytes")

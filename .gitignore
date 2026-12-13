@@ -91,6 +91,10 @@
 *.kncapture.pending-*
 *.kncaptureledger
 *.kncaptureledger.pending-*
+*.knsource
+*.knsource.pending-*
+*.knsourceledger
+*.knsourceledger.pending-*
 *.knapprovalarchive
 *.knapprovalarchive.pending-*
 *.knpubhistory

@@ -109,13 +109,13 @@ def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
                   reply["head_sha256"] == entry["head_sha256"], "installed_index_changed")
     restore = Restore(reader, files, root, policy)
     restore.owners.update((name, set(owners)) for name, (_, owners, _) in members.items() if owners)
-    replays = [restore.replay(name, members) for name in args.replay]
+    selection = restore.selection(args.replay, members)
     check(physical(reader, files, root, policy, planned=expected_tree is not None) == tree, "snapshot_changed")
     check(verified_protection(reader.query("privacy", root, "/audit")) == policy, "installed_privacy_changed")
     view = dict(debugger_sha256=args.debugger_sha256, installed_efs=policy["efs_required"],
                 installed_files=len(tree[0]), installed_index_entries=count,
                 recovered_artifacts_sha256=header["artifacts_sha256"], recovered_catalog_sha256=header["catalog_sha256"],
-                recovered_replays=replays)
+                **selection)
     if reader.retention_files:
         check_closures(reader, root, header["collections"],
                        {row["collection_id"]: row for row in header["stable_retention"]["retention_roots"]})

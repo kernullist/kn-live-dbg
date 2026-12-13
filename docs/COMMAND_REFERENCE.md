@@ -2295,7 +2295,7 @@ under an existing local parent outside the source trees. Choose a parent
 that does not contain the CLI anywhere below it. The debugger lease can
 block publication there (`output_parent_holds_debugger`).
 Set `$member` to the exact relative path of an IRP capture, managed
-direct image, slice or sweep from `/artifacts`. See the
+direct image, image source report, slice or sweep from `/artifacts`. See the
 [rehearsal](#rehearse-recovery-across-stores) for accepted file types
 and the meaning of the replay fields.
 
@@ -2364,7 +2364,9 @@ python -B tools/rehearse-store-recovery.py --debugger $exe --debugger-sha256 $pi
 ```
 
 Repeat `--store` for additional participants. Repeat `--replay` for up to
-128 distinct paths ending in `.knirp`, `.kncapture`, `.knslice` or `.knsweep`.
+128 distinct paths ending in `.knirp`, `.kncapture`, `.knsource`, `.knslice`
+or `.knsweep`. See [source reports](#verify-recovered-image-source-reports)
+for success, interruption and failure counts.
 For a direct image, select the managed `.kncapture` under `image-captures/`.
 The tool resolves its hash-named `.knblob` under `image-references/`.
 A standalone `recipe.knverify` is outside the store inventory. The default
@@ -2411,6 +2413,44 @@ The temporary copy is removed before success. A forced process or
 machine stop may leave a private `.knstore-recovery-*` directory.
 A retry uses a new directory. See [recovery boundaries](ARCHITECTURE.md#cross-store-recovery)
 and [tests](VALIDATION.md#cross-store-recovery).
+
+### Verify recovered image source reports
+
+Use the [rehearsal](#rehearse-recovery-across-stores) or
+[installation](#install-and-verify-a-recovered-store) commands above.
+Set `$member` to an exact `.knsource` path under `image-captures/`
+from the artifact inventory. Keep the same ordered selections for
+verification. A copy plan or publication checkpoint retains that order.
+Select the report to verify the acquisition outcome and its dependencies.
+Selecting only a `.kncapture` checks the image without verifying the
+acquisition report.
+
+* Compare `recovered_file_sha256` with the original report digest and
+  `recovered_replay_sha256` with native `replay-image-source` stdout.
+  `recovered_source_status` describes initialization. Even with `ready`,
+  the later capture can fail. `recovered_source_open_status` gives the
+  original process-open result.
+* `recovered_capture_status` preserves `recorded`, `interrupted` or
+  `failed`. A recorded or interrupted capture must reproduce its original
+  claim. `recovered_claim_file_sha256` identifies the separate claim file
+  and `recovered_claim_replay_sha256` identifies `replay-image` stdout.
+  An interrupted capture still has incomplete observations. A failed one
+  has `not_recorded`, no claim or reference digests and a false
+  `recovered_original_claim_matched`.
+* `recovered_source_coverage` counts all report paths in the recovered
+  inventory and separates selected from unselected paths. Compare
+  `recovered_source_outcomes` for selected paths with
+  `recovered_distinct_outcomes` for their distinct physical report hashes.
+  Two copies can share a digest. Selecting an additional direct claim
+  never adds another report.
+* `recovered_archived_attempts` and `recovered_archived_claims` count
+  selected **journaled** reports and their publications. Each includes
+  the source collection ID and `recovered_source_ledger_sha256`. A
+  loose report contributes to `recovered_source_unattributed` and has
+  no ledger digest. Selecting no source reports omits the coverage block.
+
+[Recovery checks](VALIDATION.md#image-source-replay-during-store-recovery)
+use private disposable inputs. Keep all output private.
 
 ### Check shared paths across stores
 

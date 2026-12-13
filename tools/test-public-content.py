@@ -444,14 +444,16 @@ class PublicContentTests(unittest.TestCase):
         rules = json.loads(result.stdout)
         self.assertEqual(rules["schema"], "kn.publication_path_rules.v1")
         directory, file = (re.compile(rules[key]) for key in ("directory", "file"))
-        private = ["ops.knmcpjournal.tmp.42", "rows.ETL.ZIP", "logs", "notes/LOGS/t.txt",
+        private = ["image-captures/source-2.knsource", "image-captures/session-2.knsourceledger",
+                   "source.knsource.pending-1", "session.knsourceledger.pending-1",
+                   "ops.knmcpjournal.tmp.42", "rows.ETL.ZIP", "logs", "notes/LOGS/t.txt",
                    r"attachments\.KNBENCH-ETL-one\event.xml", ".env.example.prod", "archive.kncampaign-wal",
                    "record.knjlock.pending-1", "record.knbench.pending-1", ".pem", "capture.kncase.pending-7.part",
                    "original.kncase.KNPUBTIME", "record.knpubtime.pending-7.part", "original.kncase.KNMAPPING", "record.knmapping.pending-7.part", "original.kncase.KNALLOCATION", "record.knallocation.pending-7.part", "original.kncase.KNARRIVAL", "record.knarrival.pending-7.part", "original.kncase.KNEVENTTIME", "record.kneventtime.pending-7.part", "original.kncase.KNETWDELIVERY", "record.knetwdelivery.pending-7.part",
                    ".env.example\n", ".knbench-first\nsecond.tmp"]
         private += ["record" + ext.upper() for ext in AUDIT.PRIVATE_EXTENSIONS]
         private += ["record" + ext + ".pending-9" for ext in AUDIT.PRIVATE_EXTENSIONS if ext.startswith(".kn")]
-        public = ["x.env", "environments/README.md", "docs/.env.example", "source.kncapture.md",
+        public = ["x.env", "environments/README.md", "docs/.env.example", "source.kncapture.md", "source.knsource.md",
                   "docs/.knbench-etl-readme.txt", "symbols-guide/note.txt", "docs/file [v2].txt"]
         for expected, paths in ((True, private), (False, public)):
             for path in paths:
@@ -496,7 +498,13 @@ class PublicContentTests(unittest.TestCase):
                   "recovered_journals recovered_replays recovery_copy_bytes recovered_local_links "
                   "recovered_recipe_sha256 recovered_reference_sha256 recovered_publication_sha256 "
                   "recovered_assessment_sha256 recovered_capture_collections recovered_reference_collections "
-                  "recovered_claim_status recovered_sweep_complete recovered_named_bytes")
+                  "recovered_claim_status recovered_sweep_complete recovered_named_bytes "
+                  "recovered_claim_file_sha256 recovered_claim_replay_sha256 recovered_capture_status "
+                  "recovered_source_status recovered_source_open_status recovered_original_claim_matched "
+                  "recovered_source_collections recovered_source_ledger_sha256 recovered_source_coverage "
+                  "recovered_source_paths recovered_source_selected recovered_source_unselected "
+                  "recovered_source_distinct recovered_source_outcomes recovered_distinct_outcomes "
+                  "recovered_source_unattributed recovered_archived_attempts recovered_archived_claims")
         fragments = [json.dumps(dict(schema="kn.evidence_store_recovery.v1"))[:-1]]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields.split())
         for fragment in fragments:

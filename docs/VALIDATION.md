@@ -7637,6 +7637,46 @@ current `main`. They do not establish recovery from media failure or
 power loss, persistent exclusion of writers, or coverage of other
 evidence formats.
 
+## Image source replay during store recovery
+
+On 2026-12-14 KST the [Windows source recovery test](../tools/test-store-source-recovery.py)
+used the x64 Release reader on current main and an earlier native reader.
+An [owned child](../tools/test-image-source-receipts.py) supplied its
+process generation and the bytes of a mapped test image independently.
+The target exited before recovery. The test compared the restored reports
+with the original stdout bytes, the separately saved publications and
+the earlier reader's replay results.
+
+* Three stores held eight closed source journals. Seven selected paths
+  contained five distinct reports. The per-path counts were three recorded
+  and four failed. The distinct counts were two recorded and three failed.
+  The eight ledgers stayed protected, including the unselected one.
+  A denied open, a target generation mismatch and a failure after successful
+  initialization retained different outcomes.
+* One loose report and claim used the reference owned by a different
+  acquisition in a peer store. Recovery retained the local input gap in
+  its report. The shared reference conferred no journal membership. A
+  different operation on the same target could not replace the claim.
+* The EFS copy stopped at 257 bytes. A child finished preparation and
+  exited after sealing the checkpoint, before sending a reply. The tool
+  recovered that reply from the pinned plan. After all three source
+  directories were removed, publication, a second publication request
+  and verification with three rows per page agreed. Changing selection
+  order, dropping a selection or altering a report, ledger, claim or
+  reference blocked verification. Failed checks left the files intact.
+
+A separate trial used [controlled interruptions](../tools/test-live-image-recipe.py)
+with Ctrl-C and Ctrl-Break. Both interrupted reports reproduced their
+original claims after the target exited. Both collections retained
+observation-gap protection. Reopening the installed copy after removing
+the input stores reproduced both source and claim replay digests.
+
+The [documented commands](COMMAND_REFERENCE.md#verify-recovered-image-source-reports)
+ran in Windows PowerShell 5.1 with a failed capture and in PowerShell 7.6
+with a recorded capture. These checks cover private stopped stores and
+the supplied reports. They do not measure unreported attempts, authenticate
+the collector or demonstrate power-loss recovery.
+
 ## Direct image replay during store recovery
 
 On 2026-12-14 the [direct image recovery test](../tools/test-store-capture-recovery.py)
