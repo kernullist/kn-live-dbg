@@ -334,6 +334,18 @@ Model explanations remain interpretations. Keep the underlying bytes, identity,
 coverage, warnings and command output. A name, signature or model confidence
 cannot turn an unread region into verified evidence.
 
+## Compare two stacks from one dump
+
+When using [the exception-context report](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context),
+identify which stack came from the initial debugger selection and which
+came from the stop-linked register context. Check both IP and
+stack pointer before treating two frames as the same observation.
+Report missing record bytes, any contradictory fields, the length of
+the consistent prefix and the frame limit. Agreement between two views
+of one dump does not authenticate the source. Ask for the corresponding
+unwind metadata and earlier allocation history before assigning a cause.
+Do not send dump contents or raw stack coordinates to a model.
+
 ## Compare a reported fault with the saved stack
 
 For [saved fault-site evidence](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump),

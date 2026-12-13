@@ -901,6 +901,22 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.log", sample.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("See " + schema).encode()))
 
+    def test_saved_exception_context_and_fragments(self):
+        rows = (dict(schema="kn.crash_diagnosis.v8"), dict(exception_context={}), dict(context_record_read={}),
+                dict(exception_record_read=None), dict(exception_read_offset=0), dict(exception_prefix_sha256="a"*64),
+                dict(exception_control={}), dict(exception_context_flags="0x100003"), dict(exception_record={}),
+                dict(record_exception_address="0x1"), dict(matches_stop_instruction=True), dict(context_stack_hr="0x0"),
+                dict(effective_processor_hr="0x0"),
+                dict(consistent_frame_prefix=0), dict(exception_frames=[]), dict(exception_matches_saved=False),
+                dict(saved_frame_indices=[1]), dict(reconstructed_control_matches=None), dict(frame_location={}),
+                dict(candidate="exception_context_at_reported_instruction", state="unresolved"))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                clip = ("log\n" + json.dumps({"result": [row]})[:-2]).encode(encoding)
+                with self.subTest(row=row, encoding=encoding):
+                    self.assertIn("private-evidence-bundle", {v["rule"] for v in AUDIT.inspect("capture.txt", clip)})
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"exception":"timeout","frames":[1],"returned":2}'))
+
     def test_saved_fault_site_and_fragments(self):
         rows = (dict(schema="kn.crash_diagnosis.v7"), dict(fault_site={}), dict(stop_parameter=4, address="0x1"),
                 dict(matching_loaded_ranges=2), dict(module_query={}, module_offset="0x1"),

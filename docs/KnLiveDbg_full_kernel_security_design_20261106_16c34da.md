@@ -1058,6 +1058,8 @@ provider가 출력한 CPU/IO 집계는 자체 코드 무결성 proof와 다른 �
 
 Bugcheck parameter, faulting context, stack/unwind 신뢰, module code, pool/allocation 상태, 이전 관측 변화를 연결한다. crash stack의 마지막 driver를 원인으로 자동 지정하지 않는다. 피해자가 뒤늦게 잘못된 메모리를 사용한 경우와 최초 손상 주체가 다른 경우를 분리한다.
 
+AMD64 중지 코드 0x3B, 0x7E, 0x1000007E에서는 덤프를 열 때 선택된 스택과 예외 당시의 레지스터 기록에서 복원한 스택을 따로 보존한다. 중지 인수가 지정한 고정 크기 기록만 읽고, 읽은 범위의 해시와 각 호출의 결과를 남긴다. 예외 코드·명령 위치가 충돌하거나 필수 기록이 불완전하면 스택을 복원하지 않는다. 프레임별로 명령·스택 포인터, 이전 반환 주소와 모듈 범위를 대조하고 처음부터 연속으로 일치하는 프레임 수를 표시한다. 이 수치는 언와인드 메타데이터의 검증이나 실제 실행 경로를 보증하지 않는다. [예외 스택 비교](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context) · [시험 범위](VALIDATION.md#exception-stacks-in-generated-amd64-dumps)
+
 저장한 AMD64 덤프에서 중지 코드 0xA, 0xD1, 0x50의 오류 명령 위치와 참조한 메모리 주소를 각각 확인한다. 헤더와 DbgEng의 중지 코드 및 인수 네 개가 모두 같고 초기 중지 상태와 덤프 속성을 확인한 경우에만 해석한다. 로드된 모듈 목록에서 해당 주소를 포함하는 범위가 하나이고 주소별 조회와 인덱스·시작 주소·크기가 일치해야 모듈을 표시한다. 저장된 명령 포인터, 디버거가 선택한 명령 포인터, 각 스택 프레임과의 일치 여부를 분리한다. 명령어 바이트, 할당 이력과 최초 손상 주체는 별도 증거가 필요하다. [오류 명령 비교](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump) · [검증 범위](VALIDATION.md#reported-instructions-in-generated-kernel-dumps)
 
 지원하는 작은 덤프에서는 원본 모듈 표의 시작 주소와 크기를 항목 수까지 포함해 디버거 목록과 대조한다. 중복된 시작 주소의 항목이 합쳐지거나 크기가 0인 항목이 빠져 목록이 달라지면 오류 명령과 참조 주소의 모듈 판정을 보류한다. 스택 맨 위 프레임의 모듈 후보도 같은 검사를 통과해야 한다. 다른 덤프 형식에서는 디버거의 모듈 목록만 사용한다.

@@ -7,6 +7,46 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Exception stacks in generated AMD64 dumps
+
+On 2026-12-13 KST the current main x64 Release controller ran the
+[exception-context comparison](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context)
+on generated small dumps for 0x3B, 0x7E and 0x1000007E. The fixture
+placed the saved instruction and the exception instruction in different
+image ranges. The [integration suite](../tools/test-crash-exception-context.py)
+checked the original record bytes and digests, instruction pointers,
+stack pointers and returns. A separate Windows SDK debugger session
+read the same records and displayed the exception stack. Both sessions
+use DbgEng. The fixture bytes provide the independent expected values.
+
+The tests also covered shared instructions with different stack
+pointers, conflicting exception fields, missing register groups,
+incomplete captures, overlapping records and ambiguous images.
+The controller checks the debugger's effective processor before
+reading either record. The first build lacked this check.
+When the second frame fell outside all image ranges the prefix ended
+at one, even though the third frame was in a known image. A record
+short by one byte on its second page stopped the walk.
+
+| Check | Observed result |
+| --- | --- |
+| Generated stack variations | 105 dumps across five placements and seven depths, 1,410 frame comparisons |
+| Records spanning two pages | 42 register contexts and 28 exception records, all digests matched |
+| Earlier v1 through v7 formats | 100 matching exit codes and byte-identical outputs |
+| Command example | Located, short, conflicting and unrelated evidence in Windows PowerShell and PowerShell 7 |
+
+Two SDK debugger comparisons timed out when the suites ran together.
+All ten exception tests and eleven base crash tests passed in sequence
+with the original limits. The fixtures supplied no executable images
+or unwind metadata. A matching prefix measures agreement among reported
+frame fields. It cannot establish the executed path or who wrote an
+object. For all 105 inputs, the comparison with the selected registers
+stayed null because the debugger could not supply both coordinates.
+The optional event inputs exercised failure handling only.
+This study involved no production dump, live event collection, driver
+operation or attribution of a real crash. Published release validation
+is unchanged.
+
 ## Reported instructions in generated kernel dumps
 
 On 2026-12-13 KST the Windows x64 Release controller from current

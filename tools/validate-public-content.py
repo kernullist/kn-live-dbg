@@ -23,7 +23,16 @@ PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
 REBOOT_REPORT_SCHEMAS = ("kn.crash_diagnosis.v4", "kn.reboot_timeline.v1", "kn.crash_diagnosis.v5",
                          "kn.reboot_clock_history.v1", "kn.crash_diagnosis.v6", "kn.reboot_boot_window.v1", "kn.wer_report_comparison.v1",
-                         "kn.crash_diagnosis.v7")
+                         "kn.crash_diagnosis.v7", "kn.crash_diagnosis.v8")
+EXCEPTION_CONTEXT_FIELDS = ("exception_context", "exception_context_flags", "exception_record_read",
+                            "context_record_read", "exception_control", "exception_record", "first_matches_exception",
+                            "exception_data_hr", "exception_control_hr", "context_stack_hr", "exception_read_offset",
+                            "effective_processor_hr",
+                            "exception_prefix_sha256", "matches_stop_instruction", "record_exception_code",
+                            "record_exception_address", "matches_stop_exception", "exception_frame_limit",
+                            "exception_limit_reached", "exception_matches_saved", "exception_matches_selected",
+                            "consistent_frame_prefix", "exception_frames", "reconstructed_control_matches",
+                            "previous_return_matches", "stack_pointer_advanced", "saved_frame_indices", "frame_location")
 FAULT_SITE_FIELDS = ("fault_site", "matching_loaded_ranges", "stop_parameter", "module_query", "operation_parameter",
                      "stop_irql", "page_fault_type", "matches_saved_ip", "matches_selected_ip", "matching_frame_indices",
                      "same_loaded_range", "loaded_list_complete", "code_bytes_verified", "triage_entry_offset",
@@ -786,6 +795,7 @@ ETL_COMPARISON_FIELDS = tuple(frozenset(fields) for fields in (
 DUMP_EVIDENCE_MARKERS = (*DUMP_EVIDENCE_SCHEMAS, *(f'"{field}"' for field in REBOOT_EVIDENCE_FIELDS), "same_recorded_bugcheck_report",
                          *(f'"{field}"' for field in FAULT_SITE_FIELDS), '"entry_stride"', '"lookup_hr"',
                          '"base"', "saved_context_at_reported_instruction",
+                         *(f'"{field}"' for field in EXCEPTION_CONTEXT_FIELDS), "exception_context_at_reported_instruction",
                          '"candidate_levels"', '"seek_win32_status"', '"first_file_sequence"', "saved_dump_probe",
                          '"expected_header_sha256"', '"range_evidence"', '"range_state"', '"span_sha256"', '"physical_read_sequence"', '"translation_reason"')
 DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS, '"disk_event_ordinal"', '"high_res_response_ticks"', '"longest_response_ties"',
@@ -983,6 +993,7 @@ ETL_ROW_MARKERS = (*TRACE_QUERY_SCHEMAS, *LOADER_WINDOW_MARKERS, *READY_ORIGIN_M
 DUMP_EVIDENCE_FIELDS = tuple(frozenset(fields) for fields in (
     *((field,) for field in REBOOT_EVIDENCE_FIELDS),
     *((field,) for field in FAULT_SITE_FIELDS),
+    *((field,) for field in EXCEPTION_CONTEXT_FIELDS),
     ("table_offset", "declared_entries", "entry_stride"),
     ("lookup_hr", "parameters_hr"), ("index", "base", "size", "name"),
     ("expected_header_sha256", "digest_scope"), ("availability_scope", "range_evidence"),
@@ -1297,7 +1308,7 @@ def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool
                     return True
             if key == "scope" and value in ("saved_dump_probe", "saved_etl_probe"):
                 return True
-            if key == "candidate" and value == "saved_context_at_reported_instruction":
+            if key == "candidate" and value in ("saved_context_at_reported_instruction", "exception_context_at_reported_instruction"):
                 return True
             if key == "schema" and value in schemas:
                 return True

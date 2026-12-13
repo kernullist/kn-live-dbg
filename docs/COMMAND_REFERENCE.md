@@ -6829,6 +6829,60 @@ through a hard link. Keep the dump
 and the JSON private. Module ranges, stack coordinates and stop
 parameters can identify the target. [Dump diagnosis evidence](ARCHITECTURE.md#typed-crash-dump-diagnosis)
 
+### Compare a saved stack with the exception context
+
+Select `--exception-context` after the dump digest to request a
+`kn.crash_diagnosis.v8` report. Use a local, pinned AMD64 kernel dump
+and the current Release controller on `PATH`. Work in a private folder.
+
+| Stop | Exception code | Instruction | Exception record | Register context |
+| --- | ---: | ---: | ---: | ---: |
+| [0x3B](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x3b--system-service-exception) | 1 | 2 | None | 3 |
+| [0x7E](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x7e--system-thread-exception-not-handled) | 1 | 2 | 3 | 4 |
+| [0x1000007E](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x1000007e--system-thread-exception-not-handled-m) | 1 | 2 | 3 | 4 |
+
+The numbers refer to positions in the stop parameters. For 0x3B
+the fourth parameter must be zero.
+
+```powershell
+$dump = Get-Item -LiteralPath '.\saved-kernel.dmp'
+$pin = (Get-FileHash -LiteralPath $dump.FullName -Algorithm SHA256).Hash
+$json = & KnLiveDbg.exe --crash-diagnose $dump.FullName --sha256 $pin --exception-context
+$code = $LASTEXITCODE
+if ($code -eq 2) { throw 'Diagnosis failed' }
+$report = $json | ConvertFrom-Json
+$report.status
+$report.exception_context | Select-Object status, complete
+$detail = $report.exception_context.details
+if ($null -ne $detail) {
+    $detail | Select-Object exception_matches_saved, exception_matches_selected, first_matches_exception
+    $detail | Select-Object consistent_frame_prefix, exception_limit_reached
+    $detail.exception_frames | Select-Object ip, sp, previous_return_matches, reconstructed_control_matches, saved_frame_indices
+}
+$report.assessment.hypotheses | Select-Object candidate, state
+```
+
+The outer status compares the two stop decoders. Check the inner status
+even when the two agree. `context_incomplete` or
+`exception_record_incomplete` means required bytes were missing.
+`conflicting_exception_evidence` retains the disagreeing observations
+and suppresses the stack walk. A difference between the original saved
+stack and the exception stack can be legitimate. Compare the instruction
+and stack pointers together. A mismatch in either selected register
+establishes a difference. Agreement requires both registers. If a
+register is missing and no difference is observed, the selected-context
+comparison stays null. Frame indices start at zero.
+
+Exit 0 requires agreement on the attached records, a matching first
+exception frame and a uniquely located instruction. Later frames may
+still have incomplete evidence. Exit 1 includes a partial or unavailable
+comparison, a different stop code or an input failure. Exit 2 means a
+usage or output error. Choose one of `--exception-context`, `--fault-site`
+and `--whea` per invocation. Optional [reboot evidence](#compare-a-reboot-event-with-a-saved-dump)
+follows that selection and has its own status. See the
+[frame comparison rules](ARCHITECTURE.md#stop-linked-exception-contexts).
+Keep dumps, receipts and both stack projections local.
+
 ### Locate the reported instruction in a saved kernel dump
 
 For an AMD64 dump, add `--fault-site` immediately after the SHA-256

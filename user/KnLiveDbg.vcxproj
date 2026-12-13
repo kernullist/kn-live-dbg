@@ -279,6 +279,7 @@
     <ClCompile Include="ProcessImageSourceReplay.cpp" />
     <ClCompile Include="ProcessImageFileIdentity.cpp" />
     <ClCompile Include="CrashDumpDiagnosis.cpp" />
+    <ClCompile Include="CrashExceptionContext.cpp" />
     <ClCompile Include="RebootTimeline.cpp" />
     <ClCompile Include="RebootEvent.cpp" />
     <ClCompile Include="WerReports.cpp" />
@@ -535,6 +536,7 @@
     <ClInclude Include="ProcessImageCapture.h" />
     <ClInclude Include="ProcessImageSourceReceipt.h" />
     <ClInclude Include="CrashDumpDiagnosis.h" />
+    <ClInclude Include="CrashExceptionContext.h" />
     <ClInclude Include="CrashFaultSite.h" />
     <ClInclude Include="RebootEvent.h" />
     <ClInclude Include="WerReports.h" />

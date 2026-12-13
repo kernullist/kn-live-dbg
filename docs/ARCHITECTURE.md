@@ -7265,6 +7265,50 @@ allocation history and causal attribution require other sources.
 The one-shot client uses typed calls with local search paths, module
 symbol loading and image mapping disabled. [WHEA stop parameters](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x124---whea-uncorrectable-error)
 
+### Stop-linked exception contexts
+
+[Exception-context diagnosis](COMMAND_REFERENCE.md#compare-a-saved-stack-with-the-exception-context)
+requires an ordinary AMD64 dump, identical header and debugger stop
+tuples and a successful initial break. The debugger's
+[effective processor](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugcontrol-geteffectiveprocessortype)
+must also be AMD64 before either record is read. The command keeps
+the original debugger selection. No context address is accepted from
+the command line.
+
+The [record reader](../user/CrashExceptionContext.cpp) accepts the
+documented stop layouts and checks for a zero-extended or sign-extended
+32-bit exception code. The supported kernel address interval begins at
+`0xffff800000000000`. Each fixed record must fit without wrapping. A
+context and an exception record must occupy disjoint spans.
+[Virtual reads](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugdataspaces-readvirtual) stop at page boundaries.
+The report preserves the HRESULT, requested and returned byte counts,
+and SHA-256 of the successfully read prefix for each record. A short
+prefix cannot provide fields for that record.
+
+The 1,232-byte AMD64 context must declare control and integer registers
+with kernel IP, stack and code segment. The 152-byte
+[exception record](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_record) must agree on the code
+and instruction and have a valid information count. Neither its nested
+record pointer nor its argument array is followed. Missing fields stay
+unknown. Contradictions prevent reconstruction.
+
+[DbgEng's context stack walk](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dbgeng/nf-dbgeng-idebugcontrol4-getcontextstacktrace)
+starts from the recorded control and integer groups. The report keeps
+up to 32 frames separately from the saved frames. Each frame records
+whether its IP and stack pointer agree with the reconstructed register
+pair, whether the preceding return address matches, whether the stack
+advanced and which saved frames share both coordinates. Frame locations
+use the [same module checks](#reported-fault-instruction-and-reference)
+as the stop instruction.
+
+`consistent_frame_prefix` counts consecutive frames from the top
+with matching reconstructed registers and a confirmed module range.
+The first frame must agree with the exception context. Later frames need
+a matching previous return address and increasing stack pointer. A gap
+ends the count even when a later frame agrees. These are consistency
+checks on one source. The unwind metadata, code bytes, execution
+history and cause of an earlier corruption remain unverified.
+
 ### Reported fault instruction and reference
 
 [Fault-site diagnosis](COMMAND_REFERENCE.md#locate-the-reported-instruction-in-a-saved-kernel-dump)
