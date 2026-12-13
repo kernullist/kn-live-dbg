@@ -19,10 +19,11 @@ PIN, call, pin = (FILE[k] for k in ("PIN", "call", "pin"))
 READ_NAMES = {42: 937671, 46: 937671, 52: 937889, 53: 937889, 55: 936292, 56: 936264}
 
 
-def independent(reader, etl, page):
+def independent(reader, etl, page, *, include_issuer=False):
     ops, h = page["operation_records"], page["name_history"]
     ns = [r["record_ordinal"] for r in ops]
-    selectors = ",".join(str(r["opcode"]) + "@" + r["raw_timestamp"] for r in ops)
+    selectors = ",".join(str(r["opcode"]) + "@" + r["raw_timestamp"] +
+                         ("@" + str(r["issuing_tid"]) if include_issuer and r["layer"] == "file" else "") for r in ops)
     decoded = subprocess.run([reader, etl, "--file-names", selectors], check=True, capture_output=True, timeout=120)
     expected = []
     for i, (r, operand) in enumerate(zip(ops, h["operands"], strict=True), 1):

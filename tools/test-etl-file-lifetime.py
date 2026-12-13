@@ -25,9 +25,11 @@ def run(args, expected):
     return result.stdout
 
 
-def independent(reader, etl, report):
+def independent(reader, etl, report, *, include_issuer=False):
     selected = report["file_start"]
     selector = str(selected["opcode"]) + "@" + selected["raw_timestamp"]
+    if include_issuer:
+        selector += "@" + str(selected["issuing_tid"])
     rows = [json.loads(line) for line in run([reader, etl, "--file-lifetime", selector], 0).splitlines()]
     keys = ("opcode", "raw_timestamp", "pointer_bytes", "payload_bytes", "payload_sha256")
 

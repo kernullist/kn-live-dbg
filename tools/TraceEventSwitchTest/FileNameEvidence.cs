@@ -13,6 +13,7 @@ internal static class FileNameEvidence
     private sealed class Operand
     {
         internal int Opcode, Width, Label, Count;
+        internal uint? Issuer;
         internal long Qpc;
         internal ulong Value;
     }
@@ -22,22 +23,48 @@ internal static class FileNameEvidence
     private static long Qpc(TraceEvent e) { return e.TimeStampQPC; }
 #pragma warning restore 618
 
+    // The file start's payload TTID identifies the issuer even if the header describes another thread.
+    internal static bool Selector(string item, out int op, out long tick, out uint? issuer)
+    {
+        var parts = item.Split('@');
+        op = 0;
+        tick = 0;
+        issuer = null;
+        if ((parts.Length != 2 && parts.Length != 3) ||
+            !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out op) ||
+            !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out tick) || tick <= 0) { return false; }
+        if (parts.Length == 2) { return true; }
+        uint tid;
+        if ((op != 67 && op != 68 && op != 73) ||
+            !uint.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out tid) || tid == 0) { return false; }
+        issuer = tid;
+        return true;
+    }
+
+    internal static bool SameIssuer(TraceEvent e, uint? issuer)
+    {
+        if (!issuer.HasValue) { return true; }
+        int width = e.PointerSize;
+        int offset = ((int)e.Opcode == 73 ? 0 : 8) + 3 * width;
+        byte[] data = e.EventData();
+        return (width == 4 || width == 8) && data.Length >= offset + 4 &&
+            BitConverter.ToUInt32(data, offset) == issuer.Value;
+    }
+
     internal static int Run(string path, string selectors)
     {
         var operands = new List<Operand>();
         var ticks = new Dictionary<long, List<Operand>>();
         foreach (var item in selectors.Split(','))
         {
-            var parts = item.Split('@');
             int op;
             long tick;
-            if (operands.Count == 128 || parts.Length != 2 ||
-                !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out op) ||
-                !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out tick) || tick <= 0) { return 2; }
+            uint? issuer;
+            if (operands.Count == 128 || !Selector(item, out op, out tick, out issuer)) { return 2; }
             List<Operand> at;
             if (!ticks.TryGetValue(tick, out at)) { at = new List<Operand>(); ticks.Add(tick, at); }
-            if (at.Exists(x => x.Opcode == op)) { return 2; }
-            var operand = new Operand { Opcode = op, Qpc = tick };
+            if (at.Exists(x => x.Opcode == op && (!issuer.HasValue || !x.Issuer.HasValue || x.Issuer == issuer))) { return 2; }
+            var operand = new Operand { Opcode = op, Qpc = tick, Issuer = issuer };
             at.Add(operand);
             operands.Add(operand);
         }
@@ -47,7 +74,7 @@ internal static class FileNameEvidence
             if (e.Version != 3 || !ticks.TryGetValue(Qpc(e), out at)) { return; }
             foreach (var o in at)
             {
-                if (o.Opcode != (int)e.Opcode) { continue; }
+                if (o.Opcode != (int)e.Opcode || !SameIssuer(e, o.Issuer)) { continue; }
                 ++o.Count;
                 o.Width = e.PointerSize;
                 o.Value = key;

@@ -2998,6 +2998,49 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### File lifetimes in shared waits
+
+[Lifetime comparison](../tools/scheduler_file_lifetimes.py) starts
+with the enclosing file operations for the selected thread generations.
+A single [name query](../tools/etl_file_names.py) contains each
+file start and each disk completion. The reader checks the original
+record fields and equality relationships separately for each earlier
+page before comparing operands across the two issuers. Numeric labels
+are local to each query. The order of each name sighting must agree
+in both original record number and QPC to place it relative to the
+file operation. A tie or reversal leaves its position uncertain.
+
+The file key and the file object are separate operands. The disk
+completion is common to the name query and the hard fault comparison.
+When its object value agrees with one of the other operands, the
+second comparison can establish whether the fault value and file key
+agree. Two inequalities leave that relation unknown. Equal values
+do not identify a persistent file.
+
+Each distinct file start also selects a native lifetime query.
+[Validation](../tools/scheduler_lifetime_reader.py) checks the source
+digest, logger and timing information, the coverage of all three
+passes and the transfer and completion records. It locates the
+operation between adjacent closes for that object, then checks the
+open and any cleanup in that interval. An observed open requires a
+successful create completion before the file operation and a confirmed
+operation end before the close. Cleanup can precede, overlap or follow
+the operation. Records from a different open cannot fill a missing
+endpoint. A repeated object value can span multiple opens.
+
+Each disk fragment contributes once to each active issuer's coverage.
+For periods with active requests on both sides, one common confirmed
+open supports the shared-open hypothesis. Separate opens count as
+contrary evidence only if every active request has complete file
+context and all its operations are bracketed. Other periods remain
+unresolved. Even a confirmed common open leaves the waited object
+and the wakeup path unknown. A missing name scan still permits the
+independent lifetime queries. Their open records retain their
+original ETL ordinals.
+
+[Command](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits)
+· [Validation](VALIDATION.md#file-lifetimes-in-shared-waits)
+
 ### File operations and faults in shared scheduler windows
 
 [File evidence](../tools/scheduler_file_reader.py) reuses the

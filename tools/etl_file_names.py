@@ -24,8 +24,7 @@ def position(row, start, end):
     return "boundary_or_unordered"
 
 
-def history(query, selected, common, original, operation_ordinals):
-    rows = check_page(query, selected, common, name_history=True)
+def replay(rows, original):
     # Numbering starts over for each query. Preserve the equality relation of both original fields.
     for field in ("packet_label", "file_object_label"):
         previous, current = {}, {}
@@ -36,6 +35,21 @@ def history(query, selected, common, original, operation_ordinals):
     for n, r in rows.items():
         check(all(type(v) is type(original[n][k]) and v == original[n][k] for k, v in r.items()
                   if k not in ("packet_label", "file_object_label")), "selected operation changed on replay")
+
+
+def history(query, selected, common, original, operation_ordinals):
+    return history_pages(query, selected, common, [original], operation_ordinals)
+
+
+def history_pages(query, selected, common, originals, operation_ordinals):
+    """Check each earlier page separately before using labels from a joint name query."""
+    rows = check_page(query, selected, common, name_history=True)
+    checked = set()
+    for original in originals:
+        shared = {n:r for n, r in rows.items() if n in original}
+        replay(shared, original)
+        checked.update(shared)
+    check(checked == set(selected), "name operand missing from original operations")
     h = query["page"]["name_history"]
     fields(h, "scan_matched records_seen buffers_processed loss_marker_records name_records_seen unresolved_keys matching_records "
            "unresolved_spellings omitted_records spelling_bytes operands records", "name history")
@@ -88,6 +102,18 @@ def history(query, selected, common, original, operation_ordinals):
     return labels, by_key
 
 
+def sightings(labels, by_key, original, start, disk, end):
+    file_key, disk_object = labels[start], labels[disk]
+    found = []
+    for key in dict.fromkeys((file_key, disk_object)):
+        for r in by_key.get(key, ()):
+            found.append(dict(name_record=r["record_ordinal"], kind=NAME_OPS[r["opcode"]],
+                              matches_file_key=key == file_key, matches_disk_object=key == disk_object,
+                              position=position(r, original[start], original[end])))
+    found.sort(key=lambda s: s["name_record"])
+    return relation(file_key, disk_object), found
+
+
 def measure(native_query, common, file_result):
     result = dict(status="file_operations_unavailable", native_pages=[], summary=None)
     status = file_result["status"]
@@ -116,17 +142,10 @@ def measure(native_query, common, file_result):
                 check(operand_histories.setdefault(n, observed) == observed, "operand name history changed between pages")
             for c in batch:
                 start, disk, end = (c[k] for k in ("file_start_record", "disk_completion_record", "file_end_record"))
-                file_key, disk_object = labels[start], labels[disk]
-                sightings = []
-                for key in dict.fromkeys((file_key, disk_object)):
-                    for r in by_key.get(key, ()):
-                        sightings.append(dict(name_record=r["record_ordinal"], kind=NAME_OPS[r["opcode"]],
-                                              matches_file_key=key == file_key, matches_disk_object=key == disk_object,
-                                              position=position(r, original[start], original[end])))
-                sightings.sort(key=lambda s: s["name_record"])
+                key_relation, found = sightings(labels, by_key, original, start, disk, end)
                 output.append(dict(file_table_row=c["file_table_row"], disk_table_row=c["disk_table_row"], file_start_record=start,
                                    disk_completion_record=disk, file_end_record=end, name_page=len(result["native_pages"]),
-                                   key_relation=relation(file_key, disk_object), sightings=sightings))
+                                   key_relation=key_relation, sightings=found))
         result.update(status=status, summary=dict(contexts=output))
     except Unavailable as exc:
         result["status"] = str(exc)

@@ -184,12 +184,11 @@ internal static class FileLifetimeEvidence
 
     internal static int Run(string path, string selector)
     {
-        string[] parts = selector.Split('@');
         int opcode;
         long tick;
-        if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out opcode) ||
-            (opcode != 67 && opcode != 68 && opcode != 73 && opcode != 72 && opcode != 77) ||
-            !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out tick) || tick <= 0) { return 2; }
+        uint? issuer;
+        if (!FileNameEvidence.Selector(selector, out opcode, out tick, out issuer) ||
+            (opcode != 67 && opcode != 68 && opcode != 73 && opcode != 72 && opcode != 77)) { return 2; }
         int matches = 0, width = 0, enumerations = 0, notifications = 0;
         ulong fileObject = 0;
         Row operation = null;
@@ -197,7 +196,8 @@ internal static class FileLifetimeEvidence
         {
             if (e.Version == 3 && (int)e.Opcode == 72) { ++enumerations; }
             if (e.Version == 3 && (int)e.Opcode == 77) { ++notifications; }
-            if (e.Version != 3 || (int)e.Opcode != opcode || Tick(e) != tick) { return; }
+            if (e.Version != 3 || (int)e.Opcode != opcode || Tick(e) != tick ||
+                !FileNameEvidence.SameIssuer(e, issuer)) { return; }
             ++matches;
             width = e.PointerSize;
             fileObject = obj;

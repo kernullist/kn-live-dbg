@@ -4461,6 +4461,63 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Compare file lifetimes in shared waits
+
+Use the pinned TaskbarLatency input, reader and disk adapter from
+[the file comparison](#check-file-operations-and-hard-faults-in-shared-windows).
+The reader must support `--etl-file-lifetime`. The disk package must
+include `FileOperationRecords.exe` with name history support. The
+private report can contain original file names and open paths.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'file-lifetimes.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--fault-io', '--file-lifetimes', '--at-qpc', '6024508055852')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $receipt.status -ne 'partial') { throw 'Expected missing open and close records' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$life = $report.scheduler_file_lifetimes
+$life.totals.shared_request_ticks
+$binding = $life.context_bindings[$life.point.lifetime_bindings[0]]
+$binding.sightings | Select-Object name_record, kind, position
+$query = $life.lifetime_queries[$binding.lifetime_index]
+$query.page | Select-Object lifetime_status, requested_file_start, matching_boundaries
+$life.fault_key_links | Select-Object fault_read_pair, fault_file_key_value, fault_file_object_value
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $replay.matched -ne $true) { throw 'Private lifetime report changed' }
+```
+
+For these two threads the three reads have confirmed operation
+ends. The only name for the shared file key appears in rundown
+record 936,133 after the reads. The file object has no recorded
+create or close. The 2,756 ticks with disk requests on both sides
+remain unresolved.
+
+`--file-lifetimes` includes `--file-operations` and requires
+`--phases` and `--disk-requests`. Add `--fault-io` to compare the
+hard fault with both file fields. The private v10 report uses
+zero-based indexes in `lifetime_bindings`, `context_bindings` and
+`lifetime_queries`. An entry in `observed_opens` identifies one
+recorded open interval. Its file path at I/O remains unknown.
+
+`--lifetime-limit N` allows 1 to 64 enclosing contexts across the
+two issuers, default 32. This bounds the joint selection to 128
+operands and the number of separate lifetime queries to 64. Above
+the limit the lifetime totals are null. A zero count records how many opens the
+reader could confirm. A null count means the measurement did not finish. Check
+`scope_gaps` for missing boundaries, name records or file context.
+Exit 1 marks a partial report or replay mismatch. An exact replay
+of partial evidence still exits 1. Invalid options, contradictory
+records and output collisions exit 2.
+
+[Evidence rules](ARCHITECTURE.md#file-lifetimes-in-shared-waits)
+· [Validation](VALIDATION.md#file-lifetimes-in-shared-waits)
+
 ### Check file operations and hard faults in shared windows
 
 Use `$reader`, `$trace` and the trusted `$diskAdapter` from the

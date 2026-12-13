@@ -516,6 +516,13 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [file lifetimes during shared waits](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits),
+follow the context back to the file start, operation end, create
+completion and close. State whether each name was observed before,
+during or after the I/O. Keep file key comparisons separate from
+file object comparisons. A later rundown can supply a spelling while
+the open interval remains unknown.
+
 For [file reads during shared waits](COMMAND_REFERENCE.md#check-file-operations-and-hard-faults-in-shared-windows),
 identify the actor, process and thread brackets, disk and file table
 rows, and original operation and fault records. Compare fault fields

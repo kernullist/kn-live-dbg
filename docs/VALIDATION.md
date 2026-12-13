@@ -7,6 +7,48 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## File lifetimes in shared waits
+
+On 2026-12-13 KST the Windows x64 development tools compared the
+[same ten selections](#file-operations-and-faults-in-shared-scheduler-windows)
+in one public TaskbarLatency ETL. The [lifetime check](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits)
+covered 15 file starts. Each had a recorded operation end. None
+had observed create and close boundaries. Nine selections returned
+partial lifetime results. The fifth had no contributing requests.
+
+For every read the file key agreed with the disk completion's
+file object value. The fault value agreed with the file key for
+seven reads and differed for eight. It differed from the file start's
+object value for all 15. Each key had a later rundown spelling.
+The three reads in the second selection shared one spelling record
+at ordinal 936,133. The 2,756 ticks when both issuers had requests
+in flight remained unresolved. Neither the spelling nor an equal
+key established a common open.
+
+The [regression](../tools/test-scheduler-file-lifetimes.py) compared
+the [typed names](../tools/TraceEventSwitchTest/FileNameEvidence.cs)
+and [lifetime witnesses](../tools/TraceEventSwitchTest/FileLifetimeEvidence.cs)
+with original operation and boundary records. Two reads at QPC
+6,024,545,150,083 exposed an ambiguous timestamp selector. Including
+the issuing TID distinguished the following records.
+
+| Read ordinal | Issuing TID | Create | I/O end | Close |
+| ---: | ---: | ---: | ---: | ---: |
+| 561,133 | 10,252 | 558,328 | 561,135 | 574,655 |
+| 561,134 | 7,988 | Unobserved | 562,548 | Unobserved |
+
+Only the second read belongs to the third scheduler selection.
+The first is a separate positive control. Further controls used
+three bracketed reads, conflicting boundaries, a truncated history
+and a write without a recorded close. In separate in-memory tests,
+inserting one shared open or two distinct opens assigned all 2,756
+ticks to the corresponding category. Withholding the name scan
+preserved those open intervals. The observed trace supplies no
+positive example of a common open for two concurrent requests.
+
+This covers current main on saved input. It leaves the path at
+I/O, the reason for the wait and released v0.0.36 behavior unverified.
+
 ## File operations and faults in shared scheduler windows
 
 On 2026-12-13 KST the Windows x64 development tools repeated the
