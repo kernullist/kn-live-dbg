@@ -15,15 +15,13 @@ from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from retained_corpus import CHUNK
 from saved_etl_comparison import digest, local_path, write_result
+from store_retention import (MAX_BYTES, MAX_COLLECTIONS, MAX_JSON, MAX_PATHS, check_history,
+                             checked_sources, stable_page, summarize)
 from windows_private_archive import encrypted, held, native_result, replay_directory, verified_protection
 
 
-MAX_BYTES = 8 << 30
-MAX_PATHS = 65536
-MAX_COLLECTIONS = 1024
 MAX_SEGMENTS = 8192
 MAX_REFERENCES = 262144
-MAX_JSON = 2 << 20
 INDEX_KEYS = ("session_sha256", "head_sha256", "committed_segments", "member_references", "unique_paths",
               "logical_bytes", "unique_content_bytes")
 REPLAYS = {".knirp": ("replay-irp", "kn.irp_replay.v1"),
@@ -63,8 +61,9 @@ def relative(name):
 
 
 class Reader:
-    def __init__(self, program):
+    def __init__(self, program, retention_files=None):
         self.program = program
+        self.retention_files = retention_files
         self.deadline = time.monotonic() + 1800
         self.remaining = MAX_BYTES
 
@@ -110,14 +109,18 @@ class Reader:
         # Verify the entire serialized artifact table, including ownership,
         # without retaining the potentially large arrays of reverse links.
         header, cursor, rows = None, "", {}
+        flags = ("/retention",) if self.retention_files else ()
         table = hashlib.sha256(b"[")
         while True:
             more = ("/cursor", cursor) if cursor else ()
-            page = self.query("store", root, "/artifacts", "/limit", str(page_size), *more)
+            page = self.query("store", root, "/artifacts", "/limit", str(page_size), *flags, *more)
             check(page["schema"] == "kn.evidence_store_inventory.v1" and page["status"] == "verified" and
                   page["membership_complete"] is True and page["artifact_inventory_complete"] is True and
                   page["catalog_complete"] is True and page["artifacts_included"] is True, "incomplete_inventory")
             total = number(page["artifact_rows_total"], MAX_PATHS)
+            if self.retention_files:
+                current = stable_page(page)
+                check(header is None or current == header["collection_retention"], "retention_page_changed")
             if header is None:
                 if source:
                     check(source["artifact_count"] == str(total) and
@@ -144,14 +147,19 @@ class Reader:
             check(number(page["artifact_row_offset"]) < len(rows), "empty_inventory_page")
         table.update(b"]")
         check(table.hexdigest() == header["artifacts_sha256"], "inventory_digest_mismatch")
+        if self.retention_files:
+            header["stable_retention"] = summarize(self, root, header, rows)
         return header, rows
 
 
 def plan(reader, roots, paths, page_size):
     journals, members = {}, {}
+    observations = []
     for index, (root, source) in enumerate(zip(roots, paths["comparison_sources"])):
         header, rows = reader.inventory(root, source, page_size)
         check(sha(compact(header["collections"])) == header["catalog_sha256"], "catalog_digest_mismatch")
+        if reader.retention_files:
+            observations.append(dict(directory_sha256=source["directory_sha256"], **header["stable_retention"]))
         for entry in header["collections"]:
             key = entry["id"]
             check(number(key, (1 << 64) - 1) and entry["status"] == "verified_prefix" and entry["closed"] is True
@@ -167,7 +175,13 @@ def plan(reader, roots, paths, page_size):
     check(len(members) == number(paths["store_path_totals"]["store_path_count"]), "path_union_mismatch")
     check(sum(number(row["member_references"]) for row, _ in journals.values()) <= MAX_REFERENCES,
           "reference_limit")
-    return journals, members
+    return journals, members, checked_sources(observations) if reader.retention_files else None
+
+
+def recheck_sources(reader, roots, initial, planned, page_size):
+    check(reader.paths(roots) == initial, "source_changed")
+    if reader.retention_files:
+        check(plan(reader, roots, initial, page_size)[2] == planned[2], "source_retention_changed")
 
 
 class Restore:
@@ -294,8 +308,11 @@ class Restore:
                   "missing_image_inputs", "mismatched_image_inputs", "missing_irp_references",
                   "mismatched_irp_references", "unreadable_approval_catalogs", "unreadable_image_catalogs",
                   "unreadable_irp_catalogs", "unverified_artifact_files", "unmanaged_entries")), "restored_input_gaps")
-        return dict(recovered_catalog_sha256=header["catalog_sha256"], recovered_artifacts_sha256=header["artifacts_sha256"],
-                    recovered_counts=totals)
+        result = dict(recovered_catalog_sha256=header["catalog_sha256"], recovered_artifacts_sha256=header["artifacts_sha256"],
+                      recovered_counts=totals)
+        if self.reader.retention_files:
+            result["recovered_retention"] = header["stable_retention"]
+        return result
 
     def replay(self, name, members):
         check(name in members and Path(name).suffix in REPLAYS, "unsupported_replay_selection")
@@ -341,7 +358,7 @@ def open_reader(args, stack):
     program = local_path(args.debugger)
     binary = stack.enter_context(held(files, program))
     check(file_hash(binary) == digest(args.debugger_sha256), "debugger_pin_mismatch")
-    return Reader(program), files
+    return Reader(program, files if args.retention else None), files
 
 
 def sources(files, stack, args, workspace=None):
@@ -368,7 +385,7 @@ def check_sources(reader, roots, efs):
 
 def reconstruct(reader, files, args, roots, initial, planned, destination, workspace, protection, *,
                 restore=None, peer_workspace=None):
-    journals, members = planned
+    journals, members, observations = planned
     if restore is None:
         restore = Restore(reader, files, destination, protection)
     for name, (entry, index) in members.items():
@@ -381,8 +398,11 @@ def reconstruct(reader, files, args, roots, initial, planned, destination, works
     check(audit["audit_complete"] is True and audit["efs_required"] == protection["efs_required"],
           "private_copy_not_verified")
     replays = [restore.replay(name, members) for name in args.replay]
-    if replays:
+    if replays or reader.retention_files:
         check(restore.verify(journals, members, args.page_size) == restored, "restored_store_changed")
+    if observations is not None:
+        check_history(observations, restored["recovered_retention"])
+        restored["source_retention"] = observations
     return dict(status="replayed" if replays else "journals_recovered", debugger_sha256=args.debugger_sha256,
                 comparison_sources=initial["comparison_sources"], store_path_rows_sha256=initial["store_path_rows_sha256"],
                 recovery_input_status=initial["status"], recovered_journals=receipts,
@@ -404,7 +424,7 @@ def recover(args):
             with files.hold(temporary, directory=True):
                 result = reconstruct(reader, files, args, roots, initial, planned, temporary, workspace, protection)
         check(not temporary.exists(), "private_cleanup_incomplete")
-        check(reader.paths(roots) == initial, "source_changed")
+        recheck_sources(reader, roots, initial, planned, args.page_size)
         reader.budget()
         return result
 
@@ -419,6 +439,8 @@ def cli(parser, argv, schema, operation):
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of the executable")
     parser.add_argument("--replay", action="append", default=[], help="exact inventory path to a .knirp, .knsweep or .knslice")
     parser.add_argument("--page-size", type=int, default=4096, help="artifact rows per native query, 1 to 4096")
+    parser.add_argument("--retention", action="store_true",
+                        help="bind source and recovered collection write times, priorities and protected bytes")
     args = parser.parse_args(argv)
     report = dict(schema=schema, scope="image_and_irp_collection_namespace",
                   status="unavailable", deletion_authorized=False,

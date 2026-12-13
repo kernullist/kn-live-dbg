@@ -16,7 +16,8 @@ from saved_etl_comparison import digest, local_path
 from store_checkpoint import Checkpoint, STAGE_PREFIX, directory_identity, present
 from store_copy import CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
-                            cli, compact, disjoint, number, open_reader, plan, reconstruct, sources)
+                            cli, compact, disjoint, number, open_reader, plan, recheck_sources, reconstruct, sources)
+from store_retention import check_closures, check_history
 from windows_private_archive import (RenameInfo, encrypted, set_file_info, verified_protection,
                                      verify_pending_file, verify_single_stream)
 
@@ -150,7 +151,12 @@ def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
                 installed_files=len(tree[0]), installed_index_entries=count,
                 recovered_artifacts_sha256=header["artifacts_sha256"], recovered_catalog_sha256=header["catalog_sha256"],
                 recovered_replays=replays)
-    fingerprint = sha(compact(["kn.store_install.v1", policy["root_identity"], sorted(tree[0].items()), view]))
+    if reader.retention_files:
+        check_closures(reader, root, header["collections"],
+                       {row["collection_id"]: row for row in header["stable_retention"]["retention_roots"]})
+        view["recovered_retention"] = header["stable_retention"]
+    domain = "kn.store_install.v2" if reader.retention_files else "kn.store_install.v1"
+    fingerprint = sha(compact([domain, policy["root_identity"], sorted(tree[0].items()), view]))
     return dict(installed_snapshot_sha256=fingerprint, **view)
 
 
@@ -195,14 +201,16 @@ def install(reader, files, stack, args):
     policies = check_sources(reader, roots, efs)
     initial = reader.paths(roots)
     planned = plan(reader, roots, initial, args.page_size)
+    journals, members, observations = planned
 
     def recheck():
-        check(reader.paths(roots) == initial and check_sources(reader, roots, efs) == policies, "source_changed")
+        recheck_sources(reader, roots, initial, planned, args.page_size)
+        check(check_sources(reader, roots, efs) == policies, "source_changed")
         check(not present(destination), "destination_exists")
         reader.budget()
 
     if planning or continuing:
-        job = CopyPlan(checkpoint, roots, policies, initial, efs)
+        job = CopyPlan(checkpoint, roots, policies, initial, efs, observations)
     if continuing:
         record = job.open(args.copy_plan_sha256, prepared=recovering)
         stage_id = record["install_stage_id"]
@@ -211,7 +219,7 @@ def install(reader, files, stack, args):
     else:
         if planning:
             check(not present(job.path), "copy_plan_exists")
-            check(all(name in planned[1] and Path(name).suffix in REPLAYS for name in args.replay),
+            check(all(name in members and Path(name).suffix in REPLAYS for name in args.replay),
                   "unsupported_replay_selection")
         stage_id = uuid.uuid4().hex
 
@@ -233,7 +241,6 @@ def install(reader, files, stack, args):
             # No mutating journal operation, even when a lock or index is
             # missing. Require the exact layout before opening the store.
             tree = physical(reader, files, stage, policy, planned=True)
-            journals, members = planned
             layout([entry for entry, _ in journals.values()], members, tree, policy)
             restore = PreparedRestore(reader, files, stage, policy, tree[0])
         elif continuing:
@@ -252,7 +259,7 @@ def install(reader, files, stack, args):
         check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
         recheck()
         if recovering:
-            checksum = checkpoint.confirm(stage_id, policy, snapshot, args.replay)
+            checksum = checkpoint.confirm(stage_id, policy, snapshot, args.replay, observations)
             check(not present(destination), "destination_exists")
             result.update(status="prepared", install_checkpoint_sha256=checksum, install_checkpoint_recovered=True,
                           copy_plan_sha256=args.copy_plan_sha256)
@@ -263,7 +270,7 @@ def install(reader, files, stack, args):
                 result.update(restore.progress(args.copy_plan_sha256))
             if not continuing:
                 check(not present(checkpoint.path.with_suffix(".knstoreplan")), "copy_plan_pin_required")
-            checksum = checkpoint.save(stage_id, policy, snapshot, args.replay)
+            checksum = checkpoint.save(stage_id, policy, snapshot, args.replay, observations)
             result.update(status="prepared", install_checkpoint_sha256=checksum)
             return result
     finish(reader, files, stage, destination, policy["root_identity"], args, snapshot)
@@ -290,15 +297,19 @@ def resume(reader, files, stack, args):
         check(checkpoint.policy["efs_required"] or not policy["efs_required"], "checkpoint_requires_encryption")
         snapshot = inspect(reader, files, candidate, options)
         check(snapshot["installed_snapshot_sha256"] == record["prepared_snapshot_sha256"], "checkpoint_snapshot_mismatch")
+        history = {}
+        if reader.retention_files:
+            check_history(record["source_retention"], snapshot["recovered_retention"])
+            history["source_retention"] = record["source_retention"]
         checkpoint.recheck()
         if final:
             # A lost acknowledgement cannot prove which process renamed
             # the directory. Only attest to the verified destination.
             check(not present(stage), "checkpoint_copy_ambiguous")
-            snapshot.update(status="verified", install_checkpoint_sha256=args.checkpoint_sha256)
+            snapshot.update(status="verified", install_checkpoint_sha256=args.checkpoint_sha256, **history)
             return snapshot
     finish(reader, files, stage, destination, policy["root_identity"], options, snapshot)
-    snapshot.update(status="installed", install_checkpoint_sha256=args.checkpoint_sha256)
+    snapshot.update(status="installed", install_checkpoint_sha256=args.checkpoint_sha256, **history)
     return snapshot
 
 

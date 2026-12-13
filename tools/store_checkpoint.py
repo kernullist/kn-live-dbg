@@ -7,10 +7,12 @@ import re
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
 from store_recovery import REPLAYS, compact, decode, relative
+from store_retention import checked_sources
 from windows_private_archive import publish_archive, verified_protection, verify_pending_file
 
 
 MAX_CHECKPOINT = 128 << 10
+MAX_RETENTION_CHECKPOINT = 2 << 20  # Up to four histories of 1,024 closed collections.
 STAGE_PREFIX = ".knstore-recovery-"
 
 
@@ -50,11 +52,11 @@ def target_digest(files, destination):
     return sha(compact([path_identity(files, destination.parent), str(destination)]))
 
 
-def checked_record(source, files, policy, expected):
+def checked_record(source, files, policy, expected, limit=MAX_CHECKPOINT):
     verify_pending_file(files, source, policy)
-    check(0 < os.fstat(source.fileno()).st_size <= MAX_CHECKPOINT, "checkpoint_size")
+    check(0 < os.fstat(source.fileno()).st_size <= limit, "checkpoint_size")
     source.seek(0)
-    data = source.read(MAX_CHECKPOINT + 1)
+    data = source.read(limit + 1)
     check(sha(data) == digest(expected), "checkpoint_digest_mismatch")
     return data, decode(data)
 
@@ -75,6 +77,8 @@ class Checkpoint:
         self.path, self.reader, self.files, self.stack = path, reader, files, stack
         self.target = target_digest(files, destination)
         self.program = args.debugger_sha256
+        self.retention = args.retention
+        self.limit = MAX_RETENTION_CHECKPOINT if self.retention else MAX_CHECKPOINT
         self.policy = verified_protection(reader.query("privacy", path.parent))
         if args.resume_to is None:
             if prepared:
@@ -87,22 +91,26 @@ class Checkpoint:
             check(not any(p != Path(p.anchor) and path.parent.samefile(p) for p in reader.program.parents),
                   "output_parent_holds_debugger")
 
-    def record(self, stage_id, stage_policy, snapshot, replays):
+    def record(self, stage_id, stage_policy, snapshot, replays, origins):
         validate_selection(stage_id, replays)
-        return dict(schema="kn.evidence_store_checkpoint.v1", debugger_sha256=self.program,
-                    install_stage_id=stage_id, install_target_sha256=self.target,
-                    install_stage_policy_sha256=digest(stage_policy),
-                    install_record_policy_sha256=self.policy["policy_sha256"],
-                    prepared_snapshot_sha256=digest(snapshot), prepared_replay_paths=replays)
+        check(self.retention == (origins is not None), "checkpoint_retention_mode")
+        record = dict(schema="kn.evidence_store_checkpoint.v1", debugger_sha256=self.program,
+                      install_stage_id=stage_id, install_target_sha256=self.target,
+                      install_stage_policy_sha256=digest(stage_policy),
+                      install_record_policy_sha256=self.policy["policy_sha256"],
+                      prepared_snapshot_sha256=digest(snapshot), prepared_replay_paths=replays)
+        if self.retention:
+            record.update(schema="kn.evidence_store_checkpoint.v2", source_retention=checked_sources(origins))
+        return record
 
     def read(self, expected):
         # No path, replay selection or status from the file is used before
         # its bytes match the operator's independently retained digest.
         expected = digest(expected)
         source = self.stack.enter_context(self.files.hold(self.path))
-        data, raw = checked_record(source, self.files, self.policy, expected)
+        data, raw = checked_record(source, self.files, self.policy, expected, self.limit)
         record = self.record(raw["install_stage_id"], raw["install_stage_policy_sha256"],
-                             raw["prepared_snapshot_sha256"], raw["prepared_replay_paths"])
+                             raw["prepared_snapshot_sha256"], raw["prepared_replay_paths"], raw.get("source_retention"))
         check(compact(record) == data, "checkpoint_binding_mismatch")
         self.recheck()
         return record
@@ -113,7 +121,7 @@ class Checkpoint:
 
     def write_record(self, path, record):
         data = compact(record)
-        check(len(data) <= MAX_CHECKPOINT, "checkpoint_size")
+        check(len(data) <= (self.limit if path == self.path else MAX_CHECKPOINT), "checkpoint_size")
         expected = sha(data)
 
         def write(stream):
@@ -124,18 +132,19 @@ class Checkpoint:
         publish_archive(path, self.files, self.policy, write, pending_prefix=path.suffix + ".pending-")
         return expected
 
-    def save(self, stage_id, policy, snapshot, replays):
-        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays)
+    def save(self, stage_id, policy, snapshot, replays, origins):
+        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays, origins)
         expected = self.write_record(self.path, record)
         check(self.read(expected) == record, "checkpoint_readback")
         return expected
 
-    def confirm(self, stage_id, policy, snapshot, replays):
+    def confirm(self, stage_id, policy, snapshot, replays, origins):
         # Do not take a path, stage identity or replay selection from an
         # unacknowledged record. The independently verified plan supplies them.
-        expected = compact(self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays))
+        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays, origins)
+        expected = compact(record)
         checksum = sha(expected)
-        data, _ = checked_record(self.lease, self.files, self.policy, checksum)
+        data, _ = checked_record(self.lease, self.files, self.policy, checksum, self.limit)
         check(data == expected, "checkpoint_binding_mismatch")
         self.recheck()
         return checksum

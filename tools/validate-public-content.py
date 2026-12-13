@@ -369,7 +369,10 @@ STORE_RECOVERY_FIELDS = ("recovered_collection_id", "recovered_from_stores", "re
                          "install_stage_policy_sha256", "install_record_policy_sha256",
                          "prepared_snapshot_sha256", "prepared_replay_paths", "copy_record_name_sha256",
                          "copy_efs_required", "copy_sources_sha256", "copy_survey_sha256", "copy_plan_sha256",
-                         "copy_written_bytes", "copy_reused_bytes", "copy_completed_files", "copy_reused_files")
+                         "copy_written_bytes", "copy_reused_bytes", "copy_completed_files", "copy_reused_files",
+                         "copy_retention_sha256", "source_retention", "recovered_retention", "retention_roots",
+                         "retention_classes", "retention_failure_ledgers", "retention_priority",
+                         "retention_paths", "retention_named_bytes", "closure_last_write_filetime")
 STORE_REPORT_FIELDS = (*STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, *STORE_RECOVERY_FIELDS,
                        "guarded_stores", "gc_peer_inventories")
 STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_REPORT_FIELDS),
@@ -378,13 +381,14 @@ STORE_REPORT_MARKERS = (*INVENTORY_WORK_SCHEMAS, *(f'"{key}"' for key in STORE_R
                         "kn.evidence_retirement_impact.v1", "kn.evidence_store_comparison.v1",
                         "kn.evidence_store_gaps.v1", "kn.evidence_store_chains.v1", "kn.evidence_store_paths.v1",
                         "kn.evidence_store_recovery.v1", "kn.evidence_store_install.v1", "kn.evidence_store_checkpoint.v1",
-                        "kn.evidence_store_copy_plan.v1",
+                        "kn.evidence_store_copy_plan.v1", "kn.evidence_store_checkpoint.v2", "kn.evidence_store_copy_plan.v2",
                         "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:checkpoint|copy_plan)\.v2"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains|paths|recovery|install|checkpoint|copy_plan)\.v1"(?=\s*(?:[,}]|$))|\bkn[xghp]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'
                                  r'|"(?:' + '|'.join(STORE_REPORT_FIELDS) + r')"\s*:'

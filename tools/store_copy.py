@@ -16,23 +16,27 @@ from windows_private_archive import (encrypted, held, private_archive_stream, se
 class CopyPlan:
     """An immutable sibling of the publication record. Hold exclusively while preparing."""
 
-    def __init__(self, checkpoint, roots, policies, survey, efs):
+    def __init__(self, checkpoint, roots, policies, survey, efs, origins):
         self.checkpoint = checkpoint
         self.path = checkpoint.path.with_suffix(".knstoreplan")
         self.efs = efs
         self.sources = sha(compact([[path_identity(checkpoint.files, p), policy]
                                     for p, policy in zip(roots, policies)]))
         self.survey = sha(compact(survey))
+        self.retention = sha(compact(origins)) if origins is not None else None
 
     def record(self, stage_id, stage_policy, replays):
         validate_selection(stage_id, replays)
         cp = self.checkpoint
-        return dict(schema="kn.evidence_store_copy_plan.v1", debugger_sha256=cp.program,
-                    install_stage_id=stage_id, install_target_sha256=cp.target,
-                    install_record_policy_sha256=cp.policy["policy_sha256"],
-                    install_stage_policy_sha256=digest(stage_policy), prepared_replay_paths=replays,
-                    copy_record_name_sha256=sha(cp.path.name.encode()), copy_efs_required=self.efs,
-                    copy_sources_sha256=self.sources, copy_survey_sha256=self.survey)
+        record = dict(schema="kn.evidence_store_copy_plan.v1", debugger_sha256=cp.program,
+                      install_stage_id=stage_id, install_target_sha256=cp.target,
+                      install_record_policy_sha256=cp.policy["policy_sha256"],
+                      install_stage_policy_sha256=digest(stage_policy), prepared_replay_paths=replays,
+                      copy_record_name_sha256=sha(cp.path.name.encode()), copy_efs_required=self.efs,
+                      copy_sources_sha256=self.sources, copy_survey_sha256=self.survey)
+        if self.retention is not None:
+            record.update(schema="kn.evidence_store_copy_plan.v2", copy_retention_sha256=self.retention)
+        return record
 
     def open(self, expected, *, prepared=False):
         cp = self.checkpoint

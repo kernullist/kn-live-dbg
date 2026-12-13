@@ -348,7 +348,11 @@ originals are available. If preparation stops after writing the checkpoint,
 the [reply recovery command](COMMAND_REFERENCE.md#recover-a-lost-preparation-reply)
 can rederive its digest from the pinned plan, staged bytes and originals
 before publication. [Interruption trials](VALIDATION.md#lost-preparation-reply)
-cover missing locks, damaged indexes and lost replies. Recovery of other formats,
+cover missing locks, damaged indexes and lost replies. Optional
+[retention checks](COMMAND_REFERENCE.md#compare-retention-before-and-after-recovery)
+bind each origin's closure times and class totals and recheck the
+recovered store separately. [Windows trials](VALIDATION.md#retention-during-store-recovery)
+cover shared journals and changes to file times. Recovery of other formats,
 automatic coverage of other stores, power-loss testing and automated
 policy for other priority classes remain open.
 

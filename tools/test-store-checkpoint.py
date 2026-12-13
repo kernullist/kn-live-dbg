@@ -227,7 +227,7 @@ def exercise(args, work):
     try:
         module["run"](argparse.Namespace(debugger=args.exe, debugger_sha256=pin(args.exe), install_to=None,
                                          verify_installed=None, prepare_to=None, resume_to=target, checkpoint=receipt,
-                                         plan_to=None, recover_prepared_to=None, copy_plan_sha256=None, copy_bytes=None,
+                                         plan_to=None, recover_prepared_to=None, copy_plan_sha256=None, copy_bytes=None, retention=False,
                                          checkpoint_sha256=checksum, acl_only=False, snapshot_sha256=None,
                                          replay=[], store=[], page_size=4096))
     except ValueError as exc:

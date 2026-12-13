@@ -213,7 +213,7 @@ def exercise(args, work):
     # At the copy boundary exercise drift, interruption and a damaged
     # derived head before the second real native reader opens it.
     mod = runpy.run_path(str(TOOL))
-    options_in_process = argparse.Namespace(debugger=exe, debugger_sha256=fingerprint, private_workspace=workspace,
+    options_in_process = argparse.Namespace(debugger=exe, debugger_sha256=fingerprint, private_workspace=workspace, retention=False,
                                             store=[empty, mirror], page_size=4096, replay=[])
     restore, reader = mod["Restore"], mod["Reader"]
     normal_copy, normal_query = restore.copy, reader.query

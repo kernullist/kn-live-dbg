@@ -531,6 +531,20 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {r["rule"] for r in results})
         self.assertFalse(AUDIT.inspect("guide.md", b"Supply the saved copy_plan_sha256 to continue."))
 
+    def test_store_recovery_retention(self):
+        fields = ("copy_retention_sha256", "source_retention", "recovered_retention", "retention_roots",
+                  "retention_classes", "retention_failure_ledgers", "retention_priority",
+                  "retention_paths", "retention_named_bytes", "closure_last_write_filetime")
+        fragments = [json.dumps(dict(schema=f"kn.evidence_store_{kind}.v2"))[:-1]
+                     for kind in ("copy_plan", "checkpoint")]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, encoding=encoding):
+                    findings = AUDIT.inspect("copy.txt", fragment.encode(encoding))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in findings})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Compare source_retention and recovered_retention."))
+
     def test_store_checkpoint(self):
         for name in ("receipt.knstorecheckpoint", ".knstorecheckpoint.pending-abc"):
             self.assertEqual(AUDIT.path_rule(name.upper()), "private-container-or-capture")

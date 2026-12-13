@@ -995,6 +995,43 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Retention during store recovery
+
+With [retention checking](COMMAND_REFERENCE.md#compare-retention-before-and-after-recovery),
+the offline reader requests `/retention` on every artifact page. The
+inventory's observation time may advance between calls. The class
+totals, collection assignments and closure times must stay unchanged.
+The [retention reader](../tools/store_retention.py) checks the terminal
+segment hash and Windows last-write time through the same open handle.
+Each origin keeps its own observation even when several stores contain
+the same journal history.
+
+The reader counts the full set of verified named paths using the
+[store priority order](#cross-collection-routine-budget). Failure
+ledgers have a separate total. A path shared by several owners uses
+their strongest class. Unowned files remain in the artifact inventory.
+The reader checks the native totals, including each owner's routine
+paths and exclusive routine bytes. It repeats the calculation on the
+merged inventory, where ownership and duplicate source archives can
+affect classification. Adding the individual store totals would count
+shared data more than once.
+
+The version 2 copy plan binds a digest of the ordered source observations.
+Preparation checks them again before returning progress or a result.
+The version 2 checkpoint includes the observations for each source
+directory digest and the prepared snapshot digest. Its 2 MiB limit
+allows up to four source observations of each of 1,024 journals.
+Publication checks every original collection ID and head digest against
+the copy. It takes the original times and totals from the pinned record.
+A stand-alone snapshot check can attest only to the recovered store.
+
+The version 2 snapshot binds the copy's own closure times and retention
+counts. Recovery never backdates the closing segments. Minimum-age
+decisions continue to use each store's local file times. A change to
+one of these times after preparation stops publication or verification.
+The checks assume stopped stores and the usual filesystem clock semantics.
+There is no independent proof of when a collector observed an event.
+
 ## Restartable store copy
 
 The [planned copy](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)
@@ -1080,9 +1117,10 @@ and separately pins the checkpoint digest. Source selection and accounting
 are checked during preparation or recovery of the reply. Publication can run with all input
 stores offline.
 
-The [checkpoint writer](../tools/store_checkpoint.py) serializes a single
-canonical UTF-8 `kn.evidence_store_checkpoint.v1` document of at most
-128 KiB. It binds the planned absolute destination and the volume, file
+By default, the [checkpoint writer](../tools/store_checkpoint.py) serializes
+one canonical UTF-8 `kn.evidence_store_checkpoint.v1` document of at most
+128 KiB. [Retention checking](#retention-during-store-recovery) selects
+version 2. Both versions bind the planned absolute destination and the volume, file
 ID and creation time of its parent, the staging identifier, both private
 root policies, the CLI digest, the prepared snapshot digest and the
 ordered replay paths. It stores the hash of the target binding. It

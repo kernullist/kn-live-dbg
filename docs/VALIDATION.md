@@ -7207,6 +7207,43 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Retention during store recovery
+
+On 2026-12-14 the [Windows retention test](../tools/test-store-retention-recovery.py)
+used the development x64 Release reader from `158d3d4` and the
+[journal fixture writer](../tools/evidence-journal-selftest.cpp).
+The test takes `--exe`, `--producer` and a disposable parent directory
+via `--fixtures`. Four stopped stores supplied five closure observations.
+Two stores had the same image journal with different last-write times.
+Three IRP collections represented a routine record, an observation gap
+and an older unclassified ledger.
+
+The test read the original segment transactions and file lengths
+independently. It compared NTFS timestamps with the reported FILETIME
+values at 100 ns precision. The installed copy contained four distinct
+journals. The totals by class and the separate failure ledgers accounted
+for 12,036 bytes. One loose file contributed to the observed bytes only.
+
+A change of one tick at the second origin prevented a paused copy from
+continuing. The partial file remained unchanged. A similar change at
+the first origin prevented recovery of the preparation reply. After
+restoring each test timestamp, the same plan and checkpoint worked.
+After removing all four synthetic source directories, the test
+published the store and verified the retained source observations.
+A check using only the installed snapshot reported only the copy.
+
+An earlier checkpoint accepted a change to a staged closing segment's
+timestamp when its bytes matched. With [retention checking](COMMAND_REFERENCE.md#compare-retention-before-and-after-recovery)
+the change blocked publication. A subsequent time change at the installed
+path blocked both kinds of verification. Reinstating the exact value
+allowed a retry. A previous version 1 writer and publisher from
+`7177b4a` still worked with the default mode. Its checkpoint could
+not be used to attest to the new fields.
+
+The trials measure local filesystem metadata on a stopped store.
+They do not authenticate the original collection clock or establish
+survival of a power failure.
+
 ## Restartable store copy
 
 On 2026-12-14 the [copy test](../tools/test-store-copy.py) used the

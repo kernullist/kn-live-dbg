@@ -1811,12 +1811,69 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Compare retention before and after recovery
+
+On current `main`, add `--retention` to a
+[rehearsal](#rehearse-recovery-across-stores) or an
+[installation](#install-and-verify-a-recovered-store) to check collection
+priorities, protected bytes and the last write time of each closing
+journal segment. Repeat the option through planning, preparation, reply
+recovery, publication and verification. Leave it off for earlier plans,
+checkpoints and snapshot digests.
+
+For a two-step installation, follow the
+[checkpoint prerequisites](#resume-a-prepared-store-installation).
+Use two to four stopped sources in a fixed order. Keep the checkpoint,
+all results and all digests private. This example uses EFS and no
+selected replays.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --prepare-to $new --checkpoint $record --retention
+```
+
+Require exit 0 and `prepared`. Compare the following fields in the report.
+
+* `source_retention` has one entry per source in command order. Match
+  `directory_sha256` to the corresponding entry of `comparison_sources`.
+* `recovered_retention` describes the combined copy. Find the same
+  `collection_id` and `head_sha256` in each set of `retention_roots`.
+  Compare `retention_priority` and `closure_last_write_filetime` for each
+  origin separately. The latter is a decimal Windows FILETIME.
+* `retention_classes` counts owned paths and named bytes once per path,
+  at the strongest active priority. Add `retention_failure_ledgers`
+  separately. For the copy, the combined byte count must equal
+  `recovered_counts.unique_path_bytes`. Loose files are outside this sum.
+
+Save the report and retain its `install_checkpoint_sha256` independently
+as `$recordPin`. Publish with the same executable, target and record.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --resume-to $new --checkpoint $record --checkpoint-sha256 $recordPin --retention
+```
+
+On `installed` or `verified`, the original observations come from the
+pinned checkpoint. Only the copy is read again. Save
+`installed_snapshot_sha256` separately as `$snapshot`. To check just
+the copy without the checkpoint or the originals, run the following.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --verify-installed $new --snapshot-sha256 $snapshot --retention
+```
+
+Expect exit 0 and `verified` with `recovered_retention` only. A changed
+closing time can invalidate verification even when file contents match.
+Preserve the files and investigate a mismatch. A recorded write time
+does not prove event time, authorize deletion or shorten a minimum age.
+See [retention checks](ARCHITECTURE.md#retention-during-store-recovery)
+and [Windows trials](VALIDATION.md#retention-during-store-recovery).
+
 ### Restart an evidence store copy
 
 On current `main`, use [restore-evidence-store.py](../tools/restore-evidence-store.py)
 with a copy plan if initial reconstruction could be interrupted. The
 original inputs must stay available and unchanged until preparation
-finishes. The [publication checkpoint](#resume-a-prepared-store-installation)
+finishes. To include [closure times and class totals](#compare-retention-before-and-after-recovery),
+use `--retention` starting with the plan. The [publication checkpoint](#resume-a-prepared-store-installation)
 takes over after that.
 
 Use the [installation settings](#install-and-verify-a-recovered-store)
