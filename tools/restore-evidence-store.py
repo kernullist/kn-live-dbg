@@ -14,7 +14,8 @@ from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
 from store_checkpoint import Checkpoint, STAGE_PREFIX, directory_identity, present
-from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, Restore, check_sources,
+from store_copy import CopyPaused, CopyPlan, PlannedRestore
+from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
                             cli, compact, disjoint, number, open_reader, plan, reconstruct, sources)
 from windows_private_archive import RenameInfo, encrypted, set_file_info, verified_protection
 
@@ -169,37 +170,78 @@ def finish(reader, files, stage, destination, identity, args, snapshot):
 
 def install(reader, files, stack, args):
     check(args.snapshot_sha256 is None, "pin_only_for_verification")
-    preparing = args.prepare_to is not None
-    destination = output_path(reader, files, stack, args.prepare_to if preparing else args.install_to)
+    planning, continuing = args.plan_to is not None, args.copy_plan_sha256 is not None
+    target = args.plan_to if planning else (args.prepare_to if args.prepare_to is not None else args.install_to)
+    destination = output_path(reader, files, stack, target)
     check(not present(destination), "destination_exists")
     roots = sources(files, stack, args)
     checkpoint = None
-    if preparing:
+    if planning or args.prepare_to is not None:
         checkpoint = Checkpoint(reader, files, stack, destination, args)
         disjoint([checkpoint.path.parent, *roots])
+        if not planning and not continuing:
+            check(not present(checkpoint.path.with_suffix(".knstoreplan")), "copy_plan_pin_required")
     for parent in destination.parents:
         check(not any(parent.samefile(root) for root in roots), "overlapping_roots")
-    check_sources(reader, roots, not args.acl_only)
+    efs = not args.acl_only
+    policies = check_sources(reader, roots, efs)
     initial = reader.paths(roots)
     planned = plan(reader, roots, initial, args.page_size)
-    stage_id = uuid.uuid4().hex
+
+    def recheck():
+        check(reader.paths(roots) == initial and check_sources(reader, roots, efs) == policies, "source_changed")
+        check(not present(destination), "destination_exists")
+        reader.budget()
+
+    if planning or continuing:
+        job = CopyPlan(checkpoint, roots, policies, initial, efs)
+    if continuing:
+        record = job.open(args.copy_plan_sha256)
+        stage_id = record["install_stage_id"]
+        args = copy(args)
+        args.replay = record["prepared_replay_paths"]
+    else:
+        if planning:
+            check(not present(job.path), "copy_plan_exists")
+            check(all(name in planned[1] and Path(name).suffix in REPLAYS for name in args.replay),
+                  "unsupported_replay_selection")
+        stage_id = uuid.uuid4().hex
+
     stage = destination.with_name(STAGE_PREFIX + stage_id)
-    policy = verified_protection(reader.query("init-store", stage, *(["/acl-only"] if args.acl_only else [])))
-    check(policy["initialized"] is True and policy["efs_required"] == (not args.acl_only), "install_policy")
+    if not continuing:
+        created = verified_protection(reader.query("init-store", stage, *(["/acl-only"] if args.acl_only else [])))
+        check(created["initialized"] is True and created["efs_required"] == efs, "install_policy")
     with files.hold(stage, directory=True):
-        before = verified_protection(reader.query("privacy", stage, "/audit"))
-        check(before["audit_complete"] is True and before["root_identity"] == policy["root_identity"] and
-              before["policy_sha256"] == policy["policy_sha256"], "stage_identity_changed")
-        result = reconstruct(reader, files, args, roots, initial, planned, stage, stage, policy)
+        policy = verified_protection(reader.query("privacy", stage, "/audit"))
+        expected = record["install_stage_policy_sha256"] if continuing else created["policy_sha256"]
+        check(policy["audit_complete"] is True and policy["policy_sha256"] == expected and
+              policy["efs_required"] == efs, "stage_identity_changed")
+        if planning:
+            recheck()
+            return job.save(stage_id, policy, args.replay)
+
+        restore = PlannedRestore(reader, files, stage, policy, args.copy_bytes) if continuing else None
+        try:
+            result = reconstruct(reader, files, args, roots, initial, planned, stage, stage, policy, restore=restore,
+                                 peer_workspace=checkpoint.path.parent if continuing else None)
+        except CopyPaused:
+            recheck()
+            checkpoint.recheck()
+            audit = verified_protection(reader.query("privacy", stage, "/audit"))
+            check(audit["audit_complete"] is True and audit["policy_sha256"] == expected, "stage_identity_changed")
+            return dict(status="copy_paused", debugger_sha256=args.debugger_sha256,
+                        **restore.progress(args.copy_plan_sha256))
         snapshot = inspect(reader, files, stage, args, staging=True)
         check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
-        check(reader.paths(roots) == initial, "source_changed")
-        check_sources(reader, roots, not args.acl_only)
-        reader.budget()
+        recheck()
         if checkpoint:
-            check(not present(destination), "destination_exists")
-            expected = checkpoint.save(stage_id, policy, snapshot, args.replay)
-            result.update(status="prepared", install_checkpoint_sha256=expected)
+            if continuing:
+                check(restore.written + restore.reused == result["recovery_copy_bytes"], "copy_accounting")
+                result.update(restore.progress(args.copy_plan_sha256))
+            if not continuing:
+                check(not present(checkpoint.path.with_suffix(".knstoreplan")), "copy_plan_pin_required")
+            checksum = checkpoint.save(stage_id, policy, snapshot, args.replay)
+            result.update(status="prepared", install_checkpoint_sha256=checksum)
             return result
     finish(reader, files, stage, destination, policy["root_identity"], args, snapshot)
     result.update(snapshot, status="installed")
@@ -240,12 +282,15 @@ def resume(reader, files, stack, args):
 def run(args):
     with ExitStack() as stack:
         reader, files = open_reader(args, stack)
-        checkpointed = args.prepare_to is not None or args.resume_to is not None
+        check(args.copy_plan_sha256 is None or (args.prepare_to is not None and not args.replay), "copy_plan_options")
+        check(args.copy_bytes is None or (args.copy_plan_sha256 is not None and 1 <= args.copy_bytes <= MAX_BYTES),
+              "copy_byte_limit")
+        checkpointed = args.plan_to is not None or args.prepare_to is not None or args.resume_to is not None
         check(checkpointed == (args.checkpoint is not None) and
               (args.resume_to is not None or args.checkpoint_sha256 is None), "checkpoint_options")
         if args.resume_to is not None:
             result = resume(reader, files, stack, args)
-        elif args.install_to is not None or args.prepare_to is not None:
+        elif args.install_to is not None or args.prepare_to is not None or args.plan_to is not None:
             result = install(reader, files, stack, args)
         else:
             check(not args.store and not args.acl_only and args.snapshot_sha256 is not None, "verification_options")
@@ -263,6 +308,9 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--install-to", help="new directory under an existing local parent")
+    action.add_argument("--plan-to", help="reserve a verified private stage and bind a restartable copy plan")
+    parser.add_argument("--copy-plan-sha256", help="pinned plan digest to start or continue a planned preparation")
+    parser.add_argument("--copy-bytes", type=int, help="maximum new original bytes for this planned preparation")
     action.add_argument("--prepare-to", help="prepare a verified sibling and checkpoint for a planned destination")
     action.add_argument("--resume-to", help="publish or recheck the prepared store at the same destination")
     parser.add_argument("--checkpoint", help="private .knstorecheckpoint file for preparation and resumption")

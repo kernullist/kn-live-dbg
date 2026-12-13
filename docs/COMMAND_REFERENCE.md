@@ -1811,12 +1811,68 @@ The command does not copy files, repair a store or change policy.
 [Matching rules](ARCHITECTURE.md#declared-input-gaps) and
 [validation](VALIDATION.md#store-input-gaps) describe its limits.
 
+### Restart an evidence store copy
+
+On current `main`, use [restore-evidence-store.py](../tools/restore-evidence-store.py)
+with a copy plan if initial reconstruction could be interrupted. The
+original inputs must stay available and unchanged until preparation
+finishes. The [publication checkpoint](#resume-a-prepared-store-installation)
+takes over after that.
+
+Use the [installation settings](#install-and-verify-a-recovered-store)
+for `$exe`, `$pin`, `$root`, `$other`, `$new` and `$member`. Stop
+publishers and cleanup jobs. Set `$record` to an unused filename ending
+in `.knstorecheckpoint` under an independent private root initialized
+with `!kmon init-store`. For example, choosing `job.knstorecheckpoint`
+also reserves the sibling `job.knstoreplan`. Both names must be free.
+Use EFS by default. For eligible unencrypted inputs, specify
+`--acl-only` on both the plan and preparation commands if appropriate.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --plan-to $new --checkpoint $record --replay $member
+```
+
+On exit 0 with `copy_planned`, save `copy_plan_sha256` independently
+and set `$planPin` to it. This step creates a protected staging directory
+and the plan. It does not copy the originals. List the same two to four
+stores in the same order on each preparation call. Repeat the exact
+destination, record name and executable. The plan supplies all replay
+selections. Keep the plan, staged files and command output private.
+
+```powershell
+python -B tools/restore-evidence-store.py --debugger $exe --debugger-sha256 $pin --store $root --store $other --prepare-to $new --checkpoint $record --copy-plan-sha256 $planPin --copy-bytes 1048576
+```
+
+This allows up to 1 MiB of new original data. Choose a limit from 1
+through 8,589,934,592 bytes or omit `--copy-bytes` to finish the remaining
+work in one run. Each call still reads and verifies the source inventory
+and earlier bytes. Index and verification work is outside this write limit.
+
+* On exit 0 with `copy_paused`, repeat preparation with the same plan.
+  After a process exit, repeat the same command if the publication
+  checkpoint has not been written. No final directory is published yet.
+* On exit 0 with `prepared`, save `install_checkpoint_sha256` separately.
+  Use it as `$recordPin` with [the publication command](#resume-a-prepared-store-installation).
+  Publication no longer needs the sources or the plan.
+* On `unavailable`, preserve the files for diagnosis. A changed source,
+  different prefix, competing worker or invalid digest prevents success.
+  If the record already exists and its trusted digest was lost, keep the
+  originals and start with fresh names.
+
+`copy_written_bytes` counts new original bytes in this call.
+`copy_reused_bytes` includes verified partial prefixes. The completed
+file count includes artifacts, sessions and segments. The reused file
+count covers those already sealed when this call encountered them.
+See [copy verification](ARCHITECTURE.md#restartable-store-copy) and
+[interruption trials](VALIDATION.md#restartable-store-copy).
+
 ### Resume a prepared store installation
 
 On current `main`, use [restore-evidence-store.py](../tools/restore-evidence-store.py)
 in two steps when you need to retry publication after a process stops or
 a reply is lost. The checkpoint covers a fully reconstructed store.
-An interruption during the initial copy still requires the originals.
+An interrupted initial copy requires the originals. To keep completed
+work from that phase, [start with a copy plan](#restart-an-evidence-store-copy).
 
 Use the [installation prerequisites](#install-and-verify-a-recovered-store)
 for `$exe`, `$pin`, `$root`, `$other`, `$new` and `$member`. Keep the

@@ -995,6 +995,51 @@ it withholds the report. The ordinary comparison deadline and page bounds
 apply. The cursor uses a separate digest domain and binds the ordered source
 identities, catalog and artifact hashes, full row digest and offset.
 
+## Restartable store copy
+
+The [planned copy](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)
+places a new private staging directory beside the intended destination.
+It records a separate protected `.knstoreplan` file before copying the
+first original. The plan binds the ordered source identities and private
+policies, the path survey digest, the executable and target, both private
+roots, encryption mode, staging identifier, publication record name and
+selected replay paths. The operator retains the plan digest independently.
+
+Each preparation call holds the plan exclusively, checks its canonical
+bytes against that digest, and repeats source inventory and journal
+planning. The [copy worker](../tools/store_copy.py) reads the named
+originals in the same order. It compares a previously sealed file to the
+held original and checks its private descriptor, link and stream count.
+For a partial copy, it checks every byte up to the stored length. Only a
+matching prefix can be extended. A prefix longer than the original or
+the simultaneous presence of both file names stops the copy.
+
+A provisional filename uses the digest of the entire relative name and
+the suffix `.knstorepart`. The writer never truncates an earlier file.
+At a requested pause it flushes the active file and verifies its prefix
+hash. At the end of a file it flushes and rehashes the full contents,
+renames the file by handle without replacement and reads it back.
+A process stop can leave fewer bytes than the last attempted write.
+The next pass verifies the bytes actually present.
+
+The [journal reader](../tools/store_recovery.py) rechecks sessions,
+segment order, predecessor digests, transaction membership and the
+terminal hash even for reused files. A planned retry may reuse part of
+a derived index. Native recovery checks every existing index entry
+against the originals and creates missing entries. A second pass must
+reuse them all. The empty comparison peer lives outside the planned
+stage. Final inventory, accounting, local input chains, selected replays,
+source recheck and private audits precede the
+[publication checkpoint](#store-publication-checkpoint).
+
+The original 8 GiB copy limit includes reused bytes. The optional write
+budget applies separately to each invocation. It does not limit the
+bytes read, CPU time or writes of derived indexes. A plan alone cannot
+authorize publication. Loss of a trusted plan digest, inconsistent
+files or damage to the source stores may require a fresh recovery.
+These checks assume stopped inputs, a trusted local owner and normal
+filesystem behavior. They do not establish power-loss durability.
+
 ## Store publication checkpoint
 
 The [two-step installer](COMMAND_REFERENCE.md#resume-a-prepared-store-installation)

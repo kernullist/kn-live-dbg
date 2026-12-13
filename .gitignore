@@ -65,6 +65,9 @@
 *.knprivacy.pending-*
 *.knstorecheckpoint
 *.knstorecheckpoint.pending-*
+*.knstoreplan
+*.knstoreplan.pending-*
+*.knstorepart
 *.knshare
 *.knshare.pending-*
 *.knredact

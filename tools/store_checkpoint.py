@@ -35,15 +35,35 @@ def directory_identity(files, handle):
     return f"{volume}:{bytes(file_id[8:]).hex()}:{basic[0]}"
 
 
-def target_digest(files, destination):
+def path_identity(files, directory):
     # The caller holds the entire existing parent chain through publication.
-    handle = files.create(str(destination.parent), 0x80, 3, None, 3, 0x02300000, None)
+    handle = files.create(str(directory), 0x80, 3, None, 3, 0x02300000, None)
     if handle == c.c_void_p(-1).value:
         raise c.WinError(c.get_last_error())
     try:
-        return sha(compact([directory_identity(files, handle), str(destination)]))
+        return directory_identity(files, handle)
     finally:
         files.close(handle)
+
+
+def target_digest(files, destination):
+    return sha(compact([path_identity(files, destination.parent), str(destination)]))
+
+
+def checked_record(source, files, policy, expected):
+    verify_pending_file(files, source, policy)
+    check(0 < os.fstat(source.fileno()).st_size <= MAX_CHECKPOINT, "checkpoint_size")
+    source.seek(0)
+    data = source.read(MAX_CHECKPOINT + 1)
+    check(sha(data) == digest(expected), "checkpoint_digest_mismatch")
+    return data, decode(data)
+
+
+def validate_selection(stage_id, replays):
+    check(type(stage_id) is str and re.fullmatch("[0-9a-f]{32}", stage_id), "checkpoint_stage_id")
+    check(type(replays) is list and len(replays) <= 128 and
+          all(Path(relative(item)).suffix in REPLAYS for item in replays) and
+          len(replays) == len(set(replays)), "checkpoint_replays")
 
 
 class Checkpoint:
@@ -56,17 +76,14 @@ class Checkpoint:
         self.target = target_digest(files, destination)
         self.program = args.debugger_sha256
         self.policy = verified_protection(reader.query("privacy", path.parent))
-        if args.prepare_to is not None:
+        if args.resume_to is None:
             check(not present(path), "checkpoint_exists")
             check(args.acl_only or self.policy["efs_required"], "checkpoint_requires_encryption")
             check(not any(p != Path(p.anchor) and path.parent.samefile(p) for p in reader.program.parents),
                   "output_parent_holds_debugger")
 
     def record(self, stage_id, stage_policy, snapshot, replays):
-        check(type(stage_id) is str and re.fullmatch("[0-9a-f]{32}", stage_id), "checkpoint_stage_id")
-        check(type(replays) is list and len(replays) <= 128 and
-              all(Path(relative(item)).suffix in REPLAYS for item in replays) and
-              len(replays) == len(set(replays)), "checkpoint_replays")
+        validate_selection(stage_id, replays)
         return dict(schema="kn.evidence_store_checkpoint.v1", debugger_sha256=self.program,
                     install_stage_id=stage_id, install_target_sha256=self.target,
                     install_stage_policy_sha256=digest(stage_policy),
@@ -78,11 +95,7 @@ class Checkpoint:
         # its bytes match the operator's independently retained digest.
         expected = digest(expected)
         source = self.stack.enter_context(self.files.hold(self.path))
-        verify_pending_file(self.files, source, self.policy)
-        check(0 < os.fstat(source.fileno()).st_size <= MAX_CHECKPOINT, "checkpoint_size")
-        data = source.read(MAX_CHECKPOINT + 1)
-        check(sha(data) == expected, "checkpoint_digest_mismatch")
-        raw = decode(data)
+        data, raw = checked_record(source, self.files, self.policy, expected)
         record = self.record(raw["install_stage_id"], raw["install_stage_policy_sha256"],
                              raw["prepared_snapshot_sha256"], raw["prepared_replay_paths"])
         check(compact(record) == data, "checkpoint_binding_mismatch")
@@ -93,8 +106,7 @@ class Checkpoint:
         current = verified_protection(self.reader.query("privacy", self.path.parent))
         check(current["policy_sha256"] == self.policy["policy_sha256"], "checkpoint_policy_changed")
 
-    def save(self, stage_id, policy, snapshot, replays):
-        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays)
+    def write_record(self, path, record):
         data = compact(record)
         check(len(data) <= MAX_CHECKPOINT, "checkpoint_size")
         expected = sha(data)
@@ -104,6 +116,11 @@ class Checkpoint:
             self.recheck()
             return dict(archive_sha256=expected)
 
-        publish_archive(self.path, self.files, self.policy, write, pending_prefix=".knstorecheckpoint.pending-")
+        publish_archive(path, self.files, self.policy, write, pending_prefix=path.suffix + ".pending-")
+        return expected
+
+    def save(self, stage_id, policy, snapshot, replays):
+        record = self.record(stage_id, policy["policy_sha256"], snapshot["installed_snapshot_sha256"], replays)
+        expected = self.write_record(self.path, record)
         check(self.read(expected) == record, "checkpoint_readback")
         return expected

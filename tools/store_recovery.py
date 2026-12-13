@@ -171,6 +171,8 @@ def plan(reader, roots, paths, page_size):
 
 
 class Restore:
+    resume_indexes = False
+
     def __init__(self, reader, files, destination, protection):
         self.reader, self.files = reader, files
         self.root = destination
@@ -238,18 +240,29 @@ class Restore:
         # an empty local lock, independent of the original writer's state.
         with ExitStack() as stack:
             self.files.parents(stack, self.root / folder, set(), share_directory_writes=False)
-            (self.root / folder / "writer.knjlock").touch(exist_ok=False)
+            lock = self.root / folder / "writer.knjlock"
+            try:
+                lock.touch(exist_ok=False)
+            except FileExistsError:
+                if not self.resume_indexes:
+                    raise
+                with self.files.hold(lock) as stream:
+                    info = os.fstat(stream.fileno())
+                    check(info.st_size == 0 and info.st_nlink == 1, "invalid_writer_lock")
 
         # Reopen the newly derived index in a second native process. It must
         # reuse every chunk and the head after checking the original bytes.
-        for created, reused in ((count + 1, 0), (0, count + 1)):
+        for first_pass in (True, False):
             doc = self.reader.query("journal", self.root / folder, "/index")
             check(doc["schema"] == "kn.evidence_journal_recovery.v1" and doc["status"] == "verified_prefix" and
                   doc["collection_id"] == key and doc["closed"] is True and doc["tail_unknown"] is False and
                   doc["pending_segment_files"] == "0" and all(doc[k] == entry[k] for k in INDEX_KEYS),
                   "journal_not_recovered")
-            check(doc["index_status"] == "ready" and (doc["index_created"], doc["index_reused"]) ==
-                  (str(created), str(reused)), "index_not_reproduced")
+            created, reused = number(doc["index_created"]), number(doc["index_reused"])
+            # The native reader compares each existing chunk with freshly
+            # derived JSON. Only a planned retry can start with a partial index.
+            check(doc["index_status"] == "ready" and created + reused == count + 1 and
+                  ((self.resume_indexes or reused == 0) if first_pass else created == 0), "index_not_reproduced")
         return dict(recovered_collection_id=key, recovered_from_stores=stores, session_sha256=entry["session_sha256"],
                     head_sha256=previous, recovered_index_entries=count + 1)
 
@@ -338,21 +351,28 @@ def sources(files, stack, args, workspace=None):
 
 
 def check_sources(reader, roots, efs):
+    policies = []
     for root in roots:
         if (root / "store.knprivacy").exists():
             source = verified_protection(reader.query("privacy", root))
             check(efs or not source["efs_required"], "encryption_required")
+            policies.append(source["policy_sha256"])
+        else:
+            policies.append(None)
+    return policies
 
 
-def reconstruct(reader, files, args, roots, initial, planned, destination, workspace, protection):
+def reconstruct(reader, files, args, roots, initial, planned, destination, workspace, protection, *,
+                restore=None, peer_workspace=None):
     journals, members = planned
-    restore = Restore(reader, files, destination, protection)
+    if restore is None:
+        restore = Restore(reader, files, destination, protection)
     for name, (entry, index) in members.items():
         restore.copy(roots[index], name, entry)
     receipts = [restore.collection(roots[stores[0]], entry, members, stores)
                 for _, (entry, stores) in sorted(journals.items())]
     restored = restore.verify(journals, members, args.page_size)
-    links = reader.local_chains(destination, workspace)
+    links = reader.local_chains(destination, peer_workspace or workspace)
     audit = verified_protection(reader.query("privacy", workspace, "/audit"))
     check(audit["audit_complete"] is True and audit["efs_required"] == protection["efs_required"],
           "private_copy_not_verified")

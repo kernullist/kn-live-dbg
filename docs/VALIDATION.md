@@ -7207,6 +7207,43 @@ The Release and MSVC AddressSanitizer harnesses each passed 77 native and
 530 store checks. The instrumented runs used the host interceptor workaround
 described in the retirement checkpoint below.
 
+## Restartable store copy
+
+On 2026-12-14 the [copy test](../tools/test-store-copy.py) used the
+development x64 Release reader from `158d3d4` with the same arguments
+as the [rehearsal test](#cross-store-recovery). Three synthetic stores
+contained a loose binary, an image journal and a typed IRP journal.
+The test counted original bytes, ownership and references directly from
+the files and segments.
+
+After a deliberate 4,097-byte pause a child exited inside a file write.
+The test found 1,052,673 matching bytes and confirmed the same file ID
+after the completed file received its final name. Two more children
+exited after a committed segment and after the native index pass.
+The test removed one derived chunk before retrying. The missing chunk
+was reproduced byte for byte, and a surviving chunk retained its
+identity and last write time.
+
+The last preparation reused 2,446,047 bytes from 22 sealed files with
+unchanged IDs, timestamps and hashes. It wrote the remaining 3,158 bytes.
+The combined 2,449,205 bytes matched the independent count. After
+removing all three temporary input directories the test published and
+verified the new store. All nine derived entries and the sweep, slice
+and IRP replay results matched the complete originals.
+
+The checks refused a changed prefix, modified sealed segment, changed
+source set, reordered stores, missing or wrong plan digest, overridden
+replay selection and invalid budgets. Separate EFS checks verified
+protection of a partial file and refused concurrent use of the plan,
+a byte-identical plan under a different root and a protection downgrade.
+The [documented commands](COMMAND_REFERENCE.md#restart-an-evidence-store-copy)
+ran under Windows PowerShell and PowerShell 7 with a 1 MiB write limit.
+The incomplete sweep stayed incomplete.
+
+These trials cover observed process exits on a local filesystem. They
+do not establish recovery after storage damage, a power cut or every
+interruption inside native index publication.
+
 ## Store publication checkpoint
 
 On 2026-12-14 the [checkpoint test](../tools/test-store-checkpoint.py)
