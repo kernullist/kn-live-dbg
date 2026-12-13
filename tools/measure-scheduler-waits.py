@@ -110,7 +110,7 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
         if disk_source is not None:
             for k in ("source_sha256", "source_bytes", "clock", "log_header", "records_seen", "buffers_processed",
                       "buffer_comparison", "loss_marker_records"):
-                check(disk_source.setdefault(k, page[k]) == page[k], "scheduler sources differ for disk comparison")
+                check(disk_source.setdefault(k, page[k]) == page[k], "scheduler sources differ for I/O comparison")
         rows = page["switches"]
         matches = uint(header["interval_source"]["matched_switches"])
         check(
@@ -182,6 +182,10 @@ def main():
                    help="compare observed disk request lifetimes with --phases, including --process-generations")
     p.add_argument("--disk-limit", action=Once, type=int,
                    help="maximum disk SDK queries across selected thread generations (1 to 32, default 8)")
+    p.add_argument("--network-io", action=Once, nargs=2, metavar=("TRANSFER_READER", "SHA256"),
+                   help="place saved TCP and UDP transfers in --phases by observed process generation")
+    p.add_argument("--network-pages", action=Once, type=int,
+                   help="maximum --network-io pages of 1024 activity marks (1 to 32, default 8)")
     p.add_argument("--file-operations", action="store_true",
                    help="compare enclosing file operations with --disk-requests on both selected threads")
     p.add_argument("--fault-io", action="store_true",
@@ -217,8 +221,9 @@ def main():
     check(args.lifetime_limit is None or (args.file_lifetimes and 1 <= args.lifetime_limit <= 64), "invalid lifetime limit")
     check(not args.file_operations or args.disk_requests, "file operations require --disk-requests")
     check(args.file_pages is None or (args.file_operations and 1 <= args.file_pages <= 64), "invalid file page limit")
-    if args.disk_requests:
+    if args.disk_requests or args.network_io:
         args.process_generations = True
+    check(args.network_pages is None or (args.network_io and 1 <= args.network_pages <= 32), "invalid transfer page budget")
     check(args.disk_limit is None or (args.disk_requests and 1 <= args.disk_limit <= 32), "invalid disk query limit")
     check(args.phases or (args.at_qpc is None and not args.traceprocessor and not args.memory and not args.hard_faults),
           "phase options require --phases")
@@ -269,6 +274,10 @@ def main():
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         runtime = memory = disk = disk_source = None
+        if args.network_io:
+            net_pin = digest(args.network_io[1].lower())
+            net_program, net_image, _ = lease(stack, files, args.network_io[0], net_pin, parents, MAX_ETL)
+            disk_source = {}
         if args.traceprocessor:
             import etl_traceprocessor
             files.parents(stack, private, parents)
@@ -391,6 +400,13 @@ def main():
                 delay = scheduler_delay.measure(report)
                 report.update(schema="kn.scheduler_wait_overlap.v13", scheduler_delay=delay)
                 partial |= delay["status"] == "partial"
+            if args.network_io:
+                import etl_network_activity as network
+                transfers = network.measure(report, (net_program, net_image, etl, private, files), net_pin,
+                                            args.network_pages or 8, common=disk_source)
+                check(file_hash(net_image) == net_pin, "transfer reader changed")
+                report.update(schema="kn.scheduler_wait_overlap.v14", network_activity=transfers)
+                partial |= transfers["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -439,6 +455,8 @@ def main():
             if args.delay_breakdown:
                 receipt.update(schema="kn.scheduler_wait_receipt.v13",
                                delay_parts=len(delay["parts"]) if delay["parts"] is not None else None)
+            if args.network_io:
+                receipt.update(schema="kn.scheduler_wait_receipt.v14", **network.counts(transfers))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

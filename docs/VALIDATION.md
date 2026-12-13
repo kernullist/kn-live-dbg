@@ -7,6 +7,50 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Network activity in a saved trace
+
+On 2026-12-13 KST the Windows x64 development tools compared
+[the network activity report](COMMAND_REFERENCE.md#measure-saved-network-activity)
+with [named TDH properties](../tools/etl-hard-fault-oracle.cpp)
+and [typed TraceEvent callbacks](../tools/TraceEventSwitchTest/TraceEventSwitchTest.cs).
+Both checks agreed on all 1,555 send and receive records in the
+PerfView two-container trace. TDH also supplied original ordinals
+and 427 process marks for the independent lifetime comparison.
+
+| Stream | Records | Recorded bytes |
+| --- | ---: | ---: |
+| TCP send | 141 | 14,109 |
+| TCP receive | 135 | 13,337 |
+| UDP send | 1,134 | 1,327,399 |
+| UDP receive | 145 | 5,607 |
+| Total | 1,555 | 1,360,452 |
+
+Three observed process generations accounted for 1,551 records
+and 1,360,341 bytes. Two events preceded their first process mark
+and two followed their last mark. These four records remained
+unassigned, including 111 bytes in the trace total. The standalone
+example selects a narrower interval in which all records matched.
+The allocator ETL contributed a separate send of 57 bytes and a
+receive of 46 bytes in one observed process lifetime.
+
+TaskbarLatency supplied 115 shared phase windows in the tested
+selection and no transfer rows. The PerfView two-container and
+allocator inputs supplied transfer rows and no context switches.
+The Krabs input had incomparable buffer coverage.
+[Regression tests](../tools/test-network-activity.py) use synthetic
+windows for positive overlap, coincident timestamps, PID reuse
+and two actors sharing a process. [Native shape checks](../tools/TransferRecords/TransferFieldsTest.cpp)
+cover both pointer widths and IPv6. The observed transfers were
+IPv4 with 64-bit headers. A positive overlap on a single real ETL
+remains unverified.
+
+The first interval check reported zero outside the trace. It now
+withholds totals there and rejects truncated process marks and
+out-of-range timestamps. The results describe current main on
+saved input. They do not establish capture completeness, thread
+ownership, on-wire throughput or a cause of delay. No live
+driver or published v0.0.36 behavior changed.
+
 ## Shared off-CPU time
 
 On 2026-12-13 KST the Windows x64 development tools replayed

@@ -35,7 +35,7 @@ namespace
         ULONG error = 0;
         bool scheduler = false, activities = false, payloads = false, interrupts = false, disk = false, faultIo = false;
         bool commands = false, processLifetimes = false, switchFormats = false, schedulerIndex = false;
-        bool processBoundaries = false;
+        bool processBoundaries = false, transfers = false;
         std::map<std::pair<ULONG, ULONGLONG>, unsigned> firstKey;
         struct Layout { unsigned count = 0, sampled = 0, readable = 0xfff, prefix = 0xfff; };
         std::map<std::tuple<USHORT, UCHAR, USHORT, USHORT>, Layout> formats;
@@ -262,6 +262,21 @@ namespace
         const auto& h = event->EventHeader;
         const auto& d = h.EventDescriptor;
         if (counts.switchFormats) { ObserveSwitchFormat(event, counts); return; }
+        if (counts.transfers)
+        {
+            constexpr GUID tcp = {0x9a280ac0, 0xc8e0, 0x11d1, {0x84, 0xe2, 0x00, 0xc0, 0x4f, 0xb9, 0x98, 0xa2}};
+            constexpr GUID udp = {0xbf3a50c5, 0xa9c9, 0x4988, {0xa0, 0x05, 0x2d, 0xf0, 0xb7, 0xc8, 0x0f, 0x80}};
+            if (counts.error || (!IsEqualGUID(h.ProviderId, tcp) && !IsEqualGUID(h.ProviderId, udp)) ||
+                (d.Opcode != 10 && d.Opcode != 11 && d.Opcode != 26 && d.Opcode != 27)) { return; }
+            ULONG pid = 0, bytes = 0;
+            if (!Property(event, counts, L"PID", pid) || !Property(event, counts, L"size", bytes)) { return; }
+            std::printf("{\"stream\":\"%s\",\"record_ordinal\":%u,\"raw_timestamp\":\"%lld\",\"pid\":%lu,"
+                "\"logger_id\":%u,\"opcode\":%u,\"version\":%u,\"transfer_bytes\":%lu,\"payload_bytes\":%u,\"pointer_bytes\":%u}\n",
+                IsEqualGUID(h.ProviderId, tcp) ? "tcp" : "udp", counts.records, h.TimeStamp.QuadPart, pid,
+                unsigned(event->BufferContext.LoggerId), unsigned(d.Opcode), unsigned(d.Version), bytes,
+                unsigned(event->UserDataLength), (h.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER) ? 4u : 8u);
+            return;
+        }
         if (counts.processBoundaries)
         {
             if (counts.error || !IsEqualGUID(h.ProviderId, Process) || d.Id != 0 ||
@@ -405,9 +420,11 @@ int wmain(int argc, wchar_t** argv)
     const bool schedulerIndex = argc == 3 && std::wcscmp(argv[2], L"--scheduler-index") == 0;
     const bool faultIo = argc == 5 && std::wcscmp(argv[2], L"--fault-file-window") == 0;
     const bool files = faultIo || (argc == 5 && std::wcscmp(argv[2], L"--file-window") == 0);
-    if ((!files && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !switchFormats && !schedulerIndex && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
+    const bool transfers = argc == 3 && std::wcscmp(argv[2], L"--transfer-rows") == 0;
+    if ((!files && !transfers && argc != 2 && (argc != 3 || (!commands && !processLifetimes && !switchFormats && !schedulerIndex && !payloads && !interrupts && !disk && std::wcscmp(argv[2], L"--scheduler") != 0 && std::wcscmp(argv[2], L"--activities") != 0))) ||
         GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE) { return 2; }
     Counts counts;
+    counts.transfers = transfers;
     counts.commands = commands;
     counts.processLifetimes = processLifetimes;
     counts.processBoundaries = processBoundaries;

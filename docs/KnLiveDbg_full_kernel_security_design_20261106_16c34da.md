@@ -1018,6 +1018,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 제품 빌드별 NTFS 대기 비교에서는 요청을 발행한 기준·후보 실행 파일의 해시를 순서대로 지정한다. 두 원본은 같은 네이티브 판독기와 Microsoft CPU 어댑터로 재생한다. 발행 빌드를 제외한 조건과 두 요청의 완료 결과가 일치하고, 각 실행의 차단·준비 구간을 원본과 대조한 쌍만 시간 차이를 낸다. 커널 추적이 빠지거나 이벤트가 손실된 쌍도 분모에 남긴다. 발행기는 완료 상태와 전송량을 읽은 직후 QPC를 기록한 다음 저널에 출력한다. [발행 빌드 비교 절차](COMMAND_REFERENCE.md#compare-ntfs-waits-from-two-product-builds) · [실측과 손실 대조군](VALIDATION.md#comparing-two-live-directory-issuers)
 
+저장한 ETL의 TCP·UDP 송수신 시각과 바이트 수는 원본 순번과 QPC가 같은 프로세스 수명 안에 있을 때만 해당 프로세스에 귀속한다. 시작·종료 경계, 수집 시점의 실행 목록과 프로세스 키를 대조한다. 공통 대기 구간에 두 스레드가 같은 프로세스로 연결되면 전송량은 한 번만 센다. 송수신 기록만으로 발행 스레드나 대기 원인을 추정하지 않는다. 전송 기록이 없거나 스케줄을 재구성할 수 없으면 해당 집계를 비워 둔다. [저장된 네트워크 활동 집계](COMMAND_REFERENCE.md#measure-saved-network-activity) · [독립 대조 결과](VALIDATION.md#network-activity-in-a-saved-trace)
+
 두 스레드의 공통 대기 시간은 한 번만 센다. 원본 전환·스레드 수명 경계 수를 CPU 활동 표와 대조하고, 각 스레드의 디스크 요청, 하드 폴트, 인터럽트와 실행 문맥이 바뀔 때마다 구간을 나눈다. 차단 중에는 같은 발행 스레드의 디스크 읽기와 폴트 필드를 대조한다. 준비 상태에서는 이후 실행된 CPU의 ISR·DPC와 그 밖의 스케줄 배정 시간을 분리한다. 두 스레드의 관측값을 쌍으로 묶은 표의 합이 경과 시간이다. 관측 누락과 상태 전환 경계는 따로 남기며 특정 작업이 지연을 일으켰다고 단정하지 않는다. [공통 대기 시간 집계](COMMAND_REFERENCE.md#account-for-shared-off-cpu-time) · [원본 대조 결과](VALIDATION.md#shared-off-cpu-time)
 
 디스크 완료와 ReadyThread가 같은 DPC에서 관측됐는지 확인할 때는 인터럽트 원본 순번과 Microsoft 활동 표의 행을 함께 대조한다. 중간에 ISR이 실행되면 같은 DPC의 두 구간으로 나누고, 경계와 같은 시각에 찍힌 이벤트는 귀속을 유보한다. ReadyThread부터 재실행까지는 실제로 스레드가 배정된 CPU에서 인터럽트와 스레드 배정 시간을 겹치지 않게 센다. 다른 CPU에서 계속된 DPC는 동시 관측값으로 남긴다. 두 발행 스레드의 준비 시간이 겹치면 경과 시간에는 한 번만 반영한다. [CPU 배정 경로](COMMAND_REFERENCE.md#follow-the-issuer-from-readythread-to-dispatch) · [독립 대조](VALIDATION.md#cpu-activity-between-readythread-and-dispatch)

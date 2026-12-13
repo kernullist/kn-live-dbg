@@ -2998,6 +2998,33 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Network activity in a saved trace
+
+[TransferRecords](../tools/TransferRecords/TransferRecords.cpp)
+projects process boundaries and classic version 2 TCP and UDP send
+and receive events in original record order. For a transfer the
+[decoder](../tools/TransferRecords/TransferFields.h) reads the
+process ID and byte count. It leaves addresses, ports, connection
+identifiers and contents out of the projection. A process key is
+represented by the first matching process record within the same
+logger and PID.
+
+[Page validation](../tools/etl_transfer_records.py) checks the
+source digest, traversal totals, clock, buffer counts, loss markers
+and original ordinals across pages. [Process grouping](../tools/etl_network_activity.py)
+requires the event to fall strictly between two adjacent, compatible
+process marks in both ordinal and time order. A rundown mark bounds
+observation. The period before the first mark and the period after
+the last mark remain unassigned.
+
+For a scheduler comparison the process marks must also agree with
+the native lifetime query. Each transfer links to at most one
+half-open phase window and one available delay part. The link
+retains both actor indexes when two threads share a process. The
+elapsed-time table stays unchanged because a send or receive
+timestamp carries no measured wait duration.
+[Validation and limits](VALIDATION.md#network-activity-in-a-saved-trace)
+
 ### Shared off-CPU time
 
 [The elapsed-time calculation](../tools/scheduler_delay.py) splits

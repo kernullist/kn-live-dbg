@@ -516,6 +516,14 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [TCP and UDP activity](COMMAND_REFERENCE.md#measure-saved-network-activity),
+name the ETL, selected QPC interval and observed process record pair.
+Give the number of unplaced events and their bytes before comparing
+groups. A transfer recorded while two threads of a process were off
+CPU belongs to the process. The transfer records do not identify
+which thread waited or establish why. An empty stream leaves capture
+coverage open.
+
 For [shared off-CPU time](COMMAND_REFERENCE.md#account-for-shared-off-cpu-time),
 use the joint rows as the elapsed-time denominator. Identify the
 selected thread lifetimes, state pair and original records behind

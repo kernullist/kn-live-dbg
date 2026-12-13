@@ -12,11 +12,37 @@ internal static class TraceEventSwitchTest
     [DllImport("kernel32.dll")]
     private static extern uint GetFileType(IntPtr handle);
 
+    private static int Transfers(string path)
+    {
+        using (var source = new ETWTraceEventSource(path))
+        using (var writer = new StreamWriter(Console.OpenStandardOutput()))
+        {
+            Action<TraceEvent, string, int> emit = (e, stream, bytes) =>
+            {
+                writer.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "{{\"stream\":\"{0}\",\"raw_timestamp\":\"{1}\",\"pid\":{2},\"transfer_bytes\":{3},\"opcode\":{4},\"version\":{5}}}",
+#pragma warning disable 618
+                    stream, e.TimeStampQPC, unchecked((uint)e.ProcessID), unchecked((uint)bytes), (int)e.Opcode, e.Version));
+#pragma warning restore 618
+            };
+            source.Kernel.TcpIpSend += e => emit(e, "tcp", e.size);
+            source.Kernel.TcpIpRecv += e => emit(e, "tcp", e.size);
+            source.Kernel.UdpIpSend += e => emit(e, "udp", e.size);
+            source.Kernel.UdpIpRecv += e => emit(e, "udp", e.size);
+            source.Kernel.TcpIpSendIPV6 += e => emit(e, "tcp", e.size);
+            source.Kernel.TcpIpRecvIPV6 += e => emit(e, "tcp", e.size);
+            source.Kernel.UdpIpSendIPV6 += e => emit(e, "udp", e.size);
+            source.Kernel.UdpIpRecvIPV6 += e => emit(e, "udp", e.size);
+            return source.Process() ? 0 : 1;
+        }
+    }
+
     private static int Main(string[] args)
     {
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if (args.Length == 2 && args[1] == "--transfer-rows") { return Transfers(args[0]); }
             if ((args.Length == 2 || args.Length == 3) && args[1] == "--kernel-build-rows")
             { return KernelBuildEvidence.Run(args[0], args.Length == 3 ? args[2] : null); }
             if (args.Length == 5 && (args[1] == "--notify-driver-records" || args[1] == "--notify-driver-terminals"))

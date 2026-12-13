@@ -4461,6 +4461,64 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Measure saved network activity
+
+On current main, build the x64 reader in a Visual Studio developer
+shell. Set `$trace` to the extracted
+[PerfView two-container ETL](https://github.com/microsoft/perfview/blob/ea4e78e0e363a0838c963338619221f3e211ddb5/src/TraceEvent/TraceEvent.Tests/inputs/netcore.3.1.x64.twocontainers.etl.zip).
+The digest below covers the ETL. Keep reports and receipts private.
+This example counts send and receive events between two process
+rundown observations in the saved trace.
+
+```powershell
+MSBuild.exe tools\TransferRecords\TransferRecords.vcxproj /p:Configuration=Release /p:Platform=x64 /nr:false
+if ($LASTEXITCODE -ne 0) { throw 'Transfer reader build failed' }
+$transfer = (Resolve-Path -LiteralPath '.build\transfer-records\bin\TransferRecords.exe').Path
+$transferPin = (Get-FileHash -LiteralPath $transfer -Algorithm SHA256).Hash
+$tracePin = 'ba4c4df533ae100de8b26a5a02bd24500a4e9c97366bc9eb49fa835c7334cca1'
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'transfers.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--reader', $transfer, '--reader-sha256', $transferPin,
+               '--between-qpc', '912059672936', '912193329489')
+$receipt = python -I -B tools/measure-network-activity.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Transfer observation failed or incomplete' }
+$activity = (Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json).network_activity
+$activity.totals.by_transfer
+$activity.transfer_groups | Select-Object process_records, transfer_events, recorded_bytes
+$replay = python -I -B tools/measure-network-activity.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $replay.matched -ne $true) { throw 'Private transfer report changed' }
+```
+
+`--between-qpc` includes the start and excludes the stop. It
+filters the counts across all processes. Both endpoints must fit
+the observed range of marks, allowing a stop one tick past the
+last mark. The example returns 1,551 transfers in three process
+generations. Omitting the interval includes four more transfers
+without a confirmed generation, giving a partial result. The
+original page evidence covers the entire trace in both cases.
+Each zero-based `activity_mark` indexes the concatenated page
+arrays. Original record ordinals start at one.
+
+For an existing [shared time selection](#account-for-shared-off-cpu-time),
+append `--network-io $transfer $transferPin` to the scheduler
+command. This requires `--phases` and includes
+`--process-generations`. In v14, `transfer_events` counts the
+recorded transfers in the trace. `window_transfer_events` counts
+the subset placed in shared windows for the selected processes.
+The optional `--at-qpc` point lists transfers at the exact tick.
+Use the process indexes on each link to see whether one or both
+actors belong to the recorded process.
+
+`--max-pages` in the standalone reader and `--network-pages`
+in the scheduler allow 1 to 32 pages of 1,024 marks, default 8.
+Each reader traversal is limited to 512 MiB and two million
+records. Missing transfer rows, unsupported layouts, unqualified
+clocks or buffers and a short page budget leave totals null.
+An absent schedule can leave process totals with null window
+totals. Exit 0 means evaluated, exit 1 means partial or a digest
+mismatch, and exit 2 covers invalid arguments or inconsistent
+evidence. A partial report can replay exactly with exit 1.
+
 ### Account for shared off-CPU time
 
 Use the same pinned ETL, reader, disk adapter and CPU adapter as
