@@ -7,6 +7,39 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## Shared off-CPU time
+
+On 2026-12-13 KST the Windows x64 development tools replayed
+[the TaskbarLatency selections](#disk-completion-and-resumption).
+[The independent check](../tools/test-scheduler-delay.py) compared
+the CPU schedule with TDH and TraceEvent, checked the disk and
+file operations against the original records and rebuilt the
+overlap by looking up each source at each interval. All times
+below are QPC ticks at 10 MHz from one saved ETL.
+
+| Thread pair | Guarded ticks | Parts | Observation |
+| --- | ---: | ---: | --- |
+| 8932 and 33228 | 50,772,140 | 1,189 | Both Waiting with a matching disk read for 2,756 ticks |
+| 8828 and 34248 | 85,945,169 | 1,961 | No selected disk request or fault. DPC activity covered 1,152 Ready ticks on the first dispatch CPU |
+| 39452 and 8828 | 67,391,768 | 4,387 | Partial. The second dispatch CPU had 704 Ready ticks with an unresolved owner |
+
+In [the first example](COMMAND_REFERENCE.md#account-for-shared-off-cpu-time)
+the two actors had 2,758 and 2,913 Waiting ticks with a matching
+read. Their union was 2,915 ticks. The disk fields agreed with
+the faults while the enclosing file object values differed. All
+40 memory sample links across these three selections used both
+endpoints. The selections can reuse a sample.
+
+Controls covered simultaneous endpoints, an observation pair
+crossing a boundary, unknown owners, a one-part budget shortfall
+and conflicting source counts. The initial comparison accepted
+an extra switch or thread boundary in a dispatch table. The
+corrected reader rejected both changes and retained the result
+for the original trace. This check covers current main on saved
+input. It establishes neither a causal path nor a network or
+lock delay. Live drivers and the published v0.0.36 release were
+outside the run.
+
 ## CPU activity between ReadyThread and dispatch
 
 On 2026-12-13 KST the Windows x64 development tools replayed

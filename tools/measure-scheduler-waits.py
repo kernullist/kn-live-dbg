@@ -34,7 +34,7 @@ def lease(stack, files, path, pin, parents, limit=None):
 
 
 def measure_thread(program, pinned, etl, pin, size, root, files, directory, page_size, max_pages, *,
-                   dispatch=False, phases=False, lifetimes_only=False, disk_source=None):
+                   dispatch=False, phases=False, lifetimes_only=False, disk_source=None, delay_rows=None):
     spans, queries, omitted = [], [], Counter()
     view = dict(pid=root[0], tid=root[1], lifetimes=None, spans=spans, pages=queries, gaps=[], qpc_hz=None, log_mode=None)
     if phases:
@@ -103,6 +103,10 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
                 log_mode=header["log_header"]["log_mode"],
             )
         check(header == baseline, "ETL changed between scheduler pages")
+        if delay_rows is not None:
+            counts = dict(switch_rows=uint(header["decoded_switches"]),
+                          boundary_rows=uint(header["interval_source"]["thread_boundaries"]))
+            check(all(delay_rows.setdefault(k, v) == v for k, v in counts.items()), "scheduler coverage changed")
         if disk_source is not None:
             for k in ("source_sha256", "source_bytes", "clock", "log_header", "records_seen", "buffers_processed",
                       "buffer_comparison", "loss_marker_records"):
@@ -192,12 +196,17 @@ def main():
                    help="place disk completions against issuer ReadyThread stacks and dispatch, including --file-operations")
     p.add_argument("--wake-path", action="store_true",
                    help="compare the full issuer Ready period on both CPUs with --traceprocessor, including --io-wake and --interrupts")
+    p.add_argument("--delay-breakdown", action="store_true",
+                   help="count shared wall time once with --phases, --traceprocessor and --disk-requests, "
+                        "including --fault-io, --interrupts and --dispatch-activity")
     p.add_argument("--wake-limit", action=Once, type=int,
                    help="maximum ReadyThread queries and --wake-path episodes for --io-wake (1 to 64, default 32)")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.delay_breakdown:
+        args.fault_io = args.interrupts = args.dispatch_activity = True
     if args.wake_path:
         args.io_wake = args.interrupts = True
     if args.fault_io:
@@ -281,9 +290,10 @@ def main():
                 disk = disk[:3]
             disk_source = {}
         etl_pin = args.etl_sha256.lower()
+        delay_rows = {} if args.delay_breakdown else None
         views = [
             measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages,
-                           phases=args.phases, disk_source=disk_source)
+                           phases=args.phases, disk_source=disk_source, delay_rows=delay_rows)
             for root in roots
         ]
         gaps = sorted({gap for view in views for gap in view["gaps"]})
@@ -341,7 +351,8 @@ def main():
                 import scheduler_processes
 
                 def peer(pair):
-                    return measure_thread(exe, image, etl, etl_pin, size, pair, files, private, 1, 1, lifetimes_only=True)
+                    return measure_thread(exe, image, etl, etl_pin, size, pair, files, private, 1, 1, lifetimes_only=True,
+                                          delay_rows=delay_rows)
 
                 processes = scheduler_processes.measure(report, peer, args.process_limit or 64)
                 report.update(schema="kn.scheduler_wait_overlap.v7", scheduler_processes=processes)
@@ -374,6 +385,12 @@ def main():
                 path = scheduler_wake_path.measure(report, runtime, etl, private, files)
                 report.update(schema="kn.scheduler_wait_overlap.v12", scheduler_wake_path=path)
                 partial |= path["status"] == "partial"
+            if args.delay_breakdown:
+                import scheduler_delay
+                scheduler_delay.corroborate(report, delay_rows)
+                delay = scheduler_delay.measure(report)
+                report.update(schema="kn.scheduler_wait_overlap.v13", scheduler_delay=delay)
+                partial |= delay["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
         raw = encoded(report)
@@ -419,6 +436,9 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v12",
                                wake_paths=len(path["paths"]) if path["paths"] is not None else None,
                                wake_path_parts=len(path["parts"]) if path["parts"] is not None else None)
+            if args.delay_breakdown:
+                receipt.update(schema="kn.scheduler_wait_receipt.v13",
+                               delay_parts=len(delay["parts"]) if delay["parts"] is not None else None)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

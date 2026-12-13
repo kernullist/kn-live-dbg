@@ -4461,6 +4461,68 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Account for shared off-CPU time
+
+Use the same pinned ETL, reader, disk adapter and CPU adapter as
+[the issuer example](#follow-the-issuer-from-readythread-to-dispatch).
+Keep both the report and its receipt private.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'delay-breakdown.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--traceprocessor', $cpuAdapter, $cpuPin,
+               '--delay-breakdown', '--at-qpc', '6024508055852')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Delay measurement failed or incomplete' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$delay = $report.scheduler_delay
+$part = $delay.parts[$delay.point.delay_part]
+$part | Select-Object qpc, delay_observations, disk_fragment, fault_fragment
+$delay.totals.joint_observations | Where-Object { ($_.delay_observations -join ',') -eq 'one_match,one_match' }
+$delay.totals.guarded_wall_ticks
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $replay.matched -ne $true) { throw 'Private delay report changed' }
+```
+
+The selected tick starts the first of 1,189 parts. Both issuers
+were Waiting and each had one disk read matching its own hard
+fault fields. That combination covers 2,756 ticks across all the
+windows. The first part ends when the interrupt context changes.
+Follow its zero-based `fault_file_spans` into
+`scheduler_files.fault_comparison.spans` to check how the
+enclosing file operations compare.
+
+`--delay-breakdown` requires `--phases`, `--traceprocessor`
+and `--disk-requests`. It enables `--fault-io`, `--interrupts`
+and `--dispatch-activity` with their existing limits. Add
+`--memory` for sample links. A null `delay_part` on a memory
+link means the sample crossed a part boundary. A separate
+`--wake-path` can extend outside these shared windows.
+
+While Waiting, `one_match`, `several_matches`, `different`,
+`incomplete` and `no_read` describe the disk read comparison
+when both streams overlap on that actor. The other buckets show
+which stream had an observation. While Ready, the labels describe
+an ISR, a DPC or the underlying scheduled context by process
+generation, including idle and unresolved cases. `transition`
+keeps the ReadyThread timing guard separate. Each hypothesis
+lists supporting, contrary and unresolved part indexes.
+
+The v13 receipt gives the part count. Exit 0 means the requested
+observations were evaluated. Exit 1 covers partial results and a
+failed digest comparison. An unknown process owner can leave
+measured parts with a partial status. Missing required tables,
+no qualified Ready schedule or more than 65,536 parts leave
+the breakdown and receipt count null. Check for a null point
+before indexing on other selections. Invalid options or conflicting
+source counts return 2.
+
 ### Follow the issuer from ReadyThread to dispatch
 
 Use the reader, trace and disk package from

@@ -516,6 +516,15 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+For [shared off-CPU time](COMMAND_REFERENCE.md#account-for-shared-off-cpu-time),
+use the joint rows as the elapsed-time denominator. Identify the
+selected thread lifetimes, state pair and original records behind
+one supporting and one contrary observation when available. Both
+actors can have a read outstanding at the same tick. A missing
+sample, an unknown owner and a recorded idle thread have different
+meanings. Keep the wait object and processor eligibility open
+unless separate evidence resolves them.
+
 When explaining [CPU time between ReadyThread and dispatch](COMMAND_REFERENCE.md#follow-the-issuer-from-readythread-to-dispatch),
 give the processor at ReadyThread and the processor at switch-in.
 Use the original interrupt record and the SDK activity row for a

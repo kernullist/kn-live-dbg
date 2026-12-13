@@ -2998,6 +2998,28 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### Shared off-CPU time
+
+[The elapsed-time calculation](../tools/scheduler_delay.py) splits
+each guarded phase window at changes to disk requests, hard faults,
+interrupts or either dispatch schedule. It closes intervals before
+opening others at the same QPC. Each part has one pair of observations
+and retains the indexes into the contributing sections. The phase
+index also selects the two process and thread bindings. The joint
+table counts elapsed time once. Either actor's totals cover the same
+time, so adding them would double the duration.
+
+The reader compares the native switch and thread boundary counts
+with every contributing dispatch batch. Disk and fault queries must
+agree on the trace header, clock, buffers, record count and loss
+markers. Each actor's disk and fault comparison uses its own
+issuer generation. While Ready, an exclusive interrupt fragment
+takes precedence over the underlying scheduled context on the
+eventual dispatch CPU. Both references survive. A paired memory
+sample can refer to a part only when both observations fall inside
+it. The [saved trace check](VALIDATION.md#shared-off-cpu-time)
+covers the accounting and its limits.
+
 ### CPU activity between ReadyThread and dispatch
 
 [Issuer paths](../tools/scheduler_wake_path.py) extend the shared
