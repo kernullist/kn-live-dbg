@@ -6623,6 +6623,41 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Inspecting interrupted case restores
+
+On 2026-12-14 KST the [inspection trial](../tools/test-case-inspect-restore.py)
+used the x64 Release reader on current main. Tests compared file digests,
+last-write times and identities, including the identities of retained
+directories, before and after [inspection](COMMAND_REFERENCE.md#inspect-an-interrupted-case-restore).
+A separate process stopped at observed writes, journal commits and
+either side of the directory rename.
+
+* An ACL-only archive held 131 originals. The inspector counted a
+  131,071-byte prefix and then a full unsealed file without renaming
+  either. A changed or oversized prefix, wrong plan pin, locked plan
+  and competing destination all failed without verified progress.
+  A second native reader checked closure after publication.
+* With the first index chunk missing and the second damaged, the
+  previous helper at `6ffc843` filled the hole before reporting the
+  conflict. Both inspection and retry now preserve the missing chunk
+  on a later conflict. Tests repeated the check with a damaged manifest
+  and a partial index file. After correction, a retry reused a 17-byte
+  prefix and matched the original index bytes.
+* An EFS restore of input 2 kept its partial status after removal of the
+  inputs. Checks covered a 257-byte cut in a shared reference, one of
+  two complete journals, a verified stage and a lost publication reply.
+  A changed journal head and a damaged published reference were refused.
+* The [retention trial](../tools/test-case-retention.py) also stopped
+  after the first source report commit. Two of ten journals were
+  complete. After all ten were present, a simulated change to one
+  keeper blocked inspection despite matching totals. Successful stage
+  verification left the destination absent.
+
+These tests cover stopped local copies. They do not establish recovery
+from media loss, power loss or simultaneous changes by another writer.
+Inspection needs the original plan digest. It cannot reconstruct a
+missing plan or diagnose an earlier I/O error from a later snapshot.
+
 ## Case restore retention checks
 
 On 2026-12-14 KST the [Windows case budget test](../tools/test-case-retention.py)

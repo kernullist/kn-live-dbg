@@ -119,6 +119,10 @@ class Trial(SOURCE["Trial"]):
         paused = self.call(archive, *resume, *exact, "--copy-bytes", 257, state="restore_paused")
         assert paused["case_restore_written_bytes"] == 257 and summary(paused) == expected
         partial = tree(self.root)
+        inspect = ["inspect-restore", *resume[1:], *exact]
+        measured = self.call(archive, *inspect, state="restore_inspected")
+        assert summary(measured) == expected and measured["case_restore_reused_bytes"] == 257
+        assert measured["case_restore_phase"] == "payload" and tree(self.root) == partial
         for change in ([], ["--retention"], ["--max-routine-bytes", allowed + 1]):
             self.call(archive, *resume, *change, issue="case_plan_mismatch")
             assert tree(self.root) == partial and not target.exists()
@@ -126,15 +130,28 @@ class Trial(SOURCE["Trial"]):
         ledger, = stage.glob("image-captures/*.knsourceledger")
         committed = tree(stage / "collections/2")
         assert ledger.name == "session-2.knsourceledger" and not target.exists()
+        stopped = tree(self.root)
+        measured = self.call(archive, *inspect, state="restore_inspected")
+        assert summary(measured) == expected and measured["case_restore_phase"] == "journals"
+        assert measured["case_restore_complete_journals"] == 2 and measured["case_restore_total_journals"] == 10
+        assert tree(self.root) == stopped
         refusal = json.loads(self.invoke(DISAGREE, archive, [*resume, *exact], 1))
         assert refusal["issue"] == "case_retention_root_changed" and "case_retention" not in refusal
         assert not target.exists() and tree(stage / "collections/2") == committed
+        stopped = tree(self.root)
+        refusal = json.loads(self.invoke(DISAGREE, archive, inspect, 1))
+        assert refusal["issue"] == "case_retention_root_changed" and "case_restore_phase" not in refusal
+        ready = self.call(archive, *inspect, state="restore_inspected")
+        assert ready["case_restore_phase"] == "staged" and ready["case_restore_complete_journals"] == 10
+        assert summary(ready) == expected and tree(self.root) == stopped and not target.exists()
         restored = self.call(archive, *resume, *exact, state="restored")
         assert restored["case_restore_written_bytes"] == 0 and summary(restored, checked=True) == expected
         assert not stage.exists() and tree(target / "collections/2") == committed
         retry = self.call(archive, *resume, *exact, state="verified")
         assert summary(retry, checked=True) == expected
         current = tree(target)
+        published = self.call(archive, *inspect, state="verified")
+        assert published["case_restore_phase"] == "published" and summary(published, checked=True) == expected
         self.call(archive, "verify", *request, *low, issue="case_routine_budget_exceeded")
         self.call(archive, *resume, issue="case_plan_mismatch")
         assert tree(target) == current

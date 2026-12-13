@@ -1252,13 +1252,26 @@ and seals a complete file under its final name without replacement.
 
 After all originals match, the native builder derives fresh chunks for
 the staged cases directory in private scratch space beside the plan.
-The helper checks retained chunks against this build, fills missing
-ones and publishes the manifest last. The native image writer can reuse
+The helper checks every retained chunk, manifest and partial index
+file against this build before filling any gaps. It seals missing
+chunks before a missing manifest. The native image writer can reuse
 the restored captures and references. A complete journal bypasses the
 writer only after every expected file matches. The final checks still
 include closure, journal membership, original-policy replay and private
 tree verification. A second check follows the directory rename.
 No original collection directories are required.
+
+[Inspection](COMMAND_REFERENCE.md#inspect-an-interrupted-case-restore)
+takes the same exclusive plan lock as a retry. It checks the stage
+identity, exact names and retained bytes without creating payload
+directories, extending a prefix, installing journals or renaming the
+stage. It accounts for an unsealed prefix separately from completed
+names. Both the inspector and the writer require the store coordinator,
+the matching ledger and every expected collection file to count a
+journal as complete. The inspector runs the full verification on a
+complete stage and repeats it on an already published destination.
+A staged result never confirms publication. The pinned plan format and
+the retry command remain unchanged.
 
 A retry refuses a missing or conflicting stage and destination, a
 different plan binding, foreign entries and changed retained bytes.

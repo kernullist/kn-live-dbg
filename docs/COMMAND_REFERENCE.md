@@ -1939,6 +1939,48 @@ the plan and archive digests until verification succeeds. See the
 [restart checks](ARCHITECTURE.md#planned-case-archive-restore) and
 [Windows trials](VALIDATION.md#planned-case-archive-restore).
 
+### Inspect an interrupted case restore
+
+Use this command on current main after an interruption, a lost reply or
+an I/O error. Stop writers first. Use the same [archive setup](#archive-and-restore-case-inventories),
+`$job` and independently saved `$planPin` from
+[the planned restore](#restart-a-case-archive-restore). Include the
+original input selection, ACL mode and [retention options](#limit-routine-bytes-during-case-recovery)
+in `$job` if you used them. Omit `--copy-bytes`.
+
+```powershell
+python -B $tool @common inspect-restore @job --plan-sha256 $planPin
+```
+
+Read `case_pack_state` and `case_restore_phase` together.
+
+| State | Phase | What was checked |
+| --- | --- | --- |
+| `restore_inspected` | `payload` | All completed originals and any prefix of the next file match. At least one name still needs to be sealed. |
+| `restore_inspected` | `inventory` | Originals match. The case index is absent or incomplete. Any retained index bytes match a fresh build. |
+| `restore_inspected` | `journals` | Originals and any required case index match. At least one journal lacks a required file. |
+| `restore_inspected` | `staged` | Full verification passed in the staging directory. The destination is still absent. |
+| `verified` | `published` | The directory bound to the plan is at the destination and passed full verification. |
+
+`case_restore_reused_bytes` includes a checked prefix. Even a full prefix
+awaiting its final name is excluded from `case_restore_completed_files`.
+Compare that count with `case_restore_total_files`. The
+`case_restore_complete_journals` count covers complete sets of expected
+files out of `case_restore_total_journals`. The helper checks native
+closure and replay once the whole tree is available.
+
+Inspection writes zero payload bytes. It leaves the copy in place
+and can use temporary private storage beside the plan to check the
+index. It takes exclusive access to the plan. For a staged copy, use
+the original `restore` command to continue. Only a published copy can
+return `case_retention_verified` as true.
+
+A `partial_inventory` still exits 1 with the original gaps. An
+`unavailable` reply has no verified progress. Preserve the plan, archive
+and both directory names for review. A later inspection describes the
+files it can check now. It cannot identify the cause of an earlier I/O
+error. See the [inspection tests](VALIDATION.md#inspecting-interrupted-case-restores).
+
 ### Combine sealed case archives
 
 On current main, use the [archive setup](#archive-and-restore-case-inventories)

@@ -375,7 +375,10 @@ can also stand alone. Restore commits a native journal per selection
 and verifies its ledger, derived indexes and retained original assessment.
 A [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)
 can continue from a checked byte prefix, reuse complete journals and verify
-a publication after a lost reply. [Recovery trials](VALIDATION.md#planned-case-archive-restore)
+a publication after a lost reply. The [inspection command](COMMAND_REFERENCE.md#inspect-an-interrupted-case-restore)
+checks stopped work without resuming it. A retry checks existing
+index files and prefixes before rebuilding missing pieces.
+[Recovery trials](VALIDATION.md#planned-case-archive-restore)
 cover the v1 and v2 formats. Current main can also
 [pack acquisition reports](COMMAND_REFERENCE.md#keep-acquisition-reports-in-a-case-archive)
 with their recorded claims or their original failures. The

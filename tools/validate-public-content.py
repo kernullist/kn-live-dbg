@@ -395,6 +395,8 @@ CASE_PACK_FIELDS = ("case_pack_reader_sha256", "case_pack_efs", "case_pack_sourc
                     "case_restore_record_policy_sha256", "case_restore_path_sha256", "case_restore_target_sha256",
                     "case_restore_efs", "case_restore_plan_sha256", "case_restore_total_bytes", "case_restore_written_bytes",
                     "case_restore_reused_bytes", "case_restore_completed_files", "case_restore_reused_files",
+                    "case_restore_phase", "case_restore_total_files", "case_restore_complete_journals",
+                    "case_restore_total_journals",
                     "case_image_replay_sha256", "case_pack_image_catalog_sha256", "case_pack_image_artifacts_sha256",
                     "case_acquisition_sha256", "case_acquisition_bytes", "case_acquisition_status",
                     "case_acquisition_initialization", "case_acquisition_open_status", "case_acquisition_policy_sha256",

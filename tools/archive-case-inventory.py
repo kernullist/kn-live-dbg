@@ -273,7 +273,7 @@ def recover(reader, files, stack, stream, args, archive, policy, inventory, jour
     check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
     files.parents(stack, folder.parent, set())
     expected = None
-    if args.command in ("restore", "plan-restore"):
+    if args.command in ("restore", "plan-restore", "inspect-restore"):
         check(not (efs and args.acl_only), "encryption_required")
         for parent in (folder.parent, *folder.parent.parents):
             check(not os.path.samestat(parent.stat(), archive.parent.stat()), "overlapping_roots")
@@ -350,6 +350,7 @@ def main(argv=None):
     combine.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed combination")
     for name, help_text in (("assess-retention", "estimate the restored file budget without creating a destination"),
                             ("restore", "restore once or continue an independently pinned plan"),
+                            ("inspect-restore", "check a pinned restore without extending or publishing it"),
                             ("verify", "check a published directory against the package"),
                             ("plan-restore", "bind a fresh private staging directory before copying any payload")):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text)
@@ -364,10 +365,12 @@ def main(argv=None):
         command.set_defaults(copy_bytes=None, plan=None)
         if name != "verify":
             command.add_argument("--acl-only", action="store_true", help="omit EFS for an ACL-only pack")
-            command.add_argument("--plan", required=name == "plan-restore",
+            command.add_argument("--plan", required=name in ("plan-restore", "inspect-restore"),
                                  help="private .kncaseplan file, new for plan-restore")
+        if name in ("restore", "inspect-restore"):
+            command.add_argument("--plan-sha256", required=name == "inspect-restore",
+                                 help="independently retained plan digest, required with --plan")
         if name == "restore":
-            command.add_argument("--plan-sha256", help="independently retained plan digest, required with --plan")
             command.add_argument("--copy-bytes", type=int, help="limit newly written payload bytes on a planned retry")
     args = parser.parse_args(argv)
     if args.max_routine_bytes is not None:

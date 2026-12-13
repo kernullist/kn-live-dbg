@@ -179,6 +179,10 @@ class ImageJournals:
                                 source if claim else None, cache)
             checked.add(selection)
 
+    def complete(self, number, checked):
+        return ("store.knstorelock" in checked and self.ledgers[number] in checked and
+                all(p in checked for p in self.files if p.startswith(f"collections/{number}/")))
+
     def install(self, reader, files, stream, folder, efs, *, workspace=None, checked=None):
         # Give the native writer a private input directory for only one capture.
         # No archived string is used as a filename except a validated SHA-256.
@@ -187,9 +191,7 @@ class ImageJournals:
             # The planned copier already matched all originals and verified
             # every retained journal file by its exact expected digest. Only
             # complete histories may bypass the writer. Always replay below.
-            if checked is not None and "store.knstorelock" in checked and \
-                    self.ledgers[number] in checked and \
-                    all(p in checked for p in self.files if p.startswith(f"collections/{number}/")):
+            if checked is not None and self.complete(number, checked):
                 continue
             # A planned restore has already sealed and checked each original.
             # The source writer can resolve the matching managed claim there,
