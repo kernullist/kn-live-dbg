@@ -4107,6 +4107,33 @@ for each group selected in the four eligible activities. Both paths use
 TraceProcessor. Object ownership, reachability and production leak rates
 remain outside this test. Published release validation is unchanged.
 
+### Measured pool lifetimes at 25 ms
+
+On 2026-12-13 KST a [Windows Server 2025 run](https://github.com/kernullist/kn-live-dbg/actions/runs/49078024357)
+captured one WPR pool trace at [commit `a0f100e`](https://github.com/kernullist/kn-live-dbg/commit/a0f100e7cbda3ef9b975239651ec66275d1125a5).
+The workload selected one pool group per activity. Group indices start
+at zero within each activity. The table counts allocations made in the
+four steady rounds and excludes warmup. Each allocation has its own
+25 ms cutoff. A separate query of the same SDK table matched the
+per-round counts, bytes and byte-nanoseconds for all four groups.
+
+| Activity | Group index / groups | Live at 25 ms | Live bytes | Byte-nanoseconds through 25 ms | Freed after followup | No free in trace |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `transient` | 3 / 9 | 0 | 0 | 49,620,800 | 0 | 0 |
+| `cache` | 0 / 8 | 0 | 0 | 1,903,782,400 | 0 | 0 |
+| `late` | 1 / 10 | 48 | 19,968 | 499,200,000,000 | 48 | 0 |
+| `retained` | 1 / 10 | 48 | 19,968 | 499,200,000,000 | 0 | 48 |
+
+The last two columns use the full trace to count releases after the
+followup marker and allocations with no observed release. All 48
+survivors in `late` were freed after that marker. The `retained` worker
+held its handles until recording stopped. The identical totals at 25 ms
+cannot establish a leak or link individual allocations to handles.
+
+For an age beyond the trace, the same `retained` group returned
+`partial` with 0 to 48 possible survivors. Windows PowerShell and
+PowerShell 7 both reproduced the measured 25 ms example.
+
 ## Competing explanations for kernel pool lifetimes
 
 The controlled intervals include two groups with identical per-round
