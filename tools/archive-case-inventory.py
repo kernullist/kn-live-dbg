@@ -14,6 +14,7 @@ from case_image_journal import ImageJournals, exact_names
 from case_inventory_pack import (BOM, MAX_PACKAGE, Capture, Inventory, PrefixWriter, descriptor, entries, magic_for,
                                  read_file, take)
 from case_inventory_restore import planned_restore
+from case_retention import CaseRetention
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
 from saved_etl_comparison import digest, local_path, write_result
@@ -264,12 +265,37 @@ def install(reader, files, stream, folder, inventory, acl_only, journals):
     return expected
 
 
+def recover(reader, files, stack, stream, args, archive, policy, inventory, journals):
+    if args.command == "assess-retention":
+        return dict(**inventory.report(), case_pack_state="retention_assessed", case_pack_sha256=args.archive_sha256)
+    efs = policy["efs_required"]
+    folder = local_path(args.to)
+    check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
+    files.parents(stack, folder.parent, set())
+    expected = None
+    if args.command in ("restore", "plan-restore"):
+        check(not (efs and args.acl_only), "encryption_required")
+        for parent in (folder.parent, *folder.parent.parents):
+            check(not os.path.samestat(parent.stat(), archive.parent.stat()), "overlapping_roots")
+    if args.plan is not None:
+        return planned_restore(reader, files, stack, stream, args, folder, inventory, journals, policy, verify_root)
+    if args.command == "restore":
+        expected = install(reader, files, stream, folder, inventory, args.acl_only, journals)
+    stack.enter_context(files.hold(folder, directory=True))
+    disjoint([archive.parent, folder])
+    verified = verify_root(reader, files, folder, inventory, efs, journals)
+    check(expected is None or verified == expected, "case_install_changed")
+    return dict(**inventory.report(), case_pack_state="restored" if expected else "verified",
+                case_pack_sha256=args.archive_sha256, case_pack_verified_snapshot_sha256=verified[0],
+                case_pack_verified_policy_sha256=verified[1], **verified[2])
+
+
 def run(args):
     check(os.name == "nt", "windows_required")
     program, archive = local_path(args.debugger), local_path(args.archive)
     check(archive.suffix == ".kncasepack", "case_archive_extension")
     files = WindowsFiles()
-    reader = Reader(program)
+    reader = Reader(program, files if args.retention else None)
     with ExitStack() as stack:
         binary = stack.enter_context(held(files, program))
         check(file_hash(binary) == digest(args.debugger_sha256), "debugger_pin_mismatch")
@@ -287,26 +313,12 @@ def run(args):
             efs = policy["efs_required"]
             inventory = group.open_package(reader, stream, args.debugger_sha256, efs, args.input_number)
             journals = ImageJournals(inventory)
-            folder = local_path(args.to)
-            check(folder.name and not folder.name.lower().startswith(".kncase-recovery-"), "invalid_destination")
-            files.parents(stack, folder.parent, set())
-            expected = None
-            if args.command in ("restore", "plan-restore"):
-                check(not (efs and args.acl_only), "encryption_required")
-                for parent in (folder.parent, *folder.parent.parents):
-                    check(not os.path.samestat(parent.stat(), archive.parent.stat()), "overlapping_roots")
-            if args.plan is not None:
-                report = planned_restore(reader, files, stack, stream, args, folder, inventory, journals, policy, verify_root)
-            else:
-                if args.command == "restore":
-                    expected = install(reader, files, stream, folder, inventory, args.acl_only, journals)
-                stack.enter_context(files.hold(folder, directory=True))
-                disjoint([archive.parent, folder])
-                verified = verify_root(reader, files, folder, inventory, efs, journals)
-                check(expected is None or verified == expected, "case_install_changed")
-                report = dict(**inventory.report(), case_pack_state="restored" if expected else "verified",
-                              case_pack_sha256=args.archive_sha256, case_pack_verified_snapshot_sha256=verified[0],
-                              case_pack_verified_policy_sha256=verified[1], **verified[2])
+            if args.retention:
+                journals.retention = CaseRetention(reader, stream, inventory, journals, args.max_routine_bytes)
+            report = recover(reader, files, stack, stream, args, archive, policy, inventory, journals)
+            if journals.retention:
+                report.update(case_retention=journals.retention.summary, **journals.retention.binding,
+                              case_retention_verified=report["case_pack_state"] in ("restored", "verified"))
             verify_pending_file(files, stream, policy)
         same_policy(reader, archive.parent, policy)
         reader.budget()
@@ -321,6 +333,7 @@ def main(argv=None):
     parser.add_argument("--debugger", required=True, help="installed offline KnLiveDbg executable")
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of this reader")
     parser.add_argument("--archive", required=True, help="file ending in .kncasepack under a private store")
+    parser.set_defaults(retention=False, max_routine_bytes=None)
     commands = parser.add_subparsers(dest="command", required=True)
     pack = commands.add_parser("pack", allow_abbrev=False, help="capture pinned snapshots, recipes and acquisition reports")
     pack.add_argument("--snapshot", action="append", default=[], nargs=3, metavar=("CASES", "INDEX", "SHA256"),
@@ -335,13 +348,19 @@ def main(argv=None):
     combine.add_argument("--input", required=True, action="append", nargs=2, metavar=("PACKAGE", "SHA256"),
                          help="one sealed input in the desired order, repeat for each file")
     combine.add_argument("--resume", action="store_true", help="compare the entire prefix or check a completed combination")
-    for name, help_text in (("restore", "restore once or continue an independently pinned plan"),
+    for name, help_text in (("assess-retention", "estimate the restored file budget without creating a destination"),
+                            ("restore", "restore once or continue an independently pinned plan"),
                             ("verify", "check a published directory against the package"),
                             ("plan-restore", "bind a fresh private staging directory before copying any payload")):
         command = commands.add_parser(name, allow_abbrev=False, help=help_text)
         command.add_argument("--archive-sha256", required=True, help="previously retained pack digest")
-        command.add_argument("--to", required=True, help="private recovery root, new for restore")
         command.add_argument("--input-number", type=int, help="recover just this one-based input of a combined package")
+        if name == "assess-retention":
+            command.set_defaults(retention=True)
+            continue
+        command.add_argument("--to", required=True, help="private recovery root, new for restore")
+        command.add_argument("--retention", action="store_true", help="compare predicted and installed retention classes")
+        command.add_argument("--max-routine-bytes", type=int, help="reject a larger routine allocation, implies --retention")
         command.set_defaults(copy_bytes=None, plan=None)
         if name != "verify":
             command.add_argument("--acl-only", action="store_true", help="omit EFS for an ACL-only pack")
@@ -351,6 +370,10 @@ def main(argv=None):
             command.add_argument("--plan-sha256", help="independently retained plan digest, required with --plan")
             command.add_argument("--copy-bytes", type=int, help="limit newly written payload bytes on a planned retry")
     args = parser.parse_args(argv)
+    if args.max_routine_bytes is not None:
+        if not 0 <= args.max_routine_bytes <= MAX_BYTES:
+            parser.error("--max-routine-bytes requires a limit from 0 through 8589934592")
+        args.retention = True
     if args.command == "pack":
         if not (args.snapshot or args.recipe or args.acquisition):
             parser.error("pack requires --snapshot, --recipe or --acquisition")

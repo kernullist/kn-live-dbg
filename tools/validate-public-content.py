@@ -401,6 +401,10 @@ CASE_PACK_FIELDS = ("case_pack_reader_sha256", "case_pack_efs", "case_pack_sourc
                     "case_acquisition_replay_sha256", "case_acquisition_claim", "case_acquisition_count",
                     "case_acquisition_distinct", "case_acquisition_claims", "case_acquisition_outcomes",
                     "case_acquisition_distinct_outcomes",
+                    "case_retention", "case_retention_sha256", "case_retention_verified", "case_max_routine_bytes",
+                    "case_retention_roots", "case_routine_paths", "case_exclusive_routine_bytes", "case_retained_collection_id",
+                    "case_active_copies", "case_legacy_cases", "case_legacy_ledgers", "case_retention_paths",
+                    "case_retention_named_bytes", "case_routine_bytes",
                     "case_pack_inputs", "case_input_sha256", "case_input_file_bytes", "case_input_policy_sha256",
                     "case_input_efs", "case_input_status", "case_input_closure", "case_input_source_offset",
                     "case_input_source_count", "case_input_image_offset", "case_input_image_count", "case_input_members",
@@ -411,7 +415,8 @@ CASE_PACK_FIELDS = ("case_pack_reader_sha256", "case_pack_efs", "case_pack_sourc
 STORE_REPORT_FIELDS = (*CASE_PACK_FIELDS, *STORE_GAP_FIELDS, *STORE_CHAIN_FIELDS, *STORE_PATH_FIELDS, *STORE_RECOVERY_FIELDS,
                        "guarded_stores", "gc_peer_inventories", "routine_stores", "pooled_routine_named_byte_target",
                        "routine_named_bytes", "retention_sha256", "pooled_routine_named_bytes_before", "pooled_routine_named_bytes_after")
-STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1",
+STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1", "kn.case_inventory_restore_plan.v2",
+                        "kn.case_restore_retention.v1",
                         "kn.case_inventory_pack.v1", "kn.case_inventory_transfer.v1",
                         "kn.case_inventory_pack.v2", "kn.case_inventory_transfer.v2",
                         "kn.case_inventory_pack.v3", "kn.case_inventory_transfer.v3",
@@ -427,7 +432,8 @@ STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1",
                         "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
-                                 r'|"schema"\s*:\s*"kn\.case_inventory_(?:(?:pack|transfer)\.v[1234]|restore_plan\.v1)"(?=\s*(?:[,}]|$))'
+                                 r'|"schema"\s*:\s*"kn\.case_inventory_(?:(?:pack|transfer)\.v[1234]|restore_plan\.v[12])"(?=\s*(?:[,}]|$))'
+                                 r'|"schema"\s*:\s*"kn\.case_restore_retention\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'

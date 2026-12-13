@@ -384,8 +384,11 @@ compare the new ledgers with the supplied reports and a previous reader.
 [Combining sealed inputs](COMMAND_REFERENCE.md#combine-sealed-case-archives)
 adds cross-package sharing, per-input closure and recovery of a selected
 input with its original numbering.
-Other companion records, live publication and retention enforcement on
-these archives remain open.
+The [case restore budget](COMMAND_REFERENCE.md#limit-routine-bytes-during-case-recovery)
+can refuse a restore above the routine allowance. Forecast and native
+counts must agree before publication when this option is enabled.
+Other companion records, live publication and automatic retirement of
+archive files remain open.
 
 P06 also covers interrupted publication at the 8 GiB user-minidump input
 limit. The reader holds the selected checkpoint while hashing it. Recovery

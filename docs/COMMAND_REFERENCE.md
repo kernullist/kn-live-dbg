@@ -1830,6 +1830,58 @@ and any case inventory closure. Check each report's original
 [Format](ARCHITECTURE.md#acquisition-reports-in-case-packages) ·
 [Windows tests](VALIDATION.md#case-archive-acquisition-recovery)
 
+### Limit routine bytes during case recovery
+
+On current main, use the [case archive setup](#archive-and-restore-case-inventories)
+and the completed archive digest in `$packPin`. With writers stopped,
+check what a full restore would retain. For a single input of a combined
+archive, add the same `--input-number` to every command, including the
+assessment. The selected input may have different protected copies.
+
+```powershell
+python -B $tool @common assess-retention --archive-sha256 $packPin
+```
+
+Read `case_retention.case_routine_bytes` and the separate class and ledger
+totals. An assessment checks the pinned archive without creating a
+destination. Its `case_retention_verified` is false until you check an
+installed copy. The estimate covers named evidence files. It excludes
+indexes, journal metadata other than the closure ledgers, scratch space
+and filesystem overhead.
+
+Choose an independent allowance. This example permits up to 1 MiB of
+routine observations in a new EFS copy. Use a new plan and destination.
+Run each command separately. Save the returned `case_restore_plan_sha256`
+outside the plan as `$planPin` after `restore_planned`.
+
+```powershell
+$ceiling = 1048576
+$record = Join-Path (Split-Path -Parent $archive) 'budget.kncaseplan'
+$selection = @('--archive-sha256', $packPin, '--to', $copy, '--max-routine-bytes', $ceiling)
+python -B $tool @common plan-restore @selection --plan $record
+python -B $tool @common restore @selection --plan $record --plan-sha256 $planPin
+python -B $tool @common verify @selection
+```
+
+* `--max-routine-bytes` accepts 0 through 8,589,934,592, inclusive.
+  It includes `--retention`. With a zero allowance, all protected
+  originals and ledgers can still be restored if no routine bytes are
+  required. An excess returns `case_routine_budget_exceeded` before
+  staging. The helper never drops an input to meet a limit.
+* One-step `restore` accepts the same option. For observation without
+  a ceiling, use `--retention` alone on `plan-restore`, `restore` or
+  `verify`. A [planned retry](#restart-a-case-archive-restore) requires
+  the original retention settings even after publication. The optional
+  `--copy-bytes` separately limits new payload writes on each retry.
+* Check `case_retention_verified` on a completed restore or verification.
+  It stays false for a planned or paused copy. Compare the
+  `case_retention_sha256` with the assessment for the same archive
+  and selection. Check `status` independently for partial inventory
+  closure. Keep the report and plan private.
+
+[Accounting rules](ARCHITECTURE.md#case-restore-retention-budget) ·
+[Recovery tests](VALIDATION.md#case-restore-retention-checks)
+
 ### Restart a case archive restore
 
 To keep verified work across interruptions, start with `plan-restore`

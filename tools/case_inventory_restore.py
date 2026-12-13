@@ -27,7 +27,7 @@ def protection(reader, folder, audit=False):
 
 
 class RestorePlan:
-    def __init__(self, reader, files, stack, target, args, archive_policy):
+    def __init__(self, reader, files, stack, target, args, archive_policy, retention):
         self.reader, self.files, self.target = reader, files, target
         self.path = local_path(args.plan)
         self.archive_root = local_path(args.archive).parent
@@ -43,6 +43,8 @@ class RestorePlan:
                           case_restore_record_policy_sha256=self.policy["policy_sha256"],
                           case_restore_path_sha256=target_digest(files, self.path),
                           case_restore_target_sha256=target_digest(files, target))
+        if retention:
+            self.scope.update(schema="kn.case_inventory_restore_plan.v2", **retention.binding)
         if args.input_number is not None:
             self.scope["case_selected_input_number"] = args.input_number
         if args.command == "plan-restore":
@@ -259,7 +261,7 @@ class PayloadCopy:
 
 
 def planned_restore(reader, files, stack, stream, args, target, inventory, journals, archive_policy, verify):
-    plan = RestorePlan(reader, files, stack, target, args, archive_policy)
+    plan = RestorePlan(reader, files, stack, target, args, archive_policy, journals.retention)
     copy = PayloadCopy(plan, stream, inventory, journals, args.copy_bytes)
     package = inventory.report()
 

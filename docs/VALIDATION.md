@@ -6623,6 +6623,39 @@ python -B tools/test-reboot-event.py --exe <controller> --archive <test-export.e
 The field-level tests are in
 [reboot-event-parser-selftest.cpp](../tools/reboot-event-parser-selftest.cpp).
 
+## Case restore retention checks
+
+On 2026-12-14 KST the [Windows case budget test](../tools/test-case-retention.py)
+ran on current main with an x64 Release reader and an earlier native
+reader. The [optional limit](COMMAND_REFERENCE.md#limit-routine-bytes-during-case-recovery)
+applies to one restore. This is development coverage for stopped inputs.
+
+* Three private packages supplied a legacy case and ledger, a direct
+  recipe and repeated recorded and failed acquisitions. The originals
+  and input packages were gone before assessment. The test calculated
+  the allowance independently from the original report and claim bytes.
+  Eight routine paths, a single shared reference and ten protected
+  closure ledgers contributed to 25 restored names. Both readers agreed
+  on the priorities. Collection 2 protected the failed attempt even
+  with collection 10 present.
+* One byte below the required amount stopped both a direct restore and
+  plan creation without staging. The exact limit admitted the plan.
+  After a 257-byte copy, changing or dropping the ceiling left the
+  partial tree unchanged. A child exited just after the first native
+  source commit. A simulated change of keeper with unchanged totals
+  stopped publication. Retrying reused the original committed bytes,
+  and verification checked the completed copy again.
+* Selecting the second input alone protected both local originals and
+  required zero routine bytes. Separate checks covered a legacy ledger
+  alone, a direct recipe and a mixed package at zero and at the maximum
+  allowance. With retention disabled, the previous helper at `e7887f8`
+  and the current helper produced identical v1 through v3 package bytes
+  for these fixtures. Each resumed the other's v1 plan at 257 bytes.
+
+These checks cover named evidence bytes. They do not establish free
+space, a global quota, safe removal of other copies or durability after
+power loss. No live driver or service was required.
+
 ## Case archive acquisition recovery
 
 On 2026-12-14 KST the [Windows acquisition archive test](../tools/test-case-acquisitions.py)

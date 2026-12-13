@@ -1187,6 +1187,49 @@ Per-input counts are local. The combined distinct count uses the union
 of report hashes. Selecting one input restores its own collection numbers.
 Older helpers that lack v4 support cannot process a group containing it.
 
+### Case restore retention budget
+
+The [case budget](../tools/case_retention.py) projects the destination
+after input selection, collection renumbering and path sharing. It uses
+the [closed collection priority rules](#cross-collection-routine-budget)
+on the selected acquisitions. Direct recipes stay unclassified. For
+each distinct combination of report, claim file and reference hashes,
+the lowest numeric ID protects one set of originals. Recognized
+duplicates are routine. Unknown classifications remain protected.
+An interrupted or failed acquisition protects an observation gap even
+when no publication was possible.
+
+Charge each restored image path once at its strongest owner's priority.
+One shared reference can serve several new journals. Charge each
+collection's generated closure ledger separately, including those for
+routine copies. Legacy case and ledger names remain outside these image
+classes. Each restored name counts even if its content occurred just
+once in the package. `case_retention_named_bytes` adds these legacy
+names, the image paths and generated ledgers. `case_restore_total_bytes`
+excludes the generated ledgers. Neither value measures space allocated
+on disk.
+
+The [assessment](COMMAND_REFERENCE.md#limit-routine-bytes-during-case-recovery)
+checks the archive digest, framing and member bytes. It forecasts
+charges without running a restore or asserting successful native replay.
+The optional ceiling applies to the `routine_only` class in one
+destination. It cannot authorize deletion or change retention policy
+for the source, archive or other stores.
+
+A plan with retention enabled uses `kn.case_inventory_restore_plan.v2`.
+It binds the ceiling, if any, and the SHA-256 of the compact UTF-8
+`case_retention` object. The totals, per-collection heads, priorities,
+keeper IDs and routine charges must survive every retry. File times
+belong to the installed copy and stay outside the projection. Before
+the final rename and during each verification, the helper compares
+the restored image paths, owners, native retention roots, source copy
+groups and failure ledger totals with this projection. It checks the
+native closure file times against the corresponding terminal segments.
+The separate inventory check covers legacy names, hashes and closure.
+A disagreement stops publication. An existing stage remains available
+for inspection. Omitting both retention options retains the original
+v1 plan and report behavior.
+
 ### Planned case archive restore
 
 The [restore plan](COMMAND_REFERENCE.md#restart-a-case-archive-restore)

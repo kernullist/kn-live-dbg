@@ -30,6 +30,7 @@ class ImageJournals:
     bytes in memory so a missing coordinator or index is never repaired.
     """
     def __init__(self, inventory):
+        self.retention = None
         self.rows = inventory.images
         self.locations = inventory.locations
         self.files = {}
@@ -230,6 +231,8 @@ class ImageJournals:
                 key, size = self.files[name]
                 check(member["sha256"] == key and member["bytes"] == str(size) and count == len(self.owners[name]) and
                       sorted(owners) == sorted(self.owners[name]), "case_image_ownership_changed")
+            if self.retention:
+                self.retention.verify(catalog)
             for row in self.rows:
                 number = row["case_image_collection_id"]
                 case = folder / self.captures[number] if number in self.captures else None
