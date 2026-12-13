@@ -2998,6 +2998,35 @@ This [measurement](COMMAND_REFERENCE.md#measure-worker-queue-waits)
 covers one cooperative application queue. It does not observe a system
 thread pool, KMON dispatch or continuous kernel blocking.
 
+### CPU activity between ReadyThread and dispatch
+
+[Issuer paths](../tools/scheduler_wake_path.py) extend the shared
+window comparison to the entire Ready interval of each selected
+issuer episode. The [CPU comparison](../tools/scheduler_wake_cpu.py)
+uses the disk completion processor, ReadyThread processor and
+switch-in processor separately. It reuses original CPU switch pairs
+and SDK slices when a full chain exists. A single additional query
+covers remaining ranges. Repeated source totals, switches, thread
+boundaries and slice identities must agree across queries.
+
+For a completion during Waiting, the hypothesis is that it and
+ReadyThread fall inside one observed DPC. The original PerfInfo
+record identifies the parent. An intervening ISR can separate two
+exclusive fragments of that DPC. A timestamp on an interrupt cut
+leaves the event association unresolved. A later completion or
+a different observed interrupt counters the hypothesis.
+
+From ReadyThread up to switch-in, the report cuts the schedule
+at each change of CPU slice, dispatch interrupt or source DPC
+fragment. It assigns each tick on the dispatch processor once.
+Exclusive DPC and ISR activity takes precedence over the recorded
+scheduled thread. The source DPC can continue on another processor
+even after dispatch. The report clips its exclusive time to the
+issuer's Ready interval and retains its original end separately.
+Overlapping Ready intervals of the two issuers contribute once to
+wall time. The comparison establishes neither processor eligibility
+nor a causal critical path.
+
 ### Disk completion and resumption
 
 [Wake comparison](../tools/scheduler_io_wake.py) groups each disk

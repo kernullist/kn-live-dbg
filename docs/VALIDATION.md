@@ -7,6 +7,36 @@ validation. Each section identifies its binary and test scope. Documentation
 updates do not renew these observations. Follow the
 [manual checklist](MANUAL_TEST_CHECKLIST.md) to validate another binary or host.
 
+## CPU activity between ReadyThread and dispatch
+
+On 2026-12-13 KST the Windows x64 development tools replayed
+[the ten thread selections](#disk-completion-and-resumption)
+from one TaskbarLatency ETL. The [path comparison](COMMAND_REFERENCE.md#follow-the-issuer-from-readythread-to-dispatch)
+matched each of 15 disk completions and the corresponding issuer's
+ReadyThread to one DPC per pair. The [independent check](../tools/test-scheduler-wake-path.py)
+reconstructed all 4,585 issuer Ready ticks from TDH records and
+TraceEvent switches. It compared the SDK CPU slices and exclusive
+interrupt fragments with 62,025 switches, 6,695 interrupt records
+and 241 disk events in the original trace.
+
+| Processor at switch-in | Episodes | Ready ticks | Same DPC | Other scheduled thread | Idle thread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Same as ReadyThread | 3 | 650 | 576 | 0 | 74 |
+| Different | 12 | 3,935 | 0 | 126 | 3,809 |
+
+The last three columns partition Ready time on the dispatch CPU.
+In one case the issuer resumed five ticks before the DPC ended on
+a different processor. In the two-issuer example, 797 Ready ticks
+across three episodes occupied 473 ticks of wall time. One earlier
+CPU ownership result remained partial outside the selected paths.
+
+Controls included a nested ISR, coincident boundaries, changed
+source counts, missing interrupt pages and a mixed batch of reused
+and newly queried CPU slices. These measurements cover current
+main on saved input. They cannot establish which object woke a
+thread, processor eligibility or delay caused by the DPC. The
+published v0.0.36 release and live drivers were outside this run.
+
 ## Disk completion and resumption
 
 On 2026-12-13 KST the Windows x64 development tools compared

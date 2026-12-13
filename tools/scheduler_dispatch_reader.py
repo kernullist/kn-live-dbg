@@ -17,6 +17,17 @@ class Unavailable(Exception):
     """The selected Ready periods cannot be measured completely."""
 
 
+def target(report, side, index):
+    actor = report["actors"][side]
+    episode = actor["episodes"][index]
+    end = episode["switch_in"]
+    if end["cpu_field"] != "processor_index" or episode["sdk_status"] != "matched":
+        raise Unavailable("dispatch_processor_unconfirmed")
+    start, stop = tick(episode["ready_event"]["raw_timestamp"]), tick(end["raw_timestamp"])
+    return dict(actor=side, episode=index, cpu=end["cpu"], tid=actor["tid"], logger=end["logger_id"],
+                start=start, stop=stop, key=f'{end["cpu"]},{start},{stop}')
+
+
 def targets(report):
     """Select one range per distinct Ready episode, in first-window order."""
     work = {}
@@ -24,14 +35,7 @@ def targets(report):
         for side, index in enumerate(w["episode_indices"]):
             if w["states"][side] != "ready" or (side, index) in work:
                 continue
-            actor = report["actors"][side]
-            episode = actor["episodes"][index]
-            end = episode["switch_in"]
-            if end["cpu_field"] != "processor_index" or episode["sdk_status"] != "matched":
-                raise Unavailable("dispatch_processor_unconfirmed")
-            start, stop = tick(episode["ready_event"]["raw_timestamp"]), tick(end["raw_timestamp"])
-            work[side, index] = dict(actor=side, episode=index, cpu=end["cpu"], tid=actor["tid"], logger=end["logger_id"],
-                                     start=start, stop=stop, key=f'{end["cpu"]},{start},{stop}')
+            work[side, index] = target(report, side, index)
     return list(work.values())
 
 
@@ -171,28 +175,20 @@ def compare(doc, report, ranges):
     return dict(status="matched", links=links, ranges=chains(ranges, pairs))
 
 
-def collect(report, result, runtime, etl, folder, files, limit):
-    work = targets(report)
+def collect(report, result, runtime, etl, folder, files, limit, *, work=None, previous=()):
+    if work is None:
+        work = targets(report)
     if not work:
         raise Unavailable("no_guarded_ready_window")
     result["adapter"] = dict(runtime[2], tables=[PROVIDER, "ICpuSchedulingDataSource.CpuTimeSlices"])
     result["requested_episodes"] = len(work)
     seen = {}
+
     def unique(key, item):
         if seen.setdefault(key, item) != item:
             raise Unavailable("inconsistent_dispatch_batches")
-    lookup = {}
-    for batch, start in enumerate(range(0, len(work), 128)):
-        if batch >= limit:
-            raise Unavailable("dispatch_query_budget")
-        ranges = work[start:start+128]
-        args = [str(etl), "--dispatch-slices", report["etl_sha256"], *(r["key"] for r in ranges)]
-        query = sdk.read_query(args, None, runtime, folder, 60000, files, decode, lambda doc: compare(doc, report, ranges))
-        result["queries"].append(query)
-        if query["reader"]["stderr_bytes"] or query["status"] not in ("matched", "partial"):
-            raise Unavailable("dispatch_query_unconfirmed")
-        if query["status"] == "partial":
-            raise Unavailable(query["correspondence"]["reason"])
+
+    def register(query):
         doc, verified = query["projection"], query["correspondence"]
         unique("source", {k:doc[k] for k in HEADER.split()})
         for row in doc["slices"]:
@@ -206,6 +202,22 @@ def collect(report, result, runtime, etl, folder, files, limit):
                 unique(("switch", edge["switch_row"]), edge)
                 unique(("cpu", edge["cpu"], edge["processor_row"]), edge)
             unique(("interval", pair["dispatch_begin"]["switch_row"]), link)
-        for path in verified["ranges"]:
+
+    for earlier in previous:
+        register(earlier)
+    lookup = {}
+    for batch, start in enumerate(range(0, len(work), 128)):
+        if batch >= limit:
+            raise Unavailable("dispatch_query_budget")
+        ranges = work[start:start+128]
+        args = [str(etl), "--dispatch-slices", report["etl_sha256"], *(r["key"] for r in ranges)]
+        query = sdk.read_query(args, None, runtime, folder, 60000, files, decode, lambda doc: compare(doc, report, ranges))
+        result["queries"].append(query)
+        if query["reader"]["stderr_bytes"] or query["status"] not in ("matched", "partial"):
+            raise Unavailable("dispatch_query_unconfirmed")
+        if query["status"] == "partial":
+            raise Unavailable(query["correspondence"]["reason"])
+        register(query)
+        for path in query["correspondence"]["ranges"]:
             lookup[path["actor"], path["episode"]] = (batch, path["dispatch_pairs"])
     return lookup

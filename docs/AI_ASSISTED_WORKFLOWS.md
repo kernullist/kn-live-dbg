@@ -516,6 +516,14 @@ record in the same recording. Adding the caller's off-CPU time to the
 timer duration counts some of the same time twice. An interval that
 straddles zero leaves the direction unresolved.
 
+When explaining [CPU time between ReadyThread and dispatch](COMMAND_REFERENCE.md#follow-the-issuer-from-readythread-to-dispatch),
+give the processor at ReadyThread and the processor at switch-in.
+Use the original interrupt record and the SDK activity row for a
+shared DPC. If the processors differ, show the remaining DPC time
+alongside the dispatch schedule. Treat an idle thread as a recorded
+scheduling context. Eligibility to run on that processor, the cause
+of the delay and the object that satisfied the wait remain unknown.
+
 For [disk completion and ReadyThread](COMMAND_REFERENCE.md#compare-disk-completion-with-readythread-and-dispatch),
 cite the issuer generation and the original switch, completion,
 ReadyThread and file end records. Report the full time off CPU and

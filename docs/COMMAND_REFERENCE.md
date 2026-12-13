@@ -4461,6 +4461,63 @@ format. Keep both the report and the receipt private.
 [Matching rules](ARCHITECTURE.md#memory-observations-during-scheduler-waits) ·
 [Validation](VALIDATION.md#system-memory-samples-during-scheduler-waits)
 
+### Follow the issuer from ReadyThread to dispatch
+
+Use the reader, trace and disk package from
+[the disk completion comparison](#compare-disk-completion-with-readythread-and-dispatch)
+and the CPU package from [CPU activity](#measure-cpu-activity-during-ready-time).
+The CPU adapter must support interrupt rows and dispatch slices.
+Keep the report and receipt private.
+
+```powershell
+$tracePin = '8a59fa63479e49d68fc9bf878f1960313ce2ee179f30ee14655973a5bd7ec3d5'
+$readerPin = (Get-FileHash -LiteralPath $reader -Algorithm SHA256).Hash
+$diskPin = (Get-FileHash -LiteralPath $diskAdapter -Algorithm SHA256).Hash
+$cpuPin = (Get-FileHash -LiteralPath $cpuAdapter -Algorithm SHA256).Hash
+$folder = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
+$reportPath = Join-Path $folder 'wake-path.json'
+$selection = @('--etl', $trace, '--etl-sha256', $tracePin, '--exe', $reader, '--exe-sha256', $readerPin,
+               '--left', '88', '8932', '--right', '88', '33228', '--phases',
+               '--disk-requests', $diskAdapter, $diskPin, '--traceprocessor', $cpuAdapter, $cpuPin,
+               '--wake-path', '--at-qpc', '6024508056268')
+$receipt = python -I -B tools/measure-scheduler-waits.py @selection --output $reportPath | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Wake path failed or incomplete' }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$path = $report.scheduler_wake_path
+$part = $path.parts[$path.point.ready_path_parts[0]]
+$episode = $path.paths[$part.wake_path]
+$episode | Select-Object ready_record, ready_cpu, dispatch_cpu, ready_dpc_record, ready_dpc_stop_qpc
+$episode.dispatch_ticks
+$part | Select-Object qpc, schedule_section, dispatch_batch, dispatch_pair, dispatch_observation
+$replay = python -I -B tools/measure-scheduler-waits.py @selection --check-report $receipt.report_sha256 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $replay.matched -ne $true) { throw 'Private wake path changed' }
+```
+
+The first issuer became Ready on CPU 1 and resumed on CPU 0.
+Interrupt record 692 covers both disk completion and ReadyThread.
+Its remaining 116 ticks on CPU 1 overlap the 133 ticks of Ready
+time. CPU 0 had another thread scheduled for 32 ticks, then the
+idle thread for 101. The example selects the first tick of that
+idle interval. Adding the 116 ticks to the 133 would count the
+same time twice.
+
+`--wake-path` includes `--io-wake` and `--interrupts`. Supply
+`--phases`, `--traceprocessor` and `--disk-requests`. With
+`--dispatch-activity`, a part can reference an existing batch.
+Follow `schedule_section` to the corresponding query list.
+`requested_episodes` counts the extra ranges. Array indexes start
+at zero. The v12 receipt counts issuer paths and their parts.
+
+`--wake-limit` selects up to 64 episodes, with 32 by default.
+A shortfall leaves the measured prefix and marks the report partial.
+Each supplemental batch admits up to 768 switch pairs. Missing
+CPU or interrupt tables or more than 65,536 parts leave path totals
+unavailable. Check for null results and empty `ready_path_parts`
+before indexing. A tick outside the guarded shared windows can still
+fall inside an issuer's full Ready interval. The original phase gap
+remains visible. Exit 1 covers partial results and replay mismatches.
+Invalid options and inconsistent native and SDK switch totals return 2.
+
 ### Compare disk completion with ReadyThread and dispatch
 
 Use the pinned reader, saved TaskbarLatency trace and disk package
