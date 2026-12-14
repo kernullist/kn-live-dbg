@@ -3659,6 +3659,46 @@ evidence of a pending READ. The two workers are sampled sequentially.
 Even if both queries fall inside the common hold, waiting at the same
 instant and time spent off CPU require further evidence.
 
+### Scheduler evidence for pending reads
+
+The [fixture controller](../tools/run-pending-io-trace-e2e.py) can add
+a random 128-bit value to the issuer command line. The child hashes its
+actual UTF-16LE command line. The controller compares that digest and
+the echoed value with what it sent. The new private file retains the
+digest, PID, worker IDs, process creation time, QPC brackets around
+launch and exit, and both caller record digests. It omits the command
+text. The source ETL can still contain that text.
+
+[Offline replay](../tools/scheduler_pending_reads.py) opens the eight
+fixed siblings under the same file protections as the launch record.
+It rechecks the original bytes of the common page history, worker
+generations and both caller clocks. A single feasible conversion between
+the controller's nanosecond clock and application QPC must cover both
+batches. This conversion is separate from the ETL clock comparison.
+
+The scheduler reader selects the two workers recorded at launch. For
+each, the [lifetime check](../tools/mutex_scheduler_evidence.py) requires
+a unique matching process start, its corresponding end and an adjacent
+thread start and end covering the observed work. Both views must agree
+on the process history and logger. Intersect the ranges of application
+QPC minus ETL QPC allowed by these boundaries, with one tick of slack
+at each end. The sampled Waiting state never narrows that range.
+
+For every offset in the intersection, a middle query must lie strictly
+between switch-out and ReadyThread. The reason must agree and the whole
+off-CPU episode through dispatch must fit the same recorded call. Each
+episode points back to the original records. For a fixed application
+interval and a translated ETL interval, the extreme overlap durations
+occur at the offset endpoints or when the two starts or two ends align.
+The reader checks those positions with integer ticks. It intersects both
+held call intervals and both Waiting intervals before translating once
+for the simultaneous duration. Adding either worker's duration would
+double count shared time.
+
+These bounds describe the recorded half-open intervals for the selected
+episodes. They do not include a guess about other episodes, time spent
+waiting for a particular object or what caused dispatch.
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a

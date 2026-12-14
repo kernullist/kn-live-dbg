@@ -636,12 +636,12 @@ def read_timing(report, record, bindings):
     return dict(trace_timed_reads=rows, trace_pending_pair=pair), window
 
 
-def schedule(record, pair, hz, window):
+def schedule_window(record, pair, hz, window):
     """Bound the acknowledged action without using its proposed consequences as clock anchors."""
     if 'trace_control_clock' not in record:
-        return 'api_clock_not_recorded', None
+        return 'api_clock_not_recorded', None, None
     if window is None:
-        return 'read_clocks_incompatible', None
+        return 'read_clocks_incompatible', None, None
     control = record['trace_control_clock']
     resume = control['trace_resume_qpc'][0]
     ack = record['trace_caller_cancel']
@@ -656,13 +656,13 @@ def schedule(record, pair, hz, window):
                 if tick is not None:
                     high = min(high, tick * 1_000_000_000 - ns * hz + hz)
         if low > high:
-            return 'worker_sample_clock_conflict', None
+            return 'worker_sample_clock_conflict', None, None
         window = low, high
     if ack is None:
         # The controller checks that both upper contexts drained before sending resume.
         if any(e['qpc'] > resume for r in pair for e in r['events'] if e['layer'] == 'upper'):
-            return 'upper_retirement_after_resume_start', None
-        return None, None
+            return 'upper_retirement_after_resume_start', None, None
+        return None, window, None
 
     # The controller requests cancellation after the second cut and receives
     # its acknowledgement before sampling resume. Do not assume the READ
@@ -676,7 +676,19 @@ def schedule(record, pair, hz, window):
     low = max(window[0], both * scale - ack['started'] * hz - hz)
     high = min(window[1], resume * scale - ack['finished'] * hz + hz)
     if low > high:
-        return 'cancel_outside_control_window', None
+        return 'cancel_outside_control_window', None, None
+
+    return None, (low, high), both
+
+
+def schedule(record, pair, hz, window):
+    issue, limits, both = schedule_window(record, pair, hz, window)
+    if issue or both is None:
+        return issue, None
+    ack = record['trace_caller_cancel']
+    resume = record['trace_control_clock']['trace_resume_qpc'][0]
+    scale = 1_000_000_000
+    low, high = limits
 
     def bounds(ns):
         first = (ns * hz + low - hz) // scale

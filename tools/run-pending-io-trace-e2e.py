@@ -10,6 +10,7 @@ import platform
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -190,10 +191,53 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final, ti
     return report
 
 
-def exercise(suite, read_timing=False, read_waits=False):
+def launch_tick():
+    value = race['tick']()
+    if not value:
+        raise RuntimeError('missing issuer clock')
+    return str(value)
+
+
+def start_issuer(suite):
+    # The nonce is part of the actual process-start command recorded by ETW.
+    nonce = os.urandom(16).hex()
+    before = launch_tick()
+    target = p.Child('--io-child', suite.path, 2, '--scheduler-witness', nonce,
+                     script=TOOLS / 'run-pending-io-race-e2e.py')
+    suite.children.append(target)
+    admitted = launch_tick()
+    command = subprocess.list2cmdline(target.proc.args).encode('utf-16-le')
+    digest = hashlib.sha256(command).hexdigest()
+    if target.ready.pop('trace_launch_id') != nonce or target.ready.pop('command_utf16le_sha256') != digest:
+        raise ValueError('issuer command line mismatch')
+    created = race['created_at'](p.kernel.GetProcessTimes, w.HANDLE(int(target.proc._handle)))
+    return target, dict(schema='kn.pending_io_launch.v1', command_utf16le_sha256=digest, trace_launch_created=created,
+                        trace_launch_child=target.ready, before_qpc=before, trace_launch_ready_qpc=admitted)
+
+
+def finish_issuer(suite, target, launch, batches):
+    launch['trace_launch_close_qpc'] = launch_tick()
+    if target.proc.poll() is not None:
+        raise ValueError('issuer exited before the close witness')
+    target.close()
+    after = launch_tick()
+    if (target.proc.returncode != 0 or not int(launch['before_qpc']) <= int(launch['trace_launch_ready_qpc'])
+            < int(launch['trace_launch_close_qpc']) <= int(after)):
+        raise ValueError('issuer retirement or clock mismatch')
+    launch.update(retired_by_qpc=after,
+                  trace_launch_callers=[b['trace_caller_record_sha256'] for b in batches])
+    raw = (json.dumps(launch, sort_keys=True) + '\n').encode('utf-8')
+    return publish(suite, raw, 'launch.knioschedule', 'scheduler-launch')
+
+
+def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False):
     suite.setup()
     suite.load()
-    target = suite.child(io=True)
+    if scheduler_witness:
+        target, launch = start_issuer(suite)
+        read_waits = True
+    else:
+        target = suite.child(io=True)
     discover = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
     foreign = p.Child('--trace-owner', script=__file__)
     suite.children.append(foreign)
@@ -245,8 +289,8 @@ def exercise(suite, read_timing=False, read_waits=False):
         clock.append(time.perf_counter_ns())
         final_data = snapshot(owner, timing)
         final = retain(suite, final_data, 'retired')
-        retain_callers(suite, target, 'retired', pages, clock,
-                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data, timing, workers)
+        retired_callers = retain_callers(suite, target, 'retired', pages, clock,
+                                         [r for r in outcomes if r['kind'] == 'io'], ack, final_data, timing, workers)
         rows = final['requests']
         suite.check('upper-results-and-layer-retirements', len(rows) == 2 and
                     final['capture_epoch'] == during['capture_epoch'] and
@@ -281,7 +325,7 @@ def exercise(suite, read_timing=False, read_waits=False):
         clock.append(time.perf_counter_ns())
         final_data = snapshot(owner, timing)
         report = retain(suite, final_data, 'drained')
-        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data, timing, workers)
+        drained_callers = retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data, timing, workers)
         seen = {r['request'] for r in rows}
         later = [r for r in report['requests'] if r['request'] not in seen]
         suite.check('draining-preserves-unknown-upper-outcome', len(later) == 2 and
@@ -290,7 +334,10 @@ def exercise(suite, read_timing=False, read_waits=False):
                         ['dispatch_observed', 'pre_forward_selected', 'draining', 'retired'] and
                         r['layers']['lower']['outcome_sequence'] is not None for r in later))
         suite.check('idle-capture-isolated', trace['decode_page'](message(other.handle, discover))['last'] == 0)
-    target.close()
+    if scheduler_witness:
+        finish_issuer(suite, target, launch, (retired_callers, drained_callers))
+    else:
+        target.close()
     suite.unload('pending-trace')
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
         raw, kind = winreg.QueryValueEx(key, 'PendingIoTraceFinalAudit')
@@ -309,6 +356,8 @@ def main():
                         help='record QPC intervals for ReadFile, event probes, result waits and page reads')
     parser.add_argument('--read-waits', action='store_true',
                         help='include --read-timing and sample both owned workers at three cuts on Windows x64')
+    parser.add_argument('--scheduler-witness', action='store_true',
+                        help='include --read-waits and bind the issuer launch for separate saved ETL analysis')
     args = parser.parse_args()
     if not __debug__:
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
@@ -319,7 +368,7 @@ def main():
     suite = race['Suite'](args.output)
     completed = False
     try:
-        exercise(suite, args.read_timing, args.read_waits)
+        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness)
         completed = True
     finally:
         errors = suite.cleanup()

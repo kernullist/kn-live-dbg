@@ -5094,6 +5094,58 @@ observed and both flags set. It cannot identify what woke the worker.
 See the [binding rules](ARCHITECTURE.md#worker-observations-during-pending-reads)
 and [Windows checks](VALIDATION.md#worker-samples-during-pending-reads).
 
+### Compare pending reads with a saved scheduler trace
+
+Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)
+on the elevated Windows x64 test host. This includes `--read-waits`.
+A separate original system logger ETL must cover the issuer from before
+launch through process exit. The comparison needs QPC timestamps,
+process start command lines, process and thread boundaries, context
+switches and ReadyThread records. Neither command starts an ETW session.
+
+Keep `launch.knioschedule` with `retired.kniocaller`, `drained.kniocaller`
+and the six original `.kniotrace` files. Use the SHA-256 from the
+`scheduler-launch` entry in the capture journal. Keep the originals,
+journal and reports private. Confirm the fixture's cleanup result
+separately. A launch record only covers the issuer.
+
+From the repository root on Windows, supply the three local input paths
+and their previously recorded SHA-256 values. Use a new report path.
+
+```powershell
+$measure = @(
+    '-I', '-B', 'tools/measure-scheduler-waits.py'
+    '--exe', $reader, '--exe-sha256', $readerPin
+    '--etl', $etl, '--etl-sha256', $etlPin
+    '--pending-reads', $launch, $launchPin
+)
+python @measure --output $report
+```
+
+This selector supplies the two PID and TID pairs and includes
+`--phases`. Omit `--capture`, `--left` and `--right`. Save the receipt's
+`report_sha256` as `$reportPin`. To repeat the measurement without
+publishing another file, run `python @measure --check-report $reportPin`.
+
+In `kn.scheduler_wait_overlap.v19`, follow `pending_read_comparison`
+to the cancellation and drain batches in that order. Sample indices 2
+and 3 select the queries taken while both requests were held. Each
+matching episode gives the actor's episode index and three ETL record
+ordinals. The original caller pin and the pending and disposition
+sequences identify the corresponding READ. Use `offset_ticks` for the
+feasible clock range. Each `held_waiting_ticks` or `held_ready_ticks`
+pair gives the minimum and maximum within the call and lower hold.
+`shared_held_waiting_ticks` counts simultaneous Waiting once per batch.
+
+The v19 receipt counts matched episodes and measured pairs. An evaluated
+zero has two zero bounds. A missing pair has no bounds. Check the gaps
+even when the report hash matches. Exit 0 indicates a complete requested
+measurement, 1 indicates a partial result or report mismatch, and 2
+indicates invalid input or an operational error. Whole-trace phase counts
+can cover other generations of the selected IDs. Use only the
+[launch-bound comparison](ARCHITECTURE.md#scheduler-evidence-for-pending-reads)
+for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-episodes).
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`

@@ -140,8 +140,27 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
     return view
 
 
+def safe_outputs():
+    args = sys.argv[1:]
+    # Include the implicit siblings before argparse, help or any failing pin can emit diagnostics.
+    if "--pending-reads" in args:
+        from scheduler_pending_reads import BATCHES
+        extra = []
+        for flag, value in zip(args, args[1:]):
+            if flag == "--pending-reads":
+                try:
+                    folder = local_path(value).parent
+                except (OSError, ValueError):
+                    return False
+                for names in BATCHES:
+                    extra.extend(str(folder / (name + ".kniotrace")) for name in names)
+                    extra.append(str(folder / (names[-1] + ".kniocaller")))
+        args += extra
+    return outputs_safe(args)
+
+
 def main():
-    if not outputs_safe(sys.argv[1:]):
+    if not safe_outputs():
         return 2
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for source in ("etl", "exe"):
@@ -149,6 +168,8 @@ def main():
         p.add_argument("--" + source + "-sha256", required=True)
     p.add_argument("--capture", help="original cooperative mutex capture with launch witnesses")
     p.add_argument("--capture-sha256")
+    p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
+                   help="select both issuing threads from a pending READ launch and its siblings, including --phases")
     p.add_argument("--left", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--right", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--page-size", type=int, default=128)
@@ -223,6 +244,8 @@ def main():
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    if args.pending_reads:
+        args.phases = True
     if args.fault_memory_ms is not None:
         check(args.phases and args.memory and args.available_below_bytes and decimal(args.fault_memory_ms) > 0,
               "positive --fault-memory-ms requires --phases, --memory and --available-below-bytes")
@@ -272,9 +295,9 @@ def main():
         "requires Windows and valid page limits",
     )
     check(
-        bool(args.capture) == bool(args.capture_sha256)
-        and ((args.capture and not args.left and not args.right) or (not args.capture and args.left and args.right)),
-        "select an original capture or two PID/TID pairs",
+        (args.capture is None) == (args.capture_sha256 is None) and (args.left is None) == (args.right is None)
+        and sum(v is not None for v in (args.capture, args.pending_reads, args.left)) == 1,
+        "select an original capture, a pending READ launch or two PID/TID pairs",
     )
     files = WindowsFiles()
     with ExitStack() as stack:
@@ -291,6 +314,15 @@ def main():
             streams = mutex.unpack(mutex.decode(stream.read(mutex.PACKAGE_LIMIT + 1)))
             app = mutex.assess(streams["wct"], streams["journal"])
             roots = [(a["root"]["pid"], a["root"]["tid"]) for a in app["actors"]]
+        elif args.pending_reads:
+            import scheduler_pending_reads
+
+            def acquire(path, pin, limit):
+                source, stream, length = lease(stack, files, path, pin, parents, limit)
+                return source, stream.read(length)
+
+            reads = scheduler_pending_reads.load(*args.pending_reads, acquire)
+            roots = reads["roots"]
         else:
             roots = [args.left, args.right]
         check(
@@ -453,8 +485,12 @@ def main():
                 service = scheduler_disk_service.measure(report, disk, etl, private, files)
                 report.update(schema="kn.scheduler_wait_overlap.v18", scheduler_disk_service=service)
                 partial |= service["status"] == "partial"
+            if args.pending_reads:
+                observations = scheduler_pending_reads.measure(report, reads)
+                report.update(schema="kn.scheduler_wait_overlap.v19", pending_read_comparison=observations)
+                partial |= observations["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
-        check(file_hash(trace) == etl_pin and outputs_safe(sys.argv[1:]), "ETL or output path changed")
+        check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
         if output or expected:
             pin = publish_new(output, lambda f: f.write(raw)) if output else sha(raw)
@@ -511,6 +547,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v17", **scheduler_disk_peers.counts(peers))
             if args.disk_service:
                 receipt.update(schema="kn.scheduler_wait_receipt.v18", **scheduler_disk_service.counts(service))
+            if args.pending_reads:
+                receipt.update(schema="kn.scheduler_wait_receipt.v19", **scheduler_pending_reads.counts(observations))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]
@@ -522,6 +560,6 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (ValueError, OSError, KeyError, TypeError, UnicodeError, RecursionError) as exc:
-        if outputs_safe(sys.argv[1:]):
+        if safe_outputs():
             print(f"scheduler wait measurement failed: {exc}", file=sys.stderr)
         raise SystemExit(2)

@@ -63,6 +63,8 @@
 *.kniotrace.pending-*
 *.kniocaller
 *.kniocaller.pending-*
+*.knioschedule
+*.knioschedule.pending-*
 *.knirp
 *.knirp.pending-*
 *.knirpledger

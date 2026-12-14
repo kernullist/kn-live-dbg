@@ -10782,6 +10782,42 @@ on 24 inputs. The larger worker record was accepted at 32,768 bytes
 and rejected one byte later. The previous 8,192-byte limit still applies
 to earlier records. [Replay procedure](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
 
+## Pending reads and scheduler episodes
+
+On 2026-12-14, the [offline suite](../tools/test-scheduler-pending-reads.py)
+used the same `--exe` ring self-test as the [worker tests](#worker-samples-during-pending-reads).
+A Windows child independently confirmed the launch digest through a path
+containing spaces. Two launches had different digests. A deliberately
+wrong digest failed and the controller retained the child for cleanup.
+
+The positive control used original native test-ring pages and controlled
+scheduler records. It associated four samples in two batches. For the
+first pair, the feasible offsets were −1,000 and −999 ticks. The shared
+Waiting bounds were 10 and 11 ticks. A separate schedule produced two
+confirmed waits with zero shared duration. Integer tick sets checked
+the overlap calculation independently.
+
+| Changed observation | Expected result |
+| --- | --- |
+| One feasible offset placed a query on switch-out | Only the other batch retained a pair measurement. |
+| Dispatch followed the worker's recorded return | The episode lost its link even though the sample was inside Waiting. |
+| Different thread creation time or conflicting clocks across batches | The reader rejected the combined history. |
+| Same numeric IDs with another command, process key or thread lifetime | The comparison withheld both pairs. |
+| Same individually valid histories with different epochs or prefix bytes | Combined replay rejected the sources. |
+
+The previous scheduler selector on the saved TaskbarLatency ETL produced
+10 overlapping waits and 48 phase windows. A separate test used two real
+Windows pipe workers, controlled provider timestamps and that unrelated
+ETL. It returned a partial v19 report with no pair measurements. Replaying
+the exact hash matched. Each of nine changed inputs failed its pin check.
+Redirecting either diagnostic or result output to any of the eight implicit
+inputs preserved the originals.
+
+The live minifilter and a scheduler ETL from the same run were unavailable
+on this non-elevated host. No driver or ETW session was started. The tests
+do not measure production overhead or establish which event woke a thread.
+[Replay procedure](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)
+
 ## Pending read explanations on Windows
 
 On 2026-12-14, two Windows workers read from an owned local pipe.

@@ -138,7 +138,15 @@ For the same fixture, P13 [samples both issuing threads](COMMAND_REFERENCE.md#ob
 and checks each worker generation, scheduler state, API phase and pair of
 thread I/O flags. [Windows tests](VALIDATION.md#worker-samples-during-pending-reads)
 cover real child processes with controlled pipe reads and synthetic
-provider pages. Live filter timing and scheduler switch attribution remain open.
+provider pages. Live filter timing remains open.
+
+The optional [scheduler comparison](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)
+matches middle samples to a single issuer launch and reports ranges
+for Waiting, Ready and simultaneous Waiting inside the recorded holds.
+The [offline checks](VALIDATION.md#pending-reads-and-scheduler-episodes)
+cover a separate Windows archive and controlled scheduling records.
+A positive same-run ETL with the live filter and proof of the wake cause
+remain open.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original

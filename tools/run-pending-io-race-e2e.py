@@ -96,7 +96,7 @@ def read_result(handle, slot, measure):
     return result
 
 
-def io_child(path, slot_count=2):
+def io_child(path, slot_count=2, launch=None):
     """Independent IRPs on one FileObject; cancellation runs in this process."""
     assert 2 <= slot_count <= 16
     class Overlapped(c.Structure):
@@ -159,7 +159,13 @@ def io_child(path, slot_count=2):
         thread.start()
     for slot in slots:
         assert slot['ready'].wait(5)
-    emit(dict(pid=os.getpid(), tids=[s['tid'] for s in slots]))
+    ready = dict(pid=os.getpid(), tids=[s['tid'] for s in slots])
+    if launch is not None:
+        kernel.GetCommandLineW.argtypes = []
+        kernel.GetCommandLineW.restype = w.LPCWSTR
+        command = kernel.GetCommandLineW().encode('utf-16-le')
+        ready.update(trace_launch_id=launch, command_utf16le_sha256=hashlib.sha256(command).hexdigest())
+    emit(ready)
     try:
         for line in sys.stdin:
             command = json.loads(line)
@@ -515,7 +521,10 @@ def main():
 if __name__ == '__main__':
     try:
         if sys.argv[1:2] == ['--io-child']:
-            io_child(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 2)
+            if len(sys.argv) == 6 and sys.argv[4] == '--scheduler-witness':
+                io_child(sys.argv[2], int(sys.argv[3]), sys.argv[5])
+            else:
+                io_child(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 2)
         else:
             main()
     except BaseException:

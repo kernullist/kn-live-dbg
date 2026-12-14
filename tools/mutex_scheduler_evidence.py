@@ -157,6 +157,12 @@ def intersect(left, right):
 
 
 def launch_binding(launch, actor, life):
+    return bind_launch(launch, actor["root"]["pid"], actor["root"]["tid"],
+                       actor["owner"]["acquired_qpc"], actor["last_qpc"], life)
+
+
+def bind_launch(launch, pid, tid, started_by, last, life):
+    """Require one recorded command launch and one thread covering the observed work."""
     if life["omitted_boundaries"] or life["unsupported_process_boundaries"]:
         return None
     proc = [r for r in life["boundaries"] if r["payload_tid"] is None]
@@ -172,15 +178,15 @@ def launch_binding(launch, actor, life):
         or start["key_record"] != stop["key_record"]
         or start["logger_id"] != stop["logger_id"]
         or start["payload_pid"] != stop["payload_pid"]
-        or start["payload_pid"] != actor["root"]["pid"]
+        or start["payload_pid"] != pid
         or tick(start["raw_timestamp"]) >= tick(stop["raw_timestamp"])
     ):
         return None
     # delta = application QPC - ETL QPC. Allow the full uncertainty of both cross-process brackets.
     a, b = tick(start["raw_timestamp"]), tick(stop["raw_timestamp"])
-    lo = max(tick(launch["before_qpc"]) - a, actor["last_qpc"] - b) - 1
-    hi = min(tick(actor["owner"]["acquired_qpc"]) - a, tick(launch["retired_by_qpc"]) - b) + 1
-    thread = [r for r in life["boundaries"] if r["payload_tid"] == actor["root"]["tid"]]
+    lo = max(tick(launch["before_qpc"]) - a, last - b) - 1
+    hi = min(tick(started_by) - a, tick(launch["retired_by_qpc"]) - b) + 1
+    thread = [r for r in life["boundaries"] if r["payload_tid"] == tid]
     candidates = []
     for opening, closing in zip(thread, thread[1:]):
         if (
@@ -196,8 +202,8 @@ def launch_binding(launch, actor, life):
         if not x < y or max(a, x) >= min(b, y):
             continue
         # A reused TID must also allow this very thread to cover every observed actor call.
-        low = max(lo, tick(launch["before_qpc"]) - x - 1, actor["last_qpc"] - y - 1)
-        high = min(hi, tick(actor["owner"]["acquired_qpc"]) - x + 1, tick(launch["retired_by_qpc"]) - y + 1)
+        low = max(lo, tick(launch["before_qpc"]) - x - 1, last - y - 1)
+        high = min(hi, tick(started_by) - x + 1, tick(launch["retired_by_qpc"]) - y + 1)
         if low <= high:
             candidates.append(
                 dict(
