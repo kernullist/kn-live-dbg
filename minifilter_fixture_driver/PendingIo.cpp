@@ -34,6 +34,7 @@ namespace
         ULONG Gate, GateMilliseconds;
         bool LowerClaimed, PostWork;
         KEVENT Resume;
+        KnIoTrace::SignalWindow FirstSignal;
     };
     struct Client
     {
@@ -142,10 +143,16 @@ namespace
 
     // g_Lock held. Cancellation only signals the unique completion worker;
     // it never completes or frees an operation from a second execution path.
-    void Wake(Operation* operation, ULONG reason)
+    void Wake(Operation* operation, ULONG reason, KnIoTrace::SignalSource source)
     {
         if (reason > operation->WakeReason) operation->WakeReason = reason;
-        KeSetEvent(&operation->Resume, IO_NO_INCREMENT, FALSE);
+        // Lower READs use a notification event that is never reset for a
+        // second phase. Record just the first call, even before queueing.
+        const bool observe = operation->Trace.ReadTraceVersion == KnIoTrace::SignalVersion &&
+            operation->InstanceState->Lower;
+        KnIoTrace::SignalResume(observe, operation->FirstSignal, source,
+            []() { return static_cast<ULONGLONG>(KeQueryPerformanceCounter(nullptr).QuadPart); },
+            [operation]() { KeSetEvent(&operation->Resume, IO_NO_INCREMENT, FALSE); });
     }
 
     // g_Lock held. Return the arm's process reference to release outside the
@@ -237,7 +244,7 @@ namespace
                 for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
                 {
                     auto operation = CONTAINING_RECORD(entry, Operation, AllLink);
-                    if (operation->TargetProcess == target) Wake(operation, 2);
+                    if (operation->TargetProcess == target) Wake(operation, 2, KnIoTrace::WatchRetirement);
                 }
             }
             KeReleaseSpinLock(&g_Lock, irql);
@@ -258,7 +265,7 @@ namespace
         for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
         {
             auto operation = CONTAINING_RECORD(entry, Operation, AllLink);
-            if (operation->Owner == g_Owner) Wake(operation, 2);
+            if (operation->Owner == g_Owner) Wake(operation, 2, KnIoTrace::OwnerRelease);
         }
         if (g_Owner != 0 && automatic) ++g_Status.OwnerRestores;
         g_Owner = 0;
@@ -404,7 +411,7 @@ namespace
                 // the client or ring alive for the worker's subsequent wait.
                 const bool observe = !post && operation->Trace.ReadTraceVersion >= KnIoTrace::WaitVersion &&
                     operation->InstanceState->Lower;
-                if (observe && operation->Trace.ReadTraceVersion == KnIoTrace::QueueVersion)
+                if (observe && operation->Trace.ReadTraceVersion >= KnIoTrace::QueueVersion)
                     RecordLocked(operation, KnIoTrace::PreDequeued);
                 KeReleaseSpinLock(&g_Lock, irql);
                 TestGate(operation, data, post ? KNDBG_PENDING_GATE_POST : KNDBG_PENDING_GATE_PRE);
@@ -431,6 +438,12 @@ namespace
                 if (missingMdl) ++g_Status.Violations;
                 const bool cancel = missingMdl || !NT_SUCCESS(waited) || operation->WakeReason >= 2 ||
                     g_Status.Stopping || operation->InstanceState->Stopping;
+                const auto publish = [operation](KnIoTrace::Kind kind, ULONG flags, ULONG status, ULONGLONG sample)
+                {
+                    RecordLocked(operation, kind, flags, static_cast<NTSTATUS>(status), sample);
+                };
+                if (observe && operation->Trace.ReadTraceVersion == KnIoTrace::SignalVersion)
+                    KnIoTrace::RecordFirstSignal(operation->FirstSignal, publish);
                 if (cancelObserved) RecordLocked(operation, KnIoTrace::CancelObserved);
                 if (post)
                 {
@@ -444,11 +457,7 @@ namespace
                     {
                         KnIoTrace::RecordPreWait(entered, returned, static_cast<ULONG>(waited),
                             operation->WakeReason, cancelObserved, missingMdl, g_Status.Stopping != 0,
-                            operation->InstanceState->Stopping,
-                            [operation](KnIoTrace::Kind kind, ULONG flags, ULONG status, ULONGLONG sample)
-                            {
-                                RecordLocked(operation, kind, flags, static_cast<NTSTATUS>(status), sample);
-                            });
+                            operation->InstanceState->Stopping, publish);
                     }
                     if (cancel)
                     {
@@ -512,7 +521,7 @@ namespace
             __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
             if (request.Magic != KnIoTrace::Magic ||
                 (request.Version != KnIoTrace::Version && request.Version != KnIoTrace::WaitVersion &&
-                 request.Version != KnIoTrace::QueueVersion) ||
+                 request.Version != KnIoTrace::QueueVersion && request.Version != KnIoTrace::SignalVersion) ||
                 request.Size != sizeof(request) || request.Reserved != 0) return STATUS_INVALID_PARAMETER;
             UUID capture = {};
             const NTSTATUS uuidStatus = ExUuidCreate(&capture);
@@ -753,7 +762,7 @@ namespace
             for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
             {
                 auto operation = CONTAINING_RECORD(entry, Operation, AllLink);
-                if (operation->Owner == id) Wake(operation, 1);
+                if (operation->Owner == id) Wake(operation, 1, KnIoTrace::ResumeCommand);
             }
         }
         KeReleaseSpinLock(&g_Lock, irql);
@@ -826,7 +835,7 @@ void PendingIoStop()
     KeAcquireSpinLock(&g_Lock, &irql);
     g_Status.Stopping = 1;
     for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
-        Wake(CONTAINING_RECORD(entry, Operation, AllLink), 3);
+        Wake(CONTAINING_RECORD(entry, Operation, AllLink), 3, KnIoTrace::FixtureStop);
     KeSetEvent(&g_WorkAvailable, IO_NO_INCREMENT, FALSE);
     KeReleaseSpinLock(&g_Lock, irql);
     ReleaseOwner(false);
@@ -885,7 +894,7 @@ void PendingIoProcessExit(PEPROCESS process)
     for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
     {
         auto operation = CONTAINING_RECORD(entry, Operation, AllLink);
-        if (operation->TargetProcess == process) Wake(operation, 2);
+        if (operation->TargetProcess == process) Wake(operation, 2, KnIoTrace::TargetExit);
     }
     KeReleaseSpinLock(&g_Lock, irql);
     if (target != nullptr) ObDereferenceObject(target);
@@ -969,7 +978,7 @@ void PendingIoInstanceTeardownStart(PCFLT_RELATED_OBJECTS objects, FLT_INSTANCE_
     for (auto entry = g_Operations.Flink; entry != &g_Operations; entry = entry->Flink)
     {
         auto operation = CONTAINING_RECORD(entry, Operation, AllLink);
-        if (operation->InstanceState == state) Wake(operation, 3);
+        if (operation->InstanceState == state) Wake(operation, 3, KnIoTrace::InstanceStop);
     }
     KeReleaseSpinLock(&g_Lock, irql);
     if (retired != nullptr) ObDereferenceObject(retired);

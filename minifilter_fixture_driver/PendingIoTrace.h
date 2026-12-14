@@ -19,6 +19,36 @@ namespace KnIoTrace
         return {HasStatus, 0};
     }
 
+    struct SignalWindow
+    {
+        U64 Begin, End;
+        SignalSource Source;
+    };
+
+    // The fixture lock serializes all sets and the decision snapshot.
+    // Always perform the original notification, including repeated calls.
+    template<class Clock, class Notify>
+    void SignalResume(bool observe, SignalWindow& first, SignalSource source, Clock now, Notify notify)
+    {
+        if (!observe || first.Source != NoSignal)
+        {
+            notify();
+            return;
+        }
+        first.Begin = now();
+        notify();
+        first.End = now();
+        first.Source = source;
+    }
+
+    template<class Publish>
+    void RecordFirstSignal(const SignalWindow& first, Publish publish)
+    {
+        if (first.Source == NoSignal) return;
+        publish(FirstSignalEntered, static_cast<U32>(first.Source), 0u, first.Begin);
+        publish(FirstSignalReturned, 0u, 0u, first.End);
+    }
+
     template<class Publish>
     void RecordPreWait(U64 entered, U64 returned, U32 status, U32 wake, bool polled,
         bool missingMdl, bool stopping, bool instanceStopping, Publish publish)

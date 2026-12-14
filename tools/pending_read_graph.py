@@ -92,6 +92,22 @@ class Batch:
         return dict(thread=thread, trace_result_overlap_qpc=result, edge_id=edge,
                     trace_caller_reply_index=index, trace_sample=link, caller_pointers=refs)
 
+    def signal(self, slot, request, condition):
+        signal = request["trace_first_signal"]
+        if signal is None:
+            return dict(trace_first_signal=None, trace_signal_node=None, trace_signal_edge=None)
+        refs = []
+        timed = self.replay.get("trace_read_timing")
+        if (signal["trace_signal_source"] == "resume_command" and timed and
+                not timed["trace_timed_reads"][slot]["trace_read_clock_issue"]):
+            refs.append("/trace_control_clock/trace_resume_qpc")
+        seq = signal["trace_signal_sequences"]
+        node = self.node("signal_call", request["request"], seq, pointers=refs,
+                         trace_signal_source=signal["trace_signal_source"], trace_signal_span=signal["trace_signal_span"])
+        edge = self.edge(node, condition, "sets_event", signal["trace_signal_span"],
+                         "first_notification_call_bracket", seq, pointers=refs)
+        return dict(trace_first_signal=signal, trace_signal_node=node, trace_signal_edge=edge)
+
     def read(self, slot, instances):
         request = self.replay["requests"][-2 + slot]
         binding = self.replay["trace_caller_bindings"][slot]
@@ -129,6 +145,8 @@ class Batch:
             seq = detail["trace_wait_sequences"]
             condition_node = self.node("wait_condition", request["request"], seq[1:3],
                                        condition="resume_event_or_cancel_or_deadline")
+            if "trace_first_signal" in request:
+                extra.update(self.signal(slot, request, condition_node))
             if queue:
                 service = self.edge(self.queue, node, "servicing", [removed, held[1]],
                                     "sole_worker_from_dequeue_through_choice",
@@ -204,6 +222,8 @@ def build(replay, at=None):
             batch.gaps.add("point_outside_supported_intervals")
         point = dict(qpc=at, active_edge_ids=active)
     schema = "kn.pending_io_graph.v2" if "trace_queue_span" in path else "kn.pending_io_graph.v1"
+    if "trace_first_signal" in reads[0]:
+        schema = "kn.pending_io_graph.v3"
     return dict(schema=schema, graph_scope=batch.scope, **batch.sources,
                 qpc_frequency=replay["qpc_frequency"], trace_wire_version=replay.get("trace_wire_version", 1),
                 status="partial" if batch.gaps else "evaluated", scope_gaps=sorted(batch.gaps),
@@ -224,7 +244,7 @@ def render(replay, at, expected):
         raise ValueError("invalid graph SHA-256")
     actual = digest(graph)
     matched = actual == expected.lower()
-    schema = "kn.pending_io_graph_check.v2" if graph["schema"] == "kn.pending_io_graph.v2" else "kn.pending_io_graph_check.v1"
+    schema = graph["schema"].replace("pending_io_graph.", "pending_io_graph_check.")
     receipt = dict(schema=schema, graph_scope=graph["graph_scope"],
                    graph_sha256=actual, matched=matched, status=graph["status"])
     return encode(receipt) + "\n", int(not (ok and matched))

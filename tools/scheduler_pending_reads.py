@@ -247,6 +247,39 @@ def queue_intervals(graph, matched, offsets):
                 trace_chain_waiting_ticks=common)
 
 
+def signal_timing(read, episode, offsets):
+    """Bound scheduler marks relative to an unknown instant within the notification call."""
+    signal = read["trace_first_signal"]
+    if not signal:
+        return None
+    item = dict(request=read["request"], trace_signal_sequences=signal["trace_signal_sequences"],
+                trace_signal_span=signal["trace_signal_span"], trace_signal_vs_episode=None,
+                trace_ready_minus_signal_ticks=None, trace_dispatch_minus_signal_ticks=None)
+    if episode is None:
+        return item
+    begin, end = signal["trace_signal_span"]
+    lo, hi = offsets
+    out, ready = map(int, episode["waiting_qpc"])
+    incoming = int(episode["ready_qpc"][1])
+
+    def delta(tick):
+        return [str(tick + lo - end), str(tick + hi - begin)]
+
+    if end < out + lo:
+        relation = "before_switch_out"
+    elif begin > incoming + hi:
+        relation = "after_switch_in"
+    elif out + hi < begin and end < ready + lo:
+        relation = "inside_waiting"
+    elif ready + hi < begin and end < incoming + lo:
+        relation = "inside_ready"
+    else:
+        relation = "overlaps_or_ties"
+    item.update(trace_signal_vs_episode=relation, trace_ready_minus_signal_ticks=delta(ready),
+                trace_dispatch_minus_signal_ticks=delta(incoming))
+    return item
+
+
 def queue_graphs(inputs, comparison):
     import pending_read_graph
 
@@ -257,14 +290,25 @@ def queue_graphs(inputs, comparison):
         gaps.update(graph["scope_gaps"])
         matched = comparison["batches"][index] if comparison["batches"] else None
         offsets = tuple(map(int, comparison["offset_ticks"])) if matched else None
-        batches.append(dict(graph=graph, graph_sha256=pending_read_graph.digest(graph),
-                            **queue_intervals(graph, matched, offsets)))
+        item = dict(graph=graph, graph_sha256=pending_read_graph.digest(graph),
+                    **queue_intervals(graph, matched, offsets))
+        if "trace_first_signal" in graph["reads"][0]:
+            item["trace_signal_timing"] = [
+                signal_timing(read, matched["reads"][slot]["episode"] if matched else None, offsets)
+                for slot, read in enumerate(graph["reads"])]
+        batches.append(item)
     return dict(status="partial" if gaps else "evaluated", gaps=sorted(gaps),
                 offset_ticks=comparison["offset_ticks"], batches=batches, wait_cause_established=False)
 
 
 def queue_counts(result):
     batches = result["batches"]
-    return dict(trace_fifo_pairs=sum(b["graph"]["trace_queue_path"]["trace_queue_ticks"][0] > 0 for b in batches),
-                trace_queue_comparisons=(sum(b["trace_queue_joint_ticks"] is not None for b in batches)
-                                         if result["offset_ticks"] is not None else None))
+    counts = dict(trace_fifo_pairs=sum(b["graph"]["trace_queue_path"]["trace_queue_ticks"][0] > 0 for b in batches),
+                  trace_queue_comparisons=(sum(b["trace_queue_joint_ticks"] is not None for b in batches)
+                                           if result["offset_ticks"] is not None else None))
+    if batches and "trace_signal_timing" in batches[0]:
+        signals = [s for batch in batches for s in batch["trace_signal_timing"] if s is not None]
+        counts.update(trace_signal_calls=len(signals),
+                      trace_signal_comparisons=(sum(s["trace_signal_vs_episode"] is not None for s in signals)
+                                                if result["offset_ticks"] is not None else None))
+    return counts

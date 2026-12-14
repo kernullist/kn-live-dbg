@@ -97,8 +97,15 @@ namespace
         Check(ring.Read(q, p) && p.Version == QueueVersion, "queue version");
         q.Version = WaitVersion;
         Check(!ring.Read(q, p) && !ring.Read(Discovery(), p), "cannot downgrade a queue connection");
-        q.Version = QueueVersion + 1;
-        Check(!ring.Read(q, p), "unknown queue version");
+        q.Version = SignalVersion;
+        Check(!ring.Read(q, p), "cannot upgrade a queue connection");
+        ring.SelectedVersion = SignalVersion;
+        Check(ring.Read(q, p) && p.Version == SignalVersion, "signal version");
+        for (U32 version : {Version, WaitVersion, QueueVersion, SignalVersion + 1})
+        {
+            q.Version = version;
+            Check(!ring.Read(q, p), "signal connection version mismatch");
+        }
         ring.SelectedVersion = Version;
         q = Discovery();
         q.Size -= 1;
@@ -161,32 +168,70 @@ namespace
         return request;
     }
 
+    void CheckSignals()
+    {
+        for (auto source : {ResumeCommand, OwnerRelease, WatchRetirement, TargetExit, FixtureStop, InstanceStop})
+        {
+            SignalWindow first = {};
+            U64 tick = 0;
+            U32 reads = 0, sets = 0, records = 0;
+            auto clock = [&]() { ++reads; return tick++; };
+            auto set = [&]() { ++sets; tick += 2; };
+            auto publish = [&](Kind kind, U32 flags, U32 status, U64 sample)
+            {
+                Check(status == 0 && flags == (records ? 0u : static_cast<U32>(source)), "signal source");
+                Check(kind == (records ? FirstSignalReturned : FirstSignalEntered), "signal order");
+                Check(sample == (records ? 6u : 3u), "signal clock");
+                ++records;
+            };
+            SignalResume(false, first, source, clock, set);
+            RecordFirstSignal(first, publish);
+            Check(reads == 0 && sets == 1 && records == 0, "disabled signal clock");
+            tick = 3;
+            SignalResume(true, first, source, clock, set);
+            SignalResume(true, first, FixtureStop, clock, set);
+            RecordFirstSignal(first, publish);
+            Check(reads == 2 && sets == 3 && records == 2, "first signal only");
+        }
+    }
+
     void WaitSamples(Ring& ring, U64 request, bool cancel)
     {
-        const auto previous = ring.Events[(ring.Last - 1) % Capacity].Qpc / 10 * 10;
-        // Exercise both sides of the second admission. The v3 samples
-        // also leave an interval from dequeue to entering WaitPre.
-        const U64 start = ring.WireVersion() == QueueVersion
+        const bool signals = ring.WireVersion() == SignalVersion;
+        // In v4 the polled cancellation publishes after the signal pair.
+        const auto previous = ring.Events[(ring.Last - 1) % Capacity].Qpc / 10 * 10 + (signals && cancel ? 10 : 0);
+        const U64 start = ring.WireVersion() >= QueueVersion
             ? (request == 1 ? 85 : request == 3 ? 265 : previous + 3)
             : (request == 1 ? 50 : request == 3 ? 225 : previous + 1);
         const U64 end = cancel ? previous - 1 : previous + 5;
-        RecordPreWait(start, end, cancel ? 0xC0000120u : 0u, cancel ? 0u : 1u,
-            cancel, false, false, false, [&](Kind kind, U32 flags, U32 status, U64 sample)
-            {
-                Event event = {};
-                event.Request = request;
-                event.Topology = 7;
-                event.Instance = 6;
-                event.Qpc = previous + 7;
-                event.Bytes = sample;
-                event.Kind = kind;
-                event.Major = ReadMajor;
-                event.Layer = Lower;
-                event.Flags = flags;
-                event.Status = status;
-                event.ReadLength = 4096;
-                ring.Record(event);
-            });
+        const auto publish = [&](Kind kind, U32 flags, U32 status, U64 sample)
+        {
+            Event event = {};
+            event.Request = request;
+            event.Topology = 7;
+            event.Instance = 6;
+            event.Qpc = previous + 7;
+            event.Bytes = sample;
+            event.Kind = kind;
+            event.Major = ReadMajor;
+            event.Layer = Lower;
+            event.Flags = flags;
+            event.Status = status;
+            event.ReadLength = 4096;
+            ring.Record(event);
+        };
+        if (signals)
+        {
+            // The cancelled wait has already returned. In the drain batch
+            // the first wait is still in progress. Both partners are queued.
+            U64 tick = request <= 2 ? 94 + (request - 1) * 2 : 301 + (request - 3) * 2;
+            SignalWindow first = {};
+            SignalResume(true, first, ResumeCommand, [&]() { return tick++; }, []() {});
+            RecordFirstSignal(first, publish);
+            if (cancel) publish(CancelObserved, 0u, 0u, 0);
+        }
+        RecordPreWait(start, end, cancel ? 0xC0000120u : 0u, cancel && !signals ? 0u : 1u,
+            cancel, false, false, false, publish);
     }
 
     void EmitCallerCaptures(U32 version)
@@ -198,7 +243,7 @@ namespace
         for (bool drain : {false, true})
         {
             const auto first = HoldRead(ring);
-            if (version == QueueVersion) Mark(ring, first, Lower, PreDequeued);
+            if (version >= QueueVersion) Mark(ring, first, Lower, PreDequeued);
             WritePages(ring);
             const auto second = HoldRead(ring);
             WritePages(ring);
@@ -213,8 +258,8 @@ namespace
             for (auto request : {first, second})
             {
                 const bool cancel = !drain && request == first;
-                if (cancel) Mark(ring, request, Lower, CancelObserved);
-                if (version == QueueVersion && request == second) Mark(ring, second, Lower, PreDequeued);
+                if (cancel && version != SignalVersion) Mark(ring, request, Lower, CancelObserved);
+                if (version >= QueueVersion && request == second) Mark(ring, second, Lower, PreDequeued);
                 if (version >= WaitVersion) WaitSamples(ring, request, cancel);
                 if (cancel)
                 {
@@ -283,12 +328,16 @@ int main(int argc, char** argv)
     Check(_setmode(_fileno(stdout), _O_BINARY) != -1, "binary stdout");
     CheckPostTransfer();
     CheckBoundaries();
+    CheckSignals();
     const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
     const bool callers = argc == 2 && std::strcmp(argv[1], "--callers") == 0;
     const bool waits = argc == 2 && std::strcmp(argv[1], "--waits") == 0;
     const bool queue = argc == 2 && std::strcmp(argv[1], "--queue") == 0;
-    Check(argc == 1 || history || callers || waits || queue, "expected no arguments, --history, --callers, --waits or --queue");
-    if (callers || waits || queue) EmitCallerCaptures(queue ? QueueVersion : waits ? WaitVersion : Version);
+    const bool signals = argc == 2 && std::strcmp(argv[1], "--signals") == 0;
+    Check(argc == 1 || history || callers || waits || queue || signals,
+        "expected no arguments, --history, --callers, --waits, --queue or --signals");
+    if (signals || callers || waits || queue)
+        EmitCallerCaptures(signals ? SignalVersion : queue ? QueueVersion : waits ? WaitVersion : Version);
     else EmitCapture(history);
     return std::fflush(stdout) == 0 ? 0 : 1;
 }

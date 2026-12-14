@@ -3626,10 +3626,9 @@ A lower choice after resume is compatible with several wake reasons.
 
 ### Lower read wait results
 
-With [wire v2](COMMAND_REFERENCE.md#inspect-the-lower-read-wait) or v3, the
+With [wire v2](COMMAND_REFERENCE.md#inspect-the-lower-read-wait) through v4, the
 fixture worker samples QPC immediately before and after `WaitPre`, after
-the optional test delay. Only the selected wire version and the
-existing scalar identifiers travel with the operation. No ring reference
+the optional test delay. The operation retains scalar trace data. No ring reference
 crosses the wait. Under the existing decision lock the worker looks up
 the owner and publishes the samples together with the disposition. A
 cancellation observed by polling is recorded just before this pair.
@@ -3653,6 +3652,34 @@ already set. A higher wake state can supersede an earlier one between
 return and decision. The samples cannot identify the original signaler
 or separate individual poll iterations. [Validation](VALIDATION.md#lower-read-wait-replay)
 uses controlled records for these cases.
+
+### First notification on a lower READ
+
+[Wire v4](../shared/KnLiveDbgIoTrace.h) captures two QPC samples around
+the first call to set the lower READ's notification event. The [worker](../minifilter_fixture_driver/PendingIo.cpp)
+can already have returned from `WaitPre` when that call runs. A second
+READ can still be in the queue. Each operation stores the initial
+call site and its samples under the fixture lock. Later calls still
+set the event and may raise the decision's wake level. The pre wait
+on this path has no second phase that resets the event.
+
+The worker publishes kinds 15 and 16 just before the optional poll
+witness, the two wait samples and the decision, all under one lock.
+The `Bytes` slots hold the sampled times. The entry flags identify
+the resume command, owner release, watcher retirement, target exit,
+fixture stop or instance stop, in that order from 1 to 6. Both
+statuses and the return flags are zero. A pending snapshot alone
+cannot reveal whether the first call has happened.
+
+Replay checks publication boundaries, per-instance and fixture stop
+states, call ordering and wake levels. In a controlled pair a single
+resume visits both active requests in list order under one lock.
+A conflicting control clock leaves the local provider events intact.
+The scheduler comparison uses the issuing thread's recorded episode.
+Its Ready time can precede a notification, even when the final decision
+recorded a resume. The interval cannot identify why that thread woke.
+[Timing fields](COMMAND_REFERENCE.md#inspect-the-first-read-notification)
+and [controls](VALIDATION.md#first-notification-replay).
 
 ### Queue residence for paired reads
 
@@ -3688,7 +3715,7 @@ remaining time until removal are distinct. The latter can include work
 to finish the first request. The time from removal to wait entry can
 include the test delay. For v2, only the first disposition and second
 wait entry bound removal. For v1, the upper bound is the second
-disposition. The graph uses the same lower and upper endpoint on v3.
+disposition. The graph uses the same lower and upper endpoint on v3 and v4.
 
 The graph follows the second issuer through its READ and the queue to the
 first READ and its wait condition. It retains the chain only over the

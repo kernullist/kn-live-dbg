@@ -4964,7 +4964,8 @@ With default capture settings each invocation prints a private
 `kn.pending_io_trace.v3` report. [Timed captures](#measure-time-inside-pending-reads)
 add API intervals in v4. [Worker captures](#observe-workers-during-pending-reads)
 include observations in v6. [Lower wait captures](#inspect-the-lower-read-wait)
-use v7. [Queue captures](#inspect-the-read-queue) use v8.
+use v7. [Queue captures](#inspect-the-read-queue) use v8 and
+[first notification captures](#inspect-the-first-read-notification) use v9.
 In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
@@ -5185,6 +5186,56 @@ can cover other generations of the selected IDs. Use only the
 [launch-bound comparison](ARCHITECTURE.md#scheduler-evidence-for-pending-reads)
 for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-episodes).
 
+### Inspect the first READ notification
+
+On a test host with the matching driver, add `--signal-timing --read-waits`
+to the [fixture command](#capture-a-cooperative-kernel-io-trace). For a
+scheduler comparison, use `--signal-timing --scheduler-witness` with
+the [saved ETL workflow](#compare-pending-reads-with-a-saved-scheduler-trace).
+`--signal-timing` includes `--queue-timing`, `--lower-waits` and
+`--read-timing`. It requests wire v4 and rejects a downgrade.
+
+Run the [caller loop](#compare-pending-read-results-with-the-caller)
+on the original directory. Each private `kn.pending_io_trace.v9`
+report records the first notification under `requests[].trace_first_signal`.
+The field is absent until replay can verify a complete queued wait. Null
+means no notification was seen by the decision. Inline outcomes and
+incomplete histories cannot supply this evidence.
+
+| Field | Interpretation |
+| --- | --- |
+| `trace_signal_sequences` | Original entry and return record numbers |
+| `trace_signal_source` | First call site. Compare with `trace_lower_wait.trace_decision_wake` |
+| `trace_signal_span` | QPC before and after the call to set the event |
+| `trace_signal_vs_wait` | Before entry, inside the wait, after return, or unresolved at a boundary |
+| `trace_dequeue_vs_signal` | Removal time relative to the signal call |
+| `trace_return_minus_signal_ticks` | Signed bounds for wait return minus the instant of signaling |
+| `trace_wake_escalated` | A higher wake level was present at decision time |
+
+For example, bounds of −6 to −5 mean the wait had already returned
+at least five ticks before the event was set. Run the loop with
+`--diagnose` to test `resume_during_lower_wait`. A positive assessment
+requires a consistent controller clock, a first resume call strictly
+inside the wait and a signaled wait result. It cannot establish a
+scheduler wake cause.
+
+Use the [queue commands](#inspect-the-read-queue) unchanged. On wire v4,
+`--wait-graph` produces `kn.pending_io_graph.v3` with a `signal_call`
+node and a `sets_event` edge to the condition. A call with equal endpoints
+keeps the node and has no positive interval. `--check-graph` returns a
+`kn.pending_io_graph_check.v3` receipt.
+
+With `--read-queue`, the v22 scheduler report adds `trace_signal_timing`
+to each batch in slot order. Check `trace_signal_vs_episode` and the signed
+bounds in `trace_ready_minus_signal_ticks` and `trace_dispatch_minus_signal_ticks`.
+They use every permitted clock offset and both ends of the signal call.
+A negative upper bound places that scheduler event before the call.
+A range containing zero leaves order unresolved. Without a matching
+episode those fields remain null. The receipt counts `trace_signal_calls`
+and `trace_signal_comparisons`. The latter is null without a clock match.
+[Publication and timing rules](ARCHITECTURE.md#first-notification-on-a-lower-read)
+and [tests](VALIDATION.md#first-notification-replay).
+
 ### Inspect the READ queue
 
 On a test host with a matching fixture, add `--queue-timing --read-waits`
@@ -5240,7 +5291,8 @@ python tools/replay-pending-io-trace.py @operands --wait-graph --check-graph $gr
 ```
 
 Wire v3 produces `kn.pending_io_graph.v2` and a `kn.pending_io_graph_check.v2`
-receipt. Older wires retain v1 graphs and receipts. Each private graph
+receipt. Wires v1 and v2 retain v1 graphs and receipts. Wire v4 uses
+[graph and receipt v3](#inspect-the-first-read-notification). Each private graph
 is one ASCII JSON value without a trailing newline. The check recomputes
 the graph from the pinned originals. To inspect one tick, add
 `--at-qpc $tick` to both invocations and choose another output name.
@@ -5271,7 +5323,7 @@ python @measure --read-queue --output $queueReport
 
 Save `report_sha256` as `$queuePin` and run
 `python @measure --read-queue --check-report $queuePin`. The optional
-`--read-resumption` flag can accompany both commands. In the v21 report,
+`--read-resumption` flag can accompany both commands. In v21 and v22,
 `pending_read_graphs.batches` contains both local graphs and their
 hashes in cancellation then drain order.
 

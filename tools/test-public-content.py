@@ -1091,6 +1091,26 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --wait-graph for kn.pending_io_graph.v1."))
 
+    def test_pending_read_signal_evidence(self):
+        for data in (b"KNIT\x04", b"KNIT" + bytes.fromhex("0400000088020000") + bytes(636)):
+            self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})
+        fields = ("trace_first_signal", "trace_signal_sequences", "trace_signal_source",
+                  "trace_signal_span", "trace_signal_sample_qpc", "trace_signal_vs_wait",
+                  "trace_dequeue_vs_signal", "trace_return_minus_signal_ticks", "trace_wake_escalated",
+                  "trace_signal_edge", "trace_signal_node", "trace_signal_timing", "trace_signal_vs_episode",
+                  "trace_ready_minus_signal_ticks", "trace_dispatch_minus_signal_ticks",
+                  "trace_signal_calls", "trace_signal_comparisons")
+        schemas = ("kn.pending_io_trace.v9", "kn.pending_io_graph.v3", "kn.pending_io_graph_check.v3",
+                   "kn.scheduler_wait_overlap.v22", "kn.scheduler_wait_receipt.v22")
+        fragments = [json.dumps(dict(version=4, schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
+
     def test_pending_read_dequeue_evidence(self):
         for data in (b"KNIT\x03", b"KNIT" + bytes.fromhex("0300000088020000") + bytes(636)):
             self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})

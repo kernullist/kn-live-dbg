@@ -10884,6 +10884,40 @@ comparison partial. The driver was never loaded in these checks.
 concurrent teardown, recording overhead and a same-run scheduler match
 still require a suitable test host.
 
+## First notification replay
+
+On 2026-12-14, the Windows x64 [native self-test](../tools/pending-io-trace-selftest.cpp)
+produced six wire v4 snapshots in 24 pages. All five older modes
+matched the previous executable byte for byte. The new records used
+synthetic QPC values. The following bounds are in ticks.
+
+| Pair and slot | First notification relative to lower wait | Wait return minus signal | Issuer Ready minus signal |
+| --- | --- | ---: | ---: |
+| Cancellation 0 | After return | −6 to −5 | 10 to 12 |
+| Cancellation 1 | Before entry | 38 to 39 | 18 to 20 |
+| Drain 0 | Inside wait | 3 to 4 | −17 to −15 |
+| Drain 1 | Before entry | 31 to 32 | −9 to −7 |
+
+The [replay tests](../tools/test-pending-io-trace.py) covered six call
+sites, higher wake levels, cancellation before any notification, equal
+endpoints and all 27 interior cuts of the cancellation batch. Review
+caught two inconsistent histories. Replay now rejects a cleared stop
+flag and withholds the caller comparison when a locked publication
+falls between two sets in a single resume command.
+
+A separate run retimed 1,100 captures and checked the four signals
+in each. Overlapping ring windows recovered 16 signals. A gap of 12
+events suppressed those calculations. For 10,000 scheduler cases,
+enumerating 472,885 combinations of signal instant and clock offset
+reproduced the [comparison](../tools/scheduler_pending_reads.py).
+
+Real pipe reads used synthetic provider marks. An unrelated ETL
+yielded three local calls and no scheduler attribution. The WDK
+Debug and Release builds were unsigned. No driver was loaded.
+Live notification times, timing overhead, simultaneous teardown and
+a same-run ETL remain unverified. User-mode AddressSanitizer had
+incomplete interception. [Commands](COMMAND_REFERENCE.md#inspect-the-first-read-notification).
+
 ## Paired READ queue graphs
 
 ### Recorded removal on wire v3

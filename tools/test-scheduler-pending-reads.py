@@ -119,6 +119,65 @@ class PendingReads(unittest.TestCase):
         data = self.load()
         return reads.queue_graphs(data, reads.measure(self.report, data))
 
+    def test_signal_timing_attributed_to_issuer_episode(self):
+        self.pages = FIXTURE["signal_samples"]()
+        self.setUp()
+        result = self.queues()
+        self.assertEqual(result["status"], "evaluated")
+        self.assertEqual(reads.queue_counts(result), dict(trace_fifo_pairs=2, trace_queue_comparisons=2,
+                                                         trace_signal_calls=4, trace_signal_comparisons=4))
+        first, second = result["batches"]
+        for i, b in enumerate((first, second)):
+            self.assertEqual(b["graph"]["schema"], "kn.pending_io_graph.v3")
+            local = FIXTURE["compare_callers"](self.pages[3 * i:3 * i + 3], self.records[i])
+            body, code = FIXTURE["GRAPH"]["render"](local, None, None)
+            self.assertEqual((code, sha(body.encode())), (0, b["graph_sha256"]))
+        rows = first["trace_signal_timing"] + second["trace_signal_timing"]
+        self.assertEqual([r["request"] for r in rows], [1, 2, 3, 4])
+        self.assertEqual([r["trace_signal_vs_episode"] for r in rows],
+                         ["inside_waiting", "inside_waiting", "after_switch_in", "inside_ready"])
+        self.assertEqual([r["trace_ready_minus_signal_ticks"] for r in rows],
+                         [["10", "12"], ["18", "20"], ["-17", "-15"], ["-9", "-7"]])
+        self.assertEqual([r["trace_dispatch_minus_signal_ticks"] for r in rows],
+                         [["18", "20"], ["51", "53"], ["-9", "-7"], ["24", "26"]])
+        self.assertFalse(result["wait_cause_established"])
+        self.views[0]["lifetimes"]["boundaries"][0]["command_utf16le_sha256"] = "b" * 64
+        different = self.queues()
+        counts = reads.queue_counts(different)
+        self.assertEqual(counts["trace_signal_calls"], 4)
+        self.assertIsNone(counts["trace_signal_comparisons"])
+        for batch in different["batches"]:
+            for item in batch["trace_signal_timing"]:
+                self.assertIsNone(item["trace_ready_minus_signal_ticks"])
+                self.assertIsNone(item["trace_signal_vs_episode"])
+
+    def test_signal_uncertainty_against_enumerated_translations(self):
+        rng = random.Random(1474)
+        for i in range(600):
+            a, b, c = sorted(rng.sample(range(10, 30), 3))
+            start, end = sorted(rng.choices(range(7, 33), k=2))
+            lo, hi = sorted(rng.choices(range(-5, 6), k=2))
+            base = 1 << 60 if i % 2 else 0
+            signal = dict(trace_signal_span=[base + start, base + end], trace_signal_sequences=[3, 4])
+            read = dict(request=19, trace_first_signal=signal)
+            episode = dict(waiting_qpc=[str(a), str(b)], ready_qpc=[str(b), str(c)])
+            item = reads.signal_timing(read, episode, (base + lo, base + hi))
+            states, waiting, dispatch = set(), set(), set()
+            for shift in range(lo, hi + 1):
+                for instant in range(start, end + 1):
+                    t = instant - shift
+                    waiting.add(b - t)
+                    dispatch.add(c - t)
+                    if t in (a, b, c):
+                        states.add("overlaps_or_ties")
+                    else:
+                        states.add("before_switch_out" if t < a else "inside_waiting" if t < b else
+                                   "inside_ready" if t < c else "after_switch_in")
+            self.assertEqual(item["trace_signal_vs_episode"], states.pop() if len(states) == 1 else "overlaps_or_ties")
+            for key, samples in (("trace_ready_minus_signal_ticks", waiting), ("trace_dispatch_minus_signal_ticks", dispatch)):
+                self.assertEqual(list(map(int, item[key])), [min(samples), max(samples)])
+        self.assertIsNone(reads.signal_timing(dict(trace_first_signal=None), episode, (0, 0)))
+
     def test_queue_graphs_reproduce_local_evidence(self):
         self.pages = FIXTURE["wait_samples"]()
         self.setUp()
@@ -619,6 +678,24 @@ class PendingReads(unittest.TestCase):
                 self.assertEqual(doc["read_resumption"], self.resumption())
                 for expected, code in ((sha(combined.read_bytes()), 0), (sha(graph_file.read_bytes()), 1)):
                     with patch.object(sys, "argv", [*switches, "--check-report", expected]):
+                        self.assertEqual(main(), code)
+                    self.assertEqual(receipts[-1]["matched"], code == 0)
+                self.pages = FIXTURE["signal_samples"]()
+                self.setUp()
+                self.load(files.update)
+                for name, raw in files.items():
+                    (base / name).write_bytes(raw)
+                args[-1] = sha(files["launch.knioschedule"])
+                signals = base / "signals.json"
+                with patch.object(sys, "argv", [*args, "--read-queue", "--output", str(signals)]):
+                    self.assertEqual(main(), 0)
+                updated = json.loads(signals.read_bytes())
+                self.assertEqual(updated["schema"], "kn.scheduler_wait_overlap.v22")
+                self.assertEqual(updated["pending_read_graphs"], self.queues())
+                self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v22")
+                self.assertEqual(receipts[-1]["trace_signal_comparisons"], 4)
+                for expected, code in ((sha(signals.read_bytes()), 0), (sha(combined.read_bytes()), 1)):
+                    with patch.object(sys, "argv", [*args, "--read-queue", "--check-report", expected]):
                         self.assertEqual(main(), code)
                     self.assertEqual(receipts[-1]["matched"], code == 0)
                 with patch.object(sys, "argv", args[:-3] + ["--left", "70", "71", "--right", "70", "72",

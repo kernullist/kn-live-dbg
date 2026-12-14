@@ -1,5 +1,6 @@
 """Decode retained pages from one opted-in cooperative pending-I/O connection."""
 import argparse
+from bisect import bisect_right
 from collections import deque
 from contextlib import ExitStack
 import hashlib
@@ -14,8 +15,13 @@ import sys
 import uuid
 
 MAGIC, VERSION, CAPACITY, PAGE_ROWS = 0x54494E4B, 1, 128, 8
-WAIT_VERSION, QUEUE_VERSION = 2, 3
-WIRE_SCHEMAS = {WAIT_VERSION: 'kn.pending_io_trace.v7', QUEUE_VERSION: 'kn.pending_io_trace.v8'}
+WAIT_VERSION, QUEUE_VERSION, SIGNAL_VERSION = 2, 3, 4
+WIRE_SCHEMAS = {WAIT_VERSION: 'kn.pending_io_trace.v7', QUEUE_VERSION: 'kn.pending_io_trace.v8',
+                SIGNAL_VERSION: 'kn.pending_io_trace.v9'}
+SIGNAL_KINDS = ('first_signal_entered', 'first_signal_returned')
+SIGNAL_SOURCES = (None, 'resume_command', 'owner_release', 'watch_retirement',
+                  'target_exit', 'fixture_stop', 'instance_stop')
+SIGNAL_LEVELS = dict(resume_command=1, owner_release=2, watch_retirement=2, target_exit=2, fixture_stop=3, instance_stop=3)
 WAIT_KINDS = ('pre_wait_entered', 'pre_wait_returned')
 CONNECT = struct.Struct('<4I')
 QUERY = struct.Struct('<4I16sQ')
@@ -28,7 +34,7 @@ MAX_CALLER_BYTES = 8192
 MAX_WAIT_BYTES = 32768
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
-         'context_unavailable', 'cancel_observed', *WAIT_KINDS, 'pre_dequeued')
+         'context_unavailable', 'cancel_observed', *WAIT_KINDS, 'pre_dequeued', *SIGNAL_KINDS)
 SOURCE = 'KnLiveDbgMiniFilterFixture.PendingIo'
 PREDECESSORS = {
     'dispatch_observed': (None,),
@@ -52,7 +58,7 @@ def require(condition, message):
 def decode_page(raw):
     require(len(raw) == PAGE_BYTES, 'trace page length')
     magic, version, size, count, epoch, frequency, after, first, last, loss = HEADER.unpack_from(raw)
-    require((magic, size) == (MAGIC, PAGE_BYTES) and version in (VERSION, WAIT_VERSION, QUEUE_VERSION), 'trace page header')
+    require((magic, size) == (MAGIC, PAGE_BYTES) and version in (VERSION, *WIRE_SCHEMAS), 'trace page header')
     require(any(epoch) and frequency and loss & ~7 == 0, 'capture epoch, clock or loss flags')
     require(after <= last and first == (max(1, last - CAPACITY + 1) if last else 0), 'ring bounds')
     start = max(after + 1, first)
@@ -66,7 +72,17 @@ def decode_page(raw):
         require(major == 3 or (length == 0 and layer == 1), 'unexpected CREATE shape')
         detail = {}
         if kind == 14:
-            require(version == QUEUE_VERSION and major == 3 and layer == 2, 'unexpected dequeue source')
+            require(version >= QUEUE_VERSION and major == 3 and layer == 2, 'unexpected dequeue source')
+        if kind in (15, 16):
+            require(version == SIGNAL_VERSION and major == 3 and layer == 2, 'unexpected signal source')
+            require(amount <= qpc and not status, 'invalid signal sample')
+            detail['trace_signal_sample_qpc'] = amount
+            if kind == 15:
+                require(0 < flags < len(SIGNAL_SOURCES), 'unknown signal source')
+                detail['trace_signal_source'] = SIGNAL_SOURCES[flags]
+            else:
+                require(not flags, 'unexpected signal return flags')
+            flags = amount = 0
         if kind in (12, 13):
             require(version >= WAIT_VERSION and major == 3 and layer == 2, 'unexpected wait source')
             require(amount <= qpc and flags & ~63 == 0, 'invalid lower wait sample')
@@ -137,6 +153,11 @@ def read_stream(raw, witnesses=None, high_waters=None):
             # Every reported Last was read under the publication lock.
             # It cannot split the poll witness, two samples and decision,
             # even if another file subsequently supplies the missing rows.
+            if event['kind'] in SIGNAL_KINDS:
+                # Signal pair, optional poll, wait pair and choice share one lock.
+                # The wait pair also excludes the extra cut when a poll is present.
+                start = event['sequence'] - SIGNAL_KINDS.index(event['kind'])
+                require(high_waters.isdisjoint(range(start, start + 4)), 'capture cuts through signal publication')
             if event['kind'] in WAIT_KINDS:
                 seq = event['sequence']
                 if event['kind'] == 'pre_wait_entered':
@@ -201,7 +222,7 @@ def describe_request(rows, gaps, source_conflicts):
             affected = True
         for row in records:
             kind = row['kind']
-            if kind in WAIT_KINDS or kind == 'pre_dequeued':
+            if kind in WAIT_KINDS or kind in SIGNAL_KINDS or kind == 'pre_dequeued':
                 continue
             if kind == 'cancel_observed':
                 if previous not in ('dispatch_observed', 'pre_pending', 'post_pending') and not affected:
@@ -369,7 +390,7 @@ def annotate_queue(requests):
             start, end = pending['qpc'], event['qpc']
             request['trace_queue'].update(trace_queue_state='dequeued', trace_dequeue_sequence=event['sequence'],
                                           trace_queue_span=[start, end], trace_queue_residence_ticks=end - start)
-        elif kind in ('cancel_observed', *WAIT_KINDS):
+        elif kind in ('cancel_observed', *WAIT_KINDS, *SIGNAL_KINDS):
             require(active == key, 'lower worker observation outside dequeue')
         elif kind in ('pre_forward_selected', 'pre_complete_selected') and 'trace_queue' in request:
             require(active == key, 'lower decision without dequeue')
@@ -391,6 +412,77 @@ def annotate_queue(requests):
         in_flight = by_id[active]['events']
         require(sum(e['layer'] == 'lower' and e['kind'] == 'cancel_observed' for e in in_flight) <= 1,
                 'duplicate cancellation before wait publication')
+
+
+def annotate_signals(requests):
+    """The first notification precedes its decision, but may follow the wait return."""
+    spans = []
+    events = sorted((e for r in requests for e in r['events']), key=lambda e: e['sequence'])
+    # annotate_queue already checked that publication QPC follows sequence.
+    published = [e['qpc'] for e in events]
+    fixture_stopping = False
+    stopping_instances = set()
+    for event in events:
+        if event['kind'] != 'pre_wait_returned':
+            continue
+        flags = event['trace_decision_flags']
+        require((not fixture_stopping or flags & 16) and
+                (event['instance'] not in stopping_instances or flags & 32), 'stop state cleared across decisions')
+        fixture_stopping = bool(flags & 16)
+        if flags & 32:
+            stopping_instances.add(event['instance'])
+    for request in requests:
+        lower = [e for e in request['events'] if e['layer'] == 'lower']
+        pair = [e for e in lower if e['kind'] in SIGNAL_KINDS]
+        detail = request.get('trace_lower_wait')
+        if not detail:
+            require(not pair, 'signal without completed lower wait')
+            continue
+        finish = next(e for e in lower if e['kind'] == 'pre_wait_returned')
+        flags = finish['trace_decision_flags']
+        level = flags & 3
+        require((level == 3) == bool(flags & 48), 'inconsistent stop signal')
+        if not level:
+            require(not pair, 'signal without decision wake state')
+            request['trace_first_signal'] = None
+            continue
+        require(tuple(e['kind'] for e in pair) == SIGNAL_KINDS, 'missing or duplicate signal records')
+        begin, end = pair
+        source = begin['trace_signal_source']
+        initial = SIGNAL_LEVELS[source]
+        require(initial <= level and (source != 'fixture_stop' or flags & 16)
+                and (source != 'instance_stop' or flags & 32), 'signal source and decision disagree')
+        entry = detail['trace_wait_sequences'][1]
+        require(begin['sequence'] + 1 == end['sequence'] == entry - 1 - int(detail['trace_cancel_polled']),
+                'nonconsecutive signal publication')
+        a, b = begin['trace_signal_sample_qpc'], end['trace_signal_sample_qpc']
+        queue = request['trace_queue']
+        pending, removed = queue['trace_queue_span']
+        # Release and stop exclude admission. A resume may precede it.
+        earliest = lower[0]['qpc'] if initial == 1 else pending
+        require(earliest <= a <= b <= begin['qpc'], 'signal clock order')
+        # Signal calls and every event publication hold the same lock.
+        i = bisect_right(published, a)
+        require(i == len(published) or published[i] >= b, 'publication inside signal call')
+        spans.append((a, b))
+        entered, returned = detail['trace_wait_span']
+        require(detail['trace_wait_status'] != 0 or a <= returned, 'event return before first signal')
+        if b < entered:
+            relation = 'before_entry'
+        elif a > returned:
+            relation = 'after_return'
+        elif entered < a and b < returned:
+            relation = 'inside_wait'
+        else:
+            relation = 'overlaps_or_ties'
+        request['trace_first_signal'] = dict(
+            trace_signal_sequences=[begin['sequence'], end['sequence']],
+            trace_signal_source=source, trace_signal_span=[a, b],
+            trace_signal_vs_wait=relation, trace_dequeue_vs_signal=position(removed, (a, b)),
+            trace_return_minus_signal_ticks=[returned - b, returned - a],
+            trace_wake_escalated=initial < level)
+    spans.sort()
+    require(all(x[1] <= y[0] for x, y in zip(spans, spans[1:])), 'overlapping signal calls')
 
 
 def annotate_waits(report, version):
@@ -418,8 +510,10 @@ def annotate_waits(report, version):
                 previous_pending = wait['trace_wait_sequences'][0]
                 require(previous is None or previous <= entered, 'overlapping fixture worker waits')
                 previous = next(e['qpc'] for e in request['events'] if e['sequence'] == sequence)
-            if version == QUEUE_VERSION:
+            if version >= QUEUE_VERSION:
                 annotate_queue(report['requests'])
+            if version == SIGNAL_VERSION:
+                annotate_signals(report['requests'])
     return report
 
 
@@ -468,7 +562,7 @@ def replay_history(sources):
         files.append(dict(trace_file_index=index, sha256=digest, through_sequence=cut, missing_sequences=gaps,
                           loss_flags=loss, retained_events=len(events), later_rows_in_original_pages=later))
         snapshot = describe_requests(events, gaps)
-        if version == QUEUE_VERSION:
+        if version >= QUEUE_VERSION:
             annotate_waits(dict(requests=snapshot, missing_sequences=gaps, loss_flags=loss), version)
         for request in snapshot:
             stages = {k: v['last_stage'] for k, v in request['layers'].items()}
@@ -648,7 +742,7 @@ def check_read_batch(batch, drained):
     for request in batch:
         upper = [e for e in request['events'] if e['layer'] == 'upper']
         lower = [e for e in request['events'] if e['layer'] == 'lower' and
-                 e['kind'] not in ('cancel_observed', 'pre_dequeued', *WAIT_KINDS)]
+                 e['kind'] not in ('cancel_observed', 'pre_dequeued', *WAIT_KINDS, *SIGNAL_KINDS)]
         require([e['kind'] for e in upper] == ['dispatch_observed', 'pre_forward_selected',
                                              'draining' if drained else 'post_observed', 'retired'],
                 'caller upper stages')
@@ -668,6 +762,35 @@ def ordered_ticks(ticks):
 
 def overlap(a, b):
     return max(0, min(a[1], b[1]) - max(a[0], b[0]))
+
+
+def signal_control_issue(pair, resume):
+    """The controlled caller issues one resume, visiting active requests under one lock."""
+    commands = []
+    for request in pair:
+        signal = request['trace_first_signal']
+        if signal is not None and signal['trace_signal_source'] == 'resume_command':
+            a, b = signal['trace_signal_span']
+            if not resume[0] <= a <= b <= resume[1]:
+                return 'signal_outside_resume'
+            commands.append((a, b))
+        else:
+            commands.append(None)
+        if signal is None and lower_choice(request['events'])['qpc'] > resume[1]:
+            return 'missing_signal_during_resume'
+    first, second = commands
+    if first and second:
+        # Both sets precede publication of even the first decision.
+        published = next(e['qpc'] for e in pair[0]['events'] if e['kind'] == 'first_signal_entered')
+        if (first[1] > second[0] or second[1] > published or
+                any(first[0] < e['qpc'] < second[1] for r in pair for e in r['events'])):
+            return 'resume_visit_order_conflict'
+    elif first and pair[1]['trace_first_signal'] is None:
+        return 'missing_signal_during_resume'
+    elif second and pair[0]['trace_first_signal'] is None:
+        if lower_choice(pair[0]['events'])['qpc'] > second[0]:
+            return 'resume_visit_order_conflict'
+    return None
 
 
 def read_clock_issue(hz, control, pair):
@@ -692,6 +815,8 @@ def read_clock_issue(hz, control, pair):
             return 'snapshot_order_conflict'
     if events[-1]['qpc'] > final[0]:
         return 'snapshot_order_conflict'
+    if 'trace_first_signal' in pair[0]:
+        return signal_control_issue(pair, control['trace_resume_qpc'])
     return None
 
 
@@ -1127,6 +1252,18 @@ def diagnose_read(report, index, binding, issue, bounds):
             ('dequeued_after_resume', source(dequeue), after(relative))],
             'A dequeue tied with or inside the controller interval cannot establish the order of the signal.',
             'Compare the subsequent wait result with the decision snapshot.'))
+    if 'trace_first_signal' in request:
+        signal = request['trace_first_signal']
+        mark = f'/requests/{index}/trace_first_signal'
+        origin = signal and signal['trace_signal_source']
+        relation = signal and signal['trace_signal_vs_wait']
+        alternatives.append(explanation('resume_during_lower_wait', [
+            ('resume_sent_first', mark, origin == 'resume_command'),
+            ('controller_clock_confirmed', '/trace_caller_record', True if issue is None else None),
+            ('call_inside_wait', mark, None if relation in (None, 'overlaps_or_ties') else relation == 'inside_wait'),
+            ('wait_returned_signaled', source(finish), result == 'event_signaled')],
+            'The first set can precede entry or follow cancellation. A call during the wait cannot prove a thread wake.',
+            'Compare this interval with the issuing thread and the scheduler ready event.'))
     if 'trace_wait_evidence' in report:
         # Test the two slots at the same cut but on their own query intervals.
         at = 2 + slot
@@ -1169,7 +1306,7 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     require(all(not (f['missing_sequences'] or f['loss_flags'] or f['later_rows_in_original_pages'])
                 for f in files), 'caller binding requires complete, stable page streams')
     first, both, _ = [f['through_sequence'] for f in files]
-    first_count = 5 if report.get('trace_wire_version') == QUEUE_VERSION else 4
+    first_count = 5 if report.get('trace_wire_version', VERSION) >= QUEUE_VERSION else 4
     require(first >= first_count and both == first + 4, 'caller admission cuts')
     requests = report['requests']
     drained = record['trace_caller_cancel'] is None

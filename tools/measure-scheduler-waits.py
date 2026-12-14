@@ -503,7 +503,8 @@ def main():
                     report.update(schema="kn.scheduler_wait_overlap.v20", read_resumption=resumption)
                 if args.read_queue:
                     queues = scheduler_pending_reads.queue_graphs(reads, observations)
-                    report.update(schema="kn.scheduler_wait_overlap.v21", pending_read_graphs=queues)
+                    queue_version = 22 if "trace_signal_timing" in queues["batches"][0] else 21
+                    report.update(schema=f"kn.scheduler_wait_overlap.v{queue_version}", pending_read_graphs=queues)
                     partial |= queues["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
@@ -568,7 +569,8 @@ def main():
                 if args.read_resumption:
                     receipt.update(schema="kn.scheduler_wait_receipt.v20", **scheduler_read_resumption.counts(resumption))
                 if args.read_queue:
-                    receipt.update(schema="kn.scheduler_wait_receipt.v21", **scheduler_pending_reads.queue_counts(queues))
+                    receipt.update(schema=f"kn.scheduler_wait_receipt.v{queue_version}",
+                                   **scheduler_pending_reads.queue_counts(queues))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

@@ -81,6 +81,26 @@ def queue_samples():
     return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
 
 
+def signal_samples():
+    data = subprocess.check_output([EXE, '--signals'], timeout=30)
+    cuts = (0, 1, 3, 7, 12, 17, 24)
+    if len(data) != 24 * 648:
+        raise ValueError('expected six signal snapshots')
+    return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
+
+
+def signal_rows(raw):
+    return [list(ROW.unpack_from(raw, pos + 72 * (slot + 1)))
+            for pos in range(0, len(raw), 648) for slot in range(HEAD.unpack_from(raw, pos)[3])]
+
+
+def signal_pages(source, events):
+    header = HEAD.unpack_from(source)
+    rows = [ROW.pack(i, *event[1:]) for i, event in enumerate(events, 1)]
+    return b''.join(versioned(page(start, len(rows), rows[start:start + 8], header[4], header[5]), 4)
+                    for start in range(0, len(rows), 8))
+
+
 def snapshot_prefix(stream, cut):
     parts = []
     for after in range(0, cut, 8):
@@ -367,6 +387,180 @@ class Trace(unittest.TestCase):
                     self.assertEqual((failed.returncode, failed.stderr), (2, b''))
             self.assertEqual([p.read_bytes() for p in paths], [*pages, data])
 
+    def test_signal_samples_and_wait_order(self):
+        pages = signal_samples()
+        self.assertEqual([HEAD.unpack_from(p)[8] for p in pages], [5, 9, 28, 33, 37, 56])
+        self.assertTrue(all('trace_first_signal' not in r for r in decode(pages[1])['requests']))
+        report = history(*pages)
+        self.assertEqual((report['schema'], report['trace_wire_version']), ('kn.pending_io_trace.v9', 4))
+        expected = [(10, 94, 'after_return', 'before', [-6, -5]), (20, 96, 'before_entry', 'after', [38, 39]),
+                    (42, 301, 'inside_wait', 'before', [3, 4]), (50, 303, 'before_entry', 'after', [31, 32])]
+        for r, (seq, tick, relation, removal, bounds) in zip(report['requests'], expected):
+            signal = r['trace_first_signal']
+            self.assertEqual(signal, dict(trace_signal_sequences=[seq, seq + 1], trace_signal_source='resume_command',
+                                          trace_signal_span=[tick, tick + 1], trace_signal_vs_wait=relation,
+                                          trace_dequeue_vs_signal=removal, trace_return_minus_signal_ticks=bounds,
+                                          trace_wake_escalated=False))
+            self.assertEqual(r['trace_lower_wait']['trace_decision_wake'], 'resume')
+            events = [e for e in r['events'] if e['sequence'] in signal['trace_signal_sequences']]
+            self.assertEqual([e['trace_signal_sample_qpc'] for e in events], [tick, tick + 1])
+            for e in events:
+                self.assertIsNone(e['status'])
+                self.assertIsNone(e['transferred'])
+                for ref in e['trace_origins']:
+                    values = ROW.unpack_from(pages[ref['trace_file_index']], ref['source_offset'])
+                    self.assertEqual((values[0], values[5]), (e['sequence'], e['trace_signal_sample_qpc']))
+        self.assertEqual(report['requests'][0]['trace_lower_wait']['trace_wait_result'], 'cancelled')
+        self.assertIsNone(report['requests'][2]['upper_status'])
+
+    def test_signal_order_explanations_and_graph(self):
+        samples = signal_samples()
+        for drained in (False, True):
+            pages = samples[3:] if drained else samples[:3]
+            record = sampled_callers(pages, drained)
+            record['trace_caller_replies'].reverse()
+            report = compare_callers(pages, record, diagnose=True)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v9')
+            rows = report['trace_read_diagnosis']['trace_read_explanations']
+            results = [next(h['trace_assessment'] for h in row['trace_alternatives']
+                            if h['trace_hypothesis'] == 'resume_during_lower_wait') for row in rows]
+            self.assertEqual(results, ['consistent' if drained else 'contradicted', 'contradicted'])
+            graph = GRAPH['build'](report)
+            self.assertEqual((graph['schema'], graph['status']), ('kn.pending_io_graph.v3', 'evaluated'))
+            self.assertFalse(graph['wait_cause_established'])
+            edges = {e['edge_id']: e for e in graph['edges']}
+            for read in graph['reads']:
+                signal = read['trace_first_signal']
+                edge = edges[read['trace_signal_edge']]
+                self.assertEqual(edge['source_node'], read['trace_signal_node'])
+                self.assertEqual(edge['target_node'], edges[read['trace_condition_edge']]['target_node'])
+                self.assertEqual(edge['sequences'], signal['trace_signal_sequences'])
+                self.assertEqual(edge['caller_pointers'], ['/trace_control_clock/trace_resume_qpc'])
+                for i, tick in enumerate(signal['trace_signal_span']):
+                    active = GRAPH['build'](report, str(tick))['point']['active_edge_ids']
+                    self.assertEqual(edge['edge_id'] in active, i == 0)
+            body, code = GRAPH['render'](report, None, None)
+            raw, checked = GRAPH['render'](report, None, digest(body.encode()))
+            self.assertEqual((code, checked, json.loads(raw)['schema']), (0, 0, 'kn.pending_io_graph_check.v3'))
+
+    def test_signal_origins_and_escalation(self):
+        final = snapshot_prefix(signal_samples()[2], 15)
+        for source, label, flags in ((1, 'resume_command', 5), (2, 'owner_release', 6), (3, 'watch_retirement', 6),
+                                     (4, 'target_exit', 6), (5, 'fixture_stop', 23), (6, 'instance_stop', 39)):
+            for later in (flags, flags | 3 | 16):
+                raw = change_event(change_event(final, 10, flags=source), 14, flags=later)
+                r = decode(raw)['requests'][0]
+                self.assertEqual(r['trace_first_signal']['trace_signal_source'], label)
+                self.assertEqual(r['trace_first_signal']['trace_wake_escalated'], (later & 3) > (flags & 3))
+                self.assertEqual(r['trace_lower_wait']['trace_wait_result'], 'cancelled')
+        # The lower target has been admitted but may not yet be queued.
+        early = change_event(change_event(final, 10, amount=31), 11, amount=32)
+        self.assertEqual(decode(early)['requests'][0]['trace_first_signal']['trace_signal_vs_wait'], 'before_entry')
+        with self.assertRaisesRegex(ValueError, 'signal clock order'):
+            decode(change_event(change_event(early, 10, flags=2), 14, flags=6))
+
+    def test_signal_publication_cuts_and_loss(self):
+        first, both, final = signal_samples()[:3]
+        for cut in range(1, 28):
+            one = snapshot_prefix(final, cut)
+            if 10 <= cut <= 14 or 20 <= cut <= 23:
+                with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, 'cuts through'):
+                    history(one, final)
+            else:
+                self.assertEqual(history(one, final)['through_sequence'], 28)
+        with self.assertRaises(ValueError):
+            T['capture_pages'](lambda _: first, 3)
+        with self.assertRaises(ValueError):
+            history(versioned(first, 3), both)
+        for original, version in ((final, 3), (queue_samples()[2], 4)):
+            with self.assertRaises(ValueError):
+                decode(b''.join(versioned(original[i:i + 648], version) for i in range(0, len(original), 648)))
+        lost = bytearray(final)
+        struct.pack_into('<Q', lost, len(final) - 648 + 64, 1)
+        self.assertTrue(all('trace_first_signal' not in r for r in history(first, both, lost)['requests']))
+
+    def test_signal_contradictions(self):
+        final = signal_samples()[2]
+        for seq, changes in ((10, dict(flags=0)), (10, dict(flags=7)), (10, dict(flags=2)), (10, dict(layer=1)),
+                             (10, dict(amount=29)), (10, dict(amount=96)), (11, dict(amount=98)), (11, dict(flags=1)),
+                             (11, dict(status=1)), (11, dict(kind=15, flags=1)), (11, dict(request=2)),
+                             (14, dict(flags=4)), (14, dict(flags=7)), (14, dict(flags=21)), (20, dict(amount=94))):
+            with self.subTest(seq=seq, changes=changes), self.assertRaises(ValueError):
+                decode(change_event(final, seq, **changes))
+        with self.assertRaisesRegex(ValueError, 'publication inside'):
+            decode(change_event(final, 10, amount=79))
+        with self.assertRaisesRegex(ValueError, 'event return before'):
+            decode(change_event(change_event(final, 20, amount=136), 21, amount=137))
+        with self.assertRaisesRegex(ValueError, 'source and decision'):
+            decode(change_event(change_event(snapshot_prefix(final, 15), 10, flags=5), 14, flags=39))
+
+    def test_signal_stops_and_atomic_controller_visit(self):
+        pages = signal_samples()[:3]
+        for source, flags in ((5, 23), (6, 39)):
+            raw = change_event(change_event(pages[2], 10, flags=source), 14, flags=flags)
+            with self.assertRaisesRegex(ValueError, 'stop state cleared'):
+                decode(raw)
+        # The gate can record cancellation on its own. It cannot acquire
+        # the lock while the one resume command visits both operations.
+        events = signal_rows(pages[2])
+        events[10][5] = 94
+        events[12][5], events[13][5] = 96, 97
+        gate = events[11][:]
+        gate[4] = 95
+        events.insert(9, gate)
+        cuts = [*pages[:2], signal_pages(pages[2], events)]
+        report = compare_callers(cuts, sampled_callers(cuts), diagnose=True)
+        self.assertTrue(all(r['trace_read_clock_issue'] == 'resume_visit_order_conflict'
+                            for r in report['trace_read_timing']['trace_timed_reads']))
+        graph = GRAPH['build'](report)
+        self.assertEqual(graph['status'], 'partial')
+        self.assertTrue(all(not e['caller_pointers'] for e in graph['edges'] if e['relation'] == 'sets_event'))
+
+    def test_signal_absent_on_early_cancel(self):
+        pages = signal_samples()[:3]
+        events = signal_rows(pages[2])
+        events[13][9] = 4  # Cancel poll, no signal by decision.
+        del events[9:11]
+        cuts = [*pages[:2], signal_pages(pages[2], events)]
+        ambiguous = compare_callers(cuts, timed_callers(cuts))
+        self.assertEqual(ambiguous['trace_read_timing']['trace_timed_reads'][0]['trace_read_clock_issue'],
+                         'missing_signal_during_resume')
+        # Move the first publication and choice before both sets.
+        for e in events[9:13]:
+            e[4] = 91
+        cuts[-1] = signal_pages(pages[2], events)
+        report = compare_callers(cuts, sampled_callers(cuts), diagnose=True)
+        self.assertIsNone(report['requests'][0]['trace_first_signal'])
+        graph = GRAPH['build'](report)
+        self.assertEqual(graph['status'], 'evaluated')
+        self.assertIsNone(graph['reads'][0]['trace_signal_node'])
+        self.assertEqual(len([e for e in graph['edges'] if e['relation'] == 'sets_event']), 1)
+        self.assertIsNotNone(graph['reads'][1]['trace_signal_edge'])
+
+    def test_signal_ties_and_resume_conflicts(self):
+        pages = signal_samples()[:3]
+        tied = [*pages[:2], change_event(pages[2], 11, amount=94)]
+        graph = GRAPH['build'](compare_callers(tied, sampled_callers(tied)))
+        self.assertIsNone(graph['reads'][0]['trace_signal_edge'])
+        self.assertIsNotNone(graph['reads'][0]['trace_signal_node'])
+        record = sampled_callers(pages)
+        record['trace_control_clock']['trace_resume_qpc'][1] = 96
+        report = compare_callers(pages, record)
+        self.assertTrue(all(r['trace_read_clock_issue'] == 'signal_outside_resume'
+                            for r in report['trace_read_timing']['trace_timed_reads']))
+        self.assertEqual(GRAPH['build'](report)['status'], 'partial')
+        reverse = pages[2]
+        for seq, tick in ((10, 96), (11, 97), (20, 94), (21, 95)):
+            reverse = change_event(reverse, seq, amount=tick)
+        cuts = [*pages[:2], reverse]
+        rows = compare_callers(cuts, timed_callers(cuts))['trace_read_timing']['trace_timed_reads']
+        self.assertTrue(all(r['trace_read_clock_issue'] == 'resume_visit_order_conflict' for r in rows))
+        drain = signal_samples()[3:]
+        drain[-1] = change_event(drain[-1], 45, amount=302)
+        row = diagnosis_for(drain, sampled_callers(drain, True))['trace_read_explanations'][0]
+        test = next(h for h in row['trace_alternatives'] if h['trace_hypothesis'] == 'resume_during_lower_wait')
+        self.assertEqual(test['trace_assessment'], 'unresolved')
+
     def test_queue_timing_cuts(self):
         pages = queue_samples()
         self.assertEqual([HEAD.unpack_from(p)[8] for p in pages], [5, 9, 24, 29, 33, 48])
@@ -400,9 +594,11 @@ class Trace(unittest.TestCase):
             self.assertEqual(epoch, HEAD.unpack_from(first)[4] if after else bytes(16))
             return final[after // 8 * 648:after // 8 * 648 + 648]
         self.assertEqual(T['capture_pages'](read, 3), final)
-        for version in (1, 2, 4):
+        for version in (1, 2, 5):
             with self.assertRaises(ValueError):
                 decode(versioned(first, version))
+        with self.assertRaisesRegex(ValueError, 'version echo'):
+            T['capture_pages'](lambda _: versioned(first, 4), 3)
         with self.assertRaises(ValueError):
             T['capture_pages'](lambda _: wait_samples()[0], 3)
         for values in (dict(layer=1), dict(major=0, length=0), dict(flags=1), dict(status=42),

@@ -290,6 +290,12 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_wire_version", "trace_queue", "trace_queue_state", "trace_enqueue_sequence",
                         "trace_dequeue_sequence", "trace_queue_span", "trace_queue_residence_ticks",
                         "trace_dequeue_to_wait_ticks", "trace_choice_to_dequeue_qpc",
+                        "trace_first_signal", "trace_signal_sequences", "trace_signal_source",
+                        "trace_signal_span", "trace_signal_sample_qpc", "trace_signal_vs_wait",
+                        "trace_dequeue_vs_signal", "trace_return_minus_signal_ticks", "trace_wake_escalated",
+                        "trace_signal_edge", "trace_signal_node", "trace_signal_timing", "trace_signal_vs_episode",
+                        "trace_ready_minus_signal_ticks", "trace_dispatch_minus_signal_ticks",
+                        "trace_signal_calls", "trace_signal_comparisons",
                         "pending_read_graphs", "trace_chain_edges", "trace_chain_qpc",
                         "trace_chain_waiting_ticks", "trace_condition_edge", "trace_fifo_pairs",
                         "trace_fifo_qpc", "trace_fifo_wait_qpc", "trace_issuer",
@@ -306,7 +312,9 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.scheduler_wait_overlap.v20", "kn.scheduler_wait_receipt.v20",
                          "kn.scheduler_wait_overlap.v21", "kn.scheduler_wait_receipt.v21",
                          "kn.pending_io_graph.v1", "kn.pending_io_graph_check.v1",
-                         "kn.pending_io_graph.v2", "kn.pending_io_graph_check.v2")
+                         "kn.pending_io_graph.v2", "kn.pending_io_graph_check.v2",
+                         "kn.pending_io_trace.v9", "kn.pending_io_graph.v3", "kn.pending_io_graph_check.v3",
+                         "kn.scheduler_wait_overlap.v22", "kn.scheduler_wait_receipt.v22")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, PENDING_TRACE_SCHEMAS)) + r')"'
@@ -1678,7 +1686,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                                      b"\0" in data[4:128] or data[6:10] == b"\xff" * 4):
         add("private-whea-record")
         return findings
-    if data.startswith(b"KNIT") and (data in (b"KNIT", b"KNIT\x01", b"KNIT\x02", b"KNIT\x03") or b"\0" in data[4:64]):
+    if data.startswith(b"KNIT") and (data in (b"KNIT", b"KNIT\x01", b"KNIT\x02", b"KNIT\x03", b"KNIT\x04") or b"\0" in data[4:64]):
         add("private-pending-io-trace")
         return findings
     if data.startswith(b"KNSYMIDX"):
@@ -1825,7 +1833,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         # Reports can be logged with a preamble, reordered by a JSON exporter or cut during a write.
         if ((not binary or view is not data) and ("kn.io_lifetime" in text or "kn.io_thread_wait" in text or "kn.pending_io_trace" in text or any(tag in text for tag in CRASH_SCHEMAS) or "kn.etl_profile" in text or "kn.etl_switches" in text or any(tag in text for tag in TRACE_QUERY_SCHEMAS)) and
                 not any(f["rule"] == "private-evidence-bundle" for f in findings)):
-            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[12345678]|callers\.v[123]|launch\.v1|graph(?:_check)?\.v[12])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
+            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[123456789]|callers\.v[123]|launch\.v1|graph(?:_check)?\.v[123])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
             if marker:
                 add("private-evidence-bundle", text.count("\n", 0, marker.start()) + 1)
             else:
