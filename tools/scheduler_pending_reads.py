@@ -205,13 +205,19 @@ def bind_issuers(report, launch, roots, hz, result):
     return delta
 
 
-def measure(report, inputs):
+def measure(report, inputs, *, clock=None):
     launch = inputs["launch"]
     views = report["actors"]
     result = dict(status="partial", trace_launch_sha256=inputs["launch_sha256"], capture_epoch=inputs["capture_epoch"],
                   trace_launch_callers=launch["trace_launch_callers"], gaps=[], process_bindings=[],
                   offset_ticks=None, batches=None, wait_cause_established=False)
     delta = bind_issuers(report, launch, inputs["roots"], inputs["hz"], result)
+    if clock is not None:
+        from pipe_scheduler_clock import align
+        (note, pin), source, reader = clock
+        result.update(trace_read_clock=None, trace_read_clock_sha256=pin)
+        if delta is not None:
+            delta = align(result, delta, note, source, reader)
     if delta is None:
         return result
     bindings = result["process_bindings"]

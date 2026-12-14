@@ -1154,6 +1154,8 @@ Windows Server 2025 최종 실측에서 두 API·두 완료 방식·두 슬롯�
 
 같은 실행에서 저장한 ETL이 있으면 `--scheduler-witness`로 남긴 작업자 시작 기록과 두 묶음의 원본을 `--pending-reads`로 대조한다. 명령줄 해시와 프로세스·스레드 수명, 두 묶음의 시계 조건을 확인한다. 가능한 모든 시계 차이에서 두 번째 조회 쌍의 각 표본이 해당 스레드의 Waiting 구간 안에 들고 호출 구간이 재실행까지 포함할 때만 연결한다. 하위 계층 대기와 호출이 겹친 시간 중 Waiting과 Ready의 범위를 나누고 동시 Waiting은 한 번만 센다. 계산할 수 없는 구간은 0으로 표시하지 않는다. [사용법](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)과 [검증 범위](VALIDATION.md#pending-reads-and-scheduler-episodes)를 참조한다. 실제 필터와 같은 실행의 ETL을 대조하는 시험과 깨운 원인 확인은 남아 있다.
 
+협력형 필터 시험에서 [`--scheduler-trace`](COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)를 선택하면 두 묶음을 발행한 프로세스의 실행 전후로 같은 ETL에 시계 마커를 각각 8개씩 남긴다. `--pending-reads`와 함께 쓰는 `--read-clock`은 원본 ETL과 시작 기록의 해시를 대조하고, 두 작업자의 수명과 마커 16개를 모두 만족하는 시계 차이만 허용한다. 큐, 첫 알림, 완료 이벤트와 반환 시간 비교에 같은 범위를 적용한다. 마커가 빠지거나 시간 조건이 충돌하면 해당 계산은 미확정으로 남긴다. [검증 기록](VALIDATION.md#pending-read-clock-controls)은 실제 발행 프로세스와 통제된 수집기 시험을 구분한다. 실제 필터와 ETL을 함께 수집하는 시험, 종료 후 정리 상태와 수집 비용 측정은 남아 있다.
+
 두 요청의 [반환 시각 비교](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)는 호출자 응답이 도착한 순서와 API 종료 표식의 순서를 구분한다. 같은 계층에서 결과를 관측한 시각 차이와 그 뒤 각 작업자가 API 종료 표식에 도달하기까지 걸린 시간의 차이를 더하면 두 반환 시각의 차이가 된다. 상위 계층이 정리된 경우 하위 결과끼리 비교하고 상위 결과는 미관측으로 남긴다. 두 작업자에게 같은 시계 차이를 적용해 Waiting, Ready, 선택한 구간 밖의 시간으로 나눈다. 가능한 모든 시계 차이에서 한 항목이 나머지보다 클 때만 가장 큰 기여로 판정한다. [검증 기록](VALIDATION.md#read-return-comparison)은 통제된 전환 기록과 실제 작업자 시험을 구분한다.
 
 [파이프 수집 비용 시험](COMMAND_REFERENCE.md#measure-pipe-scheduler-collection-cost)에서는 같은 부팅 환경에서 두 요청의 취소 순서를 바꿔 가며 스케줄러 수집을 켠 실행과 끈 실행을 비교한다. 수집을 모두 끈 대조군도 같은 방식으로 측정한다. 각 쌍의 실행 순서는 번갈아 바꾼다. 두 요청의 공통 경과 시간과 발행 프로세스 수명, 수집 전체 시간, 작업 개체의 CPU 시간·최대 메모리·I/O, ETL 크기를 구분한다.

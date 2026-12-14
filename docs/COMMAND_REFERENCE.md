@@ -5367,6 +5367,65 @@ study. For an interrupted logger, use the [recovery command](#record-the-pipe-co
 on that subdirectory with the original owner digest. Preserve the other
 directories. [Windows measurements](VALIDATION.md#paired-pipe-collection-cost)
 
+### Record the scheduler with pending reads
+
+On the [elevated fixture test host](#capture-a-cooperative-kernel-io-trace),
+`--scheduler-trace` includes `--scheduler-witness` and starts a private
+file-mode ETW session after fixture load. It records system-wide process
+and thread lifetimes, context switches and dispatcher events around the
+two batches. Use a new private directory on C: and keep it off shared
+storage. The ETL can contain command lines from other processes.
+This mode does not request ReadyThread stacks.
+
+```powershell
+$run = Join-Path $PWD '.build/pending-scheduler-current'
+python -B tools/run-pending-io-trace-e2e.py --output $run --scheduler-trace --signal-timing --read-events
+if ($LASTEXITCODE) { throw 'Check the fixture and scheduler cleanup records' }
+```
+
+Check `result.json` after the controller exits. A captured session
+can predate a failed fixture unload. Use the scheduler check in
+`checks.json` for the pins. Retain the complete output tree. With
+`$reader` and `$readerPin` set to the local reader and its trusted
+SHA-256, run the comparison in the same checkout.
+
+```powershell
+$status = Get-Content -LiteralPath (Join-Path $run 'result.json') -Raw | ConvertFrom-Json
+$checks = Get-Content -LiteralPath (Join-Path $run 'checks.json') -Raw | ConvertFrom-Json
+$captured = @($checks | Where-Object { $_.name -eq 'scheduler-capture' -and $_.passed })
+if (-not $status.passed -or $status.cleanup_errors.Count -or $captured.Count -ne 1) {
+    throw 'Incomplete fixture run'
+}
+$session = $captured[0].receipt
+$folder = Join-Path $run 'scheduler'
+$measure = @(
+    '-I', '-B', 'tools/measure-scheduler-waits.py'
+    '--exe', $reader, '--exe-sha256', $readerPin
+    '--etl', (Join-Path $folder $session.etl_file), '--etl-sha256', $session.etl_sha256
+    '--pending-reads', (Join-Path $run 'launch.knioschedule'), $session.trace_launch_sha256
+    '--read-clock', (Join-Path $folder 'session.knioschedule'), $session.session_sha256
+    '--read-queue', '--read-resumption'
+)
+python @measure --output (Join-Path $run 'comparison.json')
+```
+
+The v27 receipt's `trace_read_clock_matched` indicates that the two
+worker lifetimes and all 16 markers admit a common offset. Check the
+episode counts and gaps separately. The report retains the marker
+query and both input ranges under `pending_read_comparison.trace_read_clock`.
+When identity or timing cannot be confirmed, the dependent measurements
+stay null. Omit `--read-clock` to repeat the earlier lifetime-only
+comparison. [Validation](VALIDATION.md#pending-read-clock-controls)
+
+After interruption, use the original SHA-256 of the private
+`scheduler/owner.json` as `$ownerPin` and the same scheduler directory.
+This command only checks and stops the recorded ETW session. Check
+fixture and service cleanup separately.
+
+```powershell
+python -I -B tools/capture-pipe-read-scheduler.py --directory $folder --stop-read $ownerPin
+```
+
 ### Compare pending reads with a saved scheduler trace
 
 Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)
@@ -5374,7 +5433,9 @@ on the elevated Windows x64 test host. This includes `--read-waits`.
 A separate original system logger ETL must cover the issuer from before
 launch through process exit. The comparison needs QPC timestamps,
 process start command lines, process and thread boundaries, context
-switches and ReadyThread records. Neither command starts an ETW session.
+switches and ReadyThread records. The witness alone leaves ETW collection
+to the caller. To record both together, use [the optional scheduler
+recorder](#record-the-scheduler-with-pending-reads).
 
 Keep `launch.knioschedule` with `retired.kniocaller`, `drained.kniocaller`
 and the six original `.kniotrace` files. Use the SHA-256 from the

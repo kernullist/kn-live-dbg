@@ -196,6 +196,38 @@ class PipeClock(unittest.TestCase):
                     collect(folder, session, writer)
                 self.assertEqual(session.start.call_count, 1)
 
+    def test_recover_only_the_requested_read_session(self):
+        import mutex_scheduler_session as sessions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            key = uuid4()
+            owner = dict(schema="kn.pending_read_scheduler_owner.v1", session_id=key.hex)
+            pin = sessions.save(folder / "owner.json", owner)
+            sessions.save(folder / "started.json", dict(schema="kn.pending_read_scheduler_started.v1",
+                                                        owner_sha256=pin, session_handle="17"))
+            instance = Mock()
+            instance.owned_handle.side_effect = [(4201, 0), (0, 17), (4201, 0), (4201, 0)]
+            instance.stop.return_value = dict(final_query_win32=4201)
+            replies = []
+            args = ["capture", "--directory", str(folder)]
+            main = CAPTURE["main"]
+            with patch.object(sessions, "Session", return_value=instance) as new, \
+                    patch.dict(main.__globals__, safe=lambda: True, write_result=lambda data: replies.append(json.loads(data))):
+                for flags in (["--stop", pin], ["--stop-read", "a"*64], ["--stop-read", pin, "--stop-read", pin]):
+                    with patch.object(sys, "argv", args + flags), self.assertRaises(ValueError):
+                        main()
+                new.assert_not_called()
+                with patch.object(sys, "argv", [*args, "--stop-read", pin]):
+                    self.assertEqual(main(), 0)
+                    self.assertEqual(main(), 0)
+                self.assertEqual(new.call_args.args[:2], (folder, key))
+                self.assertEqual(replies[0]["schema"], "kn.pending_read_scheduler_cleanup.v1")
+                self.assertEqual(replies[0]["cleanup"], dict(final_query_win32=4201))
+                self.assertIsNone(replies[1]["cleanup"])
+                instance.stop.assert_called_once_with(17)
+                instance.start.assert_not_called()
+
     def test_cli_reports_hashes_and_rejects_other_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -253,10 +253,7 @@ def finish_issuer(suite, target, launch, batches):
     return publish(suite, raw, 'launch.knioschedule', 'scheduler-launch')
 
 
-def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False,
-             queue_timing=False, signal_timing=False, read_events=False):
-    suite.setup()
-    suite.load()
+def run_reads(suite, read_timing, read_waits, scheduler_witness, lower_waits, queue_timing, signal_timing, read_events):
     if scheduler_witness:
         target, launch = start_issuer(suite)
         read_waits = True
@@ -392,9 +389,25 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
                                 r['trace_first_signal']['trace_signal_source'] == 'resume_command' for r in required))
         suite.check('idle-capture-isolated', trace['decode_page'](message(other.handle, discover))['last'] == 0)
     if scheduler_witness:
-        finish_issuer(suite, target, launch, (retired_callers, drained_callers))
+        return finish_issuer(suite, target, launch, (retired_callers, drained_callers))
+    target.close()
+
+
+def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False,
+             queue_timing=False, signal_timing=False, read_events=False, scheduler_trace=False):
+    suite.setup()
+    suite.load()
+
+    def workload():
+        return run_reads(suite, read_timing, read_waits, scheduler_witness or scheduler_trace,
+                         lower_waits, queue_timing, signal_timing, read_events)
+
+    if scheduler_trace:
+        recorder = runpy.run_path(str(TOOLS / 'capture-pipe-read-scheduler.py'))
+        receipt, code = recorder['acquire'](suite.output / 'scheduler', pending=workload)
+        suite.check('scheduler-capture', code == 0, receipt=receipt)
     else:
-        target.close()
+        workload()
     suite.unload('pending-trace')
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
         raw, kind = winreg.QueryValueEx(key, 'PendingIoTraceFinalAudit')
@@ -423,6 +436,8 @@ def main():
                         help='include --read-waits and query the two owned completion events at reset, hold and return')
     parser.add_argument('--scheduler-witness', action='store_true',
                         help='include --read-waits and bind the issuer launch for separate saved ETL analysis')
+    parser.add_argument('--scheduler-trace', action='store_true',
+                        help='include --scheduler-witness and collect a separate private ETL with clock markers')
     args = parser.parse_args()
     if not __debug__:
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
@@ -434,7 +449,7 @@ def main():
     completed = False
     try:
         exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits,
-                 args.queue_timing, args.signal_timing, args.read_events)
+                 args.queue_timing, args.signal_timing, args.read_events, args.scheduler_trace)
         completed = True
     finally:
         errors = suite.cleanup()

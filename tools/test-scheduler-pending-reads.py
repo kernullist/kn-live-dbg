@@ -807,6 +807,161 @@ class PendingReads(unittest.TestCase):
                 self.pages = type(self).pages
 
     @unittest.skipUnless(sys.platform == "win32", "Windows file leases")
+    def clock_run(self, base):
+        """Window from lifetimes alone is too wide. All 16 writes allow [-1000, -998]."""
+        from uuid import uuid4
+        from owned_module_benchmark import encoded
+
+        self.pages = FIXTURE["signal_samples"]()
+        self.setUp()
+        self.views[:] = [stack_view(0), stack_view(1)]
+        self.add_events()
+        self.launch.update(before_qpc="2", trace_launch_ready_qpc="3", retired_by_qpc="420")
+        self.records[0]["trace_control_clock"]["trace_send_qpc"][0] = 3
+        self.records[0]["trace_caller_clock"][0] = 300
+        for view in self.views:
+            for row, stamp in zip(view["lifetimes"]["boundaries"], (1000, 1001, 1408, 1409), strict=True):
+                row["record_ordinal"] += 8
+                row["raw_timestamp"] = str(stamp)
+            for ep in view["episodes"]:
+                ep["thread_records"] = [v + 8 for v in ep["thread_records"]]
+                for key in ("switch_out", "ready_event", "switch_in"):
+                    ep[key]["record_ordinal"] += 8
+        files = {}
+        inputs = self.load(files.update)
+        for name, raw in files.items():
+            (base / name).write_bytes(raw)
+        etl = base / "controlled.etl"
+        etl.write_bytes(b"controlled clock")
+        source = dict(source_bytes=etl.stat().st_size, source_sha256=sha(etl.read_bytes()), records_seen=116,
+                      buffers_processed=6, buffer_comparison="matched", loss_marker_records=0, clock={}, log_header={})
+        owner = dict(schema="kn.pending_read_scheduler_owner.v1", session_id=uuid4().hex)
+        note = dict(schema="kn.pending_read_scheduler.v1", status="captured", owner_sha256=sha(encoded(owner)),
+                    etl_file="scheduler-" + owner["session_id"] + ".etl", etl_sha256=source["source_sha256"],
+                    trace_launch_sha256=inputs["launch_sha256"], trace_read_writer_pid=11, trace_read_writer_tid=12,
+                    trace_read_provider=str(uuid4()), trace_read_marks=[], start_win32=0, trace_read_register=0,
+                    trace_read_enable=0, trace_read_unregister=0,
+                    cleanup=dict(stop_win32=0, retry_stop_win32=None, final_query_win32=4201,
+                                 events_lost=0, file_buffers_lost=0, buffers_written=6))
+        page = dict(source, schema="kn.etl_activity_markers.v1", status="read", after=0, next_after=None,
+                    thread_filter=12, matched_markers=16, markers=[])
+        activities = [str(uuid4()) for _ in range(8)]
+        for index, activity in enumerate(activities * 2):
+            opcode, task = index // 8 + 1, index % 8 + 1
+            stamp = 1 if opcode == 1 else 424
+            note["trace_read_marks"].append(dict(activity_id=activity, opcode=opcode, task=task, win32=0,
+                                                 before_qpc=str(stamp), after_qpc=str(stamp)))
+            event = dict(activity_id=activity, provider_guid=note["trace_read_provider"], task=task, opcode=opcode,
+                         event_id=opcode, version=1, channel=0, header_process_id=11, header_thread_id=12, logger_id=2,
+                         raw_timestamp=str(stamp + 999), record_ordinal=index + (1 if opcode == 1 else 101))
+            page["markers"].append(dict(event=event, marker_ordinal=index+1))
+        return inputs, note, page, source
+
+    def test_read_clock_drives_all_scheduler_comparisons(self):
+        import pipe_scheduler_clock as clock
+        attempt = runpy.run_path(str(HERE / "test-pipe-scheduler-clock.py"))["attempt"]
+        main = runpy.run_path(str(HERE / "measure-scheduler-waits.py"))["main"]
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            inputs, note, page, source = self.clock_run(base)
+            plain = reads.measure(self.report, inputs)
+            self.assertEqual(plain["status"], "partial")
+            self.assertEqual(plain["offset_ticks"], ["-999", "-997"])
+            session, out = base / "session.knioschedule", base / "result.json"
+            session.write_bytes(encode(note))
+            exe = FIXTURE["EXE"]
+            args = ["measure", "--exe", str(exe), "--exe-sha256", sha(exe.read_bytes()),
+                    "--etl", str(base / "controlled.etl"), "--etl-sha256", note["etl_sha256"],
+                    "--read-clock", str(session), sha(session.read_bytes()).upper()]
+            selected = [*args, "--pending-reads", str(base / "launch.knioschedule"), inputs["launch_sha256"],
+                        "--read-queue", "--read-resumption", "--read-ready-stack"]
+
+            def observed(program, image, etl, pin, size, root, *rest, **kwargs):
+                kwargs["disk_source"].update(source)
+                kwargs["delay_rows"].update(switch_rows=55)
+                return dict(self.views[root[1] - 71], gaps=[], qpc_hz="10000000", spans=[])
+
+            receipts = []
+            mock = stack_reader(self.views, dict(source, decoded_switches=55))
+            with patch.dict(main.__globals__, measure_thread=observed, write_result=lambda raw: receipts.append(json.loads(raw))), \
+                    patch.object(stacks.wake.reader, "read", mock), patch.object(clock, "run_reader") as reader:
+                reader.return_value = attempt(page)
+                with patch.object(sys, "argv", selected + ["--output", str(out)]):
+                    self.assertEqual(main(), 0)
+                self.assertEqual(reader.call_args.args[1], ["--etl-hard-faults", str(base / "controlled.etl"),
+                                 "--sha256", note["etl_sha256"], "--activity-markers", "--thread-id", "12", "--limit", "128"])
+                result = json.loads(out.read_bytes())
+                self.assertEqual(result["schema"], "kn.scheduler_wait_overlap.v27")
+                bound = result["pending_read_comparison"]
+                self.assertEqual(bound["trace_read_clock_sha256"], sha(session.read_bytes()))
+                audit = bound["trace_read_clock"]
+                self.assertEqual(audit["trace_read_launch_bounds"], plain["offset_ticks"])
+                self.assertEqual(audit["trace_read_mark_records"], [*range(1, 9), *range(109, 117)])
+                for key in ("pending_read_comparison", "pending_read_graphs", "pending_read_events", "read_resumption"):
+                    self.assertEqual(result[key]["offset_ticks"], ["-999", "-998"])
+                self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v27")
+                self.assertTrue(receipts[-1]["trace_read_clock_matched"])
+                for key in ("matched_read_episodes", "trace_event_comparisons", "trace_read_stacks",
+                            "trace_signal_comparisons", "trace_return_paths"):
+                    self.assertEqual(receipts[-1][key], 4)
+                for expected, code in ((sha(out.read_bytes()), 0), ("a" * 64, 1)):
+                    with patch.object(sys, "argv", [*selected, "--check-report", expected]):
+                        self.assertEqual(main(), code)
+                    self.assertEqual(receipts[-1]["matched"], code == 0)
+                page["markers"][-1]["event"]["raw_timestamp"] = "1460"
+                reader.return_value = attempt(page)
+                failed = base / "conflict.json"
+                with patch.object(sys, "argv", [*selected, "--output", str(failed)]):
+                    self.assertEqual(main(), 1)
+                result = json.loads(failed.read_bytes())
+                self.assertEqual(result["pending_read_comparison"]["gaps"], ["read_marker_clock_conflict"])
+                self.assertFalse(receipts[-1]["trace_read_clock_matched"])
+                for key in ("matched_read_episodes", "trace_event_comparisons", "trace_signal_comparisons",
+                            "trace_queue_comparisons", "trace_return_splits"):
+                    self.assertIsNone(receipts[-1][key])
+                for bad in (args, selected + args[-3:], selected + ["--pipe-clock", *args[-2:]]):
+                    with patch.object(sys, "argv", bad), self.assertRaises(ValueError):
+                        main()
+
+    def test_read_clock_rejects_wrong_recording_or_missing_coverage(self):
+        import pipe_scheduler_clock as clock
+        attempt = runpy.run_path(str(HERE / "test-pipe-scheduler-clock.py"))["attempt"]
+        with tempfile.TemporaryDirectory() as folder:
+            inputs, note, page, source = self.clock_run(Path(folder))
+            raw = encode(note)
+            witness = clock.load_reads(raw, sha(raw), inputs, source["source_sha256"])
+            for wrong in (dict(schema="kn.pipe_scheduler.v1"), dict(trace_launch_sha256="a"*64),
+                          dict(trace_pipe_provider=note["trace_read_provider"]), dict(owner_sha256="a"*64),
+                          dict(trace_read_unregister=1), dict(etl_sha256="a"*64), dict(trace_read_writer_pid=70),
+                          dict(cleanup=dict(note["cleanup"], file_buffers_lost=1))):
+                altered = encode(dict(note, **wrong))
+                with self.subTest(change=list(wrong)), self.assertRaises(ValueError):
+                    clock.load_reads(altered, sha(altered), inputs, note["etl_sha256"])
+            with patch.object(clock, "run_reader") as reader:
+                for failure in ("partial", "missing", "writer", "ordinal", "lifetime"):
+                    changed = copy.deepcopy(page)
+                    event = changed["markers"][-1]["event"]
+                    if failure == "partial":
+                        changed["next_after"] = 16
+                    elif failure == "missing":
+                        changed["markers"].pop()
+                        changed["matched_markers"] -= 1
+                    elif failure == "writer":
+                        event["header_thread_id"] += 1
+                    elif failure == "ordinal":
+                        event["record_ordinal"] = 108
+                    else:
+                        self.views[1]["lifetimes"]["omitted_boundaries"] = 1
+                    reader.reset_mock()
+                    reader.return_value = attempt(changed)
+                    result = reads.measure(self.report, inputs, clock=(witness, source, (None,)*5))
+                    self.assertEqual(reader.call_count, int(failure != "lifetime"))
+                    self.assertEqual(result["status"], "partial")
+                    self.assertEqual(result["trace_read_clock_sha256"], sha(raw))
+                    self.assertIsNone(result["offset_ticks"])
+                    self.assertIsNone(result["batches"])
+                    self.assertIsNone(reads.counts(result)["matched_read_episodes"])
+
     def test_cli_with_controlled_scheduler_views(self):
         main = runpy.run_path(str(HERE / "measure-scheduler-waits.py"))["main"]
         files = {}
@@ -966,6 +1121,109 @@ class PendingReads(unittest.TestCase):
                 with patch.object(sys, "argv", args + ["--left", "70", "71"]):
                     with self.assertRaises(ValueError):
                         main()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows issuer and logger")
+    def test_scheduler_trace_brackets_only_the_owned_workload(self):
+        import pipe_scheduler_clock as clock
+        from types import SimpleNamespace
+
+        runner = runpy.run_path(str(HERE / "run-pending-io-trace-e2e.py"))
+        fixture = runpy.run_path(str(HERE / "test-pipe-scheduler-clock.py"))
+        capture = fixture["CAPTURE"]
+        with tempfile.TemporaryDirectory(prefix="read clock ") as folder:
+            base = Path(folder)
+            suite = SimpleNamespace(output=base, path=base / "input.bin", children=[], setup=Mock(), load=Mock(),
+                                    record=Mock(), check=Mock(), unload=Mock(side_effect=RuntimeError("end of trial")))
+            suite.path.write_bytes(b"P" * 4096)
+            session, writer = fixture["logger"](base / "scheduler")
+            session.start.side_effect = lambda: (session.path.write_bytes(fixture["ETL"]), 0)[1]
+
+            def work(actual, timing, waits, witness, lower, queue, signal, events):
+                self.assertIs(actual, suite)
+                self.assertEqual((timing, waits, witness, lower, queue, signal, events),
+                                 (False, False, True, False, False, True, True))
+                self.assertEqual(writer.write.call_count, 8)
+                self.assertTrue((base / "scheduler" / "started.json").is_file())
+                session.stop.assert_not_called()
+                target, launch = runner["start_issuer"](actual)
+                batches = []
+                for slot in range(2):
+                    target.send(read=True, slot=slot, trace_read=True)
+                    response = target.receive()
+                    self.assertTrue(response["ok"] and response["data_matches"] and response["slot"] == slot)
+                    batches.append(dict(trace_caller_record_sha256=sha(encode(response))))
+                return runner["finish_issuer"](actual, target, launch, batches)
+
+            def execute(*args, **kwargs):
+                with patch.dict(runner["exercise"].__globals__, run_reads=work,
+                                runpy=Mock(run_path=Mock(return_value=capture))), \
+                        patch.dict(capture["acquire"].__globals__, Session=lambda *_: session, Markers=lambda: writer):
+                    runner["exercise"](suite, *args, **kwargs)
+
+            try:
+                with self.assertRaisesRegex(RuntimeError, "end of trial"):
+                    execute(scheduler_trace=True, signal_timing=True, read_events=True)
+                suite.unload.assert_called_once_with("pending-trace")
+                suite.check.assert_called_once()
+                self.assertEqual(suite.check.call_args.args, ("scheduler-capture", True))
+                receipt = suite.check.call_args.kwargs["receipt"]
+                self.assertEqual(receipt["status"], "captured")
+                self.assertEqual(writer.write.call_count, 16)
+                writer.unregister.assert_called_once()
+                session.stop.assert_called_once_with(1)
+                self.assertEqual(suite.children[0].proc.poll(), 0)
+                raw = (base / "launch.knioschedule").read_bytes()
+                note = (base / "scheduler" / "session.knioschedule").read_bytes()
+                self.assertEqual(receipt["trace_launch_sha256"], sha(raw))
+                self.assertEqual(receipt["session_sha256"], sha(note))
+                self.assertEqual(receipt["etl_sha256"], sha(fixture["ETL"]))
+                self.assertEqual(receipt["owner_sha256"], sha((base / "scheduler" / "owner.json").read_bytes()))
+                inputs = dict(launch=json.loads(raw), launch_sha256=sha(raw))
+                clock.load_reads(note, sha(note), inputs, sha(fixture["ETL"]))
+                with self.assertRaises(FileExistsError):
+                    execute(scheduler_trace=True)
+                session.start.assert_called_once()
+                self.assertEqual((base / "scheduler" / "session.knioschedule").read_bytes(), note)
+            finally:
+                for child in suite.children:
+                    child.close(force=True)
+                    self.assertIsNotNone(child.proc.poll())
+
+    def test_pending_clock_failure_cleanup(self):
+        fixture = runpy.run_path(str(HERE / "test-pipe-scheduler-clock.py"))
+        capture = fixture["CAPTURE"]
+        acquire = capture["acquire"]
+        for case in ("start", "enable", "workload", "changed", "loss", "stop"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                directory, path = base / "scheduler", base / "launch.knioschedule"
+                session, writer = fixture["logger"](directory)
+                session.start.side_effect = lambda: (session.path.write_bytes(fixture["ETL"]), 5 if case == "start" else 0)[1]
+                path.write_bytes(encode(self.launch))
+                work = Mock(return_value=(path, sha(path.read_bytes())))
+                if case == "enable":
+                    writer.enable.return_value = 5
+                elif case == "workload":
+                    work.side_effect = RuntimeError("issuer failed")
+                elif case == "changed":
+                    path.write_bytes(b"other")
+                elif case == "loss":
+                    session.stop.return_value["events_lost"] = 1
+                elif case == "stop":
+                    session.stop.side_effect = ValueError("ownership changed")
+                with patch.dict(acquire.__globals__, Session=lambda *_: session, Markers=lambda: writer):
+                    if case in ("changed", "workload", "stop"):
+                        with self.assertRaisesRegex((ValueError, RuntimeError), "launch changed|issuer failed|ownership changed"):
+                            acquire(directory, pending=work)
+                    else:
+                        receipt, code = acquire(directory, pending=work)
+                        self.assertEqual((receipt["status"], code), ("partial", 1))
+                self.assertEqual(work.call_count, int(case not in ("start", "enable")))
+                self.assertEqual(session.stop.call_count, int(case != "start"))
+                self.assertEqual(writer.unregister.call_count, int(case != "start"))
+                note = json.loads((directory / "session.knioschedule").read_bytes())
+                self.assertEqual((note["schema"], note["status"]), ("kn.pending_read_scheduler.v1", "partial"))
+                self.assertFalse(any(k.startswith("trace_pipe_") for k in note))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows issuer")
     def test_owned_launch_and_failure_cleanup(self):

@@ -10782,6 +10782,43 @@ on 24 inputs. The larger worker record was accepted at 32,768 bytes
 and rejected one byte later. The previous 8,192-byte limit still applies
 to earlier records. [Replay procedure](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
 
+## Pending READ clock controls
+
+On 2026-12-14, the [fixture controller](../tools/run-pending-io-trace-e2e.py)
+and [clock tests](../tools/test-scheduler-pending-reads.py) ran on
+Windows x64. A real issuer read a local file on both worker threads.
+The test substituted the logger and filter workload. It checked eight
+writes before launch, eight after retirement, a single stop and the
+saved launch, session, owner and ETL digests. Start and enable errors,
+issuer failure, changed launch bytes, event loss and failure to confirm
+stop ownership left partial records. A repeated directory was refused.
+The [recovery test](../tools/test-pipe-scheduler-clock.py) rejected a
+different owner and stopped the simulated session once over two attempts.
+
+With native test-ring pages and controlled scheduler records, the
+lifetime bounds allowed offsets from −999 through −997 ticks. The
+marker bounds allowed −1,000 through −998. Their intersection allowed
+−999 and −998. The wider lifetime range left an episode unresolved.
+After intersection all four READs matched. The return, notification,
+queue, stack and completion-event checks used the same selection.
+Changing the last timestamp to conflict with earlier writes withheld
+the comparison. Missing and reordered records also withheld matches.
+
+The measurement CLI rejected a different ETL before publication.
+After updating both the ETL pin and session digest, the native reader
+found no matching issuer lifetime in that unrelated trace. The partial report reproduced by digest.
+For the previous format, 48 reports across four fixture wire versions
+and both caller formats were byte-identical to the previous commit.
+The v25 pipe comparison and a partial v26 report also matched.
+
+The x64 Release and MSVC AddressSanitizer runs of
+[`validate-pending-io-trace.ps1`](../tools/validate-pending-io-trace.ps1)
+each passed 141 tests. The sanitizer run continued after Windows
+interception warnings and had incomplete coverage. No driver was loaded.
+A [combined recording](COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)
+on an elevated filter test host, post-unload checks and a cost study
+are still needed. Matching a clock does not establish what caused a wake.
+
 ## Pending reads and scheduler episodes
 
 On 2026-12-14, the [offline suite](../tools/test-scheduler-pending-reads.py)

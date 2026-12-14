@@ -174,6 +174,8 @@ def main():
                    help="compare a driver-free pipe READ control with this ETL, including --phases")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuers from a pending READ launch, including --phases and recorded completion events")
+    p.add_argument("--read-clock", action=Once, nargs=2, metavar=("SESSION", "SHA256"),
+                   help="narrow --pending-reads clock bounds with activity markers recorded in this ETL")
     p.add_argument("--read-ready-stack", action="count", default=0,
                    help="check the saved ReadyThread stack for each matched --pending-reads episode (at most four)")
     p.add_argument("--read-queue", action="count", default=0,
@@ -260,6 +262,7 @@ def main():
     check(not args.read_queue or (args.read_queue == 1 and args.pending_reads),
           "use --read-queue once with --pending-reads")
     check(not args.read_resumption or args.pending_reads, "read resumption requires --pending-reads")
+    check(not args.read_clock or args.pending_reads, "read clock requires --pending-reads")
     check(not args.pipe_clock or args.pipe_reads, "pipe clock requires --pipe-reads")
     if args.pending_reads or args.pipe_reads:
         args.phases = True
@@ -351,6 +354,11 @@ def main():
 
             reads = scheduler_pending_reads.load(*args.pending_reads, acquire)
             roots = reads["roots"]
+            if args.read_clock:
+                import pipe_scheduler_clock
+                path, pin = args.read_clock
+                _, raw = acquire(path, pin, pipe_scheduler_clock.LIMIT)
+                witness = pipe_scheduler_clock.load_reads(raw, pin.lower(), reads, args.etl_sha256.lower())
         else:
             roots = [args.left, args.right]
         check(
@@ -359,7 +367,7 @@ def main():
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         runtime = memory = disk = None
-        disk_source = {} if args.read_ready_stack or args.pipe_clock else None
+        disk_source = {} if args.read_ready_stack or args.pipe_clock or args.read_clock else None
         if args.network_io:
             net_pin = digest(args.network_io[1].lower())
             net_program, net_image, _ = lease(stack, files, args.network_io[0], net_pin, parents, MAX_ETL)
@@ -521,7 +529,8 @@ def main():
                 report.update(schema=f"kn.scheduler_wait_overlap.v{pipe_version}", pipe_read_comparison=pipe)
                 partial |= pipe["status"] == "partial"
             if args.pending_reads:
-                observations = scheduler_pending_reads.measure(report, reads)
+                clock = (witness, disk_source, (exe, image, etl, private, files)) if args.read_clock else None
+                observations = scheduler_pending_reads.measure(report, reads, clock=clock)
                 report.update(schema="kn.scheduler_wait_overlap.v19", pending_read_comparison=observations)
                 partial |= observations["status"] == "partial"
                 if args.read_resumption:
@@ -543,6 +552,8 @@ def main():
                     events = scheduler_pending_reads.completion_events(reads, observations)
                     report.update(schema="kn.scheduler_wait_overlap.v24", pending_read_events=events)
                     partial |= events["status"] == "partial"
+                if args.read_clock:
+                    report["schema"] = "kn.scheduler_wait_overlap.v27"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
@@ -616,6 +627,9 @@ def main():
                     receipt.update(schema="kn.scheduler_wait_receipt.v23", **scheduler_read_stacks.counts(stacks))
                 if "pending_read_events" in report:
                     receipt.update(schema="kn.scheduler_wait_receipt.v24", **scheduler_pending_reads.event_counts(events))
+                if args.read_clock:
+                    receipt.update(schema="kn.scheduler_wait_receipt.v27",
+                                   trace_read_clock_matched=observations["offset_ticks"] is not None)
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

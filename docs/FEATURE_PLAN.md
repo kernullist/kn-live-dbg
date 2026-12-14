@@ -174,8 +174,11 @@ it with the issuer's Waiting and Ready intervals. The optional
 retains the recorded call path for each matched READ when a unique inline
 stack exists. [Completion event checks](COMMAND_REFERENCE.md#check-read-completion-events)
 tie each submitted event to its slot and read round, then bound the change
-in state against Ready time. A live driver and scheduler recording from one
-run, overhead and teardown checks remain open.
+in state against Ready time. The [optional scheduler recorder](COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)
+now brackets both fixture batches and binds the launch to the original
+ETL. [Controlled clock tests](VALIDATION.md#pending-read-clock-controls)
+cover incomplete sessions and conflicting markers. An elevated run with
+the live filter, teardown checks and overhead measurements remain open.
 
 A [driver-free pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
 checks both cancellation orders before the surviving READ receives data.

@@ -50,26 +50,51 @@ def validate_marks(note, launch):
           and tick(launch["retired_by_qpc"]) < tick(marks[PAIRS]["before_qpc"]), "markers do not cover the launch")
 
 
+# Both workloads use the same activity writer. Keep their on-disk identities disjoint.
+READ_PREFIX = "kn.pending_read_scheduler"
+MARK_FIELDS = ("provider", "writer_pid", "writer_tid", "marks", "register", "enable", "unregister")
+
+
+def read_session(note):
+    result = note.copy()
+    for field in MARK_FIELDS:
+        result["trace_read_" + field] = result.pop("trace_pipe_" + field)
+    return result
+
+
 def load(raw, pin, control, etl_pin):
+    check(control["report"]["status"] == "evaluated", "incomplete pipe recording")
+    return _load(raw, pin, control["launch"], etl_pin, PREFIX, "trace_pipe_sha256",
+                 control["report"]["trace_pipe_sha256"])
+
+
+def load_reads(raw, pin, reads, etl_pin):
+    return _load(raw, pin, reads["launch"], etl_pin, READ_PREFIX, "trace_launch_sha256", reads["launch_sha256"])
+
+
+def _load(raw, pin, launch, etl_pin, prefix, link, recording):
     check(0 < len(raw) <= LIMIT and sha(raw) == digest(pin), "invalid scheduler receipt")
     note = decode(raw)
-    fields(note, "schema status owner_sha256 trace_pipe_provider trace_pipe_writer_pid trace_pipe_writer_tid "
-           "trace_pipe_marks start_win32 trace_pipe_register trace_pipe_enable trace_pipe_unregister cleanup "
-           "etl_file etl_sha256 trace_pipe_sha256", "pipe scheduler session")
-    check(note["schema"] == PREFIX + ".v1" and note["status"] == "captured"
-          and note["trace_pipe_sha256"] == control["report"]["trace_pipe_sha256"]
-          and control["report"]["status"] == "evaluated" and note["etl_sha256"] == digest(etl_pin),
-          "different pipe recording or ETL")
+    family = "trace_read_" if prefix == READ_PREFIX else "trace_pipe_"
+    markers = " ".join(family + name for name in MARK_FIELDS)
+    fields(note, "schema status owner_sha256 start_win32 cleanup etl_file etl_sha256 " + link + " " + markers,
+           "scheduler session")
+    check(note["schema"] == prefix + ".v1" and note["status"] == "captured"
+          and note[link] == recording and note["etl_sha256"] == digest(etl_pin),
+          "different READ recording or ETL" if prefix == READ_PREFIX else "different pipe recording or ETL")
+    if prefix == READ_PREFIX:
+        for field in MARK_FIELDS:
+            note["trace_pipe_" + field] = note.pop(family + field)
     filename = note["etl_file"]
     check(type(filename) is str and len(filename) == 46, "unexpected ETL name")
     identity = UUID(hex=filename[10:-4])
-    owner = encoded(dict(schema=PREFIX + "_owner.v1", session_id=identity.hex))
+    owner = encoded(dict(schema=prefix + "_owner.v1", session_id=identity.hex))
     check(identity.int and filename == "scheduler-" + identity.hex + ".etl" and sha(owner) == note["owner_sha256"],
           "different scheduler session owner")
     check(all(uint(note[key]) == 0 for key in ("start_win32", "trace_pipe_register", "trace_pipe_enable",
                                               "trace_pipe_unregister")) and clean_stop(note["cleanup"]),
           "unqualified scheduler cleanup")
-    validate_marks(note, control["launch"])
+    validate_marks(note, launch)
     return note, pin
 
 
@@ -99,19 +124,23 @@ def query(source, note, reader):
 def align(result, bounds, note, source, reader):
     """Intersect, never replace, the two launch bounds. A partial query grants no matches."""
     audit = query(source, note, reader)
-    audit.update(trace_pipe_launch_bounds=list(map(str, bounds)),
-                 trace_pipe_mark_records=[], trace_pipe_mark_bounds=None)
-    result.update(trace_pipe_clock=audit, offset_ticks=None)
+    family = "read" if note.get("schema") == READ_PREFIX + ".v1" else "pipe"
+    key = "trace_" + family + "_"
+    audit[key + "launch_bounds"] = list(map(str, bounds))
+    audit[key + "mark_records"] = []
+    audit[key + "mark_bounds"] = None
+    result[key + "clock"] = audit
+    result["offset_ticks"] = None
     page = audit["page"]
     if page is None or page["status"] != "read" or page["next_after"] is not None:
-        result["gaps"].append("pipe_marker_coverage_unconfirmed")
+        result["gaps"].append(family + "_marker_coverage_unconfirmed")
         return None
     rows = page["markers"]
     check(len(rows) == uint(page["matched_markers"], PAGE), "activity page length")
     events = [r["event"] for r in rows if r["event"]["provider_guid"] == note["trace_pipe_provider"]]
     marks = note["trace_pipe_marks"]
     if len(events) != len(marks):
-        result["gaps"].append("pipe_marker_count_mismatch")
+        result["gaps"].append(family + "_marker_count_mismatch")
         return None
     binding = result["process_bindings"][0]
     start, stop = binding["process_records"]
@@ -125,19 +154,19 @@ def align(result, bounds, note, source, reader):
         if (event["activity_id"] != marker["activity_id"] or any(uint(event[k]) != v for k, v in expected.items())
                 or not (last_record < ordinal and last_tick <= stamp)
                 or not (ordinal < start if marker["opcode"] == 1 else ordinal > stop)):
-            result["gaps"].append("pipe_marker_identity_or_order")
+            result["gaps"].append(family + "_marker_identity_or_order")
             return None
         last_record, last_tick = ordinal, stamp
         # QPC measurements around EventWriteTransfer, with one tick of
         # endpoint uncertainty. Never select a favorable subset of marks.
         limits.append((tick(marker["before_qpc"]) - stamp - 1, tick(marker["after_qpc"]) - stamp + 1))
-        audit["trace_pipe_mark_records"].append(ordinal)
+        audit[key + "mark_records"].append(ordinal)
     low = max(a for a, _ in limits)
     high = min(b for _, b in limits)
     if low > high or max(low, bounds[0]) > min(high, bounds[1]):
-        result["gaps"].append("pipe_marker_clock_conflict")
+        result["gaps"].append(family + "_marker_clock_conflict")
         return None
-    audit["trace_pipe_mark_bounds"] = list(map(str, (low, high)))
+    audit[key + "mark_bounds"] = list(map(str, (low, high)))
     delta = max(low, bounds[0]), min(high, bounds[1])
     result["offset_ticks"] = list(map(str, delta))
     return delta

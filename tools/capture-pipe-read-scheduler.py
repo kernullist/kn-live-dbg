@@ -18,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from etl_reader_process import WindowsFiles, file_hash, own_reader_lifetime
 from mutex_scheduler_session import Session, recover_session, save
 from mutex_wait_evidence import decode
-from owned_module_benchmark import check, encoded, publish_new
+from owned_module_benchmark import check, encoded, publish_new, sha
 from pipe_read_control import replay
-from pipe_scheduler_clock import PAIRS, PREFIX, clean_stop, validate_marks
+from pipe_scheduler_clock import PAIRS, PREFIX, READ_PREFIX, clean_stop, read_session, validate_marks
 from saved_etl_comparison import local_path, outputs_safe, write_result
 
 
@@ -87,10 +87,14 @@ def finish_session(session, writer, note, files):
                     note["etl_sha256"] = file_hash(stream)
 
 
-def acquire(directory):
+def acquire(directory, *, pending=None):
+    """Bracket one workload. The fixture callback returns the published launch path and hash."""
     files = WindowsFiles()
     folder = local_path(directory)
-    capture = runpy.run_path(str(Path(__file__).with_name("run-pipe-read-control.py")))["capture"]
+    prefix, link, capture = READ_PREFIX, "trace_launch_sha256", pending
+    if pending is None:
+        prefix, link = PREFIX, "trace_pipe_sha256"
+        capture = runpy.run_path(str(Path(__file__).with_name("run-pipe-read-control.py")))["capture"]
     with ExitStack() as stack:
         parents = set()
         files.parents(stack, folder.parent, parents)
@@ -98,19 +102,20 @@ def acquire(directory):
         files.parents(stack, folder, parents)
         session = Session(folder, uuid.uuid4())
         writer = Markers()
-        owner = dict(schema=PREFIX + "_owner.v1", session_id=session.identity.hex)
+        owner = dict(schema=prefix + "_owner.v1", session_id=session.identity.hex)
         owner_pin = save(folder / "owner.json", owner)
-        note = dict(schema=PREFIX + ".v1", status="partial", owner_sha256=owner_pin,
+        note = dict(schema=prefix + ".v1", status="partial", owner_sha256=owner_pin,
                     trace_pipe_provider=str(writer.provider), trace_pipe_writer_pid=os.getpid(),
                     trace_pipe_writer_tid=threading.get_native_id(), trace_pipe_marks=[],
                     start_win32=None, trace_pipe_register=None, trace_pipe_enable=None, trace_pipe_unregister=None,
-                    cleanup=None, etl_file=session.path.name, etl_sha256=None, trace_pipe_sha256=None)
+                    cleanup=None, etl_file=session.path.name, etl_sha256=None)
+        note[link] = None
         raw = None
         try:
             try:
                 note["start_win32"] = session.start()
                 if note["start_win32"] == 0:
-                    save(folder / "started.json", dict(schema=PREFIX + "_started.v1", owner_sha256=owner_pin,
+                    save(folder / "started.json", dict(schema=prefix + "_started.v1", owner_sha256=owner_pin,
                                                        session_handle=str(session.handle.value)))
                     if writer.begin(session, note):
                         writer.emit(1, note)
@@ -119,20 +124,29 @@ def acquire(directory):
             finally:
                 finish_session(session, writer, note, files)
             if raw is not None:
-                pin = publish_new(folder / "reads.knpipecontrol", lambda f: f.write(raw))
-                note["trace_pipe_sha256"] = pin
-                report = replay(raw, pin)
+                if pending is None:
+                    pin = publish_new(folder / "reads.knpipecontrol", lambda f: f.write(raw))
+                    note[link] = pin
+                    evaluated = replay(raw, pin)["status"] == "evaluated"
+                else:
+                    path, pin = raw
+                    with files.hold(path) as stream:
+                        raw = stream.read(4097)
+                    check(0 < len(raw) <= 4096 and sha(raw) == pin, "issuer launch changed")
+                    note[link] = pin
+                    evaluated = True
                 marks = note["trace_pipe_marks"]
-                if (report["status"] == "evaluated" and note["etl_sha256"]
+                if (evaluated and note["etl_sha256"]
                         and note["trace_pipe_unregister"] == 0 and len(marks) == 2*PAIRS
                         and all(m["win32"] == 0 and m["before_qpc"] and m["after_qpc"] for m in marks)):
                     validate_marks(note, decode(raw))
                     note["status"] = "captured"
         finally:
-            note_pin = save(folder / "session.knioschedule", note)
-    receipt = dict(schema=PREFIX + "_receipt.v1", session_sha256=note_pin,
+            saved = read_session(note) if pending is not None else note
+            note_pin = save(folder / "session.knioschedule", saved)
+    receipt = dict(schema=prefix + "_receipt.v1", session_sha256=note_pin,
                    **{key: note[key] for key in ("status", "start_win32", "owner_sha256", "etl_file",
-                                                "etl_sha256", "trace_pipe_sha256")})
+                                                "etl_sha256", link)})
     return receipt, int(note["status"] != "captured")
 
 
@@ -147,13 +161,17 @@ def main():
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, action="append", help="new private local directory, existing for recovery")
-    parser.add_argument("--stop", metavar="OWNER_SHA256", action="append",
-                        help="only recover this directory's interrupted scheduler session")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument("--stop", metavar="OWNER_SHA256", action="append",
+                          help="only recover this directory's interrupted pipe scheduler session")
+    recovery.add_argument("--stop-read", metavar="OWNER_SHA256", action="append",
+                          help="only recover an interrupted pending READ scheduler session")
     args = parser.parse_args()
-    check(len(args.directory) == 1 and (args.stop is None or len(args.stop) == 1), "one directory and owner required")
-    if args.stop:
-        args.directory, args.owner_sha256 = args.directory[0], args.stop[0]
-        result, code = recover_session(args, prefix=PREFIX)
+    stop = args.stop or args.stop_read
+    check(len(args.directory) == 1 and (stop is None or len(stop) == 1), "one directory and owner required")
+    if stop:
+        args.directory, args.owner_sha256 = args.directory[0], stop[0]
+        result, code = recover_session(args, prefix=READ_PREFIX if args.stop_read else PREFIX)
     else:
         own_reader_lifetime()
         result, code = acquire(args.directory[0])

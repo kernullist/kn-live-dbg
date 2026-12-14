@@ -3928,6 +3928,25 @@ on the process history and logger. Intersect the ranges of application
 QPC minus ETL QPC allowed by these boundaries, with one tick of slack
 at each end. The sampled Waiting state never narrows that range.
 
+When [the controller also records the scheduler](COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads),
+it starts one session after filter load, writes eight activity markers
+before the issuer starts and eight after it exits, then stops the
+session before normal fixture unload. The [recorder](../tools/capture-pipe-read-scheduler.py)
+shares the pipe control's writer and cleanup checks. The session
+receipt identifies this launch by digest, covering both batches.
+Recovery uses a distinct owner schema. Session status alone cannot
+certify the later fixture teardown.
+
+The [clock reader](../tools/pipe_scheduler_clock.py) first requires the
+same ETL digest and complete coverage of the writer thread. Each
+matching activity must come from the recorded provider and writer on
+the issuer's logger, in order on the expected side of the launch.
+Each write brackets one ETL timestamp with two application QPC samples.
+The common offset must satisfy all 16 brackets and both lifetimes.
+Queue, notification, return and completion-event comparisons use that
+same range. Missing markers leave the scheduler comparison incomplete.
+The application observations remain available.
+
 For every offset in the intersection, a middle query must lie strictly
 between switch-out and ReadyThread. The reason must agree and the whole
 off-CPU episode through dispatch must fit the same recorded call. Each
