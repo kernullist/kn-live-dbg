@@ -10852,6 +10852,38 @@ unrelated TaskbarLatency ETL. It preserved both local gaps and returned
 partial. Matching live filter and scheduler observations from the same
 run and identifying the cause of each wake remain open.
 
+## Lower read wait replay
+
+On 2026-12-14 the x64 Release fixture built in a separate directory
+with signing disabled. The existing driver image kept its original hash.
+The [native ring test](../tools/pending-io-trace-selftest.cpp) emitted
+six v2 snapshots with 4, 8, 22, 26, 30 and 44 events. The first READ
+spent 10 ticks before the wait, 39 inside and 11 from return to decision.
+The next entered after resume and spent only 4 of its 60 pending ticks
+inside the wait. These values come from controlled clocks.
+
+The [replay tests](../tools/test-pending-io-trace.py) distinguish a
+polled cancellation from a wait failure and a deadline from the wake
+state observed later. An independent table checked 2,560 combinations
+of status, flags and disposition. Replay rejected all five impossible
+snapshot boundaries inside the two publications, including when a
+later file contained complete records. Splitting a publication across
+pages with the same final sequence remained valid.
+
+The 54 trace tests and 20 scheduler tests passed with the Release and
+AddressSanitizer user-mode producers. All four producer modes returned
+identical bytes between builds. MSVC reported interception warnings, so
+sanitizer coverage was incomplete. Thirty replay outputs for wire v1
+matched the prior reader byte for byte. The simulated collector checked
+all six reply orders on both versions and detected exchanged results.
+
+A separate Windows test used real pipe READs and worker samples with
+synthetic filter events. An unrelated scheduler recording left the
+comparison partial. The driver was never loaded in these checks.
+[Live collection](COMMAND_REFERENCE.md#inspect-the-lower-read-wait),
+concurrent teardown, recording overhead and a same-run scheduler match
+still require a suitable test host.
+
 ## Pending read explanations on Windows
 
 On 2026-12-14, two Windows workers read from an owned local pipe.

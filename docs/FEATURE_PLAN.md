@@ -154,6 +154,12 @@ returns. It also identifies how much time passed in the selected Waiting
 and Ready intervals after a result. The [controlled replay](VALIDATION.md#read-return-comparison)
 tests ties, reversed returns, unknown upper status and partial ETL coverage.
 
+P13 now [records the lower worker's wait](COMMAND_REFERENCE.md#inspect-the-lower-read-wait)
+on an opted-in fixture connection. It distinguishes the effective wait
+result from later checks for cancellation and stopping. [Replay tests](VALIDATION.md#lower-read-wait-replay)
+cover elapsed deadlines and signals that precede entry. Live capture
+and measurement of recording overhead remain open.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

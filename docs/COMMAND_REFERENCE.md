@@ -4963,7 +4963,8 @@ foreach ($batch in 'retired', 'drained') {
 With default capture settings each invocation prints a private
 `kn.pending_io_trace.v3` report. [Timed captures](#measure-time-inside-pending-reads)
 add API intervals in v4. [Worker captures](#observe-workers-during-pending-reads)
-include observations in v6. In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
+include observations in v6. [Lower wait captures](#inspect-the-lower-read-wait)
+use v7. In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
 `trace_caller_upper` and `trace_caller_lower` separately. Exit zero means
@@ -5019,7 +5020,7 @@ was off CPU. That requires scheduler evidence.
 For either saved batch, use the [pinned caller loop](#compare-pending-read-results-with-the-caller)
 above. Inside the loop, add `--diagnose` to the Python invocation
 (`python tools/replay-pending-io-trace.py @operands --diagnose`).
-Keep the existing pin and exit checks. The first two caller versions
+Keep the existing pin and exit checks. With wire v1 the first two caller versions
 produce v5 with this option and retain v3 or v4 without it.
 [Worker samples](#observe-workers-during-pending-reads) produce v6 with
 an optional sixth candidate.
@@ -5054,6 +5055,43 @@ Bounds are absent for a drain batch. Missing clocks or contradictory
 controller order withhold the new ordering checks. Status and buffer
 checks remain available. See the [clock and evidence rules](ARCHITECTURE.md#explaining-pending-reads)
 and [Windows controls](VALIDATION.md#pending-read-explanations-on-windows).
+
+### Inspect the lower read wait
+
+On a fixture host with the matching driver, add `--lower-waits` to the
+[trace capture command](#capture-a-cooperative-kernel-io-trace). Choose a
+fresh private output directory. This enables `--read-timing` and requests
+wire v2. It combines with `--read-waits` or `--scheduler-witness`. The
+default remains wire v1. A version mismatch fails the capture.
+
+Run the [pinned caller loop](#compare-pending-read-results-with-the-caller)
+with that directory. Use `python tools/replay-pending-io-trace.py @operands --diagnose`
+inside the loop to include both new hypotheses. Single-file, history
+and caller replay all recognize v2 automatically and produce private
+`kn.pending_io_trace.v7` reports.
+
+For each request with `trace_lower_wait`, follow `trace_wait_sequences`
+to the pending, entry, return and disposition events. The three durations
+sum to the lower pending interval in QPC ticks.
+
+| Field | Interval |
+| --- | --- |
+| `trace_pending_to_wait_ticks` | Queue publication to entry, including any test delay or earlier work |
+| `trace_pre_wait_ticks` | Entry to return, including polling and time off CPU |
+| `trace_wait_to_decision_ticks` | Return to disposition, including lock acquisition and recording |
+
+Read `trace_wait_result` alongside `trace_decision_wake` and
+`trace_decision_guards`. For example, `deadline_elapsed` can coexist
+with `resume`. In that case `effective_wait_deadline` is consistent and
+`event_return_with_resume_state` is contradicted. When caller timing is
+available, compare `trace_wait_entry_vs_resume` and `trace_wait_return_vs_resume`
+in the slot's `trace_latency`. Overlaps and ties leave order open.
+
+A still-pending or inline request has no completed wait to report.
+Gaps and loss flags suppress the derived wait details. Mixed versions,
+inconsistent publications and mismatched decisions fail replay. See the
+[recording rules](ARCHITECTURE.md#lower-read-wait-results) and
+[validation limits](VALIDATION.md#lower-read-wait-replay).
 
 ### Observe workers during pending reads
 

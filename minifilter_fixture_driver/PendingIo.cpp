@@ -16,6 +16,7 @@ namespace
     {
         KnIoTrace::U64 Request;
         ULONG Major, ReadLength;
+        bool WaitDetails;
     };
     struct Operation
     {
@@ -408,9 +409,14 @@ namespace
                 // Post already owns the completion: preserve the underlying result
                 // and always resume completion, including owner exit/teardown.
                 bool cancelObserved = false;
+                // Only scalar, immutable metadata crosses the wait. The owner
+                // can disconnect and free the ring while this worker runs.
+                const bool observe = !post && operation->Trace.WaitDetails && operation->InstanceState->Lower;
+                const auto entered = observe ? KeQueryPerformanceCounter(nullptr).QuadPart : 0;
                 const NTSTATUS waited = post
                     ? KeWaitForSingleObject(&operation->Resume, Executive, KernelMode, FALSE, &timeout)
                     : WaitPre(operation, data, cancelObserved);
+                const auto returned = observe ? KeQueryPerformanceCounter(nullptr).QuadPart : 0;
                 KeAcquireSpinLock(&g_Lock, &irql);
                 // A READ may continue in the System process only with its pages
                 // locked. This guard also prevents future queue changes from
@@ -429,6 +435,16 @@ namespace
                 else
                 {
                     ++g_Status.PreCompleted;
+                    if (observe)
+                    {
+                        KnIoTrace::RecordPreWait(entered, returned, static_cast<ULONG>(waited),
+                            operation->WakeReason, cancelObserved, missingMdl, g_Status.Stopping != 0,
+                            operation->InstanceState->Stopping,
+                            [operation](KnIoTrace::Kind kind, ULONG flags, ULONG status, ULONGLONG sample)
+                            {
+                                RecordLocked(operation, kind, flags, static_cast<NTSTATUS>(status), sample);
+                            });
+                    }
                     if (cancel)
                     {
                         ++g_Status.PreCancelled;
@@ -489,7 +505,8 @@ namespace
             KnIoTrace::Connect request = {};
             __try { RtlCopyMemory(&request, context, sizeof(request)); }
             __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
-            if (request.Magic != KnIoTrace::Magic || request.Version != KnIoTrace::Version ||
+            if (request.Magic != KnIoTrace::Magic ||
+                (request.Version != KnIoTrace::Version && request.Version != KnIoTrace::WaitVersion) ||
                 request.Size != sizeof(request) || request.Reserved != 0) return STATUS_INVALID_PARAMETER;
             UUID capture = {};
             const NTSTATUS uuidStatus = ExUuidCreate(&capture);
@@ -510,6 +527,7 @@ namespace
             }
             static_assert(sizeof(capture) == sizeof(trace->Capture), "capture epoch size");
             RtlCopyMemory(&trace->Capture, &capture, sizeof(capture));
+            trace->WaitDetails = request.Version == KnIoTrace::WaitVersion;
             trace->Frequency = static_cast<ULONGLONG>(frequency.QuadPart);
             traceOwner = PsGetCurrentProcess();
             ObReferenceObject(traceOwner);
@@ -995,7 +1013,11 @@ FLT_PREOP_CALLBACK_STATUS FLTAPI PendingIoPreOperation(PFLT_CALLBACK_DATA data,
             else ObReferenceObject(target);
             delay = g_Delay; owner = g_Owner;
             auto client = FindClient(owner);
-            if (client != nullptr && client->Trace != nullptr) trace.Request = client->Trace->BeginRequest();
+            if (client != nullptr && client->Trace != nullptr)
+            {
+                trace.Request = client->Trace->BeginRequest();
+                trace.WaitDetails = read && trace.Request != 0 && client->Trace->WaitDetails;
+            }
             gate = g_Gate; gateMilliseconds = g_GateMilliseconds;
             // Hold only the first worker. The remaining READs can accumulate
             // behind it, then drain without serial per-request test delays.
@@ -1042,6 +1064,7 @@ FLT_PREOP_CALLBACK_STATUS FLTAPI PendingIoPreOperation(PFLT_CALLBACK_DATA data,
                     delay = upper->DelayMilliseconds; owner = upper->Owner;
                     generation = upper->Generation;
                     trace.Request = upper->Trace.Request;
+                    trace.WaitDetails = upper->Trace.WaitDetails;
                     gate = upper->Gate; gateMilliseconds = upper->GateMilliseconds;
                     break;
                 }

@@ -36,7 +36,8 @@ def message(handle, request):
 
 
 def capture(port):
-    return trace['capture_pages'](lambda request: message(port.handle, request))
+    version = getattr(port, 'trace_version', trace['VERSION'])
+    return trace['capture_pages'](lambda request: message(port.handle, request), version)
 
 
 def publish(suite, raw, filename, kind):
@@ -230,7 +231,7 @@ def finish_issuer(suite, target, launch, batches):
     return publish(suite, raw, 'launch.knioschedule', 'scheduler-launch')
 
 
-def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False):
+def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False):
     suite.setup()
     suite.load()
     if scheduler_witness:
@@ -238,12 +239,15 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         read_waits = True
     else:
         target = suite.child(io=True)
-    discover = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
+    version = trace['WAIT_VERSION'] if lower_waits else trace['VERSION']
+    connect = trace['CONNECT'].pack(trace['MAGIC'], version, trace['CONNECT'].size, 0)
+    discover = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, bytes(16), 0)
     foreign = p.Child('--trace-owner', script=__file__)
     suite.children.append(foreign)
-    with p.Port(CONNECT) as owner, p.Port(CONNECT) as other, p.Port() as legacy, ExitStack() as stack:
+    with p.Port(connect) as owner, p.Port(connect) as other, p.Port() as legacy, ExitStack() as stack:
+        owner.trace_version = version
         workers = ReadWorkers(stack, target) if read_waits else None
-        read_timing = read_timing or read_waits
+        read_timing = read_timing or read_waits or lower_waits
         duplicate = w.HANDLE()
         if not p.kernel.DuplicateHandle(w.HANDLE(int(foreign.proc._handle)), w.HANDLE(foreign.ready['handle']),
                                         w.HANDLE(-1), c.byref(duplicate), 0, False, 2):
@@ -257,7 +261,11 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         first = trace['decode_page'](message(owner.handle, discover))
         second = trace['decode_page'](message(other.handle, discover))
         suite.check('distinct-empty-captures', first['epoch'] != second['epoch'] and first['last'] == second['last'] == 0)
-        wrong = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, first['epoch'], 0)
+        if lower_waits:
+            suite.check('wait-version-echo', first['version'] == second['version'] == version)
+            old = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
+            expect_error(suite, 'wait-downgrade-rejected', owner.handle, old, 0x80070057)
+        wrong = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, first['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
         timing = start_timing(read_timing)
         _, held, pages, clock = hold_reads(owner, legacy, target, timing, workers)
@@ -333,6 +341,8 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
                         [e['kind'] for e in r['events'] if e['layer'] == 'upper'] ==
                         ['dispatch_observed', 'pre_forward_selected', 'draining', 'retired'] and
                         r['layers']['lower']['outcome_sequence'] is not None for r in later))
+        if lower_waits:
+            suite.check('queued-read-wait-samples', all('trace_lower_wait' in r for r in rows + later))
         suite.check('idle-capture-isolated', trace['decode_page'](message(other.handle, discover))['last'] == 0)
     if scheduler_witness:
         finish_issuer(suite, target, launch, (retired_callers, drained_callers))
@@ -354,6 +364,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='new directory on the C: fixture volume')
     parser.add_argument('--read-timing', action='store_true',
                         help='record QPC intervals for ReadFile, event probes, result waits and page reads')
+    parser.add_argument('--lower-waits', action='store_true',
+                        help='include --read-timing and request the fixture worker wait results on wire v2')
     parser.add_argument('--read-waits', action='store_true',
                         help='include --read-timing and sample both owned workers at three cuts on Windows x64')
     parser.add_argument('--scheduler-witness', action='store_true',
@@ -368,7 +380,7 @@ def main():
     suite = race['Suite'](args.output)
     completed = False
     try:
-        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness)
+        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits)
         completed = True
     finally:
         errors = suite.cleanup()

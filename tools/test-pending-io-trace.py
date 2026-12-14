@@ -64,6 +64,18 @@ def caller_samples():
     return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
 
 
+def wait_samples():
+    data = subprocess.check_output([EXE, '--waits'], timeout=30)
+    cuts = (0, 1, 2, 5, 9, 13, 19)
+    if len(data) != 19 * 648:
+        raise ValueError('expected six wait snapshots')
+    return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
+
+
+def versioned(raw, version):
+    return raw[:4] + struct.pack('<I', version) + raw[8:]
+
+
 def caller_record(pages, drained=False):
     cancelled = dict(kind='io', slot=0, started=12, finished=52, ok=False, error=995, bytes=0)
     read = dict(kind='io', slot=1, started=36, finished=64, ok=True, error=0, bytes=4096, data_matches=True)
@@ -186,6 +198,156 @@ class Trace(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stderr.decode(errors='replace'))
         cls.native = result.stdout
+
+    def test_lower_wait_publications(self):
+        pages = wait_samples()
+        self.assertEqual([HEAD.unpack_from(p)[8] for p in pages], [4, 8, 22, 26, 30, 44])
+        self.assertTrue(all(HEAD.unpack_from(p, j)[1] == 2 for p in pages for j in range(0, len(p), 648)))
+        self.assertTrue(all('trace_lower_wait' not in r for r in history(*pages[:2])['requests']))
+        result = history(*pages)
+        self.assertEqual((result['schema'], result['trace_wire_version']), ('kn.pending_io_trace.v7', 2))
+        expected = [([4, 10, 11, 12], [50, 89], (10, 39, 11)), ([8, 16, 17, 18], [131, 135], (51, 4, 5)),
+                    ([26, 35, 36, 37], [225, 305], (5, 80, 5)), ([30, 40, 41, 42], [331, 335], (71, 4, 5))]
+        for i, request in enumerate(result['requests']):
+            wait = request['trace_lower_wait']
+            seq, span, split = expected[i]
+            self.assertEqual((wait['trace_wait_sequences'], wait['trace_wait_span']), (seq, span))
+            self.assertEqual((wait['trace_pending_to_wait_ticks'], wait['trace_pre_wait_ticks'],
+                              wait['trace_wait_to_decision_ticks']), split)
+            self.assertEqual(request['layers']['lower']['pre_pending_qpc_ticks'], sum(split))
+            self.assertEqual(wait['trace_cancel_polled'], i == 0)
+            self.assertEqual(wait['trace_decision_wake'], 'none' if i == 0 else 'resume')
+            self.assertEqual(wait['trace_wait_result'], 'cancelled' if i == 0 else 'event_signaled')
+            for j in (1, 2):
+                event = next(e for e in request['events'] if e['sequence'] == seq[j])
+                self.assertIsNone(event['status'])
+                self.assertIsNone(event['transferred'])
+                for origin in event['trace_origins']:
+                    raw = pages[origin['trace_file_index']]
+                    v = ROW.unpack_from(raw, origin['source_offset'])
+                    self.assertEqual((v[0], v[1], v[5], v[6]), (seq[j], i + 1, span[j - 1], 11 + j))
+                    self.assertEqual(v[9:11], (0, 0) if j == 1 else ((4, 0xc0000120) if i == 0 else (1, 0)))
+
+    def test_wait_negotiation_and_loss(self):
+        first, both, final = wait_samples()[:3]
+        def read(query):
+            magic, ver, size, reserved, epoch, after = struct.unpack('<4I16sQ', query)
+            self.assertEqual((magic, ver, size, reserved), (0x54494e4b, 2, 40, 0))
+            self.assertEqual(epoch, HEAD.unpack_from(first)[4] if after else bytes(16))
+            return final[after // 8 * 648:after // 8 * 648 + 648]
+        self.assertEqual(T['capture_pages'](read, 2), final)
+        for version in (0, 1, 3):
+            with self.assertRaises(ValueError):
+                T['capture_pages'](lambda _: versioned(first, version), 2)
+        with self.assertRaises(ValueError):
+            T['capture_pages'](lambda _: first)
+        with self.assertRaises(ValueError):
+            history(versioned(first, 1), both)
+        with self.assertRaises(ValueError):
+            decode(versioned(final, 1))
+        with self.assertRaises(ValueError):
+            decode(b''.join(versioned(final[j:j + 648], 1) for j in range(0, len(final), 648)))
+        lost = bytearray(final)
+        struct.pack_into('<Q', lost, 2 * 648 + 64, 1)
+        self.assertTrue(all('trace_lower_wait' not in r for r in decode(lost)['requests']))
+        inline = versioned(page(0, 4, [row(1), row(2, 3), row(3, layer=2, instance=6),
+                                      row(4, 4, layer=2, instance=6, status=0xc000009a)]), 2)
+        self.assertNotIn('trace_lower_wait', decode(inline)['requests'][0])
+
+    def test_wait_status_and_later_decision_are_separate(self):
+        pages = wait_samples()[:3]
+        for flags, wake in enumerate(('none', 'resume')):
+            alt = [*pages[:2], change_event(pages[-1], 17, status=0x102, flags=flags)]
+            report = compare_callers(alt, sampled_callers(alt), diagnose=True)
+            detail = report['requests'][1]['trace_lower_wait']
+            self.assertEqual((detail['trace_wait_result'], detail['trace_decision_wake']), ('deadline_elapsed', wake))
+            self.assertEqual(detail['trace_decision_guards'], [])
+            self.assertEqual(report['trace_caller_bindings'][1]['trace_caller_lower']['comparison'], 'agrees')
+            self.assertEqual(assessments(report['trace_read_diagnosis']['trace_read_explanations'][1])[5:7],
+                             ['contradicted', 'consistent'])
+        for flags, guards in ((6, ['wait_failed', 'release_or_stop']),
+                              (63, ['wait_failed', 'release_or_stop', 'missing_mdl',
+                                    'fixture_stopping', 'instance_stopping'])):
+            raw = change_event(pages[-1], 11, flags=flags)
+            self.assertEqual(decode(raw)['requests'][0]['trace_lower_wait']['trace_decision_guards'], guards)
+        # A separate TestGate observation can precede a non-polled wait failure.
+        early = change_event(pages[-1], 9, qpc=50)
+        for status, flags, label in ((0xc0000120, 0, 'cancelled'), (0xc0000001, 0, 'other_failure'),
+                                     (0, 2, 'event_signaled'), (0x102, 8, 'deadline_elapsed')):
+            raw = change_event(early, 11, flags=flags, status=status)
+            detail = decode(raw)['requests'][0]['trace_lower_wait']
+            self.assertFalse(detail['trace_cancel_polled'])
+            self.assertEqual(detail['trace_wait_result'], label)
+
+    def test_wait_clock_and_diagnosis(self):
+        pages = wait_samples()
+        for drained in (False, True):
+            p = pages[3:] if drained else pages[:3]
+            report = compare_callers(p, sampled_callers(p, drained), diagnose=True)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v7')
+            self.assertEqual(report['trace_wait_evidence']['trace_shared_hold_samples'], 2)
+            a, b = (row['trace_latency'] for row in report['trace_read_timing']['trace_timed_reads'])
+            self.assertEqual(a['trace_wait_entry_vs_resume'], 'before')
+            self.assertEqual(a['trace_wait_return_vs_resume'], 'after' if drained else 'before')
+            self.assertEqual((b['trace_wait_entry_vs_resume'], b['trace_wait_return_vs_resume']), ('after', 'after'))
+            explanation = report['trace_read_diagnosis']['trace_read_explanations'][1]
+            self.assertEqual(assessments(explanation)[5:7], ['consistent', 'contradicted'])
+            for alt in explanation['trace_alternatives'][5:7]:
+                for test in alt['trace_support'] + alt['trace_counterevidence']:
+                    _, _, ri, _, ei = test['trace_source'].split('/')
+                    event = report['requests'][int(ri)]['events'][int(ei)]
+                    self.assertEqual((event['request'], event['kind']), (explanation['request'], 'pre_wait_returned'))
+            self.assertEqual(report['requests'][-1]['upper_status'], None if drained else 0)
+        changed = timed_callers(pages[:3])
+        changed['trace_control_clock']['trace_control_hz'] = 1
+        report = compare_callers(pages[:3], changed)
+        self.assertTrue(all(r['trace_latency'] is None for r in report['trace_read_timing']['trace_timed_reads']))
+
+    def test_wait_publication_cannot_be_split_by_a_capture(self):
+        final = wait_samples()[2]
+        for cut in (8, 9, 10, 11, 12, 15, 16, 17, 18):
+            earlier = bytearray()
+            for cursor in range(0, cut, 8):
+                offset = cursor // 8 * 648
+                header = list(HEAD.unpack_from(final, offset))
+                count = min(cut - cursor, 8)
+                header[3], header[8] = count, cut
+                earlier += HEAD.pack(*header)
+                earlier += final[offset + 72:offset + 72 * (1 + count)] + bytes(72 * (8 - count))
+            if cut in (8, 12, 15, 18):
+                self.assertEqual(history(bytes(earlier), final)['through_sequence'], 22)
+            else:
+                with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, 'cuts through'):
+                    history(bytes(earlier), final)
+        # Page breaks are fine. A later high-water mark inside another
+        # publication is impossible even if it falls beyond this file's cut.
+        first = bytearray(final[:2 * 648])
+        struct.pack_into('<Q', first, 56, 12)
+        struct.pack_into('<Q', first, 648 + 56, 17)
+        with self.assertRaisesRegex(ValueError, 'cuts through'):
+            history(bytes(first), final)
+
+    def test_wait_contradictions(self):
+        pages = wait_samples()[:3]
+        for seq, changes in (
+                (10, dict(flags=1)), (10, dict(status=1)), (11, dict(flags=64)), (11, dict(status=0)),
+                (10, dict(layer=1)), (10, dict(amount=39)), (10, dict(amount=90)), (11, dict(amount=98)),
+                (11, dict(amount=91)), (11, dict(flags=0)), (12, dict(status=1)), (16, dict(kind=13)),
+                (17, dict(kind=12, flags=0)), (17, dict(flags=0)), (17, dict(flags=2)), (17, dict(flags=8)),
+                (17, dict(flags=16)), (17, dict(flags=32)), (17, dict(status=0xc0000120)),
+                (16, dict(amount=99)), (17, dict(qpc=136)), (9, dict(qpc=88))):
+            with self.subTest(seq=seq, changes=changes), self.assertRaises(ValueError):
+                raw = change_event(pages[-1], seq, **changes)
+                decode(raw)
+        for raw in (change_event(pages[-1], 17, request=1), change_event(pages[-1], 17, topology=6),
+                    change_event(pages[-1], 17, instance=8), change_event(pages[-1], 11, length=4)):
+            p = [*pages[:2], raw]
+            with self.assertRaises(ValueError):
+                compare_callers(p, timed_callers(p))
+        # Changing just the page headers cannot upgrade a v1 capture with queued decisions.
+        raw = caller_samples()[2]
+        with self.assertRaises(ValueError):
+            decode(b''.join(versioned(raw[j:j + 648], 2) for j in range(0, len(raw), 648)))
 
     def test_native_publication_and_sample(self):
         self.assertEqual(len(self.native), 648 * 3)

@@ -13,6 +13,8 @@ import sys
 import uuid
 
 MAGIC, VERSION, CAPACITY, PAGE_ROWS = 0x54494E4B, 1, 128, 8
+WAIT_VERSION = 2
+WAIT_KINDS = ('pre_wait_entered', 'pre_wait_returned')
 CONNECT = struct.Struct('<4I')
 QUERY = struct.Struct('<4I16sQ')
 HEADER = struct.Struct('<4I16s5Q')
@@ -24,7 +26,7 @@ MAX_CALLER_BYTES = 8192
 MAX_WAIT_BYTES = 32768
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
-         'context_unavailable', 'cancel_observed')
+         'context_unavailable', 'cancel_observed', *WAIT_KINDS)
 SOURCE = 'KnLiveDbgMiniFilterFixture.PendingIo'
 PREDECESSORS = {
     'dispatch_observed': (None,),
@@ -48,7 +50,7 @@ def require(condition, message):
 def decode_page(raw):
     require(len(raw) == PAGE_BYTES, 'trace page length')
     magic, version, size, count, epoch, frequency, after, first, last, loss = HEADER.unpack_from(raw)
-    require((magic, version, size) == (MAGIC, VERSION, PAGE_BYTES), 'trace page header')
+    require((magic, size) == (MAGIC, PAGE_BYTES) and version in (VERSION, WAIT_VERSION), 'trace page header')
     require(any(epoch) and frequency and loss & ~7 == 0, 'capture epoch, clock or loss flags')
     require(after <= last and first == (max(1, last - CAPACITY + 1) if last else 0), 'ring bounds')
     start = max(after + 1, first)
@@ -60,6 +62,16 @@ def decode_page(raw):
         require(seq == start + index and request and topology and instance, 'sequence or source identity')
         require(0 < kind < len(KINDS) and major in (0, 3) and layer in (1, 2), 'event discriminator')
         require(major == 3 or (length == 0 and layer == 1), 'unexpected CREATE shape')
+        detail = {}
+        if kind in (12, 13):
+            require(version == WAIT_VERSION and major == 3 and layer == 2, 'unexpected wait source')
+            require(amount <= qpc and flags & ~63 == 0, 'invalid lower wait sample')
+            detail['trace_wait_sample_qpc'] = amount
+            if kind == 12:
+                require(not status and not flags, 'unexpected wait entry flags')
+            else:
+                detail.update(trace_wait_status=status, trace_decision_flags=flags)
+            flags = status = amount = 0  # Neither a completion nor a byte count.
         has_status, has_bytes = bool(flags & 1), bool(flags & 2)
         require(flags & ~3 == 0 and has_status == (kind in (4, 5)), 'status validity')
         require(has_status or status == 0, 'status outside completion')
@@ -69,19 +81,20 @@ def decode_page(raw):
         events.append(dict(sequence=seq, request=request, topology=topology, instance=instance,
                            qpc=qpc, kind=KINDS[kind], major=major, layer='upper' if layer == 1 else 'lower',
                            read_length=length if major == 3 else None, status=status if has_status else None,
-                           transferred=amount if has_bytes else None))
+                           transferred=amount if has_bytes else None, **detail))
     require(not any(raw[HEADER.size + count * EVENT.size:]), 'nonzero unused page slots')
-    return dict(epoch=epoch, frequency=frequency, after=after, first=first, last=last,
+    return dict(version=version, epoch=epoch, frequency=frequency, after=after, first=first, last=last,
                 loss=loss, events=events)
 
 
-def capture_pages(read):
+def capture_pages(read, version=VERSION):
     """Keep unmodified replies, ending at the first page's high-water mark."""
     epoch, after, cut = bytes(16), 0, None
     raw_pages = []
     for _ in range(MAX_PAGES):
-        raw = read(QUERY.pack(MAGIC, VERSION, QUERY.size, 0, epoch, after))
+        raw = read(QUERY.pack(MAGIC, version, QUERY.size, 0, epoch, after))
         page = decode_page(raw)
+        require(page['version'] == version, 'trace version echo')
         require(page['after'] == after, 'cursor echo')
         if cut is None:
             epoch, cut = page['epoch'], page['last']
@@ -95,22 +108,38 @@ def capture_pages(read):
     raise ValueError('fixed capture cut was unreachable')
 
 
-def read_stream(raw, witnesses=None):
+def read_stream(raw, witnesses=None, high_waters=None):
     require(0 < len(raw) <= MAX_PAGES * PAGE_BYTES and len(raw) % PAGE_BYTES == 0, 'capture length')
     epoch, frequency, cut, previous_last, cursor, loss = None, 0, 0, 0, 0, 0
     events, gaps, later_rows = [], [], 0
+    if high_waters is None:
+        high_waters = set()
     for offset in range(0, len(raw), PAGE_BYTES):
         page = decode_page(raw[offset:offset + PAGE_BYTES])
         if offset == 0:
             epoch, frequency, cut = page['epoch'], page['frequency'], page['last']
+            version = page['version']
         else:
             require(cursor < cut, 'pages after capture cut')
+            require(page['version'] == version, 'trace version changed')
         require((page['epoch'], page['frequency']) == (epoch, frequency), 'capture identity changed')
         require(page['after'] == cursor and page['last'] >= previous_last, 'page cursor or high-water order')
         require(page['loss'] & loss == loss, 'loss flags cleared')
         if page['first'] > cursor + 1:
             gaps.append([cursor + 1, min(cut, page['first'] - 1)])
+        if version == WAIT_VERSION and not page['loss'] & 1:
+            high_waters.add(page['last'])
         for index, event in enumerate(page['events']):
+            # Every reported Last was read under the publication lock.
+            # It cannot split the poll witness, two samples and decision,
+            # even if another file subsequently supplies the missing rows.
+            if event['kind'] in WAIT_KINDS:
+                seq = event['sequence']
+                if event['kind'] == 'pre_wait_entered':
+                    interior = (seq, seq + 1)
+                else:
+                    interior = (seq - 2, seq - 1, seq) if event['trace_decision_flags'] & 4 else (seq - 1, seq)
+                require(high_waters.isdisjoint(interior), 'capture cuts through lower wait publication')
             position = offset + HEADER.size + index * EVENT.size
             if witnesses is not None:
                 # Later rows can contradict another file, but only events at
@@ -168,6 +197,8 @@ def describe_request(rows, gaps, source_conflicts):
             affected = True
         for row in records:
             kind = row['kind']
+            if kind in WAIT_KINDS:
+                continue
             if kind == 'cancel_observed':
                 if previous not in ('dispatch_observed', 'pre_pending', 'post_pending') and not affected:
                     transitions.add(layer + '_cancel_outside_context')
@@ -226,8 +257,8 @@ def checked_digest(raw, expected_hash):
     return digest
 
 
-def checked_stream(raw, expected_hash, witnesses=None):
-    return checked_digest(raw, expected_hash), read_stream(raw, witnesses)
+def checked_stream(raw, expected_hash, witnesses=None, high_waters=None):
+    return checked_digest(raw, expected_hash), read_stream(raw, witnesses, high_waters)
 
 
 def describe_requests(events, gaps):
@@ -263,11 +294,84 @@ def losses(loss):
                                    (4, 'instance_exhausted')) if loss & bit]
 
 
+def lower_wait(records):
+    """The two samples and the choice are published together under the fixture lock."""
+    pending = [e for e in records if e['kind'] == 'pre_pending']
+    choices = [e for e in records if e['kind'] in ('pre_complete_selected', 'pre_forward_selected')]
+    samples = [e for e in records if e['kind'] in WAIT_KINDS]
+    if not samples and not (pending and choices):
+        return None  # Still held, or an inline decision without a queued wait.
+    require(len(pending) == len(choices) == 1 and tuple(e['kind'] for e in samples) == WAIT_KINDS,
+            'missing or duplicate lower wait records')
+    start, finish = samples
+    held, choice = pending[0], choices[0]
+    require(held['sequence'] < start['sequence'] == finish['sequence'] - 1 == choice['sequence'] - 2,
+            'nonconsecutive lower wait publication')
+    entered, returned = (e['trace_wait_sample_qpc'] for e in samples)
+    require(ordered_ticks([held['qpc'], entered, returned, start['qpc'], finish['qpc'], choice['qpc']]),
+            'lower wait clock order')
+    status, flags = finish['trace_wait_status'], finish['trace_decision_flags']
+    wake = flags & 3
+    polled = bool(flags & 4)
+    # TestGate may independently observe cancellation before WaitPre starts.
+    cancelled = [e for e in records if e['kind'] == 'cancel_observed']
+    if polled:
+        require(status == 0xc0000120 and cancelled and cancelled[-1]['sequence'] == start['sequence'] - 1
+                and returned <= cancelled[-1]['qpc'] <= start['qpc'], 'wait cancellation witness')
+        cancelled.pop()
+    require(len(cancelled) <= 1 and all(held['sequence'] < e['sequence'] < start['sequence'] and
+            held['qpc'] <= e['qpc'] <= entered for e in cancelled), 'wait gate cancellation order')
+    require(status or wake, 'signaled wait without wake state')
+    guards = [name for test, name in (
+        (status & 0x80000000, 'wait_failed'), (wake >= 2, 'release_or_stop'), (flags & 8, 'missing_mdl'),
+        (flags & 16, 'fixture_stopping'), (flags & 32, 'instance_stopping')) if test]
+    require((choice['kind'], choice['status']) == (('pre_complete_selected', 0xc0000120) if guards else
+                                                   ('pre_forward_selected', None)), 'wait decision mismatch')
+    # WaitPre consumes individual poll timeouts. Only its final return is observable.
+    result = {0: 'event_signaled', 0x102: 'deadline_elapsed', 0xc0000120: 'cancelled'}.get(
+        status, 'other_failure' if status & 0x80000000 else 'other_nonfailure')
+    return dict(trace_wait_sequences=[held['sequence'], start['sequence'], finish['sequence'], choice['sequence']],
+                trace_wait_span=[entered, returned], trace_wait_status=status, trace_wait_result=result,
+                trace_cancel_polled=polled, trace_decision_guards=guards,
+                trace_decision_wake=('none', 'resume', 'release_or_exit', 'teardown_or_stop')[wake],
+                trace_pending_to_wait_ticks=entered - held['qpc'], trace_pre_wait_ticks=returned - entered,
+                trace_wait_to_decision_ticks=choice['qpc'] - returned)
+
+
+def annotate_waits(report, version):
+    if version == WAIT_VERSION:
+        report.update(schema='kn.pending_io_trace.v7', trace_wire_version=version)
+        # A lost prefix or sequence exhaustion can cut through a publication.
+        # Keep the raw events but make no duration or decision claim across loss.
+        if not report['missing_sequences'] and not report['loss_flags']:
+            previous = None
+            previous_pending = 0
+            for request in report['requests']:
+                if request['identity_conflicts'] or request['transition_conflicts']:
+                    continue
+                records = [e for e in request['events'] if e['layer'] == 'lower']
+                detail = lower_wait(records)
+                if detail:
+                    request['trace_lower_wait'] = detail
+            # The fixture has one worker. Publication order can differ from admission order.
+            waits = sorted((r['trace_lower_wait']['trace_wait_sequences'][-1], r)
+                           for r in report['requests'] if 'trace_lower_wait' in r)
+            for sequence, request in waits:
+                wait = request['trace_lower_wait']
+                entered = wait['trace_wait_span'][0]
+                require(wait['trace_wait_sequences'][0] > previous_pending, 'fixture wait queue order')
+                previous_pending = wait['trace_wait_sequences'][0]
+                require(previous is None or previous <= entered, 'overlapping fixture worker waits')
+                previous = next(e['qpc'] for e in request['events'] if e['sequence'] == sequence)
+    return report
+
+
 def replay(raw, expected_hash):
     digest, (epoch, frequency, cut, loss, gaps, events, later_rows) = checked_stream(raw, expected_hash)
-    return dict(schema='kn.pending_io_trace.v1', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)), sha256=digest,
+    report = dict(schema='kn.pending_io_trace.v1', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)), sha256=digest,
                 qpc_frequency=frequency, through_sequence=cut, missing_sequences=gaps, loss_flags=loss, loss_reasons=losses(loss),
                 retained_events=len(events), later_rows_in_original_pages=later_rows, requests=describe_requests(events, gaps))
+    return annotate_waits(report, HEADER.unpack_from(raw)[1])
 
 
 def pending_transition(request, views, files):
@@ -289,14 +393,16 @@ def replay_history(sources):
     """Reconcile ordered (original pages, pin) pairs from the same connection."""
     require(2 <= len(sources) <= MAX_FILES, 'expected two to sixteen trace files')
     witnesses, union, observations = {}, {}, {}
+    high_waters = set()
     files = []
     previous_last = previous_loss = 0
     identity = None
     for index, (raw, pin) in enumerate(sources):
-        digest, (epoch, hz, cut, loss, gaps, events, later) = checked_stream(raw, pin, witnesses)
+        digest, (epoch, hz, cut, loss, gaps, events, later) = checked_stream(raw, pin, witnesses, high_waters)
+        version = HEADER.unpack_from(raw)[1]
         if identity is None:
-            identity = epoch, hz
-        require(identity == (epoch, hz), 'capture identity changed across files')
+            identity = epoch, hz, version
+        require(identity == (epoch, hz, version), 'capture identity changed across files')
         require(not files or cut > files[-1]['through_sequence'], 'trace cuts must strictly increase')
         require(cut >= previous_last, 'trace page high-water regressed across files')
         require(HEADER.unpack_from(raw)[-1] & previous_loss == previous_loss, 'loss flags cleared across files')
@@ -328,7 +434,7 @@ def replay_history(sources):
     for request in requests:
         views = observations[request['request']]
         request.update(trace_observations=views, trace_pending_to_outcome=pending_transition(request, views, files))
-    return dict(schema='kn.pending_io_trace.v2', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)),
+    report = dict(schema='kn.pending_io_trace.v2', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)),
                 qpc_frequency=hz, through_sequence=cut, missing_sequences=missing, loss_flags=loss, loss_reasons=losses(loss),
                 trace_files=files, retained_events=len(rows),
                 trace_duplicate_events=sum(f['retained_events'] for f in files) - len(rows),
@@ -336,6 +442,7 @@ def replay_history(sources):
                 trace_missing_events=sum(last - first + 1 for first, last in missing),
                 trace_pending_outcomes=sum(r['trace_pending_to_outcome'] is not None for r in requests),
                 requests=requests)
+    return annotate_waits(report, version)
 
 
 def unique_record(pairs):
@@ -477,7 +584,8 @@ def check_read_batch(batch, drained):
     upper_end = max(e['sequence'] for e in events if e['layer'] == 'upper')
     for request in batch:
         upper = [e for e in request['events'] if e['layer'] == 'upper']
-        lower = [e for e in request['events'] if e['layer'] == 'lower' and e['kind'] != 'cancel_observed']
+        lower = [e for e in request['events'] if e['layer'] == 'lower' and
+                 e['kind'] not in ('cancel_observed', *WAIT_KINDS)]
         require([e['kind'] for e in upper] == ['dispatch_observed', 'pre_forward_selected',
                                              'draining' if drained else 'post_observed', 'retired'],
                 'caller upper stages')
@@ -579,6 +687,10 @@ def time_read(request, binding, reply, control, hz, issue):
                                 trace_api_phase_ticks={k: b - a for k, (a, b) in spans.items()},
                                 trace_pending_phase_ticks={k: overlap(span, pending) for k, span in spans.items()},
                                 trace_probe_inside_pending=inside, trace_disposition_vs_resume=position(pending[1], resume))
+    if 'trace_lower_wait' in request:
+        entry, exit_tick = request['trace_lower_wait']['trace_wait_span']
+        row['trace_latency'].update(trace_wait_entry_vs_resume=position(entry, resume),
+                                    trace_wait_return_vs_resume=position(exit_tick, resume))
     return row
 
 
@@ -917,6 +1029,25 @@ def diagnose_read(report, index, binding, issue, bounds):
             ('resume_returned_before_choice', source(choice), after(resume))],
             'Even strict ordering cannot distinguish a resume wake from timeout or teardown.',
             'Record the wake reason and the instant the lower wait ended.')]
+    if 'trace_lower_wait' in request:
+        detail = request['trace_lower_wait']
+        finish = next(e for e in events if e['kind'] == 'pre_wait_returned')
+        wake = detail['trace_decision_wake']
+        result = detail['trace_wait_result']
+        # The snapshot can have been upgraded after WaitPre returned.
+        # A deadline and a later resume state can coexist.
+        alternatives[0]['trace_next_observation'] = 'Identify the initiator independently of the sampled cancellation state.'
+        alternatives[-1]['trace_next_observation'] = 'Compare the effective wait status and the decision snapshot.'
+        alternatives.extend([
+            explanation('event_return_with_resume_state', [
+                ('event_signaled', source(finish), result == 'event_signaled'),
+                ('resume_state', source(finish), wake == 'resume')],
+                'A notification can already be set at entry. The snapshot reflects the highest wake state by decision.',
+                'Observe the event transition separately to time the signal.'),
+            explanation('effective_wait_deadline', [
+                ('deadline_elapsed', source(finish), result == 'deadline_elapsed')],
+                'An elapsed deadline can be followed by a resume or teardown before publication.',
+                'Compare the recorded return and the subsequent decision guards.')])
     if 'trace_wait_evidence' in report:
         # Test the two slots at the same cut but on their own query intervals.
         at = 2 + slot
@@ -1003,6 +1134,8 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
         report['trace_read_diagnosis'] = diagnose(report, window)
         if 'trace_wait_evidence' not in report:
             report['schema'] = 'kn.pending_io_trace.v5'
+    if report.get('trace_wire_version') == WAIT_VERSION:
+        report['schema'] = 'kn.pending_io_trace.v7'
     return report
 
 

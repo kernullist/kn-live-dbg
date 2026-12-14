@@ -1072,6 +1072,24 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_lower_read_wait_evidence(self):
+        for data in (b"KNIT\x02", b"KNIT" + bytes.fromhex("0200000088020000") + bytes(636)):
+            self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})
+        fields = ("trace_cancel_polled", "trace_decision_flags", "trace_decision_guards",
+                  "trace_decision_wake", "trace_lower_wait", "trace_pending_to_wait_ticks",
+                  "trace_pre_wait_ticks", "trace_wait_entry_vs_resume", "trace_wait_result",
+                  "trace_wait_return_vs_resume", "trace_wait_sample_qpc", "trace_wait_sequences",
+                  "trace_wait_span", "trace_wait_status", "trace_wait_to_decision_ticks",
+                  "trace_wire_version")
+        fragments = [json.dumps(dict(version=2, schema="kn.pending_io_trace.v7"))[:-1]]
+        fragments.extend(json.dumps({key: 0})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --lower-waits for kn.pending_io_trace.v7."))
+
     def test_read_return_evidence(self):
         fields = ("read_resumption", "trace_accounted_ticks", "trace_api_end_qpc",
                   "trace_components", "trace_dispatch_minus_event_ticks", "trace_last_status_layer",

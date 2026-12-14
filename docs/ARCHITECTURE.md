@@ -3451,13 +3451,14 @@ different lifetimes.
 | `dispatch_observed` | The cooperative instance admitted this pre-operation callback. |
 | `pre_pending` or `post_pending` | The fixture retained a worker reference and queued this operation. |
 | `cancel_observed` | Filter Manager reported the held operation's cancellation flag set. |
+| `pre_wait_entered` and `pre_wait_returned` | On v2 a queued lower READ records the bounds of the worker wait, its effective status and the subsequent decision state. |
 | `pre_forward_selected` or `pre_complete_selected` | The fixture selected its pre-operation disposition. A local completion records its NTSTATUS. |
 | `post_observed` | A normal post callback supplied the operation status. A successful READ can also supply a validated byte count. |
 | `draining` | Filter Manager requested completion-context cleanup during detach. The recorder skips the copied I/O status. |
 | `post_resume_selected` or `retired` | The worker selected resumption, or the fixture retired its logical reference. |
 | `context_unavailable` | Admission was recorded and context allocation failed. Later outcome evidence is unavailable at this layer. |
 
-The optional v1 connection context is 16 bytes. A 40-byte read request returns
+The optional v1 and v2 connection contexts are both 16 bytes. A 40-byte read request returns
 a 648-byte page with the capture epoch, QPC frequency, cursor, available range,
 loss flags and up to eight events. Each connection retains the latest 128
 events across control release and re-ARM. Up to 16 rings can exist, counting
@@ -3622,6 +3623,36 @@ there is no targeted call. Both upper retirements must precede or tie
 the start of resume. A schedule conflict withholds the new time comparisons
 for the pair and preserves the underlying observations and API intervals.
 A lower choice after resume is compatible with several wake reasons.
+
+### Lower read wait results
+
+With [wire v2](COMMAND_REFERENCE.md#inspect-the-lower-read-wait), the
+fixture worker samples QPC immediately before and after `WaitPre`, after
+the optional test delay. Only the connection's opt-in bit and the
+existing scalar identifiers travel with the operation. No ring reference
+crosses the wait. Under the existing decision lock the worker looks up
+the owner and publishes the samples together with the disposition. A
+cancellation observed by polling is recorded just before this pair.
+A query can split these events across pages, but its high-water mark
+cannot fall inside the group. Replay checks every such mark across files.
+
+The [event layout](../shared/KnLiveDbgIoTrace.h) remains 72 bytes.
+For kinds 12 and 13, `Qpc` is publication time and the `Bytes` slot holds
+the original QPC sample. The entry has zero status and flags. The return
+carries the effective NTSTATUS. The low two flag bits encode the highest
+wake state at decision time. Values 0 through 3 mean none, resume,
+release or process exit, and teardown or stop. Bits 2 through 5 record
+a polled cancellation, missing MDL, fixture stop and instance stop.
+Replay keeps these fields separate from READ status and transferred bytes.
+
+A deadline expiry (0x102) can still lead to forwarding. The worker
+selects local cancellation for a failing status, a wake state of 2 or 3,
+a missing MDL or either stop flag. The single worker processes queued
+waits in order. A later request can enter after resume and find the event
+already set. A higher wake state can supersede an earlier one between
+return and decision. The samples cannot identify the original signaler
+or separate individual poll iterations. [Validation](VALIDATION.md#lower-read-wait-replay)
+uses controlled records for these cases.
 
 ### Worker observations during pending reads
 

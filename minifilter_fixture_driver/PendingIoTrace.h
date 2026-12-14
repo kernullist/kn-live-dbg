@@ -19,6 +19,16 @@ namespace KnIoTrace
         return {HasStatus, 0};
     }
 
+    template<class Publish>
+    void RecordPreWait(U64 entered, U64 returned, U32 status, U32 wake, bool polled,
+        bool missingMdl, bool stopping, bool instanceStopping, Publish publish)
+    {
+        const U32 flags = wake | (polled ? PolledCancel : 0u) | (missingMdl ? MissingMdl : 0u) |
+            (stopping ? FixtureStopping : 0u) | (instanceStopping ? InstanceStopping : 0u);
+        publish(PreWaitEntered, 0u, 0u, entered);
+        publish(PreWaitReturned, flags, status, returned);
+    }
+
     // All calls in the driver hold the fixture spin lock. The client owns the
     // ring. Operations retain only scalar generation numbers across callbacks.
     struct Ring
@@ -26,6 +36,9 @@ namespace KnIoTrace
         Epoch Capture;
         U64 Frequency, Last, NextRequest, LossFlags;
         Event Events[Capacity];
+        bool WaitDetails;
+
+        U32 WireVersion() const { return WaitDetails ? WaitVersion : Version; }
 
         U64 BeginRequest()
         {
@@ -49,7 +62,7 @@ namespace KnIoTrace
 
         bool Read(const Query& query, Page& page) const
         {
-            if (query.Magic != Magic || query.Version != Version || query.Size != sizeof(Query) ||
+            if (query.Magic != Magic || query.Version != WireVersion() || query.Size != sizeof(Query) ||
                 query.Reserved != 0 || query.After > Last) return false;
             bool same = true, empty = true;
             for (U32 i = 0; i < 4; ++i)
@@ -60,7 +73,7 @@ namespace KnIoTrace
             if (!same && !(empty && query.After == 0)) return false;
             page = {};
             page.Magic = Magic;
-            page.Version = Version;
+            page.Version = WireVersion();
             page.Size = sizeof(Page);
             page.Capture = Capture;
             page.Frequency = Frequency;

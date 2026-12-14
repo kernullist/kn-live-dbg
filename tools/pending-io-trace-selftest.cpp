@@ -32,7 +32,9 @@ namespace
         e.Request = request;
         e.Topology = 7;
         e.Instance = layer == Upper ? 5 : 6;
-        e.Qpc = (ring.Last + 1) * 10;
+        e.Qpc = ring.WaitDetails && ring.Last
+            ? (ring.Events[(ring.Last - 1) % Capacity].Qpc / 10 + 1) * 10
+            : (ring.Last + 1) * 10;
         e.Kind = kind;
         e.Major = 3;
         e.Layer = layer;
@@ -85,6 +87,12 @@ namespace
         q = Discovery();
         q.Version = 2;
         Check(!ring.Read(q, p), "version");
+        ring.WaitDetails = true;
+        Check(ring.Read(q, p) && p.Version == WaitVersion, "wait version");
+        Check(!ring.Read(Discovery(), p), "cannot downgrade a wait connection");
+        q.Version = 3;
+        Check(!ring.Read(q, p), "unknown wait version");
+        ring.WaitDetails = false;
         q = Discovery();
         q.Size -= 1;
         Check(!ring.Read(q, p), "query size");
@@ -125,6 +133,7 @@ namespace
     void WritePages(const Ring& ring)
     {
         Query q = Discovery();
+        q.Version = ring.WireVersion();
         Page page;
         do
         {
@@ -145,9 +154,36 @@ namespace
         return request;
     }
 
-    void EmitCallerCaptures()
+    void WaitSamples(Ring& ring, U64 request, bool cancel)
+    {
+        const auto previous = ring.Events[(ring.Last - 1) % Capacity].Qpc;
+        // The first worker can be waiting before the other admission.
+        // A later worker can find Resume already set.
+        const U64 start = request == 1 ? 50 : request == 3 ? 225 : previous + 1;
+        const U64 end = cancel ? previous - 1 : previous + 5;
+        RecordPreWait(start, end, cancel ? 0xC0000120u : 0u, cancel ? 0u : 1u,
+            cancel, false, false, false, [&](Kind kind, U32 flags, U32 status, U64 sample)
+            {
+                Event event = {};
+                event.Request = request;
+                event.Topology = 7;
+                event.Instance = 6;
+                event.Qpc = previous + 7;
+                event.Bytes = sample;
+                event.Kind = kind;
+                event.Major = ReadMajor;
+                event.Layer = Lower;
+                event.Flags = flags;
+                event.Status = status;
+                event.ReadLength = 4096;
+                ring.Record(event);
+            });
+    }
+
+    void EmitCallerCaptures(bool waits)
     {
         Ring ring = {};
+        ring.WaitDetails = waits;
         ring.Capture = {{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}};
         ring.Frequency = 10000000;
         for (bool drain : {false, true})
@@ -167,9 +203,10 @@ namespace
             for (auto request : {first, second})
             {
                 const bool cancel = !drain && request == first;
+                if (cancel) Mark(ring, request, Lower, CancelObserved);
+                if (waits) WaitSamples(ring, request, cancel);
                 if (cancel)
                 {
-                    Mark(ring, request, Lower, CancelObserved);
                     Mark(ring, request, Lower, PreCompleteSelected, 0xC0000120);
                 }
                 else
@@ -237,8 +274,9 @@ int main(int argc, char** argv)
     CheckBoundaries();
     const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
     const bool callers = argc == 2 && std::strcmp(argv[1], "--callers") == 0;
-    Check(argc == 1 || history || callers, "expected no arguments, --history or --callers");
-    if (callers) EmitCallerCaptures();
+    const bool waits = argc == 2 && std::strcmp(argv[1], "--waits") == 0;
+    Check(argc == 1 || history || callers || waits, "expected no arguments, --history, --callers or --waits");
+    if (callers || waits) EmitCallerCaptures(waits);
     else EmitCapture(history);
     return std::fflush(stdout) == 0 ? 0 : 1;
 }
