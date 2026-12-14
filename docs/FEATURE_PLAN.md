@@ -186,7 +186,10 @@ surviving thread on both sides of cancellation. The
 [same-run Windows test](VALIDATION.md#pipe-reads-and-scheduler-markers)
 matched the pipe samples to the original scheduler ETL using clock
 markers recorded around the launch. This test covers only the pipe
-workload. The filter fixture still needs a separate recording.
+workload. A [paired study](COMMAND_REFERENCE.md#measure-pipe-scheduler-collection-cost)
+compares elapsed time and job resources with scheduler tracing off and
+on. It repeats the same work with both loggers off to measure variation.
+The filter fixture still needs a separate recording and cost study.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original

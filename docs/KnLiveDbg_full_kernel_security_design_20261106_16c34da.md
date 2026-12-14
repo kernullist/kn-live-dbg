@@ -1086,7 +1086,7 @@ P13의 [첫 신호 기록](COMMAND_REFERENCE.md#inspect-the-first-read-notificat
 
 [스케줄러 기록을 함께 수집](COMMAND_REFERENCE.md#record-the-pipe-control-and-scheduler-together)할 때는 자식 프로세스 실행 전과 종료 후에 각각 8개씩 표식을 남긴다. 원본 ETL에서 같은 실행의 프로세스와 두 스레드를 확인한 뒤, 표식 16개의 시각 범위와 프로세스·스레드 수명에서 얻은 시계 오차 범위가 모두 겹치는 부분만 사용한다. 표식이 빠지거나 범위가 겹치지 않으면 대조 건수를 미확정으로 남긴다.
 
-[Windows 파이프 실측](VALIDATION.md#pipe-reads-and-scheduler-markers)에서는 취소 전후의 표본이 남은 요청의 같은 대기 구간에 속했다. 이 결과는 해당 파이프 시험에 한정된다. 필터 드라이버에서 보류된 요청과 스케줄러 기록의 대조, 스레드를 실제로 깨운 원인과 수집 비용은 별도로 검증해야 한다.
+[Windows 파이프 실측](VALIDATION.md#pipe-reads-and-scheduler-markers)에서는 취소 전후의 표본이 남은 요청의 같은 대기 구간에 속했다. 이 결과는 해당 파이프 시험에 한정된다. 필터 드라이버에서 보류된 요청과 스케줄러 기록의 대조, 스레드를 실제로 깨운 원인은 별도로 검증해야 한다.
 
 현재 main에서는 선택한 두 프로세스의 스레드 사이에서 뮤텍스 소유자, 종료를 기다리는 스레드, 동기 창 메시지 수신자까지 WCT 경로를 재생할 수 있다. 각 단계에 프로세스·스레드 생성 시각, 조회 전후의 핸들 상태, 원본 노드 위치를 기록한다. 같은 회차에서 두 경로가 상대의 대기 중인 스레드에 도달하고 조회 구간이 겹치면 잠재적 순환으로 표시한다. [두 프로세스의 대기 수집과 재생](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
 
@@ -1155,6 +1155,10 @@ Windows Server 2025 최종 실측에서 두 API·두 완료 방식·두 슬롯�
 같은 실행에서 저장한 ETL이 있으면 `--scheduler-witness`로 남긴 작업자 시작 기록과 두 묶음의 원본을 `--pending-reads`로 대조한다. 명령줄 해시와 프로세스·스레드 수명, 두 묶음의 시계 조건을 확인한다. 가능한 모든 시계 차이에서 두 번째 조회 쌍의 각 표본이 해당 스레드의 Waiting 구간 안에 들고 호출 구간이 재실행까지 포함할 때만 연결한다. 하위 계층 대기와 호출이 겹친 시간 중 Waiting과 Ready의 범위를 나누고 동시 Waiting은 한 번만 센다. 계산할 수 없는 구간은 0으로 표시하지 않는다. [사용법](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)과 [검증 범위](VALIDATION.md#pending-reads-and-scheduler-episodes)를 참조한다. 실제 필터와 같은 실행의 ETL을 대조하는 시험과 깨운 원인 확인은 남아 있다.
 
 두 요청의 [반환 시각 비교](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)는 호출자 응답이 도착한 순서와 API 종료 표식의 순서를 구분한다. 같은 계층에서 결과를 관측한 시각 차이와 그 뒤 각 작업자가 API 종료 표식에 도달하기까지 걸린 시간의 차이를 더하면 두 반환 시각의 차이가 된다. 상위 계층이 정리된 경우 하위 결과끼리 비교하고 상위 결과는 미관측으로 남긴다. 두 작업자에게 같은 시계 차이를 적용해 Waiting, Ready, 선택한 구간 밖의 시간으로 나눈다. 가능한 모든 시계 차이에서 한 항목이 나머지보다 클 때만 가장 큰 기여로 판정한다. [검증 기록](VALIDATION.md#read-return-comparison)은 통제된 전환 기록과 실제 작업자 시험을 구분한다.
+
+[파이프 수집 비용 시험](COMMAND_REFERENCE.md#measure-pipe-scheduler-collection-cost)에서는 같은 부팅 환경에서 두 요청의 취소 순서를 바꿔 가며 스케줄러 수집을 켠 실행과 끈 실행을 비교한다. 수집을 모두 끈 대조군도 같은 방식으로 측정한다. 각 쌍의 실행 순서는 번갈아 바꾼다. 두 요청의 공통 경과 시간과 발행 프로세스 수명, 수집 전체 시간, 작업 개체의 CPU 시간·최대 메모리·I/O, ETL 크기를 구분한다.
+
+[실측 결과](VALIDATION.md#paired-pipe-collection-cost)에는 실행 순서별 비교 건수와 중앙값을 확인할 수 있는 재생 절차를 함께 제시한다. 누락된 실행과 중복 원본은 계획한 쌍의 수에 남긴다. 시스템 전체의 추적 비용이나 실제 필터 드라이버의 추가 지연은 이 시험만으로 판단할 수 없다.
 
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
 

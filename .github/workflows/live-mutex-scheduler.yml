@@ -9,6 +9,7 @@ on:
         options:
           - mutex
           - pipe-reads
+          - pipe-cost
           - directory-rename
           - directory-driver
           - directory-terminals
@@ -478,6 +479,13 @@ jobs:
         shell: pwsh
         run: |
           python -I -B tools/test-etl-boot-revision.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/etl-platform-rows.exe" --capture-exe "$env:RUNNER_TEMP/etl-boot-capture.exe" --with-kernel
+          exit $LASTEXITCODE
+
+      - name: Compare paired pipe READ acquisition costs with and without tracing
+        if: inputs.workload == 'pipe-cost'
+        shell: pwsh
+        run: |
+          python -I -B tools/test-live-pipe-cost.py --exe x64/Release/KnLiveDbg.exe --oracle "$env:RUNNER_TEMP/wait-tdh.exe" --typed .build/traceevent-switch-test/bin/TraceEventSwitchTest.exe
           exit $LASTEXITCODE
 
       - name: Compare two pipe READs with same-run scheduler and clock records

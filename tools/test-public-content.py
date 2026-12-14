@@ -1127,13 +1127,18 @@ class PublicContentTests(unittest.TestCase):
                   "trace_pipe_provider", "trace_pipe_enable", "trace_pipe_register",
                   "trace_pipe_unregister", "trace_pipe_launch_bounds", "trace_pipe_marks",
                   "trace_pipe_mark_records", "trace_pipe_mark_bounds", "trace_pipe_writer_pid",
-                  "trace_pipe_writer_tid")
+                  "trace_pipe_writer_tid",
+                  "trace_pipe_cost_pairs", "trace_pipe_cost_qpc", "trace_pipe_cost_sha256",
+                  "trace_pipe_job", "trace_pipe_plan_sha256", "trace_pipe_study_id",
+                  "trace_pipe_study_sha256", "trace_pipe_trials")
         schemas = ("kn.pipe_read_control.v1", "kn.pipe_read_report.v1", "kn.pipe_read_receipt.v1",
                    "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25",
                    "kn.pipe_scheduler.v1", "kn.pipe_scheduler_owner.v1",
                    "kn.pipe_scheduler_started.v1", "kn.pipe_scheduler_cleanup.v1",
                    "kn.pipe_scheduler_receipt.v1", "kn.scheduler_wait_overlap.v26",
-                   "kn.scheduler_wait_receipt.v26")
+                   "kn.scheduler_wait_receipt.v26",
+                   "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
+                   "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
         fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
         for fragment in fragments:

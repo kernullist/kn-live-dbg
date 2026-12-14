@@ -28,3 +28,5 @@ if ($LASTEXITCODE -ne 0) { throw "Pending READ scheduler validation failed: $LAS
 if ($LASTEXITCODE -ne 0) { throw "Pipe READ validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-clock.py')
 if ($LASTEXITCODE -ne 0) { throw "Pipe scheduler clock validation failed: $LASTEXITCODE" }
+& python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-cost.py')
+if ($LASTEXITCODE -ne 0) { throw "Pipe scheduler cost validation failed: $LASTEXITCODE" }

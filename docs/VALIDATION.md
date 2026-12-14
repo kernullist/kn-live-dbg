@@ -10882,6 +10882,73 @@ Repeating the report check matched its digest and kept the partial status.
 The positive scheduler cases used constructed episodes. This run did
 not collect ETW, load a driver, identify a waking IRP or measure overhead.
 
+## Paired pipe collection cost
+
+On 2026-12-14 KST a [Windows Server 2025 job](https://github.com/kernullist/kn-live-dbg/actions/runs/49235107218)
+ran two [four-pair studies](COMMAND_REFERENCE.md#measure-pipe-scheduler-collection-cost).
+All eight planned pairs qualified. In the first study neither controller
+started a logger. In the second study only the candidate collected a
+scheduler trace. Each pair used two new controllers and two new issuer
+processes, with two cancellation rounds per issuer.
+
+The table shows the median of the four signed differences in each study.
+A positive number means the candidate used more. The timings come from
+the original QPC brackets. CPU time, job memory and job I/O are separate
+measurements. ETL size is the logical length of the file on disk.
+
+| Metric | Both off | Tracing on minus off |
+| --- | ---: | ---: |
+| Acquisition (ms) | -5.6642 | +119.76605 |
+| Child lifetime bracket (ms) | -4.80575 | +2.7311 |
+| Outside the child bracket (ms) | +0.92315 | +114.72945 |
+| Both READ rounds (ms) | +1.2728 | -0.2843 |
+| CPU time (ms) | +31.25 | +46.875 |
+| Peak job memory (bytes) | +458,752 | -59,392 |
+| Job bytes read | 0 | +789,568 |
+| Job bytes written | 0 | +68,672 |
+| ETL size (bytes) | 0 | +786,432 |
+
+With tracing on the candidate, the median acquisition difference was
++119.76605 ms when the baseline ran first and +140.18835 ms when the candidate
+ran first. The corresponding READ differences were +1.72405 ms and
+-1.71285 ms. Each order had only two pairs.
+
+All four traced acquisitions took longer. The difference outside the
+child bracket ranged from +90.6832 to +190.688 ms. This includes logger
+setup and teardown, ETL hashing and local bookkeeping. The READ time
+difference changed sign with execution order. These data do not
+establish that tracing slowed the READs. The table takes medians after
+computing each pair's differences, so the medians need not add up.
+
+The [live test](../tools/test-live-pipe-cost.py) independently computed
+all per-pair differences and both order-specific medians from the saved
+records. It verified the original activity markers, lifetimes and
+scheduler records with TDH and TraceEvent. All 24 selected samples in the traced arms matched. All four loggers reported
+zero lost events and file buffers. The final queries returned 4201.
+Both study reports reproduced their original digests before the runner
+removed the private directories.
+
+Treat these numbers as observations on one short pipe workload. Order
+effects, job counter resolution and variation between launches limit
+the comparison. A change in total acquisition time cannot by itself
+explain a change in READ time. The job excludes activity charged to
+other processes, and the study excludes subsequent ETL replay and
+filter driver costs.
+
+In the [local tests](../tools/test-pipe-scheduler-cost.py) the initial
+Windows architecture query sometimes launched a command interpreter
+inside a measured job. Three of eight controllers in one study had
+four total job processes and were excluded. Resolving the architecture
+before creating the job left three processes in each of eight new
+observations. The original population checks remained in force.
+
+Replaying a rehashed unrelated ETL left the clock unconfirmed. Stopping
+after a failed first attempt preserved seven unrun slots and four planned
+pairs with no eligible differences. An independent calculation checked
+680 sets of signed values and missing pairs. The ordinary and MSVC
+AddressSanitizer runs passed 136 tests each. Windows interception
+warnings limited sanitizer coverage.
+
 ## Pipe READs and scheduler markers
 
 On 2026-12-14 KST the [Windows test](../tools/test-live-pipe-scheduler.py)

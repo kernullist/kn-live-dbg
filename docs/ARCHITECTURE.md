@@ -3858,6 +3858,51 @@ marker or empty intersection leaves the wait counts unknown. An episode
 must still cover the sample and fit inside the result call for every
 remaining offset. [Capture and replay](COMMAND_REFERENCE.md#record-the-pipe-control-and-scheduler-together)
 
+### Paired pipe measurements
+
+The [cost controller](../tools/measure-pipe-scheduler-cost.py) saves a
+plan before the first launch. The low bit of its random study ID selects
+the first arm. The order reverses after each pair. The baseline always
+uses the [pipe control](#pipe-read-controls). The candidate adds scheduler
+collection or repeats the baseline in a control study. The plan records
+the reader and interpreter hashes, a digest of the collection scripts,
+a study-specific boot digest, Windows build, Python version and QPC
+frequency. This checks consistency within the study. The files alone
+cannot authenticate the host or exclude unrelated background work.
+
+Each arm starts a fresh controller process and job. The parent checks
+the process generation and brackets the measurement. Architecture
+discovery runs before accounting because it can start a helper. The
+job must start with only the controller and return to one active member
+after the issuer exits. Both arms must have the same total process count,
+allowing for a console host. The [comparison](../tools/pipe_scheduler_cost.py)
+checks the original control in every arm and replays each recorded
+ETL against its clock markers. A clock match qualifies the trace even
+if a thread was Ready during a sample. Requiring six Waiting observations
+would select runs by their scheduling outcome.
+
+| Measure | Interval or scope |
+| --- | --- |
+| `capture_ticks` | Directory creation through local recording and verification, including logger setup, shutdown and ETL hashing when enabled |
+| `issuer_ticks` | Before starting the child through confirmed retirement |
+| `outside_issuer_ticks` | Capture time before and after the child bracket |
+| `reads_ticks` | Sum over the two rounds from first command through the surviving reply, counting overlap once |
+| `cancel_0_ticks`, `cancel_1_ticks` | Cancellation command through receipt of both the acknowledgement and the cancelled READ result |
+| `write_0_ticks`, `write_1_ticks` | Start of the write through receipt of the surviving READ result, indexed by the cancelled slot |
+| `cpu_100ns` and I/O | Job counter differences across the acquisition, including children |
+| `peak_job_bytes` | Job lifetime peak, including preparation inside the job |
+| `etl_bytes` | Original ETL file size, zero for an arm with tracing off |
+
+These figures exclude subsequent scheduler replay. Job counters do not
+account for every system-wide tracing cost. The READ spans include
+controller communication and sampling. Only the two disjoint capture
+components add up to the whole capture. A failed attempt stops acquisition.
+Unrun slots stay in the denominator. Repeated controller or issuer
+generations, command hashes, control digests, log owners or ETLs
+disqualify all affected pairs. Each eligible pair contributes one signed
+difference per metric to the overall and order-specific medians.
+[Usage](COMMAND_REFERENCE.md#measure-pipe-scheduler-collection-cost)
+
 ### Scheduler evidence for pending reads
 
 The [fixture controller](../tools/run-pending-io-trace-e2e.py) can add

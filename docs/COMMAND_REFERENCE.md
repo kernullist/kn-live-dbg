@@ -5310,6 +5310,63 @@ cannot be verified, all three counts remain null. Omit `--pipe-clock`
 for the v25 comparison using only the launch bounds.
 [Windows results](VALIDATION.md#pipe-reads-and-scheduler-markers)
 
+### Measure pipe scheduler collection cost
+
+Use [the cost tool](../tools/measure-pipe-scheduler-cost.py) on Windows
+x64 with Python 3.11 or later. Set `$private` to an existing private
+directory on a fixed local drive. Start without elevation to measure
+the variation between two runs with tracing off. Each pair runs two new
+controllers. Each controller runs both cancellation orders.
+
+```powershell
+$folder = Join-Path $private ('control-' + [guid]::NewGuid().ToString('N'))
+$json = python -I -B tools/measure-pipe-scheduler-cost.py --capture $folder --pairs 4 --control
+if ($LASTEXITCODE -gt 1) { throw 'Pipe control failed' }
+$result = $json | ConvertFrom-Json
+$result.overall
+python -I -B tools/measure-pipe-scheduler-cost.py --replay $folder $result.trace_pipe_study_sha256 --check-report $result.trace_pipe_cost_sha256
+```
+
+To compare tracing off and on, use an elevated shell on an isolated test
+host. Set `$reader` to the x64 reader and `$readerPin` to its saved SHA-256.
+The [system logger](#record-the-pipe-control-and-scheduler-together)
+can record activity from other processes. One ETL per candidate can take
+up to 64 MiB. Keep the directory and all output private. Use a console
+or pipe for stdout and stderr.
+
+```powershell
+$folder = Join-Path $private ('cost-' + [guid]::NewGuid().ToString('N'))
+$tool = @('-I', '-B', 'tools/measure-pipe-scheduler-cost.py', '--exe', $reader, '--exe-sha256', $readerPin)
+$json = python @tool --capture $folder --pairs 4
+if ($LASTEXITCODE -gt 1) { throw 'Pipe cost capture failed' }
+$result = $json | ConvertFrom-Json
+$result.overall
+$check = python @tool --replay $folder $result.trace_pipe_study_sha256 --check-report $result.trace_pipe_cost_sha256 --details
+if ($LASTEXITCODE -gt 1) { throw 'Pipe cost replay failed' }
+$checked = $check | ConvertFrom-Json
+$checked.matched
+$checked.report.by_first
+```
+
+Save the original receipt separately. Replay uses the plan, study and
+numbered directories and needs no elevation. A study accepts 2, 4, 6 or
+8 pairs and defaults to 4. A new study chooses the first arm at random
+and alternates the order across pairs. See
+[how the measurements are paired](ARCHITECTURE.md#paired-pipe-measurements).
+
+For each metric, divide `median_twice` by two to get the median of
+candidate minus baseline. Divide tick values by `trace_control_hz` for
+seconds. A positive value means the candidate used more. Check
+`compared` against `planned` and inspect `report.trace_pipe_cost_pairs`
+for gaps. No eligible pairs gives a null comparison. Exit 0 means all
+pairs qualified and any requested digest matched. Exit 1 covers a partial
+study or a report mismatch. Exit 2 indicates invalid input or an error.
+
+If an attempt fails, inspect its numbered directory before repeating the
+study. For an interrupted logger, use the [recovery command](#record-the-pipe-control-and-scheduler-together)
+on that subdirectory with the original owner digest. Preserve the other
+directories. [Windows measurements](VALIDATION.md#paired-pipe-collection-cost)
+
 ### Compare pending reads with a saved scheduler trace
 
 Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)

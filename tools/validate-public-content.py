@@ -316,6 +316,9 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_pipe_unregister", "trace_pipe_launch_bounds", "trace_pipe_marks",
                         "trace_pipe_mark_records", "trace_pipe_mark_bounds", "trace_pipe_writer_pid",
                         "trace_pipe_writer_tid",
+                        "trace_pipe_cost_pairs", "trace_pipe_cost_qpc", "trace_pipe_cost_sha256",
+                        "trace_pipe_job", "trace_pipe_plan_sha256", "trace_pipe_study_id",
+                        "trace_pipe_study_sha256", "trace_pipe_trials",
                         "pending_read_stacks", "trace_stack_batch", "trace_stack_frames",
                         "trace_read_stack_queries", "trace_read_stacks",
                         "pending_read_graphs", "trace_chain_edges", "trace_chain_qpc",
@@ -345,7 +348,9 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pipe_scheduler.v1", "kn.pipe_scheduler_owner.v1",
                          "kn.pipe_scheduler_started.v1", "kn.pipe_scheduler_cleanup.v1",
                          "kn.pipe_scheduler_receipt.v1", "kn.scheduler_wait_overlap.v26",
-                         "kn.scheduler_wait_receipt.v26")
+                         "kn.scheduler_wait_receipt.v26",
+                         "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
+                         "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, PENDING_TRACE_SCHEMAS)) + r')"'
