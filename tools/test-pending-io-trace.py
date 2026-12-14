@@ -44,6 +44,10 @@ def decode(raw):
     return T['replay'](raw, digest(raw))
 
 
+def history(*streams):
+    return T['replay_history']([(raw, digest(raw)) for raw in streams])
+
+
 def stages(kinds, **kwargs):
     return page(0, len(kinds), [row(i, kind, **kwargs) for i, kind in enumerate(kinds, 1)])
 
@@ -248,6 +252,188 @@ class Trace(unittest.TestCase):
                       patch.object(sys, 'argv', [str(REPLAY), 'pages', '--sha256', digest(self.native)])):
                     self.assertEqual(T['main'](), 2)
             self.assertEqual((second / 'pages').read_bytes(), self.native)
+
+    def test_native_history_and_omitted_middle(self):
+        data = subprocess.check_output([EXE, '--history'], timeout=30)
+        self.assertEqual(len(data), 19 * 648)
+        streams = [data[:648], data[648:3 * 648], data[3 * 648:]]
+        latest = decode(streams[-1])
+        self.assertEqual(latest['missing_sequences'], [[1, 10]])
+        self.assertEqual([r['observation'] for r in latest['requests'][:2]], ['observation_gap'] * 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            paths = [folder / f'cut {i}.kniotrace' for i in range(3)]
+            for path, raw in zip(paths, streams):
+                path.write_bytes(raw)
+            earlier = ['--earlier', paths[0], digest(streams[0])]
+            middle = ['--earlier', paths[1], digest(streams[1]).upper()]
+            command = [sys.executable, '-I', '-B', REPLAY, paths[2], '--sha256', digest(streams[2])]
+            report = json.loads(subprocess.check_output(command + earlier + middle, timeout=30))
+            self.assertEqual(report, history(*streams))
+            partial = json.loads(subprocess.check_output(command + earlier, timeout=30))
+            self.assertEqual(partial['missing_sequences'], [[9, 10]])
+            self.assertEqual(partial['trace_missing_events'], 2)
+            self.assertEqual(partial['trace_pending_outcomes'], 0)
+            for request in partial['requests'][:2]:
+                self.assertEqual(request['observation'], 'observation_gap')
+                self.assertIsNone(request['upper_status'])
+                self.assertIsNone(request['layers']['lower']['pre_pending_qpc_ticks'])
+            for args in (middle + earlier, earlier + earlier, earlier + ['--sha256', digest(streams[2])],
+                         earlier[:-1] + ['0' * 64], earlier + middle[:-1] + ['not-a-pin'], earlier * 16):
+                failed = subprocess.run(command + args, capture_output=True, timeout=30)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertFalse(failed.stdout)
+                self.assertNotIn(b'Traceback', failed.stderr)
+            self.assertEqual([path.read_bytes() for path in paths], streams)
+
+        self.assertEqual(report['schema'], 'kn.pending_io_trace.v2')
+        self.assertEqual([f['sha256'] for f in report['trace_files']], list(map(digest, streams)))
+        self.assertEqual([f['through_sequence'] for f in report['trace_files']], [8, 13, 138])
+        self.assertEqual([f['retained_events'] for f in report['trace_files']], [8, 13, 128])
+        self.assertEqual(report['trace_files'][-1]['missing_sequences'], [[1, 10]])
+        self.assertEqual(report['missing_sequences'], [])
+        self.assertEqual((report['retained_events'], report['trace_duplicate_events'],
+                          report['trace_earlier_only_events'], report['trace_pending_outcomes']), (138, 11, 10, 2))
+        self.assertEqual(len(report['requests']), 42)
+        one, two, *others = report['requests']
+        self.assertEqual((one['upper_status'], two['upper_status']), (0xc0000120, 0))
+        self.assertTrue(all(r['upper_status'] == 0xc000009a for r in others))
+        self.assertEqual([view['trace_file_observation'] for view in two['trace_observations']],
+                         ['unknown_outcome', 'upper_fixture_outcome_observed', 'observation_gap'])
+        self.assertEqual(one['layers']['lower']['pre_pending_qpc_ticks'], 110)
+        self.assertEqual(two['layers']['lower']['pre_pending_qpc_ticks'], 10)
+        for request, outcome, retired in ((one, 16, 18), (two, 12, 13)):
+            self.assertEqual(request['trace_pending_to_outcome'],
+                             dict(trace_pending_file=0, trace_pending_layers=['lower'],
+                                  trace_upper_outcome_sequence=outcome, trace_retirement_sequence=retired))
+        # Resolve every occurrence against independently unpacked, unmodified
+        # MSVC pages, including both copies of all overlapping sequences.
+        expected, seen = {}, {}
+        for i, stream in enumerate(streams):
+            for pos in range(0, len(stream), 648):
+                for j in range(HEAD.unpack_from(stream, pos)[3]):
+                    offset = pos + HEAD.size + j * ROW.size
+                    raw = ROW.unpack_from(stream, offset)
+                    expected[i, offset] = raw[:2]
+        for request in report['requests']:
+            for event in request['events']:
+                self.assertNotIn('source_offset', event)
+                for origin in event['trace_origins']:
+                    key = origin['trace_file_index'], origin['source_offset']
+                    self.assertNotIn(key, seen)
+                    seen[key] = event['sequence'], request['request']
+        self.assertEqual(seen, expected)
+
+    def test_all_inverted_generations_lose_their_results(self):
+        groups = [(r, k) for r in (3, 4, 2, 5) for k in (1, 4, 9)]
+        rows = [row(i, kind, request=r) for i, (r, kind) in enumerate(groups, 1)]
+        end = page(0, 12, rows[:8]) + page(8, 12, rows[8:])
+        for report in (decode(end), history(page(0, 6, rows[:6]), end)):
+            self.assertEqual([r['request'] for r in report['requests']], [3, 4, 2, 5])
+            for request in report['requests'][:3]:
+                self.assertEqual(request['identity_conflicts'], ['generation_order'])
+                self.assertIsNone(request['upper_status'])
+            self.assertEqual(report['requests'][3]['upper_status'], 0)
+
+    def test_history_identity_and_tails(self):
+        first = page(0, 1, [row(1)])
+        pair = [row(1), row(2, 2)]
+        for other in (page(0, 2, pair, epoch=EPOCH[::-1]), page(0, 2, pair, hz=1),
+                      page(0, 2, [row(1, qpc=0), row(2, 2)]), first, first[:-1]):
+            with self.assertRaises(ValueError):
+                history(first, other)
+        with self.assertRaisesRegex(ValueError, 'loss flags cleared'):
+            history(page(0, 1, [row(1)], loss=4), page(0, 2, pair))
+        self.assertEqual(history(first, page(0, 2, pair, loss=4))['loss_reasons'], ['instance_exhausted'])
+        many = [row(i, request=i) for i in range(1, 16)]
+        early = page(0, 9, many[:8]) + page(8, 15, many[8:])
+        final = page(0, 15, many[:8]) + page(8, 15, many[8:])
+        result = history(early, final)
+        self.assertEqual(result['trace_files'][0]['later_rows_in_original_pages'], 6)
+        self.assertEqual(result['trace_duplicate_events'], 9)
+        self.assertEqual([v['trace_file_index'] for v in result['requests'][9]['events'][0]['trace_origins']], [1])
+        # A later row in the first stream can disprove consistency without
+        # becoming a second observation at its earlier cut.
+        with self.assertRaisesRegex(ValueError, 'conflicting event bytes'):
+            history(early, final[:-144] + row(15, request=15, qpc=42) + bytes(72))
+        with self.assertRaisesRegex(ValueError, 'high-water regressed'):
+            history(early, page(0, 10, many[:8]) + page(8, 10, many[8:10]))
+
+    def test_history_does_not_infer_terminal_events(self):
+        for stages_after in ([1, 2, 11], [1, 2, 3, 8, 9], [1, 2, 3, 5], [1, 2, 3, 5, 9, 1]):
+            result = history(stages([1, 2]), stages(stages_after))
+            self.assertIsNone(result['requests'][0]['upper_status'])
+            self.assertEqual(result['trace_pending_outcomes'], 0)
+        post = [1, 3, 5, 6]
+        result = history(stages(post), stages(post + [7, 9]))
+        self.assertEqual(result['requests'][0]['upper_status'], 0)
+        self.assertEqual(result['trace_pending_outcomes'], 0)
+        before = stages([1, 2])
+        backwards = page(0, 4, [row(1), row(2, 2), row(3, 4, qpc=1), row(4, 9)])
+        request, = history(before, backwards)['requests']
+        self.assertIsNone(request['layers']['upper']['pre_pending_qpc_ticks'])
+        self.assertEqual(request['upper_status'], 0)
+
+    def test_history_limits_use_sequence_ranges(self):
+        maximum = (1 << 64) - 1
+        late = b''
+        for block in range(16):
+            start = maximum - 127 + block * 8
+            events = [row(i, request=i, qpc=0) for i in range(start, start + 8)]
+            late += page(start - 1 if block else 0, maximum, events)
+        history_inputs = [page(0, 0, [])] + [
+            page(0, n, [row(i, request=i) for i in range(1, min(9, n + 1))]) +
+            (page(8, n, [row(i, request=i) for i in range(9, n + 1)]) if n > 8 else b'')
+            for n in range(1, 16)]
+        report = history(*history_inputs[:15], late)
+        self.assertEqual(report['missing_sequences'], [[15, maximum - 128]])
+        self.assertEqual(report['trace_missing_events'], maximum - 142)
+        self.assertEqual(report['retained_events'], 142)
+        with self.assertRaises(ValueError):
+            history(*history_inputs, late)
+
+    def test_history_cli_preserves_all_originals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            first, final = folder / 'first', folder / 'last'
+            before, after = stages([1, 2]), stages([1, 2, 4, 9])
+            first.write_bytes(before)
+            final.write_bytes(after)
+            link = folder / 'linked report'
+            os.link(first, link)
+            args = [str(final), '--sha256', digest(after), '--earlier', str(first), digest(before)]
+            for suffix in ([], ['--help'], ['--bad']):
+                for channel in ('stdout', 'stderr'):
+                    with link.open('ab') as sink:
+                        streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        streams[channel] = sink
+                        result = subprocess.run([sys.executable, '-I', '-B', REPLAY, *args, *suffix],
+                                                timeout=10, **streams)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertFalse(result.stdout or result.stderr)
+            self.assertEqual(first.read_bytes(), before)
+            self.assertEqual(final.read_bytes(), after)
+            replay_history = T['replay_history']
+
+            def replace_earlier(inputs):
+                report = replay_history(inputs)
+                # Substitute an equal-content path when the OS permits it.
+                # Windows can deny the rename while the input is open.
+                try:
+                    first.rename(folder / 'prior')
+                    first.write_bytes(before)
+                except PermissionError:
+                    first.write_bytes(before[:-1])
+                return report
+
+            buf, err = io.StringIO(), io.StringIO()
+            with (patch.object(sys, 'argv', [str(REPLAY), *args]), patch.object(sys, 'stdout', buf),
+                  patch.object(sys, 'stderr', err), patch.dict(T['main'].__globals__, replay_history=replace_earlier)):
+                self.assertEqual(T['main'](), 1)
+            self.assertFalse(buf.getvalue())
+            self.assertIn('trace input changed', err.getvalue())
+            self.assertEqual(final.read_bytes(), after)
 
     def test_explicit_status_and_retirement(self):
         for kinds in ([1, 2], [1, 2, 11], [1, 3, 5], [1, 3, 8, 9], [1, 2, 4], [1, 3, 5, 6, 11]):

@@ -1072,6 +1072,22 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_private_pending_io_history(self):
+        fields = ("trace_duplicate_events", "trace_earlier_only_events", "trace_file_index",
+                  "trace_file_observation", "trace_file_upper_status", "trace_files", "trace_layer_stages",
+                  "trace_missing_events", "trace_observations", "trace_origins", "trace_pending_file",
+                  "trace_pending_layers", "trace_pending_outcomes", "trace_pending_to_outcome",
+                  "trace_retirement_sequence", "trace_upper_outcome_sequence")
+        schema = "kn.pending_io_trace.v2"
+        fragments = [json.dumps(dict(items=[], schema=schema)), "log\n" + json.dumps(dict(schema=schema))[:-1]]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for text in fragments:
+            for codec in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                with self.subTest(text=text, codec=codec):
+                    self.assertIn("private-evidence-bundle",
+                                  {r["rule"] for r in AUDIT.inspect("renamed.txt", text.encode(codec))})
+        self.assertFalse(AUDIT.inspect("reference.md", ("Replay returns " + schema + " with " + fields[0]).encode()))
+
     def test_private_symbol_index(self):
         for name in ("symbols.KNSYMIDX", "symbols.knsymidx.pending-1"):
             self.assertTrue(AUDIT.inspect(name, b"empty"))

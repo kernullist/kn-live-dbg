@@ -10746,6 +10746,34 @@ diagnoses byte for byte. All 25 publication tests passed, including
 detached termination edges, directed relations and diagnosis facts.
 [Traverse thread termination waits](ARCHITECTURE.md#windows-thread-termination-waits)
 
+## Replaying successive kernel I/O traces
+
+On 2026-12-14, the Windows user-mode self-test used the fixture's ring
+implementation to write three snapshots with cuts at 8, 13 and 138. Two
+READ requests were pending at the first cut. The second request retired
+before the first. Forty further requests forced the ring to overwrite its
+first ten events. This test used synthetic events and loaded no driver.
+
+| Saved inputs | Unique events | Missing sequences | Pending requests with later fixture outcomes |
+| --- | ---: | --- | ---: |
+| Last only | 128 | 1 through 10 | Both outcomes unknown |
+| First and last | 136 | 9 and 10 | 0 |
+| All three | 138 | None | 2 |
+
+The three-file replay counted 11 duplicate occurrences. Tests resolved all
+149 source offsets against the original pages. The second request recorded
+success at sequence 12 and retired at 13. The first recorded cancellation
+status at 16 and retired at 18. Omitting the middle file withheld both upper
+statuses and pending times. The experiment establishes the fixture's own
+observations within a connection. It provides no caller completion evidence.
+
+The replay suite also checked mismatched hashes and epochs, conflicting
+event bytes beyond an earlier cut, regressing counters, cleared loss flags,
+hard-linked output and a changed input. A range near the maximum 64-bit
+sequence stayed sparse. With upper admissions 3, 4, 2, 5, the earlier reader
+incorrectly accepted generation 3. Both replay modes now withhold results
+for 3, 4 and 2 while preserving 5. [Replay procedure](COMMAND_REFERENCE.md#replay-successive-kernel-io-traces)
+
 ## Cooperative kernel I/O trace, 2026-11-22
 
 The x64 Release solution and Debug minifilter fixture built with WDK

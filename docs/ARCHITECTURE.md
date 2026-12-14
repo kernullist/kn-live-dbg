@@ -3482,6 +3482,24 @@ the lower layer has a result. Host and boot provenance, IRP allocation
 history, user completion and joins to other providers require independent
 evidence. [Capture and replay the fixture](COMMAND_REFERENCE.md#capture-a-cooperative-kernel-io-trace)
 
+[Replay across successive files](COMMAND_REFERENCE.md#replay-successive-kernel-io-traces)
+compares up to 16 separately pinned streams from one connection. The first
+page of each file fixes its assessment cut. Cuts must advance, and no new
+cut may precede the previous file's last reply high-water mark. The capture
+UUID and QPC frequency must match. Loss flags accumulate. Every copy of a
+sequence must agree byte for byte, even in later rows that cannot contribute
+to the file's assessment.
+
+Replay orders the eligible events by sequence and records each contributing
+file and offset. Gaps between them remain explicit ranges. The combined
+history can recover events overwritten in the last file while retaining the
+original gaps and decisions for each file. Any generation that participates
+in an inversion of upper admissions loses its result and timing, including
+when several earlier admissions exceed a later generation. A transition
+from pending requires a pending layer at a cut with unknown outcome, an
+upper status observed strictly after that cut and retirement of every
+observed layer in a consistent history.
+
 The replay CLI compares the file identities of its input and redirected
 output streams. It checks again on the opened input handle and holds that
 handle while emitting the report. Help and usage also check their operands

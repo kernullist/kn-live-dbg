@@ -122,7 +122,20 @@ namespace
         Check(ring.Read(q, p) && p.Count == 0, "terminal cursor");
     }
 
-    void EmitCapture()
+    void WritePages(const Ring& ring)
+    {
+        Query q = Discovery();
+        Page page;
+        do
+        {
+            Check(ring.Read(q, page), "sample read");
+            Check(std::fwrite(&page, sizeof(page), 1, stdout) == 1, "sample write");
+            q.Capture = page.Capture;
+            q.After = page.Events[page.Count - 1].Sequence;
+        } while (q.After < ring.Last);
+    }
+
+    void EmitCapture(bool history)
     {
         Ring ring = {};
         ring.Capture = {{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}};
@@ -135,34 +148,42 @@ namespace
             Mark(ring, request, Lower, DispatchObserved);
             Mark(ring, request, Lower, PrePending);
         }
+        if (history) WritePages(ring);
         Mark(ring, second, Lower, PreForwardSelected);
         Mark(ring, second, Lower, PostObserved);
         Mark(ring, second, Lower, Retired);
         Mark(ring, second, Upper, PostObserved);
         Mark(ring, second, Upper, Retired);
+        if (history) WritePages(ring);
         Mark(ring, first, Lower, CancelObserved);
         Mark(ring, first, Lower, PreCompleteSelected, 0xC0000120);
         // FltCompletePendedPreOperation may deliver the upper post before it returns.
         Mark(ring, first, Upper, PostObserved, 0xC0000120);
         Mark(ring, first, Upper, Retired);
         Mark(ring, first, Lower, Retired);
-        Query q = Discovery();
-        Page page;
-        do
+        if (history)
         {
-            Check(ring.Read(q, page), "sample read");
-            Check(std::fwrite(&page, sizeof(page), 1, stdout) == 1, "sample write");
-            q.Capture = page.Capture;
-            q.After = page.Events[page.Count - 1].Sequence;
-        } while (q.After < ring.Last);
+            // Force the last snapshot to start at 11. Only the middle
+            // snapshot can supply sequences 9 and 10 for request two.
+            for (U32 i = 0; i < 40; ++i)
+            {
+                const auto request = ring.BeginRequest();
+                Mark(ring, request, Upper, DispatchObserved);
+                Mark(ring, request, Upper, PreCompleteSelected, 0xC000009A);
+                Mark(ring, request, Upper, Retired);
+            }
+        }
+        WritePages(ring);
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     Check(_setmode(_fileno(stdout), _O_BINARY) != -1, "binary stdout");
     CheckPostTransfer();
     CheckBoundaries();
-    EmitCapture();
+    const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
+    Check(argc == 1 || history, "expected no arguments or --history");
+    EmitCapture(history);
     return std::fflush(stdout) == 0 ? 0 : 1;
 }

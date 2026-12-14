@@ -1,5 +1,6 @@
 """Decode retained pages from one opted-in cooperative pending-I/O connection."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ HEADER = struct.Struct('<4I16s5Q')
 EVENT = struct.Struct('<6Q6I')
 PAGE_BYTES = HEADER.size + PAGE_ROWS * EVENT.size
 MAX_PAGES = CAPACITY // PAGE_ROWS
+MAX_FILES = 16
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
          'context_unavailable', 'cancel_observed')
@@ -91,7 +93,7 @@ def capture_pages(read):
     raise ValueError('fixed capture cut was unreachable')
 
 
-def read_stream(raw):
+def read_stream(raw, witnesses=None):
     require(0 < len(raw) <= MAX_PAGES * PAGE_BYTES and len(raw) % PAGE_BYTES == 0, 'capture length')
     epoch, frequency, cut, previous_last, cursor, loss = None, 0, 0, 0, 0, 0
     events, gaps, later_rows = [], [], 0
@@ -107,8 +109,15 @@ def read_stream(raw):
         if page['first'] > cursor + 1:
             gaps.append([cursor + 1, min(cut, page['first'] - 1)])
         for index, event in enumerate(page['events']):
+            position = offset + HEADER.size + index * EVENT.size
+            if witnesses is not None:
+                # Later rows can contradict another file, but only events at
+                # or below this file's own cut are evidence for the history.
+                original = raw[position:position + EVENT.size]
+                require(witnesses.setdefault(event['sequence'], original) == original,
+                        'conflicting event bytes at the same sequence')
             if event['sequence'] <= cut:
-                event['source_offset'] = offset + HEADER.size + index * EVENT.size
+                event['source_offset'] = position
                 events.append(event)
             else:
                 later_rows += 1
@@ -208,42 +217,130 @@ def describe_request(rows, gaps, source_conflicts):
                 events=rows)
 
 
-def replay(raw, expected_hash):
+def checked_stream(raw, expected_hash, witnesses=None):
     digest = hashlib.sha256(raw).hexdigest()
     require(isinstance(expected_hash, str) and re.fullmatch('[0-9a-fA-F]{64}', expected_hash) and
             expected_hash.lower() == digest, 'capture SHA-256 mismatch')
-    epoch, frequency, cut, loss, gaps, events, later_rows = read_stream(raw)
+    return digest, read_stream(raw, witnesses)
+
+
+def describe_requests(events, gaps):
     requests, roles, conflicts = {}, {}, {}
-    high_generation = 0
+    admissions = []
     for event in events:
         request = event['request']
         requests.setdefault(request, []).append(event)
         roles.setdefault(event['instance'], set()).add(event['layer'])
         if event['kind'] == 'dispatch_observed' and event['layer'] == 'upper':
-            if request < high_generation:
-                for generation in (request, high_generation):
-                    conflicts.setdefault(generation, set()).add('generation_order')
-            high_generation = max(high_generation, request)
+            admissions.append(request)
+
+    # An inversion disputes both ends. A running maximum alone misses
+    # generation 3 in the sequence 3, 4, 2. Check both directions.
+    high = 0
+    for request in admissions:
+        if request < high:
+            conflicts.setdefault(request, set()).add('generation_order')
+        high = max(high, request)
+    low = 1 << 64
+    for request in reversed(admissions):
+        if request > low:
+            conflicts.setdefault(request, set()).add('generation_order')
+        low = min(low, request)
     for request, rows in requests.items():
         if any(len(roles[e['instance']]) != 1 for e in rows):
             conflicts.setdefault(request, set()).add('instance_role_changed')
-    exhausted = [name for bit, name in ((1, 'sequence_exhausted'), (2, 'generation_exhausted'),
-                                       (4, 'instance_exhausted')) if loss & bit]
+    return [describe_request(rows, gaps, conflicts.get(request, ())) for request, rows in requests.items()]
+
+
+def losses(loss):
+    return [name for bit, name in ((1, 'sequence_exhausted'), (2, 'generation_exhausted'),
+                                   (4, 'instance_exhausted')) if loss & bit]
+
+
+def replay(raw, expected_hash):
+    digest, (epoch, frequency, cut, loss, gaps, events, later_rows) = checked_stream(raw, expected_hash)
     return dict(schema='kn.pending_io_trace.v1', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)), sha256=digest,
-                qpc_frequency=frequency, through_sequence=cut, missing_sequences=gaps, loss_flags=loss, loss_reasons=exhausted,
-                retained_events=len(events), later_rows_in_original_pages=later_rows, requests=[describe_request(rows, gaps, conflicts.get(request, ()))
-                for request, rows in requests.items()])
+                qpc_frequency=frequency, through_sequence=cut, missing_sequences=gaps, loss_flags=loss, loss_reasons=losses(loss),
+                retained_events=len(events), later_rows_in_original_pages=later_rows, requests=describe_requests(events, gaps))
 
 
-def outputs_safe(operands, opened=None):
+def pending_transition(request, views, files):
+    # A pending worker and a later fixture status are separate observations.
+    # A post worker can already have an upper status at the earlier cut.
+    if request['observation'] != 'upper_fixture_outcome_observed':
+        return None
+    outcome = request['layers']['upper']['outcome_sequence']
+    for view in views:
+        index = view['trace_file_index']
+        if (view['trace_file_observation'] == 'unknown_outcome' and view['trace_pending_layers'] and
+                files[index]['through_sequence'] < outcome):
+            return dict(trace_pending_file=index, trace_pending_layers=view['trace_pending_layers'],
+                        trace_upper_outcome_sequence=outcome, trace_retirement_sequence=request['events'][-1]['sequence'])
+    return None
+
+
+def replay_history(sources):
+    """Reconcile ordered (original pages, pin) pairs from the same connection."""
+    require(2 <= len(sources) <= MAX_FILES, 'expected two to sixteen trace files')
+    witnesses, union, observations = {}, {}, {}
+    files = []
+    previous_last = previous_loss = 0
+    identity = None
+    for index, (raw, pin) in enumerate(sources):
+        digest, (epoch, hz, cut, loss, gaps, events, later) = checked_stream(raw, pin, witnesses)
+        if identity is None:
+            identity = epoch, hz
+        require(identity == (epoch, hz), 'capture identity changed across files')
+        require(not files or cut > files[-1]['through_sequence'], 'trace cuts must strictly increase')
+        require(cut >= previous_last, 'trace page high-water regressed across files')
+        require(HEADER.unpack_from(raw)[-1] & previous_loss == previous_loss, 'loss flags cleared across files')
+        previous_last = HEADER.unpack_from(raw, len(raw) - PAGE_BYTES)[-2]
+        previous_loss = loss
+        files.append(dict(trace_file_index=index, sha256=digest, through_sequence=cut, missing_sequences=gaps,
+                          loss_flags=loss, retained_events=len(events), later_rows_in_original_pages=later))
+        for request in describe_requests(events, gaps):
+            stages = {k: v['last_stage'] for k, v in request['layers'].items()}
+            pending = [k for k, stage in stages.items() if stage in ('pre_pending', 'post_pending')]
+            observations.setdefault(request['request'], []).append(dict(
+                trace_file_index=index, trace_file_observation=request['observation'],
+                trace_file_upper_status=request['upper_status'], trace_layer_stages=stages, trace_pending_layers=pending))
+        for event in events:
+            offset = event.pop('source_offset')
+            row = union.setdefault(event['sequence'], event)
+            row.setdefault('trace_origins', []).append(dict(trace_file_index=index, source_offset=offset))
+
+    # Never enumerate a missing interval. Sequence numbers can reach UINT64_MAX.
+    rows, missing, cursor = [], [], 0
+    for sequence, event in sorted(union.items()):
+        if sequence > cursor + 1:
+            missing.append([cursor + 1, sequence - 1])
+        rows.append(event)
+        cursor = sequence
+    if cursor < cut:
+        missing.append([cursor + 1, cut])
+    requests = describe_requests(rows, missing)
+    for request in requests:
+        views = observations[request['request']]
+        request.update(trace_observations=views, trace_pending_to_outcome=pending_transition(request, views, files))
+    return dict(schema='kn.pending_io_trace.v2', provider=SOURCE, capture_epoch=str(uuid.UUID(bytes_le=epoch)),
+                qpc_frequency=hz, through_sequence=cut, missing_sequences=missing, loss_flags=loss, loss_reasons=losses(loss),
+                trace_files=files, retained_events=len(rows),
+                trace_duplicate_events=sum(f['retained_events'] for f in files) - len(rows),
+                trace_earlier_only_events=len(rows) - files[-1]['retained_events'],
+                trace_missing_events=sum(last - first + 1 for first, last in missing),
+                trace_pending_outcomes=sum(r['trace_pending_to_outcome'] is not None for r in requests),
+                requests=requests)
+
+
+def outputs_safe(operands, opened=()):
     try:
         sinks = [os.fstat(stream.fileno()) for stream in (sys.stdout, sys.stderr)
                  if stream is not None and type(stream) is not io.StringIO]
         regular = [sink for sink in sinks if stat.S_ISREG(sink.st_mode)]
         if not regular:
             return True
-        if opened is not None:
-            current = os.fstat(opened.fileno())
+        for stream in opened:
+            current = os.fstat(stream.fileno())
             if any(os.path.samestat(current, sink) for sink in regular):
                 return False
         for operand in operands:
@@ -287,28 +384,43 @@ class ReplayArguments(argparse.ArgumentParser):
 def main():
     parser = ReplayArguments(description=__doc__)
     parser.add_argument('pages', type=Path)
-    parser.add_argument('--sha256', required=True)
+    parser.add_argument('--sha256', required=True, action='append', help='SHA-256 of the final page stream')
+    parser.add_argument('--earlier', action='append', nargs=2, default=[], metavar=('PAGES', 'SHA256'),
+                        help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
     args = parser.parse_args()
-    source = (args.pages,)
-    if not outputs_safe(source):
+    if len(args.earlier) >= MAX_FILES or (args.earlier and len(args.sha256) != 1):
+        parser.error('history needs 1 to 15 earlier streams and one final SHA-256')
+    inputs = [(Path(name), pin) for name, pin in args.earlier] + [(args.pages, args.sha256[-1])]
+    paths = [name for name, _ in inputs]
+    streams, sources = [], []
+    if not outputs_safe(paths):
         return 2
-    try:
-        with args.pages.open('rb') as stream:
-            if not outputs_safe(source, stream):
-                return 2
-            data = stream.read(MAX_PAGES * PAGE_BYTES + 1)
-            report = json.dumps(replay(data, args.sha256), indent=2)
-            if not outputs_safe(source, stream):
+    with ExitStack() as stack:
+        try:
+            for path, pin in inputs:
+                stream = stack.enter_context(path.open('rb'))
+                streams.append(stream)
+                if not outputs_safe(paths, streams):
+                    return 2
+                sources.append((stream.read(MAX_PAGES * PAGE_BYTES + 1), pin))
+            result = replay_history(sources) if args.earlier else replay(*sources[0])
+            report = json.dumps(result, indent=2)
+            if args.earlier:
+                for stream, path, (raw, _) in zip(streams, paths, sources):
+                    stream.seek(0)
+                    require(os.path.samestat(os.fstat(stream.fileno()), path.stat()) and
+                            stream.read(len(raw) + 1) == raw, 'trace input changed during replay')
+            if not outputs_safe(paths, streams):
                 return 2
             write_text(report + '\n', sys.stdout)
-    except (OSError, ValueError) as error:
-        if not outputs_safe(source):
-            return 2
-        try:
-            write_text(f'{parser.prog}: {error}\n', sys.stderr)
-        except (OSError, ValueError):
-            pass
-        return 1
+        except (OSError, ValueError) as error:
+            if not outputs_safe(paths, streams):
+                return 2
+            try:
+                write_text(f'{parser.prog}: {error}\n', sys.stderr)
+            except (OSError, ValueError):
+                pass
+            return 1
     return 0
 
 

@@ -106,6 +106,13 @@ reproduced. Attribution of the historical submission, host provenance and
 detection performance on independently labeled workloads remain open.
 [Reader capture and replay](BENCHMARK_CORPUS.md#capture-and-verify-a-windows-event-reader-run)
 
+For the cooperative minifilter, P13 can now [replay successive page streams](COMMAND_REFERENCE.md#replay-successive-kernel-io-traces)
+from one connection. Earlier records can preserve pending stages overwritten
+in the final ring snapshot. The combined result cites each source file and
+event offset and leaves unresolved gaps visible. [User-mode tests](VALIDATION.md#replaying-successive-kernel-io-traces)
+cover overlapping requests and loss. A fixture result alone cannot establish
+the operating system's final completion or link a separate IRP capture.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

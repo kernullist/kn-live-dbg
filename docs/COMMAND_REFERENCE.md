@@ -4877,6 +4877,51 @@ input and either output stream refer to the same file, the replayer exits
 can truncate a destination with `>` before Python starts. A disconnected
 report pipe returns exit 1.
 
+### Replay successive kernel I/O traces
+
+Use the journal from one trace connection. Pass the last file as the
+positional argument and repeat `--earlier PAGES SHA256` for one to fifteen
+earlier files, oldest first. The first command compares pending and retired
+requests. The second also includes the batch captured after upper detach.
+
+```powershell
+$folder = '.build/pending-trace-current'
+$entries = Get-Content -LiteralPath (Join-Path $folder 'journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
+$captures = @($entries | Where-Object { $_.kind -eq 'capture' })
+$pending = @($captures | Where-Object { $_.file -eq 'pending.kniotrace' })
+$retired = @($captures | Where-Object { $_.file -eq 'retired.kniotrace' })
+if ($pending.Count -ne 1 -or $retired.Count -ne 1) { throw 'Expected one pin each for pending and retired' }
+python tools/replay-pending-io-trace.py (Join-Path $folder 'retired.kniotrace') --sha256 $retired[0].sha256 --earlier (Join-Path $folder 'pending.kniotrace') $pending[0].sha256
+if ($LASTEXITCODE -ne 0) { throw 'Pending and retired replay failed' }
+
+$drained = @($captures | Where-Object { $_.file -eq 'drained.kniotrace' })
+if ($drained.Count -ne 1) { throw 'Expected one drained pin' }
+python tools/replay-pending-io-trace.py (Join-Path $folder 'drained.kniotrace') --sha256 $drained[0].sha256 --earlier (Join-Path $folder 'pending.kniotrace') $pending[0].sha256 --earlier (Join-Path $folder 'retired.kniotrace') $retired[0].sha256
+if ($LASTEXITCODE -ne 0) { throw 'Three-file replay failed' }
+```
+
+The private `kn.pending_io_trace.v2` report lists files in chronological
+order under `trace_files`. Follow each event's `trace_origins` to the
+zero-based file index and byte offset. Compare `trace_observations` for
+each request with its combined result. A request appears only in views
+that retained an event for it. `trace_earlier_only_events` counts unique
+events absent from the final file. `trace_duplicate_events` counts extra
+copies. `trace_missing_events` counts sequence numbers still missing.
+
+`trace_pending_outcomes` counts requests with a recorded pending stage
+followed by a later upper fixture result and retirement. Each qualifying
+`trace_pending_to_outcome` cites the earliest qualifying file, pending
+layers, upper outcome sequence and final retirement sequence. A pending
+post callback can already have an upper status. Retirement alone cannot
+turn that status into a later outcome. Windows completion and the result
+seen by the caller remain outside this report.
+
+Replay rejects mismatched pins, different epochs or QPC frequencies,
+non-increasing cuts, regressing page counters, cleared loss flags and
+conflicting copies of an event. Keep redirected output separate from
+every input. [How the history is assembled](ARCHITECTURE.md#cooperative-kernel-io-request-lifetimes)
+and [overwrite tests](VALIDATION.md#replaying-successive-kernel-io-traces).
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`
