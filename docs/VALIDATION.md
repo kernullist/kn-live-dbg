@@ -7667,6 +7667,35 @@ These trials cover observed process exits on a local filesystem. They
 do not establish recovery after storage damage, a power cut or every
 interruption inside native index publication.
 
+## Journal recovery allowances
+
+On 2026-12-14 KST, the [Windows recovery test](../tools/test-store-recovery-budget.py)
+counted original lengths and owners from synthetic journal segments and
+compared each stored charge with an older native reader. The two inputs
+shared a collection. One input also shared paths between collections.
+Adding the individual input totals overstated the recovered charge.
+A [separate EFS trial](../tools/test-store-source-recovery.py) showed
+the opposite effect. Each source had zero routine bytes, but the merged
+copy had two repeated acquisition reports and one repeated claim. The
+original report and claim lengths gave the exact ceiling. One byte less
+failed. The shared reference and eight ledgers stayed outside that charge.
+
+* Three retained stores included one input, a routine IRP store and
+  a protected store. Exact admission matched the independent sum.
+  Excess blocked a new checkpoint and left the rejected stage intact.
+  Older native attempts on all three peers returned `store_busy` on
+  both sides of the actual direct and checkpoint publication renames.
+* The trial inspected a 257-byte prefix, rejected a changed order,
+  ceiling and 100 ns closure-time shift, and stopped a process after
+  writing the checkpoint. The pinned plan recovered the lost response.
+  Publication still worked after moving the uncounted input away.
+  Snapshot verification rejected a changed allowance.
+
+These [options](COMMAND_REFERENCE.md#limit-routine-bytes-in-a-recovered-store)
+cover named, stopped local stores. Tests used private Windows fixtures.
+They do not establish coverage of unnamed copies, free disk capacity,
+concurrent uncoordinated writers or power-loss durability.
+
 ## Interrupted store copy inspection
 
 On current main, 2026-12-14 KST, the [Windows test](../tools/test-store-inspect-copy.py)

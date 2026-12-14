@@ -154,6 +154,18 @@ class Recovery(CAPTURES["Recovery"]):
         ledgers = list(source.glob("*/image-captures/*.knsourceledger"))
         assert len(ledgers) == history["retention_failure_ledgers"]["retention_paths"] == 8
         assert sum(p.stat().st_size for p in ledgers) == history["retention_failure_ledgers"]["retention_named_bytes"]
+        # None of the input stores has two copies of the same report.
+        # Merging reclassifies 10 and 12, but the PE still has a first owner.
+        claim, = (original / "image-captures").glob("*.kncapture")
+        amount = sum(p.stat().st_size for p in (claim, original / "normal.json", original / "denied.json"))
+        assert all(not row["retention_named_bytes"] for src in trial["source_retention"]
+                   for row in src["retention_classes"] if row["retention_priority"] == "routine_only")
+        self.invoke(*stores, "--max-routine-bytes", str(amount - 1), rehearsal=True,
+                    issue="recovery_routine_budget_exceeded")
+        bounded = self.invoke(*stores, "--max-routine-bytes", str(amount), rehearsal=True)
+        assert bounded["recovery_budget_verified"] and bounded["recovery_routine_bytes"] == amount
+        assert bounded["recovery_pool_routine_bytes"] == amount and bounded["recovery_budget_stores"] == []
+        print("[source.budget] zero routine bytes at each source, merged reports and claim", amount, flush=True)
         options = (*stores, "--checkpoint", checkpoint)
         planned = self.invoke("--plan-to", target, *options, *selected(*names))
         assert planned["copy_plan_sha256"] == pin(plan) and json.loads(plan.read_bytes())["prepared_replay_paths"] == names

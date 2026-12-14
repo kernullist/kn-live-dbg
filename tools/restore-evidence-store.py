@@ -11,10 +11,11 @@ import uuid
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
+from store_budget import budget_cli
 from store_checkpoint import Checkpoint, STAGE_PREFIX, coordinator, present, publish
 from store_copy import CopyInspection, CopyPaused, CopyPlan, PlannedRestore, PreparedRestore
 from store_recovery import (MAX_BYTES, MAX_COLLECTIONS, MAX_PATHS, MAX_SEGMENTS, REPLAYS, Restore, check_sources,
-                            cli, compact, disjoint, number, open_reader, plan, recheck_sources, reconstruct, sources)
+                            compact, disjoint, number, open_reader, plan, recheck_sources, reconstruct, sources)
 from store_retention import check_closures, check_history
 from windows_private_archive import encrypted, verified_protection, verify_pending_file, verify_single_stream
 
@@ -121,6 +122,10 @@ def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
                        {row["collection_id"]: row for row in header["stable_retention"]["retention_roots"]})
         view["recovered_retention"] = header["stable_retention"]
     domain = "kn.store_install.v2" if reader.retention_files else "kn.store_install.v1"
+    budget = getattr(args, "budget", None)
+    if budget:
+        domain = "kn.store_install.v3"
+        view.update(budget.report(view["recovered_retention"]))
     fingerprint = sha(compact([domain, policy["root_identity"], sorted(tree[0].items()), view]))
     return dict(installed_snapshot_sha256=fingerprint, **view)
 
@@ -139,6 +144,8 @@ def finish(reader, files, stage, destination, identity, args, snapshot):
     # Never remove a path on failure. A late conflict or interruption can
     # leave a private staging directory for the owner to inspect.
     reader.budget()
+    if getattr(args, "budget", None):
+        args.budget.pool.seal()
     publish(files, stage, destination, identity)
     with files.hold(destination, directory=True):
         check(inspect(reader, files, destination, args) == snapshot, "published_store_changed")
@@ -156,6 +163,10 @@ def install(reader, files, stack, args):
     destination = output_path(reader, files, stack, target)
     check(not present(destination), "destination_exists")
     roots = sources(files, stack, args)
+    budget = getattr(args, "budget", None)
+    if budget:
+        private = [local_path(args.checkpoint).parent] if args.checkpoint else []
+        budget.open(reader, files, stack, sources=roots, target=destination, private=private)
     checkpoint = None
     if planning or args.prepare_to is not None or recovering or inspection is not None:
         checkpoint = Checkpoint(reader, files, stack, destination, args, prepared=recovering)
@@ -196,6 +207,8 @@ def install(reader, files, stack, args):
         stage_id = uuid.uuid4().hex
 
     stage = destination.with_name(STAGE_PREFIX + stage_id)
+    if budget:
+        budget.pool.separate(stage)
     if not continuing:
         created = verified_protection(reader.query("init-store", stage, *(["/acl-only"] if args.acl_only else [])))
         check(created["initialized"] is True and created["efs_required"] == efs, "install_policy")
@@ -206,6 +219,8 @@ def install(reader, files, stack, args):
               policy["efs_required"] == efs, "stage_identity_changed")
         if planning:
             recheck()
+            if budget:
+                budget.pool.seal()
             return job.save(stage_id, policy, args.replay)
 
         restore = tree = None
@@ -222,6 +237,8 @@ def install(reader, files, stack, args):
             survey = CopyInspection(copy(reader), files, stage, policy, existing)
             progress = survey.measure(roots, journals, members)
             recheck()
+            if budget:
+                budget.pool.confirm()
             checkpoint.recheck()
             check(not present(checkpoint.path), "checkpoint_exists")
             check(physical(reader, files, stage, policy, planned=True) == existing and
@@ -247,6 +264,8 @@ def install(reader, files, stack, args):
         snapshot = inspect(reader, files, stage, args, staging=not recovering, expected_tree=tree)
         check(all(result[k] == snapshot[k] for k in result.keys() & snapshot.keys()), "snapshot_changed")
         recheck()
+        if budget:
+            budget.pool.seal()
         if recovering:
             checksum = checkpoint.confirm(stage_id, policy, snapshot, args.replay, observations)
             check(not present(destination), "destination_exists")
@@ -271,9 +290,14 @@ def resume(reader, files, stack, args):
     check(not args.store and not args.replay and not args.acl_only and args.snapshot_sha256 is None and
           args.checkpoint_sha256 is not None, "resume_options")
     destination = output_path(reader, files, stack, args.resume_to)
+    budget = getattr(args, "budget", None)
+    if budget:
+        budget.open(reader, files, stack, target=destination, private=[local_path(args.checkpoint).parent])
     checkpoint = Checkpoint(reader, files, stack, destination, args)
     record = checkpoint.read(args.checkpoint_sha256)
     stage = destination.with_name(STAGE_PREFIX + record["install_stage_id"])
+    if budget:
+        budget.pool.separate(stage)
     pending, final = present(stage), present(destination)
     check(pending or final, "checkpoint_copy_missing")
     check(not (pending and final), "checkpoint_copy_ambiguous")
@@ -325,9 +349,13 @@ def run(args):
             expected = digest(args.snapshot_sha256)
             root = local_path(args.verify_installed)
             files.parents(stack, root, set())
+            if getattr(args, "budget", None):
+                args.budget.open(reader, files, stack, target=root)
             result = inspect(reader, files, root, args)
             check(result["installed_snapshot_sha256"] == expected, "installed_snapshot_mismatch")
             result.update(status="verified")
+        if getattr(args, "budget", None):
+            args.budget.finish(result)
         reader.budget()
         return result
 
@@ -349,7 +377,7 @@ def main(argv):
     parser.add_argument("--snapshot-sha256", help="independently retained installation digest for verification")
     parser.add_argument("--store", action="append", default=[], help="two to four stopped inputs for installation")
     parser.add_argument("--acl-only", action="store_true", help="explicitly install without EFS for unencrypted inputs")
-    return cli(parser, argv, "kn.evidence_store_install.v1", run)
+    return budget_cli(parser, argv, "kn.evidence_store_install.v1", run)
 
 
 if __name__ == "__main__":

@@ -2347,6 +2347,73 @@ does not prove event time, authorize deletion or shorten a minimum age.
 See [retention checks](ARCHITECTURE.md#retention-during-store-recovery)
 and [Windows trials](VALIDATION.md#retention-during-store-recovery).
 
+### Limit routine bytes in a recovered store
+
+On current main, use `--max-routine-bytes` to limit repeated observations
+in the verified journal union. Both [rehearsal](#rehearse-recovery-across-stores)
+and [installation](#install-and-verify-a-recovered-store) support it.
+The limit includes `--retention`. Use `--budget-store ROOT` once per
+additional store you will keep, in a fixed order. Listing peers alone
+enables accounting without a ceiling.
+
+Use the reader, source, private workspace and [copy plan settings](#restart-an-evidence-store-copy)
+from those procedures. Stop writers and cleanup jobs. This example
+merges two inputs, keeps the first under the same 1 MiB allowance and
+uses EFS. Run each step separately and keep all replies private.
+
+```powershell
+$reader = @('--debugger', $exe, '--debugger-sha256', $pin)
+$stores = @('--store', $root, '--store', $other)
+$allowance = @('--max-routine-bytes', 1048576, '--budget-store', $root)
+python -B tools/rehearse-store-recovery.py @reader @stores @allowance --private-workspace $private
+```
+
+After a successful rehearsal, check `recovery_budget_verified` and
+compare `recovery_pool_routine_bytes` with `recovery_max_routine_bytes`.
+The pool total includes the new copy's `recovery_routine_bytes` and
+each entry in `recovery_budget_stores`. A shared path in the merged
+store counts once at its strongest active priority. A separate retained
+copy counts again. Source observations alone cannot predict this total.
+
+```powershell
+python -B tools/restore-evidence-store.py @reader @stores @allowance --plan-to $new --checkpoint $record
+```
+
+Save `copy_plan_sha256` independently as `$planPin` after `copy_planned`.
+Use the same allowance for [inspection](#inspect-an-interrupted-evidence-store-copy),
+preparation and any [lost preparation reply](#recover-a-lost-preparation-reply).
+
+```powershell
+python -B tools/restore-evidence-store.py @reader @stores @allowance --prepare-to $new --checkpoint $record --copy-plan-sha256 $planPin
+```
+
+After `prepared`, retain `install_checkpoint_sha256` separately as
+`$recordPin`. After publication, retain `installed_snapshot_sha256` as
+`$snapshot` for later verification.
+
+```powershell
+python -B tools/restore-evidence-store.py @reader @allowance --resume-to $new --checkpoint $record --checkpoint-sha256 $recordPin
+python -B tools/restore-evidence-store.py @reader @allowance --verify-installed $new --snapshot-sha256 $snapshot
+```
+
+* The limit ranges from zero through 8 GiB times the number of budgeted
+  stores, including the destination. Name up to three distinct local
+  peers with complete inventories and existing coordinators. Keep them
+  separate from the destination, staging, checkpoint and workspace.
+  Only an explicitly listed input remains a required peer after preparation.
+* The same checks apply to `--install-to`. Peers alone can exceed the
+  ceiling before staging. The merged charge requires a full rebuild.
+  `recovery_routine_budget_exceeded` blocks a new checkpoint or publication.
+  A private staging directory can remain. Preserve it and any plan for
+  inspection. Use a fresh plan to change the allowance.
+* `copy_planned`, `copy_paused` and `copy_inspected` leave
+  `recovery_budget_verified` false. The allowance excludes failure ledgers,
+  protected classes, loose files and indexes. It does not limit temporary
+  writes, reserve disk space or authorize retirement or deletion.
+
+[Accounting and publication](ARCHITECTURE.md#journal-recovery-allowances) ·
+[Windows tests](VALIDATION.md#journal-recovery-allowances)
+
 ### Restart an evidence store copy
 
 On current `main`, use [restore-evidence-store.py](../tools/restore-evidence-store.py)
@@ -2390,7 +2457,8 @@ and earlier bytes. Index and verification work is outside this write limit.
   checkpoint has not been written. No final directory is published yet.
 * On exit 0 with `prepared`, save `install_checkpoint_sha256` separately.
   Use it as `$recordPin` with [the publication command](#resume-a-prepared-store-installation).
-  Publication no longer needs the sources or the plan.
+  Publication no longer needs the plan or the sources, except for
+  inputs explicitly counted as [retained stores](#limit-routine-bytes-in-a-recovered-store).
 * On `unavailable`, preserve the files for diagnosis. A changed source,
   different prefix, competing worker or invalid digest prevents success.
   If the record exists but its digest was lost, keep the originals and

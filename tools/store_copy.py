@@ -37,6 +37,8 @@ class CopyPlan:
                       copy_sources_sha256=self.sources, copy_survey_sha256=self.survey)
         if self.retention is not None:
             record.update(schema="kn.evidence_store_copy_plan.v2", copy_retention_sha256=self.retention)
+        if cp.allowance is not None:
+            record.update(schema="kn.evidence_store_copy_plan.v3", **cp.allowance)
         return record
 
     def open(self, expected, *, prepared=False):

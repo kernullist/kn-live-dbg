@@ -565,9 +565,11 @@ class PublicContentTests(unittest.TestCase):
     def test_store_recovery_retention(self):
         fields = ("copy_retention_sha256", "source_retention", "recovered_retention", "retention_roots",
                   "retention_classes", "retention_failure_ledgers", "retention_priority",
-                  "retention_paths", "retention_named_bytes", "closure_last_write_filetime")
-        fragments = [json.dumps(dict(schema=f"kn.evidence_store_{kind}.v2"))[:-1]
-                     for kind in ("copy_plan", "checkpoint")]
+                  "retention_paths", "retention_named_bytes", "closure_last_write_filetime",
+                  "recovery_max_routine_bytes", "recovery_budget_stores", "recovery_store_retention_sha256",
+                  "recovery_routine_bytes", "recovery_pool_routine_bytes", "recovery_budget_verified")
+        fragments = [json.dumps(dict(schema=f"kn.evidence_store_{kind}.v{version}"))[:-1]
+                     for kind in ("copy_plan", "checkpoint") for version in (2, 3)]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
         for fragment in fragments:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

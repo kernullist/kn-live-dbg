@@ -484,6 +484,9 @@ def recover(args):
         workspace = local_path(args.private_workspace)
         files.parents(stack, workspace, set())
         roots = sources(files, stack, args, workspace)
+        budget = getattr(args, "budget", None)
+        if budget:
+            budget.open(reader, files, stack, sources=roots, private=[workspace])
         protection = verified_protection(reader.query("privacy", workspace))
         check_sources(reader, roots, protection["efs_required"])
         initial = reader.paths(roots)
@@ -493,6 +496,8 @@ def recover(args):
                 result = reconstruct(reader, files, args, roots, initial, planned, temporary, workspace, protection)
         check(not temporary.exists(), "private_cleanup_incomplete")
         recheck_sources(reader, roots, initial, planned, args.page_size)
+        if budget:
+            budget.finish(result)
         reader.budget()
         return result
 

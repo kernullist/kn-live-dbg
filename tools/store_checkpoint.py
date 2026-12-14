@@ -138,6 +138,8 @@ class Checkpoint:
         self.target = target_digest(files, destination)
         self.program = args.debugger_sha256
         self.retention = args.retention
+        budget = getattr(args, "budget", None)
+        self.allowance = budget.binding if budget else None
         self.limit = MAX_RETENTION_CHECKPOINT if self.retention else MAX_CHECKPOINT
         self.policy = verified_protection(reader.query("privacy", path.parent))
         if args.resume_to is None:
@@ -161,6 +163,8 @@ class Checkpoint:
                       prepared_snapshot_sha256=digest(snapshot), prepared_replay_paths=replays)
         if self.retention:
             record.update(schema="kn.evidence_store_checkpoint.v2", source_retention=checked_sources(origins))
+        if self.allowance is not None:
+            record.update(schema="kn.evidence_store_checkpoint.v3", **self.allowance)
         return record
 
     def read(self, expected):

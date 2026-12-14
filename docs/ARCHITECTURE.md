@@ -1068,6 +1068,39 @@ one of these times after preparation stops publication or verification.
 The checks assume stopped stores and the usual filesystem clock semantics.
 There is no independent proof of when a collector observed an event.
 
+## Journal recovery allowances
+
+The [recovery budget](../tools/store_budget.py) checks the
+[verified union](COMMAND_REFERENCE.md#limit-routine-bytes-in-a-recovered-store).
+Each committed history enters the union once. Shared artifacts use the
+strongest active owner. A source report that occurred once in each
+input may become a repeated observation only after merging. The
+installer reads back the merged journal, checks the native classes
+against named originals and uses the resulting `routine_only` total.
+Rehearsal applies the same test to a disposable copy.
+
+For each explicitly retained store, `recovery_store_retention_sha256`
+binds its directory identity, optional local policy, catalog and artifact
+digests and checked retention observations. A retained input counts in
+its own right as well as contributing to the union. Other inputs have
+no separate charge. There is no content credit across destinations.
+
+The helper pins existing coordinators and compares the file trees on
+both sides of the native read. A retained input also needs to participate
+in native source comparison. The helper releases its exclusive lease
+for that part of the operation, keeps the coordinator identity pinned,
+then reacquires the lease and compares the complete tree again. It holds
+all peers through publication and final verification. Writers must stay
+stopped. An interrupted call can leave a private stage. No lock or space
+reservation persists between calls.
+
+With an allowance or retained peers, version 3 copy plans and checkpoints
+bind the ceiling and ordered observations. The version 3 installation
+digest also binds the verified merged and pooled amounts. A new checkpoint
+or a final name requires a successful budget check. A later publication
+checks the checkpoint and the current store contents again. Without
+either option the earlier plan, checkpoint and snapshot formats apply.
+
 ## Case inventory archives
 
 On current main the [offline archive helper](COMMAND_REFERENCE.md#archive-and-restore-case-inventories)

@@ -363,7 +363,11 @@ cover missing locks, damaged indexes and lost replies. Optional
 [retention checks](COMMAND_REFERENCE.md#compare-retention-before-and-after-recovery)
 bind each origin's closure times and class totals and recheck the
 recovered store separately. [Windows trials](VALIDATION.md#retention-during-store-recovery)
-cover shared journals and changes to file times. Recovery of other formats,
+cover shared journals and changes to file times. A [recovery allowance](COMMAND_REFERENCE.md#limit-routine-bytes-in-a-recovered-store)
+can block publication based on the verified union and up to three
+explicitly retained stores. [Recovery tests](VALIDATION.md#journal-recovery-allowances)
+cover repeated observations that emerge only after merging.
+Recovery of other formats,
 automatic coverage of other stores, power-loss testing and automated
 policy for other priority classes remain open.
 
