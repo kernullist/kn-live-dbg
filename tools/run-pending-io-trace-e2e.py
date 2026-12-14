@@ -10,6 +10,7 @@ import runpy
 import struct
 import sys
 import tempfile
+import time
 import winreg
 
 TOOLS = Path(__file__).parent
@@ -35,9 +36,9 @@ def capture(port):
     return trace['capture_pages'](lambda request: message(port.handle, request))
 
 
-def retain(suite, raw, name):
+def publish(suite, raw, filename, kind):
     pin = hashlib.sha256(raw).hexdigest()
-    final = suite.output / (name + '.kniotrace')
+    final = suite.output / filename
     fd, path = tempfile.mkstemp(prefix=final.name + '.pending-', dir=suite.output)
     temporary = Path(path)
     try:
@@ -48,7 +49,12 @@ def retain(suite, raw, name):
         os.rename(temporary, final)  # On Windows an existing destination is refused.
     finally:
         temporary.unlink(missing_ok=True)
-    suite.record('capture', file=final.name, sha256=pin)
+    suite.record(kind, file=final.name, sha256=pin)
+    return final, pin
+
+
+def retain(suite, raw, name):
+    final, pin = publish(suite, raw, name + '.kniotrace', 'capture')
     return trace['replay'](final.read_bytes(), pin)
 
 
@@ -63,13 +69,38 @@ def expect_error(suite, name, handle, request, expected):
 
 def hold_reads(owner, observer, target):
     before = owner.send(5, 4, target.proc.pid, 500, Reserved=2)
+    clock, pages = [], []
     for slot in range(2):
+        # Keep the first worker at the existing gate while the second READ
+        # joins it. No disk writes or sleeps establish submission order.
+        clock.append(time.perf_counter_ns())
         target.send(read=True, slot=slot)
-    held = p.wait_state(observer, lambda s: s.PreQueued == before.PreQueued + 2 and
-                        s.PreCompleted == before.PreCompleted and s.LiveContexts == 4 and
-                        s.ActiveWorkers == 1 and s.RaceEntered == before.RaceEntered + 1 and
-                        s.RaceCompleted == before.RaceCompleted)
-    return before, held
+        held = p.wait_state(observer, lambda s: s.PreQueued == before.PreQueued + slot + 1 and
+                            s.PreCompleted == before.PreCompleted and s.LiveContexts == 2 * (slot + 1) and
+                            s.ActiveWorkers == 1 and s.RaceEntered == before.RaceEntered + 1 and
+                            s.RaceCompleted == before.RaceCompleted)
+        pages.append(capture(owner))
+        clock.append(time.perf_counter_ns())
+    return before, held, pages, clock
+
+
+def retain_callers(suite, target, name, pages, clock, replies, cancel, final):
+    if target.ready['pid'] != target.proc.pid:
+        raise ValueError('unexpected child identity')
+    sources = [(raw, hashlib.sha256(raw).hexdigest()) for raw in [*pages, final]]
+    record = dict(schema='kn.pending_io_callers.v1', trace_caller_pages=[pin for _, pin in sources],
+                  trace_caller_child=target.ready, trace_caller_clock=clock,
+                  trace_caller_cancel=cancel, trace_caller_replies=replies)
+    raw = (json.dumps(record, sort_keys=True) + '\n').encode('utf-8')
+    path, pin = publish(suite, raw, name + '.kniocaller', 'caller-record')
+    report = trace['replay_callers'](sources, path.read_bytes(), pin)
+    upper = 'unknown' if name == 'drained' else 'agrees'
+    bindings = report['trace_caller_bindings']
+    suite.check(name + '-caller-bindings', len(bindings) == 2 and
+                all(b['trace_caller_upper']['comparison'] == upper and
+                    b['trace_caller_lower']['comparison'] == 'agrees' for b in bindings),
+                trace_caller_bindings=bindings)
+    return report
 
 
 def exercise(suite):
@@ -95,11 +126,11 @@ def exercise(suite):
         suite.check('distinct-empty-captures', first['epoch'] != second['epoch'] and first['last'] == second['last'] == 0)
         wrong = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, first['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
-        _, held = hold_reads(owner, legacy, target)
-        pending_data = capture(owner)
+        _, held, pages, clock = hold_reads(owner, legacy, target)
         target.send(cancel=True, slot=0)
         suite.record('both-lower-reads-pending', state=p.fields(held))
-        during = retain(suite, pending_data, 'pending')
+        retain(suite, pages[0], 'first')
+        during = retain(suite, pages[1], 'pending')
         suite.check('two-live-request-generations', len(during['requests']) == 2 and
                     all(r['observation'] == 'unknown_outcome' and
                         r['layers']['lower']['last_stage'] == 'pre_pending' for r in during['requests']))
@@ -121,7 +152,11 @@ def exercise(suite):
                     results[1]['bytes'] == 4096 and results[1]['data_matches'], results=results)
         p.wait_state(legacy, p.balanced)
         owner.send(3)
-        final = retain(suite, capture(owner), 'retired')
+        clock.append(time.perf_counter_ns())
+        final_data = capture(owner)
+        final = retain(suite, final_data, 'retired')
+        retain_callers(suite, target, 'retired', pages, clock,
+                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data)
         rows = final['requests']
         suite.check('upper-results-and-layer-retirements', len(rows) == 2 and
                     final['capture_epoch'] == during['capture_epoch'] and
@@ -133,7 +168,7 @@ def exercise(suite):
         good = next(r for r in rows if r['upper_status'] == 0)
         suite.check('observed-read-length', any(e['kind'] == 'post_observed' and e['layer'] == 'upper' and
                     e['transferred'] == 4096 for e in good['events']))
-        before, _ = hold_reads(owner, legacy, target)
+        before, _, pages, clock = hold_reads(owner, legacy, target)
         with p.managed.driver_load_privilege():
             hr = p.flt.FilterDetach(p.NAME, 'C:', p.INSTANCE)
         if hr < 0:
@@ -142,13 +177,20 @@ def exercise(suite):
         owner.send(2)
         suite.check('upper-drained-while-lower-pending', drained.PostDrained == before.PostDrained + 2 and
                     drained.LiveContexts == 2 and drained.PreCompleted == before.PreCompleted, state=p.fields(drained))
+        retain(suite, pages[0], 'drain-first')
+        retain(suite, pages[1], 'drain-pending')
+        replies = []
         for _ in range(2):
             result = target.receive()
+            replies.append(result)
             suite.check('underlying-read-after-draining', result['kind'] == 'io' and result['ok'] and
                         result['bytes'] == 4096 and result['data_matches'], result=result)
         p.wait_state(legacy, p.balanced)
         owner.send(3)
-        report = retain(suite, capture(owner), 'drained')
+        clock.append(time.perf_counter_ns())
+        final_data = capture(owner)
+        report = retain(suite, final_data, 'drained')
+        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data)
         seen = {r['request'] for r in rows}
         later = [r for r in report['requests'] if r['request'] not in seen]
         suite.check('draining-preserves-unknown-upper-outcome', len(later) == 2 and

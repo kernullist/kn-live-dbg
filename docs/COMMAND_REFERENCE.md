@@ -4922,6 +4922,64 @@ conflicting copies of an event. Keep redirected output separate from
 every input. [How the history is assembled](ARCHITECTURE.md#cooperative-kernel-io-request-lifetimes)
 and [overwrite tests](VALIDATION.md#replaying-successive-kernel-io-traces).
 
+### Compare pending READ results with the caller
+
+Use a new capture directory from the [cooperative trace runner](#capture-a-cooperative-kernel-io-trace).
+Keep the original journal and its hashes with the private artifacts. For
+each pair of reads the current runner saves the first pending request, both
+pending requests, the final pages and a caller record. The cancellation
+batch uses `first`, `pending` and `retired`. The detach batch uses
+`drain-first`, `drain-pending` and `drained`. Older captures without these
+inputs still support single-file and history replay.
+
+```powershell
+$folder = '.build/pending-trace-current'
+$entries = Get-Content -LiteralPath (Join-Path $folder 'journal.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
+$pins = @{}
+foreach ($row in $entries) {
+    if ($row.kind -in 'capture', 'caller-record') {
+        if ($pins.ContainsKey($row.file)) { throw 'Duplicate capture or caller pin' }
+        $pins[$row.file] = $row.sha256
+    }
+}
+foreach ($batch in 'retired', 'drained') {
+    $prefix = if ($batch -eq 'retired') { '' } else { 'drain-' }
+    $first = $prefix + 'first.kniotrace'
+    $both = $prefix + 'pending.kniotrace'
+    $last = $batch + '.kniotrace'
+    $caller = $batch + '.kniocaller'
+    foreach ($file in $first, $both, $last, $caller) {
+        if ($pins[$file] -notmatch '^[a-fA-F0-9]{64}$') { throw "Missing or invalid pin for $file" }
+    }
+    $operands = @((Join-Path $folder $last), '--sha256', $pins[$last],
+                  '--earlier', (Join-Path $folder $first), $pins[$first],
+                  '--earlier', (Join-Path $folder $both), $pins[$both],
+                  '--callers', (Join-Path $folder $caller), $pins[$caller])
+    python tools/replay-pending-io-trace.py @operands
+    if ($LASTEXITCODE -ne 0) { throw "Caller comparison failed for $batch" }
+}
+```
+
+Each invocation prints a private `kn.pending_io_trace.v3` report. In
+`trace_caller_bindings`, follow the slot, thread ID and zero-based reply
+index into `trace_caller_record`. Admission and pending sequence numbers
+identify the corresponding events and original file offsets. Check
+`trace_caller_upper` and `trace_caller_lower` separately. Exit zero means
+the comparison ran. A valid comparison can report `differs`.
+
+| Comparison | Interpretation |
+| --- | --- |
+| `agrees` | Both sides recorded success with the same transfer length or the fixture cancellation status and a cancelled caller with zero bytes. |
+| `differs` | The mapped statuses or transfer lengths disagree. Inspect the cited event and the original reply. |
+| `unknown` | The layer had no observed result, the successful transfer length was unavailable, or the status pair falls outside this fixture's mapping. |
+
+The caller's buffer check and cancellation acknowledgement remain separate
+observations. A successful read after the upper instance drained cannot
+supply its missing status. Replay rejects ambiguous admissions, inconsistent
+clocks, missing or changed inputs and mismatched pins. Keep all inputs and
+outputs separate. [Evidence rules](ARCHITECTURE.md#binding-pending-reads-to-caller-replies)
+and [validation limits](VALIDATION.md#comparing-caller-replies-with-pending-reads).
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`

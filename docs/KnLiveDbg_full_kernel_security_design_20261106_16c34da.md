@@ -1026,6 +1026,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 같은 연결에서 차례로 저장한 원본 2~16개의 해시를 각각 확인하고, 각 파일의 첫 페이지가 기록한 마지막 순번까지만 합산한다. 중복 순번은 원본 바이트가 일치할 때 한 번만 세고 모든 출처를 남긴다. 파일별 판정과 누락 범위는 합산 후에도 보존한다. 대기 중이던 요청은 이후 상위 계층의 결과와 관측된 모든 계층의 참조 해제가 확인될 때만 결과와 연결한다. 요청 세대 순서가 뒤바뀌면 관련된 모든 세대의 상태 판정과 시간 계산을 보류한다. [연속 기록 재생](COMMAND_REFERENCE.md#replay-successive-kernel-io-traces)과 [링 버퍼 덮어쓰기 검증](VALIDATION.md#replaying-successive-kernel-io-traces)을 참고한다.
 
+같은 파일을 동시에 읽는 두 요청은 성공·취소 건수가 맞아도 호출자별 결과가 뒤바뀔 수 있다. P13의 협력형 시험에서는 실제 작업자 PID를 확인하고 첫 요청의 하위 대기 기록을 확보한 뒤 두 번째 읽기를 제출한다. 두 요청이 함께 대기한 기록과 최종 기록을 각각 보존한다. 호출자 응답의 도착 순서와 상태값은 세대 식별에 쓰지 않는다. 세대가 확정된 뒤에만 상·하위 계층별 상태와 전송량을 호출자 응답과 대조한다. 상위 계층 정리 중 관측하지 못한 상태는 호출자가 성공해도 미확정으로 남긴다. [호출자별 대조](COMMAND_REFERENCE.md#compare-pending-read-results-with-the-caller)는 Windows 사용자 모드 읽기와 합성 링 기록으로 [검증](VALIDATION.md#comparing-caller-replies-with-pending-reads)했다. 변경된 미니필터 수집 절차의 실환경 검증은 남아 있다.
+
 저장 ETL에서는 파일 연산의 `FileKey`와 디스크 완료의 `FileObject`를 같은 로거·포인터 폭의 이름 이벤트와 대조한다. 각 이름에 원본 레코드 번호와 QPC를 보존하고, 두 좌표가 모두 일치할 때 파일 연산의 이전·도중·이후를 판정한다. 공개 TaskbarLatency ETL의 읽기 6건에 대응한 이름 기록은 모두 읽기 이후의 rundown이었다. 읽던 시점의 경로와 대기 원인을 확정하려면 그 사이의 키 수명과 이름 변경을 설명하는 근거가 더 필요하다. [파일 이름 근거 검증](VALIDATION.md#recorded-file-names-on-2026-12-02)
 
 저장 ETL에서 개별 읽기·쓰기·플러시의 `FileObject` 수명을 조회할 수 있다. 원본 레코드 번호와 QPC 순서가 모두 맞고, Create와 I/O 양쪽에서 요청 패킷의 완료가 확인되며, 성공한 열기부터 닫기까지 구간이 하나로 정해지면 `bracketed`로 기록한다. Create의 경로 바이트는 열기 시점의 근거로 보존한다. 공개 ETL에서 별도로 선택한 읽기 3건은 이 조건을 충족했다. 앞서 표시한 읽기 6건은 각각 I/O 완료가 확인됐지만 해당 객체의 열기·정리·닫기 기록은 없었다. 이 6건과 스레드 대기를 연결하는 인과 관계는 미확정이다. [파일 객체 수명 검증](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)

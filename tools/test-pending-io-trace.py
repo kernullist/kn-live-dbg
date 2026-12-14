@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 REPLAY = Path(__file__).with_name('replay-pending-io-trace.py')
@@ -50,6 +51,44 @@ def history(*streams):
 
 def stages(kinds, **kwargs):
     return page(0, len(kinds), [row(i, kind, **kwargs) for i, kind in enumerate(kinds, 1)])
+
+
+def caller_samples():
+    data = subprocess.check_output([EXE, '--callers'], timeout=30)
+    if len(data) != 17 * 648:
+        raise ValueError('expected six snapshots')
+    cuts = (0, 1, 2, 5, 8, 12, 17)
+    return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
+
+
+def caller_record(pages, drained=False):
+    cancelled = dict(kind='io', slot=0, started=12, finished=52, ok=False, error=995, bytes=0)
+    read = dict(kind='io', slot=1, started=36, finished=64, ok=True, error=0, bytes=4096, data_matches=True)
+    ack = dict(kind='cancel', slot=0, started=45, finished=56, ok=True, error=0)
+    return dict(schema='kn.pending_io_callers.v1', trace_caller_pages=list(map(digest, pages)),
+                trace_caller_child=dict(pid=70, tids=[71, 72]), trace_caller_clock=[10, 20, 30, 40, 70],
+                trace_caller_cancel=None if drained else ack,
+                trace_caller_replies=[read, dict(read, slot=0, started=12, finished=52) if drained else cancelled])
+
+
+def compare_callers(pages, record):
+    raw = record if isinstance(record, bytes) else json.dumps(record).encode()
+    return T['replay_callers']([(p, digest(p)) for p in pages], raw, digest(raw))
+
+
+def change_event(stream, sequence, **changes):
+    raw = bytearray(stream)
+    for pos in range(0, len(raw), 648):
+        for slot in range(HEAD.unpack_from(raw, pos)[3]):
+            offset = pos + 72 * (1 + slot)
+            values = list(ROW.unpack_from(raw, offset))
+            if values[0] == sequence:
+                for field, value in changes.items():
+                    keys = 'seq request topology instance qpc amount kind major layer flags status length'.split()
+                    values[keys.index(field)] = value
+                ROW.pack_into(raw, offset, *values)
+                return bytes(raw)
+    raise ValueError('event missing')
 
 
 class Trace(unittest.TestCase):
@@ -252,6 +291,243 @@ class Trace(unittest.TestCase):
                       patch.object(sys, 'argv', [str(REPLAY), 'pages', '--sha256', digest(self.native)])):
                     self.assertEqual(T['main'](), 2)
             self.assertEqual((second / 'pages').read_bytes(), self.native)
+
+    def test_bind_callers_before_comparing_outcomes(self):
+        captures = caller_samples()
+        self.assertEqual([HEAD.unpack_from(p)[8] for p in captures], [4, 8, 18, 22, 26, 36])
+        for drained, pages in ((False, captures[:3]), (True, captures[3:])):
+            record = caller_record(pages, drained)
+            report = compare_callers(pages, record)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v3')
+            self.assertEqual(report['trace_caller_record'], record)
+            self.assertEqual(report['trace_caller_record_sha256'], digest(json.dumps(record).encode()))
+            bindings = report['trace_caller_bindings']
+            self.assertEqual([b['request'] for b in bindings], [3, 4] if drained else [1, 2])
+            self.assertEqual([b['trace_caller_tid'] for b in bindings], [71, 72])
+            self.assertEqual([b['trace_caller_reply_index'] for b in bindings], [1, 0])
+            self.assertEqual([b['trace_caller_lower']['outcome_sequence'] for b in bindings],
+                             [32, 35] if drained else [10, 15])
+            self.assertEqual([b['trace_caller_upper']['outcome_sequence'] for b in bindings],
+                             [None, None] if drained else [11, 16])
+            for slot, b in enumerate(bindings):
+                self.assertEqual(b['trace_caller_slot'], slot)
+                self.assertEqual(b['trace_caller_lower']['comparison'], 'agrees')
+                self.assertEqual(b['trace_caller_upper']['comparison'], 'unknown' if drained else 'agrees')
+                first = (19 if drained else 1) + slot * 4
+                self.assertEqual((b['trace_caller_admission_sequence'], b['trace_caller_pending_sequence']),
+                                 (first, first + 3))
+                request = report['requests'][b['request'] - 1]
+                if drained:
+                    self.assertIsNone(request['upper_status'])
+                    self.assertEqual(request['observation'], 'unknown_outcome')
+                # Decode actual on-wire coordinates independently of the replay parser.
+                for event in request['events'][:4]:
+                    origin = event['trace_origins'][0]
+                    self.assertEqual(origin['trace_file_index'], slot)
+                    decoded = ROW.unpack_from(pages[slot], origin['source_offset'])
+                    self.assertEqual(decoded[:2], (event['sequence'], b['request']))
+
+        # The old batch-level status set and successful byte count both survive this exchange.
+        first, both, last = captures[:3]
+        swapped = change_event(last, 11, amount=4096, flags=3, status=0)
+        swapped = change_event(swapped, 16, amount=0, flags=1, status=0xc0000120)
+        self.assertEqual({r['upper_status'] for r in decode(swapped)['requests']}, {0, 0xc0000120})
+        changed = [first, both, swapped]
+        bindings = compare_callers(changed, caller_record(changed))['trace_caller_bindings']
+        self.assertEqual([b['trace_caller_upper']['comparison'] for b in bindings], ['differs'] * 2)
+        self.assertEqual([b['trace_caller_lower']['comparison'] for b in bindings], ['agrees'] * 2)
+
+    def test_caller_status_and_counts_are_distinct(self):
+        pages = caller_samples()[:3]
+        for changes, comparison, reason in [
+                (dict(amount=0, flags=1), 'unknown', 'transfer_unobserved'),
+                (dict(amount=0, flags=1, status=0xc000009a), 'unknown', 'unmapped_status'),
+                (dict(amount=2048), 'differs', 'transfer')]:
+            changed = [*pages[:2], change_event(pages[-1], 16, **changes)]
+            result = compare_callers(changed, caller_record(changed))
+            self.assertEqual(result['trace_caller_bindings'][1]['trace_caller_upper'],
+                             dict(comparison=comparison, reason=reason, outcome_sequence=16))
+        record = caller_record(pages)
+        record['trace_caller_replies'][1]['error'] = 5
+        # A successful cancel acknowledgement cannot fill in an unrelated Win32 result.
+        first = compare_callers(pages, record)['trace_caller_bindings'][0]
+        self.assertEqual(first['trace_caller_upper']['comparison'], 'unknown')
+        record['trace_caller_replies'].reverse()
+        self.assertEqual(compare_callers(pages, record)['trace_caller_bindings'][0]['trace_caller_reply_index'], 0)
+
+    def test_caller_record_and_admission_constraints(self):
+        first, both, last = pages = caller_samples()[:3]
+        data = json.dumps(caller_record(pages)).encode()
+        for bad in (data[:-1], b'\xff', data + b' ' * 8192, b'[' * 3000 + b']' * 3000,
+                    b'{"schema":1,' + data[1:], data.replace(b'"slot": 0', b'"slot": 2, "slot": 0')):
+            with self.assertRaises(ValueError):
+                compare_callers(pages, bad)
+        for path, value in [
+                (('schema',), 'unexpected'), (('trace_caller_child', 'pid'), True),
+                (('trace_caller_child', 'tids'), [71, 71]), (('trace_caller_clock', 2), 19),
+                (('trace_caller_pages', 0), digest(both)), (('trace_caller_cancel', 'slot'), 1),
+                (('trace_caller_cancel', 'started'), 39), (('trace_caller_cancel', 'error'), 995),
+                (('trace_caller_replies', 0, 'slot'), 0), (('trace_caller_replies', 0, 'slot'), True),
+                (('trace_caller_replies', 0, 'started'), 29), (('trace_caller_replies', 1, 'finished'), 39),
+                (('trace_caller_replies', 0, 'finished'), 71), (('trace_caller_replies', 1, 'error'), 0),
+                (('trace_caller_replies', 0, 'bytes'), 4097), (('trace_caller_replies', 0, 'bytes'), 1.0),
+                (('trace_caller_replies', 0, 'data_matches'), 1), (('unexpected',), None)]:
+            record = caller_record(pages)
+            target = record
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path, value=value), self.assertRaises(ValueError):
+                compare_callers(pages, record)
+        # Matching fresh hashes cannot rescue an early cut, missing retirement,
+        # changed generation, loss flag or admission that was never pending.
+        three = page(0, 3, [first[i:i + 72] for i in (72, 144, 216)], epoch=first[16:32], hz=10000000)
+        loss = b''.join(last[i:i + 64] + struct.pack('<Q', 2) + last[i + 72:i + 648]
+                        for i in range(0, len(last), 648))
+        for parts in ([both, last], [three, both, last], [first, both, loss],
+                      [first, both, change_event(last, 18, kind=11)],
+                      [first, both, change_event(last, 11, request=2)],
+                      [change_event(raw, 4, kind=11) for raw in pages]):
+            with self.assertRaises(ValueError):
+                compare_callers(parts, caller_record(parts))
+
+    def test_caller_batch_source_and_callback_order(self):
+        pages = caller_samples()
+        for field in ('topology', 'instance'):
+            snapshots = []
+            for raw in pages[:3]:
+                # Change every occurrence of request 2 together, so its own
+                # identity and overlapping bytes are still consistent.
+                for pos in range(0, len(raw), 648):
+                    for slot in range(HEAD.unpack_from(raw, pos)[3]):
+                        event = ROW.unpack_from(raw, pos + 72 * (1 + slot))
+                        if event[1] == 2 and (field == 'topology' or event[8] == 1):
+                            raw = change_event(raw, event[0], **{field: 33})
+                snapshots.append(raw)
+            with self.assertRaisesRegex(ValueError, 'batch source'):
+                compare_callers(snapshots, caller_record(snapshots))
+        # Exchange layer actions without disturbing sequence or clock order.
+        for drained, left, reason in ((False, 15, 'upper status'), (True, 30, 'lower released')):
+            first, both, last = pages[3:] if drained else pages[:3]
+            def action(n):
+                offset = (n - 1) // 8 * 648 + (1 + (n - 1) % 8) * 72
+                return dict(zip('instance kind layer'.split(),
+                                [ROW.unpack_from(last, offset)[i] for i in (3, 6, 8)]))
+            changed = change_event(last, left, **action(left + 1))
+            changed = change_event(changed, left + 1, **action(left))
+            snapshots = [first, both, changed]
+            with self.assertRaisesRegex(ValueError, reason):
+                compare_callers(snapshots, caller_record(snapshots, drained))
+
+    def test_caller_cli_preserves_originals(self):
+        pages = caller_samples()[:3]
+        raw = json.dumps(caller_record(pages)).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            a, b, c, caller = files = [folder / name for name in ('first read', 'both', 'last', 'caller')]
+            for path, data in zip(files, [*pages, raw]):
+                path.write_bytes(data)
+            base = [sys.executable, '-I', '-B', REPLAY, c, '--sha256', digest(pages[2]),
+                    '--earlier', a, digest(pages[0]), '--earlier', b, digest(pages[1])]
+            option = ['--callers', caller, digest(raw)]
+            reply = subprocess.check_output(base + option, timeout=30)
+            self.assertEqual(json.loads(reply), compare_callers(pages, raw))
+            for args in (base + option * 2, base[:-3] + option, base + option[:2] + ['0' * 64]):
+                failed = subprocess.run(args, capture_output=True, timeout=30)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertFalse(failed.stdout)
+                self.assertNotIn(b'Traceback', failed.stderr)
+            link = folder / 'report'
+            os.link(caller, link)
+            for suffix in ([], ['--help'], ['--bad']):
+                for channel in ('stdout', 'stderr'):
+                    with link.open('ab') as sink:
+                        streams = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        streams[channel] = sink
+                        failed = subprocess.run(base + option + suffix, timeout=30, **streams)
+                        self.assertEqual(failed.returncode, 2)
+                        self.assertFalse(failed.stdout or failed.stderr)
+            self.assertEqual([path.read_bytes() for path in files], [*pages, raw])
+
+    def test_real_read_child_identity_and_shutdown(self):
+        live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
+        child = live['p'].Child
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'private reads.dat'
+            path.write_bytes(b'P' * 4096)
+            for count in (1, 2, 4):
+                script = REPLAY.with_name('run-pending-io-race-e2e.py') if count > 1 else None
+                worker = child('--io-child', path, *([count] if script else []), script=script)
+                try:
+                    self.assertEqual(worker.proc.pid, worker.ready['pid'])
+                    for i in range(count):
+                        worker.send(read=True, slot=i)
+                    results = [worker.receive() for _ in range(count)]
+                    if script:
+                        self.assertEqual(sorted(r['slot'] for r in results), list(range(count)))
+                        self.assertEqual(len(set(worker.ready['tids'])), count)
+                    self.assertTrue(all(r['ok'] and r['bytes'] == 4096 and r['data_matches'] for r in results))
+                finally:
+                    worker.close()
+                self.assertEqual(worker.proc.returncode, 0)
+                self.assertFalse(worker.reader.is_alive())
+            self.assertEqual(path.read_bytes(), b'P' * 4096)
+
+            wrong = Path(tmp) / 'wrong.py'
+            wrong.write_text("import sys, json\nprint(json.dumps(dict(pid=0)), flush=True)\nsys.stdin.readline()\n",
+                             encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'child identity'):
+                child('--test', script=wrong)
+
+    def test_collector_waits_for_observed_pending_and_records_replies(self):
+        live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
+        captures = caller_samples()
+        for drained, pages in ((False, captures[:3]), (True, captures[3:])):
+            order, journal = [], []
+            record = caller_record(pages, drained)
+            target = SimpleNamespace(proc=SimpleNamespace(pid=70), ready=record['trace_caller_child'],
+                                     send=lambda **kw: order.append(('read', kw['slot'])))
+            before = SimpleNamespace(PreQueued=5, PreCompleted=5, RaceEntered=2, RaceCompleted=2)
+            owner = SimpleNamespace(send=lambda *args, **kw: before)
+            # Include a stale reply before each fresh state. Never enter a
+            # real port, service or filter operation from the user-mode test.
+            states = iter([5, 6, 6, 7])
+            def observe():
+                count = next(states)
+                order.append(('seen', count))
+                return SimpleNamespace(PreQueued=count, PreCompleted=5, LiveContexts=(count - 5) * 2,
+                                       ActiveWorkers=1, RaceEntered=3, RaceCompleted=2)
+            sources = iter(pages)
+            def snapshot(port):
+                self.assertIs(port, owner)
+                order.append(('cut', None))
+                return next(sources)
+            with (patch.dict(live['hold_reads'].__globals__, capture=snapshot),
+                  patch.object(live['time'], 'perf_counter_ns', side_effect=[10, 20, 30, 40])):
+                _, held, stored, clock = live['hold_reads'](owner, SimpleNamespace(send=observe), target)
+            self.assertEqual(order, [('read', 0), ('seen', 5), ('seen', 6), ('cut', None),
+                                     ('read', 1), ('seen', 6), ('seen', 7), ('cut', None)])
+            self.assertEqual((held.LiveContexts, stored, clock), (4, pages[:2], [10, 20, 30, 40]))
+            name = 'drained' if drained else 'retired'
+            with tempfile.TemporaryDirectory() as tmp:
+                def check(label, passed, **details):
+                    self.assertEqual(label, name + '-caller-bindings')
+                    self.assertTrue(passed, details)
+                suite = SimpleNamespace(output=Path(tmp), check=check,
+                                        record=lambda kind, **data: journal.append((kind, data)))
+                args = [suite, target, name, stored, clock + [70], record['trace_caller_replies'],
+                        record['trace_caller_cancel'], pages[-1]]
+                report = live['retain_callers'](*args)
+                path = Path(tmp) / (name + '.kniocaller')
+                data = path.read_bytes()
+                self.assertEqual(json.loads(data), record)
+                self.assertEqual(report, compare_callers(pages, data))
+                self.assertEqual(journal, [('caller-record', dict(file=path.name, sha256=digest(data)))])
+                with self.assertRaises(FileExistsError):
+                    live['retain_callers'](*args)
+                self.assertEqual(list(Path(tmp).iterdir()), [path])
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(len(journal), 1)
 
     def test_native_history_and_omitted_middle(self):
         data = subprocess.check_output([EXE, '--history'], timeout=30)

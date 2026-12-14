@@ -3505,6 +3505,46 @@ output streams. It checks again on the opened input handle and holds that
 handle while emitting the report. Help and usage also check their operands
 before writing. [Replay validation](VALIDATION.md#preserving-kernel-io-pages-during-replay)
 
+### Binding pending reads to caller replies
+
+The owned trace runner arms one two-READ batch for a single child. The
+controller launches the worker interpreter directly and checks the PID
+it announces against the child process handle before arming. This matters
+on Windows when the virtual environment's launcher has another PID.
+The controller submits slot 0, waits for the lower pending operation and
+reads the first pages before submitting slot 1. The second cut requires
+both pending operations and four live contexts. This keeps the reads
+overlapping and gives each slot a distinct admission interval.
+
+The private `kn.pending_io_callers.v1` record contains the three page
+hashes in order, the child PID and worker TIDs, two original READ replies
+and the cancellation acknowledgement when present. The five values in
+`trace_caller_clock` are the controller's `perf_counter_ns` samples before
+and after each submission and pending snapshot, then before final capture.
+Each worker must start inside its submission interval and finish between
+the second snapshot and final capture. A reply can arrive before the
+cancel acknowledgement. The comparison keeps these host samples separate
+from raw kernel QPC ticks.
+
+[Caller replay](COMMAND_REFERENCE.md#compare-pending-read-results-with-the-caller)
+accepts one independently pinned record of at most 8,192 bytes and exactly
+three streams. They must share the connection, agree on overlapping bytes
+and have no gaps, loss flags or rows past a cut. Four consecutive events
+at each admission show upper dispatch and forwarding, then lower dispatch
+and pending. The two generations share a topology, an instance per layer
+and a 4,096-byte READ length. The first pair retires before the second
+pair enters the same connection. Normal upper status follows the lower
+outcome. In the detach batch both upper contexts retire before either
+lower READ resumes.
+
+Only after that check does replay compare caller and layer results. It
+recognizes success and fixture status `0xc0000120` paired with Win32
+error 995. A cancellation request alone cannot establish cancellation.
+The report retains the worker's buffer check independently of byte count.
+These links describe one controlled run. Hashes bind the supplied files
+to the caller record. They cannot attest to the issuing machine or connect
+an unrelated IRP sample, thread lifetime or trace.
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a

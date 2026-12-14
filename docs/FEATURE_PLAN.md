@@ -113,6 +113,14 @@ event offset and leaves unresolved gaps visible. [User-mode tests](VALIDATION.md
 cover overlapping requests and loss. A fixture result alone cannot establish
 the operating system's final completion or link a separate IRP capture.
 
+For the owned READ pair, P13 can also [compare each caller reply](COMMAND_REFERENCE.md#compare-pending-read-results-with-the-caller)
+with the upper and lower results. The collector observes one admission
+before submitting the next read and confirms both are pending together.
+This detects exchanges that preserve the batch's overall status counts.
+[Validation](VALIDATION.md#comparing-caller-replies-with-pending-reads)
+covers Windows file reads and synthetic ring snapshots. The revised
+collector still needs a live minifilter run.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

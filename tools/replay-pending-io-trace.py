@@ -20,6 +20,7 @@ EVENT = struct.Struct('<6Q6I')
 PAGE_BYTES = HEADER.size + PAGE_ROWS * EVENT.size
 MAX_PAGES = CAPACITY // PAGE_ROWS
 MAX_FILES = 16
+MAX_CALLER_BYTES = 8192
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
          'context_unavailable', 'cancel_observed')
@@ -217,11 +218,15 @@ def describe_request(rows, gaps, source_conflicts):
                 events=rows)
 
 
-def checked_stream(raw, expected_hash, witnesses=None):
+def checked_digest(raw, expected_hash):
     digest = hashlib.sha256(raw).hexdigest()
     require(isinstance(expected_hash, str) and re.fullmatch('[0-9a-fA-F]{64}', expected_hash) and
             expected_hash.lower() == digest, 'capture SHA-256 mismatch')
-    return digest, read_stream(raw, witnesses)
+    return digest
+
+
+def checked_stream(raw, expected_hash, witnesses=None):
+    return checked_digest(raw, expected_hash), read_stream(raw, witnesses)
 
 
 def describe_requests(events, gaps):
@@ -332,6 +337,160 @@ def replay_history(sources):
                 requests=requests)
 
 
+def unique_record(pairs):
+    record = dict(pairs)
+    require(len(record) == len(pairs), 'duplicate caller field')
+    return record
+
+
+def caller_keys(record, keys):
+    require(type(record) is dict and set(record) == set(keys.split()), 'unexpected caller fields')
+
+
+def counter(value, limit=1 << 63):
+    return type(value) is int and 0 <= value < limit
+
+
+def read_callers(raw, pin, files):
+    require(0 < len(raw) <= MAX_CALLER_BYTES, 'caller record length')
+    digest = checked_digest(raw, pin)
+    try:
+        record = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_record)
+    except (ValueError, RecursionError) as error:
+        raise ValueError('invalid caller record') from error
+    caller_keys(record, 'schema trace_caller_pages trace_caller_child trace_caller_clock '
+                        'trace_caller_cancel trace_caller_replies')
+    require(record['schema'] == 'kn.pending_io_callers.v1', 'caller record version')
+    require(record['trace_caller_pages'] == [f['sha256'] for f in files], 'caller page pins')
+    child = record['trace_caller_child']
+    caller_keys(child, 'pid tids')
+    tids = child['tids']
+    require(counter(child['pid'], 1 << 32) and child['pid'] > 0 and type(tids) is list and len(tids) == 2 and
+            all(counter(tid, 1 << 32) and tid for tid in tids) and tids[0] != tids[1], 'caller identities')
+    clock = record['trace_caller_clock']
+    require(type(clock) is list and len(clock) == 5 and all(map(counter, clock)) and
+            all(a < b for a, b in zip(clock, clock[1:])), 'caller capture clock')
+    replies = record['trace_caller_replies']
+    require(type(replies) is list and len(replies) == 2, 'caller reply count')
+    slots = {}
+    for index, result in enumerate(replies):
+        require(type(result) is dict, 'caller reply')
+        fields = 'kind slot started finished ok error bytes'
+        caller_keys(result, fields + (' data_matches' if result.get('ok') is True else ''))
+        slot = result['slot']
+        require(result['kind'] == 'io' and counter(slot, 2) and slot not in slots, 'caller slot')
+        slots[slot] = index
+        require(type(result['ok']) is bool and counter(result['error'], 1 << 32) and
+                result['ok'] == (result['error'] == 0) and counter(result['bytes'], 4097), 'caller result')
+        if result['ok']:
+            require(type(result['data_matches']) is bool and
+                    (not result['data_matches'] or result['bytes'] == 4096), 'caller content check')
+        # Both processes use perf_counter_ns on the same fixture host. The
+        # provider's raw QPC ticks never enter this ordering check.
+        require(counter(result['started']) and counter(result['finished']) and
+                clock[2 * slot] <= result['started'] <= clock[2 * slot + 1] and
+                clock[3] <= result['finished'] <= clock[4], 'caller read outside pending window')
+    ack = record['trace_caller_cancel']
+    if ack is not None:
+        caller_keys(ack, 'kind slot started finished ok error')
+        require(ack['kind'] == 'cancel' and type(ack['slot']) is int and ack['slot'] == 0 and ack['ok'] is True and
+                type(ack['error']) is int and ack['error'] == 0 and
+                counter(ack['started']) and counter(ack['finished']) and
+                clock[3] <= ack['started'] <= ack['finished'] <= clock[4], 'caller cancellation acknowledgement')
+    return digest, record, slots
+
+
+def compare_caller(result, request, layer):
+    seq = request['layers'][layer]['outcome_sequence']
+    event = next((e for e in request['events'] if e['sequence'] == seq), None)
+    verdict, reason = 'unknown', 'outcome_unobserved'
+    if event:
+        status = event['status']
+        if status not in (0, 0xc0000120) or result['error'] not in (0, 995):
+            reason = 'unmapped_status'
+        elif (status == 0) != result['ok']:
+            verdict, reason = 'differs', 'status'
+        elif status == 0 and event['transferred'] is None:
+            reason = 'transfer_unobserved'
+        elif result['bytes'] != (event['transferred'] if status == 0 else 0):
+            verdict, reason = 'differs', 'transfer'
+        else:
+            verdict, reason = 'agrees', 'success_and_length' if status == 0 else 'cancelled'
+    return dict(comparison=verdict, reason=reason, outcome_sequence=seq)
+
+
+def check_read_batch(batch, drained):
+    # One two-READ arm pins the same topology and pair of instances. A normal
+    # post travels up after the lower disposition. On detach the collector
+    # observes both upper retirements before it resumes either lower READ.
+    events = [e for request in batch for e in request['events']]
+    require(len({e['topology'] for e in events}) == 1 and
+            all(len({e['instance'] for e in events if e['layer'] == layer}) == 1
+                for layer in ('upper', 'lower')), 'caller batch source changed')
+    require(all(e['major'] == 3 and e['read_length'] == 4096 for e in events), 'caller READ shape')
+    upper_end = max(e['sequence'] for e in events if e['layer'] == 'upper')
+    for request in batch:
+        upper = [e for e in request['events'] if e['layer'] == 'upper']
+        lower = [e for e in request['events'] if e['layer'] == 'lower' and e['kind'] != 'cancel_observed']
+        require([e['kind'] for e in upper] == ['dispatch_observed', 'pre_forward_selected',
+                                             'draining' if drained else 'post_observed', 'retired'],
+                'caller upper stages')
+        require([e['kind'] for e in lower] in (
+            ['dispatch_observed', 'pre_pending', 'pre_complete_selected', 'retired'],
+            ['dispatch_observed', 'pre_pending', 'pre_forward_selected', 'post_observed', 'retired']),
+            'caller lower stages')
+        if drained:
+            require(upper_end < lower[2]['sequence'], 'lower released before upper detach')
+        else:
+            require(lower[-2]['sequence'] < upper[2]['sequence'], 'upper status before lower outcome')
+
+
+def replay_callers(sources, raw, pin):
+    """Link the controlled two-slot READs by isolated admissions, before comparing results."""
+    require(len(sources) == 3, 'caller replay needs first, both and final page streams')
+    report = replay_history(sources)
+    files = report['trace_files']
+    digest, record, slots = read_callers(raw, pin, files)
+    require(all(not (f['missing_sequences'] or f['loss_flags'] or f['later_rows_in_original_pages'])
+                for f in files), 'caller binding requires complete, stable page streams')
+    first, both, _ = [f['through_sequence'] for f in files]
+    require(first >= 4 and both == first + 4, 'caller admission cuts')
+    requests = report['requests']
+    drained = record['trace_caller_cancel'] is None
+    require(len(requests) == (4 if drained else 2) and
+            all(r['request'] == i for i, r in enumerate(requests, 1)),
+            'caller generation sequence')
+    for request in requests:
+        require(request['observation'] in ('upper_fixture_outcome_observed', 'unknown_outcome') and
+                set(request['layers']) == {'upper', 'lower'} and
+                all(v['retired'] for v in request['layers'].values()), 'incomplete caller request')
+    check_read_batch(requests[:2], False)
+    if drained:
+        check_read_batch(requests[2:], True)
+    require(all(r['events'][-1]['sequence'] <= first - 4 for r in requests[:-2]),
+            'earlier request still active at submission')
+    expected = [('upper', 'dispatch_observed'), ('upper', 'pre_forward_selected'),
+                ('lower', 'dispatch_observed'), ('lower', 'pre_pending')]
+    bindings = []
+    for slot, request in enumerate(requests[-2:]):
+        events = request['events']
+        cut = files[slot]['through_sequence']
+        require([(e['layer'], e['kind']) for e in events[:4]] == expected and
+                [e['sequence'] for e in events[:4]] == list(range(cut - 3, cut + 1)) and
+                events[4]['sequence'] > both, 'unisolated caller admission')
+        reply_index = slots[slot]
+        reply = record['trace_caller_replies'][reply_index]
+        bindings.append(dict(trace_caller_slot=slot, trace_caller_reply_index=reply_index,
+                             trace_caller_tid=record['trace_caller_child']['tids'][slot],
+                             request=request['request'], trace_caller_admission_sequence=cut - 3,
+                             trace_caller_pending_sequence=cut,
+                             trace_caller_upper=compare_caller(reply, request, 'upper'),
+                             trace_caller_lower=compare_caller(reply, request, 'lower')))
+    report.update(schema='kn.pending_io_trace.v3', trace_caller_record_sha256=digest,
+                  trace_caller_record=record, trace_caller_bindings=bindings)
+    return report
+
+
 def outputs_safe(operands, opened=()):
     try:
         sinks = [os.fstat(stream.fileno()) for stream in (sys.stdout, sys.stderr)
@@ -387,10 +546,17 @@ def main():
     parser.add_argument('--sha256', required=True, action='append', help='SHA-256 of the final page stream')
     parser.add_argument('--earlier', action='append', nargs=2, default=[], metavar=('PAGES', 'SHA256'),
                         help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
+    parser.add_argument('--callers', nargs=2, action='append', metavar=('RECORD', 'SHA256'),
+                        help='compare the owned READ replies with first, both and final captures')
     args = parser.parse_args()
+    if args.callers and (len(args.callers) != 1 or len(args.earlier) != 2):
+        parser.error('use one --callers record and two --earlier streams')
     if len(args.earlier) >= MAX_FILES or (args.earlier and len(args.sha256) != 1):
         parser.error('history needs 1 to 15 earlier streams and one final SHA-256')
     inputs = [(Path(name), pin) for name, pin in args.earlier] + [(args.pages, args.sha256[-1])]
+    if args.callers:
+        name, pin = args.callers[0]
+        inputs.append((Path(name), pin))
     paths = [name for name, _ in inputs]
     streams, sources = [], []
     if not outputs_safe(paths):
@@ -403,7 +569,10 @@ def main():
                 if not outputs_safe(paths, streams):
                     return 2
                 sources.append((stream.read(MAX_PAGES * PAGE_BYTES + 1), pin))
-            result = replay_history(sources) if args.earlier else replay(*sources[0])
+            if args.callers:
+                result = replay_callers(sources[:-1], *sources[-1])
+            else:
+                result = replay_history(sources) if args.earlier else replay(*sources[0])
             report = json.dumps(result, indent=2)
             if args.earlier:
                 for stream, path, (raw, _) in zip(streams, paths, sources):

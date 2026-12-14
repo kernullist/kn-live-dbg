@@ -1072,6 +1072,26 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_private_pending_read_caller_paths(self):
+        for path in ("batch.KNIOCALLER", "batch.kniocaller.pending-1"):
+            self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")
+
+    def test_private_pending_read_callers(self):
+        keys = ("trace_caller_admission_sequence", "trace_caller_bindings", "trace_caller_cancel",
+                "trace_caller_child", "trace_caller_clock", "trace_caller_lower",
+                "trace_caller_pages", "trace_caller_pending_sequence", "trace_caller_record",
+                "trace_caller_record_sha256", "trace_caller_replies", "trace_caller_reply_index",
+                "trace_caller_slot", "trace_caller_tid", "trace_caller_upper")
+        inputs = [json.dumps(dict(version=1, schema=name))[:-1]
+                  for name in ("kn.pending_io_callers.v1", "kn.pending_io_trace.v3")]
+        inputs.extend(json.dumps({key: 1})[1:-1] for key in keys)
+        for fragment in inputs:
+            for codec in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.txt", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("note.md", b"Read a kn.pending_io_callers.v1 record."))
+
     def test_private_pending_io_history(self):
         fields = ("trace_duplicate_events", "trace_earlier_only_events", "trace_file_index",
                   "trace_file_observation", "trace_file_upper_status", "trace_files", "trace_layer_stages",

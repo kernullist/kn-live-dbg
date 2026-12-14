@@ -138,7 +138,14 @@ def wait_state(port, predicate, timeout=8):
 class Child:
     """Bounded protocol reads, so a stuck kernel I/O cannot hang the test runner."""
     def __init__(self, role, *args, script=None):
-        self.proc = subprocess.Popen([sys.executable, str(pathlib.Path(script or __file__).resolve()), role, *map(str, args)],
+        # A Windows venv launcher has its own PID. The fixture must supervise
+        # the interpreter that actually issues the reads or owns the port.
+        python = sys._base_executable if sys.prefix != sys.base_prefix else sys.executable
+        env = os.environ.copy()
+        if python != sys.executable:
+            env['__PYVENV_LAUNCHER__'] = sys.executable
+        command = [python, '-B', str(pathlib.Path(script or __file__).resolve()), role, *map(str, args)]
+        self.proc = subprocess.Popen(command, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
         self.lines = queue.Queue()
@@ -146,6 +153,9 @@ class Child:
         self.reader.start()
         try:
             self.ready = self.receive()
+            if (not isinstance(self.ready, dict) or type(self.ready.get('pid')) is not int or
+                    self.ready['pid'] != self.proc.pid or self.proc.poll() is not None):
+                raise ValueError('unexpected child identity')
         except BaseException:
             self.close(force=True)
             raise

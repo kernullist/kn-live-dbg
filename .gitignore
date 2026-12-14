@@ -61,6 +61,8 @@
 *.knetlowner
 *.kniotrace
 *.kniotrace.pending-*
+*.kniocaller
+*.kniocaller.pending-*
 *.knirp
 *.knirp.pending-*
 *.knirpledger

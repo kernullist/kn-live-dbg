@@ -135,6 +135,59 @@ namespace
         } while (q.After < ring.Last);
     }
 
+    U64 HoldRead(Ring& ring)
+    {
+        const auto request = ring.BeginRequest();
+        Mark(ring, request, Upper, DispatchObserved);
+        Mark(ring, request, Upper, PreForwardSelected);
+        Mark(ring, request, Lower, DispatchObserved);
+        Mark(ring, request, Lower, PrePending);
+        return request;
+    }
+
+    void EmitCallerCaptures()
+    {
+        Ring ring = {};
+        ring.Capture = {{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}};
+        ring.Frequency = 10000000;
+        for (bool drain : {false, true})
+        {
+            const auto first = HoldRead(ring);
+            WritePages(ring);
+            const auto second = HoldRead(ring);
+            WritePages(ring);
+            if (drain)
+            {
+                for (auto request : {second, first})
+                {
+                    Mark(ring, request, Upper, Draining);
+                    Mark(ring, request, Upper, Retired);
+                }
+            }
+            for (auto request : {first, second})
+            {
+                const bool cancel = !drain && request == first;
+                if (cancel)
+                {
+                    Mark(ring, request, Lower, CancelObserved);
+                    Mark(ring, request, Lower, PreCompleteSelected, 0xC0000120);
+                }
+                else
+                {
+                    Mark(ring, request, Lower, PreForwardSelected);
+                    Mark(ring, request, Lower, PostObserved);
+                }
+                if (!drain)
+                {
+                    Mark(ring, request, Upper, PostObserved, cancel ? 0xC0000120 : 0);
+                    Mark(ring, request, Upper, Retired);
+                }
+                Mark(ring, request, Lower, Retired);
+            }
+            WritePages(ring);
+        }
+    }
+
     void EmitCapture(bool history)
     {
         Ring ring = {};
@@ -183,7 +236,9 @@ int main(int argc, char** argv)
     CheckPostTransfer();
     CheckBoundaries();
     const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
-    Check(argc == 1 || history, "expected no arguments or --history");
-    EmitCapture(history);
+    const bool callers = argc == 2 && std::strcmp(argv[1], "--callers") == 0;
+    Check(argc == 1 || history || callers, "expected no arguments, --history or --callers");
+    if (callers) EmitCallerCaptures();
+    else EmitCapture(history);
     return std::fflush(stdout) == 0 ? 0 : 1;
 }

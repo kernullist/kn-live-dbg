@@ -10746,6 +10746,37 @@ diagnoses byte for byte. All 25 publication tests passed, including
 detached termination edges, directed relations and diagnosis facts.
 [Traverse thread termination waits](ARCHITECTURE.md#windows-thread-termination-waits)
 
+## Comparing caller replies with pending reads
+
+On 2026-12-14 the MSVC user-mode ring produced six snapshots with cuts at
+4, 8, 18, 22, 26 and 36. The first batch had one cancelled and one successful
+READ. In the second batch the upper instance drained while both lower
+requests remained pending. The tests decoded the wire offsets separately
+and compared child replies in reverse slot order.
+
+| Input | Observed result |
+| --- | --- |
+| Original first pair | Both caller replies agreed with both layers. |
+| Upper statuses and byte counts exchanged | The previous aggregate checks passed. Both upper comparisons differed and both lower comparisons still agreed. |
+| Upper detach | Both upper results remained unknown. Both lower results matched successful replies. |
+| Changed topology or instance, upper status before lower outcome, or early lower release during detach | Replay rejected all four histories after their hashes were recomputed. |
+
+An initial Windows virtual environment trial exposed a launcher PID that
+differed from the worker's. Direct interpreter launch and an identity
+check closed that gap. Single, two and four worker controls read real
+4,096-byte buffers and verified their contents. A separate two-worker run
+synchronized the start of each worker with synthetic pending pages and
+replayed the resulting saved replies. The worker processes and response
+threads exited. The suite also rejected a wrong PID, duplicate slots,
+invalid clocks, duplicate JSON keys and output aliases.
+
+All 30 replay and fixture tests passed with Release and AddressSanitizer
+builds. This host required the process-local
+`ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` setting and reported
+interceptor warnings. Sanitizer coverage is partial. The revised tests
+loaded no driver. They do not establish live callback order or successful
+teardown of the revised runner on a filter host. [Replay procedure](COMMAND_REFERENCE.md#compare-pending-read-results-with-the-caller)
+
 ## Replaying successive kernel I/O traces
 
 On 2026-12-14, the Windows user-mode self-test used the fixture's ring
