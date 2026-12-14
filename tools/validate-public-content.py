@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3", b"KNCASEP4")
-PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knpipecontrol", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -302,6 +302,15 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_event_samples", "trace_event_states", "trace_event_status", "trace_completion_event",
                         "trace_event_edge", "trace_event_node", "trace_event_changes", "trace_event_comparisons",
                         "pending_read_events",
+                        "pipe_read_comparison", "trace_pipe_ack", "trace_pipe_ack_qpc",
+                        "trace_pipe_across_cancel", "trace_pipe_admitted_qpc", "trace_pipe_before_write_ticks",
+                        "trace_pipe_cancel_qpc", "trace_pipe_cancelled", "trace_pipe_client",
+                        "trace_pipe_compared_waits", "trace_pipe_continuous_waits", "trace_pipe_done_qpc",
+                        "trace_pipe_intervals", "trace_pipe_matched_samples", "trace_pipe_matches",
+                        "trace_pipe_pending", "trace_pipe_reads", "trace_pipe_report",
+                        "trace_pipe_report_sha256", "trace_pipe_results", "trace_pipe_rounds",
+                        "trace_pipe_separated", "trace_pipe_sha256", "trace_pipe_verified",
+                        "trace_pipe_write_qpc", "trace_pipe_written",
                         "pending_read_stacks", "trace_stack_batch", "trace_stack_frames",
                         "trace_read_stack_queries", "trace_read_stacks",
                         "pending_read_graphs", "trace_chain_edges", "trace_chain_qpc",
@@ -325,7 +334,9 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.scheduler_wait_overlap.v22", "kn.scheduler_wait_receipt.v22",
                          "kn.scheduler_wait_overlap.v23", "kn.scheduler_wait_receipt.v23",
                          "kn.pending_io_callers.v4", "kn.pending_io_trace.v10", "kn.pending_io_graph.v4",
-                         "kn.pending_io_graph_check.v4", "kn.scheduler_wait_overlap.v24", "kn.scheduler_wait_receipt.v24")
+                         "kn.pending_io_graph_check.v4", "kn.scheduler_wait_overlap.v24", "kn.scheduler_wait_receipt.v24",
+                         "kn.pipe_read_control.v1", "kn.pipe_read_report.v1", "kn.pipe_read_receipt.v1",
+                         "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, PENDING_TRACE_SCHEMAS)) + r')"'

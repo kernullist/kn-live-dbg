@@ -5175,6 +5175,80 @@ local changes in `trace_event_changes` and scheduler comparisons in
 See [identity checks](ARCHITECTURE.md#completion-events-for-pending-reads)
 and [Windows validation](VALIDATION.md#read-completion-event-checks).
 
+### Check cancellation on a Windows pipe
+
+Use [the pipe control](../tools/run-pipe-read-control.py) on Windows x64
+with Python 3.11 or later. It runs as a regular user, starts one child and
+uses a local outbound pipe. It needs no fixture driver or ETW session.
+From the repository root, set `$private` to an existing private directory
+on a fixed local drive. Use a new file on every run.
+
+```powershell
+$control = Join-Path $private 'reads.knpipecontrol'
+$json = python -I -B tools/run-pipe-read-control.py --capture $control
+if ($LASTEXITCODE -gt 1) { throw 'Pipe capture failed' }
+$receipt = $json | ConvertFrom-Json
+$pin = $receipt.trace_pipe_sha256
+$receipt
+python -I -B tools/run-pipe-read-control.py --replay $control $pin --details
+```
+
+Keep the file, receipts and report private. Save the original digest
+separately. Replay checks a single file of at most 128 KiB and works after
+the child exits. Without `--details` the same recording produces the same
+receipt. Compare `trace_pipe_report_sha256` to verify the analysis.
+Exit 0 means both rounds qualified. Exit 1 retains the observations and
+reports gaps. Exit 2 covers a failed capture, an existing destination,
+a wrong digest or an inconsistent recording.
+
+The controller cancels slot 0 in the first round and slot 1 in the second.
+It waits for the cancellation acknowledgement and the cancelled reply
+before writing the remaining READ's 4,096 bytes. In each round inspect
+`trace_pipe_results` and follow each sample index into the corresponding
+`trace_pipe_rounds` entry in the recording.
+
+| Sample indices | Observed phase | Expected pending flags for slots 0 and 1 |
+| --- | --- | --- |
+| 0, 1 | Only slot 0 submitted | Set, clear |
+| 2, 3 | Both submitted | Set, set |
+| 4, 5 | Cancelled reply received, before the write | Clear, set in round 1. Set, clear in round 2 |
+| 6, 7 | Both replies received | Clear, clear |
+
+The two flags per sample bracket a thread query. A thread can be Ready
+with I/O pending. The two workers are queried in sequence. The four
+`trace_event_states` positions are reset, both pending, after cancellation
+and at the slot's own return. The cancelled slot returns before the third
+observation. Its event and the surviving slot's event must then be set and
+clear respectively. The final API status distinguishes the two outcomes.
+
+For an optional scheduler comparison use a separate original ETL covering
+the same launch, with the [required scheduler records](#compare-pending-reads-with-a-saved-scheduler-trace).
+Supply the local reader and ETL paths, their saved SHA-256 values and
+a fresh private report path.
+
+```powershell
+$compare = @(
+    '-I', '-B', 'tools/measure-scheduler-waits.py'
+    '--exe', $reader, '--exe-sha256', $readerPin
+    '--etl', $etl, '--etl-sha256', $etlPin
+    '--pipe-reads', $control, $pin
+)
+python @compare --output $report
+```
+
+The selector includes `--phases`. Use it alone as the source of both
+thread identities. In v25, `pipe_read_comparison` keeps the local result
+even if the scheduler join fails. Check `trace_pipe_across_cancel` for the
+surviving slot. True means the same Waiting interval covered both samples
+around cancellation. False means two distinct intervals matched. Null
+means the evidence did not resolve continuity. The receipt counts up to
+six matched samples over two rounds, the number of surviving waits that
+could be compared and the number that were continuous. The last count
+is null if neither wait could be compared. Use
+`python @compare --check-report $reportPin` with the saved report hash
+to repeat the comparison. See [scope](ARCHITECTURE.md#pipe-read-controls)
+and [validation](VALIDATION.md#pipe-read-cancellation-controls).
+
 ### Compare pending reads with a saved scheduler trace
 
 Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)

@@ -234,7 +234,7 @@ def start_issuer(suite):
                         trace_launch_child=target.ready, before_qpc=before, trace_launch_ready_qpc=admitted)
 
 
-def finish_issuer(suite, target, launch, batches):
+def retire_issuer(target, launch):
     launch['trace_launch_close_qpc'] = launch_tick()
     if target.proc.poll() is not None:
         raise ValueError('issuer exited before the close witness')
@@ -243,8 +243,12 @@ def finish_issuer(suite, target, launch, batches):
     if (target.proc.returncode != 0 or not int(launch['before_qpc']) <= int(launch['trace_launch_ready_qpc'])
             < int(launch['trace_launch_close_qpc']) <= int(after)):
         raise ValueError('issuer retirement or clock mismatch')
-    launch.update(retired_by_qpc=after,
-                  trace_launch_callers=[b['trace_caller_record_sha256'] for b in batches])
+    launch['retired_by_qpc'] = after
+
+
+def finish_issuer(suite, target, launch, batches):
+    retire_issuer(target, launch)
+    launch['trace_launch_callers'] = [b['trace_caller_record_sha256'] for b in batches]
     raw = (json.dumps(launch, sort_keys=True) + '\n').encode('utf-8')
     return publish(suite, raw, 'launch.knioschedule', 'scheduler-launch')
 

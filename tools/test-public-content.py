@@ -1111,6 +1111,29 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
+    def test_pipe_read_control_evidence(self):
+        for path in ("local.KNPIPECONTROL", "local.knpipecontrol.pending-1"):
+            self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")
+        fields = ("pipe_read_comparison", "trace_pipe_ack", "trace_pipe_ack_qpc",
+                  "trace_pipe_across_cancel", "trace_pipe_admitted_qpc", "trace_pipe_before_write_ticks",
+                  "trace_pipe_cancel_qpc", "trace_pipe_cancelled", "trace_pipe_client",
+                  "trace_pipe_compared_waits", "trace_pipe_continuous_waits", "trace_pipe_done_qpc",
+                  "trace_pipe_intervals", "trace_pipe_matched_samples", "trace_pipe_matches",
+                  "trace_pipe_pending", "trace_pipe_reads", "trace_pipe_report",
+                  "trace_pipe_report_sha256", "trace_pipe_results", "trace_pipe_rounds",
+                  "trace_pipe_separated", "trace_pipe_sha256", "trace_pipe_verified",
+                  "trace_pipe_write_qpc", "trace_pipe_written")
+        schemas = ("kn.pipe_read_control.v1", "kn.pipe_read_report.v1", "kn.pipe_read_receipt.v1",
+                   "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25")
+        fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --pipe-reads for kn.pipe_read_control.v1."))
+
     def test_pending_read_completion_event_evidence(self):
         fields = ("trace_event_basic", "trace_event_bytes", "trace_event_change_qpc", "trace_event_cut",
                   "trace_event_cut_qpc", "trace_event_evidence", "trace_event_key", "trace_event_matches",

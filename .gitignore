@@ -65,6 +65,8 @@
 *.kniocaller.pending-*
 *.knioschedule
 *.knioschedule.pending-*
+*.knpipecontrol
+*.knpipecontrol.pending-*
 *.knirp
 *.knirp.pending-*
 *.knirpledger

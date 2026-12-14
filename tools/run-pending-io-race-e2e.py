@@ -115,7 +115,7 @@ class ReadEvents:
             raise error
 
 
-def read_result(handle, slot, measure, events=None, index=None):
+def read_result(handle, slot, measure, events=None, index=None, announce=None):
     transferred = w.DWORD()
     overlap = c.byref(slot['overlap'])
     reset = kernel.ResetEvent(slot['event'])
@@ -140,6 +140,10 @@ def read_result(handle, slot, measure, events=None, index=None):
             probe_error = c.get_last_error() if state == 0xffffffff else 0
             after_probe = tick()
             before_wait = tick()
+            if announce is not None:
+                # The command thread handles stdout. The issuer must not block
+                # on a pipe write inside the measured result-call bracket.
+                announce(dict(kind='pending', slot=index, tid=tid, trace_pipe_ack_qpc=before_wait))
         ok = kernel.GetOverlappedResult(handle, overlap, c.byref(transferred), True)
         error = 0 if ok else c.get_last_error()
         if measure:
@@ -173,6 +177,7 @@ def io_child(path, slot_count=2, launch=None):
     handle = kernel.CreateFileW(path, 0x80000000, 7, None, 3, 0x60000000, None)
     assert handle != w.HANDLE(-1).value, c.get_last_error()
     output_lock = threading.Lock()
+    pending = queue.Queue()
     slots = [dict(work=queue.Queue(), ready=threading.Event(), read=False,
         overlap=Overlapped(), event=kernel.CreateEventW(None, True, False, None),
         buffer=kernel.VirtualAlloc(None, 4096, 0x3000, 4)) for _ in range(slot_count)]
@@ -205,7 +210,8 @@ def io_child(path, slot_count=2, launch=None):
                 offset = int(command.get('offset', 0))
                 slot['overlap'].Offset = offset & 0xffffffff
                 slot['overlap'].OffsetHigh = offset >> 32
-                result = read_result(handle, slot, command.get('trace_read', False), events, index)
+                result = read_result(handle, slot, command.get('trace_read', False), events, index,
+                                     pending.put if command.get('trace_pipe_ack') else None)
                 if result['ok']:
                     expected = bytes([command.get('value', 80)]) * 4096
                     result['data_matches'] = c.string_at(slot['buffer'], result['bytes']) == expected
@@ -250,6 +256,8 @@ def io_child(path, slot_count=2, launch=None):
                     started=started, finished=time.perf_counter_ns()))
             else:
                 slots[index]['work'].put(command)
+                if command.get('trace_pipe_ack'):
+                    emit(pending.get(timeout=5))
     finally:
         kernel.CancelIoEx(handle, None)
         for slot in slots:

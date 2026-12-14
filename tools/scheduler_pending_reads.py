@@ -166,29 +166,26 @@ def compare_batch(batch, views, bindings, delta):
                 reads=reads, shared_held_waiting_ticks=simultaneous)
 
 
-def measure(report, inputs):
-    launch = inputs["launch"]
+def bind_issuers(report, launch, roots, hz, result):
+    """Bind both worker generations with a single ETL-to-application translation."""
     views = report["actors"]
-    gaps = set(report["scheduler_phases"]["scope_gaps"]) | set(report["scope_gaps"])
-    result = dict(status="partial", trace_launch_sha256=inputs["launch_sha256"], capture_epoch=inputs["capture_epoch"],
-                  trace_launch_callers=launch["trace_launch_callers"], gaps=sorted(gaps), process_bindings=[],
-                  offset_ticks=None, batches=None, wait_cause_established=False)
-    if gaps:
-        return result
-    check([(v["pid"], v["tid"]) for v in views] == inputs["roots"], "different issuer selection")
-    if tick(report["qpc_hz"]) != inputs["hz"]:
+    result["gaps"] = sorted(set(report["scheduler_phases"]["scope_gaps"]) | set(report["scope_gaps"]))
+    if result["gaps"]:
+        return None
+    check([(v["pid"], v["tid"]) for v in views] == roots, "different issuer selection")
+    if tick(report["qpc_hz"]) != hz:
         result["gaps"].append("issuer_frequency_mismatch")
-        return result
+        return None
     if not all(v["log_mode"] & 0x02000001 == 0x02000001 and not v["log_mode"] & 0x0001000E for v in views):
         result["gaps"].append("original_system_logger_unconfirmed")
-        return result
+        return None
     bindings = result["process_bindings"]
     for view in views:
         bindings.append(bind_launch(launch, view["pid"], view["tid"], launch["trace_launch_ready_qpc"],
                                     tick(launch["trace_launch_close_qpc"]), view["lifetimes"]))
     if not all(bindings):
         result["gaps"].append("issuer_launch_or_thread_unconfirmed")
-        return result
+        return None
     left, right = bindings
 
     def process_rows(view):
@@ -199,12 +196,25 @@ def measure(report, inputs):
             or any(not b["process_records"][0] < b["thread_records"][0] < b["thread_records"][1]
                    < b["process_records"][1] for b in bindings)):
         result["gaps"].append("inconsistent_issuer_lifetime")
-        return result
+        return None
     delta = intersection(*[tuple(map(int, b["offset_ticks"])) for b in bindings])
     if delta[0] > delta[1]:
         result["gaps"].append("issuer_clock_conflict")
-        return result
+        return None
     result["offset_ticks"] = list(map(str, delta))
+    return delta
+
+
+def measure(report, inputs):
+    launch = inputs["launch"]
+    views = report["actors"]
+    result = dict(status="partial", trace_launch_sha256=inputs["launch_sha256"], capture_epoch=inputs["capture_epoch"],
+                  trace_launch_callers=launch["trace_launch_callers"], gaps=[], process_bindings=[],
+                  offset_ticks=None, batches=None, wait_cause_established=False)
+    delta = bind_issuers(report, launch, inputs["roots"], inputs["hz"], result)
+    if delta is None:
+        return result
+    bindings = result["process_bindings"]
     batches = [compare_batch(batch, views, bindings, delta) for batch in inputs["batches"]]
     result["batches"] = batches
     result["gaps"] = sorted({r["gap"] for b in batches for r in b["reads"] if r["gap"]})

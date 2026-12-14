@@ -10851,6 +10851,37 @@ overhead, prove which kernel action set the event, or establish wake
 causality. A live fixture capture and scheduler ETL from the same run
 remain open. [Procedure](COMMAND_REFERENCE.md#check-read-completion-events)
 
+## Pipe READ cancellation controls
+
+On 2026-12-14 KST, 12 Windows x64 launches of the
+[pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
+produced 24 rounds and 48 real READs. Each cancelled READ returned error
+995 with zero bytes. The other READ returned the expected 4,096 bytes.
+Between the cancelled reply and the write, only the cancelled event was
+signaled. All 12 recordings reproduced their receipt and analysis digest
+after child exit.
+
+| I/O flags before and after the thread query | Waiting | Ready | Total |
+| --- | ---: | ---: | ---: |
+| Both set | 68 | 28 | 96 |
+| Both clear | 75 | 21 | 96 |
+
+These are sequential observations of the two test workers. They do not
+measure time spent in either scheduler state. The first implementation
+let the worker block writing its own acknowledgement before taking the
+result-call timestamp. In 23 of 64 rounds at least one sample missed
+that bracket. With the command thread sending the acknowledgement, all
+64 rounds of a separate run placed the samples inside the brackets.
+
+[Controlled scheduler tests](../tools/test-pipe-read-control.py)
+distinguished a single Waiting interval, two separate intervals and an
+unknown result. They also interrupted a run between cancellation and the
+write and checked child and stream cleanup. An unrelated original ETL
+returned a partial v25 report with all three comparison counts null.
+Repeating the report check matched its digest and kept the partial status.
+The positive scheduler cases used constructed episodes. This run did
+not collect ETW, load a driver, identify a waking IRP or measure overhead.
+
 ## Pending READ stack checks
 
 On 2026-12-14 the [pending READ tests](../tools/test-scheduler-pending-reads.py)

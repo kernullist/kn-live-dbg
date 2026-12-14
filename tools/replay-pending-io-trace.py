@@ -653,7 +653,9 @@ def check_read_api(reply, tid):
             (state == 0xffffffff) == bool(error), 'invalid event probe')
 
 
-def check_event_cut(record, slots):
+def check_event_cut(record, slots, *, event_round=None):
+    if event_round is None:
+        event_round = 1 if record['trace_caller_cancel'] else 2
     cut = record['trace_event_cut']
     caller_keys(cut, 'trace_event_cut_qpc trace_event_samples')
     clock_samples(cut['trace_event_cut_qpc'], 2)
@@ -669,7 +671,7 @@ def check_event_cut(record, slots):
             key, generation = item['trace_event_key'], item['trace_event_round']
             require(type(key) is str and re.fullmatch('[0-9a-f]{32}', key) and
                     key == reply['trace_event_reset']['trace_event_key'] and
-                    type(generation) is int and generation == (1 if record['trace_caller_cancel'] else 2),
+                    type(generation) is int and generation == event_round,
                     'READ event generation changed')
             matches = item['trace_event_matches']
             require(type(matches) is list and len(matches) == 2, 'READ event comparisons')
@@ -1054,7 +1056,7 @@ def schedule(record, pair, hz, window):
     return None, dict(started=bounds(ack['started']), finished=bounds(ack['finished']))
 
 
-def worker_samples(record):
+def worker_samples(record, *, phases=('first', 'both', 'final')):
     # The same offline checks used by directory and completion-port replay.
     # Isolated Python (-I) omits the script directory from the search path.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1066,8 +1068,8 @@ def worker_samples(record):
     capture = record['trace_wait_capture']
     caller_keys(capture, 'trace_process_created trace_worker_bindings trace_worker_samples')
     workers, samples = capture['trace_worker_bindings'], capture['trace_worker_samples']
-    require(type(workers) is list and len(workers) == 2 and type(samples) is list and len(samples) == 6,
-            'expected two workers at three cuts')
+    require(type(workers) is list and len(workers) == 2 and type(samples) is list and len(samples) == 2 * len(phases),
+            'expected two workers at each cut')
     child = record['trace_caller_child']
     created = capture['trace_process_created']
     require(study.decimal(created) > 0, 'missing process creation time')
@@ -1090,14 +1092,14 @@ def worker_samples(record):
     for i, sample in enumerate(samples):
         slot = i % 2
         caller_keys(sample, 'trace_sample_phase trace_sample_qpc trace_native_sample')
-        require(sample['trace_sample_phase'] == ('first', 'both', 'final')[i // 2], 'worker sample phase')
+        require(sample['trace_sample_phase'] == phases[i // 2], 'worker sample phase')
         clock_samples(sample['trace_sample_qpc'], 2)
         native = sample['trace_native_sample']
         previous, status = study.sample_status(native, slot, workers[slot]['trace_worker_handle'], previous, True)
         for mark in (native['before'], native['after']):
             require(not ended[slot] or mark['result'] != 258, 'retained worker returned after exit')
             ended[slot] |= mark['result'] == 0
-        if i < 4 and ended[slot]:
+        if i < len(samples) - 2 and ended[slot]:
             premature_exit.add(slot)
         observations.append((sample, status))
     for slot in range(2):

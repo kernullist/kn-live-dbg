@@ -177,6 +177,14 @@ tie each submitted event to its slot and read round, then bound the change
 in state against Ready time. A live driver and scheduler recording from one
 run, overhead and teardown checks remain open.
 
+A [driver-free pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
+checks both cancellation orders before the surviving READ receives data.
+Its [replay](VALIDATION.md#pipe-read-cancellation-controls) separates
+thread I/O pending flags from Waiting and Ready observations. The
+optional ETL comparison tests whether one Waiting interval covered the
+surviving thread on both sides of cancellation. A positive comparison
+with an original scheduler ETL from the same run remains open.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

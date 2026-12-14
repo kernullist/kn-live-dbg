@@ -3805,6 +3805,32 @@ that released a wait.
 [Commands](COMMAND_REFERENCE.md#check-read-completion-events) and
 [validation](VALIDATION.md#read-completion-event-checks).
 
+### Pipe READ controls
+
+The [local pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
+keeps the same two workers, file handle and completion events through two
+rounds. It verifies the client PID on the pipe and the command digest of
+the launched interpreter. It binds each worker by PID, TID, creation time
+and retained handle. The controller observes a pending submission before
+issuing the next READ. The worker records its result-call bracket and
+queues a marker for the command thread, which writes the acknowledgement.
+The bracket includes that handoff. Only a scheduler record can place the
+worker off CPU for a measured interval.
+
+The [replay](../tools/pipe_read_control.py) checks the cancellation reply,
+byte counts, returned pattern, event identities and thread I/O flags at
+four cuts. It checks the control and worker clocks against one shared
+offset across both rounds. The surviving event must still be clear after
+the cancelled reply and before any pipe write. A pending flag describes
+the thread. The fixture limits each worker to a single outstanding READ.
+
+The optional scheduler join uses the [same launch checks](#scheduler-evidence-for-pending-reads)
+as the filter fixture. The two samples bracketing cancellation must match
+one episode of the same surviving worker to establish continuous Waiting.
+A Ready observation alone cannot resolve continuity. This control exposes
+no filter queue, IRP identity, cause of wakeup or deadlock determination.
+[Validation](VALIDATION.md#pipe-read-cancellation-controls).
+
 ### Scheduler evidence for pending reads
 
 The [fixture controller](../tools/run-pending-io-trace-e2e.py) can add

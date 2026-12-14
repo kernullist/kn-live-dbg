@@ -168,6 +168,8 @@ def main():
         p.add_argument("--" + source + "-sha256", required=True)
     p.add_argument("--capture", help="original cooperative mutex capture with launch witnesses")
     p.add_argument("--capture-sha256")
+    p.add_argument("--pipe-reads", action=Once, nargs=2, metavar=("CONTROL", "SHA256"),
+                   help="compare a driver-free pipe READ control with this ETL, including --phases")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuers from a pending READ launch, including --phases and recorded completion events")
     p.add_argument("--read-ready-stack", action="count", default=0,
@@ -256,7 +258,7 @@ def main():
     check(not args.read_queue or (args.read_queue == 1 and args.pending_reads),
           "use --read-queue once with --pending-reads")
     check(not args.read_resumption or args.pending_reads, "read resumption requires --pending-reads")
-    if args.pending_reads:
+    if args.pending_reads or args.pipe_reads:
         args.phases = True
     if args.fault_memory_ms is not None:
         check(args.phases and args.memory and args.available_below_bytes and decimal(args.fault_memory_ms) > 0,
@@ -308,8 +310,8 @@ def main():
     )
     check(
         (args.capture is None) == (args.capture_sha256 is None) and (args.left is None) == (args.right is None)
-        and sum(v is not None for v in (args.capture, args.pending_reads, args.left)) == 1,
-        "select an original capture, a pending READ launch or two PID/TID pairs",
+        and sum(v is not None for v in (args.capture, args.pending_reads, args.pipe_reads, args.left)) == 1,
+        "select an original capture, a pending READ launch, a pipe control or two PID/TID pairs",
     )
     files = WindowsFiles()
     with ExitStack() as stack:
@@ -326,6 +328,12 @@ def main():
             streams = mutex.unpack(mutex.decode(stream.read(mutex.PACKAGE_LIMIT + 1)))
             app = mutex.assess(streams["wct"], streams["journal"])
             roots = [(a["root"]["pid"], a["root"]["tid"]) for a in app["actors"]]
+        elif args.pipe_reads:
+            import pipe_read_control
+            path, pin = args.pipe_reads
+            _, stream, length = lease(stack, files, path, pin, parents, pipe_read_control.LIMIT)
+            control = pipe_read_control.load(stream.read(length), pin.lower())
+            roots = control["roots"]
         elif args.pending_reads:
             import scheduler_pending_reads
 
@@ -498,6 +506,10 @@ def main():
                 service = scheduler_disk_service.measure(report, disk, etl, private, files)
                 report.update(schema="kn.scheduler_wait_overlap.v18", scheduler_disk_service=service)
                 partial |= service["status"] == "partial"
+            if args.pipe_reads:
+                pipe = pipe_read_control.compare(report, control)
+                report.update(schema="kn.scheduler_wait_overlap.v25", pipe_read_comparison=pipe)
+                partial |= pipe["status"] == "partial"
             if args.pending_reads:
                 observations = scheduler_pending_reads.measure(report, reads)
                 report.update(schema="kn.scheduler_wait_overlap.v19", pending_read_comparison=observations)
@@ -579,6 +591,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v17", **scheduler_disk_peers.counts(peers))
             if args.disk_service:
                 receipt.update(schema="kn.scheduler_wait_receipt.v18", **scheduler_disk_service.counts(service))
+            if args.pipe_reads:
+                receipt.update(schema="kn.scheduler_wait_receipt.v25", **pipe_read_control.counts(pipe))
             if args.pending_reads:
                 receipt.update(schema="kn.scheduler_wait_receipt.v19", **scheduler_pending_reads.counts(observations))
                 if args.read_resumption:
