@@ -164,6 +164,68 @@ class PendingReads(unittest.TestCase):
         with patch.object(stacks.wake.reader, "read", stack_reader(self.views, source, change)):
             return stacks.measure(self.report, comparison, (None,) * 5, source, dict(switch_rows=55))
 
+    def add_events(self):
+        # Hold both observations before the first upper draining record at 270.
+        sample = self.records[1]["trace_wait_capture"]["trace_worker_samples"][3]
+        sample["trace_sample_qpc"] = [269, 269]
+        reply = next(r for r in self.records[1]["trace_caller_replies"] if r["slot"] == 1)
+        api = reply["trace_read_api"]
+        api["trace_submit_qpc"][1] = 262
+        api["trace_event_probe"]["trace_probe_qpc"] = [263, 264]
+        api["trace_result_qpc"][0] = 265
+        self.views[1]["episodes"][1]["switch_out"]["raw_timestamp"] = "1266"
+        self.records = list(map(FIXTURE["with_events"], self.records))
+
+    def test_same_events_across_two_issuer_rounds(self):
+        self.add_events()
+        self.records[1]["trace_caller_replies"].reverse()
+        comparison = self.evaluate()
+        result = reads.completion_events(self.load(), comparison)
+        self.assertEqual(result["status"], "evaluated")
+        self.assertFalse(result["wait_cause_established"])
+        self.assertEqual(reads.event_counts(result), dict(trace_event_changes=4, trace_event_comparisons=4))
+        lo, hi = map(int, result["offset_ticks"])
+        for i, batch in enumerate(result["batches"]):
+            for j, item in enumerate(batch["reads"]):
+                episode = self.views[j]["episodes"][i]
+                ready = int(episode["ready_event"]["raw_timestamp"])
+                left = [92, 269][i]
+                right = [[118, 171], [327, 358]][i][j]
+                values = [ready + offset - t for offset in range(lo, hi + 1) for t in range(left, right + 1)]
+                self.assertEqual(list(map(int, item["trace_ready_minus_event_ticks"])), [min(values), max(values)])
+                self.assertEqual(item["scheduler_records"][1], episode["ready_event"]["record_ordinal"])
+                self.assertEqual(item["trace_event_round"], i + 1)
+                self.assertEqual(item["trace_event_key"], str(j + 1) * 32)
+        self.views[0]["episodes"][0]["switch_out"]["old_wait_reason"] = 7
+        partial = reads.completion_events(self.load(), self.evaluate())
+        self.assertEqual(reads.event_counts(partial), dict(trace_event_changes=4, trace_event_comparisons=3))
+        self.assertIsNone(partial["batches"][0]["reads"][0]["trace_ready_minus_event_ticks"])
+        self.views[0]["lifetimes"]["omitted_boundaries"] = 1
+        missing = reads.completion_events(self.load(), self.evaluate())
+        self.assertEqual(reads.event_counts(missing), dict(trace_event_changes=4, trace_event_comparisons=None))
+
+    def test_wrong_completion_event_generation_across_batches(self):
+        self.records[0] = FIXTURE["with_events"](self.records[0])
+        with self.assertRaisesRegex(ValueError, "inconsistent READ event capture"):
+            self.load()
+        self.add_events()
+        second = self.records[1]
+        reply = next(r for r in second["trace_caller_replies"] if r["slot"] == 1)
+        for row in (reply["trace_event_reset"], reply["trace_event_return"],
+                    second["trace_event_cut"]["trace_event_samples"][1]):
+            row["trace_event_key"] = "a" * 32
+        with self.assertRaisesRegex(ValueError, "issuer completion events changed"):
+            self.load()
+
+    def test_unknown_event_state_preserves_other_scheduler_matches(self):
+        self.add_events()
+        self.records[0]["trace_event_cut"]["trace_event_samples"][1].update(
+            trace_event_bytes=0, trace_event_status=0xc0000022, trace_event_basic=None)
+        result = reads.completion_events(self.load(), self.evaluate())
+        self.assertEqual(result["gaps"], ["manual_event_state_unconfirmed"])
+        self.assertEqual(reads.event_counts(result), dict(trace_event_changes=3, trace_event_comparisons=3))
+        self.assertIsNone(result["batches"][0]["reads"][1]["trace_ready_minus_event_ticks"])
+
     def test_stacks_for_same_issuer_return_and_drain(self):
         self.records[1]["trace_caller_replies"].reverse()
         result = self.stacks()
@@ -868,6 +930,29 @@ class PendingReads(unittest.TestCase):
                     self.assertEqual(receipts[-1]["trace_read_stacks"], 4)
                     self.assertEqual(receipts[-1]["trace_signal_comparisons"], 4)
                     for expected, code in ((sha(ready.read_bytes()), 0), (sha(signals.read_bytes()), 1)):
+                        with patch.object(sys, "argv", [*selected, "--check-report", expected]):
+                            self.assertEqual(main(), code)
+                        self.assertEqual(receipts[-1]["matched"], code == 0)
+                self.add_events()
+                self.load(files.update)
+                for name, raw in files.items():
+                    (base / name).write_bytes(raw)
+                args[-1] = sha(files["launch.knioschedule"])
+                program_views[1]["episodes"][1]["switch_out"]["raw_timestamp"] = "1266"
+                selected = [*args, "--read-queue", "--read-ready-stack", "--read-resumption"]
+                events = base / "events.json"
+                mock = stack_reader(program_views, dict(source_keys, decoded_switches=55))
+                with patch.dict(main.__globals__, measure_thread=observed), patch.object(stacks.wake.reader, "read", mock):
+                    with patch.object(sys, "argv", [*selected, "--output", str(events)]):
+                        self.assertEqual(main(), 0)
+                    doc = json.loads(events.read_bytes())
+                    self.assertEqual(doc["schema"], "kn.scheduler_wait_overlap.v24")
+                    self.assertEqual(doc["pending_read_events"], reads.completion_events(self.load(), self.evaluate()))
+                    self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v24")
+                    self.assertEqual(receipts[-1]["trace_event_changes"], 4)
+                    self.assertEqual(receipts[-1]["trace_event_comparisons"], 4)
+                    self.assertEqual(receipts[-1]["trace_read_stacks"], 4)
+                    for expected, code in ((sha(events.read_bytes()), 0), (sha(ready.read_bytes()), 1)):
                         with patch.object(sys, "argv", [*selected, "--check-report", expected]):
                             self.assertEqual(main(), code)
                         self.assertEqual(receipts[-1]["matched"], code == 0)

@@ -1111,6 +1111,24 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
+    def test_pending_read_completion_event_evidence(self):
+        fields = ("trace_event_basic", "trace_event_bytes", "trace_event_change_qpc", "trace_event_cut",
+                  "trace_event_cut_qpc", "trace_event_evidence", "trace_event_key", "trace_event_matches",
+                  "trace_event_qpc", "trace_event_reset", "trace_event_return", "trace_event_round",
+                  "trace_event_samples", "trace_event_states", "trace_event_status", "trace_completion_event",
+                  "trace_event_edge", "trace_event_node", "trace_event_changes", "trace_event_comparisons",
+                  "pending_read_events")
+        schemas = ("kn.pending_io_callers.v4", "kn.pending_io_trace.v10", "kn.pending_io_graph.v4",
+                   "kn.pending_io_graph_check.v4", "kn.scheduler_wait_overlap.v24", "kn.scheduler_wait_receipt.v24")
+        fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --read-events for kn.pending_io_trace.v10."))
+
     def test_pending_read_stack_evidence(self):
         fields = ("pending_read_stacks", "trace_stack_batch", "trace_stack_frames",
                   "trace_read_stack_queries", "trace_read_stacks")

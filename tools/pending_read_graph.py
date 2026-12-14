@@ -92,6 +92,19 @@ class Batch:
         return dict(thread=thread, trace_result_overlap_qpc=result, edge_id=edge,
                     trace_caller_reply_index=index, trace_sample=link, caller_pointers=refs)
 
+    def completion_event(self, slot, node, held, evidence):
+        observed = self.replay["trace_event_evidence"]["reads"][slot]
+        event = edge = None
+        if observed["gap"]:
+            self.gaps.add(observed["gap"])
+        else:
+            refs = observed["caller_pointers"]
+            event = self.node("completion_event", observed["trace_event_key"], evidence, pointers=refs,
+                              reset="manual", trace_event_round=observed["trace_event_round"])
+            edge = self.edge(node, event, "uses_completion_event", held, "overlapped_event_during_lower_hold",
+                             evidence, pointers=refs)
+        return dict(trace_completion_event=observed, trace_event_node=event, trace_event_edge=edge)
+
     def signal(self, slot, request, condition):
         signal = request["trace_first_signal"]
         if signal is None:
@@ -133,6 +146,8 @@ class Batch:
         queue = request.get("trace_queue")
         bounds = [held[0], detail["trace_wait_span"][0] if detail else held[1]]
         extra = {}
+        if "trace_event_evidence" in self.replay:
+            extra.update(self.completion_event(slot, node, held, evidence))
         if queue:
             removed = queue["trace_queue_span"][1]
             bounds = [removed, removed]
@@ -224,6 +239,8 @@ def build(replay, at=None):
     schema = "kn.pending_io_graph.v2" if "trace_queue_span" in path else "kn.pending_io_graph.v1"
     if "trace_first_signal" in reads[0]:
         schema = "kn.pending_io_graph.v3"
+    if "trace_event_evidence" in replay:
+        schema = "kn.pending_io_graph.v4"
     return dict(schema=schema, graph_scope=batch.scope, **batch.sources,
                 qpc_frequency=replay["qpc_frequency"], trace_wire_version=replay.get("trace_wire_version", 1),
                 status="partial" if batch.gaps else "evaluated", scope_gaps=sorted(batch.gaps),

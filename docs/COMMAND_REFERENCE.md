@@ -4868,8 +4868,8 @@ epoch, observed sequence range and overwritten intervals. Each event includes
 its byte offset in the original file. `upper_status` is available only for a
 qualified, retired upper observation. Layer records preserve their own statuses
 and pending intervals in QPC ticks. A hash mismatch, mixed capture or broken
-page cursor fails the command. The user-mode protocol and replay tests run
-through `tools/validate-pending-io-trace.ps1`. [Evidence and identity rules](ARCHITECTURE.md#cooperative-kernel-io-request-lifetimes)
+page cursor fails the command. Run `tools/validate-pending-io-trace.ps1`
+to test the user-mode protocol, replay and scheduler comparison together. [Evidence and identity rules](ARCHITECTURE.md#cooperative-kernel-io-request-lifetimes)
 
 Use a separate file for redirected reports and diagnostics. When a named
 input and either output stream refer to the same file, the replayer exits
@@ -4966,6 +4966,8 @@ add API intervals in v4. [Worker captures](#observe-workers-during-pending-reads
 include observations in v6. [Lower wait captures](#inspect-the-lower-read-wait)
 use v7. [Queue captures](#inspect-the-read-queue) use v8 and
 [first notification captures](#inspect-the-first-read-notification) use v9.
+[Completion event captures](#check-read-completion-events) use v10 on all
+four wire versions.
 In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
@@ -5133,6 +5135,45 @@ middle sample was inside both holds and the result call, with Waiting
 observed and both flags set. It cannot identify what woke the worker.
 See the [binding rules](ARCHITECTURE.md#worker-observations-during-pending-reads)
 and [Windows checks](VALIDATION.md#worker-samples-during-pending-reads).
+
+### Check READ completion events
+
+Add `--read-events` to the [fixture command](#capture-a-cooperative-kernel-io-trace)
+on the elevated Windows x64 test host. This includes `--read-waits`.
+For queue and scheduler comparisons, also use `--signal-timing` and
+`--scheduler-witness`. Keep these options fixed when comparing timings.
+The controller exchanges one extra message while both READs are held.
+
+Replay both private `kn.pending_io_callers.v4` files with the
+[pinned caller loop](#compare-pending-read-results-with-the-caller).
+In each `kn.pending_io_trace.v10` report, inspect the two entries in
+`trace_event_evidence.reads`. Each entry has three pointers into
+`trace_caller_record`. Follow the pointers in this order.
+
+| Observation | Expected state |
+| --- | --- |
+| After resetting the event and before calling ReadFile | Nonsignaled |
+| While both lower READs are held | Nonsignaled |
+| After the last API returns, including cancellation | Signaled |
+
+A qualified row has `trace_event_states` equal to `[false, false, true]`.
+A null state means the query did not establish a manual-reset event state.
+`trace_event_change_qpc` bounds a change between observations. A gap
+leaves it null and makes the v10 comparison partial with exit 1.
+A malformed record or a contradictory object comparison fails replay.
+The signaled state alone cannot distinguish success from cancellation.
+
+With [the queue commands](#inspect-the-read-queue), graph v4 links the READ
+to its completion event during the lower hold. This event is separate
+from the fixture's lower resume event. With the
+[saved scheduler comparison](#compare-pending-reads-with-a-saved-scheduler-trace),
+v24 includes `pending_read_events` even if no scheduler episode matched.
+`trace_ready_minus_event_ticks` bounds Ready time minus the event change.
+If the interval crosses zero, the order is uncertain. The receipt counts
+local changes in `trace_event_changes` and scheduler comparisons in
+`trace_event_comparisons`. The latter is null without a clock alignment.
+See [identity checks](ARCHITECTURE.md#completion-events-for-pending-reads)
+and [Windows validation](VALIDATION.md#read-completion-event-checks).
 
 ### Compare pending reads with a saved scheduler trace
 

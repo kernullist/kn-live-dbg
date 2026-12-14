@@ -59,12 +59,71 @@ def worker_identity():
                 thread_created=created_at(kernel.GetThreadTimes, kernel.GetCurrentThread()))
 
 
-def read_result(handle, slot, measure):
+class ReadEvents:
+    """Retain query-only aliases of the two events created here. Never export a handle."""
+
+    def __init__(self, slots):
+        if len(slots) != 2:
+            raise ValueError('two READ slots required')
+        local = c.WinDLL('kernel32', use_last_error=True)
+        copy = local.DuplicateHandle
+        copy.argtypes = [w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD]
+        copy.restype = w.BOOL
+        self.release = local.CloseHandle
+        self.release.argtypes = [w.HANDLE]
+        self.release.restype = w.BOOL
+        self.same = c.WinDLL('kernelbase', use_last_error=True).CompareObjectHandles
+        self.same.argtypes = [w.HANDLE, w.HANDLE]
+        self.same.restype = w.BOOL
+        self.query = c.WinDLL('ntdll').NtQueryEvent
+        self.query.argtypes = [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)]
+        self.query.restype = c.c_uint32
+        self.aliases = []
+        self.keys = [os.urandom(16).hex() for _ in slots]
+        self.rounds = [0, 0]
+        try:
+            for slot in slots:
+                alias = w.HANDLE()
+                if not copy(-1, slot['event'], -1, c.byref(alias), 1, False, 0):  # EVENT_QUERY_STATE
+                    raise c.WinError(c.get_last_error())
+                self.aliases.append(alias.value)
+        except BaseException:
+            self.close()
+            raise
+
+    def sample(self, slot, index):
+        begin = tick()
+        comparisons = []
+        for alias in self.aliases:
+            c.set_last_error(0)
+            same = bool(self.same(slot['overlap'].Event, alias))
+            comparisons.append([same, 0 if same else c.get_last_error()])
+        # This query never consumes a signal or joins the wait.
+        data, length = c.create_string_buffer(8), w.ULONG()
+        status = self.query(self.aliases[index], 0, data, len(data), c.byref(length))
+        return dict(trace_event_key=self.keys[index], trace_event_round=self.rounds[index],
+                    trace_event_qpc=[begin, tick()], trace_event_matches=comparisons,
+                    trace_event_status=status, trace_event_bytes=length.value,
+                    trace_event_basic=data.raw.hex() if status == 0 and length.value == len(data) else None)
+
+    def close(self):
+        error = None
+        while self.aliases:
+            if not self.release(self.aliases.pop()):
+                error = c.WinError(c.get_last_error())
+        if error:
+            raise error
+
+
+def read_result(handle, slot, measure, events=None, index=None):
     transferred = w.DWORD()
     overlap = c.byref(slot['overlap'])
     reset = kernel.ResetEvent(slot['event'])
     if measure:
         reset_error = 0 if reset else c.get_last_error()
+        if events is not None:
+            events.rounds[index] += 1
+            initial = events.sample(slot, index)
         frequency = tick(kernel.QueryPerformanceFrequency)
         tid = kernel.GetCurrentThreadId()
         begin = tick()
@@ -89,6 +148,8 @@ def read_result(handle, slot, measure):
                          trace_probe_error=probe_error)
     result = dict(ok=bool(ok), error=error, bytes=transferred.value)
     if measure:
+        if events is not None:
+            result.update(trace_event_reset=initial, trace_event_return=events.sample(slot, index))
         result['trace_read_api'] = dict(trace_worker_hz=frequency, trace_worker_tid=tid,
                                         trace_reset_error=reset_error, trace_submit_qpc=[begin, returned],
                                         trace_submit_error=submission_error, trace_event_probe=probe,
@@ -121,6 +182,8 @@ def io_child(path, slot_count=2, launch=None):
         with output_lock:
             print(json.dumps(value), flush=True)
 
+    events = None
+
     def worker(index):
         slot = slots[index]
         slot['tid'] = kernel.GetCurrentThreadId()
@@ -142,7 +205,7 @@ def io_child(path, slot_count=2, launch=None):
                 offset = int(command.get('offset', 0))
                 slot['overlap'].Offset = offset & 0xffffffff
                 slot['overlap'].OffsetHigh = offset >> 32
-                result = read_result(handle, slot, command.get('trace_read', False))
+                result = read_result(handle, slot, command.get('trace_read', False), events, index)
                 if result['ok']:
                     expected = bytes([command.get('value', 80)]) * 4096
                     result['data_matches'] = c.string_at(slot['buffer'], result['bytes']) == expected
@@ -172,6 +235,11 @@ def io_child(path, slot_count=2, launch=None):
             if command.get('exit'):
                 break
             index = command.get('slot', 0)
+            if command.get('trace_identity') and command.get('trace_events') and events is None:
+                events = ReadEvents(slots)
+            if command.get('trace_event_sample'):
+                emit(dict(trace_event_samples=[events.sample(slot, i) for i, slot in enumerate(slots)]))
+                continue
             if command.get('cancel'):
                 slot = slots[index]
                 started = time.perf_counter_ns()
@@ -195,6 +263,8 @@ def io_child(path, slot_count=2, launch=None):
             kernel.CloseHandle(slot['event'])
             kernel.VirtualFree(slot['buffer'], 0, 0x8000)
         kernel.CloseHandle(handle)
+        if events is not None:
+            events.close()
 
 
 class Suite:

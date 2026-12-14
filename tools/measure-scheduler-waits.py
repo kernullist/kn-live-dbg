@@ -169,7 +169,7 @@ def main():
     p.add_argument("--capture", help="original cooperative mutex capture with launch witnesses")
     p.add_argument("--capture-sha256")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
-                   help="select both issuing threads from a pending READ launch and its siblings, including --phases")
+                   help="select both issuers from a pending READ launch, including --phases and recorded completion events")
     p.add_argument("--read-ready-stack", action="count", default=0,
                    help="check the saved ReadyThread stack for each matched --pending-reads episode (at most four)")
     p.add_argument("--read-queue", action="count", default=0,
@@ -517,6 +517,10 @@ def main():
                                                            disk_source, delay_rows)
                     report.update(schema="kn.scheduler_wait_overlap.v23", pending_read_stacks=stacks)
                     partial |= stacks["status"] == "partial"
+                if "trace_event_evidence" in reads["batches"][0]:
+                    events = scheduler_pending_reads.completion_events(reads, observations)
+                    report.update(schema="kn.scheduler_wait_overlap.v24", pending_read_events=events)
+                    partial |= events["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
@@ -584,6 +588,8 @@ def main():
                                    **scheduler_pending_reads.queue_counts(queues))
                 if args.read_ready_stack:
                     receipt.update(schema="kn.scheduler_wait_receipt.v23", **scheduler_read_stacks.counts(stacks))
+                if "pending_read_events" in report:
+                    receipt.update(schema="kn.scheduler_wait_receipt.v24", **scheduler_pending_reads.event_counts(events))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

@@ -653,6 +653,41 @@ def check_read_api(reply, tid):
             (state == 0xffffffff) == bool(error), 'invalid event probe')
 
 
+def check_event_cut(record, slots):
+    cut = record['trace_event_cut']
+    caller_keys(cut, 'trace_event_cut_qpc trace_event_samples')
+    clock_samples(cut['trace_event_cut_qpc'], 2)
+    held = cut['trace_event_samples']
+    require(type(held) is list and len(held) == 2, 'expected two READ event observations')
+    keys = set()
+    for slot in range(2):
+        reply = record['trace_caller_replies'][slots[slot]]
+        for item in (reply['trace_event_reset'], held[slot], reply['trace_event_return']):
+            caller_keys(item, 'trace_event_key trace_event_round trace_event_qpc trace_event_matches '
+                              'trace_event_status trace_event_bytes trace_event_basic')
+            clock_samples(item['trace_event_qpc'], 2)
+            key, generation = item['trace_event_key'], item['trace_event_round']
+            require(type(key) is str and re.fullmatch('[0-9a-f]{32}', key) and
+                    key == reply['trace_event_reset']['trace_event_key'] and
+                    type(generation) is int and generation == (1 if record['trace_caller_cancel'] else 2),
+                    'READ event generation changed')
+            matches = item['trace_event_matches']
+            require(type(matches) is list and len(matches) == 2, 'READ event comparisons')
+            for i, pair in enumerate(matches):
+                require(type(pair) is list and len(pair) == 2 and type(pair[0]) is bool and
+                        counter(pair[1], 1 << 32) and (not pair[0] or not pair[1]), 'READ event comparison')
+                if pair[1] in (0, 1656):
+                    require(pair[0] == (i == slot), 'different READ event object')
+            status, length, raw = (item[k] for k in ('trace_event_status', 'trace_event_bytes', 'trace_event_basic'))
+            require(counter(status, 1 << 32) and counter(length, 1 << 32), 'READ event query status')
+            if status or length != 8:
+                require(raw is None, 'unexpected READ event data')
+            else:
+                require(type(raw) is str and re.fullmatch('0[01]0000000[01]000000', raw), 'READ event basic information')
+        keys.add(key)
+    require(len(keys) == 2, 'repeated READ event identity')
+
+
 def read_callers(raw, pin, files):
     require(0 < len(raw) <= MAX_WAIT_BYTES, 'caller record length')
     digest = checked_digest(raw, pin)
@@ -661,11 +696,15 @@ def read_callers(raw, pin, files):
     except (ValueError, RecursionError) as error:
         raise ValueError('invalid caller record') from error
     require(type(record) is dict and record.get('schema') in
-            ('kn.pending_io_callers.v1', 'kn.pending_io_callers.v2', 'kn.pending_io_callers.v3'), 'caller record version')
-    waits = record['schema'] == 'kn.pending_io_callers.v3'
+            ('kn.pending_io_callers.v1', 'kn.pending_io_callers.v2', 'kn.pending_io_callers.v3',
+             'kn.pending_io_callers.v4'), 'caller record version')
+    events = record['schema'] == 'kn.pending_io_callers.v4'
+    waits = events or record['schema'] == 'kn.pending_io_callers.v3'
     require(waits or len(raw) <= MAX_CALLER_BYTES, 'caller record length')
     timed = waits or record['schema'] == 'kn.pending_io_callers.v2'
     fields = 'schema trace_caller_pages trace_caller_child trace_caller_clock trace_caller_cancel trace_caller_replies'
+    if events:
+        fields += ' trace_event_cut'
     caller_keys(record, fields + (' trace_control_clock' if timed else '') + (' trace_wait_capture' if waits else ''))
     if timed:
         check_control_clock(record['trace_control_clock'])
@@ -684,6 +723,8 @@ def read_callers(raw, pin, files):
     for index, result in enumerate(replies):
         require(type(result) is dict, 'caller reply')
         fields = 'kind slot started finished ok error bytes' + (' trace_read_api' if timed else '')
+        if events:
+            fields += ' trace_event_reset trace_event_return'
         caller_keys(result, fields + (' data_matches' if result.get('ok') is True else ''))
         slot = result['slot']
         require(result['kind'] == 'io' and counter(slot, 2) and slot not in slots, 'caller slot')
@@ -707,6 +748,8 @@ def read_callers(raw, pin, files):
                 type(ack['error']) is int and ack['error'] == 0 and
                 counter(ack['started']) and counter(ack['finished']) and
                 clock[3] <= ack['started'] <= ack['finished'] <= clock[4], 'caller cancellation acknowledgement')
+    if events:
+        check_event_cut(record, slots)
     return digest, record, slots
 
 
@@ -904,6 +947,14 @@ def check_clock_envelopes(record, rows, hz):
         if row['trace_latency'] is None:
             continue
         begin, end = row['trace_latency']['trace_api_span']
+        if 'trace_event_cut' in record:
+            # These extra worker calls are inside the same perf_counter_ns envelope.
+            reset = reply['trace_event_reset']['trace_event_qpc'][0]
+            returned = reply['trace_event_return']['trace_event_qpc'][1]
+            if reset is not None:
+                begin = min(begin, reset)
+            if returned is not None:
+                end = max(end, returned)
         lo = max(lower, delta(sent[slot], reply['started']) - hz, delta(end, reply['finished']) - hz)
         hi = min(upper, delta(begin, reply['started']) + hz, delta(pages[2][0], reply['finished']) + hz)
         if lo > hi:
@@ -975,6 +1026,8 @@ def schedule_window(record, pair, hz, window):
         # The controller finishes both queries before requesting cancellation.
         spans = record['trace_wait_capture']['trace_worker_samples'][2:4]
         both = max([both] + [t for sample in spans for t in sample['trace_sample_qpc'] if t is not None])
+    if 'trace_event_cut' in record:
+        both = max([both] + [t for t in record['trace_event_cut']['trace_event_cut_qpc'] if t is not None])
     scale = 1_000_000_000
     low = max(window[0], both * scale - ack['started'] * hz - hz)
     high = min(window[1], resume * scale - ack['finished'] * hz + hz)
@@ -1136,6 +1189,73 @@ def read_waits(report, window):
                 trace_qualified_holds=sum(r['trace_sample_relation'] == 'inside_lower_hold' for r in links),
                 trace_qualified_controls=sum(r['trace_sample_relation'] in ('before_submission', 'after_reply')
                                              for r in links))
+
+
+def read_events(report):
+    record = report['trace_caller_record']
+    cut = record['trace_event_cut']
+    workers = record['trace_wait_capture']['trace_worker_samples']
+    waits = report['trace_wait_evidence']
+    control = record['trace_control_clock']
+    send, end = cut['trace_event_cut_qpc']
+    marks = [workers[3]['trace_sample_qpc'][1], send]
+    for item in cut['trace_event_samples']:
+        marks.extend(item['trace_event_qpc'])
+    marks.extend([end, control['trace_resume_qpc'][0]])
+    shared = waits['trace_wait_clock_issue']
+    if not shared and (None in marks or not ordered_ticks(marks)):
+        shared = 'event_cut_clock_unconfirmed'
+    if not shared and record['trace_caller_cancel'] is None:
+        # The controller cannot detach until it has received both samples.
+        draining = min(e['qpc'] for r in report['requests'][-2:] for e in r['events'] if e['kind'] == 'draining')
+        if end > draining:
+            shared = 'event_cut_after_drain_start'
+    timed = report['trace_read_timing']['trace_timed_reads']
+    if not shared:
+        for row in timed:
+            begin, stop = row['trace_latency']['trace_pending_span']
+            if not begin < send <= end < stop:
+                shared = 'event_cut_outside_shared_hold'
+    reads, gaps = [], set()
+    for slot, binding in enumerate(report['trace_caller_bindings']):
+        index = binding['trace_caller_reply_index']
+        reply = record['trace_caller_replies'][index]
+        initial, final = reply['trace_event_reset'], reply['trace_event_return']
+        held = cut['trace_event_samples'][slot]
+        samples = [initial, held, final]
+        api = reply['trace_read_api']
+        states = []
+        issue = shared
+        for sample in samples:
+            raw = sample['trace_event_basic']
+            if any(error not in (0, 1656) for _, error in sample['trace_event_matches']):
+                issue = issue or 'event_identity_unconfirmed'
+            if raw is None or raw[:8] != '00000000':
+                issue = issue or 'manual_event_state_unconfirmed'
+                states.append(None)
+            else:
+                states.append(raw[8:] == '01000000')
+        if not issue:
+            lo, hi = timed[slot]['trace_latency']['trace_api_span']
+            marks = [control['trace_send_qpc'][slot], *initial['trace_event_qpc'], lo, send, end, hi,
+                     *final['trace_event_qpc'], control['trace_page_qpc'][2][0]]
+            if None in marks or not ordered_ticks(marks):
+                issue = 'event_sample_clock_unconfirmed'
+            elif waits['trace_sample_links'][2 + slot]['trace_in_shared_hold'] is not True:
+                issue = 'event_issuer_unconfirmed'
+            elif api['trace_reset_error'] or states != [False, False, True]:
+                issue = 'event_transition_unconfirmed'
+        if issue:
+            gaps.add(issue)
+        # The observation can fall anywhere inside each query. Neither a
+        # signal instant nor the cause of a worker's return is available.
+        transition = None if issue else [held['trace_event_qpc'][0], final['trace_event_qpc'][1]]
+        refs = [f'/trace_caller_replies/{index}/trace_event_reset', f'/trace_event_cut/trace_event_samples/{slot}',
+                f'/trace_caller_replies/{index}/trace_event_return']
+        reads.append(dict(request=binding['request'], trace_caller_slot=slot, trace_event_key=initial['trace_event_key'],
+                          trace_event_round=initial['trace_event_round'], trace_event_states=states,
+                          trace_event_change_qpc=transition, gap=issue, caller_pointers=refs))
+    return dict(status='partial' if gaps else 'evaluated', gaps=sorted(gaps), reads=reads, wait_cause_established=False)
 
 
 def explanation(name, tests, limit, follow_up):
@@ -1355,6 +1475,8 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
             report['schema'] = 'kn.pending_io_trace.v5'
     if report.get('trace_wire_version') in WIRE_SCHEMAS:
         report['schema'] = WIRE_SCHEMAS[report['trace_wire_version']]
+    if 'trace_event_cut' in record:
+        report.update(schema='kn.pending_io_trace.v10', trace_event_evidence=read_events(report))
     return report
 
 
@@ -1414,7 +1536,7 @@ def main():
     parser.add_argument('--earlier', action='append', nargs=2, default=[], metavar=('PAGES', 'SHA256'),
                         help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
     parser.add_argument('--callers', nargs=2, action='append', metavar=('RECORD', 'SHA256'),
-                        help='compare the owned READ replies with first, both and final captures, including recorded API timing and worker states')
+                        help='compare the owned READ replies with first, both and final captures, including API timing, worker states and completion events')
     parser.add_argument('--diagnose', action='count', default=0,
                         help='with --callers, test cancellation, forwarding, drain and resume explanations per READ')
     parser.add_argument('--wait-graph', action='count', default=0,
@@ -1461,7 +1583,8 @@ def main():
                 report, code = graph['render'](result, args.at_qpc[0] if args.at_qpc else None,
                                                args.check_graph[0] if args.check_graph else None)
             else:
-                report, code = json.dumps(result, indent=2) + '\n', 0
+                report = json.dumps(result, indent=2) + '\n'
+                code = int(result.get('trace_event_evidence', {}).get('status') == 'partial')
             if args.earlier:
                 for stream, path, (raw, _) in zip(streams, paths, sources):
                     stream.seek(0)

@@ -20,5 +20,7 @@ $batch = Join-Path $output 'compile.cmd'
 Set-Content -LiteralPath $batch -Value ("@echo off`r`n" + $command + "`r`nexit /b %errorlevel%") -Encoding ascii
 & $batch
 if ($LASTEXITCODE -ne 0) { throw "Pending I/O trace compilation failed: $LASTEXITCODE" }
-& python (Join-Path $PSScriptRoot 'test-pending-io-trace.py') --exe $exe
+& python -B (Join-Path $PSScriptRoot 'test-pending-io-trace.py') --exe $exe
 if ($LASTEXITCODE -ne 0) { throw "Pending I/O trace validation failed: $LASTEXITCODE" }
+& python -B (Join-Path $PSScriptRoot 'test-scheduler-pending-reads.py') --exe $exe
+if ($LASTEXITCODE -ne 0) { throw "Pending READ scheduler validation failed: $LASTEXITCODE" }

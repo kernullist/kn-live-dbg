@@ -10818,6 +10818,39 @@ on this non-elevated host. No driver or ETW session was started. The tests
 do not measure production overhead or establish which event woke a thread.
 [Replay procedure](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)
 
+## READ completion event checks
+
+On 2026-12-14 the [Windows pipe test](../tools/test-pending-io-trace.py)
+held two real overlapped reads on a local named pipe. Each worker entered
+GetOverlappedResult before the controller sampled the events. The test
+cancelled slot 0 in the first round and slot 1 in the second. In both
+rounds each submitted event matched only its own query handle. Its state
+was clear after reset and during the hold, then set after the result.
+Cancellation returned error 995 with zero bytes. The other READ returned
+the expected 4,096 bytes. A failed second duplication also exercised
+cleanup of the first alias.
+
+The replay controls covered both batches on all four wire versions.
+They exercised 512 state combinations, 512 patterns of failed queries,
+96 reversed comparisons and 96 missing timestamps. An early implementation
+accepted a controller sample at tick 281 after the first upper drain
+record at 270. All four replays now withhold both event edges in that
+case. A failed query on just one event leaves the other slot available.
+
+A separate run combined real pipe workers with simulated filter pages.
+It retained four local event changes. An unrelated public ETL supplied
+no matching launch and no scheduler comparisons. Windows PowerShell and
+PowerShell 7 reproduced the private report hashes. Controlled scheduler
+records covered the positive case and independent enumeration of the
+clock bounds. The previous 72 replay outputs and 24 scheduler reports
+were byte-identical on their selected inputs.
+
+The [validation script](../tools/validate-pending-io-trace.ps1) runs
+both user-mode suites. These checks do not measure live minifilter
+overhead, prove which kernel action set the event, or establish wake
+causality. A live fixture capture and scheduler ETL from the same run
+remain open. [Procedure](COMMAND_REFERENCE.md#check-read-completion-events)
+
 ## Pending READ stack checks
 
 On 2026-12-14 the [pending READ tests](../tools/test-scheduler-pending-reads.py)

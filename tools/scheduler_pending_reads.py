@@ -39,7 +39,7 @@ def load(path, pin, acquire):
         caller = source.parent / (names[-1] + ".kniocaller")
         _, raw = acquire(caller, digest(pins[index]), replay["MAX_WAIT_BYTES"])
         record = decode(raw)
-        check(type(record) is dict and record.get("schema") == "kn.pending_io_callers.v3",
+        check(type(record) is dict and record.get("schema") in ("kn.pending_io_callers.v3", "kn.pending_io_callers.v4"),
               "issuer launch requires worker samples")
         pages = record["trace_caller_pages"]
         check(type(pages) is list and len(pages) == 3, "expected three page pins")
@@ -61,6 +61,12 @@ def load(path, pin, acquire):
         _, limits, _ = replay["schedule_window"](record, batch["requests"][-2:], hz, window)
         if batches:
             prior = batches[0]["trace_caller_record"]
+            check(prior["schema"] == record["schema"], "inconsistent READ event capture")
+            if "trace_event_cut" in record:
+                def roster(item):
+                    return [s["trace_event_key"] for s in item["trace_event_cut"]["trace_event_samples"]]
+
+                check(roster(prior) == roster(record), "issuer completion events changed")
             first = prior["trace_wait_capture"]
             check(first["trace_worker_bindings"] == capture["trace_worker_bindings"], "issuer generation changed")
             last_ms = first["trace_worker_samples"][-1]["trace_native_sample"]["end_tick_ms"]
@@ -312,3 +318,34 @@ def queue_counts(result):
                       trace_signal_comparisons=(sum(s["trace_signal_vs_episode"] is not None for s in signals)
                                                 if result["offset_ticks"] is not None else None))
     return counts
+
+
+def completion_events(inputs, comparison):
+    """Compare a bounded state change with Ready, retaining unmatched application observations."""
+    batches = []
+    gaps = set(comparison["gaps"])
+    for i, batch in enumerate(inputs["batches"]):
+        local = batch["trace_event_evidence"]
+        gaps.update(local["gaps"])
+        rows = []
+        for slot, event in enumerate(local["reads"]):
+            item = dict(event, scheduler_records=None, trace_ready_minus_event_ticks=None)
+            matched = comparison["batches"]
+            episode = matched[i]["reads"][slot]["episode"] if matched else None
+            change = event["trace_event_change_qpc"]
+            if episode and change:
+                lo, hi = map(int, comparison["offset_ticks"])
+                ready = int(episode["ready_qpc"][0])
+                item.update(scheduler_records=episode["scheduler_records"],
+                            trace_ready_minus_event_ticks=[str(ready + lo - change[1]), str(ready + hi - change[0])])
+            rows.append(item)
+        batches.append(dict(trace_caller_record_sha256=batch["trace_caller_record_sha256"], reads=rows))
+    return dict(status="partial" if gaps else "evaluated", gaps=sorted(gaps), batches=batches,
+                offset_ticks=comparison["offset_ticks"], wait_cause_established=False)
+
+
+def event_counts(result):
+    events = [r for b in result["batches"] for r in b["reads"]]
+    return dict(trace_event_changes=sum(r["trace_event_change_qpc"] is not None for r in events),
+                trace_event_comparisons=(sum(r["scheduler_records"] is not None for r in events)
+                                         if result["offset_ticks"] is not None else None))

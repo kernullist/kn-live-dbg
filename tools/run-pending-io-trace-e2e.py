@@ -99,7 +99,8 @@ def resume(owner, timing):
 class ReadWorkers:
     """Observe just the two owned issuers, with all handles bound before arming I/O."""
 
-    def __init__(self, stack, target):
+    def __init__(self, stack, target, read_events=False):
+        self.read_events = read_events
         sampler = runpy.run_path(str(TOOLS / 'io_wait_sampler.py'))
         machine = platform.machine().lower()
         self.created = race['created_at'](p.kernel.GetProcessTimes, w.HANDLE(int(target.proc._handle)))
@@ -108,7 +109,7 @@ class ReadWorkers:
             observer, error = sampler['prepare'](machine, pending_io=True)
             if observer is None:
                 raise RuntimeError(f'Windows x64 thread observation unavailable ({error})')
-            target.send(trace_identity=True, slot=slot)
+            target.send(trace_identity=True, slot=slot, trace_events=read_events)
             plan = target.receive()
             if (plan['pid'] != target.proc.pid or plan['process_created'] != self.created or
                     plan['tid'] != target.ready['tids'][slot]):
@@ -117,6 +118,14 @@ class ReadWorkers:
             if handle is None:
                 raise RuntimeError(f'issuing worker binding failed ({binding["status"]}, {binding["win32_error"]})')
             self.workers.append((observer, handle, plan, binding))
+
+    def sample_events(self, target):
+        begin = race['tick']()
+        target.send(trace_event_sample=True)
+        reply = target.receive()
+        if set(reply) != {'trace_event_samples'}:
+            raise ValueError('expected a READ event sample before either reply')
+        return dict(reply, trace_event_cut_qpc=[begin, race['tick']()])
 
     def start(self):
         return dict(trace_process_created=self.created,
@@ -154,6 +163,8 @@ def hold_reads(owner, observer, target, timing=None, workers=None):
         clock.append(time.perf_counter_ns())
         if workers is not None:
             workers.sample(timing['trace_wait_capture'], ('first', 'both')[slot])
+    if workers is not None and workers.read_events:
+        timing['trace_event_cut'] = workers.sample_events(target)
     return before, held, pages, clock
 
 
@@ -171,7 +182,11 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final, ti
         else:
             samples = control.pop('trace_wait_capture')
             workers.sample(samples, 'final')
-            record.update(schema='kn.pending_io_callers.v3', trace_control_clock=control, trace_wait_capture=samples)
+            if workers.read_events:
+                record.update(schema='kn.pending_io_callers.v4', trace_event_cut=control.pop('trace_event_cut'))
+            else:
+                record.update(schema='kn.pending_io_callers.v3')
+            record.update(trace_control_clock=control, trace_wait_capture=samples)
     raw = (json.dumps(record, sort_keys=True) + '\n').encode('utf-8')
     path, pin = publish(suite, raw, name + '.kniocaller', 'caller-record')
     report = trace['replay_callers'](sources, path.read_bytes(), pin)
@@ -189,6 +204,9 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final, ti
         suite.check(name + '-worker-samples', evidence['trace_qualified_holds'] == 3 and
                     evidence['trace_qualified_controls'] == 3 and evidence['trace_shared_hold_samples'] == 2,
                     trace_wait_evidence=evidence)
+        if workers.read_events:
+            pair = report['trace_event_evidence']
+            suite.check(name + '-completion-events', pair['status'] == 'evaluated', trace_event_evidence=pair)
     return report
 
 
@@ -232,7 +250,7 @@ def finish_issuer(suite, target, launch, batches):
 
 
 def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False,
-             queue_timing=False, signal_timing=False):
+             queue_timing=False, signal_timing=False, read_events=False):
     suite.setup()
     suite.load()
     if scheduler_witness:
@@ -240,6 +258,7 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         read_waits = True
     else:
         target = suite.child(io=True)
+    read_waits = read_waits or read_events
     queue_timing = queue_timing or signal_timing
     lower_waits = lower_waits or queue_timing
     version = trace['WAIT_VERSION'] if lower_waits else trace['VERSION']
@@ -251,7 +270,7 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
     suite.children.append(foreign)
     with p.Port(connect) as owner, p.Port(connect) as other, p.Port() as legacy, ExitStack() as stack:
         owner.trace_version = version
-        workers = ReadWorkers(stack, target) if read_waits else None
+        workers = ReadWorkers(stack, target, read_events) if read_waits else None
         read_timing = read_timing or read_waits or lower_waits
         duplicate = w.HANDLE()
         if not p.kernel.DuplicateHandle(w.HANDLE(int(foreign.proc._handle)), w.HANDLE(foreign.ready['handle']),
@@ -396,6 +415,8 @@ def main():
                         help='include --queue-timing and bracket the first lower READ notification on wire v4')
     parser.add_argument('--read-waits', action='store_true',
                         help='include --read-timing and sample both owned workers at three cuts on Windows x64')
+    parser.add_argument('--read-events', action='store_true',
+                        help='include --read-waits and query the two owned completion events at reset, hold and return')
     parser.add_argument('--scheduler-witness', action='store_true',
                         help='include --read-waits and bind the issuer launch for separate saved ETL analysis')
     args = parser.parse_args()
@@ -409,7 +430,7 @@ def main():
     completed = False
     try:
         exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits,
-                 args.queue_timing, args.signal_timing)
+                 args.queue_timing, args.signal_timing, args.read_events)
         completed = True
     finally:
         errors = suite.cleanup()

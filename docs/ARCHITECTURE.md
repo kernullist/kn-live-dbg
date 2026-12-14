@@ -3775,6 +3775,36 @@ evidence of a pending READ. The two workers are sampled sequentially.
 Even if both queries fall inside the common hold, waiting at the same
 instant and time spent off CPU require further evidence.
 
+### Completion events for pending reads
+
+The [issuer](../tools/run-pending-io-race-e2e.py) creates a manual-reset
+event for each of two slots. In event mode it keeps a query-only duplicate
+of each in its own process. At every observation it compares the event
+field of that slot's OVERLAPPED with both duplicates. Only the matching
+slot can compare equal. The process queries the event's basic information
+without consuming a signal. No handle values enter the capture.
+
+The issuing thread samples after reset and after the final ReadFile or
+GetOverlappedResult call. Between these samples the command thread
+checks both slots after the two worker observations and before the
+controller requests cancellation or upper detach. The queries are
+sequential. Each has its own QPC bracket. The controller also brackets
+the round trip. Replay checks those intervals and the outer caller clock.
+The change can occur as early as the start of the held query or as late
+as the end of the final query.
+
+Each event has a local random key. The second batch uses the same two
+objects with a new reset and round number. The scheduler comparison
+requires the ordered keys to agree across both batches. The keys make
+the samples addressable within this capture. They provide no bridge
+between launches. The graph's `uses_completion_event` edge is limited
+to the lower hold. The API result, lower worker's resume notification
+and issuer's completion event answer separate questions. A ReadyThread
+observation inside the change bounds does not identify the kernel action
+that released a wait.
+[Commands](COMMAND_REFERENCE.md#check-read-completion-events) and
+[validation](VALIDATION.md#read-completion-event-checks).
+
 ### Scheduler evidence for pending reads
 
 The [fixture controller](../tools/run-pending-io-trace-e2e.py) can add

@@ -210,6 +210,27 @@ def sampled_callers(pages, drained=False):
     return record
 
 
+def with_events(record, at=None):
+    generation = 1 if record['trace_caller_cancel'] else 2
+    if at is None:
+        at = record['trace_wait_capture']['trace_worker_samples'][3]['trace_sample_qpc'][1]
+
+    def sample(slot, when, signaled=False):
+        return dict(trace_event_key=str(slot + 1) * 32, trace_event_round=generation, trace_event_qpc=[when, when],
+                    trace_event_matches=[[True, 0] if i == slot else [False, 1656] for i in range(2)],
+                    trace_event_status=0, trace_event_bytes=8, trace_event_basic=struct.pack('<II', 0, signaled).hex())
+
+    for reply in record['trace_caller_replies']:
+        api = reply['trace_read_api']
+        slot = reply['slot']
+        reply.update(trace_event_reset=sample(slot, api['trace_submit_qpc'][0] - 1),
+                     trace_event_return=sample(slot, api['trace_result_qpc'][1] + 1, True))
+    record.update(schema='kn.pending_io_callers.v4',
+                  trace_event_cut=dict(trace_event_samples=[sample(slot, at) for slot in range(2)],
+                                       trace_event_cut_qpc=[at, at]))
+    return record
+
+
 def observe_read_worker(name):
     """Tell the parent when each real pending operation reaches the blocking call."""
     runner = runpy.run_path(str(REPLAY.with_name('run-pending-io-race-e2e.py')))
@@ -238,6 +259,131 @@ class Trace(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stderr.decode(errors='replace'))
         cls.native = result.stdout
+
+    def test_read_event_generations_and_graph(self):
+        for make in (caller_samples, wait_samples, queue_samples, signal_samples):
+            streams = make()
+            for drained, pages in ((False, streams[:3]), (True, streams[3:])):
+                record = with_events(sampled_callers(pages, drained))
+                if drained:
+                    record['trace_caller_replies'].reverse()
+                replay = compare_callers(pages, record, diagnose=True)
+                self.assertEqual(replay['schema'], 'kn.pending_io_trace.v10')
+                events = replay['trace_event_evidence']
+                self.assertEqual(events['status'], 'evaluated')
+                self.assertFalse(events['wait_cause_established'])
+                graph = GRAPH['build'](replay, '269' if drained else '89')
+                self.assertEqual(graph['schema'], 'kn.pending_io_graph.v4')
+                nodes = {n['node_id']: n for n in graph['nodes']}
+                edges = {e['edge_id']: e for e in graph['edges']}
+                for slot, read in enumerate(graph['reads']):
+                    event = events['reads'][slot]
+                    self.assertEqual(event['request'], 2 * drained + slot + 1)
+                    self.assertEqual(read['trace_completion_event'], event)
+                    self.assertEqual(event['trace_event_states'], [False, False, True])
+                    stop = ((327, 358) if drained else (118, 171))[slot]
+                    self.assertEqual(event['trace_event_change_qpc'], [269 if drained else 89, stop])
+                    node, edge = nodes[read['trace_event_node']], edges[read['trace_event_edge']]
+                    self.assertEqual(node['kind'], 'completion_event')
+                    self.assertEqual(edge['relation'], 'uses_completion_event')
+                    self.assertEqual((edge['source_node'], edge['target_node']), (read['node_id'], node['node_id']))
+                    self.assertEqual(edge['valid_qpc'], read['trace_pending_span'])
+                    self.assertIn(edge['edge_id'], graph['point']['active_edge_ids'])
+                    for path in edge['caller_pointers']:
+                        row = record
+                        for key in path[1:].split('/'):
+                            row = row[int(key)] if isinstance(row, list) else row[key]
+                        self.assertEqual(row['trace_event_key'], event['trace_event_key'])
+                        self.assertEqual(row['trace_event_round'], 1 + drained)
+
+    def test_read_event_bad_identities_and_payloads(self):
+        pages = signal_samples()[:3]
+        for changes in (dict(trace_event_round=True), dict(trace_event_round=2), dict(trace_event_key='2' * 32),
+                        dict(trace_event_qpc=[1]), dict(trace_event_matches=[[True, 0], [True, 0]]),
+                        dict(trace_event_matches=[[1, 0], [False, 1656]]), dict(trace_event_bytes=True),
+                        dict(trace_event_matches=[[True, 6], [False, 0]]), dict(trace_event_status=1),
+                        dict(trace_event_basic='0000000002000000'), dict(trace_event_basic='')):
+            for cut in range(3):
+                record = with_events(sampled_callers(pages))
+                reply = record['trace_caller_replies'][1]
+                row = (reply['trace_event_reset'], record['trace_event_cut']['trace_event_samples'][0],
+                       reply['trace_event_return'])[cut]
+                row.update(changes)
+                with self.subTest(cut=cut, changes=changes), self.assertRaises(ValueError):
+                    compare_callers(pages, record)
+        record = with_events(sampled_callers(pages))
+        record['trace_event_cut']['trace_event_samples'].reverse()
+        with self.assertRaises(ValueError):
+            compare_callers(pages, record)
+        record = with_events(sampled_callers(pages))
+        record['schema'] = 'kn.pending_io_callers.v3'
+        with self.assertRaises(ValueError):
+            compare_callers(pages, record)
+
+    def test_read_event_gaps_preserve_other_slot(self):
+        pages = signal_samples()[:3]
+        for changes in (dict(trace_event_status=0xc0000022, trace_event_bytes=0, trace_event_basic=None),
+                        dict(trace_event_matches=[[False, 6], [False, 1656]]),
+                        dict(trace_event_basic='0000000001000000'), dict(trace_event_basic='0100000000000000')):
+            record = with_events(sampled_callers(pages))
+            record['trace_event_cut']['trace_event_samples'][0].update(changes)
+            replay = compare_callers(pages, record)
+            self.assertEqual(replay['trace_event_evidence']['status'], 'partial')
+            graph = GRAPH['build'](replay)
+            self.assertEqual(graph['status'], 'partial')
+            left, right = graph['reads']
+            self.assertIsNone(left['trace_event_edge'])
+            self.assertIsNone(left['trace_event_node'])
+            self.assertIsNone(left['trace_completion_event']['trace_event_change_qpc'])
+            self.assertTrue(right['trace_event_edge'])
+            self.assertFalse(graph['wait_cause_established'])
+
+    def test_read_event_clock_and_cancel_controls(self):
+        pages = signal_samples()[:3]
+        for times in ([None, 89], [89, 88], [88, 89], [89, 91], [89, 95]):
+            record = with_events(sampled_callers(pages))
+            record['trace_event_cut']['trace_event_cut_qpc'] = times
+            graph = GRAPH['build'](compare_callers(pages, record))
+            self.assertEqual(graph['status'], 'partial')
+            self.assertTrue(all(r['trace_event_edge'] is None for r in graph['reads']))
+        record = with_events(sampled_callers(pages))
+        record['trace_caller_replies'][1]['trace_event_return']['trace_event_qpc'] = [115, 116]
+        events = compare_callers(pages, record)['trace_event_evidence']
+        self.assertEqual(events['reads'][0]['gap'], 'event_sample_clock_unconfirmed')
+        self.assertIsNone(events['reads'][1]['gap'])
+
+    def test_event_cut_precedes_drain_on_all_wire_versions(self):
+        for make in (caller_samples, wait_samples, queue_samples, signal_samples):
+            pages = make()[3:]
+            record = with_events(sampled_callers(pages, True), at=281)
+            report = compare_callers(pages, record)
+            self.assertEqual(report['trace_event_evidence']['gaps'], ['event_cut_after_drain_start'])
+            graph = GRAPH['build'](report)
+            self.assertTrue(all(r['trace_event_edge'] is None for r in graph['reads']))
+            # Within one tick the action can follow the preceding observation.
+            tied = with_events(sampled_callers(pages, True), at=270)
+            self.assertEqual(compare_callers(pages, tied)['trace_event_evidence']['status'], 'evaluated')
+
+    def test_event_copy_failure_closes_already_retained_alias(self):
+        events = runpy.run_path(str(REPLAY.with_name('run-pending-io-race-e2e.py')))['ReadEvents']
+        from unittest.mock import Mock
+        local = Mock()
+        calls = []
+
+        def duplicate(process, handle, destination, output, access, inherit, options):
+            self.assertEqual((process, destination, access, inherit, options), (-1, -1, 1, False, 0))
+            calls.append(handle)
+            if len(calls) == 2:
+                ctypes.set_last_error(5)
+                return False
+            output._obj.value = 77
+            return True
+
+        local.DuplicateHandle.side_effect = duplicate
+        with patch.object(ctypes, 'WinDLL', return_value=local), self.assertRaises(OSError):
+            events([dict(event=100), dict(event=200)])
+        self.assertEqual(calls, [100, 200])
+        local.CloseHandle.assert_called_once_with(77)
 
     def test_wait_graph_chain_and_original_records(self):
         all_pages = wait_samples()
@@ -1680,6 +1826,12 @@ class Trace(unittest.TestCase):
                 compare_callers(pages, record)
 
     def test_pending_read_api_on_private_pipe(self):
+        self.observe_pipe(False)
+
+    def test_manual_read_events_on_private_pipe(self):
+        self.observe_pipe(True)
+
+    def observe_pipe(self, events):
         # Each worker must announce an actual pending result call before we
         # issue cancellation or write the other request's bytes.
         live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
@@ -1697,13 +1849,26 @@ class Trace(unittest.TestCase):
             child = live['p'].Child('--observe-read', name, script=__file__)
             stack = ExitStack()
             try:
-                workers = live['ReadWorkers'](stack, child)
+                workers = live['ReadWorkers'](stack, child, events)
+                keys = {}
                 for cancelled in (0, 1):
                     capture = workers.start()
                     for slot in range(2):
                         child.send(read=True, trace_read=True, slot=slot)
                         self.assertEqual(child.receive(), dict(kind='entered', tid=child.ready['tids'][slot]))
                         workers.sample(capture, ('first', 'both')[slot])
+                    if events:
+                        cut = workers.sample_events(child)
+                        probes = cut['trace_event_samples']
+                        for slot, sample in enumerate(probes):
+                            key = sample['trace_event_key']
+                            self.assertEqual(keys.setdefault(slot, key), key)
+                            self.assertEqual(sample['trace_event_basic'], '0000000000000000')
+                            self.assertEqual(sample['trace_event_round'], cancelled + 1)
+                            self.assertEqual([v[0] for v in sample['trace_event_matches']], [slot == 0, slot == 1])
+                            self.assertTrue(cut['trace_event_cut_qpc'][0] <= min(sample['trace_event_qpc'])
+                                            <= max(sample['trace_event_qpc']) <= cut['trace_event_cut_qpc'][1])
+                        self.assertNotEqual(keys[0], keys[1])
                     release = live['race']['tick']()
                     child.send(cancel=True, slot=cancelled)
                     results = [child.receive(), child.receive()]
@@ -1731,6 +1896,18 @@ class Trace(unittest.TestCase):
                             self.assertTrue(start <= lo <= hi <= release <= end)
                     for result in (failed, ok):
                         api = result['trace_read_api']
+                        if events:
+                            initial = result['trace_event_reset']
+                            final = result['trace_event_return']
+                            self.assertEqual(initial['trace_event_key'], keys[result['slot']])
+                            self.assertEqual(initial['trace_event_key'], final['trace_event_key'])
+                            self.assertEqual(initial['trace_event_basic'], '0000000000000000')
+                            self.assertEqual(final['trace_event_basic'], '0000000001000000')
+                            self.assertLessEqual(initial['trace_event_qpc'][1], api['trace_submit_qpc'][0])
+                            self.assertLessEqual(api['trace_result_qpc'][1], final['trace_event_qpc'][0])
+                        else:
+                            self.assertNotIn('trace_event_reset', result)
+                            self.assertNotIn('trace_event_return', result)
                         T['check_read_api'](result, child.ready['tids'][result['slot']])
                         self.assertEqual(api['trace_submit_error'], 997)
                         self.assertEqual(api['trace_event_probe']['trace_probe_state'], 258)
