@@ -351,6 +351,43 @@ def counter(value, limit=1 << 63):
     return type(value) is int and 0 <= value < limit
 
 
+def clock_samples(values, count):
+    require(type(values) is list and len(values) == count and
+            all(t is None or counter(t) for t in values), 'caller QPC samples')
+
+
+def check_control_clock(clock):
+    caller_keys(clock, 'trace_control_hz trace_send_qpc trace_page_qpc trace_resume_qpc')
+    clock_samples([clock['trace_control_hz']], 1)
+    clock_samples(clock['trace_send_qpc'], 2)
+    clock_samples(clock['trace_resume_qpc'], 2)
+    pages = clock['trace_page_qpc']
+    require(type(pages) is list and len(pages) == 3, 'caller page intervals')
+    for span in pages:
+        clock_samples(span, 2)
+
+
+def check_read_api(reply, tid):
+    api = reply['trace_read_api']
+    caller_keys(api, 'trace_worker_hz trace_worker_tid trace_reset_error trace_submit_qpc '
+                     'trace_submit_error trace_event_probe trace_result_qpc')
+    require(type(api['trace_worker_tid']) is int and api['trace_worker_tid'] == tid, 'caller worker changed')
+    clock_samples([api['trace_worker_hz']], 1)
+    clock_samples(api['trace_submit_qpc'], 2)
+    error, probe, wait = api['trace_submit_error'], api['trace_event_probe'], api['trace_result_qpc']
+    require(counter(error, 1 << 32) and counter(api['trace_reset_error'], 1 << 32), 'caller API status')
+    if error != 997:
+        require(error == reply['error'] and probe is None and wait is None, 'unexpected result wait')
+        return
+    require(reply['error'] != 997, 'pending reply lacks terminal status')
+    clock_samples(wait, 2)
+    caller_keys(probe, 'trace_probe_qpc trace_probe_state trace_probe_error')
+    clock_samples(probe['trace_probe_qpc'], 2)
+    state, error = probe['trace_probe_state'], probe['trace_probe_error']
+    require(type(state) is int and state in (0, 258, 0xffffffff) and counter(error, 1 << 32) and
+            (state == 0xffffffff) == bool(error), 'invalid event probe')
+
+
 def read_callers(raw, pin, files):
     require(0 < len(raw) <= MAX_CALLER_BYTES, 'caller record length')
     digest = checked_digest(raw, pin)
@@ -358,9 +395,13 @@ def read_callers(raw, pin, files):
         record = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_record)
     except (ValueError, RecursionError) as error:
         raise ValueError('invalid caller record') from error
-    caller_keys(record, 'schema trace_caller_pages trace_caller_child trace_caller_clock '
-                        'trace_caller_cancel trace_caller_replies')
-    require(record['schema'] == 'kn.pending_io_callers.v1', 'caller record version')
+    require(type(record) is dict and record.get('schema') in ('kn.pending_io_callers.v1', 'kn.pending_io_callers.v2'),
+            'caller record version')
+    timed = record['schema'] == 'kn.pending_io_callers.v2'
+    fields = 'schema trace_caller_pages trace_caller_child trace_caller_clock trace_caller_cancel trace_caller_replies'
+    caller_keys(record, fields + (' trace_control_clock' if timed else ''))
+    if timed:
+        check_control_clock(record['trace_control_clock'])
     require(record['trace_caller_pages'] == [f['sha256'] for f in files], 'caller page pins')
     child = record['trace_caller_child']
     caller_keys(child, 'pid tids')
@@ -375,7 +416,7 @@ def read_callers(raw, pin, files):
     slots = {}
     for index, result in enumerate(replies):
         require(type(result) is dict, 'caller reply')
-        fields = 'kind slot started finished ok error bytes'
+        fields = 'kind slot started finished ok error bytes' + (' trace_read_api' if timed else '')
         caller_keys(result, fields + (' data_matches' if result.get('ok') is True else ''))
         slot = result['slot']
         require(result['kind'] == 'io' and counter(slot, 2) and slot not in slots, 'caller slot')
@@ -385,6 +426,8 @@ def read_callers(raw, pin, files):
         if result['ok']:
             require(type(result['data_matches']) is bool and
                     (not result['data_matches'] or result['bytes'] == 4096), 'caller content check')
+        if timed:
+            check_read_api(result, tids[slot])
         # Both processes use perf_counter_ns on the same fixture host. The
         # provider's raw QPC ticks never enter this ordering check.
         require(counter(result['started']) and counter(result['finished']) and
@@ -445,6 +488,140 @@ def check_read_batch(batch, drained):
             require(lower[-2]['sequence'] < upper[2]['sequence'], 'upper status before lower outcome')
 
 
+def ordered_ticks(ticks):
+    return all(a <= b for a, b in zip(ticks, ticks[1:]))
+
+
+def overlap(a, b):
+    return max(0, min(a[1], b[1]) - max(a[0], b[0]))
+
+
+def read_clock_issue(hz, control, pair):
+    sends = control['trace_send_qpc']
+    first, both, final = control['trace_page_qpc']
+    ticks = [sends[0], *first, sends[1], *both, *control['trace_resume_qpc'], *final]
+    if None in ticks or not control['trace_control_hz']:
+        return 'control_sample_missing'
+    if control['trace_control_hz'] != hz:
+        return 'control_frequency_mismatch'
+    if not ordered_ticks(ticks):
+        return 'control_clock_reversed'
+    events = sorted((e for r in pair for e in r['events']), key=lambda e: e['sequence'])
+    if not ordered_ticks([e['qpc'] for e in events]):
+        return 'provider_clock_reversed'
+    # Each of the two observed pre-pending stages precedes its snapshot.
+    # Neither request can leave the held state before the second snapshot.
+    if (any(r['events'][3]['qpc'] > control['trace_page_qpc'][i][0] or
+            r['events'][4]['qpc'] < both[1] for i, r in enumerate(pair)) or
+            events[-1]['qpc'] > final[0]):
+        return 'snapshot_order_conflict'
+    return None
+
+
+def time_read(request, binding, reply, control, hz, issue):
+    slot = binding['trace_caller_slot']
+    api = reply['trace_read_api']
+    submit, wait = api['trace_submit_qpc'], api['trace_result_qpc']
+    probe = api['trace_event_probe']
+    events = request['events']
+    disposition = next(e for e in events[4:] if e['layer'] == 'lower' and
+                       e['kind'] in ('pre_complete_selected', 'pre_forward_selected'))
+    pending = [events[3]['qpc'], disposition['qpc']]
+    state = 'not_queried'
+    if probe:
+        state = 'unavailable'
+        if not api['trace_reset_error'] and not probe['trace_probe_error']:
+            state = 'signaled' if probe['trace_probe_state'] == 0 else 'nonsignaled'
+    row = dict(request=request['request'], trace_caller_slot=slot,
+               trace_disposition_sequence=disposition['sequence'], trace_event_state=state,
+               trace_read_clock_issue=issue, trace_latency=None)
+    if issue:
+        return row
+    marks = [*submit, *probe['trace_probe_qpc'], *wait] if wait else submit
+    if not api['trace_worker_hz'] or None in marks:
+        issue = 'worker_sample_missing'
+    elif api['trace_worker_hz'] != hz:
+        issue = 'worker_frequency_mismatch'
+    elif not ordered_ticks(marks):
+        issue = 'worker_clock_reversed'
+    else:
+        # A logical retirement may follow the worker reply. Bound the actual
+        # status observations, not subsequent cleanup, by the API exit.
+        outcomes = [e['qpc'] for e in events if e['status'] is not None]
+        if not ordered_ticks([control['trace_send_qpc'][slot], submit[0], events[0]['qpc'],
+                              *outcomes, marks[-1], control['trace_page_qpc'][2][0]]):
+            issue = 'call_order_conflict'
+        elif state == 'signaled' and probe['trace_probe_qpc'][1] < outcomes[-1]:
+            issue = 'early_signal_conflict'
+    if issue:
+        row['trace_read_clock_issue'] = issue
+        return row
+    spans = dict(read_file=submit)
+    if wait:
+        spans.update(between_calls=[submit[1], wait[0]], get_overlapped_result=wait)
+    resume = control['trace_resume_qpc']
+    position = ('before' if pending[1] < resume[0] else
+                'after' if pending[1] > resume[1] else 'overlaps_or_ties')
+    inside = None
+    if probe:
+        a, b = probe['trace_probe_qpc']
+        inside = pending[0] < a and b < pending[1]
+    row['trace_latency'] = dict(trace_api_span=[marks[0], marks[-1]], trace_pending_span=pending,
+                                trace_api_phase_ticks={k: b - a for k, (a, b) in spans.items()},
+                                trace_pending_phase_ticks={k: overlap(span, pending) for k, span in spans.items()},
+                                trace_probe_inside_pending=inside, trace_disposition_vs_resume=position)
+    return row
+
+
+def check_clock_envelopes(record, rows, hz):
+    # The two counters can have different origins. Solve for one offset
+    # consistent with all nested samples, using integer ns * Hz throughout.
+    # Allow one ns per converted endpoint for perf_counter_ns quantization.
+    def delta(tick, ns):
+        return tick * 1_000_000_000 - ns * hz
+
+    control = record['trace_control_clock']
+    sent, pages = control['trace_send_qpc'], control['trace_page_qpc']
+    clock = record['trace_caller_clock']
+    lower = max(delta(pages[i][1], clock[i * 2 + 1]) for i in range(2)) - hz
+    upper = min(delta(t, clock[i * 2]) for i, t in enumerate([*sent, pages[2][0]])) + hz
+    windows = []
+    for reply in record['trace_caller_replies']:
+        slot = reply['slot']
+        row = rows[slot]
+        if row['trace_latency'] is None:
+            continue
+        begin, end = row['trace_latency']['trace_api_span']
+        lo = max(lower, delta(sent[slot], reply['started']) - hz, delta(end, reply['finished']) - hz)
+        hi = min(upper, delta(begin, reply['started']) + hz, delta(pages[2][0], reply['finished']) + hz)
+        if lo > hi:
+            reason = 'control_clock_conflict' if lower > upper else 'worker_clock_conflict'
+            row.update(trace_latency=None, trace_read_clock_issue=reason)
+        else:
+            windows.append((lo, hi))
+    if len(windows) == 2 and max(lo for lo, _ in windows) > min(hi for _, hi in windows):
+        for row in rows:
+            row.update(trace_latency=None, trace_read_clock_issue='joint_clock_conflict')
+
+
+def read_timing(report, record, bindings):
+    control = record['trace_control_clock']
+    requests = report['requests'][-2:]
+    hz = report['qpc_frequency']
+    issue = read_clock_issue(hz, control, requests)
+    rows = [time_read(r, b, record['trace_caller_replies'][b['trace_caller_reply_index']], control, hz, issue)
+            for r, b in zip(requests, bindings)]
+    check_clock_envelopes(record, rows, hz)
+    pair = None
+    if all(row['trace_latency'] is not None for row in rows):
+        p, q = [row['trace_latency']['trace_pending_span'] for row in rows]
+        a, b = [row['trace_latency']['trace_api_span'] for row in rows]
+        common = overlap(p, q)
+        pair = dict(trace_overlap_ticks=common, trace_union_ticks=(p[1] - p[0]) + (q[1] - q[0]) - common,
+                    trace_api_overlap_ticks=overlap(a, b))
+    return dict(trace_timed_reads=rows, trace_pending_pair=pair)
+
+
 def replay_callers(sources, raw, pin):
     """Link the controlled two-slot READs by isolated admissions, before comparing results."""
     require(len(sources) == 3, 'caller replay needs first, both and final page streams')
@@ -488,6 +665,8 @@ def replay_callers(sources, raw, pin):
                              trace_caller_lower=compare_caller(reply, request, 'lower')))
     report.update(schema='kn.pending_io_trace.v3', trace_caller_record_sha256=digest,
                   trace_caller_record=record, trace_caller_bindings=bindings)
+    if 'trace_control_clock' in record:
+        report.update(schema='kn.pending_io_trace.v4', trace_read_timing=read_timing(report, record, bindings))
     return report
 
 
@@ -547,7 +726,7 @@ def main():
     parser.add_argument('--earlier', action='append', nargs=2, default=[], metavar=('PAGES', 'SHA256'),
                         help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
     parser.add_argument('--callers', nargs=2, action='append', metavar=('RECORD', 'SHA256'),
-                        help='compare the owned READ replies with first, both and final captures')
+                        help='compare the owned READ replies with first, both and final captures, including recorded API timing')
     args = parser.parse_args()
     if args.callers and (len(args.callers) != 1 or len(args.earlier) != 2):
         parser.error('use one --callers record and two --earlier streams')

@@ -4960,7 +4960,9 @@ foreach ($batch in 'retired', 'drained') {
 }
 ```
 
-Each invocation prints a private `kn.pending_io_trace.v3` report. In
+With default capture settings each invocation prints a private
+`kn.pending_io_trace.v3` report. [Timed captures](#measure-time-inside-pending-reads)
+add API intervals in v4. In
 `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
@@ -4979,6 +4981,38 @@ supply its missing status. Replay rejects ambiguous admissions, inconsistent
 clocks, missing or changed inputs and mismatched pins. Keep all inputs and
 outputs separate. [Evidence rules](ARCHITECTURE.md#binding-pending-reads-to-caller-replies)
 and [validation limits](VALIDATION.md#comparing-caller-replies-with-pending-reads).
+
+### Measure time inside pending reads
+
+On the elevated Windows fixture host, add `--read-timing` to the trace
+runner's capture command. Use a new output directory. Then use the same
+[caller replay commands](#compare-pending-read-results-with-the-caller)
+with that directory. The reader recognizes a timed
+`kn.pending_io_callers.v2` record automatically. Older records cannot
+supply the individual API boundaries.
+
+The private `kn.pending_io_trace.v4` report retains the original outcomes.
+In `trace_read_timing`, use the slot and request in `trace_timed_reads`
+to find the caller reply and the cited events. Durations below are QPC ticks.
+Divide by the report's `qpc_frequency` for seconds.
+
+| Field | Interpretation |
+| --- | --- |
+| `trace_api_phase_ticks` | Elapsed time in `ReadFile`, between the calls and in `GetOverlappedResult`. An immediate result has only the first phase. |
+| `trace_pending_phase_ticks` | How much of each phase overlapped the lower instance's recorded pre-operation hold. |
+| `trace_event_state` | The completion event was signaled or nonsignaled at one probe, the sample was unavailable, or the worker made no probe. |
+| `trace_probe_inside_pending` | Whether the whole probe was strictly inside the recorded hold. A tied endpoint is insufficient. |
+| `trace_disposition_vs_resume` | Where the lower disposition fell relative to the controller's resume call. An overlap or tie cannot establish order. |
+| `trace_pending_pair` | The two holds' shared time, their union and the overlap of the two caller spans. Use the union for total time with at least one request held. |
+
+A missing `trace_latency` has a `trace_read_clock_issue`. Check both rows
+before interpreting the pair. Replay preserves status comparisons when a
+clock fails qualification and omits the combined timing. The timed collection
+check requires a qualified pair. Malformed records and mismatched originals
+fail replay. A nonsignaled event sample cannot establish how long a thread
+was off CPU. That requires scheduler evidence.
+[Clock checks](ARCHITECTURE.md#timing-pending-reads) and
+[measured controls](VALIDATION.md#timing-pending-reads-on-windows).
 
 ## Capture a Windows wait chain
 

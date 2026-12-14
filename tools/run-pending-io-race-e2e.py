@@ -28,6 +28,56 @@ spec.loader.exec_module(p)
 kernel, flt = p.kernel, p.flt
 
 
+for clock_api in (kernel.QueryPerformanceCounter, kernel.QueryPerformanceFrequency):
+    clock_api.argtypes = [c.POINTER(c.c_longlong)]
+    clock_api.restype = w.BOOL
+kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+kernel.WaitForSingleObject.restype = w.DWORD
+
+
+def tick(api=kernel.QueryPerformanceCounter):
+    # A missing sample must not interrupt a pending operation.
+    value = c.c_longlong()
+    return value.value if api(c.byref(value)) else None
+
+
+def read_result(handle, slot, measure):
+    transferred = w.DWORD()
+    overlap = c.byref(slot['overlap'])
+    reset = kernel.ResetEvent(slot['event'])
+    if measure:
+        reset_error = 0 if reset else c.get_last_error()
+        frequency = tick(kernel.QueryPerformanceFrequency)
+        tid = kernel.GetCurrentThreadId()
+        begin = tick()
+    ok = kernel.ReadFile(handle, slot['buffer'], 4096, c.byref(transferred), overlap)
+    error = 0 if ok else c.get_last_error()
+    if measure:
+        returned = tick()
+        submission_error = error
+        probe = wait = None
+    if error == 997:
+        if measure:
+            before_probe = tick()
+            state = kernel.WaitForSingleObject(slot['event'], 0)
+            probe_error = c.get_last_error() if state == 0xffffffff else 0
+            after_probe = tick()
+            before_wait = tick()
+        ok = kernel.GetOverlappedResult(handle, overlap, c.byref(transferred), True)
+        error = 0 if ok else c.get_last_error()
+        if measure:
+            wait = [before_wait, tick()]
+            probe = dict(trace_probe_qpc=[before_probe, after_probe], trace_probe_state=state,
+                         trace_probe_error=probe_error)
+    result = dict(ok=bool(ok), error=error, bytes=transferred.value)
+    if measure:
+        result['trace_read_api'] = dict(trace_worker_hz=frequency, trace_worker_tid=tid,
+                                        trace_reset_error=reset_error, trace_submit_qpc=[begin, returned],
+                                        trace_submit_error=submission_error, trace_event_probe=probe,
+                                        trace_result_qpc=wait)
+    return result
+
+
 def io_child(path, slot_count=2):
     """Independent IRPs on one FileObject; cancellation runs in this process."""
     assert 2 <= slot_count <= 16
@@ -71,17 +121,10 @@ def io_child(path, slot_count=2):
                 offset = int(command.get('offset', 0))
                 slot['overlap'].Offset = offset & 0xffffffff
                 slot['overlap'].OffsetHigh = offset >> 32
-                kernel.ResetEvent(slot['event'])
-                transferred = w.DWORD()
-                ok = kernel.ReadFile(handle, slot['buffer'], 4096, c.byref(transferred), c.byref(slot['overlap']))
-                error = 0 if ok else c.get_last_error()
-                if not ok and error == 997:
-                    ok = kernel.GetOverlappedResult(handle, c.byref(slot['overlap']), c.byref(transferred), True)
-                    error = 0 if ok else c.get_last_error()
-                result = dict(ok=bool(ok), error=error, bytes=transferred.value)
-                if ok:
+                result = read_result(handle, slot, command.get('trace_read', False))
+                if result['ok']:
                     expected = bytes([command.get('value', 80)]) * 4096
-                    result['data_matches'] = c.string_at(slot['buffer'], transferred.value) == expected
+                    result['data_matches'] = c.string_at(slot['buffer'], result['bytes']) == expected
             else:
                 opened = kernel.CreateFileW(path, 0x80000000, 7, None, 3, 0x80, None)
                 ok = opened != w.HANDLE(-1).value

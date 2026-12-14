@@ -2,6 +2,7 @@
 import argparse
 from contextlib import chdir
 import ctypes
+from ctypes import wintypes as w
 import hashlib
 import io
 import json
@@ -12,7 +13,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -89,6 +92,50 @@ def change_event(stream, sequence, **changes):
                 ROW.pack_into(raw, offset, *values)
                 return bytes(raw)
     raise ValueError('event missing')
+
+
+def timed_callers(pages, drained=False):
+    record = caller_record(pages, drained)
+    offset = 180 if drained else 0
+    record.update(schema='kn.pending_io_callers.v2', trace_control_clock=dict(
+        trace_control_hz=10000000, trace_send_qpc=[offset + 1, offset + 46],
+        trace_page_qpc=[[offset + n, offset + n + d] for n, d in ((41, 3), (81, 3), (181, 4))],
+        trace_resume_qpc=[301, 304] if drained else [94, 97]))
+    record['trace_caller_clock'] = [(offset + n) * 100 for n in (1, 44, 46, 84, 181)]
+    for reply in record['trace_caller_replies']:
+        slot = reply['slot']
+        begin = offset + (5, 47)[slot]
+        returned = offset + (43, 85)[slot]
+        end = ((326, 357) if drained else (117, 170))[slot]
+        reply.update(started=(begin - 1) * 100, finished=(end + 1) * 100, trace_read_api=dict(
+            trace_worker_hz=10000000, trace_worker_tid=71 + slot, trace_reset_error=0,
+            trace_submit_qpc=[begin, returned], trace_submit_error=997, trace_result_qpc=[returned + 3, end],
+            trace_event_probe=dict(trace_probe_qpc=[returned + 1, returned + 2], trace_probe_state=258,
+                                   trace_probe_error=0)))
+    if not drained:
+        record['trace_caller_cancel'].update(started=8500, finished=11100)
+    return record
+
+
+def observe_read_worker(name):
+    """Tell the parent when each real pending operation reaches the blocking call."""
+    runner = runpy.run_path(str(REPLAY.with_name('run-pending-io-race-e2e.py')))
+    kernel = runner['kernel']
+    native_result = kernel.GetOverlappedResult
+
+    def wait(*args):
+        native_result.argtypes = wait.argtypes
+        print(json.dumps(dict(kind='entered', tid=threading.get_native_id())), flush=True)
+        return native_result(*args)
+
+    class Calls:
+        def __getattr__(self, key):
+            return getattr(kernel, key)
+
+    calls = Calls()
+    calls.GetOverlappedResult = wait
+    with patch.dict(runner['io_child'].__globals__, kernel=calls):
+        runner['io_child'](name)
 
 
 class Trace(unittest.TestCase):
@@ -171,6 +218,8 @@ class Trace(unittest.TestCase):
             help_text = subprocess.run(cmd + ['--help'], capture_output=True, timeout=10)
             self.assertEqual(help_text.returncode, 0)
             self.assertIn(b'--output', help_text.stdout)
+            if script == 'run-pending-io-trace-e2e.py':
+                self.assertIn(b'--read-timing', help_text.stdout)
             usage = subprocess.run(cmd, capture_output=True, timeout=10)
             self.assertEqual(usage.returncode, 2)
             self.assertNotIn(b'Traceback', usage.stderr)
@@ -448,6 +497,219 @@ class Trace(unittest.TestCase):
                         self.assertEqual(failed.returncode, 2)
                         self.assertFalse(failed.stdout or failed.stderr)
             self.assertEqual([path.read_bytes() for path in files], [*pages, raw])
+
+    def test_timing_capture_and_pinned_replay(self):
+        live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
+        pages = caller_samples()[:3]
+        expected = timed_callers(pages)
+        sent = []
+        target = SimpleNamespace(proc=SimpleNamespace(pid=70), ready=expected['trace_caller_child'],
+                                 send=lambda **kw: sent.append(kw))
+        before = SimpleNamespace(PreQueued=0, PreCompleted=0, RaceEntered=0, RaceCompleted=0)
+        owner = SimpleNamespace(send=lambda *args, **kw: before)
+        states = iter([SimpleNamespace(PreQueued=i, PreCompleted=0, LiveContexts=2 * i, ActiveWorkers=1,
+                                       RaceEntered=1, RaceCompleted=0) for i in (1, 2)])
+        observer = SimpleNamespace(send=lambda: next(states))
+        raw = iter(pages)
+        times = iter([10000000, 1, 41, 44, 46, 81, 84, 94, 97, 181, 185])
+        with (patch.dict(live['hold_reads'].__globals__, capture=lambda port: next(raw)),
+              patch.dict(live['race'], tick=lambda *args: next(times)),
+              patch.object(live['time'], 'perf_counter_ns', side_effect=expected['trace_caller_clock'][:4])):
+            control = live['start_timing'](True)
+            _, _, stored, clock = live['hold_reads'](owner, observer, target, control)
+            live['resume'](owner, control)
+            last = live['snapshot'](owner, control)
+        self.assertEqual(sent, [dict(read=True, slot=i, trace_read=True) for i in (0, 1)])
+        self.assertEqual(control, expected['trace_control_clock'])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            checks = []
+            suite = SimpleNamespace(output=folder, record=lambda *a, **kw: None,
+                                    check=lambda label, passed, **kw: checks.append((label, passed)))
+            for name, data in zip(('first', 'pending', 'retired'), pages):
+                live['retain'](suite, data, name)
+            report = live['retain_callers'](suite, target, 'retired', stored, clock + [18100],
+                                            expected['trace_caller_replies'], expected['trace_caller_cancel'],
+                                            last, control)
+            self.assertEqual(checks, [('retired-caller-bindings', True), ('retired-read-timing', True)])
+            source = folder / 'retired.kniocaller'
+            self.assertEqual(json.loads(source.read_bytes()), expected)
+            command = [sys.executable, '-I', '-B', REPLAY, folder / 'retired.kniotrace', '--sha256', digest(last),
+                       '--earlier', folder / 'first.kniotrace', digest(stored[0]),
+                       '--earlier', folder / 'pending.kniotrace', digest(stored[1]),
+                       '--callers', source, digest(source.read_bytes())]
+            self.assertEqual(json.loads(subprocess.check_output(command, timeout=30)), report)
+
+    def test_read_timing_phases_and_overlap(self):
+        captures = caller_samples()
+        for drained, pages in ((False, captures[:3]), (True, captures[3:])):
+            record = timed_callers(pages, drained)
+            report = compare_callers(pages, record)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v4')
+            timing = report['trace_read_timing']
+            pair = timing['trace_pending_pair']
+            self.assertEqual(pair, dict(trace_overlap_ticks=50 if drained else 20,
+                                        trace_union_ticks=120 if drained else 100,
+                                        trace_api_overlap_ticks=99 if drained else 70))
+            rows = timing['trace_timed_reads']
+            self.assertEqual([r['trace_disposition_sequence'] for r in rows], [31, 34] if drained else [10, 14])
+            for slot, row_info in enumerate(rows):
+                self.assertEqual(row_info['trace_caller_slot'], slot)
+                self.assertEqual(row_info['trace_event_state'], 'nonsignaled')
+                self.assertIsNone(row_info['trace_read_clock_issue'])
+                times = row_info['trace_latency']
+                self.assertTrue(times['trace_probe_inside_pending'])
+                self.assertEqual(times['trace_disposition_vs_resume'], 'after')
+                remaining = ((84, 72) if drained else (54, 52))[slot]
+                self.assertEqual(times['trace_pending_phase_ticks'],
+                                 dict(read_file=(3, 5)[slot], between_calls=3, get_overlapped_result=remaining))
+                start, stop = times['trace_api_span']
+                self.assertEqual(sum(times['trace_api_phase_ticks'].values()), stop - start)
+                if drained:
+                    self.assertIsNone(report['requests'][slot + 2]['upper_status'])
+
+    def test_read_timing_immediate_and_probe_boundaries(self):
+        pages = caller_samples()[:3]
+        record = timed_callers(pages)
+        api = record['trace_caller_replies'][0]['trace_read_api']
+        api.update(trace_submit_qpc=[47, 170], trace_submit_error=0, trace_event_probe=None, trace_result_qpc=None)
+        def slot():
+            return compare_callers(pages, record)['trace_read_timing']['trace_timed_reads'][1]
+        self.assertEqual(slot()['trace_event_state'], 'not_queried')
+        self.assertEqual(slot()['trace_latency']['trace_pending_phase_ticks'], dict(read_file=60))
+        record = timed_callers(pages)
+        api = record['trace_caller_replies'][0]['trace_read_api']
+        api['trace_event_probe'].update(trace_probe_qpc=[160, 162], trace_probe_state=0)
+        api['trace_result_qpc'][0] = 164
+        self.assertEqual(slot()['trace_event_state'], 'signaled')
+        times = slot()['trace_latency']
+        self.assertFalse(times['trace_probe_inside_pending'])
+        self.assertEqual(times['trace_pending_phase_ticks'],
+                         dict(read_file=5, between_calls=55, get_overlapped_result=0))
+        api['trace_event_probe'].update(trace_probe_state=0xffffffff, trace_probe_error=6)
+        self.assertEqual(slot()['trace_event_state'], 'unavailable')
+        record['trace_control_clock']['trace_resume_qpc'] = [100, 140]
+        self.assertEqual(slot()['trace_latency']['trace_disposition_vs_resume'], 'overlaps_or_ties')
+        record['trace_control_clock']['trace_resume_qpc'] = [150, 162]
+        self.assertEqual(slot()['trace_latency']['trace_disposition_vs_resume'], 'before')
+
+    def test_read_timing_withholds_conflicting_clocks_only(self):
+        pages = caller_samples()[:3]
+        inverted = [pages[0], *(change_event(p, 5, qpc=25) for p in pages[1:])]
+        for kind in ('worker_clock_reversed', 'early_signal_conflict', 'worker_frequency_mismatch',
+                     'worker_sample_missing', 'call_order_conflict', 'worker_clock_conflict',
+                     'provider_clock_reversed', 'snapshot_order_conflict', 'control_frequency_mismatch',
+                     'control_clock_reversed', 'control_sample_missing', 'control_clock_conflict',
+                     'joint_clock_conflict'):
+            cuts = inverted if kind == 'provider_clock_reversed' else pages
+            record = timed_callers(cuts)
+            ctrl = record['trace_control_clock']
+            reply = record['trace_caller_replies'][1]
+            api = reply['trace_read_api']
+            if kind == 'worker_clock_reversed':
+                api['trace_result_qpc'][0] = 30
+            elif kind == 'early_signal_conflict':
+                api['trace_event_probe']['trace_probe_state'] = 0
+            elif kind == 'worker_frequency_mismatch':
+                api['trace_worker_hz'] += 1
+            elif kind == 'worker_sample_missing':
+                api['trace_submit_qpc'][1] = None
+            elif kind == 'call_order_conflict':
+                api['trace_result_qpc'][1] = 108
+            elif kind == 'worker_clock_conflict':
+                reply['finished'] = 9000
+            elif kind == 'snapshot_order_conflict':
+                ctrl['trace_page_qpc'][0][0] = 39
+            elif kind == 'control_frequency_mismatch':
+                ctrl['trace_control_hz'] += 1
+            elif kind == 'control_clock_reversed':
+                ctrl['trace_resume_qpc'] = [201, 205]
+            elif kind == 'control_sample_missing':
+                ctrl['trace_page_qpc'][1][0] = None
+            elif kind == 'control_clock_conflict':
+                record['trace_caller_clock'][1] = 4300
+            elif kind == 'joint_clock_conflict':
+                # Each worker fits the controller, but their possible clock offsets are disjoint.
+                record['trace_caller_clock'] = [0, 4490, 4500, 8450, 18000]
+                reply.update(started=450, finished=11650)
+                record['trace_caller_replies'][0]['started'] = 4720
+            with self.subTest(reason=kind):
+                report = compare_callers(cuts, record)
+                self.assertEqual([r['upper_status'] for r in report['requests']], [0xc0000120, 0])
+                timing = report['trace_read_timing']
+                self.assertIsNone(timing['trace_pending_pair'])
+                a, b = timing['trace_timed_reads']
+                self.assertEqual(a['trace_read_clock_issue'], kind)
+                self.assertIsNone(a['trace_latency'])
+                self.assertEqual(b['trace_latency'] is None,
+                                 kind.startswith(('control_', 'provider_', 'snapshot_', 'joint_')))
+
+    def test_read_timing_rejects_malformed_sources(self):
+        pages = caller_samples()[:3]
+        for changes in (dict(trace_worker_tid=71), dict(trace_worker_hz=True), dict(trace_submit_error=5),
+                        dict(trace_submit_error=0), dict(trace_result_qpc=None), dict(trace_reset_error=-1),
+                        dict(trace_event_probe=None), dict(trace_submit_qpc=[47]), dict(trace_result_qpc=[1, 2.5]),
+                        dict(unknown_field=1)):
+            record = timed_callers(pages)
+            record['trace_caller_replies'][0]['trace_read_api'].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                compare_callers(pages, record)
+        for state, error in ((0, 5), (258, 6), (False, 0), (0xffffffff, 0), (997, 0)):
+            record = timed_callers(pages)
+            probe = record['trace_caller_replies'][0]['trace_read_api']['trace_event_probe']
+            probe.update(trace_probe_state=state, trace_probe_error=error)
+            with self.assertRaises(ValueError):
+                compare_callers(pages, record)
+        for record, version in ((caller_record(pages), 'v2'), (timed_callers(pages), 'v1')):
+            record['schema'] = 'kn.pending_io_callers.' + version
+            with self.assertRaises(ValueError):
+                compare_callers(pages, record)
+
+    def test_pending_read_api_on_private_pipe(self):
+        # Each worker must announce an actual pending result call before we
+        # issue cancellation or write the other request's bytes.
+        live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
+        win = ctypes.WinDLL('kernel32', use_last_error=True)
+        create = win.CreateNamedPipeW
+        create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p]
+        create.restype = w.HANDLE
+        win.WriteFile.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p]
+        win.CloseHandle.argtypes = [w.HANDLE]
+        name = '\\\\.\\pipe\\kn-read-test-' + uuid.uuid4().hex
+        # One outbound instance with remote clients rejected.
+        pipe = create(name, 0x80002, 8, 1, 8192, 8192, 1000, None)
+        self.assertNotEqual(pipe, w.HANDLE(-1).value)
+        try:
+            child = live['p'].Child('--observe-read', name, script=__file__)
+            try:
+                for cancelled in (0, 1):
+                    for slot in range(2):
+                        child.send(read=True, trace_read=True, slot=slot)
+                        self.assertEqual(child.receive(), dict(kind='entered', tid=child.ready['tids'][slot]))
+                    release = live['race']['tick']()
+                    child.send(cancel=True, slot=cancelled)
+                    results = [child.receive(), child.receive()]
+                    ack, = [r for r in results if r['kind'] == 'cancel']
+                    failed, = [r for r in results if r['kind'] == 'io']
+                    self.assertTrue(ack['ok'])
+                    self.assertEqual((failed['slot'], failed['error'], failed['bytes']), (cancelled, 995, 0))
+                    sent = w.DWORD()
+                    self.assertTrue(win.WriteFile(pipe, b'P' * 4096, 4096, ctypes.byref(sent), None))
+                    self.assertEqual(sent.value, 4096)
+                    ok = child.receive()
+                    self.assertEqual((ok['slot'], ok['bytes'], ok['data_matches']), (1 - cancelled, 4096, True))
+                    for result in (failed, ok):
+                        api = result['trace_read_api']
+                        T['check_read_api'](result, child.ready['tids'][result['slot']])
+                        self.assertEqual(api['trace_submit_error'], 997)
+                        self.assertEqual(api['trace_event_probe']['trace_probe_state'], 258)
+                        self.assertLessEqual(api['trace_result_qpc'][0], release)
+                        self.assertGreaterEqual(api['trace_result_qpc'][1], release)
+            finally:
+                child.close(force=sys.exc_info()[0] is not None)
+            self.assertFalse(child.reader.is_alive())
+        finally:
+            self.assertTrue(win.CloseHandle(pipe))
 
     def test_real_read_child_identity_and_shutdown(self):
         live = runpy.run_path(str(REPLAY.with_name('run-pending-io-trace-e2e.py')))
@@ -825,6 +1087,9 @@ class Trace(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--observe-read']:
+        observe_read_worker(sys.argv[2])
+        raise SystemExit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', type=Path, required=True)
     args, remaining = parser.parse_known_args()

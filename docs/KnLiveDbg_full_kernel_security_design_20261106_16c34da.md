@@ -1124,6 +1124,8 @@ Windows Server 2025 최종 실측에서 두 API·두 완료 방식·두 슬롯�
 
 ### 17.3. critical path와 성능 회귀
 
+협력형 읽기 시험의 `--read-timing`은 작업자별 `ReadFile`과 `GetOverlappedResult` 구간 및 두 호출 사이의 완료 이벤트 상태를 보존한다. 제어자의 제출과 페이지 수집, 작업자의 호출, 커널 기록이 같은 연결에서 공통 시계 조건을 충족하면 하위 계층의 대기 구간을 호출 단계별로 나눈다. 두 요청이 동시에 대기한 시간은 한 번만 센다. 한 작업자의 시계만 맞지 않으면 해당 요청의 시간과 두 요청의 합산을 보류하고 상태 판정은 보존한다. 이벤트가 한 시점에 비신호였다는 사실만으로 스레드가 CPU를 떠난 기간을 추정하지 않는다. [시간 대조 절차](COMMAND_REFERENCE.md#measure-time-inside-pending-reads)와 [Windows 대조 시험](VALIDATION.md#timing-pending-reads-on-windows)을 참고한다.
+
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
 
 보존한 NTFS 디렉터리 알림 이벤트에서는 원본 ETL의 스레드 전환 세 건으로 두 시간을 구한다. 발행 스레드가 Waiting 상태로 CPU를 떠나 ReadyThread에 이르기까지가 차단 시간이고, 그 뒤 다시 CPU를 배정받기까지가 준비 상태 시간이다. `replay --wait-latency`는 선택된 이벤트가 비신호 상태였던 관측이 두 대기 구간에 모두 속하고, Microsoft TraceProcessor의 준비 이벤트와 스레드 활동 행이 같은 스레드 수명과 원본 QPC에 대응할 때 값을 기록한다. 시계 마커 오차로 호출 경계가 겹치면 호출의 잔여 시간은 범위로 제시한다. 이름 변경 시점이 가능한 모든 시계 오차에서 차단 중일 때만 차단 시간을 그 시점 전후로 나눈다. [대기 시간 측정 명령](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event) · [검증 기록](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)

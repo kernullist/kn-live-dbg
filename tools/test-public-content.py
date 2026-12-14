@@ -1072,6 +1072,28 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_private_pending_read_timing(self):
+        keys = ("trace_api_overlap_ticks", "trace_api_phase_ticks", "trace_api_span",
+                "trace_control_clock", "trace_control_hz", "trace_disposition_sequence",
+                "trace_disposition_vs_resume", "trace_event_probe", "trace_event_state",
+                "trace_latency", "trace_overlap_ticks", "trace_page_qpc",
+                "trace_pending_pair", "trace_pending_phase_ticks", "trace_pending_span",
+                "trace_probe_error", "trace_probe_inside_pending", "trace_probe_qpc",
+                "trace_probe_state", "trace_read_api", "trace_read_clock_issue",
+                "trace_read_timing", "trace_reset_error", "trace_result_qpc",
+                "trace_resume_qpc", "trace_send_qpc", "trace_submit_error",
+                "trace_submit_qpc", "trace_timed_reads", "trace_union_ticks",
+                "trace_worker_hz", "trace_worker_tid")
+        inputs = [json.dumps(dict(version=1, schema=s))[:-1]
+                  for s in ("kn.pending_io_callers.v2", "kn.pending_io_trace.v4")]
+        inputs.extend(json.dumps({key: 1})[1:-1] for key in keys)
+        for fragment in inputs:
+            for codec in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("fragment.txt", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("help.md", b"Replay kn.pending_io_trace.v4 with --callers."))
+
     def test_private_pending_read_caller_paths(self):
         for path in ("batch.KNIOCALLER", "batch.kniocaller.pending-1"):
             self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")

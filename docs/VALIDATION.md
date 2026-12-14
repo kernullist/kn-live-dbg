@@ -10746,6 +10746,41 @@ diagnoses byte for byte. All 25 publication tests passed, including
 detached termination edges, directed relations and diagnosis facts.
 [Traverse thread termination waits](ARCHITECTURE.md#windows-thread-termination-waits)
 
+## Timing pending reads on Windows
+
+On 2026-12-14, eight unbuffered Windows file reads each returned 4,096
+verified bytes. All eight submissions reported pending and their completion
+events were nonsignaled at the probe. On a private local pipe, the test
+waited for each worker to reach the result call before choosing one
+operation to cancel. Across four pairs it alternated the cancelled slot.
+Each pair produced one cancellation and one successful 4,096-byte read.
+Both result intervals included the controller's release marker.
+
+Separate user-mode ring controls supplied exact event coordinates. The
+table shows QPC ticks. Each row's union counts the shared interval once.
+
+| Fixture batch | First lower hold | Second lower hold | Overlap | Union |
+| --- | ---: | ---: | ---: | ---: |
+| Cancellation | 60 | 60 | 20 | 100 |
+| Upper detach | 90 | 80 | 50 | 120 |
+
+In the first row the earlier READ spent 3 of its 60 held ticks in
+`ReadFile`, 3 between calls and 54 in the result call. The second spent
+5, 3 and 52 ticks in those phases. A separate control combined real pipe
+replies with simulated filter timestamps and matched the two persisted
+reports through the replay CLI. No driver was loaded. The measurements
+do not establish live filter latency or scheduler blocking.
+
+Initial replay accepted a signal earlier than the observed outcome and
+a caller API span longer than its enclosing worker interval. The same
+records now retain the outcomes and withhold the affected timing. Tests
+also cover missing samples, clock reversal between requests, incompatible
+worker offsets, immediate returns and partial probes. The 36 tests passed
+in Release and AddressSanitizer runs. This host reported interception
+warnings with `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` set for the
+sanitized test processes, limiting coverage.
+[Capture and replay](COMMAND_REFERENCE.md#measure-time-inside-pending-reads)
+
 ## Comparing caller replies with pending reads
 
 On 2026-12-14 the MSVC user-mode ring produced six snapshots with cuts at

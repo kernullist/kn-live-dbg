@@ -121,6 +121,13 @@ This detects exchanges that preserve the batch's overall status counts.
 covers Windows file reads and synthetic ring snapshots. The revised
 collector still needs a live minifilter run.
 
+For the same pair, P13 can [measure time inside the caller's reads](COMMAND_REFERENCE.md#measure-time-inside-pending-reads)
+and intersect each API phase with the recorded lower pending interval.
+The combined elapsed time counts overlapping holds once. An event probe
+supplies one observation of signal state. CPU blocking attribution still
+needs scheduler evidence. [Windows controls](VALIDATION.md#timing-pending-reads-on-windows)
+cover actual overlapped reads with simulated filter observations.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

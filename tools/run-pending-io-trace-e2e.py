@@ -67,30 +67,61 @@ def expect_error(suite, name, handle, request, expected):
         suite.check(name, False)
 
 
-def hold_reads(owner, observer, target):
+def start_timing(enabled):
+    if not enabled:
+        return None
+    return dict(trace_control_hz=race['tick'](p.kernel.QueryPerformanceFrequency),
+                trace_send_qpc=[], trace_page_qpc=[])
+
+
+def snapshot(owner, timing):
+    if timing is None:
+        return capture(owner)
+    begin = race['tick']()
+    raw = capture(owner)
+    timing['trace_page_qpc'].append([begin, race['tick']()])
+    return raw
+
+
+def resume(owner, timing):
+    if timing is None:
+        owner.send(2)
+        return
+    begin = race['tick']()
+    owner.send(2)
+    timing['trace_resume_qpc'] = [begin, race['tick']()]
+
+
+def hold_reads(owner, observer, target, timing=None):
     before = owner.send(5, 4, target.proc.pid, 500, Reserved=2)
     clock, pages = [], []
     for slot in range(2):
         # Keep the first worker at the existing gate while the second READ
         # joins it. No disk writes or sleeps establish submission order.
         clock.append(time.perf_counter_ns())
-        target.send(read=True, slot=slot)
+        if timing is None:
+            target.send(read=True, slot=slot)
+        else:
+            timing['trace_send_qpc'].append(race['tick']())
+            target.send(read=True, slot=slot, trace_read=True)
         held = p.wait_state(observer, lambda s: s.PreQueued == before.PreQueued + slot + 1 and
                             s.PreCompleted == before.PreCompleted and s.LiveContexts == 2 * (slot + 1) and
                             s.ActiveWorkers == 1 and s.RaceEntered == before.RaceEntered + 1 and
                             s.RaceCompleted == before.RaceCompleted)
-        pages.append(capture(owner))
+        pages.append(snapshot(owner, timing))
         clock.append(time.perf_counter_ns())
     return before, held, pages, clock
 
 
-def retain_callers(suite, target, name, pages, clock, replies, cancel, final):
+def retain_callers(suite, target, name, pages, clock, replies, cancel, final, timing=None):
     if target.ready['pid'] != target.proc.pid:
         raise ValueError('unexpected child identity')
     sources = [(raw, hashlib.sha256(raw).hexdigest()) for raw in [*pages, final]]
     record = dict(schema='kn.pending_io_callers.v1', trace_caller_pages=[pin for _, pin in sources],
                   trace_caller_child=target.ready, trace_caller_clock=clock,
                   trace_caller_cancel=cancel, trace_caller_replies=replies)
+    if timing is not None:
+        record.update(schema='kn.pending_io_callers.v2', trace_control_clock=timing)
     raw = (json.dumps(record, sort_keys=True) + '\n').encode('utf-8')
     path, pin = publish(suite, raw, name + '.kniocaller', 'caller-record')
     report = trace['replay_callers'](sources, path.read_bytes(), pin)
@@ -100,10 +131,13 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final):
                 all(b['trace_caller_upper']['comparison'] == upper and
                     b['trace_caller_lower']['comparison'] == 'agrees' for b in bindings),
                 trace_caller_bindings=bindings)
+    if timing is not None:
+        detail = report['trace_read_timing']
+        suite.check(name + '-read-timing', detail['trace_pending_pair'] is not None, trace_read_timing=detail)
     return report
 
 
-def exercise(suite):
+def exercise(suite, read_timing=False):
     suite.setup()
     suite.load()
     target = suite.child(io=True)
@@ -126,7 +160,8 @@ def exercise(suite):
         suite.check('distinct-empty-captures', first['epoch'] != second['epoch'] and first['last'] == second['last'] == 0)
         wrong = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, first['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
-        _, held, pages, clock = hold_reads(owner, legacy, target)
+        timing = start_timing(read_timing)
+        _, held, pages, clock = hold_reads(owner, legacy, target, timing)
         target.send(cancel=True, slot=0)
         suite.record('both-lower-reads-pending', state=p.fields(held))
         retain(suite, pages[0], 'first')
@@ -143,7 +178,7 @@ def exercise(suite):
                 break
         ack = next(r for r in outcomes if r['kind'] == 'cancel')
         suite.check('cancel-acknowledged', ack['slot'] == 0 and ack['ok'], result=ack)
-        owner.send(2)
+        resume(owner, timing)
         while sum(r['kind'] == 'io' for r in outcomes) < 2:
             outcomes.append(target.receive())
         results = {r['slot']: r for r in outcomes if r['kind'] == 'io'}
@@ -153,10 +188,10 @@ def exercise(suite):
         p.wait_state(legacy, p.balanced)
         owner.send(3)
         clock.append(time.perf_counter_ns())
-        final_data = capture(owner)
+        final_data = snapshot(owner, timing)
         final = retain(suite, final_data, 'retired')
         retain_callers(suite, target, 'retired', pages, clock,
-                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data)
+                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data, timing)
         rows = final['requests']
         suite.check('upper-results-and-layer-retirements', len(rows) == 2 and
                     final['capture_epoch'] == during['capture_epoch'] and
@@ -168,13 +203,14 @@ def exercise(suite):
         good = next(r for r in rows if r['upper_status'] == 0)
         suite.check('observed-read-length', any(e['kind'] == 'post_observed' and e['layer'] == 'upper' and
                     e['transferred'] == 4096 for e in good['events']))
-        before, _, pages, clock = hold_reads(owner, legacy, target)
+        timing = start_timing(read_timing)
+        before, _, pages, clock = hold_reads(owner, legacy, target, timing)
         with p.managed.driver_load_privilege():
             hr = p.flt.FilterDetach(p.NAME, 'C:', p.INSTANCE)
         if hr < 0:
             raise OSError(hr & 0xffffffff, 'owned upper instance detach failed')
         drained = legacy.send()
-        owner.send(2)
+        resume(owner, timing)
         suite.check('upper-drained-while-lower-pending', drained.PostDrained == before.PostDrained + 2 and
                     drained.LiveContexts == 2 and drained.PreCompleted == before.PreCompleted, state=p.fields(drained))
         retain(suite, pages[0], 'drain-first')
@@ -188,9 +224,9 @@ def exercise(suite):
         p.wait_state(legacy, p.balanced)
         owner.send(3)
         clock.append(time.perf_counter_ns())
-        final_data = capture(owner)
+        final_data = snapshot(owner, timing)
         report = retain(suite, final_data, 'drained')
-        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data)
+        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data, timing)
         seen = {r['request'] for r in rows}
         later = [r for r in report['requests'] if r['request'] not in seen]
         suite.check('draining-preserves-unknown-upper-outcome', len(later) == 2 and
@@ -214,6 +250,8 @@ def exercise(suite):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='new directory on the C: fixture volume')
+    parser.add_argument('--read-timing', action='store_true',
+                        help='record QPC intervals for ReadFile, event probes, result waits and page reads')
     args = parser.parse_args()
     if not __debug__:
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
@@ -224,7 +262,7 @@ def main():
     suite = race['Suite'](args.output)
     completed = False
     try:
-        exercise(suite)
+        exercise(suite, args.read_timing)
         completed = True
     finally:
         errors = suite.cleanup()

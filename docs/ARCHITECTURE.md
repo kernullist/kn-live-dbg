@@ -3545,6 +3545,47 @@ These links describe one controlled run. Hashes bind the supplied files
 to the caller record. They cannot attest to the issuing machine or connect
 an unrelated IRP sample, thread lifetime or trace.
 
+### Timing pending reads
+
+The [optional timing capture](COMMAND_REFERENCE.md#measure-time-inside-pending-reads)
+records the worker's native thread ID, QPC frequency, submission result
+and counter samples around `ReadFile`. On pending return it also records
+a zero-time probe of that slot's manual-reset completion event and the
+interval around the blocking form of `GetOverlappedResult`. The worker
+saves each API error before reading another clock. A missing clock sample
+does not prevent the worker from collecting a pending result. Reset and
+probe failures make the event state unavailable.
+
+The controller records its frequency and brackets each page stream and
+the resume call. Each send also has a counter sample. Replay first checks
+the existing generation, file, worker and reply bindings. Timing uses only
+the two requests for this batch. Their QPC readings must be ordered across
+both requests. The two observed pending stages must precede their respective
+snapshots and survive through the second. The worker call must contain the
+dispatch and observed outcomes. A later reference release can follow the
+caller's return.
+
+For the same host and connection, replay checks that worker, controller and
+provider frequencies agree. It tests one common offset between the host's
+monotonic nanoseconds and the raw counter. An enclosing interval gives a
+lower and upper bound on that offset. For a counter reading Q and a
+nanosecond sample N, the bound in integer units is
+`Q * 1000000000 - N * frequency`. Each converted sample has one nanosecond
+of rounding allowance. The controller and both workers must admit a common
+offset. No absolute timestamp conversion or cross-machine join follows
+from this check.
+
+For each qualified request, elapsed intervals use half-open endpoints.
+Intersecting each API phase with the lower pre-pending interval partitions
+the hold without counting the event probe twice. Subtracting the overlap
+of both holds from their summed lengths yields elapsed time with at least
+one outstanding hold. A worker-specific clock conflict withholds that
+request's timing and the pair. Conflicting shared evidence withholds both.
+The raw observations, caller result and per-layer comparison remain
+available. These measurements describe API and provider intervals. They
+cannot distinguish scheduling delay from disk service or identify a cause
+of cancellation.
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a
