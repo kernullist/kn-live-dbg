@@ -4962,8 +4962,8 @@ foreach ($batch in 'retired', 'drained') {
 
 With default capture settings each invocation prints a private
 `kn.pending_io_trace.v3` report. [Timed captures](#measure-time-inside-pending-reads)
-add API intervals in v4. In
-`trace_caller_bindings`, follow the slot, thread ID and zero-based reply
+add API intervals in v4. [Worker captures](#observe-workers-during-pending-reads)
+include observations in v6. In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
 `trace_caller_upper` and `trace_caller_lower` separately. Exit zero means
@@ -5019,11 +5019,12 @@ was off CPU. That requires scheduler evidence.
 For either saved batch, use the [pinned caller loop](#compare-pending-read-results-with-the-caller)
 above. Inside the loop, add `--diagnose` to the Python invocation
 (`python tools/replay-pending-io-trace.py @operands --diagnose`).
-Keep the existing pin and exit checks. This offline option accepts both
-caller record versions. Without it the original v3 and v4 outputs are
-unchanged.
+Keep the existing pin and exit checks. The first two caller versions
+produce v5 with this option and retain v3 or v4 without it.
+[Worker samples](#observe-workers-during-pending-reads) produce v6 with
+an optional sixth candidate.
 
-In the private `kn.pending_io_trace.v5` report, open `trace_read_diagnosis`
+In the private report, open `trace_read_diagnosis`
 and select a request in `trace_read_explanations`. Each entry in
 `trace_alternatives` lists supporting conditions, counterevidence,
 unobserved conditions, limits and a suggested next observation.
@@ -5053,6 +5054,45 @@ Bounds are absent for a drain batch. Missing clocks or contradictory
 controller order withhold the new ordering checks. Status and buffer
 checks remain available. See the [clock and evidence rules](ARCHITECTURE.md#explaining-pending-reads)
 and [Windows controls](VALIDATION.md#pending-read-explanations-on-windows).
+
+### Observe workers during pending reads
+
+On an elevated Windows x64 fixture host, add `--read-waits` to the
+[cooperative capture command](#capture-a-cooperative-kernel-io-trace).
+Use a fresh directory. This includes `--read-timing` and adds six
+observations per batch. Each query adds work while the fixture is
+running. Keep that setting fixed in timing comparisons.
+
+Use the same [pinned caller loop](#compare-pending-read-results-with-the-caller)
+to replay the private `kn.pending_io_callers.v3` record. In the
+`kn.pending_io_trace.v6` report, start with `trace_wait_evidence`.
+Each `trace_sample_index` addresses the zero-based entry under
+`trace_caller_record.trace_wait_capture.trace_worker_samples`. Match
+the slot to the corresponding `trace_worker_bindings` entry and the
+request to its events and original page offsets.
+
+| Cut | Slot 0 | Slot 1 |
+| --- | --- | --- |
+| First pending snapshot | Check the first hold | Before the second submission |
+| Both pending snapshot | Check the first hold | Check the second hold |
+| Final snapshot | After the first reply | After the second reply |
+
+The live check requires three samples inside their own holds, both
+middle samples inside the shared hold and three qualified controls.
+A missing thread observation or a failed clock check can leave a private
+partial result. Inspect `trace_wait_clock_issue` and each
+`trace_sample_relation`. Missing state or flags do not mean the worker
+was running or had no I/O pending.
+
+Use `trace_sample_api` for the enclosing call and `trace_observed_state`
+for the sampled thread state. Only Waiting (5) exposes a
+`trace_wait_reason`. Each `trace_io_flags` pair records the thread's
+pending indication before and after the state query. A flag can reflect
+other I/O. With `--diagnose`, the sixth candidate tests whether the
+middle sample was inside both holds and the result call, with Waiting
+observed and both flags set. It cannot identify what woke the worker.
+See the [binding rules](ARCHITECTURE.md#worker-observations-during-pending-reads)
+and [Windows checks](VALIDATION.md#worker-samples-during-pending-reads).
 
 ## Capture a Windows wait chain
 

@@ -134,6 +134,12 @@ a complete transfer with matching contents and a drain with an unknown
 upper result. Timing can exclude some event orders. The [offline checks](VALIDATION.md#pending-read-explanations-on-windows)
 leave the actual wake cause, live minifilter integration and deployment open.
 
+For the same fixture, P13 [samples both issuing threads](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
+and checks each worker generation, scheduler state, API phase and pair of
+thread I/O flags. [Windows tests](VALIDATION.md#worker-samples-during-pending-reads)
+cover real child processes with controlled pipe reads and synthetic
+provider pages. Live filter timing and scheduler switch attribution remain open.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

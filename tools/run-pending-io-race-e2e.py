@@ -41,6 +41,24 @@ def tick(api=kernel.QueryPerformanceCounter):
     return value.value if api(c.byref(value)) else None
 
 
+def created_at(api, handle):
+    api.argtypes = [w.HANDLE, *([c.POINTER(w.FILETIME)] * 4)]
+    api.restype = w.BOOL
+    times = [w.FILETIME() for _ in range(4)]
+    if not api(handle, *(c.byref(value) for value in times)):
+        raise c.WinError(c.get_last_error())
+    return str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+
+
+def worker_identity():
+    # Run on the issuing thread while idle. The observer independently reads
+    # the creation times on the child process and its retained thread handle.
+    kernel.GetCurrentProcess.restype = kernel.GetCurrentThread.restype = w.HANDLE
+    return dict(pid=os.getpid(), tid=kernel.GetCurrentThreadId(),
+                process_created=created_at(kernel.GetProcessTimes, kernel.GetCurrentProcess()),
+                thread_created=created_at(kernel.GetThreadTimes, kernel.GetCurrentThread()))
+
+
 def read_result(handle, slot, measure):
     transferred = w.DWORD()
     overlap = c.byref(slot['overlap'])
@@ -113,6 +131,9 @@ def io_child(path, slot_count=2):
             command = slot['work'].get()
             if command is None:
                 return
+            if command.get('trace_identity'):
+                emit(worker_identity())
+                continue
             slot['read'] = bool(command.get('read'))
             started = time.perf_counter_ns()
             if slot['read']:

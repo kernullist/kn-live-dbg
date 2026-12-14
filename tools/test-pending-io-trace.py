@@ -1,6 +1,6 @@
 """Independent wire and lifecycle expectations for the fixture ring and retained page decoder."""
 import argparse
-from contextlib import chdir
+from contextlib import chdir, ExitStack
 import ctypes
 from ctypes import wintypes as w
 import hashlib
@@ -125,6 +125,39 @@ def timed_callers(pages, drained=False):
     return record
 
 
+def sampled_callers(pages, drained=False):
+    record = timed_callers(pages, drained)
+    if not drained:
+        record['trace_caller_cancel']['started'] = 9000
+    plans, samples = [], []
+    for slot in range(2):
+        plan = dict(pid=70, tid=71 + slot, process_created='9001', thread_created=str(9003 + slot))
+        binding = dict(owner_pid=70, thread_id=71 + slot, thread_created=plan['thread_created'],
+                       status='bound', win32_error=0)
+        plans.append(dict(trace_worker_plan=plan, trace_worker_handle=binding))
+    spans = [(44, 44), (45, 45), (85, 87), (89, 89), (186, 187), (188, 190)]
+    for i, span in enumerate(spans):
+        slot, tick = i % 2, str(100 + i)
+        live = dict(result=258, win32_error=0)
+        flag = dict(start_tick_ms=tick, end_tick_ms=tick, status='read', win32_error=0,
+                    pending_flag_le='01000000' if i in (0, 2, 3) else '00000000')
+        fields = dict(process_offset=64, thread_index=slot, process_header_le=struct.pack('<II', 0, 2).hex(),
+                      owner_le=struct.pack('<Q', 70).hex(), client_id_le=struct.pack('<QQ', 70, 71 + slot).hex(),
+                      state_reason_le=struct.pack('<II', 5, 6).hex())
+        thread = dict(process_id=70, client_process_id=70, client_thread_id=71 + slot,
+                      thread_state=5, raw_wait_reason=6, native_fields=fields)
+        call = dict(buffer_bytes=1 << 20, returned_bytes=480, ntstatus=0)
+        native = dict(slot=slot, start_tick_ms=tick, end_tick_ms=tick, before=live, after=dict(live),
+                      native_calls=[call], lookup='found', thread_row=thread,
+                      pending_before=flag, pending_after=dict(flag))
+        samples.append(dict(trace_sample_phase=('first', 'both', 'final')[i // 2],
+                            trace_sample_qpc=[t + (180 if drained else 0) for t in span], trace_native_sample=native))
+    record.update(schema='kn.pending_io_callers.v3',
+                  trace_wait_capture=dict(trace_process_created='9001', trace_worker_bindings=plans,
+                                          trace_worker_samples=samples))
+    return record
+
+
 def observe_read_worker(name):
     """Tell the parent when each real pending operation reaches the blocking call."""
     runner = runpy.run_path(str(REPLAY.with_name('run-pending-io-race-e2e.py')))
@@ -228,6 +261,7 @@ class Trace(unittest.TestCase):
             self.assertIn(b'--output', help_text.stdout)
             if script == 'run-pending-io-trace-e2e.py':
                 self.assertIn(b'--read-timing', help_text.stdout)
+                self.assertIn(b'--read-waits', help_text.stdout)
             usage = subprocess.run(cmd, capture_output=True, timeout=10)
             self.assertEqual(usage.returncode, 2)
             self.assertNotIn(b'Traceback', usage.stderr)
@@ -554,6 +588,166 @@ class Trace(unittest.TestCase):
                 self.assertEqual((failed.returncode, failed.stdout), (2, b''))
                 self.assertIn(b'use --diagnose once with --callers', failed.stderr)
 
+    def test_worker_samples_and_controls(self):
+        all_pages = caller_samples()
+        for drained, pages in ((False, all_pages[:3]), (True, all_pages[3:])):
+            record = sampled_callers(pages, drained)
+            report = compare_callers(pages, record, diagnose=True)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v6')
+            self.assertEqual(report['trace_caller_record'], record)
+            result = report['trace_wait_evidence']
+            self.assertIsNone(result['trace_wait_clock_issue'])
+            self.assertEqual((result['trace_qualified_holds'], result['trace_shared_hold_samples'],
+                              result['trace_qualified_controls']), (3, 2, 3))
+            first = 3 if drained else 1
+            links = result['trace_sample_links']
+            self.assertEqual([s['request'] for s in links], [first, None, first, first + 1, None, None])
+            self.assertEqual([s['trace_sample_api'] for s in links],
+                             ['between_calls', None, 'get_overlapped_result', 'get_overlapped_result', None, None])
+            for i, link in enumerate(links):
+                self.assertEqual((link['trace_sample_index'], link['trace_caller_slot']), (i, i % 2))
+                self.assertEqual((link['trace_observed_state'], link['trace_wait_reason']), (5, 6))
+                self.assertEqual(link['trace_io_flags'], [link['request'] is not None] * 2)
+            for slot, row in enumerate(report['trace_read_diagnosis']['trace_read_explanations']):
+                candidate = row['trace_alternatives'][-1]
+                self.assertEqual(candidate['trace_hypothesis'], 'waiting_in_result_with_pending_flags')
+                self.assertEqual(candidate['trace_assessment'], 'consistent')
+                self.assertEqual(len(candidate['trace_support']), 5)
+                for condition in candidate['trace_support']:
+                    self.assertIn('/' + str(2 + slot), condition['trace_source'])
+            if drained:
+                self.assertEqual([r['upper_status'] for r in report['requests'][-2:]], [None, None])
+
+    def test_worker_state_and_io_are_independent(self):
+        pages = caller_samples()[:3]
+        for mode in ('ready', 'flag_clear', 'flag_error', 'query_failed', 'liveness_error', 'missing_qpc', 'tied'):
+            record = sampled_callers(pages)
+            sample = record['trace_wait_capture']['trace_worker_samples'][3]
+            native = sample['trace_native_sample']
+            if mode == 'ready':
+                row = native['thread_row']
+                row['thread_state'] = 1
+                row['native_fields']['state_reason_le'] = struct.pack('<II', 1, 6).hex()
+            elif mode == 'flag_clear':
+                native['pending_after']['pending_flag_le'] = '00000000'
+            elif mode == 'flag_error':
+                native['pending_before'].update(status='query_failed', win32_error=5, pending_flag_le=None)
+            elif mode == 'query_failed':
+                native.update(lookup='query_failed', thread_row=None)
+                native['native_calls'][0].update(ntstatus=0xc0000001, returned_bytes=0)
+            elif mode == 'liveness_error':
+                native['after'] = dict(result=0xffffffff, win32_error=6)
+            elif mode == 'missing_qpc':
+                sample['trace_sample_qpc'][0] = None
+            else:
+                sample['trace_sample_qpc'][0] = 88
+            with self.subTest(mode=mode):
+                report = compare_callers(pages, record, diagnose=True)
+                links = report['trace_wait_evidence']['trace_sample_links']
+                rows = report['trace_read_diagnosis']['trace_read_explanations']
+                self.assertEqual(assessments(rows[0])[-1], 'consistent')
+                expected = 'contradicted' if mode in ('ready', 'flag_clear') else 'unresolved'
+                self.assertEqual(assessments(rows[1])[-1], expected)
+                self.assertEqual(assessments(rows[1])[1], 'consistent')
+                if mode == 'ready':
+                    self.assertIsNone(links[3]['trace_wait_reason'])
+                    self.assertEqual(links[3]['trace_io_flags'], [True, True])
+                if mode in ('query_failed', 'liveness_error', 'missing_qpc'):
+                    self.assertIsNone(links[3]['request'])
+                if mode == 'tied':
+                    self.assertEqual(links[3]['trace_sample_api'], 'boundary_ambiguous')
+
+    def test_worker_shared_hold_and_clock_conflict(self):
+        first, both, final = caller_samples()[:3]
+        final = change_event(change_event(final, 9, qpc=86), 10, qpc=87)
+        pages = [first, both, final]
+        record = sampled_callers(pages)
+        samples = record['trace_wait_capture']['trace_worker_samples']
+        samples[2]['trace_sample_qpc'] = [85, 86]
+        report = compare_callers(pages, record, diagnose=True)
+        result = report['trace_wait_evidence']
+        # The second request was still held, but the first had already left the hold.
+        self.assertEqual((result['trace_qualified_holds'], result['trace_shared_hold_samples']), (3, 1))
+        self.assertIs(result['trace_sample_links'][3]['trace_in_shared_hold'], False)
+        self.assertEqual(assessments(report['trace_read_diagnosis']['trace_read_explanations'][1])[-1], 'contradicted')
+        samples[3]['trace_sample_qpc'] = [80, 83]
+        report = compare_callers(pages, record, diagnose=True)
+        self.assertEqual(report['trace_wait_evidence']['trace_wait_clock_issue'], 'worker_sample_order_conflict')
+        self.assertEqual(report['trace_read_diagnosis']['trace_schedule_issue'], 'worker_sample_order_conflict')
+        self.assertEqual(report['trace_wait_evidence']['trace_qualified_holds'], 0)
+        self.assertEqual(report['requests'][0]['upper_status'], 0xc0000120)
+        samples[3]['trace_sample_qpc'] = [91, 93]
+        self.assertEqual(diagnosis_for(pages, record)['trace_schedule_issue'], 'cancel_outside_control_window')
+
+    def test_worker_controller_and_lifetime_conflicts(self):
+        pages = caller_samples()[:3]
+        for position, late in ((1, 4499), (3, 8699)):
+            record = sampled_callers(pages)
+            record['trace_caller_clock'][position] = late
+            report = compare_callers(pages, record, diagnose=True)
+            self.assertEqual(report['trace_wait_evidence']['trace_wait_clock_issue'], 'worker_sample_clock_conflict')
+            self.assertEqual(report['trace_wait_evidence']['trace_qualified_holds'], 0)
+            self.assertIsNone(report['trace_read_diagnosis']['trace_cancel_qpc_bounds'])
+            self.assertIsNotNone(report['trace_read_timing']['trace_pending_pair'])
+        record = sampled_callers(pages)
+        samples = record['trace_wait_capture']['trace_worker_samples']
+        samples[3]['trace_native_sample']['after']['result'] = 0
+        exited = dict(result=0, win32_error=0)
+        samples[5]['trace_native_sample'].update(before=exited, after=exited, thread_row=None, pending_before=None,
+                                                 pending_after=None, native_calls=[], lookup='not_queried')
+        result = compare_callers(pages, record)['trace_wait_evidence']
+        self.assertEqual(result['trace_qualified_holds'], 2)
+        self.assertEqual(result['trace_qualified_controls'], 1)
+        for link in result['trace_sample_links'][1::2]:
+            self.assertEqual(link['trace_sample_relation'], 'lifetime_unqualified')
+            self.assertIsNone(link['request'])
+
+    def test_worker_sample_generation_and_bytes(self):
+        pages = caller_samples()[:3]
+        for key, value in [
+                ('trace_process_created', '9002'), ('trace_worker_bindings.0.trace_worker_handle.thread_created', '9004'),
+                ('trace_worker_bindings.0.trace_worker_plan.pid', True), ('trace_worker_bindings.1.trace_worker_plan.tid', 71),
+                ('trace_worker_samples.0.trace_sample_phase', 'both'), ('trace_worker_samples.0.trace_sample_qpc', [44, True]),
+                ('trace_worker_samples.0.trace_native_sample.slot', 1),
+                ('trace_worker_samples.0.trace_native_sample.after.result', 0),
+                ('trace_worker_samples.1.trace_native_sample.pending_before.pending_flag_le', '010000'),
+                ('trace_worker_samples.2.trace_native_sample.thread_row.thread_state', 1),
+                ('trace_worker_samples.2.trace_native_sample.thread_row.native_fields.owner_le', '0100000000000000'),
+                ('trace_worker_samples.2.trace_native_sample.thread_row.native_fields.thread_index', 2),
+                ('trace_worker_samples.3.trace_native_sample.native_calls.0.returned_bytes', 479),
+                ('trace_worker_samples.4.trace_native_sample.thread_row.native_fields.client_id_le', '00' * 16),
+                ('trace_worker_samples.5.trace_native_sample.start_tick_ms', '1')]:
+            record = sampled_callers(pages)
+            obj = record['trace_wait_capture']
+            parts = key.split('.')
+            for name in parts[:-1]:
+                obj = obj[int(name) if name.isnumeric() else name]
+            obj[parts[-1]] = value
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                compare_callers(pages, record)
+
+    def test_worker_sample_cli_and_bounds(self):
+        pages = caller_samples()[:3]
+        record = sampled_callers(pages)
+        for entry, limit in ((record, 32768), (timed_callers(pages), 8192)):
+            raw = json.dumps(entry).encode().ljust(limit)
+            self.assertEqual(compare_callers(pages, raw)['trace_caller_record_sha256'], digest(raw))
+            with self.assertRaisesRegex(ValueError, 'caller record length'):
+                compare_callers(pages, raw + b' ')
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, c, caller = [Path(tmp) / name for name in ('first', 'both', 'last', 'caller')]
+            data = json.dumps(record).encode().ljust(32768)
+            for path, raw in zip((a, b, c, caller), [*pages, data]):
+                path.write_bytes(raw)
+            command = [sys.executable, '-I', '-B', REPLAY, c, '--sha256', digest(pages[2]),
+                       '--earlier', a, digest(pages[0]), '--earlier', b, digest(pages[1]), '--callers', caller]
+            output = subprocess.check_output([*command, digest(data), '--diagnose'], timeout=30)
+            self.assertEqual(json.loads(output), compare_callers(pages, data, diagnose=True))
+            caller.write_bytes(data + b' ')
+            fail = subprocess.run([*command, digest(data + b' ')], capture_output=True, timeout=30)
+            self.assertEqual((fail.returncode, fail.stdout), (1, b''))
+            self.assertIn(b'caller record length', fail.stderr)
+
     def test_diagnosis_support_and_sources(self):
         pages = caller_samples()[:3]
         record = timed_callers(pages)
@@ -832,11 +1026,15 @@ class Trace(unittest.TestCase):
         self.assertNotEqual(pipe, w.HANDLE(-1).value)
         try:
             child = live['p'].Child('--observe-read', name, script=__file__)
+            stack = ExitStack()
             try:
+                workers = live['ReadWorkers'](stack, child)
                 for cancelled in (0, 1):
+                    capture = workers.start()
                     for slot in range(2):
                         child.send(read=True, trace_read=True, slot=slot)
                         self.assertEqual(child.receive(), dict(kind='entered', tid=child.ready['tids'][slot]))
+                        workers.sample(capture, ('first', 'both')[slot])
                     release = live['race']['tick']()
                     child.send(cancel=True, slot=cancelled)
                     results = [child.receive(), child.receive()]
@@ -849,6 +1047,19 @@ class Trace(unittest.TestCase):
                     self.assertEqual(sent.value, 4096)
                     ok = child.receive()
                     self.assertEqual((ok['slot'], ok['bytes'], ok['data_matches']), (1 - cancelled, 4096, True))
+                    workers.sample(capture, 'final')
+                    observations = T['worker_samples'](dict(trace_wait_capture=capture, trace_caller_child=child.ready))
+                    for i, (sample, state) in enumerate(observations):
+                        self.assertEqual(state, 'observed')
+                        row = sample['trace_native_sample']['thread_row']
+                        native = row['native_fields']
+                        pid, tid = struct.unpack('<QQ', bytes.fromhex(native['client_id_le']))
+                        self.assertEqual((pid, tid), (child.proc.pid, child.ready['tids'][i % 2]))
+                        if i in (0, 2, 3):
+                            lo, hi = sample['trace_sample_qpc']
+                            reply = next(r for r in (failed, ok) if r['slot'] == i % 2)
+                            start, end = reply['trace_read_api']['trace_result_qpc']
+                            self.assertTrue(start <= lo <= hi <= release <= end)
                     for result in (failed, ok):
                         api = result['trace_read_api']
                         T['check_read_api'](result, child.ready['tids'][result['slot']])
@@ -857,6 +1068,7 @@ class Trace(unittest.TestCase):
                         self.assertLessEqual(api['trace_result_qpc'][0], release)
                         self.assertGreaterEqual(api['trace_result_qpc'][1], release)
             finally:
+                stack.close()
                 child.close(force=sys.exc_info()[0] is not None)
             self.assertFalse(child.reader.is_alive())
         finally:

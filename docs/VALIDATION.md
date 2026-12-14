@@ -10746,6 +10746,42 @@ diagnoses byte for byte. All 25 publication tests passed, including
 detached termination edges, directed relations and diagnosis facts.
 [Traverse thread termination waits](ARCHITECTURE.md#windows-thread-termination-waits)
 
+## Worker samples during pending reads
+
+On 2026-12-14, two Windows x64 worker threads issued asynchronous reads
+on an owned local pipe. The harness waited for each worker to reach its
+pending result call before proceeding. Four rounds alternated the slot
+to cancel. In a separate four-round check, independently opened handles
+matched both creation times and all 48 pending flags around 24 scheduler
+queries. The 12 active samples had both flags set. The 12 controls had
+both clear. All four observer and comparison handles were closed.
+
+Waiting also occurred before submission and after both replies. In the
+first run a worker with pending I/O sometimes had state 1. These observations motivate separate state and flag checks.
+
+A separate integration run used real child reads and synthetic filter
+pages for cancellation and upper drain. In each batch three queries
+fit their own recorded holds, both middle queries fit the shared hold,
+and the other three were controls. The upper statuses remained unknown
+in the drain batch. No driver was loaded. The live filter path, overhead
+on that path, wake reasons and continuous off-CPU time remain unverified.
+
+| Counterexample | Result after review |
+| --- | --- |
+| First decision at tick 87, second observation at 89 | All three individual holds still qualified. Only one middle sample was inside both holds. |
+| Controller mark later than its query, or reversed queries | The reader withheld the time associations and kept the READ results. |
+| Worker exited before completing the batch | Its samples lost their request associations. The other worker retained its qualified samples. |
+| Changed generation or native field bytes | Replay rejected the inconsistent record. |
+| Missing flag, failed state query or tied call boundary | The corresponding condition stayed unknown. |
+
+All 48 tests passed on two Python launch paths and with the MSVC
+AddressSanitizer build of the ring. Interception warnings under
+`ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1` limit sanitizer coverage.
+The v1 through v5 reports matched the parent revision byte for byte
+on 24 inputs. The larger worker record was accepted at 32,768 bytes
+and rejected one byte later. The previous 8,192-byte limit still applies
+to earlier records. [Replay procedure](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
+
 ## Pending read explanations on Windows
 
 On 2026-12-14, two Windows workers read from an owned local pipe.

@@ -261,13 +261,22 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_counterevidence", "trace_hypothesis", "trace_limit",
                         "trace_next_observation", "trace_read_diagnosis", "trace_read_explanations",
                         "trace_schedule_issue", "trace_source", "trace_support",
-                        "trace_unobserved", "trace_vs_cancel_return", "trace_vs_cancel_start")
+                        "trace_unobserved", "trace_vs_cancel_return", "trace_vs_cancel_start",
+                        "trace_in_shared_hold", "trace_io_flags", "trace_native_sample",
+                        "trace_observed_state", "trace_process_created", "trace_qualified_controls",
+                        "trace_qualified_holds", "trace_sample_api", "trace_sample_index",
+                        "trace_sample_links", "trace_sample_phase", "trace_sample_qpc",
+                        "trace_sample_relation", "trace_shared_hold_samples", "trace_wait_capture",
+                        "trace_wait_clock_issue", "trace_wait_evidence", "trace_wait_reason",
+                        "trace_worker_bindings", "trace_worker_handle", "trace_worker_plan",
+                        "trace_worker_samples")
 PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pending_io_trace.v3", "kn.pending_io_trace.v4", "kn.pending_io_trace.v5",
-                         "kn.pending_io_callers.v1", "kn.pending_io_callers.v2")
+                         "kn.pending_io_trace.v6", "kn.pending_io_callers.v1", "kn.pending_io_callers.v2",
+                         "kn.pending_io_callers.v3")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
-PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"kn\.pending_io_(?:trace\.v[12345]|callers\.v[12])"'
+PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"kn\.pending_io_(?:trace\.v[123456]|callers\.v[123])"'
                                   r'|"(?:' + '|'.join(PENDING_TRACE_FIELDS) + r')"\s*:')
 IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
                        "kn.io_lifetime_investigation.v1", "kn.io_lifetime_claim_proposal.v1",
@@ -1784,7 +1793,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         # Reports can be logged with a preamble, reordered by a JSON exporter or cut during a write.
         if ((not binary or view is not data) and ("kn.io_lifetime" in text or "kn.io_thread_wait" in text or "kn.pending_io_trace" in text or any(tag in text for tag in CRASH_SCHEMAS) or "kn.etl_profile" in text or "kn.etl_switches" in text or any(tag in text for tag in TRACE_QUERY_SCHEMAS)) and
                 not any(f["rule"] == "private-evidence-bundle" for f in findings)):
-            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[12345]|callers\.v[12])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
+            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[123456]|callers\.v[123])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
             if marker:
                 add("private-evidence-bundle", text.count("\n", 0, marker.start()) + 1)
             else:

@@ -1,10 +1,12 @@
 """Capture overlapping READs, cancellation and upper-instance detach in the owned pending-I/O fixture."""
 import argparse
+from contextlib import ExitStack
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import runpy
 import struct
@@ -92,7 +94,45 @@ def resume(owner, timing):
     timing['trace_resume_qpc'] = [begin, race['tick']()]
 
 
-def hold_reads(owner, observer, target, timing=None):
+class ReadWorkers:
+    """Observe just the two owned issuers, with all handles bound before arming I/O."""
+
+    def __init__(self, stack, target):
+        sampler = runpy.run_path(str(TOOLS / 'io_wait_sampler.py'))
+        machine = platform.machine().lower()
+        self.created = race['created_at'](p.kernel.GetProcessTimes, w.HANDLE(int(target.proc._handle)))
+        self.workers = []
+        for slot in range(2):
+            observer, error = sampler['prepare'](machine, pending_io=True)
+            if observer is None:
+                raise RuntimeError(f'Windows x64 thread observation unavailable ({error})')
+            target.send(trace_identity=True, slot=slot)
+            plan = target.receive()
+            if (plan['pid'] != target.proc.pid or plan['process_created'] != self.created or
+                    plan['tid'] != target.ready['tids'][slot]):
+                raise ValueError('issuing worker identity changed')
+            handle, binding = observer.bind(stack, plan)
+            if handle is None:
+                raise RuntimeError(f'issuing worker binding failed ({binding["status"]}, {binding["win32_error"]})')
+            self.workers.append((observer, handle, plan, binding))
+
+    def start(self):
+        return dict(trace_process_created=self.created,
+                    trace_worker_bindings=[dict(trace_worker_plan=plan, trace_worker_handle=binding)
+                                           for _, _, plan, binding in self.workers],
+                    trace_worker_samples=[])
+
+    def sample(self, capture, phase):
+        for slot, (observer, handle, plan, _) in enumerate(self.workers):
+            begin = race['tick']()
+            sample = observer.snapshot(handle, plan['pid'], plan['tid'], slot)
+            capture['trace_worker_samples'].append(dict(trace_sample_phase=phase, trace_sample_qpc=[begin, race['tick']()],
+                                                        trace_native_sample=sample))
+
+
+def hold_reads(owner, observer, target, timing=None, workers=None):
+    if workers is not None:
+        timing['trace_wait_capture'] = workers.start()
     before = owner.send(5, 4, target.proc.pid, 500, Reserved=2)
     clock, pages = [], []
     for slot in range(2):
@@ -110,10 +150,12 @@ def hold_reads(owner, observer, target, timing=None):
                             s.RaceCompleted == before.RaceCompleted)
         pages.append(snapshot(owner, timing))
         clock.append(time.perf_counter_ns())
+        if workers is not None:
+            workers.sample(timing['trace_wait_capture'], ('first', 'both')[slot])
     return before, held, pages, clock
 
 
-def retain_callers(suite, target, name, pages, clock, replies, cancel, final, timing=None):
+def retain_callers(suite, target, name, pages, clock, replies, cancel, final, timing=None, workers=None):
     if target.ready['pid'] != target.proc.pid:
         raise ValueError('unexpected child identity')
     sources = [(raw, hashlib.sha256(raw).hexdigest()) for raw in [*pages, final]]
@@ -121,7 +163,13 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final, ti
                   trace_caller_child=target.ready, trace_caller_clock=clock,
                   trace_caller_cancel=cancel, trace_caller_replies=replies)
     if timing is not None:
-        record.update(schema='kn.pending_io_callers.v2', trace_control_clock=timing)
+        control = dict(timing)
+        if workers is None:
+            record.update(schema='kn.pending_io_callers.v2', trace_control_clock=control)
+        else:
+            samples = control.pop('trace_wait_capture')
+            workers.sample(samples, 'final')
+            record.update(schema='kn.pending_io_callers.v3', trace_control_clock=control, trace_wait_capture=samples)
     raw = (json.dumps(record, sort_keys=True) + '\n').encode('utf-8')
     path, pin = publish(suite, raw, name + '.kniocaller', 'caller-record')
     report = trace['replay_callers'](sources, path.read_bytes(), pin)
@@ -134,17 +182,24 @@ def retain_callers(suite, target, name, pages, clock, replies, cancel, final, ti
     if timing is not None:
         detail = report['trace_read_timing']
         suite.check(name + '-read-timing', detail['trace_pending_pair'] is not None, trace_read_timing=detail)
+    if workers is not None:
+        evidence = report['trace_wait_evidence']
+        suite.check(name + '-worker-samples', evidence['trace_qualified_holds'] == 3 and
+                    evidence['trace_qualified_controls'] == 3 and evidence['trace_shared_hold_samples'] == 2,
+                    trace_wait_evidence=evidence)
     return report
 
 
-def exercise(suite, read_timing=False):
+def exercise(suite, read_timing=False, read_waits=False):
     suite.setup()
     suite.load()
     target = suite.child(io=True)
     discover = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
     foreign = p.Child('--trace-owner', script=__file__)
     suite.children.append(foreign)
-    with p.Port(CONNECT) as owner, p.Port(CONNECT) as other, p.Port() as legacy:
+    with p.Port(CONNECT) as owner, p.Port(CONNECT) as other, p.Port() as legacy, ExitStack() as stack:
+        workers = ReadWorkers(stack, target) if read_waits else None
+        read_timing = read_timing or read_waits
         duplicate = w.HANDLE()
         if not p.kernel.DuplicateHandle(w.HANDLE(int(foreign.proc._handle)), w.HANDLE(foreign.ready['handle']),
                                         w.HANDLE(-1), c.byref(duplicate), 0, False, 2):
@@ -161,7 +216,7 @@ def exercise(suite, read_timing=False):
         wrong = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, first['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
         timing = start_timing(read_timing)
-        _, held, pages, clock = hold_reads(owner, legacy, target, timing)
+        _, held, pages, clock = hold_reads(owner, legacy, target, timing, workers)
         target.send(cancel=True, slot=0)
         suite.record('both-lower-reads-pending', state=p.fields(held))
         retain(suite, pages[0], 'first')
@@ -191,7 +246,7 @@ def exercise(suite, read_timing=False):
         final_data = snapshot(owner, timing)
         final = retain(suite, final_data, 'retired')
         retain_callers(suite, target, 'retired', pages, clock,
-                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data, timing)
+                       [r for r in outcomes if r['kind'] == 'io'], ack, final_data, timing, workers)
         rows = final['requests']
         suite.check('upper-results-and-layer-retirements', len(rows) == 2 and
                     final['capture_epoch'] == during['capture_epoch'] and
@@ -204,7 +259,7 @@ def exercise(suite, read_timing=False):
         suite.check('observed-read-length', any(e['kind'] == 'post_observed' and e['layer'] == 'upper' and
                     e['transferred'] == 4096 for e in good['events']))
         timing = start_timing(read_timing)
-        before, _, pages, clock = hold_reads(owner, legacy, target, timing)
+        before, _, pages, clock = hold_reads(owner, legacy, target, timing, workers)
         with p.managed.driver_load_privilege():
             hr = p.flt.FilterDetach(p.NAME, 'C:', p.INSTANCE)
         if hr < 0:
@@ -226,7 +281,7 @@ def exercise(suite, read_timing=False):
         clock.append(time.perf_counter_ns())
         final_data = snapshot(owner, timing)
         report = retain(suite, final_data, 'drained')
-        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data, timing)
+        retain_callers(suite, target, 'drained', pages, clock, replies, None, final_data, timing, workers)
         seen = {r['request'] for r in rows}
         later = [r for r in report['requests'] if r['request'] not in seen]
         suite.check('draining-preserves-unknown-upper-outcome', len(later) == 2 and
@@ -252,6 +307,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='new directory on the C: fixture volume')
     parser.add_argument('--read-timing', action='store_true',
                         help='record QPC intervals for ReadFile, event probes, result waits and page reads')
+    parser.add_argument('--read-waits', action='store_true',
+                        help='include --read-timing and sample both owned workers at three cuts on Windows x64')
     args = parser.parse_args()
     if not __debug__:
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
@@ -262,7 +319,7 @@ def main():
     suite = race['Suite'](args.output)
     completed = False
     try:
-        exercise(suite, args.read_timing)
+        exercise(suite, args.read_timing, args.read_waits)
         completed = True
     finally:
         errors = suite.cleanup()

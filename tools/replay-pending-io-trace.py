@@ -21,6 +21,7 @@ PAGE_BYTES = HEADER.size + PAGE_ROWS * EVENT.size
 MAX_PAGES = CAPACITY // PAGE_ROWS
 MAX_FILES = 16
 MAX_CALLER_BYTES = 8192
+MAX_WAIT_BYTES = 32768
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
          'context_unavailable', 'cancel_observed')
@@ -389,17 +390,19 @@ def check_read_api(reply, tid):
 
 
 def read_callers(raw, pin, files):
-    require(0 < len(raw) <= MAX_CALLER_BYTES, 'caller record length')
+    require(0 < len(raw) <= MAX_WAIT_BYTES, 'caller record length')
     digest = checked_digest(raw, pin)
     try:
         record = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_record)
     except (ValueError, RecursionError) as error:
         raise ValueError('invalid caller record') from error
-    require(type(record) is dict and record.get('schema') in ('kn.pending_io_callers.v1', 'kn.pending_io_callers.v2'),
-            'caller record version')
-    timed = record['schema'] == 'kn.pending_io_callers.v2'
+    require(type(record) is dict and record.get('schema') in
+            ('kn.pending_io_callers.v1', 'kn.pending_io_callers.v2', 'kn.pending_io_callers.v3'), 'caller record version')
+    waits = record['schema'] == 'kn.pending_io_callers.v3'
+    require(waits or len(raw) <= MAX_CALLER_BYTES, 'caller record length')
+    timed = waits or record['schema'] == 'kn.pending_io_callers.v2'
     fields = 'schema trace_caller_pages trace_caller_child trace_caller_clock trace_caller_cancel trace_caller_replies'
-    caller_keys(record, fields + (' trace_control_clock' if timed else ''))
+    caller_keys(record, fields + (' trace_control_clock' if timed else '') + (' trace_wait_capture' if waits else ''))
     if timed:
         check_control_clock(record['trace_control_clock'])
     require(record['trace_caller_pages'] == [f['sha256'] for f in files], 'caller page pins')
@@ -642,6 +645,19 @@ def schedule(record, pair, hz, window):
     control = record['trace_control_clock']
     resume = control['trace_resume_qpc'][0]
     ack = record['trace_caller_cancel']
+    if 'trace_wait_capture' in record:
+        # Each controller nanosecond mark follows its snapshot and precedes
+        # both queries. Intersect these ceilings with the shared offset.
+        samples = record['trace_wait_capture']['trace_worker_samples']
+        low, high = window
+        for i, sample in enumerate(samples[:4]):
+            ns = record['trace_caller_clock'][1 if i < 2 else 3]
+            for tick in sample['trace_sample_qpc']:
+                if tick is not None:
+                    high = min(high, tick * 1_000_000_000 - ns * hz + hz)
+        if low > high:
+            return 'worker_sample_clock_conflict', None
+        window = low, high
     if ack is None:
         # The controller checks that both upper contexts drained before sending resume.
         if any(e['qpc'] > resume for r in pair for e in r['events'] if e['layer'] == 'upper'):
@@ -652,6 +668,10 @@ def schedule(record, pair, hz, window):
     # its acknowledgement before sampling resume. Do not assume the READ
     # reply arrived after the acknowledgement. One ns of slack per endpoint.
     both = control['trace_page_qpc'][1][1]
+    if 'trace_wait_capture' in record:
+        # The controller finishes both queries before requesting cancellation.
+        spans = record['trace_wait_capture']['trace_worker_samples'][2:4]
+        both = max([both] + [t for sample in spans for t in sample['trace_sample_qpc'] if t is not None])
     scale = 1_000_000_000
     low = max(window[0], both * scale - ack['started'] * hz - hz)
     high = min(window[1], resume * scale - ack['finished'] * hz + hz)
@@ -664,6 +684,143 @@ def schedule(record, pair, hz, window):
         return [max(first, both), min(last, resume)]
 
     return None, dict(started=bounds(ack['started']), finished=bounds(ack['finished']))
+
+
+def worker_samples(record):
+    # The same offline checks used by directory and completion-port replay.
+    # Isolated Python (-I) omits the script directory from the search path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import io_wait_study as study
+    finally:
+        sys.path.pop(0)
+
+    capture = record['trace_wait_capture']
+    caller_keys(capture, 'trace_process_created trace_worker_bindings trace_worker_samples')
+    workers, samples = capture['trace_worker_bindings'], capture['trace_worker_samples']
+    require(type(workers) is list and len(workers) == 2 and type(samples) is list and len(samples) == 6,
+            'expected two workers at three cuts')
+    child = record['trace_caller_child']
+    created = capture['trace_process_created']
+    require(study.decimal(created) > 0, 'missing process creation time')
+    for slot, worker in enumerate(workers):
+        caller_keys(worker, 'trace_worker_plan trace_worker_handle')
+        plan, binding = worker['trace_worker_plan'], worker['trace_worker_handle']
+        caller_keys(plan, 'pid tid process_created thread_created')
+        caller_keys(binding, 'status win32_error owner_pid thread_id thread_created')
+        tid, pid = child['tids'][slot], child['pid']
+        require(study.uint(plan['pid']) == pid and study.uint(plan['tid']) == tid and
+                plan['process_created'] == created and study.decimal(plan['thread_created']) > 0 and
+                binding['status'] == 'bound' and study.uint(binding['win32_error']) == 0 and
+                study.uint(binding['owner_pid']) == pid and study.uint(binding['thread_id']) == tid and
+                binding['thread_created'] == plan['thread_created'], 'worker generation mismatch')
+
+    observations = []
+    previous = 0
+    ended = [False, False]
+    premature_exit = set()
+    for i, sample in enumerate(samples):
+        slot = i % 2
+        caller_keys(sample, 'trace_sample_phase trace_sample_qpc trace_native_sample')
+        require(sample['trace_sample_phase'] == ('first', 'both', 'final')[i // 2], 'worker sample phase')
+        clock_samples(sample['trace_sample_qpc'], 2)
+        native = sample['trace_native_sample']
+        previous, status = study.sample_status(native, slot, workers[slot]['trace_worker_handle'], previous, True)
+        for mark in (native['before'], native['after']):
+            require(not ended[slot] or mark['result'] != 258, 'retained worker returned after exit')
+            ended[slot] |= mark['result'] == 0
+        if i < 4 and ended[slot]:
+            premature_exit.add(slot)
+        observations.append((sample, status))
+    for slot in range(2):
+        study.io_port_waits.validate_flag_source([s['trace_native_sample'] for s in samples[slot::2]])
+    # A terminated issuer cannot go on to submit or finish the same READ.
+    # Preserve the raw rows without qualifying that generation.
+    return [(sample, 'lifetime_unqualified' if i % 2 in premature_exit else status)
+            for i, (sample, status) in enumerate(observations)]
+
+
+def sample_phase(api, span):
+    submit, wait = api['trace_submit_qpc'], api['trace_result_qpc']
+    if submit[0] < span[0] and span[1] < submit[1]:
+        return 'read_file'
+    if wait:
+        if submit[1] < span[0] and span[1] < wait[0]:
+            return 'between_calls'
+        if wait[0] < span[0] and span[1] < wait[1]:
+            return 'get_overlapped_result'
+    return 'boundary_ambiguous'
+
+
+def read_waits(report, window):
+    record = report['trace_caller_record']
+    samples = worker_samples(record)
+    control = record['trace_control_clock']
+    issue, _ = schedule(record, report['requests'][-2:], report['qpc_frequency'], window)
+    # Queries are sequential. They need not capture the same scheduler state.
+    # A missing stamp blocks that sample. Never use array order to fill it in.
+    for cut, page in enumerate(control['trace_page_qpc']):
+        marks = [page[1]]
+        for sample, _ in samples[2 * cut:2 * cut + 2]:
+            marks.extend(sample['trace_sample_qpc'])
+        if cut < 2:
+            marks.append(control['trace_send_qpc'][1] if cut == 0 else control['trace_resume_qpc'][0])
+        if not ordered_ticks([m for m in marks if m is not None]):
+            issue = 'worker_sample_order_conflict'
+
+    def flag(row):
+        if row and row['status'] == 'read':
+            return bool(int.from_bytes(bytes.fromhex(row['pending_flag_le']), 'little'))
+        return None
+
+    reads = report['trace_read_timing']['trace_timed_reads']
+    if not issue:
+        holds = [r['trace_latency']['trace_pending_span'] for r in reads]
+        shared = max(h[0] for h in holds), min(h[1] for h in holds)
+    links = []
+    for i, (sample, status) in enumerate(samples):
+        slot = i % 2
+        raw, span = sample['trace_native_sample'], sample['trace_sample_qpc']
+        timed = reads[slot]
+        binding = report['trace_caller_bindings'][slot]
+        api = record['trace_caller_replies'][binding['trace_caller_reply_index']]['trace_read_api']
+        state = reason = phase = request = in_shared = None
+        relation = status
+        if status == 'observed':
+            state = raw['thread_row']['thread_state']
+            if state == 5:
+                reason = raw['thread_row']['raw_wait_reason']
+            if issue:
+                relation = issue
+            elif None in span:
+                relation = 'worker_sample_time_missing'
+            elif i == 1:
+                relation = 'before_submission' if span[1] < control['trace_send_qpc'][1] else 'boundary_ambiguous'
+            elif i >= 4:
+                end = timed['trace_latency']['trace_api_span'][1]
+                relation = 'after_reply' if end < span[0] else 'boundary_ambiguous'
+            else:
+                if i in (2, 3):
+                    if shared[0] < span[0] and span[1] < shared[1]:
+                        in_shared = True
+                    elif span[1] < shared[0] or span[0] > shared[1]:
+                        in_shared = False
+                a, b = holds[slot]
+                if a < span[0] and span[1] < b:
+                    relation = 'inside_lower_hold'
+                    request = binding['request']
+                    phase = sample_phase(api, span)
+                else:
+                    relation = 'outside_or_touching_hold'
+        links.append(dict(trace_sample_index=i, trace_caller_slot=slot, request=request, trace_sample_relation=relation,
+                          trace_in_shared_hold=in_shared, trace_sample_api=phase,
+                          trace_observed_state=state, trace_wait_reason=reason,
+                          trace_io_flags=[flag(raw['pending_before']), flag(raw['pending_after'])]))
+    return dict(trace_wait_clock_issue=issue, trace_sample_links=links,
+                trace_shared_hold_samples=sum(r['trace_in_shared_hold'] is True for r in links),
+                trace_qualified_holds=sum(r['trace_sample_relation'] == 'inside_lower_hold' for r in links),
+                trace_qualified_controls=sum(r['trace_sample_relation'] in ('before_submission', 'after_reply')
+                                             for r in links))
 
 
 def explanation(name, tests, limit, follow_up):
@@ -748,6 +905,24 @@ def diagnose_read(report, index, binding, issue, bounds):
             ('resume_returned_before_choice', source(choice), after(resume))],
             'Even strict ordering cannot distinguish a resume wake from timeout or teardown.',
             'Record the wake reason and the instant the lower wait ended.')]
+    if 'trace_wait_evidence' in report:
+        # Test the two slots at the same cut but on their own query intervals.
+        at = 2 + slot
+        link = report['trace_wait_evidence']['trace_sample_links'][at]
+        qualified = link['request'] == request['request']
+        base = f'/trace_caller_record/trace_wait_capture/trace_worker_samples/{at}/trace_native_sample'
+        phase = link['trace_sample_api']
+        flags_before, flags_after = link['trace_io_flags']
+        reference = f'/trace_wait_evidence/trace_sample_links/{at}'
+        alternatives.append(explanation('waiting_in_result_with_pending_flags', [
+            ('both_reads_held', reference, link['trace_in_shared_hold']),
+            ('sample_during_result', reference,
+             None if phase in (None, 'boundary_ambiguous') else phase == 'get_overlapped_result'),
+            ('worker_waiting', base + '/thread_row', link['trace_observed_state'] == 5 if qualified else None),
+            ('io_pending_before', base + '/pending_before', flags_before if qualified else None),
+            ('io_pending_after', base + '/pending_after', flags_after if qualified else None)],
+            'The two thread flags do not identify an IRP. A sample cannot measure continuous blocking.',
+            'Capture switch-out, ready and dispatch events for the same worker generation.'))
     return dict(request=request['request'], trace_caller_slot=slot, trace_caller_reply_index=ri,
                 trace_cancel_sequences=[e['sequence'] for e in flags], trace_cancel_comparisons=comparisons,
                 trace_disposition_sequence=choice['sequence'], trace_alternatives=alternatives)
@@ -756,6 +931,8 @@ def diagnose_read(report, index, binding, issue, bounds):
 def diagnose(report, window):
     pair = report['requests'][-2:]
     issue, bounds = schedule(report['trace_caller_record'], pair, report['qpc_frequency'], window)
+    if 'trace_wait_evidence' in report and report['trace_wait_evidence']['trace_wait_clock_issue']:
+        issue, bounds = report['trace_wait_evidence']['trace_wait_clock_issue'], None
     rows = [diagnose_read(report, i, binding, issue, bounds)
             for i, binding in enumerate(report['trace_caller_bindings'], len(report['requests']) - 2)]
     return dict(trace_schedule_issue=issue, trace_cancel_qpc_bounds=bounds, trace_read_explanations=rows)
@@ -808,8 +985,12 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     if 'trace_control_clock' in record:
         timing, window = read_timing(report, record, bindings)
         report.update(schema='kn.pending_io_trace.v4', trace_read_timing=timing)
+    if 'trace_wait_capture' in record:
+        report.update(schema='kn.pending_io_trace.v6', trace_wait_evidence=read_waits(report, window))
     if diagnose_reads:
-        report.update(schema='kn.pending_io_trace.v5', trace_read_diagnosis=diagnose(report, window))
+        report['trace_read_diagnosis'] = diagnose(report, window)
+        if 'trace_wait_evidence' not in report:
+            report['schema'] = 'kn.pending_io_trace.v5'
     return report
 
 
@@ -869,7 +1050,7 @@ def main():
     parser.add_argument('--earlier', action='append', nargs=2, default=[], metavar=('PAGES', 'SHA256'),
                         help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
     parser.add_argument('--callers', nargs=2, action='append', metavar=('RECORD', 'SHA256'),
-                        help='compare the owned READ replies with first, both and final captures, including recorded API timing')
+                        help='compare the owned READ replies with first, both and final captures, including recorded API timing and worker states')
     parser.add_argument('--diagnose', action='count', default=0,
                         help='with --callers, test cancellation, forwarding, drain and resume explanations per READ')
     args = parser.parse_args()
@@ -894,7 +1075,8 @@ def main():
                 streams.append(stream)
                 if not outputs_safe(paths, streams):
                     return 2
-                sources.append((stream.read(MAX_PAGES * PAGE_BYTES + 1), pin))
+                limit = MAX_WAIT_BYTES if args.callers and len(streams) == len(inputs) else MAX_PAGES * PAGE_BYTES
+                sources.append((stream.read(limit + 1), pin))
             if args.callers:
                 result = replay_callers(sources[:-1], *sources[-1], diagnose_reads=bool(args.diagnose))
             else:

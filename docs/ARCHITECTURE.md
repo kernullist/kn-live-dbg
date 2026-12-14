@@ -3527,8 +3527,9 @@ cancel acknowledgement. The comparison keeps these host samples separate
 from raw kernel QPC ticks.
 
 [Caller replay](COMMAND_REFERENCE.md#compare-pending-read-results-with-the-caller)
-accepts one independently pinned record of at most 8,192 bytes and exactly
-three streams. They must share the connection, agree on overlapping bytes
+accepts one independently pinned record and exactly three streams.
+Caller records v1 and v2 have an 8,192-byte limit. The v3 worker record
+allows 32,768 bytes. The streams must share the connection, agree on overlapping bytes
 and have no gaps, loss flags or rows past a cut. Four consecutive events
 at each admission show upper dispatch and forwarding, then lower dispatch
 and pending. The two generations share a topology, an instance per layer
@@ -3621,6 +3622,42 @@ there is no targeted call. Both upper retirements must precede or tie
 the start of resume. A schedule conflict withholds the new time comparisons
 for the pair and preserves the underlying observations and API intervals.
 A lower choice after resume is compatible with several wake reasons.
+
+### Worker observations during pending reads
+
+The optional [worker capture](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
+binds each issuer before the controller arms the two reads. Each idle
+worker reports its PID, TID and process and thread creation FILETIMEs.
+The controller checks the process time against the retained child process
+and the thread time, owner and ID against a separate thread handle. It
+keeps that handle through the two batches. The caller record contains the
+binding results. No reusable handle value is needed for replay.
+
+After each snapshot the controller queries each worker in slot order.
+The [thread sampler](../tools/io_wait_sampler.py) checks liveness on both
+sides, reads the thread I/O pending flag around the scheduler query and
+keeps only the selected native fields and their positions. The native
+buffer has a 32 MiB limit per sampler and at most five calls per query.
+The [offline reader](../tools/io_wait_study.py) rechecks the projected
+x64 record bounds, original field bytes, identities, retry sizes, tick
+order and flags. A terminated issuer cannot return as the same generation.
+
+The QPC interval encloses the entire observation, including the flag
+reads. A controller mark in nanoseconds follows each pending snapshot
+and precedes its two queries. This gives another upper bound on the
+common clock offset. The controller sends cancellation only after the
+second pair of queries. Clock conflicts withhold worker links and the
+affected ordering checks. The original caller and layer comparisons
+remain available.
+
+Replay distinguishes a sample inside the issuer's own lower hold from
+one strictly inside the intersection of both holds. It tests whether the
+whole sample fits in a single API phase. A tied or crossed phase boundary
+cannot identify that phase. The idle second worker at the first cut and
+both workers after the final cut are controls. Their states never supply
+evidence of a pending READ. The two workers are sampled sequentially.
+Even if both queries fall inside the common hold, waiting at the same
+instant and time spent off CPU require further evidence.
 
 ### Windows thread termination waits
 
