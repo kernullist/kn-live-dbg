@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 from pathlib import Path
+import random
 import runpy
 import sys
 import tempfile
@@ -14,6 +15,7 @@ sys.path.insert(0, str(HERE))
 from owned_module_benchmark import sha
 import scheduler_pending_reads as reads
 import scheduler_phases
+import scheduler_read_resumption as resumption
 
 
 def encode(data):
@@ -112,6 +114,159 @@ class PendingReads(unittest.TestCase):
         self.assertEqual(a["held_ready_ticks"], ["0", "0"])
         self.assertEqual(b["held_waiting_ticks"], ["26", "26"])
         self.assertEqual(b["held_ready_ticks"], ["24", "25"])
+
+    def resumption(self):
+        data = self.load()
+        return resumption.measure(data, reads.measure(self.report, data))
+
+    def test_read_returns_and_original_coordinates(self):
+        result = self.resumption()
+        self.assertEqual(resumption.counts(result), dict(trace_return_paths=4, trace_return_splits=2))
+        self.assertFalse(result["wait_cause_established"] or result["complete_thread_history_established"])
+        first, drained = result["batches"]
+        self.assertEqual([r["reply"]["slot"] for r in first["reads"]], [0, 1])
+        self.assertEqual([r["binding"]["trace_caller_reply_index"] for r in first["reads"]], [1, 0])
+        self.assertEqual([b["trace_later_slot"] for b in (first, drained)], [1, 1])
+        self.assertEqual([b["trace_return_gap_ticks"] for b in (first, drained)], ["53", "31"])
+        self.assertEqual([row["qpc"] for row in first["trace_remaining_intervals"]],
+                         [[117, 140], [140, 150], [150, 160], [160, 170]])
+        self.assertEqual([row["ticks"] for row in drained["trace_remaining_intervals"]], ["14", "10", "7"])
+        amounts = first["trace_return_contributions"]["trace_components"]
+        self.assertEqual(amounts["observed_status"]["ticks"], ["50", "50"])
+        self.assertEqual(amounts["sampled_ready"]["ticks"], ["-4", "-3"])
+        self.assertEqual(amounts["outside_episode"]["ticks"], ["6", "7"])
+        self.assertEqual(amounts["observed_status"]["trace_lead_ticks"], ["43", "44"])
+        for i, batch in enumerate(result["batches"]):
+            for slot, path in enumerate(batch["reads"]):
+                self.assertEqual(path["trace_last_status_layer"], "lower" if i else "upper")
+                marks = path["trace_layer_marks"]
+                self.assertIs(marks["upper"] is None, bool(i))
+                self.assertIs(marks["draining"] is not None, bool(i))
+                for mark in filter(None, marks.values()):
+                    event = mark["event"]
+                    for origin in event["trace_origins"]:
+                        source = 3 * i + origin["trace_file_index"]
+                        raw = self.pages[source]
+                        self.assertEqual(sha(raw), batch["trace_caller_pages"][source % 3])
+                        row = FIXTURE["ROW"].unpack_from(raw, origin["source_offset"])
+                        self.assertEqual((row[0], row[1], row[4]), (event["sequence"], 2 * i + slot + 1, event["qpc"]))
+                for alternative in path["trace_alternatives"]:
+                    for group in ("trace_support", "trace_counterevidence", "trace_unobserved"):
+                        for reason in alternative[group]:
+                            ref = dict(read_resumption=result)
+                            for key in reason["trace_source"].split("/")[1:]:
+                                ref = ref[int(key)] if isinstance(ref, list) else ref[key]
+                            if ref is None:
+                                self.assertEqual(group, "trace_unobserved")
+                                self.assertTrue(i == 1 and reason["trace_source"].endswith("/trace_layer_marks/upper"))
+
+    def test_uncertain_ready_and_drain_keep_missing_evidence(self):
+        cancelled = self.views[0]["episodes"][0]
+        cancelled["ready_event"]["raw_timestamp"] = "1109"
+        drained = self.views[0]["episodes"][1]
+        drained["ready_event"]["raw_timestamp"] = "1322"
+        drained["switch_in"]["raw_timestamp"] = "1324"
+        first, last = self.resumption()["batches"]
+        path = first["reads"][0]
+        self.assertEqual(path["trace_layer_marks"]["upper"]["trace_ready_minus_event_ticks"], ["-1", "0"])
+        self.assertEqual(path["trace_alternatives"][-1]["trace_assessment"], "unresolved")
+        self.assertEqual(last["reads"][0]["trace_alternatives"][-1]["trace_assessment"], "unresolved")
+        self.assertEqual(first["reads"][1]["trace_alternatives"][1]["trace_assessment"], "consistent")
+        self.assertEqual(first["reads"][1]["trace_alternatives"][-1]["trace_assessment"], "contradicted")
+        cancelled["ready_event"]["raw_timestamp"] = "1111"
+        changed = self.resumption()["batches"][0]["reads"][0]
+        self.assertEqual(changed["trace_alternatives"][-1]["trace_assessment"], "consistent")
+
+    def test_tied_and_reversed_returns(self):
+        reply = self.records[0]["trace_caller_replies"][1]
+        for tick in (170, 175):
+            reply["trace_read_api"]["trace_result_qpc"][1] = tick
+            reply["finished"] = (tick + 1) * 100
+            first = self.resumption()["batches"][0]
+            self.assertEqual(first["trace_return_gap_ticks"], str(tick - 170))
+            if tick == 170:
+                self.assertIsNone(first["trace_later_slot"])
+                self.assertIsNone(first["trace_observed_status_shift_ticks"])
+                self.assertIsNone(first["trace_post_status_shift_ticks"])
+                self.assertIsNone(first["trace_return_contributions"])
+                self.assertIsNone(first["trace_remaining_intervals"])
+            else:
+                self.assertEqual(first["trace_later_slot"], 0)
+                signed = first["trace_return_contributions"]["trace_components"]
+                self.assertEqual(signed["observed_status"]["ticks"], ["-50", "-50"])
+                self.assertEqual(signed["outside_episode"]["trace_strictly_largest"], "consistent")
+                self.assertEqual([s["ticks"] for s in first["trace_remaining_intervals"]], ["0", "0", "0", "5"])
+
+    def test_missing_episode_preserves_other_read_and_provider(self):
+        self.views[0]["episodes"][0]["switch_out"]["raw_timestamp"] = "1084"
+        result = self.resumption()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(resumption.counts(result), dict(trace_return_paths=3, trace_return_splits=1))
+        first = result["batches"][0]
+        self.assertIsNone(first["trace_return_contributions"])
+        self.assertIsNone(first["reads"][0]["trace_post_status"])
+        self.assertEqual(first["reads"][0]["trace_status_to_return_ticks"], "7")
+        self.assertIsNotNone(first["trace_remaining_intervals"][0]["trace_state_partition"])
+        self.report["scope_gaps"] = ["scheduler_page_budget"]
+        missing = self.resumption()
+        self.assertIsNone(resumption.counts(missing)["trace_return_paths"])
+        self.assertEqual(missing["batches"][0]["trace_return_gap_ticks"], "53")
+        self.assertEqual(missing["batches"][0]["trace_observed_status_shift_ticks"], "50")
+        self.assertEqual(missing["batches"][0]["trace_post_status_shift_ticks"], "3")
+        self.assertEqual(missing["batches"][1]["trace_observed_status_shift_ticks"], "30")
+        self.assertEqual(missing["batches"][1]["trace_post_status_shift_ticks"], "1")
+        for batch in missing["batches"]:
+            for row in batch["trace_remaining_intervals"]:
+                self.assertIsNone(row["trace_state_partition"])
+            for read in batch["reads"]:
+                self.assertIsNone(read["trace_layer_marks"]["lower"]["trace_ready_minus_event_ticks"])
+                self.assertIsNone(read["scheduler_records"])
+
+    def test_immediate_read_result_and_zero_interval(self):
+        reply = self.records[0]["trace_caller_replies"][1]
+        api = reply["trace_read_api"]
+        api.update(trace_submit_error=995, trace_submit_qpc=[5, 110], trace_event_probe=None, trace_result_qpc=None)
+        self.views[0]["episodes"][0]["switch_in"]["raw_timestamp"] = "1109"
+        path = self.resumption()["batches"][0]["reads"][0]
+        self.assertEqual(path["trace_api_end_qpc"], 110)
+        self.assertEqual(path["trace_sample_api"], "read_file")
+        self.assertEqual(path["trace_post_status"]["trace_accounted_ticks"], "0")
+        for item in path["trace_post_status"]["trace_components"].values():
+            self.assertEqual(item["ticks"], ["0", "0"])
+            self.assertEqual(item["trace_strictly_largest"], "unresolved")
+
+    def test_shared_offset_against_independent_tick_sets(self):
+        rng = random.Random(137)
+        for _ in range(600):
+            terms = []
+            for sign in [1, -1]:
+                span = tuple(sorted(rng.choices(range(22), k=2)))
+                triple = tuple(sorted(rng.sample(range(-5, 30), 3)))
+                terms.append((span, triple, sign))
+            lo, hi = sorted(rng.choices(range(-14, 16), k=2))
+            for count in (1, 2):
+                difference = None if count == 1 else terms[0][0][0] - terms[1][0][0]
+                result = resumption.summarize(terms[:count], (lo, hi), status_difference=difference)
+                rows = []
+                for d in range(lo, hi + 1):
+                    row = [0, 0, 0]
+                    for span, (a, b, c), sign in terms[:count]:
+                        ticks = set(range(*span))
+                        waiting = ticks & set(range(a + d, b + d))
+                        ready = ticks & set(range(b + d, c + d))
+                        for j, bucket in enumerate((waiting, ready, ticks - waiting - ready)):
+                            row[j] += sign * len(bucket)
+                    if count == 2:
+                        row.append(difference)
+                    rows.append(row)
+                for j, key in enumerate(("sampled_waiting", "sampled_ready", "outside_episode", "observed_status")[:count + 2]):
+                    values = [r[j] for r in rows]
+                    margins = [r[j] - max(r[:j] + r[j + 1:]) for r in rows]
+                    actual = result["trace_components"][key]
+                    self.assertEqual(actual["ticks"], [str(min(values)), str(max(values))])
+                    self.assertEqual(actual["trace_lead_ticks"], [str(min(margins)), str(max(margins))])
+        result = resumption.summarize([((1, 11), (1, 11, 12), 1)], (-2**62, 2**62))
+        self.assertEqual(result["trace_components"]["sampled_waiting"]["ticks"], ["0", "10"])
 
     def test_clock_extrema_against_tick_sets(self):
         for a in range(-4, 5):
@@ -284,6 +439,26 @@ class PendingReads(unittest.TestCase):
                 self.assertEqual(receipts[0], receipts[1])
                 self.assertEqual(receipts[0]["matched_read_episodes"], 4)
                 self.assertEqual(receipts[0]["measured_read_pairs"], 2)
+                details = base / "return.json"
+                extra = [*args, "--read-resumption"]
+                with patch.object(sys, "argv", extra + ["--output", str(details)]):
+                    self.assertEqual(main(), 0)
+                doc = json.loads(details.read_bytes())
+                self.assertEqual(doc.pop("schema"), "kn.scheduler_wait_overlap.v20")
+                self.assertEqual(doc.pop("read_resumption"), self.resumption())
+                doc["schema"] = "kn.scheduler_wait_overlap.v19"
+                self.assertEqual(doc, json.loads(output.read_bytes()))
+                self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v20")
+                self.assertEqual(receipts[-1]["trace_return_paths"], 4)
+                self.assertEqual(receipts[-1]["trace_return_splits"], 2)
+                for expected, code in ((sha(details.read_bytes()), 0), (sha(output.read_bytes()), 1)):
+                    with patch.object(sys, "argv", extra + ["--check-report", expected]):
+                        self.assertEqual(main(), code)
+                    self.assertEqual(receipts[-1]["matched"], code == 0)
+                with patch.object(sys, "argv", args[:-3] + ["--left", "70", "71", "--right", "70", "72",
+                                                           "--read-resumption"]):
+                    with self.assertRaisesRegex(ValueError, "requires --pending-reads"):
+                        main()
                 with patch.object(sys, "argv", args + ["--left", "70", "71"]):
                     with self.assertRaises(ValueError):
                         main()

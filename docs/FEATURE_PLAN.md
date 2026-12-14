@@ -148,6 +148,12 @@ cover a separate Windows archive and controlled scheduling records.
 A positive same-run ETL with the live filter and proof of the wake cause
 remain open.
 
+For P13 the [return comparison](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)
+now separates the order of observed layer results from the order of API
+returns. It also identifies how much time passed in the selected Waiting
+and Ready intervals after a result. The [controlled replay](VALIDATION.md#read-return-comparison)
+tests ties, reversed returns, unknown upper status and partial ETL coverage.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

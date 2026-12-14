@@ -170,6 +170,9 @@ def main():
     p.add_argument("--capture-sha256")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuing threads from a pending READ launch and its siblings, including --phases")
+    p.add_argument("--read-resumption", action="store_true",
+                   help="compare each observed layer result with Ready and dispatch and explain the API return gap "
+                        "for --pending-reads")
     p.add_argument("--left", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--right", nargs=2, type=int, metavar=("PID", "TID"))
     p.add_argument("--page-size", type=int, default=128)
@@ -244,6 +247,7 @@ def main():
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    check(not args.read_resumption or args.pending_reads, "read resumption requires --pending-reads")
     if args.pending_reads:
         args.phases = True
     if args.fault_memory_ms is not None:
@@ -489,6 +493,10 @@ def main():
                 observations = scheduler_pending_reads.measure(report, reads)
                 report.update(schema="kn.scheduler_wait_overlap.v19", pending_read_comparison=observations)
                 partial |= observations["status"] == "partial"
+                if args.read_resumption:
+                    import scheduler_read_resumption
+                    resumption = scheduler_read_resumption.measure(reads, observations)
+                    report.update(schema="kn.scheduler_wait_overlap.v20", read_resumption=resumption)
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
@@ -549,6 +557,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v18", **scheduler_disk_service.counts(service))
             if args.pending_reads:
                 receipt.update(schema="kn.scheduler_wait_receipt.v19", **scheduler_pending_reads.counts(observations))
+                if args.read_resumption:
+                    receipt.update(schema="kn.scheduler_wait_receipt.v20", **scheduler_read_resumption.counts(resumption))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

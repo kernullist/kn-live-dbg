@@ -1072,6 +1072,24 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_read_return_evidence(self):
+        fields = ("read_resumption", "trace_accounted_ticks", "trace_api_end_qpc",
+                  "trace_components", "trace_dispatch_minus_event_ticks", "trace_last_status_layer",
+                  "trace_later_slot", "trace_layer_marks", "trace_lead_ticks",
+                  "trace_post_status", "trace_ready_minus_event_ticks", "trace_remaining_intervals",
+                  "trace_return_contributions", "trace_return_gap_ticks", "trace_return_paths",
+                  "trace_return_splits", "trace_state_partition", "trace_status_to_return_ticks",
+                  "trace_strictly_largest", "trace_observed_status_shift_ticks", "trace_post_status_shift_ticks")
+        fragments = [json.dumps(dict(version=1, schema=s))[:-1] for s in
+                     ("kn.scheduler_wait_overlap.v20", "kn.scheduler_wait_receipt.v20")]
+        fragments.extend(json.dumps({field: 1})[1:-1] for field in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --read-resumption to inspect read_resumption."))
+
     def test_private_read_launch_and_measurements(self):
         for path in ("launch.KNIOSCHEDULE", "launch.knioschedule.pending-1"):
             self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")

@@ -5146,6 +5146,49 @@ can cover other generations of the selected IDs. Use only the
 [launch-bound comparison](ARCHITECTURE.md#scheduler-evidence-for-pending-reads)
 for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-episodes).
 
+### Explain the gap between two read returns
+
+Use the same `$measure` arguments as in the [saved scheduler comparison](#compare-pending-reads-with-a-saved-scheduler-trace).
+Set `$returnReport` to a fresh private path. The optional analysis
+requires `--pending-reads`.
+
+```powershell
+python @measure --read-resumption --output $returnReport
+```
+
+Save the v20 receipt's `report_sha256` as `$returnPin`. Recheck with
+`python @measure --read-resumption --check-report $returnPin`.
+Omitting the new option keeps the v19 contract.
+
+In `kn.scheduler_wait_overlap.v20`, examine `read_resumption.batches`
+in cancellation then drain order. Values are in QPC ticks. The first
+and second entries of each bound are the minimum and maximum.
+
+| Question | Evidence |
+| --- | --- |
+| Which worker returned later? | Compare each `trace_api_end_qpc`. A tie leaves `trace_later_slot` empty and `trace_return_gap_ticks` zero. |
+| What was recorded by then? | In `trace_layer_marks`, use each event's `trace_origins` index into the batch's `trace_caller_pages` and its byte offset. Check the upper result separately from draining. |
+| Was the thread already Ready? | A negative upper bound for `trace_ready_minus_event_ticks` places Ready before that event. A positive lower bound places it after. A range containing zero leaves the order open. The same rule applies to dispatch. |
+| What remained after the first return? | Follow `trace_remaining_intervals` on the later worker. Each stage has a time range and a scheduler breakdown where available. |
+| What accounts for the difference? | Add `trace_observed_status_shift_ticks` and `trace_post_status_shift_ticks`. The signed `trace_return_contributions` split the second term by scheduler state when both episodes qualify. |
+
+For example, in the [controlled test](VALIDATION.md#read-return-comparison),
+one worker's upper result was recorded 50 ticks later. It also took
+3 more ticks to reach its API end mark after that result. The two returns
+were 53 ticks apart. The Ready contribution ranged from −4 to −3 ticks,
+so it reduced the gap.
+
+Review `trace_alternatives` for evidence supporting or contradicting
+each timing explanation and follow the source paths in the same report.
+Use `trace_strictly_largest` to check whether a component leads under
+every feasible translation. The [calculation](ARCHITECTURE.md#return-order-for-two-pending-reads)
+keeps time outside the selected episode unclassified.
+
+The receipt counts classified post-status paths and pairs with signed
+contributions. If the scheduler cannot bind the launch, both counts
+are null. The partial report still gives the provider and caller times
+from the validated READ records. Exit codes follow the scheduler comparison.
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`

@@ -3699,6 +3699,49 @@ These bounds describe the recorded half-open intervals for the selected
 episodes. They do not include a guess about other episodes, time spent
 waiting for a particular object or what caused dispatch.
 
+### Return order for two pending reads
+
+The [return analysis](../tools/scheduler_read_resumption.py) follows the
+reply bound to each slot. The endpoint is the last QPC mark around
+`GetOverlappedResult`, or around `ReadFile` when that call returned the
+result directly. Delivery order of the two replies cannot select the
+later slot. A tie at the capture resolution leaves that slot unknown.
+
+Use the last observed status on the same layer for both requests. On
+the normal path this is the upper post. On the detach path it is the
+lower observation. An upper draining record carries no result. Each
+event points to the file index and byte offset in the original page
+streams. A lower decision to complete can itself carry a status. A
+decision to forward requires a separate result observation.
+
+The analysis answers two questions about the interval between the API
+end marks.
+
+* Which stages of the later READ occupied that interval? Clip its
+  lower hold, the transition from decision to lower status, the observed
+  transition to upper status when available, and the remainder at the
+  first return. Classify the time within each stage by overlap with
+  the sampled scheduler episode.
+* Why do the two end marks differ numerically? Subtract the earlier
+  worker's values from the later worker's. The difference in status
+  timestamps plus the difference in elapsed time after those timestamps
+  equals the return gap. A negative contribution offsets a positive one.
+
+For each possible ETL translation, the reader divides each interval into
+Waiting, Ready and time outside the selected episode. The latter may
+contain other waits. These three durations vary linearly between offsets
+where an interval edge and a scheduler mark coincide. A component's lead
+over its strongest competitor can also turn at a crossing of two other
+components. Check both adjacent integer offsets at each such crossing.
+This bounds the work independently of the clock uncertainty. The two
+workers always share the same offset. Adding independently maximized
+components would discard that constraint.
+
+A strictly positive minimum lead establishes a unique largest component
+across the entire range. A negative maximum rules it out. Otherwise the
+ranking remains unresolved. Neither timing order nor a matching status
+identifies the event that woke a thread.
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a

@@ -10818,6 +10818,40 @@ on this non-elevated host. No driver or ETW session was started. The tests
 do not measure production overhead or establish which event woke a thread.
 [Replay procedure](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)
 
+## Read return comparison
+
+On 2026-12-14 the [scheduler replay tests](../tools/test-scheduler-pending-reads.py)
+used the native test ring with two controlled scheduling histories.
+The measurements below are in ticks. They exercise the arithmetic and
+the report's references to original bytes.
+
+| Batch | Status layer | Two status marks | Two API ends | Status shift | Shift after status | Gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| Cancellation and success | Upper | 110, 160 | 117, 170 | 50 | 3 | 53 |
+| Upper drain | Lower | 320, 350 | 326, 357 | 30 | 1 | 31 |
+
+The first worker became Ready before the upper cancellation observation.
+A one-tick change in the possible translation could place Ready exactly
+at a result in a separate test. That ordering stayed unresolved.
+Moving the first API end to 175 made it the later return despite its
+earlier upper result. A tie at 170 left the later slot unset.
+
+An independent check enumerated each tick and feasible offset in 12,000
+controlled cases. It compared 1,776,568 component values with the
+[bounded calculation](ARCHITECTURE.md#return-order-for-two-pending-reads),
+including origins above the exact integer range of binary64. In 371
+component comparisons, a strict lead occurred inside the offset range
+and neither endpoint showed it. Taking the extrema for each component
+independently would also have missed 30 stable leads.
+
+A missing scheduler history initially suppressed the signed status
+difference. The corrected [report](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)
+keeps both measured shifts and withholds the scheduler split. A separate
+Windows test used real pipe workers and synthetic provider marks with an
+unrelated TaskbarLatency ETL. It preserved both local gaps and returned
+partial. Matching live filter and scheduler observations from the same
+run and identifying the cause of each wake remain open.
+
 ## Pending read explanations on Windows
 
 On 2026-12-14, two Windows workers read from an owned local pipe.

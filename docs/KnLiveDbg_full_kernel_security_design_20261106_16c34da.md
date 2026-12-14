@@ -1130,6 +1130,8 @@ Windows Server 2025 최종 실측에서 두 API·두 완료 방식·두 슬롯�
 
 같은 실행에서 저장한 ETL이 있으면 `--scheduler-witness`로 남긴 작업자 시작 기록과 두 묶음의 원본을 `--pending-reads`로 대조한다. 명령줄 해시와 프로세스·스레드 수명, 두 묶음의 시계 조건을 확인한다. 가능한 모든 시계 차이에서 두 번째 조회 쌍의 각 표본이 해당 스레드의 Waiting 구간 안에 들고 호출 구간이 재실행까지 포함할 때만 연결한다. 하위 계층 대기와 호출이 겹친 시간 중 Waiting과 Ready의 범위를 나누고 동시 Waiting은 한 번만 센다. 계산할 수 없는 구간은 0으로 표시하지 않는다. [사용법](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)과 [검증 범위](VALIDATION.md#pending-reads-and-scheduler-episodes)를 참조한다. 실제 필터와 같은 실행의 ETL을 대조하는 시험과 깨운 원인 확인은 남아 있다.
 
+두 요청의 [반환 시각 비교](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)는 호출자 응답이 도착한 순서와 API 종료 표식의 순서를 구분한다. 같은 계층에서 결과를 관측한 시각 차이와 그 뒤 각 작업자가 API 종료 표식에 도달하기까지 걸린 시간의 차이를 더하면 두 반환 시각의 차이가 된다. 상위 계층이 정리된 경우 하위 결과끼리 비교하고 상위 결과는 미관측으로 남긴다. 두 작업자에게 같은 시계 차이를 적용해 Waiting, Ready, 선택한 구간 밖의 시간으로 나눈다. 가능한 모든 시계 차이에서 한 항목이 나머지보다 클 때만 가장 큰 기여로 판정한다. [검증 기록](VALIDATION.md#read-return-comparison)은 통제된 전환 기록과 실제 작업자 시험을 구분한다.
+
 CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, blocking time, disk/network I/O, page fault, memory pressure, DPC/ISR, lock contention과 작업의 선후 관계를 조사한다.
 
 보존한 NTFS 디렉터리 알림 이벤트에서는 원본 ETL의 스레드 전환 세 건으로 두 시간을 구한다. 발행 스레드가 Waiting 상태로 CPU를 떠나 ReadyThread에 이르기까지가 차단 시간이고, 그 뒤 다시 CPU를 배정받기까지가 준비 상태 시간이다. `replay --wait-latency`는 선택된 이벤트가 비신호 상태였던 관측이 두 대기 구간에 모두 속하고, Microsoft TraceProcessor의 준비 이벤트와 스레드 활동 행이 같은 스레드 수명과 원본 QPC에 대응할 때 값을 기록한다. 시계 마커 오차로 호출 경계가 겹치면 호출의 잔여 시간은 범위로 제시한다. 이름 변경 시점이 가능한 모든 시계 오차에서 차단 중일 때만 차단 시간을 그 시점 전후로 나눈다. [대기 시간 측정 명령](COMMAND_REFERENCE.md#measure-blocked-and-ready-time-for-a-retained-directory-event) · [검증 기록](VALIDATION.md#blocked-and-ready-time-for-a-retained-directory-event)
