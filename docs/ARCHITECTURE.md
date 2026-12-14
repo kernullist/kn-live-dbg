@@ -3586,6 +3586,42 @@ available. These measurements describe API and provider intervals. They
 cannot distinguish scheduling delay from disk service or identify a cause
 of cancellation.
 
+### Explaining pending reads
+
+The [optional diagnosis](COMMAND_REFERENCE.md#explain-a-pending-read)
+starts with the same three complete, pinned page streams and caller
+record as a caller comparison. Only the two admissions for this batch
+participate. Each condition points to a record in the report. An event
+leads back to its original pages through `trace_origins`. An index into the
+reply array follows the verified slot binding, even when the replies
+arrived in reverse order.
+
+A cancellation at the lower instance requires a local completion choice,
+the cancellation status at both layers and a caller abort with zero bytes.
+The separate forwarding explanation requires a lower forward, 4,096
+successful bytes at both layers and a matching fixture buffer at the
+caller. An upper drain leaves the upper status and transfer unknown.
+The drain explanation uses event order. A single failed condition
+contradicts a candidate. Otherwise a missing condition leaves it unresolved.
+
+For a timed pair, replay intersects the [shared clock offset](#timing-pending-reads)
+with two constraints from the controller. The child starts cancellation
+after the second snapshot and returns from the call before the controller
+samples the start of resume. Neither the lower cancellation sample nor
+the caller's READ result constrains that action's placement. Each endpoint
+gets the same one-nanosecond conversion allowance. Replay rounds possible
+QPC endpoints outward to whole ticks and clips them to the two controller
+marks. Equality and overlap leave the order open.
+
+The first lower cancellation sample tests whether the targeted call
+had already started. Later samples stay visible. The time of recording
+can differ from the time the I/O first became cancellable or was cancelled.
+A READ can finish before the cancel reply arrives. In the detach batch
+there is no targeted call. Both upper retirements must precede or tie
+the start of resume. A schedule conflict withholds the new time comparisons
+for the pair and preserves the underlying observations and API intervals.
+A lower choice after resume is compatible with several wake reasons.
+
 ### Windows thread termination waits
 
 Windows Wait Chain Traversal can report a blocked thread followed by a

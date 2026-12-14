@@ -74,9 +74,17 @@ def caller_record(pages, drained=False):
                 trace_caller_replies=[read, dict(read, slot=0, started=12, finished=52) if drained else cancelled])
 
 
-def compare_callers(pages, record):
+def compare_callers(pages, record, *, diagnose=False):
     raw = record if isinstance(record, bytes) else json.dumps(record).encode()
-    return T['replay_callers']([(p, digest(p)) for p in pages], raw, digest(raw))
+    return T['replay_callers']([(p, digest(p)) for p in pages], raw, digest(raw), diagnose_reads=diagnose)
+
+
+def diagnosis_for(pages, record):
+    return compare_callers(pages, record, diagnose=True)['trace_read_diagnosis']
+
+
+def assessments(row):
+    return [h['trace_assessment'] for h in row['trace_alternatives']]
 
 
 def change_event(stream, sequence, **changes):
@@ -113,7 +121,7 @@ def timed_callers(pages, drained=False):
             trace_event_probe=dict(trace_probe_qpc=[returned + 1, returned + 2], trace_probe_state=258,
                                    trace_probe_error=0)))
     if not drained:
-        record['trace_caller_cancel'].update(started=8500, finished=11100)
+        record['trace_caller_cancel'].update(started=8500, finished=9300)
     return record
 
 
@@ -539,6 +547,149 @@ class Trace(unittest.TestCase):
                        '--earlier', folder / 'pending.kniotrace', digest(stored[1]),
                        '--callers', source, digest(source.read_bytes())]
             self.assertEqual(json.loads(subprocess.check_output(command, timeout=30)), report)
+            explained = json.loads(subprocess.check_output([*command, '--diagnose'], timeout=30))
+            self.assertEqual(explained, compare_callers(pages, source.read_bytes(), diagnose=True))
+            for bad in ([*command[:-3], '--diagnose'], [*command, '--diagnose', '--diagnose']):
+                failed = subprocess.run(bad, capture_output=True, timeout=30)
+                self.assertEqual((failed.returncode, failed.stdout), (2, b''))
+                self.assertIn(b'use --diagnose once with --callers', failed.stderr)
+
+    def test_diagnosis_support_and_sources(self):
+        pages = caller_samples()[:3]
+        record = timed_callers(pages)
+        for order in (0, 1):
+            report = compare_callers(pages, record, diagnose=True)
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v5')
+            original = compare_callers(pages, record)
+            projected = dict(report, schema=original['schema'])
+            projected.pop('trace_read_diagnosis')
+            self.assertEqual(projected, original)
+            diagnosis = report['trace_read_diagnosis']
+            self.assertIsNone(diagnosis['trace_schedule_issue'])
+            self.assertEqual(diagnosis['trace_cancel_qpc_bounds'], dict(started=[84, 86], finished=[92, 94]))
+            a, b = diagnosis['trace_read_explanations']
+            self.assertEqual(a['trace_caller_reply_index'], 1 - order)
+            self.assertEqual(a['trace_cancel_sequences'], [9])
+            self.assertEqual(a['trace_cancel_comparisons'], [
+                dict(sequence=9, trace_vs_cancel_start='after', trace_vs_cancel_return='before'),
+                dict(sequence=10, trace_vs_cancel_start='after', trace_vs_cancel_return='after')])
+            self.assertEqual(b['trace_cancel_comparisons'], [])
+            self.assertEqual(assessments(a), ['consistent', 'contradicted', 'contradicted', 'consistent', 'consistent'])
+            self.assertEqual(assessments(b), ['contradicted', 'consistent', 'contradicted', 'unresolved', 'consistent'])
+            for result in (a, b):
+                for hypothesis in result['trace_alternatives']:
+                    self.assertTrue(hypothesis['trace_limit'] and hypothesis['trace_next_observation'])
+                    for kind in ('trace_support', 'trace_counterevidence', 'trace_unobserved'):
+                        for test in hypothesis[kind]:
+                            obj = report
+                            for part in test['trace_source'].split('/')[1:]:
+                                obj = obj[int(part) if isinstance(obj, list) else part]
+                            if isinstance(obj, dict) and 'sequence' in obj:
+                                self.assertEqual(obj['request'], result['request'])
+                                for origin in obj['trace_origins']:
+                                    src = pages[origin['trace_file_index']]
+                                    self.assertEqual(ROW.unpack_from(src, origin['source_offset'])[0], obj['sequence'])
+                            if isinstance(obj, dict) and obj.get('kind') == 'io':
+                                self.assertEqual(obj['slot'], result['trace_caller_slot'])
+            record['trace_caller_replies'].reverse()
+
+    def test_diagnosis_counterevidence(self):
+        first, both, final = caller_samples()[:3]
+        for changes, expected in ((dict(flags=1, amount=0), 'unresolved'), (dict(amount=4095), 'contradicted'),
+                                  (dict(status=0xc0000120, flags=1, amount=0), 'contradicted')):
+            pages = [first, both, change_event(final, 16, **changes)]
+            row = diagnosis_for(pages, timed_callers(pages))['trace_read_explanations'][1]
+            self.assertEqual(assessments(row)[1], expected)
+        pages = [first, both, final]
+        record = timed_callers(pages)
+        record['trace_caller_replies'][0]['data_matches'] = False
+        row = diagnosis_for(pages, record)['trace_read_explanations'][1]
+        full_read = row['trace_alternatives'][1]
+        self.assertEqual(full_read['trace_assessment'], 'contradicted')
+        self.assertEqual([x['trace_condition'] for x in full_read['trace_counterevidence']], ['fixture_bytes_match'])
+        # An acknowledged cancel can coexist with an independently successful reply.
+        record['trace_caller_replies'][1].update(ok=True, error=0, bytes=4096, data_matches=True)
+        row = diagnosis_for(pages, record)['trace_read_explanations'][0]
+        self.assertEqual(assessments(row)[0], 'contradicted')
+        self.assertEqual(assessments(row)[3], 'consistent')
+
+    def test_diagnosis_cancel_order_and_ties(self):
+        pages = caller_samples()[:3]
+        for start, expected in ((8500, 'consistent'), (8900, 'unresolved'), (9000, 'unresolved'),
+                                (9100, 'unresolved'), (9200, 'contradicted')):
+            record = timed_callers(pages)
+            record['trace_caller_cancel']['started'] = start
+            row = diagnosis_for(pages, record)['trace_read_explanations'][0]
+            self.assertEqual(assessments(row)[3], expected)
+        # The controller can see a READ result before the cancel acknowledgement.
+        record = timed_callers(pages)
+        record['trace_caller_cancel']['finished'] = 13000
+        record['trace_control_clock']['trace_resume_qpc'] = [135, 138]
+        a, b = diagnosis_for(pages, record)['trace_read_explanations']
+        self.assertEqual((assessments(a)[4], assessments(b)[4]), ('contradicted', 'consistent'))
+        self.assertEqual(a['trace_cancel_comparisons'][1]['trace_vs_cancel_return'], 'before')
+        record = timed_callers(pages)
+        record['trace_control_clock']['trace_resume_qpc'] = [100, 105]
+        row = diagnosis_for(pages, record)['trace_read_explanations'][0]
+        self.assertEqual(assessments(row)[4], 'unresolved')
+
+    def test_diagnosis_absent_and_repeated_cancellation_samples(self):
+        first, both, last = caller_samples()[:3]
+        epoch = HEAD.unpack_from(last)[4]
+        rows = [list(ROW.unpack_from(last, block + i * 72))
+                for block in range(0, len(last), 648)
+                for i in range(1, HEAD.unpack_from(last, block)[3] + 1)]
+        for count, expected in ((0, 'unresolved'), (2, 'contradicted')):
+            # Retain the first observation even if the second supports the opposite order.
+            copies = [list(rows[8]) for _ in range(count)]
+            if count:
+                copies[0][4], copies[1][4] = 85, 98
+            records = rows[:8] + copies + rows[9:]
+            packed = [ROW.pack(i, *values[1:]) for i, values in enumerate(records, 1)]
+            final = b''.join(page(i, len(packed), packed[i:i + 8], epoch=epoch) for i in range(0, len(packed), 8))
+            pages = [first, both, final]
+            record = timed_callers(pages)
+            record['trace_caller_cancel']['started'] = 8900
+            result = diagnosis_for(pages, record)['trace_read_explanations'][0]
+            self.assertEqual(assessments(result)[0], 'consistent')
+            self.assertEqual(assessments(result)[3], expected)
+            self.assertEqual(result['trace_cancel_sequences'], list(range(9, 9 + count)))
+            self.assertEqual([e['sequence'] for e in result['trace_cancel_comparisons']], list(range(9, 10 + count)))
+
+    def test_diagnosis_incomplete_clocks(self):
+        pages = caller_samples()[:3]
+        for reason in ('cancel_outside_control_window', 'api_clock_not_recorded', 'read_clocks_incompatible'):
+            record = timed_callers(pages)
+            if reason == 'cancel_outside_control_window':
+                record['trace_caller_cancel']['finished'] = 11100
+            elif reason == 'api_clock_not_recorded':
+                record = caller_record(pages)
+            else:
+                record['trace_caller_replies'][0]['trace_read_api']['trace_worker_hz'] = None
+            result = diagnosis_for(pages, record)
+            self.assertEqual(result['trace_schedule_issue'], reason)
+            self.assertIsNone(result['trace_cancel_qpc_bounds'])
+            a, b = result['trace_read_explanations']
+            self.assertEqual(assessments(a)[0], 'consistent')
+            self.assertEqual(assessments(b)[1], 'consistent')
+            self.assertEqual(assessments(a)[3:], ['unresolved', 'unresolved'])
+            self.assertEqual(a['trace_cancel_comparisons'], [])
+
+    def test_diagnosis_upper_drain(self):
+        pages = caller_samples()[3:]
+        record = timed_callers(pages, True)
+        result = diagnosis_for(pages, record)
+        self.assertIsNone(result['trace_schedule_issue'])
+        self.assertIsNone(result['trace_cancel_qpc_bounds'])
+        for i, row in enumerate(result['trace_read_explanations'], 3):
+            self.assertEqual(row['request'], i)
+            self.assertEqual(assessments(row), ['contradicted', 'unresolved', 'consistent', 'unresolved', 'consistent'])
+            missing = row['trace_alternatives'][1]['trace_unobserved']
+            self.assertEqual([test['trace_condition'] for test in missing], ['upper_returned_4096'])
+        record['trace_control_clock']['trace_resume_qpc'] = [298, 304]
+        result = diagnosis_for(pages, record)
+        self.assertEqual(result['trace_schedule_issue'], 'upper_retirement_after_resume_start')
+        self.assertEqual(assessments(result['trace_read_explanations'][0])[4], 'unresolved')
 
     def test_read_timing_phases_and_overlap(self):
         captures = caller_samples()

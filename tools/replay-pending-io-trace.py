@@ -518,14 +518,22 @@ def read_clock_issue(hz, control, pair):
     return None
 
 
+def position(tick, interval):
+    return 'before' if tick < interval[0] else 'after' if tick > interval[1] else 'overlaps_or_ties'
+
+
+def lower_choice(events):
+    return next(e for e in events[4:] if e['layer'] == 'lower' and
+                e['kind'] in ('pre_complete_selected', 'pre_forward_selected'))
+
+
 def time_read(request, binding, reply, control, hz, issue):
     slot = binding['trace_caller_slot']
     api = reply['trace_read_api']
     submit, wait = api['trace_submit_qpc'], api['trace_result_qpc']
     probe = api['trace_event_probe']
     events = request['events']
-    disposition = next(e for e in events[4:] if e['layer'] == 'lower' and
-                       e['kind'] in ('pre_complete_selected', 'pre_forward_selected'))
+    disposition = lower_choice(events)
     pending = [events[3]['qpc'], disposition['qpc']]
     state = 'not_queried'
     if probe:
@@ -560,8 +568,6 @@ def time_read(request, binding, reply, control, hz, issue):
     if wait:
         spans.update(between_calls=[submit[1], wait[0]], get_overlapped_result=wait)
     resume = control['trace_resume_qpc']
-    position = ('before' if pending[1] < resume[0] else
-                'after' if pending[1] > resume[1] else 'overlaps_or_ties')
     inside = None
     if probe:
         a, b = probe['trace_probe_qpc']
@@ -569,7 +575,7 @@ def time_read(request, binding, reply, control, hz, issue):
     row['trace_latency'] = dict(trace_api_span=[marks[0], marks[-1]], trace_pending_span=pending,
                                 trace_api_phase_ticks={k: b - a for k, (a, b) in spans.items()},
                                 trace_pending_phase_ticks={k: overlap(span, pending) for k, span in spans.items()},
-                                trace_probe_inside_pending=inside, trace_disposition_vs_resume=position)
+                                trace_probe_inside_pending=inside, trace_disposition_vs_resume=position(pending[1], resume))
     return row
 
 
@@ -599,9 +605,14 @@ def check_clock_envelopes(record, rows, hz):
             row.update(trace_latency=None, trace_read_clock_issue=reason)
         else:
             windows.append((lo, hi))
-    if len(windows) == 2 and max(lo for lo, _ in windows) > min(hi for _, hi in windows):
+    if len(windows) != 2:
+        return None
+    common = max(lo for lo, _ in windows), min(hi for _, hi in windows)
+    if common[0] > common[1]:
         for row in rows:
             row.update(trace_latency=None, trace_read_clock_issue='joint_clock_conflict')
+        return None
+    return common
 
 
 def read_timing(report, record, bindings):
@@ -611,7 +622,7 @@ def read_timing(report, record, bindings):
     issue = read_clock_issue(hz, control, requests)
     rows = [time_read(r, b, record['trace_caller_replies'][b['trace_caller_reply_index']], control, hz, issue)
             for r, b in zip(requests, bindings)]
-    check_clock_envelopes(record, rows, hz)
+    window = check_clock_envelopes(record, rows, hz)
     pair = None
     if all(row['trace_latency'] is not None for row in rows):
         p, q = [row['trace_latency']['trace_pending_span'] for row in rows]
@@ -619,10 +630,138 @@ def read_timing(report, record, bindings):
         common = overlap(p, q)
         pair = dict(trace_overlap_ticks=common, trace_union_ticks=(p[1] - p[0]) + (q[1] - q[0]) - common,
                     trace_api_overlap_ticks=overlap(a, b))
-    return dict(trace_timed_reads=rows, trace_pending_pair=pair)
+    return dict(trace_timed_reads=rows, trace_pending_pair=pair), window
 
 
-def replay_callers(sources, raw, pin):
+def schedule(record, pair, hz, window):
+    """Bound the acknowledged action without using its proposed consequences as clock anchors."""
+    if 'trace_control_clock' not in record:
+        return 'api_clock_not_recorded', None
+    if window is None:
+        return 'read_clocks_incompatible', None
+    control = record['trace_control_clock']
+    resume = control['trace_resume_qpc'][0]
+    ack = record['trace_caller_cancel']
+    if ack is None:
+        # The controller checks that both upper contexts drained before sending resume.
+        if any(e['qpc'] > resume for r in pair for e in r['events'] if e['layer'] == 'upper'):
+            return 'upper_retirement_after_resume_start', None
+        return None, None
+
+    # The controller requests cancellation after the second cut and receives
+    # its acknowledgement before sampling resume. Do not assume the READ
+    # reply arrived after the acknowledgement. One ns of slack per endpoint.
+    both = control['trace_page_qpc'][1][1]
+    scale = 1_000_000_000
+    low = max(window[0], both * scale - ack['started'] * hz - hz)
+    high = min(window[1], resume * scale - ack['finished'] * hz + hz)
+    if low > high:
+        return 'cancel_outside_control_window', None
+
+    def bounds(ns):
+        first = (ns * hz + low - hz) // scale
+        last = (ns * hz + high + hz + scale - 1) // scale
+        return [max(first, both), min(last, resume)]
+
+    return None, dict(started=bounds(ack['started']), finished=bounds(ack['finished']))
+
+
+def explanation(name, tests, limit, follow_up):
+    support, against, missing = [], [], []
+    for condition, source, matched in tests:
+        bucket = missing if matched is None else support if matched else against
+        bucket.append(dict(trace_condition=condition, trace_source=source))
+    return dict(trace_hypothesis=name, trace_support=support, trace_counterevidence=against,
+                trace_unobserved=missing, trace_limit=limit, trace_next_observation=follow_up,
+                trace_assessment='contradicted' if against else 'unresolved' if missing else 'consistent')
+
+
+def diagnose_read(report, index, binding, issue, bounds):
+    record = report['trace_caller_record']
+    request = report['requests'][index]
+    events = request['events']
+    slot = binding['trace_caller_slot']
+    ri = binding['trace_caller_reply_index']
+    reply = record['trace_caller_replies'][ri]
+    caller = f'/trace_caller_record/trace_caller_replies/{ri}'
+    stream = f'/requests/{index}/events'
+    ack = record['trace_caller_cancel']
+    targeted = ack is not None and ack['slot'] == slot
+
+    def source(event):
+        return f'{stream}/{events.index(event)}'
+
+    choice = lower_choice(events)
+    lower = next(e for e in events if e['layer'] == 'lower' and e['status'] is not None)
+    upper = next(e for e in events if e['layer'] == 'upper' and e['kind'] in ('draining', 'post_observed'))
+    flags = [e for e in events if e['layer'] == 'lower' and e['kind'] == 'cancel_observed']
+    drained = upper['kind'] == 'draining'
+
+    def full(event):
+        if event['status'] is None or (event['status'] == 0 and event['transferred'] is None):
+            return None
+        return event['status'] == 0 and event['transferred'] == 4096
+
+    # Events from a different slot are never witnesses for this call. Keep
+    # repeated observations, even if only the earliest tests the hypothesis.
+    comparisons = []
+    if targeted and bounds is not None:
+        for event in [*flags, choice]:
+            comparisons.append(dict(sequence=event['sequence'],
+                                    trace_vs_cancel_start=position(event['qpc'], bounds['started']),
+                                    trace_vs_cancel_return=position(event['qpc'], bounds['finished'])))
+    relative = comparisons[0]['trace_vs_cancel_start'] if comparisons and flags else None
+    resume = None
+    if issue is None:
+        resume = position(choice['qpc'], record['trace_control_clock']['trace_resume_qpc'])
+
+    def after(relation):
+        return None if relation in (None, 'overlaps_or_ties') else relation == 'after'
+
+    alternatives = [
+        explanation('lower_cancelled_before_forwarding', [
+            ('lower_completed_here', source(choice), choice['kind'] == 'pre_complete_selected'),
+            ('lower_cancelled', source(lower), lower['status'] == 0xc0000120),
+            ('upper_cancelled', source(upper), None if drained else upper['status'] == 0xc0000120),
+            ('caller_aborted_without_bytes', caller, reply['error'] == 995 and reply['bytes'] == 0)],
+            'Status agreement does not identify the source of cancellation.',
+            'Record the lower wait result and wake reason for this generation.'),
+        explanation('forwarded_full_read', [
+            ('lower_forwarded', source(choice), choice['kind'] == 'pre_forward_selected'),
+            ('lower_returned_4096', source(lower), full(lower)),
+            ('upper_returned_4096', source(upper), full(upper)),
+            ('caller_received_4096', caller, reply['ok'] and reply['bytes'] == 4096),
+            ('fixture_bytes_match', caller, reply.get('data_matches'))],
+            'Only the caller checks the contents of the buffer.',
+            'Compare the same generation with a separate record of the expected file bytes.'),
+        explanation('upper_drained_before_lower_choice', [
+            ('upper_draining', source(upper), drained),
+            ('lower_choice_later_in_stream', source(choice), upper['sequence'] < choice['sequence'])],
+            'Draining supplies no upper outcome.',
+            'Retain the detach interval and the final status at a surviving layer.'),
+        explanation('caller_cancel_started_before_first_observation', [
+            ('targeted_acknowledgement', '/trace_caller_record/trace_caller_cancel', True if targeted else None),
+            ('lower_cancel_after_start', source(flags[0]) if flags else stream, after(relative))],
+            'A cancellation sample can lag the state change. Acknowledgement alone gives no READ result.',
+            'Observe the first cancellation state change and its initiating operation.'),
+        explanation('lower_choice_after_resume', [
+            ('resume_returned_before_choice', source(choice), after(resume))],
+            'Even strict ordering cannot distinguish a resume wake from timeout or teardown.',
+            'Record the wake reason and the instant the lower wait ended.')]
+    return dict(request=request['request'], trace_caller_slot=slot, trace_caller_reply_index=ri,
+                trace_cancel_sequences=[e['sequence'] for e in flags], trace_cancel_comparisons=comparisons,
+                trace_disposition_sequence=choice['sequence'], trace_alternatives=alternatives)
+
+
+def diagnose(report, window):
+    pair = report['requests'][-2:]
+    issue, bounds = schedule(report['trace_caller_record'], pair, report['qpc_frequency'], window)
+    rows = [diagnose_read(report, i, binding, issue, bounds)
+            for i, binding in enumerate(report['trace_caller_bindings'], len(report['requests']) - 2)]
+    return dict(trace_schedule_issue=issue, trace_cancel_qpc_bounds=bounds, trace_read_explanations=rows)
+
+
+def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     """Link the controlled two-slot READs by isolated admissions, before comparing results."""
     require(len(sources) == 3, 'caller replay needs first, both and final page streams')
     report = replay_history(sources)
@@ -665,8 +804,12 @@ def replay_callers(sources, raw, pin):
                              trace_caller_lower=compare_caller(reply, request, 'lower')))
     report.update(schema='kn.pending_io_trace.v3', trace_caller_record_sha256=digest,
                   trace_caller_record=record, trace_caller_bindings=bindings)
+    window = None
     if 'trace_control_clock' in record:
-        report.update(schema='kn.pending_io_trace.v4', trace_read_timing=read_timing(report, record, bindings))
+        timing, window = read_timing(report, record, bindings)
+        report.update(schema='kn.pending_io_trace.v4', trace_read_timing=timing)
+    if diagnose_reads:
+        report.update(schema='kn.pending_io_trace.v5', trace_read_diagnosis=diagnose(report, window))
     return report
 
 
@@ -727,7 +870,11 @@ def main():
                         help='add a pinned stream from the same connection, oldest first (up to 15 earlier files)')
     parser.add_argument('--callers', nargs=2, action='append', metavar=('RECORD', 'SHA256'),
                         help='compare the owned READ replies with first, both and final captures, including recorded API timing')
+    parser.add_argument('--diagnose', action='count', default=0,
+                        help='with --callers, test cancellation, forwarding, drain and resume explanations per READ')
     args = parser.parse_args()
+    if args.diagnose and (not args.callers or args.diagnose != 1):
+        parser.error('use --diagnose once with --callers')
     if args.callers and (len(args.callers) != 1 or len(args.earlier) != 2):
         parser.error('use one --callers record and two --earlier streams')
     if len(args.earlier) >= MAX_FILES or (args.earlier and len(args.sha256) != 1):
@@ -749,7 +896,7 @@ def main():
                     return 2
                 sources.append((stream.read(MAX_PAGES * PAGE_BYTES + 1), pin))
             if args.callers:
-                result = replay_callers(sources[:-1], *sources[-1])
+                result = replay_callers(sources[:-1], *sources[-1], diagnose_reads=bool(args.diagnose))
             else:
                 result = replay_history(sources) if args.earlier else replay(*sources[0])
             report = json.dumps(result, indent=2)

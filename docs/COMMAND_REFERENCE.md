@@ -5014,6 +5014,46 @@ was off CPU. That requires scheduler evidence.
 [Clock checks](ARCHITECTURE.md#timing-pending-reads) and
 [measured controls](VALIDATION.md#timing-pending-reads-on-windows).
 
+### Explain a pending read
+
+For either saved batch, use the [pinned caller loop](#compare-pending-read-results-with-the-caller)
+above. Inside the loop, add `--diagnose` to the Python invocation
+(`python tools/replay-pending-io-trace.py @operands --diagnose`).
+Keep the existing pin and exit checks. This offline option accepts both
+caller record versions. Without it the original v3 and v4 outputs are
+unchanged.
+
+In the private `kn.pending_io_trace.v5` report, open `trace_read_diagnosis`
+and select a request in `trace_read_explanations`. Each entry in
+`trace_alternatives` lists supporting conditions, counterevidence,
+unobserved conditions, limits and a suggested next observation.
+Follow each `trace_source` JSON pointer from the report root. Event
+origins identify the file index and byte offset. Exit zero means the
+comparison ran, including when the findings conflict.
+
+| Candidate | Question |
+| --- | --- |
+| `lower_cancelled_before_forwarding` | Did the lower instance choose local cancellation, with cancellation also visible at the upper instance and caller? |
+| `forwarded_full_read` | Did the lower instance forward the read, both layers record 4,096 successful bytes and the caller receive the expected contents? |
+| `upper_drained_before_lower_choice` | Does the upper draining event precede the lower decision in the retained sequence? |
+| `caller_cancel_started_before_first_observation` | Had the acknowledged cancellation call for this slot started before the first recorded lower cancellation sample? |
+| `lower_choice_after_resume` | Was the lower decision strictly later than the controller's resume interval? |
+
+A `consistent` candidate satisfies all its conditions. A `contradicted`
+candidate has at least one failed condition. A remaining gap gives
+`unresolved`. Several candidates can fit the same request. For example,
+a cancelled read can have a decision recorded after resume. Identifying
+what woke the wait requires a separate wake observation.
+
+Check `trace_schedule_issue` before using the time comparisons. With
+compatible timed evidence, `trace_cancel_qpc_bounds` gives inclusive
+ranges for the start and return of the targeted cancellation call.
+Compare the lower samples and decision in `trace_cancel_comparisons`.
+Bounds are absent for a drain batch. Missing clocks or contradictory
+controller order withhold the new ordering checks. Status and buffer
+checks remain available. See the [clock and evidence rules](ARCHITECTURE.md#explaining-pending-reads)
+and [Windows controls](VALIDATION.md#pending-read-explanations-on-windows).
+
 ## Capture a Windows wait chain
 
 Use `--wait-chain <pid> <process-creation-filetime> <tid> <thread-creation-filetime>`

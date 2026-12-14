@@ -1072,6 +1072,23 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_private_pending_read_diagnosis(self):
+        fields = ("trace_alternatives", "trace_assessment", "trace_cancel_comparisons",
+                  "trace_cancel_qpc_bounds", "trace_cancel_sequences", "trace_condition",
+                  "trace_counterevidence", "trace_hypothesis", "trace_limit",
+                  "trace_next_observation", "trace_read_diagnosis", "trace_read_explanations",
+                  "trace_schedule_issue", "trace_source", "trace_support",
+                  "trace_unobserved", "trace_vs_cancel_return", "trace_vs_cancel_start")
+        schema = "kn.pending_io_trace.v5"
+        fragments = [json.dumps(dict(version=1, schema=schema))[:-1]]
+        fragments.extend(json.dumps({field: 1})[1:-1] for field in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --diagnose for kn.pending_io_trace.v5."))
+
     def test_private_pending_read_timing(self):
         keys = ("trace_api_overlap_ticks", "trace_api_phase_ticks", "trace_api_span",
                 "trace_control_clock", "trace_control_hz", "trace_disposition_sequence",

@@ -128,6 +128,12 @@ supplies one observation of signal state. CPU blocking attribution still
 needs scheduler evidence. [Windows controls](VALIDATION.md#timing-pending-reads-on-windows)
 cover actual overlapped reads with simulated filter observations.
 
+P13 now [compares explanations for each controlled READ](COMMAND_REFERENCE.md#explain-a-pending-read).
+Pinned caller and layer records can distinguish a cancelled request,
+a complete transfer with matching contents and a drain with an unknown
+upper result. Timing can exclude some event orders. The [offline checks](VALIDATION.md#pending-read-explanations-on-windows)
+leave the actual wake cause, live minifilter integration and deployment open.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

@@ -10746,6 +10746,40 @@ diagnoses byte for byte. All 25 publication tests passed, including
 detached termination edges, directed relations and diagnosis facts.
 [Traverse thread termination waits](ARCHITECTURE.md#windows-thread-termination-waits)
 
+## Pending read explanations on Windows
+
+On 2026-12-14, two Windows workers read from an owned local pipe.
+Four pairs alternated which read to cancel. Both orders of the READ and
+cancel replies occurred. A separate run paired real worker replies with
+synthetic provider timestamps. A lower cancellation sample deliberately
+placed before the worker's cancel command contradicted the proposed
+order while the cancellation statuses still agreed. The drain case
+retained both successful caller results and left the upper outcomes open.
+
+| Independent control | Result |
+| --- | --- |
+| Native ring, first cancellation sample at tick 90, lower choice at 100 | The possible call start was 84–86 and return 92–94. The sample fell inside the call. The decision followed the return. |
+| Two cancellation samples on opposite sides of the possible start | Both sequences were retained. The first sample contradicted the proposed order. |
+| Missing upper transfer count, then a short count | The full-read explanation was unresolved, then contradicted. |
+| Successful lengths with different caller contents | The buffer condition failed even though both status comparisons agreed. |
+| Caller reply preceding cancel acknowledgement | The cancellation outcome remained available. |
+| Impossible acknowledgement before resume, missing worker clock or untimed caller record | The time hypotheses remained unresolved. The status comparisons survived. |
+
+A separate integer enumeration checked 1,200 records at 1, 2, 100 and
+1,000 ns per tick, including counter origins above the exact integer
+range of a double. It found 498 incompatible schedules. The first sample
+was earlier than the possible start in 78 cases and later in 405.
+The remaining 219 overlapped or tied. The first trial generator allowed
+reversed controller marks at short tick lengths. The reader rejected
+that input. The counts cover the rerun with ordered marks.
+
+The 42 tests passed with the Release ring on two Python launch paths
+and with the AddressSanitizer build. The latter emitted interception
+warnings with `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`, limiting
+coverage. The v1 through v4 command outputs matched the parent revision
+byte for byte on the tested inputs. No driver was loaded. The provider
+and wake cause still need live validation. See the [replay procedure](COMMAND_REFERENCE.md#explain-a-pending-read).
+
 ## Timing pending reads on Windows
 
 On 2026-12-14, eight unbuffered Windows file reads each returned 4,096
