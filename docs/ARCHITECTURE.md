@@ -3626,9 +3626,9 @@ A lower choice after resume is compatible with several wake reasons.
 
 ### Lower read wait results
 
-With [wire v2](COMMAND_REFERENCE.md#inspect-the-lower-read-wait), the
+With [wire v2](COMMAND_REFERENCE.md#inspect-the-lower-read-wait) or v3, the
 fixture worker samples QPC immediately before and after `WaitPre`, after
-the optional test delay. Only the connection's opt-in bit and the
+the optional test delay. Only the selected wire version and the
 existing scalar identifiers travel with the operation. No ring reference
 crosses the wait. Under the existing decision lock the worker looks up
 the owner and publishes the samples together with the disposition. A
@@ -3667,15 +3667,28 @@ generation, a compatible clock and a qualified sample during the shared
 hold. The `requires_completion` interval covers the overlap between the
 lower hold and the caller's `GetOverlappedResult` bracket with waiting enabled.
 
-The [fixture](../minifilter_fixture_driver/PendingIo.cpp) appends work
-and records pending under the same lock. One worker removes from the head.
-Let P be the second pending mark, D the first disposition, W the second
-worker wait entry and F the second disposition. The second item is still
-queued from P to D. Removal must have occurred by W. Its queue residence
-therefore lies between D minus P and W minus P. Older captures only bound
-removal by F. The interval after D can include completion processing and
-the fixture delay after removal. Counting all of it as queue time would
-overstate the known delay.
+The [fixture](../minifilter_fixture_driver/PendingIo.cpp) adds work to
+the tail and records `pre_pending` under the same lock. A single worker
+removes work from the head. On wire v3 it publishes `pre_dequeued`
+(kind 14) while still holding that lock, after updating the worker count
+and before the test delay. The marker applies only to a queued lower
+READ. Its QPC is the publication time. Flags, status and byte count are
+zero. It adds one 72-byte event to the existing ring. A query can see
+the removal while the READ is still pending.
+
+The two marks measure queue residence to the precision of their QPC
+samples. Replay checks FIFO order across requests, allows only one
+active worker and checks that removal precedes wait entry. A locally
+cancelled READ must retire before the next removal. A forwarded READ
+can finish in a later post callback. Incomplete cuts keep their own
+queue states. Gaps or loss suppress derived queue times.
+
+For the second READ, the time until the first disposition and the
+remaining time until removal are distinct. The latter can include work
+to finish the first request. The time from removal to wait entry can
+include the test delay. For v2, only the first disposition and second
+wait entry bound removal. For v1, the upper bound is the second
+disposition. The graph uses the same lower and upper endpoint on v3.
 
 The graph follows the second issuer through its READ and the queue to the
 first READ and its wait condition. It retains the chain only over the
@@ -3688,7 +3701,8 @@ device or the kernel address of a wait object.
 With a matching scheduler recording, the [comparison](../tools/scheduler_pending_reads.py)
 bounds the overlap with Waiting and Ready. For a fixed clock translation,
 later removal can only increase the overlap. The extrema therefore use
-the earliest and latest possible removals. For simultaneous Waiting,
+the earliest and latest possible removals. Even with a recorded removal,
+clock uncertainty can leave a range. For simultaneous Waiting,
 intersect the two scheduler intervals before applying their single shared
 clock translation. Compute the second issuer's off-CPU time directly
 over the contiguous interval from switch-out to dispatch. Waiting and

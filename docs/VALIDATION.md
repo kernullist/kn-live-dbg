@@ -10886,6 +10886,34 @@ still require a suitable test host.
 
 ## Paired READ queue graphs
 
+### Recorded removal on wire v3
+
+On 2026-12-14, the native fixture test emitted 21 pages across six
+snapshots. The [replay tests](../tools/test-pending-io-trace.py) used
+the following synthetic QPC intervals for the second READ in each pair.
+
+| Pair | Queued until first disposition | Still queued after that decision | Total queued | Removal to wait entry | Entire lower hold |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cancellation | 20 | 31 | 51 | 2 | 60 |
+| Drain | 50 | 21 | 71 | 2 | 80 |
+
+Replay checked all 23 interior cuts of the cancellation sequence.
+It rejected overlapping workers, removal out of order and a second
+standalone cancellation before publication of the wait result. With
+a common clock offset of either −1,000 or −999 ticks, the second issuer
+in the first pair spent 26 ticks Waiting and 15 to 16 ticks Ready
+during queue residence. A separate check retimed 1,300 captures and
+enumerated 59,746 translations across 12,000 scheduler cases.
+
+The prior four native modes produced identical bytes. Six simulated
+reply orders passed. Real pipe READs used synthetic provider times.
+An unrelated ETL left the scheduler durations unavailable. WDK x64
+Debug and Release builds were unsigned. These checks did not load the
+driver or measure live queue times, timing overhead or concurrent teardown.
+[Capture and replay](COMMAND_REFERENCE.md#inspect-the-read-queue).
+
+### Bounds without a removal mark
+
 On 2026-12-14, replay on Windows 11 x64 matched the six controlled
 snapshots to the two caller records. In the cancellation pair the
 second lower hold lasted 60 QPC ticks. Queue residence was between

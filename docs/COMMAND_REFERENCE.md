@@ -4964,7 +4964,8 @@ With default capture settings each invocation prints a private
 `kn.pending_io_trace.v3` report. [Timed captures](#measure-time-inside-pending-reads)
 add API intervals in v4. [Worker captures](#observe-workers-during-pending-reads)
 include observations in v6. [Lower wait captures](#inspect-the-lower-read-wait)
-use v7. In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
+use v7. [Queue captures](#inspect-the-read-queue) use v8.
+In `trace_caller_bindings`, follow the slot, thread ID and zero-based reply
 index into `trace_caller_record`. Admission and pending sequence numbers
 identify the corresponding events and original file offsets. Check
 `trace_caller_upper` and `trace_caller_lower` separately. Exit zero means
@@ -5186,10 +5187,34 @@ for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-
 
 ### Inspect the READ queue
 
-To measure a new pair, use `--lower-waits --read-waits` with the
-[fixture runner](#capture-a-cooperative-kernel-io-trace). For a scheduler
-comparison use `--lower-waits --scheduler-witness` and retain the
-[original ETL and launch files](#compare-pending-reads-with-a-saved-scheduler-trace).
+On a test host with a matching fixture, add `--queue-timing --read-waits`
+to the [capture command](#capture-a-cooperative-kernel-io-trace). For
+scheduler comparison use `--queue-timing --scheduler-witness` and retain
+the [original ETL and launch files](#compare-pending-reads-with-a-saved-scheduler-trace).
+`--queue-timing` includes [wait and API timing](#inspect-the-lower-read-wait)
+and selects wire v3 for the connection. The runner rejects a version
+mismatch. The default stays v1.
+
+Single-file, history and caller replay of v3 pages produce private
+`kn.pending_io_trace.v8` reports. Look at `trace_queue` on the request
+or in its observations at each cut. In the two-READ test, the first
+snapshot shows the first request dequeued. The next shows the second
+request still queued. The lower stage remains `pre_pending` in both
+cases. Follow `trace_enqueue_sequence` and `trace_dequeue_sequence`
+to the original events.
+
+| Field | Meaning in QPC ticks |
+| --- | --- |
+| `trace_queue_span` | Pending and removal marks for this READ |
+| `trace_queue_residence_ticks` | Time between those marks |
+| `trace_dequeue_to_wait_ticks` | Time from removal to entry into the worker wait |
+
+The last two durations sum to `trace_pending_to_wait_ticks`. An
+unobserved endpoint leaves the corresponding duration null. Inline
+decisions have no queue record. Use `--diagnose` to check
+`still_queued_through_resume`. This requires the pending mark before
+the controller call and removal after its return. Ties and missing
+clocks leave the ordering unresolved.
 
 For saved data, replace the Python invocation in the
 [pinned caller loop](#compare-pending-read-results-with-the-caller)
@@ -5214,8 +5239,9 @@ try {
 python tools/replay-pending-io-trace.py @operands --wait-graph --check-graph $graphPin
 ```
 
-The private `kn.pending_io_graph.v1` output is one ASCII JSON value
-without a trailing newline. The check prints a receipt and recomputes
+Wire v3 produces `kn.pending_io_graph.v2` and a `kn.pending_io_graph_check.v2`
+receipt. Older wires retain v1 graphs and receipts. Each private graph
+is one ASCII JSON value without a trailing newline. The check recomputes
 the graph from the pinned originals. To inspect one tick, add
 `--at-qpc $tick` to both invocations and choose another output name.
 Use a decimal fixture QPC tick. Follow `point.active_edge_ids` into
@@ -5229,7 +5255,11 @@ maximum time the second READ spent queued. Divide by `qpc_frequency`
 for seconds. `trace_queue_majority` tests whether queue residence exceeds
 half the lower hold. A minimum above half supports the hypothesis, a
 maximum at or below half contradicts it, and other bounds leave it open.
-`trace_fifo_qpc` identifies the proven interval. `trace_chain_qpc`
+The `trace_fifo_qpc` interval ends at the first disposition. With
+wire v3 the two bounds are equal and `trace_queue_span` extends to
+the second removal. `trace_choice_to_dequeue_qpc` covers the time
+between those endpoints. At the removal tick, `queued_on` ends and
+`servicing` starts. Zero-length edges are omitted. `trace_chain_qpc`
 also requires the second result call and the first worker wait to overlap.
 
 For ETL evidence reuse `$measure` from the scheduler comparison. Supply

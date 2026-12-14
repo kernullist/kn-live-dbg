@@ -36,9 +36,9 @@ namespace KnIoTrace
         Epoch Capture;
         U64 Frequency, Last, NextRequest, LossFlags;
         Event Events[Capacity];
-        bool WaitDetails;
+        U32 SelectedVersion;
 
-        U32 WireVersion() const { return WaitDetails ? WaitVersion : Version; }
+        U32 WireVersion() const { return SelectedVersion ? SelectedVersion : Version; }
 
         U64 BeginRequest()
         {

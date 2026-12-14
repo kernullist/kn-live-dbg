@@ -114,36 +114,59 @@ class Batch:
         issuer = self.issuer(slot, node, held, evidence)
         detail = request.get("trace_lower_wait")
         service = condition = None
+        queue = request.get("trace_queue")
+        bounds = [held[0], detail["trace_wait_span"][0] if detail else held[1]]
+        extra = {}
+        if queue:
+            removed = queue["trace_queue_span"][1]
+            bounds = [removed, removed]
+            queued = self.edge(node, self.queue, "queued_on", queue["trace_queue_span"],
+                               "pending_until_observed_dequeue",
+                               [queue["trace_enqueue_sequence"], queue["trace_dequeue_sequence"]])
+            extra.update(trace_queue=queue, trace_queued_edge=queued)
         if detail:
             span = detail["trace_wait_span"]
             seq = detail["trace_wait_sequences"]
             condition_node = self.node("wait_condition", request["request"], seq[1:3],
                                        condition="resume_event_or_cancel_or_deadline")
-            service = self.edge(self.queue, node, "servicing", [span[0], held[1]],
-                                "sole_worker_from_wait_entry_through_choice", seq)
+            if queue:
+                service = self.edge(self.queue, node, "servicing", [removed, held[1]],
+                                    "sole_worker_from_dequeue_through_choice",
+                                    [queue["trace_dequeue_sequence"], seq[-1]])
+            else:
+                service = self.edge(self.queue, node, "servicing", [span[0], held[1]],
+                                    "sole_worker_from_wait_entry_through_choice", seq)
             condition = self.edge(node, condition_node, "checks_condition", span, "inside_wait_pre_bracket", seq[1:3],
                                   cancellation="cooperative_and_polled", timeout="finite_wait_pre_deadline")
         else:
             self.gaps.add("lower_wait_not_recorded")
         return dict(node_id=node, request=request["request"], trace_pending_span=held, trace_lower_wait=detail,
-                    trace_queue_end_bounds=[held[0], detail["trace_wait_span"][0] if detail else held[1]],
+                    trace_queue_end_bounds=bounds, **extra,
                     trace_service_edge=service, trace_condition_edge=condition, trace_issuer=issuer,
                     trace_caller_bindings=binding, upper_status=request["upper_status"], sequences=evidence)
 
     def path(self, first, second):
         # InsertTailList and PrePending share the lock. Only this worker
         # removes from the head and it chooses the earlier disposition
-        # before it can take the next item. The exact dequeue is unobserved.
+        # before it can take the next item. Keep this prefix distinct
+        # from the additional time observed on v3 until actual removal.
         start, end = second["trace_pending_span"]
         earliest = first["trace_pending_span"][1]
         latest = second["trace_queue_end_bounds"][1]
         if not start <= earliest <= latest <= end or first["sequences"][1] >= second["sequences"][1]:
             raise ValueError("inconsistent lower READ queue order")
-        second["trace_queue_end_bounds"][0] = earliest
         known = [start, earliest]
         evidence = [*first["sequences"], *second["sequences"]]
-        queued = self.edge(second["node_id"], self.queue, "queued_on", known,
-                           "earlier_disposition_still_outstanding", evidence)
+        extra = {}
+        if "trace_queue" in second:
+            queued = second["trace_queued_edge"]
+            evidence.append(second["trace_queue"]["trace_dequeue_sequence"])
+            extra.update(trace_queue_span=second["trace_queue"]["trace_queue_span"],
+                         trace_choice_to_dequeue_qpc=[earliest, latest])
+        else:
+            second["trace_queue_end_bounds"][0] = earliest
+            queued = self.edge(second["node_id"], self.queue, "queued_on", known,
+                               "earlier_disposition_still_outstanding", evidence)
         wait = first["trace_lower_wait"]
         during = intersect(known, wait["trace_wait_span"] if wait else None)
         issuer = second["trace_issuer"]
@@ -151,12 +174,12 @@ class Batch:
         path = []
         if length(overlap):
             path = [issuer["edge_id"], queued, first["trace_service_edge"], first["trace_condition_edge"]]
-        bounds = [earliest - start, latest - start]
+        bounds = [tick - start for tick in second["trace_queue_end_bounds"]]
         if second["trace_lower_wait"]:
             evidence = [*evidence, second["trace_lower_wait"]["trace_wait_sequences"][1]]
         return dict(trace_fifo_qpc=known, trace_queue_ticks=bounds, trace_fifo_wait_qpc=during,
                     trace_chain_qpc=overlap, trace_chain_edges=path, trace_queued_edge=queued,
-                    trace_queue_majority=majority(bounds, end - start), sequences=evidence)
+                    trace_queue_majority=majority(bounds, end - start), sequences=evidence, **extra)
 
 
 def build(replay, at=None):
@@ -180,7 +203,8 @@ def build(replay, at=None):
         if not active:
             batch.gaps.add("point_outside_supported_intervals")
         point = dict(qpc=at, active_edge_ids=active)
-    return dict(schema="kn.pending_io_graph.v1", graph_scope=batch.scope, **batch.sources,
+    schema = "kn.pending_io_graph.v2" if "trace_queue_span" in path else "kn.pending_io_graph.v1"
+    return dict(schema=schema, graph_scope=batch.scope, **batch.sources,
                 qpc_frequency=replay["qpc_frequency"], trace_wire_version=replay.get("trace_wire_version", 1),
                 status="partial" if batch.gaps else "evaluated", scope_gaps=sorted(batch.gaps),
                 nodes=batch.nodes, edges=batch.edges, events=events, reads=reads, point=point,
@@ -200,6 +224,7 @@ def render(replay, at, expected):
         raise ValueError("invalid graph SHA-256")
     actual = digest(graph)
     matched = actual == expected.lower()
-    receipt = dict(schema="kn.pending_io_graph_check.v1", graph_scope=graph["graph_scope"],
+    schema = "kn.pending_io_graph_check.v2" if graph["schema"] == "kn.pending_io_graph.v2" else "kn.pending_io_graph_check.v1"
+    receipt = dict(schema=schema, graph_scope=graph["graph_scope"],
                    graph_sha256=actual, matched=matched, status=graph["status"])
     return encode(receipt) + "\n", int(not (ok and matched))

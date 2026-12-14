@@ -231,7 +231,7 @@ def finish_issuer(suite, target, launch, batches):
     return publish(suite, raw, 'launch.knioschedule', 'scheduler-launch')
 
 
-def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False):
+def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False, queue_timing=False):
     suite.setup()
     suite.load()
     if scheduler_witness:
@@ -239,7 +239,8 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         read_waits = True
     else:
         target = suite.child(io=True)
-    version = trace['WAIT_VERSION'] if lower_waits else trace['VERSION']
+    lower_waits = lower_waits or queue_timing
+    version = trace['QUEUE_VERSION'] if queue_timing else trace['WAIT_VERSION'] if lower_waits else trace['VERSION']
     connect = trace['CONNECT'].pack(trace['MAGIC'], version, trace['CONNECT'].size, 0)
     discover = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, bytes(16), 0)
     foreign = p.Child('--trace-owner', script=__file__)
@@ -265,6 +266,9 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
             suite.check('wait-version-echo', first['version'] == second['version'] == version)
             old = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
             expect_error(suite, 'wait-downgrade-rejected', owner.handle, old, 0x80070057)
+        if queue_timing:
+            old = trace['QUERY'].pack(trace['MAGIC'], trace['WAIT_VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
+            expect_error(suite, 'queue-downgrade-rejected', owner.handle, old, 0x80070057)
         wrong = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, first['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
         timing = start_timing(read_timing)
@@ -343,6 +347,13 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
                         r['layers']['lower']['outcome_sequence'] is not None for r in later))
         if lower_waits:
             suite.check('queued-read-wait-samples', all('trace_lower_wait' in r for r in rows + later))
+        if queue_timing:
+            for name, evidence in (('retired', retired_callers), ('drained', drained_callers)):
+                first, second = evidence['requests'][-2:]
+                states = [[view['trace_queue']['trace_queue_state'] for view in r['trace_observations']]
+                          for r in (first, second)]
+                suite.check(name + '-queue-handoff', states == [
+                    ['dequeued', 'dequeued', 'disposition_selected'], ['queued', 'disposition_selected']])
         suite.check('idle-capture-isolated', trace['decode_page'](message(other.handle, discover))['last'] == 0)
     if scheduler_witness:
         finish_issuer(suite, target, launch, (retired_callers, drained_callers))
@@ -366,6 +377,8 @@ def main():
                         help='record QPC intervals for ReadFile, event probes, result waits and page reads')
     parser.add_argument('--lower-waits', action='store_true',
                         help='include --read-timing and request the fixture worker wait results on wire v2')
+    parser.add_argument('--queue-timing', action='store_true',
+                        help='include --lower-waits and record lower READ dequeue times on wire v3')
     parser.add_argument('--read-waits', action='store_true',
                         help='include --read-timing and sample both owned workers at three cuts on Windows x64')
     parser.add_argument('--scheduler-witness', action='store_true',
@@ -380,7 +393,7 @@ def main():
     suite = race['Suite'](args.output)
     completed = False
     try:
-        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits)
+        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits, args.queue_timing)
         completed = True
     finally:
         errors = suite.cleanup()

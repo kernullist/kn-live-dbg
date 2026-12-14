@@ -1091,6 +1091,22 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --wait-graph for kn.pending_io_graph.v1."))
 
+    def test_pending_read_dequeue_evidence(self):
+        for data in (b"KNIT\x03", b"KNIT" + bytes.fromhex("0300000088020000") + bytes(636)):
+            self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})
+        fields = ("trace_queue", "trace_queue_state", "trace_enqueue_sequence", "trace_dequeue_sequence",
+                  "trace_queue_span", "trace_queue_residence_ticks", "trace_dequeue_to_wait_ticks",
+                  "trace_choice_to_dequeue_qpc")
+        schemas = ("kn.pending_io_trace.v8", "kn.pending_io_graph.v2", "kn.pending_io_graph_check.v2")
+        fragments = [json.dumps(dict(version=3, schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --queue-timing for kn.pending_io_trace.v8."))
+
     def test_lower_read_wait_evidence(self):
         for data in (b"KNIT\x02", b"KNIT" + bytes.fromhex("0200000088020000") + bytes(636)):
             self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})

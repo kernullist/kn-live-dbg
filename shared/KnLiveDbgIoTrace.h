@@ -7,7 +7,7 @@ namespace KnIoTrace
     using U32 = unsigned int;
     using U64 = unsigned __int64;
     constexpr U32 Magic = 0x54494E4Bu; // KNIT
-    constexpr U32 Version = 1, WaitVersion = 2;
+    constexpr U32 Version = 1, WaitVersion = 2, QueueVersion = 3;
     constexpr U32 PageSize = 8;
     constexpr U32 Capacity = 128;
     constexpr U32 HasStatus = 1, HasBytes = 2;
@@ -17,11 +17,12 @@ namespace KnIoTrace
     {
         DispatchObserved = 1, PrePending, PreForwardSelected, PreCompleteSelected,
         PostObserved, PostPending, PostResumeSelected, Draining, Retired, ContextUnavailable,
-        CancelObserved, PreWaitEntered, PreWaitReturned
+        CancelObserved, PreWaitEntered, PreWaitReturned, PreDequeued
     };
     enum Layer : U32 { Upper = 1, Lower = 2 };
 
-    // Only v2 lower READ records 12/13 repurpose Bytes as a sampled QPC.
+    // Only v2/v3 lower READ records 12/13 repurpose Bytes as a sampled QPC.
+    // v3 adds 14 at work removal. Its Qpc is the sample, with no payload.
     // Qpc remains the locked publication time. Entry has zero Flags/Status.
     // Return has the effective WaitPre NTSTATUS and decision-time evidence.
     constexpr U32 WakeMask = 3, PolledCancel = 4, MissingMdl = 8,

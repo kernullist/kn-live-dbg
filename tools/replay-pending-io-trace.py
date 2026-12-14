@@ -1,5 +1,6 @@
 """Decode retained pages from one opted-in cooperative pending-I/O connection."""
 import argparse
+from collections import deque
 from contextlib import ExitStack
 import hashlib
 import io
@@ -13,7 +14,8 @@ import sys
 import uuid
 
 MAGIC, VERSION, CAPACITY, PAGE_ROWS = 0x54494E4B, 1, 128, 8
-WAIT_VERSION = 2
+WAIT_VERSION, QUEUE_VERSION = 2, 3
+WIRE_SCHEMAS = {WAIT_VERSION: 'kn.pending_io_trace.v7', QUEUE_VERSION: 'kn.pending_io_trace.v8'}
 WAIT_KINDS = ('pre_wait_entered', 'pre_wait_returned')
 CONNECT = struct.Struct('<4I')
 QUERY = struct.Struct('<4I16sQ')
@@ -26,7 +28,7 @@ MAX_CALLER_BYTES = 8192
 MAX_WAIT_BYTES = 32768
 KINDS = (None, 'dispatch_observed', 'pre_pending', 'pre_forward_selected', 'pre_complete_selected',
          'post_observed', 'post_pending', 'post_resume_selected', 'draining', 'retired',
-         'context_unavailable', 'cancel_observed', *WAIT_KINDS)
+         'context_unavailable', 'cancel_observed', *WAIT_KINDS, 'pre_dequeued')
 SOURCE = 'KnLiveDbgMiniFilterFixture.PendingIo'
 PREDECESSORS = {
     'dispatch_observed': (None,),
@@ -50,7 +52,7 @@ def require(condition, message):
 def decode_page(raw):
     require(len(raw) == PAGE_BYTES, 'trace page length')
     magic, version, size, count, epoch, frequency, after, first, last, loss = HEADER.unpack_from(raw)
-    require((magic, size) == (MAGIC, PAGE_BYTES) and version in (VERSION, WAIT_VERSION), 'trace page header')
+    require((magic, size) == (MAGIC, PAGE_BYTES) and version in (VERSION, WAIT_VERSION, QUEUE_VERSION), 'trace page header')
     require(any(epoch) and frequency and loss & ~7 == 0, 'capture epoch, clock or loss flags')
     require(after <= last and first == (max(1, last - CAPACITY + 1) if last else 0), 'ring bounds')
     start = max(after + 1, first)
@@ -63,8 +65,10 @@ def decode_page(raw):
         require(0 < kind < len(KINDS) and major in (0, 3) and layer in (1, 2), 'event discriminator')
         require(major == 3 or (length == 0 and layer == 1), 'unexpected CREATE shape')
         detail = {}
+        if kind == 14:
+            require(version == QUEUE_VERSION and major == 3 and layer == 2, 'unexpected dequeue source')
         if kind in (12, 13):
-            require(version == WAIT_VERSION and major == 3 and layer == 2, 'unexpected wait source')
+            require(version >= WAIT_VERSION and major == 3 and layer == 2, 'unexpected wait source')
             require(amount <= qpc and flags & ~63 == 0, 'invalid lower wait sample')
             detail['trace_wait_sample_qpc'] = amount
             if kind == 12:
@@ -127,7 +131,7 @@ def read_stream(raw, witnesses=None, high_waters=None):
         require(page['loss'] & loss == loss, 'loss flags cleared')
         if page['first'] > cursor + 1:
             gaps.append([cursor + 1, min(cut, page['first'] - 1)])
-        if version == WAIT_VERSION and not page['loss'] & 1:
+        if version >= WAIT_VERSION and not page['loss'] & 1:
             high_waters.add(page['last'])
         for index, event in enumerate(page['events']):
             # Every reported Last was read under the publication lock.
@@ -197,7 +201,7 @@ def describe_request(rows, gaps, source_conflicts):
             affected = True
         for row in records:
             kind = row['kind']
-            if kind in WAIT_KINDS:
+            if kind in WAIT_KINDS or kind == 'pre_dequeued':
                 continue
             if kind == 'cancel_observed':
                 if previous not in ('dispatch_observed', 'pre_pending', 'post_pending') and not affected:
@@ -338,9 +342,60 @@ def lower_wait(records):
                 trace_wait_to_decision_ticks=choice['qpc'] - returned)
 
 
+def annotate_queue(requests):
+    """Validate the single lower READ worker in publication order, including unfinished cuts."""
+    queued = deque()
+    by_id = {r['request']: r for r in requests}
+    events = sorted((e for r in requests for e in r['events']), key=lambda e: e['sequence'])
+    require(not any(r['identity_conflicts'] or r['transition_conflicts'] for r in requests),
+            'queue source or transition conflict')
+    require(ordered_ticks([e['qpc'] for e in events]), 'queue publication clock order')
+    active = completing = None
+    for event in events:
+        if event['layer'] != 'lower':
+            continue
+        key, kind = event['request'], event['kind']
+        request = by_id[key]
+        if kind == 'pre_pending':
+            queued.append(event)
+            request['trace_queue'] = dict(trace_queue_state='queued', trace_enqueue_sequence=event['sequence'],
+                                          trace_dequeue_sequence=None, trace_queue_span=None,
+                                          trace_queue_residence_ticks=None, trace_dequeue_to_wait_ticks=None)
+        elif kind == 'pre_dequeued':
+            require(active is None and completing is None and queued and queued[0]['request'] == key,
+                    'unexpected lower READ dequeue')
+            pending = queued.popleft()
+            active = key
+            start, end = pending['qpc'], event['qpc']
+            request['trace_queue'].update(trace_queue_state='dequeued', trace_dequeue_sequence=event['sequence'],
+                                          trace_queue_span=[start, end], trace_queue_residence_ticks=end - start)
+        elif kind in ('cancel_observed', *WAIT_KINDS):
+            require(active == key, 'lower worker observation outside dequeue')
+        elif kind in ('pre_forward_selected', 'pre_complete_selected') and 'trace_queue' in request:
+            require(active == key, 'lower decision without dequeue')
+            queue = request['trace_queue']
+            entered = request['trace_lower_wait']['trace_wait_span'][0]
+            end = queue['trace_queue_span'][1]
+            require(end <= entered, 'wait entry before dequeue')
+            queue.update(trace_queue_state='disposition_selected', trace_dequeue_to_wait_ticks=entered - end)
+            active = None
+            # Inline cancellation retires on this worker. A forwarded post
+            # may finish asynchronously after another dequeue.
+            if kind == 'pre_complete_selected':
+                completing = key
+        elif kind == 'retired' and completing == key:
+            completing = None
+    if active is not None:
+        # Only TestGate can publish one cancellation on its own. A poll
+        # observation shares the lock with both samples and the decision.
+        in_flight = by_id[active]['events']
+        require(sum(e['layer'] == 'lower' and e['kind'] == 'cancel_observed' for e in in_flight) <= 1,
+                'duplicate cancellation before wait publication')
+
+
 def annotate_waits(report, version):
-    if version == WAIT_VERSION:
-        report.update(schema='kn.pending_io_trace.v7', trace_wire_version=version)
+    if version in WIRE_SCHEMAS:
+        report.update(schema=WIRE_SCHEMAS[version], trace_wire_version=version)
         # A lost prefix or sequence exhaustion can cut through a publication.
         # Keep the raw events but make no duration or decision claim across loss.
         if not report['missing_sequences'] and not report['loss_flags']:
@@ -363,6 +418,8 @@ def annotate_waits(report, version):
                 previous_pending = wait['trace_wait_sequences'][0]
                 require(previous is None or previous <= entered, 'overlapping fixture worker waits')
                 previous = next(e['qpc'] for e in request['events'] if e['sequence'] == sequence)
+            if version == QUEUE_VERSION:
+                annotate_queue(report['requests'])
     return report
 
 
@@ -410,12 +467,18 @@ def replay_history(sources):
         previous_loss = loss
         files.append(dict(trace_file_index=index, sha256=digest, through_sequence=cut, missing_sequences=gaps,
                           loss_flags=loss, retained_events=len(events), later_rows_in_original_pages=later))
-        for request in describe_requests(events, gaps):
+        snapshot = describe_requests(events, gaps)
+        if version == QUEUE_VERSION:
+            annotate_waits(dict(requests=snapshot, missing_sequences=gaps, loss_flags=loss), version)
+        for request in snapshot:
             stages = {k: v['last_stage'] for k, v in request['layers'].items()}
             pending = [k for k, stage in stages.items() if stage in ('pre_pending', 'post_pending')]
-            observations.setdefault(request['request'], []).append(dict(
-                trace_file_index=index, trace_file_observation=request['observation'],
-                trace_file_upper_status=request['upper_status'], trace_layer_stages=stages, trace_pending_layers=pending))
+            view = dict(trace_file_index=index, trace_file_observation=request['observation'],
+                        trace_file_upper_status=request['upper_status'], trace_layer_stages=stages,
+                        trace_pending_layers=pending)
+            if 'trace_queue' in request:
+                view['trace_queue'] = request['trace_queue']
+            observations.setdefault(request['request'], []).append(view)
         for event in events:
             offset = event.pop('source_offset')
             row = union.setdefault(event['sequence'], event)
@@ -585,7 +648,7 @@ def check_read_batch(batch, drained):
     for request in batch:
         upper = [e for e in request['events'] if e['layer'] == 'upper']
         lower = [e for e in request['events'] if e['layer'] == 'lower' and
-                 e['kind'] not in ('cancel_observed', *WAIT_KINDS)]
+                 e['kind'] not in ('cancel_observed', 'pre_dequeued', *WAIT_KINDS)]
         require([e['kind'] for e in upper] == ['dispatch_observed', 'pre_forward_selected',
                                              'draining' if drained else 'post_observed', 'retired'],
                 'caller upper stages')
@@ -620,11 +683,14 @@ def read_clock_issue(hz, control, pair):
     events = sorted((e for r in pair for e in r['events']), key=lambda e: e['sequence'])
     if not ordered_ticks([e['qpc'] for e in events]):
         return 'provider_clock_reversed'
-    # Each of the two observed pre-pending stages precedes its snapshot.
-    # Neither request can leave the held state before the second snapshot.
-    if (any(r['events'][3]['qpc'] > control['trace_page_qpc'][i][0] or
-            r['events'][4]['qpc'] < both[1] for i, r in enumerate(pair)) or
-            events[-1]['qpc'] > final[0]):
+    # v3 observes the first dequeue before reading the first page. The
+    # second admission must still be queued at the end of the shared cut.
+    for i, request in enumerate(pair):
+        rows = request['events']
+        last = 4 if i == 0 and 'trace_queue' in request else 3
+        if rows[last]['qpc'] > control['trace_page_qpc'][i][0] or rows[last + 1]['qpc'] < both[1]:
+            return 'snapshot_order_conflict'
+    if events[-1]['qpc'] > final[0]:
         return 'snapshot_order_conflict'
     return None
 
@@ -1048,6 +1114,19 @@ def diagnose_read(report, index, binding, issue, bounds):
                 ('deadline_elapsed', source(finish), result == 'deadline_elapsed')],
                 'An elapsed deadline can be followed by a resume or teardown before publication.',
                 'Compare the recorded return and the subsequent decision guards.')])
+    if 'trace_queue' in request:
+        dequeue = next(e for e in events if e['kind'] == 'pre_dequeued')
+        before = relative = None
+        if issue is None:
+            interval = record['trace_control_clock']['trace_resume_qpc']
+            if events[3]['qpc'] != interval[0]:
+                before = events[3]['qpc'] < interval[0]
+            relative = position(dequeue['qpc'], interval)
+        alternatives.append(explanation('still_queued_through_resume', [
+            ('pending_before_resume', source(events[3]), before),
+            ('dequeued_after_resume', source(dequeue), after(relative))],
+            'A dequeue tied with or inside the controller interval cannot establish the order of the signal.',
+            'Compare the subsequent wait result with the decision snapshot.'))
     if 'trace_wait_evidence' in report:
         # Test the two slots at the same cut but on their own query intervals.
         at = 2 + slot
@@ -1090,7 +1169,8 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     require(all(not (f['missing_sequences'] or f['loss_flags'] or f['later_rows_in_original_pages'])
                 for f in files), 'caller binding requires complete, stable page streams')
     first, both, _ = [f['through_sequence'] for f in files]
-    require(first >= 4 and both == first + 4, 'caller admission cuts')
+    first_count = 5 if report.get('trace_wire_version') == QUEUE_VERSION else 4
+    require(first >= first_count and both == first + 4, 'caller admission cuts')
     requests = report['requests']
     drained = record['trace_caller_cancel'] is None
     require(len(requests) == (4 if drained else 2) and
@@ -1103,7 +1183,7 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     check_read_batch(requests[:2], False)
     if drained:
         check_read_batch(requests[2:], True)
-    require(all(r['events'][-1]['sequence'] <= first - 4 for r in requests[:-2]),
+    require(all(r['events'][-1]['sequence'] <= first - first_count for r in requests[:-2]),
             'earlier request still active at submission')
     expected = [('upper', 'dispatch_observed'), ('upper', 'pre_forward_selected'),
                 ('lower', 'dispatch_observed'), ('lower', 'pre_pending')]
@@ -1111,15 +1191,17 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
     for slot, request in enumerate(requests[-2:]):
         events = request['events']
         cut = files[slot]['through_sequence']
-        require([(e['layer'], e['kind']) for e in events[:4]] == expected and
-                [e['sequence'] for e in events[:4]] == list(range(cut - 3, cut + 1)) and
-                events[4]['sequence'] > both, 'unisolated caller admission')
+        admission = expected + ([('lower', 'pre_dequeued')] if slot == 0 and first_count == 5 else [])
+        count = len(admission)
+        require([(e['layer'], e['kind']) for e in events[:count]] == admission and
+                [e['sequence'] for e in events[:count]] == list(range(cut - count + 1, cut + 1)) and
+                events[count]['sequence'] > both, 'unisolated caller admission')
         reply_index = slots[slot]
         reply = record['trace_caller_replies'][reply_index]
         bindings.append(dict(trace_caller_slot=slot, trace_caller_reply_index=reply_index,
                              trace_caller_tid=record['trace_caller_child']['tids'][slot],
-                             request=request['request'], trace_caller_admission_sequence=cut - 3,
-                             trace_caller_pending_sequence=cut,
+                             request=request['request'], trace_caller_admission_sequence=events[0]['sequence'],
+                             trace_caller_pending_sequence=events[3]['sequence'],
                              trace_caller_upper=compare_caller(reply, request, 'upper'),
                              trace_caller_lower=compare_caller(reply, request, 'lower')))
     report.update(schema='kn.pending_io_trace.v3', trace_caller_record_sha256=digest,
@@ -1134,8 +1216,8 @@ def replay_callers(sources, raw, pin, *, diagnose_reads=False):
         report['trace_read_diagnosis'] = diagnose(report, window)
         if 'trace_wait_evidence' not in report:
             report['schema'] = 'kn.pending_io_trace.v5'
-    if report.get('trace_wire_version') == WAIT_VERSION:
-        report['schema'] = 'kn.pending_io_trace.v7'
+    if report.get('trace_wire_version') in WIRE_SCHEMAS:
+        report['schema'] = WIRE_SCHEMAS[report['trace_wire_version']]
     return report
 
 

@@ -73,6 +73,25 @@ def wait_samples():
     return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
 
 
+def queue_samples():
+    data = subprocess.check_output([EXE, '--queue'], timeout=30)
+    cuts = (0, 1, 3, 6, 10, 15, 21)
+    if len(data) != 21 * 648:
+        raise ValueError('expected six queue snapshots')
+    return [data[a * 648:b * 648] for a, b in zip(cuts, cuts[1:])]
+
+
+def snapshot_prefix(stream, cut):
+    parts = []
+    for after in range(0, cut, 8):
+        pos = after // 8 * 648
+        header = list(HEAD.unpack_from(stream, pos))
+        count = min(8, cut - after)
+        header[3], header[8] = count, cut
+        parts.append(HEAD.pack(*header) + stream[pos + 72:pos + 72 * (count + 1)] + bytes(72 * (8 - count)))
+    return b''.join(parts)
+
+
 def versioned(raw, version):
     return raw[:4] + struct.pack('<I', version) + raw[8:]
 
@@ -348,6 +367,156 @@ class Trace(unittest.TestCase):
                     self.assertEqual((failed.returncode, failed.stderr), (2, b''))
             self.assertEqual([p.read_bytes() for p in paths], [*pages, data])
 
+    def test_queue_timing_cuts(self):
+        pages = queue_samples()
+        self.assertEqual([HEAD.unpack_from(p)[8] for p in pages], [5, 9, 24, 29, 33, 48])
+        self.assertTrue(all(HEAD.unpack_from(p, j)[1] == 3 for p in pages for j in range(0, len(p), 648)))
+        held = decode(pages[1])['requests']
+        self.assertTrue(all(r['layers']['lower']['last_stage'] == 'pre_pending' for r in held))
+        self.assertEqual([r['trace_queue']['trace_queue_state'] for r in held], ['dequeued', 'queued'])
+        self.assertIsNone(held[1]['trace_queue']['trace_queue_span'])
+        self.assertIsNone(held[0]['trace_queue']['trace_dequeue_to_wait_ticks'])
+        report = history(*pages)
+        self.assertEqual((report['schema'], report['trace_wire_version']), ('kn.pending_io_trace.v8', 3))
+        expected = [(4, 5, [40, 41], 44), (9, 17, [80, 131], 2),
+                    (28, 29, [220, 221], 44), (33, 43, [260, 331], 2)]
+        for request, (first, last, span, delay) in zip(report['requests'], expected):
+            queue = request['trace_queue']
+            self.assertEqual(queue, dict(trace_queue_state='disposition_selected', trace_enqueue_sequence=first,
+                                         trace_dequeue_sequence=last, trace_queue_span=span,
+                                         trace_queue_residence_ticks=span[1] - span[0], trace_dequeue_to_wait_ticks=delay))
+            wait = request['trace_lower_wait']
+            total = queue['trace_queue_residence_ticks'] + delay
+            self.assertEqual(total, wait['trace_pending_to_wait_ticks'])
+            self.assertEqual(total + wait['trace_pre_wait_ticks'] + wait['trace_wait_to_decision_ticks'],
+                             request['layers']['lower']['pre_pending_qpc_ticks'])
+        self.assertEqual(report['requests'][1]['trace_observations'][0]['trace_queue'], held[1]['trace_queue'])
+
+    def test_queue_wire_and_incomplete_sources(self):
+        first, both, final = queue_samples()[:3]
+        def read(query):
+            magic, ver, size, reserved, epoch, after = struct.unpack('<4I16sQ', query)
+            self.assertEqual((magic, ver, size, reserved), (0x54494e4b, 3, 40, 0))
+            self.assertEqual(epoch, HEAD.unpack_from(first)[4] if after else bytes(16))
+            return final[after // 8 * 648:after // 8 * 648 + 648]
+        self.assertEqual(T['capture_pages'](read, 3), final)
+        for version in (1, 2, 4):
+            with self.assertRaises(ValueError):
+                decode(versioned(first, version))
+        with self.assertRaises(ValueError):
+            T['capture_pages'](lambda _: wait_samples()[0], 3)
+        for values in (dict(layer=1), dict(major=0, length=0), dict(flags=1), dict(status=42),
+                       dict(amount=4096), dict(flags=2, amount=1)):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                decode(change_event(first, 5, **values))
+        lost = bytearray(final)
+        struct.pack_into('<Q', lost, len(final) - 648 + 64, 1)
+        self.assertTrue(all('trace_queue' not in r for r in history(first, both, lost)['requests']))
+        inline = versioned(page(0, 4, [row(1), row(2, 3), row(3, layer=2, instance=6),
+                                      row(4, 4, layer=2, instance=6, status=0xc000009a)]), 3)
+        self.assertNotIn('trace_queue', decode(inline)['requests'][0])
+        before = snapshot_prefix(first, 4)
+        self.assertEqual(decode(before)['requests'][0]['trace_queue']['trace_queue_state'], 'queued')
+        invalid = [before, both, final]
+        with self.assertRaisesRegex(ValueError, 'caller admission cuts'):
+            compare_callers(invalid, caller_record(invalid))
+
+    def test_queue_order_and_worker_exclusivity(self):
+        # Submit both requests before either removal. Only FIFO is possible.
+        events = []
+        for key in (1, 2):
+            for kind, layer in ((1, 1), (3, 1), (1, 2), (2, 2)):
+                events.append(row(len(events) + 1, kind, request=key, layer=layer, instance=4 + layer))
+
+        def partial(*keys):
+            rows = events + [row(i, 14, request=key, layer=2, instance=6) for i, key in enumerate(keys, 9)]
+            return b''.join(versioned(page(i, len(rows), rows[i:i + 8]), 3) for i in range(0, len(rows), 8))
+
+        self.assertEqual(decode(partial(1))['requests'][0]['trace_queue']['trace_queue_span'], [28, 63])
+        for keys in ((2,), (1, 2), (1, 1)):
+            with self.assertRaisesRegex(ValueError, 'unexpected lower READ dequeue'):
+                decode(partial(*keys))
+        final = queue_samples()[2]
+        for seq, changes in ((5, dict(kind=11)), (5, dict(qpc=39)), (5, dict(qpc=51)), (5, dict(instance=7)),
+                             (5, dict(request=2)), (10, dict(kind=14)), (11, dict(amount=40)), (17, dict(qpc=134)),
+                             (17, dict(request=1)), (17, dict(kind=11)), (18, dict(amount=130))):
+            with self.subTest(seq=seq, changes=changes), self.assertRaises(ValueError):
+                decode(change_event(final, seq, **changes))
+        # A header change alone cannot supply the missing dequeue observations.
+        prior = wait_samples()[2]
+        with self.assertRaises(ValueError):
+            decode(b''.join(versioned(prior[i:i + 648], 3) for i in range(0, len(prior), 648)))
+
+    def test_queue_publication_boundaries(self):
+        complete = queue_samples()[2]
+
+        # One stand-alone cancellation is possible at TestGate. A second
+        # requires a poll and cannot be separated from the wait result.
+        self.assertEqual(decode(snapshot_prefix(complete, 10))['requests'][0]['trace_queue']['trace_queue_state'], 'dequeued')
+        duplicate = change_event(complete, 11, kind=11, amount=0)
+        with self.assertRaisesRegex(ValueError, 'duplicate cancellation'):
+            decode(snapshot_prefix(duplicate, 11))
+        for cut in range(1, 24):
+            earlier = snapshot_prefix(complete, cut)
+            if cut in (10, 11, 12, 18, 19):
+                with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, 'cuts through'):
+                    history(earlier, complete)
+            else:
+                self.assertEqual(history(earlier, complete)['through_sequence'], 24)
+        # A cancelled operation retires on the worker before another dequeue.
+        early = change_event(complete, 16, request=2, kind=14)
+        with self.assertRaisesRegex(ValueError, 'unexpected lower READ dequeue'):
+            decode(snapshot_prefix(early, 16))
+
+    def test_queue_clock_and_resume(self):
+        pages = queue_samples()[:3]
+        def claims(record):
+            rows = diagnosis_for(pages, record)['trace_read_explanations']
+            return [next(h['trace_assessment'] for h in r['trace_alternatives']
+                         if h['trace_hypothesis'] == 'still_queued_through_resume') for r in rows]
+
+        record = sampled_callers(pages)
+        self.assertEqual(claims(record), ['contradicted', 'consistent'])
+        self.assertEqual(claims(caller_record(pages)), ['unresolved', 'unresolved'])
+        record['trace_control_clock']['trace_resume_qpc'][1] = 131
+        self.assertEqual(claims(record)[1], 'unresolved')
+        pages = [change_event(raw, 5, qpc=42) for raw in pages]
+        report = compare_callers(pages, timed_callers(pages))
+        self.assertTrue(all(r['trace_read_clock_issue'] == 'snapshot_order_conflict'
+                            for r in report['trace_read_timing']['trace_timed_reads']))
+        self.assertEqual(claims(timed_callers(pages)), ['unresolved', 'unresolved'])
+
+    def test_queue_graph_handoff(self):
+        all_pages = queue_samples()
+        for drained, offset, removal, choice in ((False, 0, 131, 100), (True, 180, 331, 310)):
+            pages = all_pages[3:] if drained else all_pages[:3]
+            report = compare_callers(pages, sampled_callers(pages, drained))
+            self.assertEqual(report['schema'], 'kn.pending_io_trace.v8')
+            bindings = report['trace_caller_bindings']
+            pairs = [(r['trace_caller_admission_sequence'], r['trace_caller_pending_sequence']) for r in bindings]
+            self.assertEqual(pairs, [(25, 28), (30, 33)] if drained else [(1, 4), (6, 9)])
+            graph = GRAPH['build'](report)
+            self.assertEqual((graph['status'], graph['schema']), ('evaluated', 'kn.pending_io_graph.v2'))
+            path = graph['trace_queue_path']
+            self.assertEqual(path['trace_queue_span'], [80 + offset, removal])
+            self.assertEqual(path['trace_queue_ticks'], [removal - 80 - offset] * 2)
+            self.assertEqual(path['trace_fifo_qpc'], [80 + offset, choice])
+            self.assertEqual(path['trace_choice_to_dequeue_qpc'], [choice, removal])
+            self.assertEqual(path['trace_queue_majority'], 'consistent')
+            self.assertEqual(path['trace_chain_qpc'], [268, 305] if drained else [88, 89])
+            for read, end in zip(graph['reads'], (41 + offset, removal)):
+                self.assertEqual(read['trace_queue_end_bounds'], [end, end])
+                queue, service = read['trace_queued_edge'], read['trace_service_edge']
+                for tick in (end - 1, end):
+                    active = GRAPH['build'](report, str(tick))['point']['active_edge_ids']
+                    self.assertEqual((queue in active, service in active), (tick < end, tick == end))
+            raw, code = GRAPH['render'](report, None, digest(GRAPH['encode'](graph).encode()))
+            self.assertEqual((code, json.loads(raw)['schema']), (0, 'kn.pending_io_graph_check.v2'))
+        pages = [change_event(p, 5, qpc=40) for p in all_pages[:3]]
+        tied = GRAPH['build'](compare_callers(pages, sampled_callers(pages)))
+        self.assertIsNone(tied['reads'][0]['trace_queued_edge'])
+        self.assertEqual(tied['reads'][0]['trace_queue']['trace_queue_residence_ticks'], 0)
+
     def test_lower_wait_publications(self):
         pages = wait_samples()
         self.assertEqual([HEAD.unpack_from(p)[8] for p in pages], [4, 8, 22, 26, 30, 44])
@@ -455,19 +624,12 @@ class Trace(unittest.TestCase):
     def test_wait_publication_cannot_be_split_by_a_capture(self):
         final = wait_samples()[2]
         for cut in (8, 9, 10, 11, 12, 15, 16, 17, 18):
-            earlier = bytearray()
-            for cursor in range(0, cut, 8):
-                offset = cursor // 8 * 648
-                header = list(HEAD.unpack_from(final, offset))
-                count = min(cut - cursor, 8)
-                header[3], header[8] = count, cut
-                earlier += HEAD.pack(*header)
-                earlier += final[offset + 72:offset + 72 * (1 + count)] + bytes(72 * (8 - count))
+            earlier = snapshot_prefix(final, cut)
             if cut in (8, 12, 15, 18):
-                self.assertEqual(history(bytes(earlier), final)['through_sequence'], 22)
+                self.assertEqual(history(earlier, final)['through_sequence'], 22)
             else:
                 with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, 'cuts through'):
-                    history(bytes(earlier), final)
+                    history(earlier, final)
         # Page breaks are fine. A later high-water mark inside another
         # publication is impossible even if it falls beyond this file's cut.
         first = bytearray(final[:2 * 648])

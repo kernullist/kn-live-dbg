@@ -16,7 +16,7 @@ namespace
     {
         KnIoTrace::U64 Request;
         ULONG Major, ReadLength;
-        bool WaitDetails;
+        ULONG ReadTraceVersion;
     };
     struct Operation
     {
@@ -400,6 +400,12 @@ namespace
                 PFLT_CALLBACK_DATA data = operation->Data;
                 --g_Status.QueueDepth;
                 ++g_Status.ActiveWorkers;
+                // Same lock as PrePending and snapshot publication. Do not keep
+                // the client or ring alive for the worker's subsequent wait.
+                const bool observe = !post && operation->Trace.ReadTraceVersion >= KnIoTrace::WaitVersion &&
+                    operation->InstanceState->Lower;
+                if (observe && operation->Trace.ReadTraceVersion == KnIoTrace::QueueVersion)
+                    RecordLocked(operation, KnIoTrace::PreDequeued);
                 KeReleaseSpinLock(&g_Lock, irql);
                 TestGate(operation, data, post ? KNDBG_PENDING_GATE_POST : KNDBG_PENDING_GATE_PRE);
                 LARGE_INTEGER timeout;
@@ -411,7 +417,6 @@ namespace
                 bool cancelObserved = false;
                 // Only scalar, immutable metadata crosses the wait. The owner
                 // can disconnect and free the ring while this worker runs.
-                const bool observe = !post && operation->Trace.WaitDetails && operation->InstanceState->Lower;
                 const auto entered = observe ? KeQueryPerformanceCounter(nullptr).QuadPart : 0;
                 const NTSTATUS waited = post
                     ? KeWaitForSingleObject(&operation->Resume, Executive, KernelMode, FALSE, &timeout)
@@ -506,7 +511,8 @@ namespace
             __try { RtlCopyMemory(&request, context, sizeof(request)); }
             __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
             if (request.Magic != KnIoTrace::Magic ||
-                (request.Version != KnIoTrace::Version && request.Version != KnIoTrace::WaitVersion) ||
+                (request.Version != KnIoTrace::Version && request.Version != KnIoTrace::WaitVersion &&
+                 request.Version != KnIoTrace::QueueVersion) ||
                 request.Size != sizeof(request) || request.Reserved != 0) return STATUS_INVALID_PARAMETER;
             UUID capture = {};
             const NTSTATUS uuidStatus = ExUuidCreate(&capture);
@@ -527,7 +533,7 @@ namespace
             }
             static_assert(sizeof(capture) == sizeof(trace->Capture), "capture epoch size");
             RtlCopyMemory(&trace->Capture, &capture, sizeof(capture));
-            trace->WaitDetails = request.Version == KnIoTrace::WaitVersion;
+            trace->SelectedVersion = request.Version;
             trace->Frequency = static_cast<ULONGLONG>(frequency.QuadPart);
             traceOwner = PsGetCurrentProcess();
             ObReferenceObject(traceOwner);
@@ -1016,7 +1022,7 @@ FLT_PREOP_CALLBACK_STATUS FLTAPI PendingIoPreOperation(PFLT_CALLBACK_DATA data,
             if (client != nullptr && client->Trace != nullptr)
             {
                 trace.Request = client->Trace->BeginRequest();
-                trace.WaitDetails = read && trace.Request != 0 && client->Trace->WaitDetails;
+                if (read && trace.Request != 0) trace.ReadTraceVersion = client->Trace->WireVersion();
             }
             gate = g_Gate; gateMilliseconds = g_GateMilliseconds;
             // Hold only the first worker. The remaining READs can accumulate
@@ -1064,7 +1070,7 @@ FLT_PREOP_CALLBACK_STATUS FLTAPI PendingIoPreOperation(PFLT_CALLBACK_DATA data,
                     delay = upper->DelayMilliseconds; owner = upper->Owner;
                     generation = upper->Generation;
                     trace.Request = upper->Trace.Request;
-                    trace.WaitDetails = upper->Trace.WaitDetails;
+                    trace.ReadTraceVersion = upper->Trace.ReadTraceVersion;
                     gate = upper->Gate; gateMilliseconds = upper->GateMilliseconds;
                     break;
                 }

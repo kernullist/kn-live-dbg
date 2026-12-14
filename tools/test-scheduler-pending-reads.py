@@ -143,6 +143,43 @@ class PendingReads(unittest.TestCase):
             self.assertEqual((code, sha(body.encode())), (0, batch["graph_sha256"]))
             self.assertEqual(json.loads(body), batch["graph"])
 
+    def test_queue_graphs_use_observed_removal_and_common_offset(self):
+        self.pages = FIXTURE["queue_samples"]()
+        self.setUp()
+        graphs = self.queues()
+        self.assertEqual(graphs["status"], "evaluated")
+        self.assertEqual(graphs["offset_ticks"], ["-1000", "-999"])
+        first, drained = graphs["batches"]
+        for b in (first, drained):
+            self.assertEqual(b["graph"]["schema"], "kn.pending_io_graph.v2")
+            self.assertEqual(b["trace_queue_waiting_ticks"], ["26", "26"])
+            self.assertEqual(b["trace_queue_joint_ticks"], ["16", "16"])
+        self.assertEqual(first["trace_queue_ready_ticks"], ["15", "16"])
+        self.assertEqual(first["trace_queue_off_cpu_ticks"], ["41", "42"])
+        self.assertEqual(first["trace_chain_waiting_ticks"], ["0", "0"])
+        self.assertEqual(drained["trace_queue_ready_ticks"], ["33", "33"])
+        self.assertEqual(drained["trace_queue_off_cpu_ticks"], ["59", "59"])
+        self.assertEqual(drained["trace_chain_waiting_ticks"], ["16", "16"])
+        self.views[0]["lifetimes"]["boundaries"][0]["command_utf16le_sha256"] = "b" * 64
+        unresolved = self.queues()
+        self.assertIsNone(unresolved["offset_ticks"])
+        for original, local in zip(graphs["batches"], unresolved["batches"]):
+            self.assertEqual(local["graph"], original["graph"])
+            self.assertIsNone(local["trace_queue_waiting_ticks"])
+
+    def test_observed_queue_end_changes_only_affected_intervals(self):
+        self.pages = FIXTURE["queue_samples"]()
+        self.setUp()
+        for n, end in enumerate((130, 131, 132, 133)):
+            self.pages[2:] = [FIXTURE["change_event"](page, 17, qpc=end) for page in self.pages[2:]]
+            for i, record in enumerate(self.records):
+                record["trace_caller_pages"] = list(map(sha, self.pages[3 * i:3 * i + 3]))
+            first, drained = self.queues()["batches"]
+            self.assertEqual(first["trace_queue_ready_ticks"], [str(14 + n), str(15 + n)])
+            self.assertEqual(first["trace_queue_off_cpu_ticks"], [str(40 + n), str(41 + n)])
+            self.assertEqual(first["trace_queue_waiting_ticks"], ["26", "26"])
+            self.assertEqual(drained["trace_queue_off_cpu_ticks"], ["59", "59"])
+
     def test_queue_unavailable_and_partial_are_distinct_from_zero(self):
         legacy = self.queues()
         self.assertEqual(legacy["gaps"], ["lower_wait_not_recorded"])

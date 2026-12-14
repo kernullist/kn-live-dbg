@@ -32,9 +32,10 @@ namespace
         e.Request = request;
         e.Topology = 7;
         e.Instance = layer == Upper ? 5 : 6;
-        e.Qpc = ring.WaitDetails && ring.Last
+        e.Qpc = ring.WireVersion() >= WaitVersion && ring.Last
             ? (ring.Events[(ring.Last - 1) % Capacity].Qpc / 10 + 1) * 10
             : (ring.Last + 1) * 10;
+        if (kind == PreDequeued) e.Qpc = ring.Events[(ring.Last - 1) % Capacity].Qpc + 1;
         e.Kind = kind;
         e.Major = 3;
         e.Layer = layer;
@@ -87,12 +88,18 @@ namespace
         q = Discovery();
         q.Version = 2;
         Check(!ring.Read(q, p), "version");
-        ring.WaitDetails = true;
+        ring.SelectedVersion = WaitVersion;
         Check(ring.Read(q, p) && p.Version == WaitVersion, "wait version");
         Check(!ring.Read(Discovery(), p), "cannot downgrade a wait connection");
-        q.Version = 3;
-        Check(!ring.Read(q, p), "unknown wait version");
-        ring.WaitDetails = false;
+        q.Version = QueueVersion;
+        Check(!ring.Read(q, p), "cannot upgrade a wait connection");
+        ring.SelectedVersion = QueueVersion;
+        Check(ring.Read(q, p) && p.Version == QueueVersion, "queue version");
+        q.Version = WaitVersion;
+        Check(!ring.Read(q, p) && !ring.Read(Discovery(), p), "cannot downgrade a queue connection");
+        q.Version = QueueVersion + 1;
+        Check(!ring.Read(q, p), "unknown queue version");
+        ring.SelectedVersion = Version;
         q = Discovery();
         q.Size -= 1;
         Check(!ring.Read(q, p), "query size");
@@ -156,10 +163,12 @@ namespace
 
     void WaitSamples(Ring& ring, U64 request, bool cancel)
     {
-        const auto previous = ring.Events[(ring.Last - 1) % Capacity].Qpc;
-        // The first worker can be waiting before the other admission.
-        // A later worker can find Resume already set.
-        const U64 start = request == 1 ? 50 : request == 3 ? 225 : previous + 1;
+        const auto previous = ring.Events[(ring.Last - 1) % Capacity].Qpc / 10 * 10;
+        // Exercise both sides of the second admission. The v3 samples
+        // also leave an interval from dequeue to entering WaitPre.
+        const U64 start = ring.WireVersion() == QueueVersion
+            ? (request == 1 ? 85 : request == 3 ? 265 : previous + 3)
+            : (request == 1 ? 50 : request == 3 ? 225 : previous + 1);
         const U64 end = cancel ? previous - 1 : previous + 5;
         RecordPreWait(start, end, cancel ? 0xC0000120u : 0u, cancel ? 0u : 1u,
             cancel, false, false, false, [&](Kind kind, U32 flags, U32 status, U64 sample)
@@ -180,15 +189,16 @@ namespace
             });
     }
 
-    void EmitCallerCaptures(bool waits)
+    void EmitCallerCaptures(U32 version)
     {
         Ring ring = {};
-        ring.WaitDetails = waits;
+        ring.SelectedVersion = version;
         ring.Capture = {{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}};
         ring.Frequency = 10000000;
         for (bool drain : {false, true})
         {
             const auto first = HoldRead(ring);
+            if (version == QueueVersion) Mark(ring, first, Lower, PreDequeued);
             WritePages(ring);
             const auto second = HoldRead(ring);
             WritePages(ring);
@@ -204,7 +214,8 @@ namespace
             {
                 const bool cancel = !drain && request == first;
                 if (cancel) Mark(ring, request, Lower, CancelObserved);
-                if (waits) WaitSamples(ring, request, cancel);
+                if (version == QueueVersion && request == second) Mark(ring, second, Lower, PreDequeued);
+                if (version >= WaitVersion) WaitSamples(ring, request, cancel);
                 if (cancel)
                 {
                     Mark(ring, request, Lower, PreCompleteSelected, 0xC0000120);
@@ -275,8 +286,9 @@ int main(int argc, char** argv)
     const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
     const bool callers = argc == 2 && std::strcmp(argv[1], "--callers") == 0;
     const bool waits = argc == 2 && std::strcmp(argv[1], "--waits") == 0;
-    Check(argc == 1 || history || callers || waits, "expected no arguments, --history, --callers or --waits");
-    if (callers || waits) EmitCallerCaptures(waits);
+    const bool queue = argc == 2 && std::strcmp(argv[1], "--queue") == 0;
+    Check(argc == 1 || history || callers || waits || queue, "expected no arguments, --history, --callers, --waits or --queue");
+    if (callers || waits || queue) EmitCallerCaptures(queue ? QueueVersion : waits ? WaitVersion : Version);
     else EmitCapture(history);
     return std::fflush(stdout) == 0 ? 0 : 1;
 }

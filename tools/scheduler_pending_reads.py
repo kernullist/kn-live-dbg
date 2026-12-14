@@ -214,9 +214,9 @@ def counts(result):
 
 
 def queue_intervals(graph, matched, offsets):
-    """Translate each scheduler interval as a unit and bound the unknown dequeue separately."""
+    """Use the observed queue interval on wire v3 and bound an unobserved dequeue on older wires."""
     path = graph["trace_queue_path"]
-    known = path["trace_fifo_qpc"]
+    known = path.get("trace_queue_span", path["trace_fifo_qpc"])
     possible = [known[0], graph["reads"][1]["trace_queue_end_bounds"][1]]
     episodes = [r["episode"] for r in matched["reads"]] if matched else [None, None]
     first, second = episodes

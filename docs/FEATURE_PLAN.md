@@ -165,8 +165,10 @@ links issuer generations, request generations, filter instances, the
 single-worker queue and observed wait conditions. It bounds the delay
 behind the earlier READ and tests whether queue time accounts for most
 of the second lower hold. [Controls](VALIDATION.md#paired-read-queue-graphs)
-include partial scheduler matches. Direct dequeue timestamps and a
-same-run live driver and scheduler capture remain open.
+include partial scheduler matches. The optional `--queue-timing` mode
+records lower READ removal and separates queue residence from time
+before the worker enters its wait. Validation with the live driver
+and scheduler recording from one run remains open.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
