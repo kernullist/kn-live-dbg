@@ -8,6 +8,7 @@ import stat
 import sys
 import uuid
 
+import store_irp_replay as irp
 from etl_reader_process import file_hash
 from owned_module_benchmark import check, sha
 from saved_etl_comparison import digest, local_path
@@ -110,7 +111,9 @@ def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
                   reply["head_sha256"] == entry["head_sha256"], "installed_index_changed")
     restore = Restore(reader, files, root, policy)
     restore.owners.update((name, set(owners)) for name, (_, owners, _) in members.items() if owners)
-    selection = restore.selection(args.replay, members)
+    mode = getattr(args, "irp_coverage", None)
+    names = irp.paths(mode, args.replay, members, bound=not getattr(args, "verify_installed", None))
+    selection = restore.selection(names, members, mode)
     check(physical(reader, files, root, policy, planned=expected_tree is not None) == tree, "snapshot_changed")
     check(verified_protection(reader.query("privacy", root, "/audit")) == policy, "installed_privacy_changed")
     view = dict(debugger_sha256=args.debugger_sha256, installed_efs=policy["efs_required"],
@@ -126,6 +129,8 @@ def inspect(reader, files, root, args, *, staging=False, expected_tree=None):
     if budget:
         domain = "kn.store_install.v3"
         view.update(budget.report(view["recovered_retention"]))
+    if mode:
+        domain = "kn.store_install.v4"
     fingerprint = sha(compact([domain, policy["root_identity"], sorted(tree[0].items()), view]))
     return dict(installed_snapshot_sha256=fingerprint, **view)
 
@@ -194,12 +199,14 @@ def install(reader, files, stack, args):
 
     if planning or continuing:
         job = CopyPlan(checkpoint, roots, policies, initial, efs, observations)
+    args = copy(args)
+    mode = getattr(args, "irp_coverage", None)
     if continuing:
         record = job.open(args.copy_plan_sha256, prepared=recovering)
         stage_id = record["install_stage_id"]
-        args = copy(args)
-        args.replay = record["prepared_replay_paths"]
+        args.replay = irp.paths(mode, record["prepared_replay_paths"], members, bound=True)
     else:
+        args.replay = irp.paths(mode, args.replay, members)
         if planning:
             check(not present(job.path), "copy_plan_exists")
             check(all(name in members and Path(name).suffix in REPLAYS for name in args.replay),

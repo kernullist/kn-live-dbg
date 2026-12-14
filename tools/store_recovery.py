@@ -1,6 +1,7 @@
 """Shared offline validation and reconstruction of stopped Windows evidence stores."""
 from collections import Counter, defaultdict
 from contextlib import ExitStack
+from copy import copy
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import time
 
 import direct_image_replay as direct
+import store_irp_replay as irp
 import store_source_replay as acquisition
 from etl_reader_process import WindowsFiles, file_hash
 from owned_module_benchmark import check, encoded, sha
@@ -26,7 +28,7 @@ MAX_SEGMENTS = 8192
 MAX_REFERENCES = 262144
 INDEX_KEYS = ("session_sha256", "head_sha256", "committed_segments", "member_references", "unique_paths",
               "logical_bytes", "unique_content_bytes")
-REPLAYS = {".knirp": ("replay-irp", "kn.irp_replay.v1"),
+REPLAYS = {".knirp": ("replay-irp", irp.REPLAY),
            ".kncapture": ("replay-image", direct.REPLAY),
            ".knsource": ("replay-image-source", acquisition.REPLAY),
            ".knslice": ("replay-image", "kn.image_slice_replay.v1"),
@@ -373,11 +375,13 @@ class Restore:
               report["execution_observed"] is False, "selected_replay_failed")
         return report, sha(result.stdout)
 
-    def selection(self, names, members):
-        rows = [self.replay(name, members) for name in names]
-        return dict(recovered_replays=rows, **acquisition.coverage(rows, members))
+    def selection(self, names, members, irp_mode=None):
+        irp.paths(irp_mode, names, members, bound=True)
+        rows = [self.replay(name, members, irp_mode) for name in names]
+        return dict(recovered_replays=rows, **acquisition.coverage(rows, members),
+                    **irp.coverage(irp_mode, rows, members))
 
-    def replay(self, name, members):
+    def replay(self, name, members, irp_mode=None):
         check(name in members and Path(name).suffix in REPLAYS, "unsupported_replay_selection")
         command, schema = REPLAYS[Path(name).suffix]
         member = members[name][0]
@@ -387,6 +391,8 @@ class Restore:
                 return acquisition.replay(self, stack, source, name, members, command)
             if schema == direct.REPLAY:
                 inputs = self.direct_inputs(stack, source, member, members)
+            elif schema == irp.REPLAY and irp_mode:
+                inputs = irp.inputs(self, stack, source, name, members)
             else:
                 check(file_hash(source) == member["sha256"], "replay_member_changed")
             report, replay_sha256 = self.run_replay(command, schema, name)
@@ -398,6 +404,8 @@ class Restore:
                 check(report["summary_matched"] is True and report["reference_status"] == "verified",
                       "irp_reference_not_reproduced")
                 record.update(qualified_observation_reproduced=report["qualified_observation_reproduced"])
+                if irp_mode:
+                    record.update(irp.observation(self, name, report, member, *inputs))
             elif schema == direct.REPLAY:
                 record.update(self.direct_record(report, name, *inputs))
             else:
@@ -465,7 +473,7 @@ def reconstruct(reader, files, args, roots, initial, planned, destination, works
     audit = verified_protection(reader.query("privacy", workspace, "/audit"))
     check(audit["audit_complete"] is True and audit["efs_required"] == protection["efs_required"],
           "private_copy_not_verified")
-    selection = restore.selection(args.replay, members)
+    selection = restore.selection(args.replay, members, getattr(args, "irp_coverage", None))
     if args.replay or reader.retention_files:
         check(restore.verify(journals, members, args.page_size) == restored, "restored_store_changed")
     if observations is not None:
@@ -491,6 +499,8 @@ def recover(args):
         check_sources(reader, roots, protection["efs_required"])
         initial = reader.paths(roots)
         planned = plan(reader, roots, initial, args.page_size)
+        args = copy(args)
+        args.replay = irp.paths(getattr(args, "irp_coverage", None), args.replay, planned[1])
         with replay_directory(workspace, ".knstore-recovery-") as temporary:
             with files.hold(temporary, directory=True):
                 result = reconstruct(reader, files, args, roots, initial, planned, temporary, workspace, protection)
@@ -512,6 +522,8 @@ def cli(parser, argv, schema, operation):
     parser.add_argument("--debugger-sha256", required=True, help="independent SHA-256 of the executable")
     parser.add_argument("--replay", action="append", default=[],
                         help="exact inventory path to a .knirp, .knsource, .kncapture, .knsweep or .knslice")
+    parser.add_argument("--irp-coverage", choices=("selected", "all"),
+                        help="count selected IRP paths or append all remaining IRPs in sorted order (128 total replays)")
     parser.add_argument("--page-size", type=int, default=4096, help="artifact rows per native query, 1 to 4096")
     parser.add_argument("--retention", action="store_true",
                         help="bind source and recovered collection write times, priorities and protected bytes")

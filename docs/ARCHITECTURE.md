@@ -1068,6 +1068,31 @@ one of these times after preparation stops publication or verification.
 The checks assume stopped stores and the usual filesystem clock semantics.
 There is no independent proof of when a collector observed an event.
 
+## IRP observations after recovery
+
+[Optional IRP coverage](COMMAND_REFERENCE.md#count-irp-observations-after-recovery)
+starts with the checked union of physical paths. Explicit selections
+retain their order. The full selection appends remaining IRP paths in
+ordinal order before the plan or first copy. The v4 plan and checkpoint
+bind both the choice and resolved list. Earlier formats still apply
+when coverage is omitted. The installed digest also covers the results
+and the scope of the denominator.
+
+The [replay helper](../tools/store_irp_replay.py) holds each selected
+capture and its exact reference while the pinned reader replays it.
+The file digest identifies the outer object, which may be a publication.
+The inner digest identifies the original capture and can match a bare
+file at another path. The recorded claim and current evaluation retain
+separate digests. Journal membership is checked separately for each file.
+
+Per-path counts include repeated copies. Capture totals count the same
+original once and retain cancelled scans, incomplete enumeration and
+observations that failed qualification. Each retained request has an
+unknown outcome. Reuse of an address or a matching content hash supplies
+no request lifetime or completion event. These
+[offline checks](VALIDATION.md#irp-observations-after-recovery) apply
+only to selected originals in this restored store.
+
 ## Journal recovery allowances
 
 The [recovery budget](../tools/store_budget.py) checks the

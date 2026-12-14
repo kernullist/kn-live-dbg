@@ -386,7 +386,20 @@ STORE_RECOVERY_FIELDS = ("recovered_collection_id", "recovered_from_stores", "re
                          "retention_classes", "retention_failure_ledgers", "retention_priority",
                          "retention_paths", "retention_named_bytes", "closure_last_write_filetime",
                          "recovery_max_routine_bytes", "recovery_budget_stores", "recovery_store_retention_sha256",
-                         "recovery_routine_bytes", "recovery_pool_routine_bytes", "recovery_budget_verified")
+                         "recovery_routine_bytes", "recovery_pool_routine_bytes", "recovery_budget_verified",
+                         "prepared_irp_coverage", "recovered_irp_capture_sha256",
+                         "recovered_irp_recorded_sha256", "recovered_irp_current_sha256",
+                         "recovered_irp_reference_bytes", "recovered_irp_enumeration_complete",
+                         "recovered_irp_scan_cancelled", "recovered_irp_readset_complete",
+                         "recovered_irp_unstable", "recovered_irp_inspected", "recovered_irp_unknown_outcomes",
+                         "recovered_irp_claims_emitted", "recovered_irp_claims_omitted",
+                         "recovered_irp_qualified", "recovered_irp_unqualified", "recovered_irp_incomplete",
+                         "recovered_irp_incomplete_reads", "recovered_irp_cancelled_scans",
+                         "recovered_irp_qualified_requests", "recovered_irp_coverage", "recovered_irp_mode",
+                         "recovered_irp_paths", "recovered_irp_selected", "recovered_irp_unselected",
+                         "recovered_irp_distinct", "recovered_irp_distinct_files", "recovered_irp_unattributed",
+                         "recovered_irp_recorded", "recovered_irp_references", "recovered_irp_path_totals",
+                         "recovered_irp_capture_totals")
 CASE_PACK_FIELDS = ("case_pack_reader_sha256", "case_pack_efs", "case_pack_sources", "case_pack_state",
                     "case_pack_sha256", "case_pack_reused_bytes", "case_pack_objects", "case_pack_object_bytes",
                     "case_pack_members", "case_pack_named_bytes", "case_pack_verified_snapshot_sha256",
@@ -438,6 +451,7 @@ STORE_REPORT_MARKERS = ("kn.case_inventory_restore_plan.v1", "kn.case_inventory_
                         "kn.evidence_store_recovery.v1", "kn.evidence_store_install.v1", "kn.evidence_store_checkpoint.v1",
                         "kn.evidence_store_copy_plan.v1", "kn.evidence_store_checkpoint.v2", "kn.evidence_store_copy_plan.v2",
                         "kn.evidence_store_checkpoint.v3", "kn.evidence_store_copy_plan.v3",
+                        "kn.evidence_store_checkpoint.v4", "kn.evidence_store_copy_plan.v4",
                         "knp1.", "knh1.", "kng1.", "knx1.", "kni1.",
                         "kncs1.", "kncr1.", "knfs1.", "knfr1.")
 STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_scan\.v1"'
@@ -446,7 +460,7 @@ STORE_REPORT_RECORD = re.compile(r'"schema"\s*:\s*"kn\.store_(?:catalog|file)_sc
                                  r'|"schema"\s*:\s*"kn\.evidence_inventory_(?:work|window|verification|closure|build(?:_resume)?)\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_(?:gc|retirement)_result\.v1"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement_impact\.v1"(?=\s*(?:[,}]|$))|\bkni1\.[0-9]{1,5}\.[0-9a-f]{32,64}'
-                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:checkpoint|copy_plan)\.v[23]"(?=\s*(?:[,}]|$))'
+                                 r'|"schema"\s*:\s*"kn\.evidence_store_(?:checkpoint|copy_plan)\.v[234]"(?=\s*(?:[,}]|$))'
                                  r'|"schema"\s*:\s*"kn\.evidence_store_(?:comparison|gaps|chains|paths|recovery|install|checkpoint|copy_plan)\.v1"(?=\s*(?:[,}]|$))|\bkn[xghp]1\.[0-9]{1,6}\.[0-9a-f]{32,64}'
                                  r'|"schema"\s*:\s*"kn\.evidence_retirement(?:_policy)?\.v3"|"policy"\s*:\s*"kn\.retire_pooled_routine_excess\.v1"'
                                  r'|"schema"\s*:\s*"kn\.evidence_gc_policy\.v3"|"policy"\s*:\s*"kn\.gc_preserve_peer_inputs\.v1"'

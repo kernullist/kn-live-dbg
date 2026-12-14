@@ -7667,6 +7667,35 @@ These trials cover observed process exits on a local filesystem. They
 do not establish recovery after storage damage, a power cut or every
 interruption inside native index publication.
 
+## IRP observations after recovery
+
+On 2026-12-14 KST the [Windows recovery trial](../tools/test-store-irp-recovery.py)
+compared each [selected replay](COMMAND_REFERENCE.md#count-irp-observations-after-recovery)
+with an earlier native CLI reading the original fixtures. A second
+[claim check](../tools/irp_claim_oracle.py) used the raw request and
+stack lists. The trial hashed original bytes before counting paths and
+unwrapped captures. The 23 paths included two copies of a publication
+and a bare copy of the same capture. They represented 22 files by
+content and 21 distinct captures. Ten requests across those captures
+had unknown outcomes. Incomplete enumeration, unstable observations and
+cancelled scans remained visible.
+
+* A closed journal named a publication. Only the second store had its
+  reference. After recovery the reference still had no journal owner.
+  A loose file with a valid file digest and an inconsistent original
+  summary counted as unselected in a limited replay. Selecting it or
+  requesting all IRPs failed without returning partial totals.
+* More than 128 automatic replays were refused before staging. A separate
+  EFS restore with a routine-byte allowance inspected a 257-byte prefix
+  and recovered a lost reply after process exit 84. Neither the plan
+  nor the partial result claimed any replay totals. Changing the mode
+  failed even with the same paths. Reordering the paths failed snapshot
+  verification. The pinned retry worked after both source stores moved.
+
+These tests used stopped synthetic inputs and local Windows storage.
+They establish no request lifetime, terminal event, collector authenticity,
+global enumeration or power-loss guarantee.
+
 ## Journal recovery allowances
 
 On 2026-12-14 KST, the [Windows recovery test](../tools/test-store-recovery-budget.py)

@@ -367,6 +367,12 @@ cover shared journals and changes to file times. A [recovery allowance](COMMAND_
 can block publication based on the verified union and up to three
 explicitly retained stores. [Recovery tests](VALIDATION.md#journal-recovery-allowances)
 cover repeated observations that emerge only after merging.
+[IRP replay coverage](COMMAND_REFERENCE.md#count-irp-observations-after-recovery)
+reports selected paths and distinct original captures. The
+[recovery checks](VALIDATION.md#irp-observations-after-recovery)
+retain unqualified observations and unknown outcomes. Linking these
+snapshots to independently observed completion events remains open.
+
 Recovery of other formats,
 automatic coverage of other stores, power-loss testing and automated
 policy for other priority classes remain open.

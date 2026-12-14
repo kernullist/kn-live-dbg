@@ -2347,6 +2347,70 @@ does not prove event time, authorize deletion or shorten a minimum age.
 See [retention checks](ARCHITECTURE.md#retention-during-store-recovery)
 and [Windows trials](VALIDATION.md#retention-during-store-recovery).
 
+### Count IRP observations after recovery
+
+On current main, [rehearsal](#rehearse-recovery-across-stores) and
+[installation](#install-and-verify-a-recovered-store) can report how many
+typed IRP originals were replayed. Stop all writers and cleanup jobs.
+Use the reader, source directories and separate private workspace from
+the rehearsal procedure. Set `$packet` to an exact `.knirp` path from
+the artifact table. Keep the JSON replies private.
+
+```powershell
+$reader = @('--debugger', $exe, '--debugger-sha256', $pin)
+$stores = @('--store', $root, '--store', $other)
+python -B tools/rehearse-store-recovery.py @reader @stores --private-workspace $private --irp-coverage selected --replay $packet
+python -B tools/rehearse-store-recovery.py @reader @stores --private-workspace $private --irp-coverage all
+```
+
+With `selected`, supply at least one IRP path. With `all`, any explicit
+`--replay` paths run first, then all remaining IRP paths in ordinal name
+order. At least one IRP must exist. The combined limit is 128 paths
+including any image selections. No automatic truncation occurs. If
+the limit is exceeded, use separate selections and retain their lists.
+Shared originals can recur across selections.
+
+For a new destination, set `$new` to an unused directory under an
+existing parent outside the inputs and private workspace. Use EFS.
+Save `installed_snapshot_sha256` from a successful installation as
+`$snapshot` before running the verification command.
+
+```powershell
+python -B tools/restore-evidence-store.py @reader @stores --install-to $new --irp-coverage all
+python -B tools/restore-evidence-store.py @reader --verify-installed $new --snapshot-sha256 $snapshot --irp-coverage all
+```
+
+Read `recovered_irp_coverage` alongside `recovered_replays`.
+
+* `recovered_irp_paths` counts every IRP path in the union, including
+  loose files. `recovered_irp_selected` plus `recovered_irp_unselected`
+  equals that count. `recovered_irp_distinct_files` counts unique file
+  contents among the selections. `recovered_irp_distinct` counts unique
+  captures after opening any claim publications.
+* `recovered_irp_path_totals` counts observations per selected path.
+  `recovered_irp_capture_totals` counts each original capture once.
+  Both retain unqualified records, incomplete enumeration, cancelled
+  scans, unstable observations and omitted current claims. A cancelled
+  scan leaves the request outcome open. Even a qualified request adds
+  to `recovered_irp_unknown_outcomes`. Repeated packet addresses across
+  different captures may refer to different requests.
+* Per-path results identify original and current reports separately.
+  An unrecorded original claim stays unrecorded. The lists of capture
+  and reference owners can differ. A successful replay requires the
+  verified reference even when another store supplied it.
+
+For a [copy plan](#restart-an-evidence-store-copy), specify the mode
+on the plan and repeat it on inspection, preparation, lost-reply
+recovery and resume. Supply explicit paths only at planning. The v4
+records bind the mode and resolved order. Partial copies have no IRP
+totals. For independent snapshot verification, repeat the mode and any
+explicit paths in their original order. Omitting the option preserves
+the earlier replay and record formats. A failed selected replay gives
+no coverage results. A private staging directory may remain.
+
+See [IRP recovery checks](VALIDATION.md#irp-observations-after-recovery)
+for the tested scope.
+
 ### Limit routine bytes in a recovered store
 
 On current main, use `--max-routine-bytes` to limit repeated observations

@@ -567,9 +567,21 @@ class PublicContentTests(unittest.TestCase):
                   "retention_classes", "retention_failure_ledgers", "retention_priority",
                   "retention_paths", "retention_named_bytes", "closure_last_write_filetime",
                   "recovery_max_routine_bytes", "recovery_budget_stores", "recovery_store_retention_sha256",
-                  "recovery_routine_bytes", "recovery_pool_routine_bytes", "recovery_budget_verified")
+                  "recovery_routine_bytes", "recovery_pool_routine_bytes", "recovery_budget_verified",
+                  "prepared_irp_coverage", "recovered_irp_capture_sha256", "recovered_irp_recorded_sha256",
+                  "recovered_irp_current_sha256", "recovered_irp_reference_bytes",
+                  "recovered_irp_enumeration_complete", "recovered_irp_scan_cancelled",
+                  "recovered_irp_readset_complete", "recovered_irp_unstable", "recovered_irp_inspected",
+                  "recovered_irp_unknown_outcomes", "recovered_irp_claims_emitted",
+                  "recovered_irp_claims_omitted", "recovered_irp_qualified", "recovered_irp_unqualified",
+                  "recovered_irp_incomplete", "recovered_irp_incomplete_reads", "recovered_irp_cancelled_scans",
+                  "recovered_irp_qualified_requests", "recovered_irp_coverage", "recovered_irp_mode",
+                  "recovered_irp_paths", "recovered_irp_selected", "recovered_irp_unselected",
+                  "recovered_irp_distinct", "recovered_irp_distinct_files", "recovered_irp_unattributed",
+                  "recovered_irp_recorded", "recovered_irp_references", "recovered_irp_path_totals",
+                  "recovered_irp_capture_totals")
         fragments = [json.dumps(dict(schema=f"kn.evidence_store_{kind}.v{version}"))[:-1]
-                     for kind in ("copy_plan", "checkpoint") for version in (2, 3)]
+                     for kind in ("copy_plan", "checkpoint") for version in (2, 3, 4)]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
         for fragment in fragments:
             for encoding in ("utf-8", "utf-16-le", "utf-16-be"):

@@ -138,6 +138,7 @@ class Checkpoint:
         self.target = target_digest(files, destination)
         self.program = args.debugger_sha256
         self.retention = args.retention
+        self.irp_coverage = getattr(args, "irp_coverage", None)
         budget = getattr(args, "budget", None)
         self.allowance = budget.binding if budget else None
         self.limit = MAX_RETENTION_CHECKPOINT if self.retention else MAX_CHECKPOINT
@@ -165,6 +166,8 @@ class Checkpoint:
             record.update(schema="kn.evidence_store_checkpoint.v2", source_retention=checked_sources(origins))
         if self.allowance is not None:
             record.update(schema="kn.evidence_store_checkpoint.v3", **self.allowance)
+        if self.irp_coverage:
+            record.update(schema="kn.evidence_store_checkpoint.v4", prepared_irp_coverage=self.irp_coverage)
         return record
 
     def read(self, expected):

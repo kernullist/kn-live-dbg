@@ -39,6 +39,8 @@ class CopyPlan:
             record.update(schema="kn.evidence_store_copy_plan.v2", copy_retention_sha256=self.retention)
         if cp.allowance is not None:
             record.update(schema="kn.evidence_store_copy_plan.v3", **cp.allowance)
+        if cp.irp_coverage:
+            record.update(schema="kn.evidence_store_copy_plan.v4", prepared_irp_coverage=cp.irp_coverage)
         return record
 
     def open(self, expected, *, prepared=False):
