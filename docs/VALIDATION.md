@@ -10884,6 +10884,34 @@ comparison partial. The driver was never loaded in these checks.
 concurrent teardown, recording overhead and a same-run scheduler match
 still require a suitable test host.
 
+## Paired READ queue graphs
+
+On 2026-12-14, replay on Windows 11 x64 matched the six controlled
+snapshots to the two caller records. In the cancellation pair the
+second lower hold lasted 60 QPC ticks. Queue residence was between
+20 and 51 ticks. In the drain pair the range was 50 to 71 of 80 ticks.
+Only the latter established a strict majority. The [graph tests](../tools/test-pending-io-trace.py)
+checked all four edges of the common path, source byte offsets, caller
+pointers, reversed replies, ties, point queries and receipt hashes.
+Missing worker observations retained the local queue bounds.
+
+The [scheduler tests](../tools/test-scheduler-pending-reads.py) enumerated
+each possible integer clock offset and removal time for 450 controlled
+interval sets. A separate run varied the native timestamps 1,300 times
+and checked 448,444 combinations across 12,000 scheduling cases. In
+2,959 cases adding the separate Waiting and Ready maxima overstated
+the possible combined duration. In one four-tick control, either state
+could occupy all four ticks. The combined interval stayed at four.
+
+Real Windows pipe READs with synthetic filter events produced the
+same graph hashes in standalone and scheduler replay. An unrelated
+ETL yielded a partial comparison with no attributed scheduler times.
+The previous v19 and v20 reports matched byte for byte. The controlled
+episodes test the positive join. The checks did not load a driver,
+measure a live dequeue or identify a cause of wakeup. User-mode
+AddressSanitizer reported incomplete interception.
+[Replay commands](COMMAND_REFERENCE.md#inspect-the-read-queue).
+
 ## Pending read explanations on Windows
 
 On 2026-12-14, two Windows workers read from an owned local pipe.

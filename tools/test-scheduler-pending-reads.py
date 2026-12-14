@@ -115,6 +115,103 @@ class PendingReads(unittest.TestCase):
         self.assertEqual(b["held_waiting_ticks"], ["26", "26"])
         self.assertEqual(b["held_ready_ticks"], ["24", "25"])
 
+    def queues(self):
+        data = self.load()
+        return reads.queue_graphs(data, reads.measure(self.report, data))
+
+    def test_queue_graphs_reproduce_local_evidence(self):
+        self.pages = FIXTURE["wait_samples"]()
+        self.setUp()
+        graphs = self.queues()
+        self.assertEqual(graphs["status"], "evaluated")
+        self.assertEqual(reads.queue_counts(graphs), dict(trace_fifo_pairs=2, trace_queue_comparisons=2))
+        first, drained = graphs["batches"]
+        self.assertEqual(first["scheduler_records"], [[10, 12, 14], [11, 13, 15]])
+        self.assertEqual(first["trace_queue_waiting_ticks"], ["10", "26"])
+        self.assertEqual(first["trace_queue_ready_ticks"], ["0", "16"])
+        self.assertEqual(first["trace_queue_joint_ticks"], ["10", "16"])
+        self.assertEqual(first["trace_queue_off_cpu_ticks"], ["10", "42"])
+        self.assertEqual(first["trace_chain_waiting_ticks"], ["0", "0"])
+        self.assertEqual(drained["trace_queue_waiting_ticks"], ["26", "26"])
+        self.assertEqual(drained["trace_queue_ready_ticks"], ["14", "33"])
+        self.assertEqual(drained["trace_queue_joint_ticks"], ["16", "16"])
+        self.assertEqual(drained["trace_chain_waiting_ticks"], ["16", "16"])
+        for i, batch in enumerate(graphs["batches"]):
+            page_set = self.pages[3 * i:3 * i + 3]
+            local = FIXTURE["compare_callers"](page_set, self.records[i])
+            body, code = FIXTURE["GRAPH"]["render"](local, None, None)
+            self.assertEqual((code, sha(body.encode())), (0, batch["graph_sha256"]))
+            self.assertEqual(json.loads(body), batch["graph"])
+
+    def test_queue_unavailable_and_partial_are_distinct_from_zero(self):
+        legacy = self.queues()
+        self.assertEqual(legacy["gaps"], ["lower_wait_not_recorded"])
+        self.assertEqual(legacy["batches"][0]["trace_queue_joint_ticks"], ["10", "16"])
+        self.assertIsNone(legacy["batches"][0]["trace_chain_waiting_ticks"])
+        self.pages = FIXTURE["wait_samples"]()
+        self.setUp()
+        self.views[0]["episodes"][0]["switch_out"]["old_wait_reason"] = 4
+        one = self.queues()
+        self.assertEqual(one["gaps"], ["sample_reason_mismatch"])
+        self.assertEqual(reads.queue_counts(one)["trace_queue_comparisons"], 1)
+        first = one["batches"][0]
+        self.assertEqual(first["scheduler_records"], [None, [11, 13, 15]])
+        self.assertEqual(first["trace_queue_waiting_ticks"], ["10", "26"])
+        self.assertIsNone(first["trace_queue_joint_ticks"])
+        self.assertIsNone(first["trace_chain_waiting_ticks"])
+        self.views[0]["lifetimes"]["boundaries"][0]["command_utf16le_sha256"] = "b" * 64
+        lost = self.queues()
+        self.assertEqual(lost["status"], "partial")
+        self.assertIsNone(reads.queue_counts(lost)["trace_queue_comparisons"])
+        self.assertEqual(lost["batches"][0]["graph_sha256"], first["graph_sha256"])
+        for batch in lost["batches"]:
+            self.assertIsNone(batch["trace_queue_waiting_ticks"])
+            self.assertIsNone(batch["trace_queue_joint_ticks"])
+            self.assertIsNone(batch["trace_queue_off_cpu_ticks"])
+            self.assertEqual(batch["scheduler_records"], [None, None])
+
+    def test_queue_off_cpu_does_not_add_incompatible_maxima(self):
+        path = dict(trace_fifo_qpc=[2, 6], trace_chain_qpc=None)
+        graph = dict(trace_queue_path=path, reads=[{}, dict(trace_queue_end_bounds=[6, 6])])
+        second = dict(waiting_qpc=["0", "4"], ready_qpc=["4", "8"], scheduler_records=[1, 2, 3])
+        pair = dict(reads=[dict(episode=None), dict(episode=second)])
+        result = reads.queue_intervals(graph, pair, (-2, 2))
+        self.assertEqual(result["trace_queue_waiting_ticks"], ["0", "4"])
+        self.assertEqual(result["trace_queue_ready_ticks"], ["0", "4"])
+        self.assertEqual(result["trace_queue_off_cpu_ticks"], ["4", "4"])
+
+    def test_queue_intersections_with_unknown_dequeue_and_common_origin(self):
+        # Count explicit integer tick sets for every possible removal and
+        # translation. The production calculation only evaluates extrema.
+        rng = random.Random(301)
+        for _ in range(450):
+            a, b, c = sorted(rng.choices(range(0, 25), k=3))
+            x, y = sorted(rng.choices(range(a, b + 1), k=2))
+            lo, hi = sorted(rng.choices(range(-6, 7), k=2))
+            path = dict(trace_fifo_qpc=[a, b], trace_chain_qpc=[x, y])
+            graph = dict(trace_queue_path=path, reads=[{}, dict(trace_queue_end_bounds=[b, c])])
+            episodes, spans = [], []
+            for slot in (0, 1):
+                i, j, k = sorted(rng.sample(range(-5, 30), 3))
+                spans.append((i, j, k))
+                episodes.append(dict(episode=dict(waiting_qpc=[str(i), str(j)], ready_qpc=[str(j), str(k)],
+                                                  scheduler_records=[slot])))
+            actual = reads.queue_intervals(graph, dict(reads=episodes), (lo, hi))
+            values = []
+            for delta in range(lo, hi + 1):
+                (p, q, _), (s, t, u) = spans
+                first = set(range(p + delta, q + delta))
+                second = set(range(s + delta, t + delta))
+                ready = set(range(t + delta, u + delta))
+                for removed in range(b, c + 1):
+                    queued = set(range(a, removed))
+                    values.append((len(queued & second), len(queued & ready), len(queued & first & second),
+                                   len(set(range(x, y)) & first & second), len(queued & (second | ready))))
+            for field, sample in zip(("trace_queue_waiting_ticks", "trace_queue_ready_ticks",
+                                      "trace_queue_joint_ticks", "trace_chain_waiting_ticks",
+                                      "trace_queue_off_cpu_ticks"), zip(*values)):
+                self.assertEqual(actual[field], [str(min(sample)), str(max(sample))])
+
     def resumption(self):
         data = self.load()
         return resumption.measure(data, reads.measure(self.report, data))
@@ -453,6 +550,38 @@ class PendingReads(unittest.TestCase):
                 self.assertEqual(receipts[-1]["trace_return_splits"], 2)
                 for expected, code in ((sha(details.read_bytes()), 0), (sha(output.read_bytes()), 1)):
                     with patch.object(sys, "argv", extra + ["--check-report", expected]):
+                        self.assertEqual(main(), code)
+                    self.assertEqual(receipts[-1]["matched"], code == 0)
+                graph_file = base / "queue.json"
+                with patch.object(sys, "argv", args + ["--read-queue", "--output", str(graph_file)]):
+                    self.assertEqual(main(), 1)  # Legacy wire v1 does not sample the lower wait.
+                entry = json.loads(graph_file.read_bytes())
+                self.assertEqual(entry["schema"], "kn.scheduler_wait_overlap.v21")
+                self.assertEqual(entry["pending_read_graphs"]["gaps"], ["lower_wait_not_recorded"])
+                self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v21")
+                self.assertEqual(receipts[-1]["trace_fifo_pairs"], 2)
+                self.assertEqual(receipts[-1]["trace_queue_comparisons"], 2)
+                with patch.object(sys, "argv", args + ["--read-queue", "--check-report", sha(graph_file.read_bytes())]):
+                    self.assertEqual(main(), 1)
+                self.assertTrue(receipts[-1]["matched"])
+                with patch.object(sys, "argv", args + ["--read-queue", "--read-queue"]):
+                    with self.assertRaisesRegex(ValueError, "use --read-queue once"):
+                        main()
+                self.pages = FIXTURE["wait_samples"]()
+                self.setUp()
+                self.load(files.update)
+                for name, raw in files.items():
+                    (base / name).write_bytes(raw)
+                args[-1] = sha(files["launch.knioschedule"])
+                combined = base / "combined.json"
+                switches = [*args, "--read-resumption", "--read-queue"]
+                with patch.object(sys, "argv", [*switches, "--output", str(combined)]):
+                    self.assertEqual(main(), 0)
+                doc = json.loads(combined.read_bytes())
+                self.assertEqual(doc["pending_read_graphs"], self.queues())
+                self.assertEqual(doc["read_resumption"], self.resumption())
+                for expected, code in ((sha(combined.read_bytes()), 0), (sha(graph_file.read_bytes()), 1)):
+                    with patch.object(sys, "argv", [*switches, "--check-report", expected]):
                         self.assertEqual(main(), code)
                     self.assertEqual(receipts[-1]["matched"], code == 0)
                 with patch.object(sys, "argv", args[:-3] + ["--left", "70", "71", "--right", "70", "72",

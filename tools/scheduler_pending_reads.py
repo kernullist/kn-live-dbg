@@ -211,3 +211,60 @@ def counts(result):
     batches = result["batches"]
     return dict(matched_read_episodes=sum(r["episode"] is not None for b in batches for r in b["reads"]) if batches else None,
                 measured_read_pairs=sum(b["shared_held_waiting_ticks"] is not None for b in batches) if batches else None)
+
+
+def queue_intervals(graph, matched, offsets):
+    """Translate each scheduler interval as a unit and bound the unknown dequeue separately."""
+    path = graph["trace_queue_path"]
+    known = path["trace_fifo_qpc"]
+    possible = [known[0], graph["reads"][1]["trace_queue_end_bounds"][1]]
+    episodes = [r["episode"] for r in matched["reads"]] if matched else [None, None]
+    first, second = episodes
+
+    def bounds(interval):
+        if not interval:
+            return None
+        # Increasing the dequeue time never reduces overlap. The lower
+        # bound uses the earliest dequeue, the upper uses the latest.
+        return [overlap_bounds(known, interval, offsets)[0], overlap_bounds(possible, interval, offsets)[1]]
+
+    def span(item, key):
+        return list(map(int, item[key])) if item else None
+
+    waiting = span(second, "waiting_qpc")
+    ready = span(second, "ready_qpc")
+    # Waiting and Ready share a boundary, but their separate maxima
+    # can require different offsets. Bound their union in one pass.
+    off_cpu = [waiting[0], ready[1]] if second else None
+    both = intersection(span(first, "waiting_qpc"), waiting) if first and second else None
+    # Intersect on the ETL clock before translating. The two workers
+    # cannot choose independent translations to increase their overlap.
+    chain = path["trace_chain_qpc"]
+    common = overlap_bounds(chain, both, offsets) if both and chain is not None else None
+    return dict(scheduler_records=[e["scheduler_records"] if e else None for e in episodes],
+                trace_queue_waiting_ticks=bounds(waiting), trace_queue_ready_ticks=bounds(ready),
+                trace_queue_off_cpu_ticks=bounds(off_cpu), trace_queue_joint_ticks=bounds(both),
+                trace_chain_waiting_ticks=common)
+
+
+def queue_graphs(inputs, comparison):
+    import pending_read_graph
+
+    batches = []
+    gaps = set(comparison["gaps"])
+    for index, batch in enumerate(inputs["batches"]):
+        graph = pending_read_graph.build(batch)
+        gaps.update(graph["scope_gaps"])
+        matched = comparison["batches"][index] if comparison["batches"] else None
+        offsets = tuple(map(int, comparison["offset_ticks"])) if matched else None
+        batches.append(dict(graph=graph, graph_sha256=pending_read_graph.digest(graph),
+                            **queue_intervals(graph, matched, offsets)))
+    return dict(status="partial" if gaps else "evaluated", gaps=sorted(gaps),
+                offset_ticks=comparison["offset_ticks"], batches=batches, wait_cause_established=False)
+
+
+def queue_counts(result):
+    batches = result["batches"]
+    return dict(trace_fifo_pairs=sum(b["graph"]["trace_queue_path"]["trace_queue_ticks"][0] > 0 for b in batches),
+                trace_queue_comparisons=(sum(b["trace_queue_joint_ticks"] is not None for b in batches)
+                                         if result["offset_ticks"] is not None else None))

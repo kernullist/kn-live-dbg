@@ -1072,6 +1072,25 @@ class PublicContentTests(unittest.TestCase):
                               {r["rule"] for r in AUDIT.inspect("renamed.txt", data.encode(encoding))})
         self.assertFalse(AUDIT.inspect("guide.md", ("Replay returns " + schema).encode()))
 
+    def test_pending_read_graph_evidence(self):
+        fields = ("pending_read_graphs", "trace_chain_edges", "trace_chain_qpc",
+                  "trace_chain_waiting_ticks", "trace_condition_edge", "trace_fifo_pairs",
+                  "trace_fifo_qpc", "trace_fifo_wait_qpc", "trace_issuer",
+                  "trace_queue_comparisons", "trace_queue_end_bounds", "trace_queue_joint_ticks",
+                  "trace_queue_majority", "trace_queue_off_cpu_ticks", "trace_queue_path", "trace_queue_ready_ticks",
+                  "trace_queue_ticks", "trace_queue_waiting_ticks", "trace_queued_edge",
+                  "trace_result_overlap_qpc", "trace_sample", "trace_service_edge")
+        schemas = ("kn.pending_io_graph.v1", "kn.pending_io_graph_check.v1",
+                   "kn.scheduler_wait_overlap.v21", "kn.scheduler_wait_receipt.v21")
+        fragments = [json.dumps(dict(status="partial", schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: []})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("export.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --wait-graph for kn.pending_io_graph.v1."))
+
     def test_lower_read_wait_evidence(self):
         for data in (b"KNIT\x02", b"KNIT" + bytes.fromhex("0200000088020000") + bytes(636)):
             self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})

@@ -1198,7 +1198,17 @@ def main():
                         help='compare the owned READ replies with first, both and final captures, including recorded API timing and worker states')
     parser.add_argument('--diagnose', action='count', default=0,
                         help='with --callers, test cancellation, forwarding, drain and resume explanations per READ')
+    parser.add_argument('--wait-graph', action='count', default=0,
+                        help='with --callers, relate the READs to the fixture FIFO and bound queue residence')
+    parser.add_argument('--at-qpc', action='append', metavar='TICK',
+                        help='show supported --wait-graph edges at a fixture QPC tick')
+    parser.add_argument('--check-graph', action='append', metavar='SHA256',
+                        help='compare the exact --wait-graph output hash and emit only a receipt')
     args = parser.parse_args()
+    if args.wait_graph and (args.wait_graph != 1 or not args.callers or args.diagnose):
+        parser.error('use --wait-graph once with --callers and without --diagnose')
+    if any(values and (len(values) != 1 or not args.wait_graph) for values in (args.at_qpc, args.check_graph)):
+        parser.error('use --at-qpc or --check-graph at most once each with --wait-graph')
     if args.diagnose and (not args.callers or args.diagnose != 1):
         parser.error('use --diagnose once with --callers')
     if args.callers and (len(args.callers) != 1 or len(args.earlier) != 2):
@@ -1226,7 +1236,13 @@ def main():
                 result = replay_callers(sources[:-1], *sources[-1], diagnose_reads=bool(args.diagnose))
             else:
                 result = replay_history(sources) if args.earlier else replay(*sources[0])
-            report = json.dumps(result, indent=2)
+            if args.wait_graph:
+                import runpy
+                graph = runpy.run_path(str(Path(__file__).with_name('pending_read_graph.py')))
+                report, code = graph['render'](result, args.at_qpc[0] if args.at_qpc else None,
+                                               args.check_graph[0] if args.check_graph else None)
+            else:
+                report, code = json.dumps(result, indent=2) + '\n', 0
             if args.earlier:
                 for stream, path, (raw, _) in zip(streams, paths, sources):
                     stream.seek(0)
@@ -1234,7 +1250,7 @@ def main():
                             stream.read(len(raw) + 1) == raw, 'trace input changed during replay')
             if not outputs_safe(paths, streams):
                 return 2
-            write_text(report + '\n', sys.stdout)
+            write_text(report, sys.stdout)
         except (OSError, ValueError) as error:
             if not outputs_safe(paths, streams):
                 return 2
@@ -1243,7 +1259,7 @@ def main():
             except (OSError, ValueError):
                 pass
             return 1
-    return 0
+    return code
 
 
 if __name__ == '__main__':

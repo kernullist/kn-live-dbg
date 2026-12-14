@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 REPLAY = Path(__file__).with_name('replay-pending-io-trace.py')
 T = runpy.run_path(str(REPLAY))
+GRAPH = runpy.run_path(str(REPLAY.with_name('pending_read_graph.py')))
 EPOCH = bytes(range(16))
 ROW = struct.Struct('<6Q6I')
 HEAD = struct.Struct('<4I16s5Q')
@@ -198,6 +199,154 @@ class Trace(unittest.TestCase):
         if result.returncode:
             raise RuntimeError(result.stderr.decode(errors='replace'))
         cls.native = result.stdout
+
+    def test_wait_graph_chain_and_original_records(self):
+        all_pages = wait_samples()
+        for drained in (False, True):
+            pages = all_pages[3:] if drained else all_pages[:3]
+            record = sampled_callers(pages, drained)
+            if drained:
+                record['trace_caller_replies'].reverse()
+            graph = GRAPH['build'](compare_callers(pages, record))
+            self.assertEqual((graph['schema'], graph['status']), ('kn.pending_io_graph.v1', 'evaluated'))
+            self.assertEqual(graph['trace_caller_pages'], list(map(digest, pages)))
+            self.assertEqual(graph['trace_caller_record_sha256'], digest(json.dumps(record).encode()))
+            self.assertFalse(any(graph[k] for k in ('provider_authenticated', 'deadlock_established',
+                                                     'deadlock_excluded', 'wait_cause_established',
+                                                     'continuous_scheduler_blocking_established')))
+            path = graph['trace_queue_path']
+            self.assertEqual(path['trace_queue_ticks'], [50, 71] if drained else [20, 51])
+            self.assertEqual(path['trace_queue_majority'], 'consistent' if drained else 'unresolved')
+            self.assertEqual(path['trace_fifo_wait_qpc'], [260, 305] if drained else [80, 89])
+            self.assertEqual(path['trace_chain_qpc'], [268, 305] if drained else [88, 89])
+            ids = {e['node_id']: e for e in graph['nodes']}
+            edges = {e['edge_id']: e for e in graph['edges']}
+            self.assertEqual((len(ids), len(edges)), (9, 13))
+            chain = [edges[key] for key in path['trace_chain_edges']]
+            self.assertEqual([e['relation'] for e in chain],
+                             ['requires_completion', 'queued_on', 'servicing', 'checks_condition'])
+            self.assertEqual([e['target_node'] for e in chain[:-1]], [e['source_node'] for e in chain[1:]])
+            self.assertEqual([max(e['valid_qpc'][0] for e in chain), min(e['valid_qpc'][1] for e in chain)],
+                             path['trace_chain_qpc'])
+            tid = ids[chain[0]['source_node']]['generation']
+            self.assertEqual(tid, dict(pid=70, tid=72, process_created='9001', thread_created='9004'))
+            self.assertEqual(ids[chain[1]['target_node']]['worker_limit'], 1)
+            self.assertEqual(ids[chain[2]['target_node']]['request'], 3 if drained else 1)
+            self.assertEqual(ids[chain[0]['target_node']]['request'], 4 if drained else 2)
+            self.assertEqual(graph['reads'][1]['trace_issuer']['trace_caller_reply_index'], int(drained))
+            roles = [e for e in edges.values() if e['relation'] == 'observed_at']
+            self.assertTrue(all(e['owner_semantics'].endswith('draining' if drained else 'post_observed')
+                                for e in roles))
+            self.assertEqual([r['upper_status'] for r in graph['reads']], [None, None] if drained else [0xc0000120, 0])
+            rows = {e['sequence']: e for e in graph['events']}
+            for e in graph['nodes'] + graph['edges']:
+                self.assertTrue(e['sequences'])
+                for seq in e['sequences']:
+                    for source in rows[seq]['trace_origins']:
+                        raw = pages[source['trace_file_index']]
+                        fields = ROW.unpack_from(raw, source['source_offset'])
+                        self.assertEqual((fields[0], fields[1], fields[4]), (seq, rows[seq]['request'], rows[seq]['qpc']))
+                for ref in e['caller_pointers']:
+                    target = record
+                    for part in ref.split('/')[1:]:
+                        target = target[int(part)] if isinstance(target, list) else target[part]
+                    self.assertTrue(target)
+            for e in edges.values():
+                self.assertIn(e['source_node'], ids)
+                self.assertIn(e['target_node'], ids)
+                self.assertLess(*e['valid_qpc'])
+
+    def test_wait_graph_bounds_and_ties(self):
+        pages = wait_samples()[:3]
+        replay = compare_callers(pages, sampled_callers(pages))
+        graph = GRAPH['build'](replay)
+        for tick in (0, 10, 40, 49, 50, 79, 80, 88, 89, 99, 100, 131, 135, 140, 160, 2**64 - 1):
+            point = GRAPH['build'](replay, str(tick))
+            active = [e['edge_id'] for e in graph['edges'] if e['valid_qpc'][0] <= tick < e['valid_qpc'][1]]
+            self.assertEqual(point['point']['active_edge_ids'], active)
+            self.assertEqual(point['status'], 'evaluated' if active else 'partial')
+        for tick in ('', ' 0', '01', '-1', '1.5', str(2**64)):
+            with self.assertRaises(ValueError):
+                GRAPH['build'](replay, tick)
+        # No universal majority when the minimum is exactly half.
+        for bounds, answer in (([49, 50], 'contradicted'), ([50, 50], 'contradicted'),
+                               ([50, 51], 'unresolved'), ([51, 100], 'consistent')):
+            self.assertEqual(GRAPH['majority'](bounds, 100), answer)
+        # Two marks on the same tick do not support a positive wait edge.
+        short = [*pages[:2], change_event(pages[-1], 11, amount=88)]
+        result = GRAPH['build'](compare_callers(short, sampled_callers(short)))
+        self.assertEqual(result['trace_queue_path']['trace_chain_qpc'], [88, 88])
+        self.assertFalse(result['trace_queue_path']['trace_chain_edges'])
+
+    def test_wait_graph_incomplete_observations(self):
+        for version, pages in enumerate((caller_samples()[:3], wait_samples()[:3]), 1):
+            for caller in (caller_record, timed_callers):
+                result = GRAPH['build'](compare_callers(pages, caller(pages)))
+                self.assertEqual(result['status'], 'partial')
+                self.assertFalse(any(n['kind'] == 'thread' for n in result['nodes']))
+                self.assertEqual(result['trace_queue_path']['trace_queue_ticks'], [20, 60 if version == 1 else 51])
+                self.assertIsNone(result['trace_queue_path']['trace_chain_qpc'])
+        pages = wait_samples()[:3]
+        record = sampled_callers(pages)
+        base = GRAPH['build'](compare_callers(pages, record))
+        record['trace_control_clock']['trace_control_hz'] = 1
+        missing = GRAPH['build'](compare_callers(pages, record))
+        self.assertEqual(missing['status'], 'partial')
+        self.assertNotEqual(base['graph_scope'], missing['graph_scope'])
+        self.assertIsNone(missing['reads'][1]['trace_issuer'])
+        self.assertEqual(missing['trace_queue_path']['trace_fifo_qpc'], [80, 100])
+        record = sampled_callers(pages)
+        record['trace_wait_capture']['trace_worker_bindings'][0]['trace_worker_handle']['thread_created'] = '9008'
+        with self.assertRaisesRegex(ValueError, 'generation mismatch'):
+            compare_callers(pages, record)
+        # A direct result does not imply a separate blocking result call.
+        record = sampled_callers(pages)
+        api = record['trace_caller_replies'][0]['trace_read_api']
+        api.update(trace_submit_error=0, trace_submit_qpc=[47, 170], trace_event_probe=None, trace_result_qpc=None)
+        result = GRAPH['build'](compare_callers(pages, record))
+        self.assertIsNone(result['trace_queue_path']['trace_chain_qpc'])
+        self.assertEqual(len([e for e in result['edges'] if e['relation'] == 'requires_completion']), 1)
+
+    def test_wait_graph_cli_and_receipt(self):
+        pages = wait_samples()[:3]
+        data = json.dumps(sampled_callers(pages)).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ('one', 'both', 'final', 'callers')]
+            for path, raw in zip(paths, [*pages, data]):
+                path.write_bytes(raw)
+            a, b, c, caller = paths
+            base = [sys.executable, '-I', '-B', REPLAY, c, '--sha256', digest(pages[2]),
+                    '--earlier', a, digest(pages[0]), '--earlier', b, digest(pages[1])]
+            command = [*base, '--callers', caller, digest(data), '--wait-graph']
+            for tick, status in (('88', 0), ('180', 1)):
+                args = [*command, '--at-qpc', tick]
+                read = subprocess.run(args, capture_output=True, timeout=30)
+                self.assertEqual((read.returncode, read.stderr), (status, b''))
+                graph = json.loads(read.stdout)
+                self.assertEqual(graph, GRAPH['build'](compare_callers(pages, data), tick))
+                for expected in (digest(read.stdout), '0' * 64):
+                    check = subprocess.run([*args, '--check-graph', expected], capture_output=True, timeout=30)
+                    matched = digest(read.stdout) == expected
+                    self.assertEqual(check.returncode, status if matched else 1)
+                    # The documented loop sends both receipts to the same output stream.
+                    lines = (check.stdout + check.stdout).splitlines()
+                    self.assertEqual(len(lines), 2)
+                    receipt = json.loads(lines[0])
+                    self.assertEqual(receipt['graph_sha256'], digest(read.stdout))
+                    self.assertEqual(receipt['matched'], matched)
+                    self.assertNotIn('nodes', receipt)
+            for args in ([*base, '--wait-graph'], [*command, '--diagnose'], [*command, '--wait-graph'],
+                         [*command, '--at-qpc', '80', '--at-qpc', '82'], [*command, '--check-graph', 'z'],
+                         [*command[:-1], '--at-qpc', '80']):
+                failed = subprocess.run(args, capture_output=True, timeout=30)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertFalse(failed.stdout)
+                self.assertNotIn(b'Traceback', failed.stderr)
+            for path in paths:
+                with path.open('ab') as sink:
+                    failed = subprocess.run(command, stdout=sink, stderr=subprocess.PIPE, timeout=30)
+                    self.assertEqual((failed.returncode, failed.stderr), (2, b''))
+            self.assertEqual([p.read_bytes() for p in paths], [*pages, data])
 
     def test_lower_wait_publications(self):
         pages = wait_samples()

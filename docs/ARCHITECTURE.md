@@ -3654,6 +3654,50 @@ return and decision. The samples cannot identify the original signaler
 or separate individual poll iterations. [Validation](VALIDATION.md#lower-read-wait-replay)
 uses controlled records for these cases.
 
+### Queue residence for paired reads
+
+The [READ graph](../tools/pending_read_graph.py) uses the capture epoch,
+three original page hashes and caller hash as its scope. Node and edge
+IDs are local to this scope. An event sequence leads to all supplying
+file indices and offsets. Caller pointers start at the pinned caller
+record. A request generation connects to the two observed filter instances.
+An upper edge ends at its post observation or draining mark. A lower
+hold ends at the disposition. A thread edge also needs a retained
+generation, a compatible clock and a qualified sample during the shared
+hold. The `requires_completion` interval covers the overlap between the
+lower hold and the caller's `GetOverlappedResult` bracket with waiting enabled.
+
+The [fixture](../minifilter_fixture_driver/PendingIo.cpp) appends work
+and records pending under the same lock. One worker removes from the head.
+Let P be the second pending mark, D the first disposition, W the second
+worker wait entry and F the second disposition. The second item is still
+queued from P to D. Removal must have occurred by W. Its queue residence
+therefore lies between D minus P and W minus P. Older captures only bound
+removal by F. The interval after D can include completion processing and
+the fixture delay after removal. Counting all of it as queue time would
+overstate the known delay.
+
+The graph follows the second issuer through its READ and the queue to the
+first READ and its wait condition. It retains the chain only over the
+positive intersection of all four edge intervals. Every interval includes
+its first tick and excludes its last. An API bracket can contain multiple
+scheduler states. The graph establishes neither continuous sleep nor a
+deadlock verdict. Filter instance identities cannot identify a physical
+device or the kernel address of a wait object.
+
+With a matching scheduler recording, the [comparison](../tools/scheduler_pending_reads.py)
+bounds the overlap with Waiting and Ready. For a fixed clock translation,
+later removal can only increase the overlap. The extrema therefore use
+the earliest and latest possible removals. For simultaneous Waiting,
+intersect the two scheduler intervals before applying their single shared
+clock translation. Compute the second issuer's off-CPU time directly
+over the contiguous interval from switch-out to dispatch. Waiting and
+Ready can each peak at a different translation. Adding those maxima can
+exceed the entire queue interval. The bounds concern only the selected
+episodes.
+[Commands](COMMAND_REFERENCE.md#inspect-the-read-queue) and
+[controls](VALIDATION.md#paired-read-queue-graphs).
+
 ### Worker observations during pending reads
 
 The optional [worker capture](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)

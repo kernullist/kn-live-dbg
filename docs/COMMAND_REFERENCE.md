@@ -5184,6 +5184,83 @@ can cover other generations of the selected IDs. Use only the
 [launch-bound comparison](ARCHITECTURE.md#scheduler-evidence-for-pending-reads)
 for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-episodes).
 
+### Inspect the READ queue
+
+To measure a new pair, use `--lower-waits --read-waits` with the
+[fixture runner](#capture-a-cooperative-kernel-io-trace). For a scheduler
+comparison use `--lower-waits --scheduler-witness` and retain the
+[original ETL and launch files](#compare-pending-reads-with-a-saved-scheduler-trace).
+
+For saved data, replace the Python invocation in the
+[pinned caller loop](#compare-pending-read-results-with-the-caller)
+with the following lines. Keep the repository root as the working directory. Each
+iteration saves one graph next to the originals without overwriting an
+existing file. Keep the loop's exit check.
+
+```powershell
+$body = python tools/replay-pending-io-trace.py @operands --wait-graph
+if ($LASTEXITCODE -ne 0) { throw "Inspect the graph in memory and stderr for $batch" }
+$path = Join-Path (Resolve-Path -LiteralPath $folder).ProviderPath "$batch.graph.json"
+$bytes = [Text.Encoding]::ASCII.GetBytes($body)
+$stream = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+$hasher = [Security.Cryptography.SHA256]::Create()
+try {
+    $hash = $hasher.ComputeHash([IO.File]::ReadAllBytes($path))
+    $graphPin = [BitConverter]::ToString($hash).Replace('-', '')
+} finally {
+    $hasher.Dispose()
+}
+python tools/replay-pending-io-trace.py @operands --wait-graph --check-graph $graphPin
+```
+
+The private `kn.pending_io_graph.v1` output is one ASCII JSON value
+without a trailing newline. The check prints a receipt and recomputes
+the graph from the pinned originals. To inspect one tick, add
+`--at-qpc $tick` to both invocations and choose another output name.
+Use a decimal fixture QPC tick. Follow `point.active_edge_ids` into
+`edges`. Use `--diagnose` separately. A partial graph or mismatched
+hash gives exit 1. On errors check stderr and the exit code before
+reading the output. Older or incomplete inputs may still bound queue
+time while leaving thread or wait edges absent.
+
+Under `trace_queue_path`, read `trace_queue_ticks` as the minimum and
+maximum time the second READ spent queued. Divide by `qpc_frequency`
+for seconds. `trace_queue_majority` tests whether queue residence exceeds
+half the lower hold. A minimum above half supports the hypothesis, a
+maximum at or below half contradicts it, and other bounds leave it open.
+`trace_fifo_qpc` identifies the proven interval. `trace_chain_qpc`
+also requires the second result call and the first worker wait to overlap.
+
+For ETL evidence reuse `$measure` from the scheduler comparison. Supply
+a new private `$queueReport` path.
+
+```powershell
+python @measure --read-queue --output $queueReport
+```
+
+Save `report_sha256` as `$queuePin` and run
+`python @measure --read-queue --check-report $queuePin`. The optional
+`--read-resumption` flag can accompany both commands. In the v21 report,
+`pending_read_graphs.batches` contains both local graphs and their
+hashes in cancellation then drain order.
+
+| Field | QPC ticks in the selected scheduler episodes |
+| --- | --- |
+| `trace_queue_waiting_ticks` | Second issuer Waiting during queue residence |
+| `trace_queue_ready_ticks` | Second issuer Ready during queue residence |
+| `trace_queue_off_cpu_ticks` | Second issuer from switch-out through Ready to dispatch, bounded as a single interval |
+| `trace_queue_joint_ticks` | Both issuers Waiting during queue residence |
+| `trace_chain_waiting_ticks` | Both issuers Waiting during the four-edge chain |
+
+Use the combined off-CPU bounds instead of adding separate maxima.
+A pair of zeros means measured zero. Null means insufficient evidence.
+The receipt counts positive lower bounds in `trace_fifo_pairs` and
+available joint comparisons in `trace_queue_comparisons`. If the launch
+cannot be matched, the latter is null. Inspect the local graphs and
+gaps even when scheduler matching fails. See the [interval rules](ARCHITECTURE.md#queue-residence-for-paired-reads)
+and [validation](VALIDATION.md#paired-read-queue-graphs).
+
 ### Explain the gap between two read returns
 
 Use the same `$measure` arguments as in the [saved scheduler comparison](#compare-pending-reads-with-a-saved-scheduler-trace).

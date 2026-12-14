@@ -160,6 +160,14 @@ result from later checks for cancellation and stopping. [Replay tests](VALIDATIO
 cover elapsed deadlines and signals that precede entry. Live capture
 and measurement of recording overhead remain open.
 
+The [paired READ graph](COMMAND_REFERENCE.md#inspect-the-read-queue)
+links issuer generations, request generations, filter instances, the
+single-worker queue and observed wait conditions. It bounds the delay
+behind the earlier READ and tests whether queue time accounts for most
+of the second lower hold. [Controls](VALIDATION.md#paired-read-queue-graphs)
+include partial scheduler matches. Direct dequeue timestamps and a
+same-run live driver and scheduler capture remain open.
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names
