@@ -182,8 +182,11 @@ checks both cancellation orders before the surviving READ receives data.
 Its [replay](VALIDATION.md#pipe-read-cancellation-controls) separates
 thread I/O pending flags from Waiting and Ready observations. The
 optional ETL comparison tests whether one Waiting interval covered the
-surviving thread on both sides of cancellation. A positive comparison
-with an original scheduler ETL from the same run remains open.
+surviving thread on both sides of cancellation. The
+[same-run Windows test](VALIDATION.md#pipe-reads-and-scheduler-markers)
+matched the pipe samples to the original scheduler ETL using clock
+markers recorded around the launch. This test covers only the pipe
+workload. The filter fixture still needs a separate recording.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original

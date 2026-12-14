@@ -26,3 +26,5 @@ if ($LASTEXITCODE -ne 0) { throw "Pending I/O trace validation failed: $LASTEXIT
 if ($LASTEXITCODE -ne 0) { throw "Pending READ scheduler validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-read-control.py')
 if ($LASTEXITCODE -ne 0) { throw "Pipe READ validation failed: $LASTEXITCODE" }
+& python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-clock.py')
+if ($LASTEXITCODE -ne 0) { throw "Pipe scheduler clock validation failed: $LASTEXITCODE" }

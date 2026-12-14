@@ -10882,6 +10882,48 @@ Repeating the report check matched its digest and kept the partial status.
 The positive scheduler cases used constructed episodes. This run did
 not collect ETW, load a driver, identify a waking IRP or measure overhead.
 
+## Pipe READs and scheduler markers
+
+On 2026-12-14 KST the [Windows test](../tools/test-live-pipe-scheduler.py)
+ran the [combined capture](COMMAND_REFERENCE.md#record-the-pipe-control-and-scheduler-together)
+twice per job on `windows-2025`. Each launch used a new logger, one child
+and two rounds with opposite cancellation orders. The table gives the
+width of the common clock offset range in QPC ticks. Each comparison
+used the same ETL and pipe recording before and after adding the markers.
+
+| Launch | Switches | Offset width | Samples with launch bounds alone | Samples with markers | Continuous waits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Initial 1](https://github.com/kernullist/kn-live-dbg/actions/runs/49228974108) | 2,559 | 20 | 0/6 | 6/6 | 2/2 |
+| Initial 2 | 1,527 | 18 | 0/6 | 6/6 | 2/2 |
+| [Revised 1](https://github.com/kernullist/kn-live-dbg/actions/runs/49230525107) | 2,622 | 20 | 0/6 | 6/6 | 2/2 |
+| Revised 2 | 1,762 | 20 | 0/6 | 6/6 | 2/2 |
+
+TDH confirmed all 16 original marker records per launch and the issuer
+lifetimes. The test recomputed the permitted offsets and the Waiting
+intervals independently. It compared the switch count and the first
+64 records with TraceEvent. Each matching pair of samples on the
+surviving worker fell inside one Waiting interval across cancellation.
+Report hashes reproduced, stop counters showed no loss and the final
+queries returned 4201. The runner removed the private directories.
+This measures the two pipe workers. Filter queues, individual IRPs,
+the cause of a wakeup and tracing overhead remain outside this test.
+
+An unrelated ETL exposed a replay problem. When the launch could not be
+identified, changing the clock recording and supplying its new digest
+still reproduced the original partial report. The revised v26 report
+keeps the clock digest even on that path. Repeating the original inputs
+matched and the changed recording failed the comparison. Four legacy
+pipe outputs and 48 scheduler reports from v19 through v24 matched the
+previous revision byte for byte.
+
+[Local controls](../tools/test-pipe-scheduler-clock.py) used real pipe
+operations with a simulated logger and constructed scheduler records.
+They covered missing, repeated and conflicting markers, partial reads,
+write failures, loss and cleanup. An independent enumeration checked
+343 combinations of clock offsets. The ordinary and MSVC AddressSanitizer
+runs each passed 130 tests. The sanitizer continued after Windows
+interception warnings, so its coverage was incomplete.
+
 ## Pending READ stack checks
 
 On 2026-12-14 the [pending READ tests](../tools/test-scheduler-pending-reads.py)

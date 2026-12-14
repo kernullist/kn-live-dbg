@@ -1122,9 +1122,18 @@ class PublicContentTests(unittest.TestCase):
                   "trace_pipe_pending", "trace_pipe_reads", "trace_pipe_report",
                   "trace_pipe_report_sha256", "trace_pipe_results", "trace_pipe_rounds",
                   "trace_pipe_separated", "trace_pipe_sha256", "trace_pipe_verified",
-                  "trace_pipe_write_qpc", "trace_pipe_written")
+                  "trace_pipe_write_qpc", "trace_pipe_written",
+                  "trace_pipe_clock", "trace_pipe_clock_matched", "trace_pipe_clock_sha256",
+                  "trace_pipe_provider", "trace_pipe_enable", "trace_pipe_register",
+                  "trace_pipe_unregister", "trace_pipe_launch_bounds", "trace_pipe_marks",
+                  "trace_pipe_mark_records", "trace_pipe_mark_bounds", "trace_pipe_writer_pid",
+                  "trace_pipe_writer_tid")
         schemas = ("kn.pipe_read_control.v1", "kn.pipe_read_report.v1", "kn.pipe_read_receipt.v1",
-                   "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25")
+                   "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25",
+                   "kn.pipe_scheduler.v1", "kn.pipe_scheduler_owner.v1",
+                   "kn.pipe_scheduler_started.v1", "kn.pipe_scheduler_cleanup.v1",
+                   "kn.pipe_scheduler_receipt.v1", "kn.scheduler_wait_overlap.v26",
+                   "kn.scheduler_wait_receipt.v26")
         fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]
         fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
         for fragment in fragments:

@@ -188,7 +188,7 @@ def replay(raw, pin):
     return load(raw, pin)["report"]
 
 
-def compare(report, control):
+def compare(report, control, *, clock=None):
     """Did one measured Waiting interval cover both observations of the surviving READ?"""
     from scheduler_pending_reads import bind_issuers, episode_match
 
@@ -197,6 +197,12 @@ def compare(report, control):
     result = dict(status="partial", trace_pipe_report=evidence, gaps=[], process_bindings=[], offset_ticks=None,
                   trace_pipe_intervals=None, wait_cause_established=False)
     delta = bind_issuers(report, launch, control["roots"], launch["trace_control_hz"], result)
+    if clock is not None:
+        from pipe_scheduler_clock import align
+        (note, pin), source, reader = clock
+        result.update(trace_pipe_clock=None, trace_pipe_clock_sha256=pin)
+        if delta is not None:
+            delta = align(result, delta, note, source, reader)
     if delta is None:
         return result
 

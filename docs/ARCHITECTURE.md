@@ -3831,6 +3831,33 @@ A Ready observation alone cannot resolve continuity. This control exposes
 no filter queue, IRP identity, cause of wakeup or deadlock determination.
 [Validation](VALIDATION.md#pipe-read-cancellation-controls).
 
+### Clock bounds for the pipe control
+
+The [collector](../tools/capture-pipe-read-scheduler.py) starts a QPC
+system logger in a new directory and registers a unique activity provider.
+It brackets eight start events before launch and eight matching stop
+events after child exit with calls to QueryPerformanceCounter. Each pair
+has its own activity ID. The controller unregisters the provider and
+stops its logger even if the control fails. Capture requires a clean
+stop, written buffers, no reported event or file buffer loss and a
+final query confirming that the logger is absent.
+
+The [clock comparison](../tools/pipe_scheduler_clock.py) binds the session
+digest to the report even when it cannot identify the launch. It checks
+the control and ETL digests and requires the same issuer generations as
+the [original comparison](#pipe-read-controls). Only then does it read
+the writer's activity records from that ETL. The entire selection must
+fit one page of 128 markers. All 16 provider records must match their
+identities, logger and order on the correct sides of the child lifetime.
+
+For an ETL tick `t` and a write bracket `[a, b]`, the permitted offset in
+QPC ticks is `[a - t - 1, b - t + 1]`. The comparison intersects every
+range with the process and worker lifetime bounds. It keeps the original
+bounds, marker bounds and source record numbers for review. A missing
+marker or empty intersection leaves the wait counts unknown. An episode
+must still cover the sample and fit inside the result call for every
+remaining offset. [Capture and replay](COMMAND_REFERENCE.md#record-the-pipe-control-and-scheduler-together)
+
 ### Scheduler evidence for pending reads
 
 The [fixture controller](../tools/run-pending-io-trace-e2e.py) can add

@@ -311,6 +311,11 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_pipe_report_sha256", "trace_pipe_results", "trace_pipe_rounds",
                         "trace_pipe_separated", "trace_pipe_sha256", "trace_pipe_verified",
                         "trace_pipe_write_qpc", "trace_pipe_written",
+                        "trace_pipe_clock", "trace_pipe_clock_matched", "trace_pipe_clock_sha256",
+                        "trace_pipe_provider", "trace_pipe_enable", "trace_pipe_register",
+                        "trace_pipe_unregister", "trace_pipe_launch_bounds", "trace_pipe_marks",
+                        "trace_pipe_mark_records", "trace_pipe_mark_bounds", "trace_pipe_writer_pid",
+                        "trace_pipe_writer_tid",
                         "pending_read_stacks", "trace_stack_batch", "trace_stack_frames",
                         "trace_read_stack_queries", "trace_read_stacks",
                         "pending_read_graphs", "trace_chain_edges", "trace_chain_qpc",
@@ -336,7 +341,11 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pending_io_callers.v4", "kn.pending_io_trace.v10", "kn.pending_io_graph.v4",
                          "kn.pending_io_graph_check.v4", "kn.scheduler_wait_overlap.v24", "kn.scheduler_wait_receipt.v24",
                          "kn.pipe_read_control.v1", "kn.pipe_read_report.v1", "kn.pipe_read_receipt.v1",
-                         "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25")
+                         "kn.scheduler_wait_overlap.v25", "kn.scheduler_wait_receipt.v25",
+                         "kn.pipe_scheduler.v1", "kn.pipe_scheduler_owner.v1",
+                         "kn.pipe_scheduler_started.v1", "kn.pipe_scheduler_cleanup.v1",
+                         "kn.pipe_scheduler_receipt.v1", "kn.scheduler_wait_overlap.v26",
+                         "kn.scheduler_wait_receipt.v26")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, PENDING_TRACE_SCHEMAS)) + r')"'

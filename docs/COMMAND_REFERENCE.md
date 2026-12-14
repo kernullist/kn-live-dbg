@@ -5249,6 +5249,67 @@ is null if neither wait could be compared. Use
 to repeat the comparison. See [scope](ARCHITECTURE.md#pipe-read-controls)
 and [validation](VALIDATION.md#pipe-read-cancellation-controls).
 
+### Record the pipe control and scheduler together
+
+On an isolated Windows x64 test host, run [the collector](../tools/capture-pipe-read-scheduler.py)
+from an elevated PowerShell session. Use Python 3.11 or later. The system
+logger can record unrelated process and thread activity. Set `$private`
+to a private directory on a fixed local drive. Keep the entire recording
+and receipts there. Send the collector's output to a console or pipe.
+The collector requires a new subdirectory.
+
+```powershell
+$folder = Join-Path $private ('pipe-' + [guid]::NewGuid().ToString('N'))
+$raw = python -I -B tools/capture-pipe-read-scheduler.py --directory $folder
+$code = $LASTEXITCODE
+$capture = $raw | ConvertFrom-Json
+$capture
+if ($code -ne 0) { throw 'Check the recording and logger cleanup before replay' }
+```
+
+Save the receipt separately. Exit 0 means the controller captured the
+two rounds, wrote the clock markers and verified logger cleanup. Exit 1
+indicates a partial capture. Exit 2 indicates an error. If interrupted,
+preserve the directory and use the SHA-256 of the original `owner.json`
+as `$ownerPin` after verifying that the directory belongs to this run.
+
+```powershell
+python -I -B tools/capture-pipe-read-scheduler.py --directory $folder --stop $ownerPin
+```
+
+The recovery command verifies ownership before stopping the logger. A
+query result of 4201 with no cleanup means it was already absent. If a
+stop was needed, check `cleanup.final_query_win32` for 4201. Recovery
+does not complete an interrupted recording.
+
+Replay a successful capture without elevation. Set `$reader` and
+`$readerPin` to the x64 reader path and its saved SHA-256. Use the
+original receipt in `$capture` and the same private directory.
+
+```powershell
+$compare = @(
+    '-I', '-B', 'tools/measure-scheduler-waits.py'
+    '--exe', $reader, '--exe-sha256', $readerPin
+    '--etl', (Join-Path $folder $capture.etl_file), '--etl-sha256', $capture.etl_sha256
+    '--pipe-reads', (Join-Path $folder 'reads.knpipecontrol'), $capture.trace_pipe_sha256
+    '--pipe-clock', (Join-Path $folder 'session.knioschedule'), $capture.session_sha256
+)
+$report = Join-Path $folder 'comparison.json'
+$raw = python @compare --output $report
+if ($LASTEXITCODE -gt 1) { throw 'Scheduler comparison failed' }
+$result = $raw | ConvertFrom-Json
+$result
+python @compare --check-report $result.report_sha256
+```
+
+`--pipe-clock` requires `--pipe-reads`. In v26, `trace_pipe_clock_matched`
+means every marker agrees with the launch and the original ETL.
+Check the three [wait counts](#check-cancellation-on-a-windows-pipe)
+separately. A partial report can reproduce exactly. When the clock
+cannot be verified, all three counts remain null. Omit `--pipe-clock`
+for the v25 comparison using only the launch bounds.
+[Windows results](VALIDATION.md#pipe-reads-and-scheduler-markers)
+
 ### Compare pending reads with a saved scheduler trace
 
 Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)
