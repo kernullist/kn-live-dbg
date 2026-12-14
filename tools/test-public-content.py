@@ -1111,6 +1111,19 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
+    def test_pending_read_stack_evidence(self):
+        fields = ("pending_read_stacks", "trace_stack_batch", "trace_stack_frames",
+                  "trace_read_stack_queries", "trace_read_stacks")
+        schemas = ("kn.scheduler_wait_overlap.v23", "kn.scheduler_wait_receipt.v23")
+        fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.log", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use --read-ready-stack for kn.scheduler_wait_overlap.v23."))
+
     def test_pending_read_dequeue_evidence(self):
         for data in (b"KNIT\x03", b"KNIT" + bytes.fromhex("0300000088020000") + bytes(636)):
             self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("copy.bin", data)})

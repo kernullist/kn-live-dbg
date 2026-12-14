@@ -157,18 +157,18 @@ def occupied_records(report):
         occupied.update(r["record_ordinal"] for r in actor["lifetimes"]["boundaries"])
         for ep in actor["episodes"]:
             occupied.update(ep[k]["record_ordinal"] for k in ("switch_out", "ready_event", "switch_in"))
-    for req in report["scheduler_disk"]["requests"]:
+    for req in report.get("scheduler_disk", {}).get("requests") or []:
         occupied.update((req["init_record"], req["complete_record"]))
-    for page in report["scheduler_files"]["operation_pages"]:
+    for page in report.get("scheduler_files", {}).get("operation_pages") or []:
         occupied.update(page["operation_selectors"])
     for selected in report.get("scheduler_faults", {}).get("selected") or []:
         occupied.add(selected["fault"]["record_ordinal"])
     return occupied
 
 
-def collect(report, runtime, result, limit, gaps):
+def collect(report, runtime, result, limit, gaps, *, source=None):
     exe, image, etl, directory, files = runtime
-    common = report["scheduler_disk"]["source"]
+    common = report["scheduler_disk"]["source"] if source is None else source
     queries, used = result["wake_queries"], set()
     occupied = occupied_records(report) if result["episodes"] else set()
     for row in result["episodes"]:
@@ -185,12 +185,17 @@ def collect(report, runtime, result, limit, gaps):
             reader.read(exe, image, ["--etl-switches", etl, "--sha256", common["source_sha256"], "--ready-stack", n],
                         directory, files, item, failure="wake_reader_unavailable")
             record = ready.validate(item, common, actor, episode)
+            # A different query can expose a switch on the readying CPU that the
+            # issuer-only scheduler pages never showed. Check both query orders.
+            context = item["page"]["source_cpu_context"]
+            occupied.update(context[k]["record_ordinal"] for k in ("switch_in", "switch_out") if context[k])
             check(record not in occupied and record not in used, "reused wake stack")
             row["stack_record"] = record
             used.add(record)
         except Unavailable as exc:
             item["gap"] = str(exc)
             gaps.add(str(exc))
+    check(used.isdisjoint(occupied), "reused wake stack")
     result["totals"]["matched_wake_stacks"] = len(used)
 
 

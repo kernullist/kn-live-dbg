@@ -170,6 +170,8 @@ def main():
     p.add_argument("--capture-sha256")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuing threads from a pending READ launch and its siblings, including --phases")
+    p.add_argument("--read-ready-stack", action="count", default=0,
+                   help="check the saved ReadyThread stack for each matched --pending-reads episode (at most four)")
     p.add_argument("--read-queue", action="count", default=0,
                    help="compare the --pending-reads FIFO graphs with the two issuer scheduling episodes")
     p.add_argument("--read-resumption", action="store_true",
@@ -249,6 +251,8 @@ def main():
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
+    check(not args.read_ready_stack or (args.read_ready_stack == 1 and args.pending_reads),
+          "use --read-ready-stack once with --pending-reads")
     check(not args.read_queue or (args.read_queue == 1 and args.pending_reads),
           "use --read-queue once with --pending-reads")
     check(not args.read_resumption or args.pending_reads, "read resumption requires --pending-reads")
@@ -338,7 +342,8 @@ def main():
             "two distinct selected thread IDs required",
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        runtime = memory = disk = disk_source = None
+        runtime = memory = disk = None
+        disk_source = {} if args.read_ready_stack else None
         if args.network_io:
             net_pin = digest(args.network_io[1].lower())
             net_program, net_image, _ = lease(stack, files, args.network_io[0], net_pin, parents, MAX_ETL)
@@ -364,7 +369,7 @@ def main():
                 disk = disk[:3]
             disk_source = {}
         etl_pin = args.etl_sha256.lower()
-        delay_rows = {} if args.delay_breakdown or args.resume_order else None
+        delay_rows = {} if args.delay_breakdown or args.resume_order or args.read_ready_stack else None
         views = [
             measure_thread(exe, image, etl, etl_pin, size, root, files, private, args.page_size, args.max_pages,
                            phases=args.phases, disk_source=disk_source, delay_rows=delay_rows)
@@ -506,6 +511,12 @@ def main():
                     queue_version = 22 if "trace_signal_timing" in queues["batches"][0] else 21
                     report.update(schema=f"kn.scheduler_wait_overlap.v{queue_version}", pending_read_graphs=queues)
                     partial |= queues["status"] == "partial"
+                if args.read_ready_stack:
+                    import scheduler_read_stacks
+                    stacks = scheduler_read_stacks.measure(report, observations, (exe, image, etl, private, files),
+                                                           disk_source, delay_rows)
+                    report.update(schema="kn.scheduler_wait_overlap.v23", pending_read_stacks=stacks)
+                    partial |= stacks["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
@@ -571,6 +582,8 @@ def main():
                 if args.read_queue:
                     receipt.update(schema=f"kn.scheduler_wait_receipt.v{queue_version}",
                                    **scheduler_pending_reads.queue_counts(queues))
+                if args.read_ready_stack:
+                    receipt.update(schema="kn.scheduler_wait_receipt.v23", **scheduler_read_stacks.counts(stacks))
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

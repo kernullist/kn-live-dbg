@@ -16,6 +16,7 @@ from owned_module_benchmark import sha
 import scheduler_pending_reads as reads
 import scheduler_phases
 import scheduler_read_resumption as resumption
+import scheduler_read_stacks as stacks
 
 
 def encode(data):
@@ -44,6 +45,63 @@ def make_view(slot):
         episodes.append(dict(thread_records=thread, switch_out=dict(mark(a, 10 + slot), old_wait_reason=6),
                              ready_event=mark(b, 12 + slot), switch_in=mark(c, 14 + slot)))
     return dict(pid=70, tid=tid, log_mode=0x2000001, lifetimes=life, episodes=episodes)
+
+
+def stack_view(slot):
+    view = make_view(slot)
+    for ep in view["episodes"]:
+        ep["switch_out"].update(switch_ordinal=ep["switch_out"]["record_ordinal"])
+        ep["ready_event"].update(payload_tid=view["tid"], ready_flags=slot)
+        ep["switch_in"].update(new_thread_id=view["tid"])
+        for key in ("ready_event", "switch_in"):
+            ep[key].update(cpu_field="processor_index")
+    return view
+
+
+def stack_page(actor, ep, source):
+    out, point, incoming = (ep[k] for k in ("switch_out", "ready_event", "switch_in"))
+    a, b, c = scheduler_phases.times(ep)
+    n = point["record_ordinal"]
+    bounds = actor["lifetimes"]["boundaries"]
+    dispatch = dict(relation="waiting_ready_switch_in", off_cpu_relation="off_cpu", preceding_thread_event=out,
+                    switch_out=out, first_ready=point, last_ready=None, ready_records=1, dispatchable_records=1,
+                    switch_out_to_ready_ticks=str(b-a), ready_to_switch_in_ticks=str(c-b),
+                    switch_in=dict(incoming, switch_ordinal=incoming["record_ordinal"], kind="switch_in", opcode=36,
+                                   version=4, payload_tid=actor["tid"]),
+                    thread_evidence=dict(paired_record_pid=actor["pid"], before=bounds[1], after=bounds[2]))
+    row = dict(record_ordinal=n+4, raw_timestamp=str(b+1), original_event_qpc=str(b), stack_issue=None,
+               stack_pid=88, stack_tid=89, pointer_bytes=8, stack_payload_bytes=32, stack_payload_sha256="c" * 64,
+               cpu=point["cpu"], cpu_field=point["cpu_field"], logger_id=point["logger_id"], frame_count=2,
+               frames=[dict(frame_index=0, payload_offset=16), dict(frame_index=1, payload_offset=24)])
+    stack = dict(trigger_record=n, symbol_lookup=None, kernel_wait_object=None, causing_irp=None,
+                 stack_relation="matched_inline_stack", same_tick_trigger_records=1, first_other_trigger=None,
+                 unplaced_inline_records=0, inline_records=4, matching_stack_records=1, stack_records=[row])
+    return dict(source, schema="kn.etl_ready_stack.v1", status="read", provider_guid="3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c",
+                event_id=0, ready_opcode=50, ready_version=2, switch_opcode=36, switch_versions=[2, 3, 4],
+                next_after=None, unsupported_switch_records=0, unsupported_ready_records=0, unassigned_ready_records=0,
+                unsupported_thread_boundaries=0, requested_ready_record=n, selected_ready=point, direct_switch_attempt=False,
+                executing_dpc=bool(point["ready_flags"]), header_process_id=88, header_thread_id=89,
+                relationship=dict(relation="dpc_context", readying_tid=None, readying_pid=None) if point["ready_flags"] else None,
+                qualification=dict(evidence="reported_readying_cpu_context", producer_authenticity="unverified",
+                                   wait_object=None, wait_cause=None, critical_path=None),
+                source_cpu_context=dict(relation="unknown", switch_in=None, switch_out=None),
+                target_dispatch=dispatch, ready_stack=stack)
+
+
+def stack_reader(actors, source, change=None):
+    pages = {ep["ready_event"]["record_ordinal"]: stack_page(actor, ep, source)
+             for actor in actors for ep in actor["episodes"]}
+
+    def read(exe, image, args, directory, files, item, *, failure):
+        key = args[-1]
+        if args != ["--etl-switches", args[1], "--sha256", source["source_sha256"], "--ready-stack", key]:
+            raise AssertionError(args)
+        # The native parser returns separate JSON values, including repeated records.
+        item.update(reader=dict(exit_code=0), page=json.loads(encode(pages[key])))
+        if change and key == 13:
+            change(item["page"])
+
+    return read
 
 
 class PendingReads(unittest.TestCase):
@@ -94,6 +152,94 @@ class PendingReads(unittest.TestCase):
         for view in self.views:
             scheduler_phases.validate(view)
         return reads.measure(self.report, self.load())
+
+    def stacks(self, change=None, skip=False, launch=True):
+        self.views[:] = [stack_view(0), stack_view(1)]
+        if skip:
+            self.views[0]["episodes"][1]["switch_out"]["old_wait_reason"] = 7
+        if not launch:
+            self.views[1]["lifetimes"]["omitted_boundaries"] = 1
+        source = dict(source_sha256="d" * 64, source_bytes=300, records_seen=100, decoded_switches=55)
+        comparison = self.evaluate()
+        with patch.object(stacks.wake.reader, "read", stack_reader(self.views, source, change)):
+            return stacks.measure(self.report, comparison, (None,) * 5, source, dict(switch_rows=55))
+
+    def test_stacks_for_same_issuer_return_and_drain(self):
+        self.records[1]["trace_caller_replies"].reverse()
+        result = self.stacks()
+        self.assertEqual(result["status"], "evaluated")
+        self.assertEqual(stacks.counts(result), dict(trace_read_stack_queries=4, trace_read_stacks=4))
+        self.assertFalse(result["wait_cause_established"] or result["waking_thread_established"])
+        self.assertIsNone(result["critical_path"])
+        comparison = self.evaluate()
+        for j, row in enumerate(result["episodes"]):
+            batch, slot = divmod(j, 2)
+            read = comparison["batches"][batch]["reads"][slot]
+            self.assertEqual((row["trace_stack_batch"], row["actor"], row["actor_episode"]), (batch, slot, batch))
+            for name in ("trace_caller_pending_sequence", "trace_disposition_sequence"):
+                self.assertEqual(row[name], read[name])
+            n = [12, 13, 32, 33][j]
+            self.assertEqual((row["ready_record"], row["stack_record"], row["trace_stack_frames"]), (n, n+4, 2))
+            page = result["wake_queries"][row["wake_query"]]["page"]
+            self.assertEqual(page["selected_ready"]["record_ordinal"], n)
+            self.assertEqual(page["target_dispatch"]["thread_evidence"]["before"]["payload_tid"], 71 + slot)
+
+    def test_stack_gap_keeps_other_requests_and_original_page(self):
+        for reason in ("multiple_inline_stacks", "trigger_time_ambiguous", "no_matching_inline_stack"):
+            result = self.stacks(lambda p: p["ready_stack"].update(stack_relation=reason), skip=True)
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual(result["gaps"], ["sample_reason_mismatch", "wake_stack_unconfirmed"])
+            self.assertEqual(stacks.counts(result), dict(trace_read_stack_queries=3, trace_read_stacks=2))
+            self.assertEqual([q["wake_selector"] for q in result["wake_queries"]], [12, 13, 33])
+            self.assertEqual(result["wake_queries"][1]["page"]["ready_stack"]["stack_relation"], reason)
+            self.assertEqual([r["stack_record"] for r in result["episodes"]], [16, None, 37])
+            self.assertEqual([r["trace_stack_frames"] for r in result["episodes"]], [2, None, 2])
+        result = self.stacks(launch=False)
+        self.assertIsNone(result["episodes"])
+        self.assertFalse(result["wake_queries"])
+        self.assertEqual(stacks.counts(result), dict(trace_read_stack_queries=None, trace_read_stacks=None))
+
+    def test_stack_missing_reader_and_zero_selection(self):
+        def unavailable(page):
+            raise stacks.wake.Unavailable("wake_reader_unavailable")
+
+        result = self.stacks(unavailable)
+        self.assertEqual(result["gaps"], ["wake_reader_unavailable"])
+        self.assertEqual(stacks.counts(result), dict(trace_read_stack_queries=4, trace_read_stacks=3))
+        self.assertIsNone(result["episodes"][1]["stack_record"])
+        self.assertEqual(result["wake_queries"][1]["gap"], "wake_reader_unavailable")
+        result = self.stacks(lambda page: page.update(unassigned_ready_records=1))
+        self.assertEqual(result["gaps"], ["wake_records_incomplete"])
+        for view in self.views:
+            for episode in view["episodes"]:
+                episode["switch_out"]["old_wait_reason"] = 7
+        with patch.object(stacks.wake.reader, "read", side_effect=AssertionError("unexpected query")):
+            result = stacks.measure(self.report, self.evaluate(), (None,) * 5, {}, dict(switch_rows=55))
+        self.assertEqual(result["episodes"], [])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(stacks.counts(result), dict(trace_read_stack_queries=0, trace_read_stacks=0))
+
+    def test_stack_rejects_wrong_ordinal_generation_source_and_payload(self):
+        for change in (
+            lambda p: p.update(source_sha256="b" * 64),
+            lambda p: p.update(decoded_switches=54),
+            lambda p: p.update(requested_ready_record=12),
+            lambda p: p["selected_ready"].update(cpu=False),
+            lambda p: p["target_dispatch"]["thread_evidence"]["before"].update(record_ordinal=2),
+            lambda p: p["target_dispatch"]["switch_in"].update(record_ordinal=14),
+            lambda p: p["ready_stack"]["stack_records"][0].update(original_event_qpc="1114"),
+            lambda p: p["ready_stack"]["stack_records"][0]["frames"][1].update(payload_offset=16),
+        ):
+            with self.assertRaises(ValueError):
+                self.stacks(change)
+        # An additional switch on a different CPU can appear in either a
+        # preceding or a later query, outside the issuer's switch triples.
+        for n in (16, 36):
+            with self.assertRaisesRegex(ValueError, "reused wake stack"):
+                self.stacks(lambda p: p["source_cpu_context"].update(switch_out=dict(record_ordinal=n)))
+        for n in (14, 16, 32, 98):
+            with self.assertRaisesRegex(ValueError, "reused wake stack"):
+                self.stacks(lambda p: p["ready_stack"]["stack_records"][0].update(record_ordinal=n))
 
     def test_reversed_reply_order_and_two_shared_intervals(self):
         self.records[1]["trace_caller_replies"].reverse()
@@ -698,6 +844,36 @@ class PendingReads(unittest.TestCase):
                     with patch.object(sys, "argv", [*args, "--read-queue", "--check-report", expected]):
                         self.assertEqual(main(), code)
                     self.assertEqual(receipts[-1]["matched"], code == 0)
+                ready = base / "stacks.json"
+                program_views = [stack_view(0), stack_view(1)]
+                source_keys = dict(source_bytes=source.stat().st_size, source_sha256=sha(source.read_bytes()),
+                                   records_seen=100)
+
+                def observed(program, image, etl, pin, size, root, *rest, **kwargs):
+                    kwargs["disk_source"].update(source_keys)
+                    kwargs["delay_rows"].update(switch_rows=55)
+                    return dict(program_views[root[1] - 71], gaps=[], qpc_hz="10000000", spans=[])
+
+                selected = [*args, "--read-ready-stack", "--read-queue", "--read-resumption"]
+                mock = stack_reader(program_views, dict(source_keys, decoded_switches=55))
+                with patch.dict(main.__globals__, measure_thread=observed), patch.object(stacks.wake.reader, "read", mock):
+                    with patch.object(sys, "argv", [*selected, "--output", str(ready)]):
+                        self.assertEqual(main(), 0)
+                    result = json.loads(ready.read_bytes())
+                    self.assertEqual(result["schema"], "kn.scheduler_wait_overlap.v23")
+                    self.assertEqual(result["pending_read_graphs"], updated["pending_read_graphs"])
+                    self.assertEqual(result["read_resumption"], self.resumption())
+                    self.assertEqual(receipts[-1]["schema"], "kn.scheduler_wait_receipt.v23")
+                    self.assertEqual(receipts[-1]["trace_read_stack_queries"], 4)
+                    self.assertEqual(receipts[-1]["trace_read_stacks"], 4)
+                    self.assertEqual(receipts[-1]["trace_signal_comparisons"], 4)
+                    for expected, code in ((sha(ready.read_bytes()), 0), (sha(signals.read_bytes()), 1)):
+                        with patch.object(sys, "argv", [*selected, "--check-report", expected]):
+                            self.assertEqual(main(), code)
+                        self.assertEqual(receipts[-1]["matched"], code == 0)
+                for invalid in ([*selected, "--read-ready-stack"], [*args[:-3], "--read-ready-stack"]):
+                    with patch.object(sys, "argv", invalid), self.assertRaisesRegex(ValueError, "use --read-ready-stack once"):
+                        main()
                 with patch.object(sys, "argv", args[:-3] + ["--left", "70", "71", "--right", "70", "72",
                                                            "--read-resumption"]):
                     with self.assertRaisesRegex(ValueError, "requires --pending-reads"):

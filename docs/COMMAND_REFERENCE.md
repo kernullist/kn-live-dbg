@@ -5186,6 +5186,38 @@ can cover other generations of the selected IDs. Use only the
 [launch-bound comparison](ARCHITECTURE.md#scheduler-evidence-for-pending-reads)
 for this run. See [validation limits](VALIDATION.md#pending-reads-and-scheduler-episodes).
 
+### Check ReadyThread stacks for pending reads
+
+Use the [saved scheduler comparison](#compare-pending-reads-with-a-saved-scheduler-trace)
+and an original ETL that also recorded inline StackWalk events for
+ReadyThread. Set `$stackReport` to a new private path. The reader makes
+at most four extra queries, one per matched READ.
+
+```powershell
+python @measure --read-ready-stack --output $stackReport
+```
+
+Save the receipt's `report_sha256` as `$stackPin`. Repeat with
+`python @measure --read-ready-stack --check-report $stackPin`.
+Use the same options on both commands if you add `--read-queue` or
+`--read-resumption`. This check needs no disk adapter or symbol lookup.
+
+In `kn.scheduler_wait_overlap.v23`, find the READ in
+`pending_read_comparison.batches[trace_stack_batch].reads[actor]`.
+Each row of `pending_read_stacks.episodes` gives those two zero-based
+indices and the pending and disposition sequences. Follow `wake_query`
+into `pending_read_stacks.wake_queries` to inspect the original page.
+A non-null `stack_record` selects the inline stack. `trace_stack_frames`
+counts its recorded frames. Missing or ambiguous stacks leave both fields
+null and the report partial, even when the report hash matches.
+
+The v23 receipt counts attempted queries in `trace_read_stack_queries`
+and matched stacks in `trace_read_stacks`. Both are null if the issuer
+comparison could not select the batches. Check each READ's gap as well.
+The [matching rules](ARCHITECTURE.md#readythread-stacks-for-pending-reads)
+and [test results](VALIDATION.md#pending-read-stack-checks) explain why
+a recorded call path alone cannot identify the object that ended a wait.
+
 ### Inspect the first READ notification
 
 On a test host with the matching driver, add `--signal-timing --read-waits`

@@ -10818,6 +10818,38 @@ on this non-elevated host. No driver or ETW session was started. The tests
 do not measure production overhead or establish which event woke a thread.
 [Replay procedure](COMMAND_REFERENCE.md#compare-pending-reads-with-a-saved-scheduler-trace)
 
+## Pending READ stack checks
+
+On 2026-12-14 the [pending READ tests](../tools/test-scheduler-pending-reads.py)
+used the native test ring and controlled scheduler pages. Both batches
+kept their issuer slots when caller replies were reversed. Four matches
+produced four queries. An ambiguous trigger left the original page and
+a gap. An unmatched episode issued no query. The tests distinguish zero
+selected episodes from a missing launch comparison.
+
+The reader initially accepted a StackWalk ordinal that a second page
+used for a CPU switch. Replay now checks those switches across matched
+pages in both query orders. Controls also changed the source identity,
+switch count, issuer generation, ReadyThread selector and frame positions.
+A separate check exercised all 625 assignments of five outcomes to four
+READs on each of wire v1 to v4. Across 2,500 cases it issued 8,000 simulated
+queries, skipped 2,000 unmatched episodes and retained 2,000 stacks.
+
+For a separate [TaskbarLatency check](../tools/test-scheduler-io-wake.py),
+three recorded waits were supplied to the new lookup with a controlled
+selection. ReadyThread records 123953, 124061 and 124062 had 24, 24 and
+38 inline frames respectively. TraceEvent agreed on the payload hashes
+and all 86 frame locations and build identities. These public events
+verify the lookup independently of the fixture.
+
+Two local named-pipe workers supplied real Windows READ results. The
+filter timeline was simulated. Pairing that run with the unrelated
+public ETL returned partial, no stack lookups and two null receipt counts.
+Both PowerShell examples reproduced their private hashes. The host ran
+no live filter or ETW session. A same-run driver trace, overhead under
+load and the object that ended each wait remain unverified.
+[Procedure](COMMAND_REFERENCE.md#check-readythread-stacks-for-pending-reads)
+
 ## Read return comparison
 
 On 2026-12-14 the [scheduler replay tests](../tools/test-scheduler-pending-reads.py)

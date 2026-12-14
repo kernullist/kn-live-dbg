@@ -1074,6 +1074,8 @@ P13의 [첫 신호 기록](COMMAND_REFERENCE.md#inspect-the-first-read-notificat
 
 발행 스레드의 동일 실행 기록이 확인되면 신호 시각을 기준으로 Ready 진입과 CPU 재배정까지의 차이를 부호 있는 범위로 표시한다. 범위 전체가 음수이면 해당 사건이 신호보다 먼저 발생했다. 시간 순서만으로 스레드를 깨운 원인을 확정할 수 없다. [검증 기록](VALIDATION.md#first-notification-replay)은 합성 신호와 실제 파이프 읽기를 구분한다.
 
+같은 실행에서 발행 스레드의 대기 구간이 확인된 READ는 [ReadyThread 호출 스택](COMMAND_REFERENCE.md#check-readythread-stacks-for-pending-reads)을 원본 순번으로 조회한다. 요청별로 CPU 이탈과 재배정, 스레드 수명과 로거를 다시 대조한다. 같은 시각에 후보가 여럿이면 원본 페이지와 미확정 사유를 남긴다. 다른 조회에서 CPU 전환으로 확인된 순번을 스택에 재사용할 수 없다. [공개 ETL 대조](VALIDATION.md#pending-read-stack-checks)에서는 스택 판독을 검증했다. 자체 드라이버와 스케줄러를 같은 실행에서 수집하는 시험은 남아 있다.
+
 현재 main에서는 선택한 두 프로세스의 스레드 사이에서 뮤텍스 소유자, 종료를 기다리는 스레드, 동기 창 메시지 수신자까지 WCT 경로를 재생할 수 있다. 각 단계에 프로세스·스레드 생성 시각, 조회 전후의 핸들 상태, 원본 노드 위치를 기록한다. 같은 회차에서 두 경로가 상대의 대기 중인 스레드에 도달하고 조회 구간이 겹치면 잠재적 순환으로 표시한다. [두 프로세스의 대기 수집과 재생](COMMAND_REFERENCE.md#trace-a-wait-between-two-processes)
 
 두 프로그램이 뮤텍스 핸들, 대기 호출과 반환, 소유권 해제를 별도로 기록하면 두 호출이 함께 진행 중이던 시간의 하한을 구할 수 있다. 같은 부팅·실행에서 WCT가 관측한 뮤텍스 이름과 소유자 스레드 세대를 보관 핸들의 객체 이름 및 참여 프로그램의 기록과 대조한다. 같은 호출을 두 번 이상 관측한 경우에만 첫 조회가 끝난 시각과 마지막 조회가 시작된 시각 사이의 겹침을 계산한다. 타임아웃 후 같은 핸들로 재시도하면 별도 호출로 계산한다. [뮤텍스 대기 수집과 재생](COMMAND_REFERENCE.md#measure-overlapping-mutex-waits-and-their-outcomes)

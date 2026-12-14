@@ -3815,6 +3815,31 @@ These bounds describe the recorded half-open intervals for the selected
 episodes. They do not include a guess about other episodes, time spent
 waiting for a particular object or what caused dispatch.
 
+### ReadyThread stacks for pending reads
+
+The [stack comparison](../tools/scheduler_read_stacks.py) starts with
+the two launch-bound READ batches. It queries only the ReadyThread
+ordinals from qualified issuer episodes. A missing episode stays in the
+batch with its gap. Neither a later wait on the same TID nor a nearby
+timestamp supplies a substitute. The original ETL and reader leases
+cover all four possible lookups.
+
+The [ReadyThread reader](../tools/scheduler_ready_reader.py) compares
+the trace identity, coverage, selected event, thread lifetime boundaries,
+switch-out and dispatch with the scheduling pass. The inline stack must
+have a unique trigger and payload on the same logger, processor and event
+tick. The StackWalk record can arrive later. Its position, hash, frame
+width and offsets remain available in the private page. A record used
+for a stack cannot also identify an issuer boundary, a selected scheduling
+event or a source CPU switch on another matched page.
+
+An unavailable reader or ambiguous stack leaves that lookup partial.
+A contradictory record identity fails the measurement. The page describes
+the recorded CPU context, which can include a DPC. It does not establish
+a waking thread, waited object, causal IRP or critical path.
+[Commands](COMMAND_REFERENCE.md#check-readythread-stacks-for-pending-reads)
+and [validation](VALIDATION.md#pending-read-stack-checks).
+
 ### Return order for two pending reads
 
 The [return analysis](../tools/scheduler_read_resumption.py) follows the

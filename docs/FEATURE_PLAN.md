@@ -169,8 +169,11 @@ include partial scheduler matches. The optional `--queue-timing` mode
 records lower READ removal and separates queue residence from time
 before the worker enters its wait. [First notification timing](COMMAND_REFERENCE.md#inspect-the-first-read-notification)
 preserves the initial event set across later wake changes and compares
-it with the issuer's Waiting and Ready intervals. A live driver and
-scheduler recording from one run, overhead and teardown checks remain open.
+it with the issuer's Waiting and Ready intervals. The optional
+[ReadyThread stack check](COMMAND_REFERENCE.md#check-readythread-stacks-for-pending-reads)
+retains the recorded call path for each matched READ when a unique inline
+stack exists. A live driver and scheduler recording from one run, overhead
+and teardown checks remain open.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
