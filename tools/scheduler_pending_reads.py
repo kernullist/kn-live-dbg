@@ -84,7 +84,9 @@ def load(path, pin, acquire):
     # Replay the shared prefix too. Two internally consistent batches can belong to different connections.
     union = replay["replay_history"](history)
     return dict(launch=launch, roots=roots, batches=batches, launch_sha256=pin.lower(),
-                capture_epoch=union["capture_epoch"], hz=union["qpc_frequency"])
+                capture_epoch=union["capture_epoch"], hz=union["qpc_frequency"],
+                page_count=sum(len(raw) // replay["PAGE_BYTES"] for raw, _ in history),
+                wire_version=union.get("trace_wire_version", replay["VERSION"]))
 
 
 def intersection(left, right):

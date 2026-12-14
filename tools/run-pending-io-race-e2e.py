@@ -347,13 +347,11 @@ class Suite:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
             raw, kind = winreg.QueryValueEx(key, 'PendingIoFinalAudit')
         assert kind == winreg.REG_BINARY and len(raw) == c.sizeof(p.Status)
+        self.last_audit = (name, raw)
         state = p.Status.from_buffer_copy(raw)
         self.audits.append(dict(name=name, **p.fields(state)))
         (self.output / 'unload-audits.json').write_text(json.dumps(self.audits, indent=2), encoding='utf-8')
-        self.check(name + '-ledger', state.Magic == p.MAGIC and state.Version == p.VERSION and
-            state.Size == c.sizeof(p.Status) and p.final_balanced(state) and state.Stopping == 1 and
-            state.WorkerAlive == state.LiveInstances == state.Connections == state.OwnerPid == state.ArmedMode == state.ArmedRemaining == state.ArmedGeneration == 0
-            and state.InstanceStarts == state.InstanceCompletes, state=p.fields(state))
+        self.check(name + '-ledger', p.status_abi.unregistered(state), state=p.fields(state))
         return state
 
     def child(self, io=False):

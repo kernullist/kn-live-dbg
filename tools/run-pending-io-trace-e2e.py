@@ -393,9 +393,26 @@ def run_reads(suite, read_timing, read_waits, scheduler_witness, lower_waits, qu
     target.close()
 
 
+def check_empty_ledgers(suite):
+    # Only query the freshly created fixture key. Never accept a prior
+    # balanced ledger if this run cannot publish its own registry values.
+    if not suite.owned:
+        raise RuntimeError('unowned fixture service')
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
+        for name in ('PendingIoFinalAudit', 'PendingIoTraceFinalAudit'):
+            try:
+                winreg.QueryValueEx(key, name)
+            except FileNotFoundError:
+                continue
+            raise ValueError('previous fixture ledger still present')
+    suite.check('empty-final-ledgers', True)
+
+
 def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False,
              queue_timing=False, signal_timing=False, read_events=False, scheduler_trace=False):
     suite.setup()
+    if scheduler_trace:
+        check_empty_ledgers(suite)
     suite.load()
 
     def workload():
@@ -411,12 +428,39 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
     suite.unload('pending-trace')
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
         raw, kind = winreg.QueryValueEx(key, 'PendingIoTraceFinalAudit')
+    if scheduler_trace and kind == winreg.REG_BINARY and len(raw) == 48:
+        suite.trace_final_pages = raw.hex()
     layout = struct.Struct('<4I4Q')
     magic, ver, size, slots, alloc, freed, started, finished = layout.unpack(raw)
     suite.check('post-unregister-trace-ledger', kind == winreg.REG_BINARY and
                 (magic, ver, size, slots) == (trace['MAGIC'], trace['VERSION'], layout.size, 16) and
                 alloc == freed == 3 and started == finished and finished >= 8,
                 allocated=alloc, freed=freed, started=started, completed=finished, available_slots=slots)
+
+
+def publish_result(suite, completed, errors, scheduler_trace):
+    result = dict(passed=completed and not errors, fixture_sha256=suite.hash, cleanup_errors=errors)
+    if not scheduler_trace:
+        (suite.output / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        return
+    # The logger stops before the filter does. Commit the final evidence
+    # only after cleanup, including failures after a successful capture.
+    checks = {c['name']: c for c in suite.checks if c['passed']}
+    session = checks.get('scheduler-capture', {}).get('receipt', {})
+    name, status = getattr(suite, 'last_audit', (None, None))
+    result.update(schema='kn.pending_read_run.v1',
+                  trace_launch_sha256=session.get('trace_launch_sha256'),
+                  trace_read_clock_sha256=session.get('session_sha256'), etl_sha256=session.get('etl_sha256'),
+                  trace_run_empty_ledgers='empty-final-ledgers' in checks,
+                  trace_run_status_hex=status.hex() if name == 'pending-trace' else None,
+                  trace_run_pages_hex=getattr(suite, 'trace_final_pages', None),
+                  trace_run_filter_absent='no-filter-residue' in checks and not suite.loaded,
+                  trace_run_service_absent='no-service-residue' in checks and not suite.owned,
+                  trace_run_children_exited=bool(suite.children) and
+                  all(child.proc.poll() is not None for child in suite.children))
+    raw = (json.dumps(result, sort_keys=True) + '\n').encode('utf-8')
+    _, pin = publish(suite, raw, 'result.json', 'scheduler-run')
+    print('result.json SHA-256', pin, flush=True)
 
 
 def main():
@@ -453,8 +497,7 @@ def main():
         completed = True
     finally:
         errors = suite.cleanup()
-        (suite.output / 'result.json').write_text(json.dumps(dict(passed=completed and not errors,
-            fixture_sha256=suite.hash, cleanup_errors=errors), indent=2), encoding='utf-8')
+        publish_result(suite, completed, errors, args.scheduler_trace)
         if errors:
             raise RuntimeError(errors)
 

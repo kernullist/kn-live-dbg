@@ -177,8 +177,12 @@ tie each submitted event to its slot and read round, then bound the change
 in state against Ready time. The [optional scheduler recorder](COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)
 now brackets both fixture batches and binds the launch to the original
 ETL. [Controlled clock tests](VALIDATION.md#pending-read-clock-controls)
-cover incomplete sessions and conflicting markers. An elevated run with
-the live filter, teardown checks and overhead measurements remain open.
+cover incomplete sessions and conflicting markers. The [run comparison](COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)
+rechecks both final ledgers and reports cleanup gaps independently of
+clock agreement. The [controlled tests](VALIDATION.md#pending-read-teardown-replay)
+cover stale counters, incomplete callbacks and failed cleanup.
+An elevated run with the live filter, confirmation of the callback
+counts on that host and overhead measurements remain open.
 
 A [driver-free pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
 checks both cancellation orders before the surviving READ receives data.

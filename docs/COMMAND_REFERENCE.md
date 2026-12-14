@@ -5383,7 +5383,9 @@ python -B tools/run-pending-io-trace-e2e.py --output $run --scheduler-trace --si
 if ($LASTEXITCODE) { throw 'Check the fixture and scheduler cleanup records' }
 ```
 
-Check `result.json` after the controller exits. A captured session
+For the [full run check](#verify-a-pending-read-run-after-teardown), save
+the printed result digest. To inspect the clock and scheduling separately,
+check `result.json` after the controller exits. A captured session
 can predate a failed fixture unload. Use the scheduler check in
 `checks.json` for the pins. Retain the complete output tree. With
 `$reader` and `$readerPin` set to the local reader and its trusted
@@ -5425,6 +5427,49 @@ fixture and service cleanup separately.
 ```powershell
 python -I -B tools/capture-pipe-read-scheduler.py --directory $folder --stop-read $ownerPin
 ```
+
+### Verify a pending READ run after teardown
+
+For a new [scheduler recording](#record-the-scheduler-with-pending-reads),
+save the SHA-256 printed for `result.json` after the controller finishes.
+The `scheduler-run` entry in its private journal records the same digest.
+Keep the original launch, both caller records, six page streams and the
+`scheduler` subdirectory together. The result can record a cleanup
+failure even if ETW stopped cleanly.
+
+Use the captured `$run` directory, the trusted result digest `$runPin`,
+the original ETL path and SHA-256 (`$etl`, `$etlPin`), and a pinned reader
+(`$reader`, `$readerPin`). Use a new private report path. This example
+assumes the recording included signal timing.
+
+```powershell
+$measureRun = @(
+    '-I', '-B', 'tools/measure-scheduler-waits.py'
+    '--exe', $reader, '--exe-sha256', $readerPin
+    '--etl', $etl, '--etl-sha256', $etlPin
+    '--read-run', (Join-Path $run 'result.json'), $runPin
+    '--read-queue', '--read-resumption'
+)
+python @measureRun --output (Join-Path $run 'run-report.json')
+```
+
+Save the receipt's `report_sha256` as `$reportPin`. Repeat with
+`python @measureRun --check-report $reportPin`. A matching digest
+can reproduce a partial result. In v28 check the overall status and
+the following evidence separately.
+
+| Field | What to check |
+| --- | --- |
+| `trace_run_ledger_verified` | The terminal observations and both ledgers agree with the recorded workload. |
+| `trace_read_clock_matched` | The ETL contains the expected issuer lifetimes and markers with a common clock range. |
+| `matched_read_episodes` | How many of the four READ samples have corresponding scheduler intervals. |
+| `pending_read_final.gaps` in the report | What was missing or inconsistent at teardown. |
+
+Exit 0 means the requested comparisons completed. Exit 1 preserves partial
+evidence or signals a report mismatch. Invalid inputs, a missing recording
+and pin conflicts return 2. The selector derives both the launch and clock.
+Use `--pending-reads` with `--read-clock` separately for earlier recordings
+without a final run record. [Teardown checks](VALIDATION.md#pending-read-teardown-replay)
 
 ### Compare pending reads with a saved scheduler trace
 

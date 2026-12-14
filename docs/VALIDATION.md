@@ -10782,6 +10782,38 @@ on 24 inputs. The larger worker record was accepted at 32,768 bytes
 and rejected one byte later. The previous 8,192-byte limit still applies
 to earlier records. [Replay procedure](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
 
+## Pending READ teardown replay
+
+On 2026-12-14 KST the [run tests](../tools/test-pending-read-final.py)
+exercised the controller, final status decoder, cleanup and result
+publication with simulated registry, service, filter and scheduler calls.
+The [measurement CLI](COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)
+read both original test-ring batches. The four wire versions in these
+fixtures yielded 17, 19, 21 and 24 saved pages. Including the other
+requests gave 23, 26, 29 and 33 trace messages respectively. These totals
+depend on the actual pages and probes in each run.
+
+Both stale registry values were tested separately before load. An active
+query, an incomplete page callback and balanced counts from a different
+workload prevented a clean result. A later service cleanup failure kept
+all four controlled episode matches and reproduced a partial report.
+An existing result file was preserved.
+
+An independent MSVC program checked all 72 field offsets and widths in
+the 528-byte status. Comparisons with the parent decoder covered 323
+inputs. The native ETL reader withheld matches for an unrelated Windows
+recording even after its digest and both enclosing pins were updated.
+Early help and error output through hard links left all 11 private inputs
+unchanged. The v19–v24 comparisons reproduced 48 earlier reports byte
+for byte. Representative v25–v27 comparisons also matched.
+
+The [validation script](../tools/validate-pending-io-trace.ps1) passed
+151 tests in each x64 Release and AddressSanitizer run. Windows
+interception warnings limited sanitizer coverage. The public content
+suite passed 139 tests. No driver was loaded. Actual callback totals,
+including denied queries, live teardown and overhead remain to be
+verified with a combined filter and scheduler recording.
+
 ## Pending READ clock controls
 
 On 2026-12-14, the [fixture controller](../tools/run-pending-io-trace-e2e.py)

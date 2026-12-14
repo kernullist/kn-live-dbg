@@ -1133,6 +1133,12 @@ class PublicContentTests(unittest.TestCase):
                   "trace_read_unregister", "trace_read_launch_bounds", "trace_read_marks",
                   "trace_read_mark_records", "trace_read_mark_bounds", "trace_read_writer_pid",
                   "trace_read_writer_tid",
+                  "pending_read_final", "trace_run_sha256", "trace_run_checks",
+                  "trace_run_status_hex", "trace_run_pages_hex", "trace_run_cleanup_errors",
+                  "trace_run_empty_ledgers", "trace_run_filter_absent", "trace_run_service_absent",
+                  "trace_run_children_exited", "trace_run_ledger_verified", "trace_run_pending",
+                  "trace_run_pages", "trace_run_expected", "trace_run_messages",
+                  "trace_run_saved_pages",
                   "trace_pipe_cost_pairs", "trace_pipe_cost_qpc", "trace_pipe_cost_sha256",
                   "trace_pipe_job", "trace_pipe_plan_sha256", "trace_pipe_study_id",
                   "trace_pipe_study_sha256", "trace_pipe_trials")
@@ -1146,6 +1152,8 @@ class PublicContentTests(unittest.TestCase):
                    "kn.pending_read_scheduler_started.v1", "kn.pending_read_scheduler_cleanup.v1",
                    "kn.pending_read_scheduler_receipt.v1", "kn.scheduler_wait_overlap.v27",
                    "kn.scheduler_wait_receipt.v27",
+                   "kn.pending_read_run.v1", "kn.scheduler_wait_overlap.v28",
+                   "kn.scheduler_wait_receipt.v28",
                    "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
                    "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
         fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]

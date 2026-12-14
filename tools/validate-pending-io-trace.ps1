@@ -24,6 +24,8 @@ if ($LASTEXITCODE -ne 0) { throw "Pending I/O trace compilation failed: $LASTEXI
 if ($LASTEXITCODE -ne 0) { throw "Pending I/O trace validation failed: $LASTEXITCODE" }
 & python -B (Join-Path $PSScriptRoot 'test-scheduler-pending-reads.py') --exe $exe
 if ($LASTEXITCODE -ne 0) { throw "Pending READ scheduler validation failed: $LASTEXITCODE" }
+& python -I -B (Join-Path $PSScriptRoot 'test-pending-read-final.py') --exe $exe
+if ($LASTEXITCODE -ne 0) { throw "Pending READ final audit validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-read-control.py')
 if ($LASTEXITCODE -ne 0) { throw "Pipe READ validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-clock.py')

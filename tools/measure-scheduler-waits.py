@@ -143,15 +143,17 @@ def measure_thread(program, pinned, etl, pin, size, root, files, directory, page
 def safe_outputs():
     args = sys.argv[1:]
     # Include the implicit siblings before argparse, help or any failing pin can emit diagnostics.
-    if "--pending-reads" in args:
+    if "--pending-reads" in args or "--read-run" in args:
         from scheduler_pending_reads import BATCHES
         extra = []
         for flag, value in zip(args, args[1:]):
-            if flag == "--pending-reads":
+            if flag in ("--pending-reads", "--read-run"):
                 try:
                     folder = local_path(value).parent
                 except (OSError, ValueError):
                     return False
+                if flag == "--read-run":
+                    extra.extend((str(folder / "launch.knioschedule"), str(folder / "scheduler" / "session.knioschedule")))
                 for names in BATCHES:
                     extra.extend(str(folder / (name + ".kniotrace")) for name in names)
                     extra.append(str(folder / (names[-1] + ".kniocaller")))
@@ -174,6 +176,8 @@ def main():
                    help="compare a driver-free pipe READ control with this ETL, including --phases")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuers from a pending READ launch, including --phases and recorded completion events")
+    p.add_argument("--read-run", action=Once, nargs=2, metavar=("RESULT", "SHA256"),
+                   help="verify the final fixture ledgers and replay the adjacent pending READ launch and clock")
     p.add_argument("--read-clock", action=Once, nargs=2, metavar=("SESSION", "SHA256"),
                    help="narrow --pending-reads clock bounds with activity markers recorded in this ETL")
     p.add_argument("--read-ready-stack", action="count", default=0,
@@ -257,14 +261,17 @@ def main():
     target.add_argument("--output", help="publish the full report as a new private file")
     target.add_argument("--check-report", action=Once, help="verify the exact private report SHA-256 without writing a file")
     args = p.parse_args()
-    check(not args.read_ready_stack or (args.read_ready_stack == 1 and args.pending_reads),
+    check(not args.read_run or not (args.pending_reads or args.read_clock),
+          "--read-run selects its own launch and clock")
+    pending = args.pending_reads or args.read_run
+    check(not args.read_ready_stack or (args.read_ready_stack == 1 and pending),
           "use --read-ready-stack once with --pending-reads")
-    check(not args.read_queue or (args.read_queue == 1 and args.pending_reads),
+    check(not args.read_queue or (args.read_queue == 1 and pending),
           "use --read-queue once with --pending-reads")
-    check(not args.read_resumption or args.pending_reads, "read resumption requires --pending-reads")
+    check(not args.read_resumption or pending, "read resumption requires --pending-reads")
     check(not args.read_clock or args.pending_reads, "read clock requires --pending-reads")
     check(not args.pipe_clock or args.pipe_reads, "pipe clock requires --pipe-reads")
-    if args.pending_reads or args.pipe_reads:
+    if pending or args.pipe_reads:
         args.phases = True
     if args.fault_memory_ms is not None:
         check(args.phases and args.memory and args.available_below_bytes and decimal(args.fault_memory_ms) > 0,
@@ -316,7 +323,7 @@ def main():
     )
     check(
         (args.capture is None) == (args.capture_sha256 is None) and (args.left is None) == (args.right is None)
-        and sum(v is not None for v in (args.capture, args.pending_reads, args.pipe_reads, args.left)) == 1,
+        and sum(v is not None for v in (args.capture, pending, args.pipe_reads, args.left)) == 1,
         "select an original capture, a pending READ launch, a pipe control or two PID/TID pairs",
     )
     files = WindowsFiles()
@@ -345,13 +352,21 @@ def main():
                 path, pin = args.pipe_clock
                 _, stream, length = lease(stack, files, path, pin, parents, pipe_scheduler_clock.LIMIT)
                 witness = pipe_scheduler_clock.load(stream.read(length), pin.lower(), control, args.etl_sha256.lower())
-        elif args.pending_reads:
+        elif pending:
             import scheduler_pending_reads
 
             def acquire(path, pin, limit):
                 source, stream, length = lease(stack, files, path, pin, parents, limit)
                 return source, stream.read(length)
 
+            if args.read_run:
+                import pending_read_final
+                path, pin = args.read_run
+                result_path, raw = acquire(path, pin, pending_read_final.LIMIT)
+                run_pin = pin.lower()
+                run = pending_read_final.load(raw, run_pin, args.etl_sha256.lower())
+                args.pending_reads = result_path.parent / "launch.knioschedule", run["trace_launch_sha256"]
+                args.read_clock = result_path.parent / "scheduler" / "session.knioschedule", run["trace_read_clock_sha256"]
             reads = scheduler_pending_reads.load(*args.pending_reads, acquire)
             roots = reads["roots"]
             if args.read_clock:
@@ -359,6 +374,8 @@ def main():
                 path, pin = args.read_clock
                 _, raw = acquire(path, pin, pipe_scheduler_clock.LIMIT)
                 witness = pipe_scheduler_clock.load_reads(raw, pin.lower(), reads, args.etl_sha256.lower())
+            if args.read_run:
+                final = pending_read_final.assess(run, run_pin, reads, witness, args.etl_sha256.lower())
         else:
             roots = [args.left, args.right]
         check(
@@ -554,6 +571,9 @@ def main():
                     partial |= events["status"] == "partial"
                 if args.read_clock:
                     report["schema"] = "kn.scheduler_wait_overlap.v27"
+                if args.read_run:
+                    report.update(schema="kn.scheduler_wait_overlap.v28", pending_read_final=final)
+                    partial |= final["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
         raw = encoded(report)
@@ -630,6 +650,9 @@ def main():
                 if args.read_clock:
                     receipt.update(schema="kn.scheduler_wait_receipt.v27",
                                    trace_read_clock_matched=observations["offset_ticks"] is not None)
+                if args.read_run:
+                    receipt.update(schema="kn.scheduler_wait_receipt.v28",
+                                   trace_run_ledger_verified=final["status"] == "evaluated")
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]

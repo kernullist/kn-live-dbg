@@ -3962,6 +3962,33 @@ These bounds describe the recorded half-open intervals for the selected
 episodes. They do not include a guess about other episodes, time spent
 waiting for a particular object or what caused dispatch.
 
+### Pending READ teardown evidence
+
+The [fixture](../tools/run-pending-io-trace-e2e.py) checks that both
+final registry values are absent under its newly created service key
+before loading the driver in scheduler mode. It saves the original 528-byte
+pending status and 48-byte trace ledger after unregister, when available.
+The [shared status checks](../tools/pending_io_status.py) require retired
+contexts, an empty queue, no active queries, stopped workers and balanced
+instance lifetimes. A live query can count itself. Its counters cannot
+stand in for the final status.
+
+After child, filter and service cleanup, the controller publishes the
+result once and records its digest. The [run verifier](../tools/pending_read_final.py)
+follows the pinned session and launch back to both batches. The drained
+batch contains all four requests. Count its events once for the operation
+totals. Count each page in all six snapshots for trace callbacks, including
+repeated prefixes. Two discovery calls, an idle check, two access checks,
+a foreign epoch and a downgrade attempt for each earlier wire version
+also enter the trace handler.
+
+The [run comparison](COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)
+retains available scheduling evidence when a final check fails. It reports
+the cleanup error count and omits exception text. These are observations
+from the trusted controller. The recorded fixture hash identifies the
+input file and does not attest to the loaded image. A closed ledger
+cannot establish when a particular request completed or what woke a thread.
+
 ### ReadyThread stacks for pending reads
 
 The [stack comparison](../tools/scheduler_read_stacks.py) starts with

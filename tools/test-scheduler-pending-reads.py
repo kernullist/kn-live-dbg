@@ -1155,7 +1155,7 @@ class PendingReads(unittest.TestCase):
                 return runner["finish_issuer"](actual, target, launch, batches)
 
             def execute(*args, **kwargs):
-                with patch.dict(runner["exercise"].__globals__, run_reads=work,
+                with patch.dict(runner["exercise"].__globals__, run_reads=work, check_empty_ledgers=Mock(),
                                 runpy=Mock(run_path=Mock(return_value=capture))), \
                         patch.dict(capture["acquire"].__globals__, Session=lambda *_: session, Markers=lambda: writer):
                     runner["exercise"](suite, *args, **kwargs)
