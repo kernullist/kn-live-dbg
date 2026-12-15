@@ -981,6 +981,8 @@ PT 제어 흐름 해석을 모든 memory operand 값이나 write actor의 완전
 
 제어기가 [수집 목록을 별도로 서명](TRACE_IMPORT.md#signed-intel-pt-series-inventory)하면 수집 시 부여한 순번과 색인, 구간별 서명 파일, 종료 상태를 대조할 수 있다. 순번은 수집을 시도하기 전에 부여한다. 목록을 요구한 재생에서 구간을 빼거나 바꿔 색인을 다시 만든 경우에는 원본 목록과 일치하지 않으므로 거부한다. 제어기가 보고한 누락과 수집 중단은 판독 결과와 별도로 보존한다. [이 검증](VALIDATION.md#intel-pt-series-inventory-checks)은 제어기의 진술을 확인한다. 제어기가 보지 못한 손실과 실제 실행 여부는 별도의 독립 근거가 필요하다.
 
+[추적 중지와 재개 사이에서 코드가 바뀐 경우](TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable)에는 한 원본 스트림에서 추적이 켜진 구간을 각각 대조한다. 각 구간의 양 끝에서 같은 버전이 유효해야 한다. 두 판독기가 원본의 중지·재개 주소, 시각과 분기 순서에 동의하고 제어기가 패킷 위치와 바이트를 확인한 경우에만 구간별 경로를 표시한다. 같은 주소를 다시 실행했다고 보고해도 그때의 코드로 새 경로를 판독한다. 꺼진 시간에는 실행을 추정하지 않으므로 전체 판정은 `partial`이다. [통제 시험](VALIDATION.md#intel-pt-disable-and-resume-checks)은 실제 장비에서의 매핑 또는 추적이 켜진 채로 코드가 바뀐 시점을 검증하지 않았다.
+
 ### 16.5. AMD 및 다른 CPU의 관측 차이
 
 AMD IBS는 fetch/operation sampling 계열의 정보원이며 PT와 동일한 연속 branch stream으로 취급하지 않는다. CPU별 지원과 활성화 조건을 probe하고 제공하는 증거 수준을 명확히 한다. 같은 UI에서 보여 줄 수 있어도 source capability는 같지 않다. [E15]

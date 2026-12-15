@@ -95,14 +95,94 @@ namespace
         Require(ReportedLoss(parts, 10, 11) && !ReportedLoss(parts, 11, 12));
     }
 
+    void ResumeControls()
+    {
+        Segment segment;
+        TraceCodeVersion a, b;
+        a.Bytes = {0x75, 2, 0x90, 0x90, 0x90, 0x90, 0x90};
+        b.Bytes = {0x75, 3, 0x90, 0x90, 0x90, 0x90, 0x90};
+        auto code = a.Bytes;
+        code.insert(code.end(), b.Bytes.begin(), b.Bytes.end());
+        segment.Code[0] = &a;
+        segment.Code[1] = &b;
+        auto& input = segment.Request;
+        input = {0x1000, Protocol, 6, 94, 3, 0, 2, {
+            {0x100000, 0x100000, 0x100006, 77, 99, 0, 7},
+            {0x100000, 0x100000, 0x100006, 110, 132, 7, 7}}};
+        auto raw = Recording();
+        raw.resize(raw.size() - 2);
+        raw.insert(raw.end(), {0x19, 110, 0, 0, 0, 0, 0, 0, 0xd1, 0, 0, 16, 0, 0, 0, 0, 0, 6,
+            0x19, 132, 0, 0, 0, 0, 0, 0, 0xdd, 6, 0, 16, 0, 0, 0, 0, 0, 1, 2, 0x83});
+        Result first{}, second{};
+        std::vector<Step> steps, other;
+        Require(ImageBytes(input) == code.size());
+        Require(Decode(raw, input, code.data(), first, steps) && first.Reason == Gap::None);
+        Require(CrossCheck(raw, input, code.data(), second, other) && Frame(first, steps) == Frame(second, other));
+        Require(steps.size() == 5 && steps[0].Bytes[1] == 2 && steps[3].Bytes[1] == 3);
+        Require(first.Windows[0].EndStep == 3 && first.Windows[0].DisableOffset == 63 &&
+            first.Windows[1].EndStep == 5 && first.Windows[1].ResumeOffset == 72 && first.Windows[1].DisableOffset == 99);
+        const auto accepts = [&](const Result& header, const std::vector<Step>& path) {
+            Result receipt{};
+            std::vector<Step> walk;
+            return Accept(Frame(header, path), segment, raw.size(), receipt, walk, raw);
+        };
+        Require(accepts(first, steps));
+        auto misplaced = first;
+        --misplaced.Windows[0].DisableOffset;
+        Require(!accepts(misplaced, steps));
+        for (const auto offset : {24u, 25u, 46u, 47u, 63u, 64u, 65u, 72u, 73u, 82u, 83u, 99u})
+        {
+            raw[offset] ^= 1;
+            Require(!accepts(first, steps));
+            raw[offset] ^= 1;
+        }
+        auto stale = steps;
+        stale[3] = steps[0];
+        Require(!accepts(first, stale));
+        for (const auto value : {0u, 1u, 2u, 4u, 5u, 6u, UINT32_MAX})
+        {
+            auto forged = first;
+            forged.Windows[0].EndStep = value;
+            Require(!accepts(forged, steps));
+        }
+        auto wrong = first;
+        wrong.Windows[0].EndOutcome = 2;
+        Require(!accepts(wrong, steps));
+        for (const auto value : {0u, 71u, 74u, 100u, UINT32_MAX})
+        {
+            wrong = first;
+            wrong.Windows[1].ResumeOffset = value;
+            Require(!accepts(wrong, steps));
+        }
+        for (const auto value : {0u, 1u, 8u, static_cast<uint32_t>(MaxImage + 1), UINT32_MAX})
+        {
+            auto bad = input;
+            bad.Windows[1].CodeOffset = value;
+            Require(ImageBytes(bad) == (value == 0 ? 7u : 0u));
+        }
+        for (const auto count : {0u, 9u, UINT32_MAX})
+        {
+            auto bad = input;
+            bad.WindowCount = count;
+            Require(!Decode(raw, bad, code.data(), second, other));
+            Require(!CrossCheck(raw, bad, code.data(), second, other));
+        }
+        for (size_t n = 1; n < raw.size(); ++n)
+        {
+            std::vector<uint8_t> partial(raw.begin(), raw.begin() + n);
+            Require(Decode(partial, input, code.data(), second, other) && second.Reason != Gap::None && other.empty());
+            Require(CrossCheck(partial, input, code.data(), second, other) && second.Reason != Gap::None && other.empty());
+        }
+    }
+
     void TargetControls()
     {
         Segment segment;
         TraceCodeVersion code;
         // Call to +4, explicit return to +2, direct jump to the end.
         code.Bytes = {0xff, 0xd0, 0xeb, 2, 0xc3, 0x90, 0x90};
-        segment.Code = &code;
-        segment.Request = {0x100000, 0x1000, 0x100000, 0x100006, 77, 99, Protocol, 6, 94, 3, 0, 7};
+        segment.Code[0] = &code;
+        segment.Request = {0x1000, Protocol, 6, 94, 3, 0, 1, {{0x100000, 0x100000, 0x100006, 77, 99, 0, 7}}};
         const auto& input = segment.Request;
         auto raw = Recording();
         raw.erase(raw.begin() + 45);
@@ -187,8 +267,8 @@ int main()
     Segment segment;
     TraceCodeVersion code;
     code.Bytes = {0x75, 2, 0x90, 0x90, 0x90, 0x90, 0x90};
-    segment.Code = &code;
-    segment.Request = {0x100000, 0x1000, 0x100000, 0x100006, 77, 99, Protocol, 6, 94, 3, 0, 7};
+    segment.Code[0] = &code;
+    segment.Request = {0x1000, Protocol, 6, 94, 3, 0, 1, {{0x100000, 0x100000, 0x100006, 77, 99, 0, 7}}};
     const auto& input = segment.Request;
     auto raw = Recording();
     Result first{}, second{};
@@ -239,5 +319,6 @@ int main()
     }
     TargetControls();
     SeriesControls();
+    ResumeControls();
     std::printf("Intel PT controls passed %u\n", checked);
 }

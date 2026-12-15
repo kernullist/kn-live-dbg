@@ -1163,9 +1163,12 @@ class PublicContentTests(unittest.TestCase):
                   "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
                   "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples",
                   "pt_series_statement", "pt_capture_stop", "pt_capture_segment_count", "pt_capture_members",
-                  "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges")
+                  "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges",
+                  "pt_window_count", "pt_windows", "pt_resume_offset", "pt_disable_offset",
+                  "pt_code_version", "pt_code_sha256")
         rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay", "statement")]
-        rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("flow", "replay"))
+        rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("segment", "flow", "replay"))
+        rows.extend(dict(schema="kn.intel_pt_" + part + ".v3") for part in ("flow", "replay"))
         rows.extend(dict(schema="kn.intel_pt_series" + part + ".v1") for part in ("", "_flow", "_replay", "_statement"))
         rows.extend(dict(schema="kn.intel_pt_series_" + part + ".v2") for part in ("flow", "replay"))
         rows.extend({name: None} for name in fields)

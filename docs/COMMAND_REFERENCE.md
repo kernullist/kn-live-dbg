@@ -8305,7 +8305,49 @@ $bound.report | Select-Object status, gap, pt_statement, verified_level
 A signature, identity or input mismatch stops replay with exit 2 and no
 receipt. A valid signature can accompany a partial path with exit 1.
 The signature covers the capture declaration. Execution and the running
-collector remain unverified. The unsigned command still emits v1.
+collector remain unverified. For a single enabled interval the unsigned
+command still emits v1.
+
+#### Inspect code changes after Intel PT resumes
+
+Use the same `$reader` and `$query` with a
+[resumed recording](TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable).
+The manifest must identify the active code at every pair of boundaries.
+A single recording can include two to eight enabled intervals. Keep
+the original stream intact, from the first PSB through STOP.
+
+```powershell
+$windows = & $reader @query | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $windows.schema -ne 'kn.intel_pt_replay.v3') {
+    throw 'Expected a resumed Intel PT receipt'
+}
+$windows.report | Select-Object status, gap, pt_cross_check, verified_level
+foreach ($window in $windows.report.pt_windows) {
+    $window | Select-Object index, pt_from_tick, pt_to_tick, pt_unobserved_ticks,
+        pt_resume_offset, pt_disable_offset, pt_code_version, pt_code_sha256
+    $window.pt_steps | Select-Object ip, pt_code_offset, kind, pt_decision
+}
+& $reader @query --check-report $windows.report_sha256
+```
+
+When both readers agree, `gap` is `tracing_disabled` and each window
+has its own steps. The top-level step array stays empty. Exit 1 is
+expected even when the report digest matches. Other gaps leave no
+window paths. Inspect the reason before interpreting the results.
+
+For a signed recording, construct `$signedQuery` with the same
+[three signature options](#require-a-controller-signature-for-intel-pt).
+Both unsigned and signed resumed recordings use v3 receipts. Check
+the signature field explicitly when authentication is required.
+
+```powershell
+$signedWindows = & $reader @signedQuery | ConvertFrom-Json
+if ($LASTEXITCODE -ne 1 -or $signedWindows.schema -ne 'kn.intel_pt_replay.v3' -or
+    $signedWindows.report.pt_statement.capture_controller_statement_authenticated -ne $true) {
+    throw 'Expected signed evidence for the resumed recording'
+}
+$signedWindows.report.pt_windows | Select-Object index, pt_code_version, pt_code_sha256
+```
 
 ### Replay an ordered Intel PT series
 

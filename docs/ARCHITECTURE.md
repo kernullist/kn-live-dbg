@@ -5690,6 +5690,25 @@ register or memory targets and near returns. Both passes consume TNT
 bits and TIP packets in their original order. Reaching the disable IP
 while outcomes remain does not end the walk.
 
+For [resumed recordings](TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable),
+the controller selects one immutable version per snapshot pair.
+An 8,192-byte input frame reserves 416 bytes for metadata and sends
+each selected version once. The libipt image callback changes its
+active byte range only at an enable event. The event's IP, TSC and
+order must agree with the supplied samples and packet pass. The second
+reader parses each disable and enable in the original stream, resets
+its compressed IP base to the full enable address and starts a fresh
+return stack. Each reader must consume the exact branch decisions for
+one interval before entering another.
+
+The controller checks both replies against the original recording.
+At the reported offsets, it compares the fixed bytes of both TSC
+packets, the full resume IP and the disable marker. It validates the
+step and branch counts and selected bytes separately per interval.
+An invalid reply aborts publication. Disagreement with a valid second
+reply withholds all paths. No instruction or memory access is inferred
+during the disabled interval.
+
 For [indirect targets](TRACE_IMPORT.md#intel-pt-branch-targets), the first
 pass takes the successor from libipt's decoded execution sequence. The
 second reconstructs the address from the raw packet. Its starting IP
@@ -5698,7 +5717,7 @@ address. Updates replace the low 16, 32 or 48 bits of the most recent
 IP packet, including for the closing FUP. Ordinary control flow does
 not update this base. [Intel IP reconstruction](https://github.com/intel/libipt/blob/v2.2.1/libipt/src/pt_last_ip.c)
 
-The second pass tracks the last 64 return addresses within the segment.
+The second pass tracks the last 64 return addresses in each enabled interval.
 Near calls push their fall-through IP, except for direct calls to the
 following instruction. A compressed near return needs a taken TNT bit
 and pops one address. An explicit return uses its TIP. No stack state

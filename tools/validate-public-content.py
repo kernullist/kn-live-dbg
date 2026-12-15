@@ -412,6 +412,7 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
 PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1",
               "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2",
+              "kn.intel_pt_segment.v2", "kn.intel_pt_flow.v3", "kn.intel_pt_replay.v3",
               "kn.intel_pt_series.v1", "kn.intel_pt_series_flow.v1", "kn.intel_pt_series_replay.v1",
               "kn.intel_pt_series_statement.v1", "kn.intel_pt_series_flow.v2", "kn.intel_pt_series_replay.v2")
 PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
@@ -422,7 +423,9 @@ PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "p
              "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
              "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples",
              "pt_series_statement", "pt_capture_stop", "pt_capture_segment_count", "pt_capture_members",
-             "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges")
+             "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges",
+             "pt_window_count", "pt_windows", "pt_resume_offset", "pt_disable_offset",
+             "pt_code_version", "pt_code_sha256")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'

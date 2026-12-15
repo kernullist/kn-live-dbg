@@ -17514,6 +17514,56 @@ The Intel PT streams were constructed. The capture log was supplied
 by the test. No hardware trace, deployed collector, live mapping or
 VMI observation was verified.
 
+### Intel PT disable and resume checks
+
+On 2026-12-15 KST, the Windows x64 Release build passed all 66
+[CLI tests](../tools/test-intel-pt.py), including 11 new tests for
+[resumed recordings](TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable).
+The previous reader at `6117ab7` rejected the new manifest. Both new
+PowerShell examples ran with temporary signed and unsigned inputs.
+
+- One recording started twice at the same address. With the first
+  version, a taken branch visited offsets 0, 4 and 5. After tracing
+  resumed the changed displacement gave 0 and 5. Replacing the second
+  version and updating its hash changed only that path. The old
+  controller statement no longer verified.
+- A separate generator produced 28 streams with 140 enabled intervals.
+  The reported offsets of 140 TIP.PGD and 112 TIP.PGE packets and
+  280 clock readings agreed with `ptdump` from the pinned libipt
+  source. A separate calculation from the chosen displacements and
+  branch outcomes matched all 980 instruction addresses.
+- Moving a TNT decision across a disabled interval, moving a clock,
+  omitting the disable packet or using a compressed enable address left
+  both paths empty. A compressed return could not use a call from the
+  previous interval. A local call and compressed return worked. An
+  explicit short target after a base change used the new high bits.
+- A loss interval reported only by another series member still withheld
+  the affected paths. Replaying the signed recording alone or inside a
+  signed inventory returned the same member digest. The member stayed
+  partial even with no missing capture slots.
+- At the limits the two windows shared 4,096 instructions, 8,192
+  packets or 7,776 selected code bytes in separate tests. One more
+  instruction, packet or byte caused a partial result. Eight uses of
+  the same 4,096-byte version fit because it was delivered once.
+
+The [native controls](../tools/intel-pt/Checks.cpp) caught a reply that
+moved the first disable offset back one byte while preserving valid
+packet spacing. The controller now checks the exact marker bytes in
+the leased recording. All 1,456 assertions passed in Release and with
+MSVC AddressSanitizer, including rejection of every nonempty proper
+prefix of a two-window recording. Two Windows interception warnings
+limit the sanitizer result.
+
+Sixteen prior single and series receipts agreed with `6117ab7` apart
+from executable and report hashes. Invalid final signatures and
+malformed index errors matched. All 144 public content tests passed
+after extending detection to 36 previously missed fragments.
+
+The streams were constructed. These checks did not establish a live
+hardware recording, a runtime code mapping or execution during the
+disabled period. A code change inside an enabled interval still lacks
+a verified instruction boundary.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:

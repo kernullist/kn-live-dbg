@@ -1905,7 +1905,9 @@ sideband together. The stream limit is 64 KiB and the manifest limit is
 2 MiB. A [controlled example generator](../tools/test-intel-pt.py)
 constructs both inputs from known instructions and branch outcomes.
 
-The manifest has exactly five fields.
+The v1 manifest describes one enabled interval and has exactly five
+fields. For a disable followed by a new enable inside the same stream
+see [resumed recordings](#code-versions-across-intel-pt-disable-and-enable).
 
 | Field | Required value |
 | --- | --- |
@@ -1926,7 +1928,7 @@ The two boundary ticks are the increasing 56-bit TSC values in the
 packets. Use `intel_pt_tsc` as the clock domain. There is no host clock
 conversion or wrap inference.
 
-The current decoder accepts a single amd64 interval for a declared
+The v1 decoder accepts a single amd64 interval for a declared
 `GenuineIntel` CPU recognized by libipt, with VTL 0, zero reported loss,
 consecutive sample sequences and no overlapping loss interval. A PSB
 starts the stream. The header supplies PIP, TSC, MODE.Exec and a full
@@ -1956,6 +1958,57 @@ readers cannot authenticate those inputs. `verified_level` stays
 A partial result keeps its gap and emits no steps. Keep reports in
 private storage such as a `.knptreport` file.
 
+### Code versions across Intel PT disable and enable
+
+Use `kn.intel_pt_segment.v2` for one stream containing two to eight
+enabled intervals separated by explicit trace disable and enable
+packets. The [replay command](COMMAND_REFERENCE.md#inspect-code-changes-after-intel-pt-resumes)
+uses the same arguments. This manifest has the same five fields as v1.
+Its `context.samples` array holds an ordered pair of snapshots for
+each enabled interval. The first pair is at indexes 0 and 1.
+
+All snapshots must agree on CPU, thread and process lifetimes, address
+space and epoch. Ticks must strictly increase. The zero-loss rule covers
+the entire recording. Within each pair both endpoints must identify
+the same code version and its validity must cover the whole enabled
+interval. Across pairs the same address may refer to different bytes.
+Even a brief overlapping version inside an enabled interval leaves
+the code unresolved. A time-stamped version change alone cannot
+establish which instruction used the new code.
+
+The first interval starts with the v1 header. Each interval ends with a
+TSC, FUP and suppressed-IP TIP.PGD. Between intervals the next TSC
+must match the following start sample, followed by a full-IP TIP.PGE
+for that sample's address. Padding is allowed between packets. Only
+the last disable is followed by STOP. An extra synchronization header,
+a missing transition or a compressed enable IP leaves no usable path.
+
+All intervals share the limits of 8,192 packets and 4,096 instructions.
+Each version may supply up to 4,096 bytes. The selected versions must
+fit in 7,776 bytes together. Repeated use of one version consumes its
+size once. Exceeding the combined input limit produces `decoder_limit`.
+
+The `kn.intel_pt_replay.v3` receipt contains a `kn.intel_pt_flow.v3`
+report. The top-level result is always partial and its `pt_steps`
+array is empty. When the decoders agree on every window, the gap is
+`tracing_disabled`. The `pt_windows` array then contains one row per
+pair. On a failed check it is empty. `pt_window_count` counts declared
+pairs even when no paths survive.
+
+| Window field | Meaning |
+| --- | --- |
+| `index`, `pt_from_tick`, `pt_to_tick` | Zero-based pair index and its two raw TSC readings |
+| `pt_code_version`, `pt_code_sha256` | Version ID and digest of its full retained bytes |
+| `pt_resume_offset`, `pt_disable_offset` | Byte offsets of TIP.PGE and TIP.PGD from the start of this stream. The first window has no resume offset. |
+| `pt_unobserved_ticks` | Time from the preceding disable to this enable, null on the first window |
+| `pt_steps` | Local path with code offsets relative to this version. TIP offsets and TNT decision numbers remain relative to the whole stream. |
+
+Only a checked window reports X3. The recording and its windows remain
+unqualified. A [member signature](#signed-intel-pt-controller-statement)
+binds the complete v2 manifest and embedded context. A signed v3 report
+includes `pt_statement`. In an [ordered series](#ordered-intel-pt-series)
+the member counts as partial even when every window decoded.
+
 ### Intel PT branch targets
 
 The reader resolves near indirect calls, jumps and returns inside the
@@ -1967,7 +2020,7 @@ decimal strings.
 | --- | --- |
 | `indirect_call`, `indirect_jump` | A TIP for a register or memory operand |
 | `return_tip` | An explicit TIP for a near return |
-| `return_tnt` | A taken TNT bit and the top of the segment's return compression stack |
+| `return_tnt` | A taken TNT bit and the top of the enabled interval's return compression stack |
 
 Each of these steps includes `pt_target_ip`. The target must equal
 the next step's IP or the final disable IP. For explicit targets,
@@ -2012,7 +2065,7 @@ The controller signs all 13 fields as strings.
 | `segment_bytes`, `pt_stream_bytes` | Exact file lengths in decimal without leading zeros |
 | `context_sha256` | Lowercase SHA-256 of the embedded context from its opening brace through its closing brace, preserving all internal whitespace and escapes |
 
-The signed mode returns `kn.intel_pt_replay.v2` with a
+For a single enabled interval, signed mode returns `kn.intel_pt_replay.v2` with a
 `kn.intel_pt_flow.v2` report. Its `pt_statement` records the expected
 session, SHA-256 of the full statement file, SHA-256 of the 65 public
 point bytes and `capture_controller_statement_authenticated`. The report

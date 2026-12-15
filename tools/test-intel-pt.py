@@ -459,6 +459,251 @@ class Replay(ReplayInput):
             self.execute(self.args(raw, data), 2)
 
 
+def resumed(parts=None):
+    # One PSB, a disable/re-enable pair between successive versions, one STOP.
+    if parts is None:
+        parts = [(b"\x75\x02"+b"\x90"*5, b"\x06", 0, 6),
+                 (b"\x75\x03"+b"\x90"*5, b"\x06", 0, 6)]
+    code, body, start, end = parts[0]
+    raw = stream(body, end, start=start)[:-2]
+    note = segment(raw, code, end)
+    note["schema"] = "kn.intel_pt_segment.v2"
+    ctx = note["context"]
+    ctx["samples"][0]["ip"] = str(0x100000 + start)
+    for i, (code, body, start, end) in enumerate(parts[1:], 1):
+        begin = 77 + 33*i
+        stop = begin + 22
+        raw += tsc(begin) + b"\xd1" + struct.pack("<Q", 0x100000+start) + body + tsc(stop) + fup(end) + b"\x01"
+        version = "v" + str(i+1)
+        ctx["source"]["last_tick"] = str(stop)
+        ctx["code_versions"].append(dict(ctx["code_versions"][0], id=version, first_tick=str(begin),
+                                          last_tick=str(stop), bytes_hex=code.hex(), sha256=sha(code)))
+        for seq, tick, addr in ((2*i+1, begin, start), (2*i+2, stop, end)):
+            ctx["samples"].append(dict(ctx["samples"][0], sequence=str(seq), tick=str(tick),
+                                       ip=str(0x100000+addr), code_version=version))
+    raw += b"\x02\x83"
+    note["pt_stream_sha256"] = sha(raw)
+    return raw, note
+
+
+class ResumedReplay(ReplayInput):
+    def report(self, raw, note, *, gap="tracing_disabled", repeat=False, signed=None):
+        args = self.args(raw, note) + (signed or [])
+        output = self.execute(args, 1)
+        receipt = json.loads(output)
+        self.assertEqual(receipt["schema"], "kn.intel_pt_replay.v3")
+        digest = sha(output.partition(b',"report":')[2][:-2])
+        self.assertEqual(receipt["report_sha256"], digest)
+        if repeat:
+            self.assertEqual(json.loads(self.execute(args+["--check-report", digest], 1)), dict(receipt, matched=True))
+            self.assertEqual(json.loads(self.execute(args+["--check-report", "0"*64], 1)), dict(receipt, matched=False))
+        report = receipt["report"]
+        self.assertEqual(report["schema"], "kn.intel_pt_flow.v3")
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["pt_steps"], [])
+        self.assertEqual(report["pt_stream_sha256"], sha(raw))
+        self.assertEqual(report["segment_sha256"], sha(encode(note)))
+        self.assertEqual(report["pt_decoder_sha256"], EXE_PIN)
+        self.assertEqual(report["pt_reported_level"], "unqualified")
+        self.assertEqual(report["verified_level"], "unqualified")
+        self.assertEqual(report["pt_window_count"], str(len(note["context"]["samples"])//2))
+        self.assertTrue(report["sideband"]["query_complete"])
+        self.assertEqual(len(report["sideband"]["samples"]), len(note["context"]["samples"]))
+        for key in ("collector_authenticated", "runtime_mapping_verified", "execution_observed",
+                    "write_observed", "continuous_execution", "actor_attributed", "live_backend_opened"):
+            self.assertIs(report[key], False)
+        self.assertEqual("pt_statement" in report, bool(signed))
+        if gap:
+            self.assertEqual(report["gap"], gap)
+        if gap == "tracing_disabled":
+            self.assertEqual(report["pt_cross_check"], "matched")
+            self.assertEqual(report["pt_checked_bytes"], str(len(raw)))
+            self.assertEqual(len(report["pt_windows"]), len(note["context"]["samples"])//2)
+        else:
+            self.assertNotEqual(report["gap"], "tracing_disabled")
+            self.assertEqual(report["pt_windows"], [])
+        return report
+
+    def test_same_ip_uses_exact_code_before_and_after_resume(self):
+        raw, note = resumed()
+        report = self.report(raw, note, repeat=True)
+        first, second = report["pt_windows"]
+        self.assertEqual([step["pt_code_offset"] for step in first["pt_steps"]], ["0", "4", "5"])
+        self.assertEqual([step["pt_code_offset"] for step in second["pt_steps"]], ["0", "5"])
+        self.assertIsNone(first["pt_resume_offset"])
+        self.assertIsNone(first["pt_unobserved_ticks"])
+        self.assertEqual(first["pt_disable_offset"], "63")
+        self.assertEqual(second["pt_resume_offset"], "72")
+        self.assertEqual(second["pt_disable_offset"], "99")
+        self.assertEqual(second["pt_unobserved_ticks"], "11")
+        for i, row in enumerate((first, second)):
+            version = note["context"]["code_versions"][i]
+            self.assertEqual(row["pt_code_version"], version["id"])
+            self.assertEqual(row["pt_code_sha256"], version["sha256"])
+            self.assertEqual(row["pt_from_tick"], version["first_tick"])
+            self.assertEqual(row["pt_to_tick"], version["last_tick"])
+            self.assertEqual(row["pt_steps"][0]["pt_decision"], str(i))
+            self.assertEqual(row["pt_reported_level"], "X3")
+            self.assertEqual(row["verified_level"], "unqualified")
+            self.assertFalse(row["continuous_execution"])
+
+    def test_sideband_shape_and_capture_identity(self):
+        raw, note = resumed()
+        cap = json.loads(self.execute(["--capabilities"], 0))
+        self.assertEqual((cap["resumed_format"], cap["max_windows"], cap["max_image_bytes"]),
+                         (note["schema"], 8, 7776))
+        self.execute(self.args(raw, dict(note, schema="kn.intel_pt_segment.v1")), 2)
+        self.execute(self.args(stream(), dict(segment(stream()), schema=note["schema"])), 2)
+        note["context"]["samples"].pop()
+        self.execute(self.args(raw, note), 2)
+        for field, value, gap in (("tick", "99", "clock_unresolved"), ("cpu", "1", "cpu_migration_or_unknown"),
+                                  ("cpu", None, "cpu_migration_or_unknown"), ("tid", "22", "lifetime_unresolved"),
+                                  ("thread_create_time", "32", "lifetime_unresolved"),
+                                  ("code_version", None, "code_version_unresolved"),
+                                  ("code_version", "v1", "code_version_unresolved")):
+            with self.subTest(field=field, value=value):
+                raw, note = resumed()
+                note["context"]["samples"][2][field] = value
+                self.assertFalse(self.report(raw, note, gap=gap)["decoder_isolated"])
+        for case in ("loss", "sequence", "clock"):
+            raw, note = resumed()
+            ctx = note["context"]
+            if case == "loss":
+                ctx["loss_intervals"] = [dict(first_tick="104", last_tick="105", reason="dropped")]
+            elif case == "sequence":
+                ctx["samples"][-1]["sequence"] = "5"
+                self.execute(self.args(raw, note), 2)
+                ctx["source"]["records_lost"] = "1"
+                self.assertFalse(self.report(raw, note, gap="trace_loss")["raw_decoder_used"])
+                ctx["samples"][-1]["sequence"] = "6"
+                self.execute(self.args(raw, note), 2)
+                ctx["source"]["records_lost"] = "2"
+            else:
+                ctx["source"]["clock_domain"] = "qpc"
+            gap = "clock_unresolved" if case == "clock" else "trace_loss"
+            self.assertFalse(self.report(raw, note, gap=gap)["raw_decoder_used"])
+
+    def test_versions_must_cover_one_whole_enabled_window(self):
+        for slot, field, tick in ((0, "last_tick", 98), (1, "first_tick", 111), (1, "last_tick", 131),
+                                  (0, "last_tick", 110), (1, "first_tick", 99)):
+            raw, note = resumed()
+            note["context"]["code_versions"][slot][field] = str(tick)
+            result = self.report(raw, note, gap="code_version_unresolved")
+            self.assertFalse(result["decoder_isolated"])
+        raw, note = resumed()
+        versions = note["context"]["code_versions"]
+        versions.append(dict(versions[0], id="between", first_tick="100", last_tick="109"))
+        self.report(raw, note)
+        versions[-1].update(first_tick="112", last_tick="113")
+        self.report(raw, note, gap="code_version_unresolved")
+        # Replacing only the second version changes just that path.
+        raw, note = resumed()
+        first = self.report(raw, note)
+        code = b"\x75\x01" + b"\x90"*5
+        note["context"]["code_versions"][1]["bytes_hex"] = code.hex()
+        self.execute(self.args(raw, note), 2)
+        note["context"]["code_versions"][1]["sha256"] = sha(code)
+        second = self.report(raw, note)
+        self.assertEqual(first["pt_windows"][0], second["pt_windows"][0])
+        self.assertEqual([s["pt_code_offset"] for s in second["pt_windows"][1]["pt_steps"]], ["0", "3", "4", "5"])
+
+    def test_raw_resume_requires_both_clocks_full_ip_and_packet_order(self):
+        raw, note = resumed()
+        for name, bad in (("missing disable", raw[:63] + raw[64:]),
+                          ("omitted tsc", raw[:64] + raw[72:]),
+                          ("repeated tsc", raw[:64] + raw[64:72] + raw[64:]),
+                          ("different tick", raw[:64] + tsc(111) + raw[72:]),
+                          ("wrong enable ip", raw[:73] + b"\x01" + raw[74:]),
+                          ("compressed enable", raw[:72] + b"\x31\0\0" + raw[81:]),
+                          ("tip in place of enable", raw[:72] + b"\xcd" + raw[73:]),
+                          ("early stop", raw[:64] + b"\x02\x83" + raw[64:]),
+                          ("truncated", raw[:-3]), ("overflow", raw[:64] + b"\x02\xf3" + raw[64:]),
+                          ("extra mode", raw[:72] + b"\x99\x01" + raw[72:]),
+                          ("last tick", raw[:82]+tsc(130)+raw[90:]),
+                          ("wrong disable ip", raw[:55] + b"\x05" + raw[56:]),
+                          ("missing window", stream()), ("extra window", resumed([(b"\x90"*7, b"", 0, 6)]*3)[0])):
+            with self.subTest(name=name):
+                result = self.report(bad, dict(note, pt_stream_sha256=sha(bad)), gap=None)
+                self.assertTrue(result["decoder_isolated"])
+        changed = raw[:33] + b"\x09" + raw[34:]
+        result = self.report(changed, dict(note, pt_stream_sha256=sha(changed)),
+                             gap="independent_decode_disagreement")
+        self.assertEqual(result["pt_cross_check"], "disagreed")
+        padded = raw[:64] + b"\0"*3 + raw[64:72] + b"\0"*5 + raw[72:]
+        result = self.report(padded, dict(note, pt_stream_sha256=sha(padded)))
+        self.assertEqual(result["pt_windows"][1]["pt_resume_offset"], "80")
+
+    def test_reenable_address_resets_the_compressed_target_base(self):
+        raw, note = resumed([(b"\x75\x02"+b"\x90"*5, b"\x06", 0, 6),
+                             (b"\xff\xe0"+b"\x90"*5, tip(6, 1), 0, 6)])
+        new_base = 0x700020000
+        rewritten = raw[:73] + struct.pack("<Q", new_base) + raw[81:-12] + b"\x3d\x06\0" + raw[-3:]
+        ctx = note["context"]
+        ctx["code_versions"][1]["base"] = str(new_base)
+        ctx["samples"][2]["ip"] = str(new_base)
+        ctx["samples"][3]["ip"] = str(new_base+6)
+        note["pt_stream_sha256"] = sha(rewritten)
+        second = self.report(rewritten, note)["pt_windows"][1]
+        self.assertEqual(len(second["pt_steps"]), 1)
+        step = second["pt_steps"][0]
+        self.assertEqual(step["kind"], "indirect_jump")
+        self.assertEqual((step["ip"], step["pt_target_ip"]), (str(new_base), str(new_base+6)))
+        self.assertEqual((step["pt_tip_offset"], step["pt_tip_bytes"]), ("81", "3"))
+
+    def test_tnt_cannot_move_across_disabled_region(self):
+        raw, note = resumed()
+        # Both recordings carry two taken decisions, but one is on the wrong side.
+        for bad in (raw[:45]+b"\x0e"+raw[46:81]+raw[82:], raw[:45]+raw[46:81]+b"\x0e"+raw[82:]):
+            self.report(bad, dict(note, pt_stream_sha256=sha(bad)), gap=None)
+
+    def test_post_resume_targets_and_returns_have_local_history(self):
+        code = bytes.fromhex("ffd0eb02c39090")
+        call = (code, tip(4), 0, 4)
+        raw, note = resumed([call, (code, b"\x06", 4, 2)])
+        self.report(raw, note, gap=None)
+        raw, note = resumed([call, (code, tip(2, 1), 4, 2)])
+        report = self.report(raw, note)
+        a, b = report["pt_windows"]
+        self.assertEqual((a["pt_steps"][0]["kind"], b["pt_steps"][0]["kind"]), ("indirect_call", "return_tip"))
+        self.assertEqual(b["pt_steps"][0]["pt_target_ip"], str(0x100002))
+        self.assertEqual(int(b["pt_steps"][0]["pt_tip_offset"]), raw.index(tip(2, 1)))
+        raw, note = resumed([call, (code, tip(4)+b"\x06", 0, 6)])
+        row = self.report(raw, note)["pt_windows"][1]
+        self.assertEqual([s["kind"] for s in row["pt_steps"]], ["indirect_call", "return_tnt", "jump"])
+
+    def test_window_and_image_limits_apply_to_the_whole_recording(self):
+        def run(lengths, gap="tracing_disabled"):
+            raw, note = resumed([(b"\x90"*n, b"", 0, 6) for n in lengths])
+            return self.report(raw, note, gap=gap)
+        self.assertEqual(len(run([7]*8)["pt_windows"]), 8)
+        raw, note = resumed([(b"\x90"*7, b"", 0, 6)]*9)
+        self.execute(self.args(raw, note), 2)
+        run([4096, 3680])
+        self.assertFalse(run([4096, 3681], "decoder_limit")["decoder_isolated"])
+        raw, note = resumed([(b"\x90"*4096, b"", 0, 6)]*8)
+        ctx = note["context"]
+        ctx["code_versions"] = [dict(ctx["code_versions"][0], last_tick=ctx["source"]["last_tick"])]
+        for sample in ctx["samples"]:
+            sample["code_version"] = "v1"
+        self.assertEqual(len(self.report(raw, note)["pt_windows"]), 8)
+
+    def test_aggregate_step_and_packet_budgets(self):
+        code = b"\xff\xe0"+b"\x90"*5
+        for n in (2047, 2048):
+            raw, note = resumed([(code, tip(0, 1)*k + tip(6, 1), 0, 6) for k in (2047, n)])
+            if n == 2047:
+                windows = self.report(raw, note)["pt_windows"]
+                self.assertEqual([len(w["pt_steps"]) for w in windows], [2048, 2048])
+            else:
+                self.report(raw, note, gap="decoder_limit")
+        raw, note = resumed()
+        padded = raw[:64] + b"\0"*(8192-17) + raw[64:]
+        result = self.report(padded, dict(note, pt_stream_sha256=sha(padded)))
+        self.assertEqual(result["pt_checked_packets"], "8192")
+        bad = padded[:64]+b"\0"+padded[64:]
+        self.report(bad, dict(note, pt_stream_sha256=sha(bad)), gap="decoder_limit")
+
+
 class SignedReplay(ReplayInput):
     session = "925774f8-5004-4e79-b360-b4682fa7312f"
     header = dict(alg="ES256", typ="kn.intel_pt_statement.v1+jws")
@@ -1039,6 +1284,54 @@ class SeriesReplay(ReplayInput):
         path = self.directory / "series controller.knptstatement"
         path.write_bytes(controller.token(claims, header=header or self.series_header))
         return path
+
+    def test_signed_resumed_recording_inside_controller_inventory(self):
+        raw, note = resumed()
+        self.arrange([(raw, note), self.part(3)])
+        c, auth, _ = self.sign_members()
+        record = self.attest(c, self.declaration(auth))
+        report = self.result(1, auth=auth, inventory=record)
+        self.assertEqual(self.result(1, packed=True, auth=auth, inventory=record), report)
+        self.assertEqual(report["pt_decoded_count"], "1")
+        self.assertEqual(report["pt_missing_segments"], "0")
+        self.assertIn("member_partial", report["pt_boundaries"][0]["pt_boundary_issues"])
+        self.assertIn("code_version_changed", report["pt_boundaries"][0]["pt_boundary_issues"])
+        member = report["pt_segments"][0]
+        m, p = self.files[0]
+        args = ["--segment", m, "--sha256", sha(m.read_bytes()), "--pt", p, "--statement", auth[2][0],
+                "--controller", auth[0], "--session", auth[1]]
+        standalone = json.loads(self.execute(args, 1))
+        self.assertEqual(standalone["schema"], "kn.intel_pt_replay.v3")
+        self.assertEqual(standalone["report_sha256"], member["report_sha256"])
+        self.assertEqual(standalone["report"], member["report"])
+        self.assertTrue(standalone["report"]["pt_statement"]["capture_controller_statement_authenticated"])
+        self.assertEqual(standalone["report"]["gap"], "tracing_disabled")
+        self.assertEqual(len(standalone["report"]["pt_windows"]), 2)
+        changed = b"\x75\x01"+b"\x90"*5
+        note["context"]["code_versions"][1].update(bytes_hex=changed.hex(), sha256=sha(changed))
+        m.write_bytes(encode(note))
+        args[3] = sha(m.read_bytes())
+        self.execute(args, 2)
+        self.assertEqual(json.loads(self.execute(args[:6], 1))["report"]["pt_windows"][1]["pt_code_sha256"],
+                         sha(changed))
+
+    def test_conflict_in_later_window_blocks_the_recording(self):
+        for reason in ("code_version_conflict", "trace_loss"):
+            raw, note = resumed()
+            next_part = self.part(3)
+            extra = next_part[1]["context"]
+            if reason == "trace_loss":
+                extra["loss_intervals"] = [dict(first_tick="115", last_tick="116", reason="missing")]
+            else:
+                extra["code_versions"].append(dict(extra["code_versions"][0], id="different",
+                                                   first_tick="115", last_tick="116"))
+            self.arrange([(raw, note), next_part])
+            report = self.result(1, packed=True)
+            a, b = [row["report"] for row in report["pt_segments"]]
+            self.assertEqual(a["gap"], reason)
+            self.assertEqual(a["pt_windows"], [])
+            self.assertFalse(a["decoder_isolated"])
+            self.assertEqual(b["status"], "decoded")
 
     def test_order_bound_to_original_controller_inventory(self):
         self.assertIn(b"--series-statement", self.execute(["--help"], 0))

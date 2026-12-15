@@ -16,14 +16,15 @@ namespace intel_pt
         {
             const Input& Request;
             const uint8_t* Code;
+            uint32_t Window = 0;
             bool Miss = false;
         };
 
         int ReadCode(uint8_t* buffer, size_t size, const pt_asid* asid, uint64_t ip, void* context)
         {
             auto& image = *static_cast<Image*>(context);
-            const auto& in = image.Request;
-            if (!asid || asid->cr3 != in.Root || asid->vmcs != pt_asid_no_vmcs ||
+            const auto& in = image.Request.Windows[image.Window];
+            if (!asid || asid->cr3 != image.Request.Root || asid->vmcs != pt_asid_no_vmcs ||
                 ip < in.Base || ip - in.Base >= in.CodeSize)
             {
                 image.Miss = true;
@@ -31,7 +32,7 @@ namespace intel_pt
             }
             const auto offset = static_cast<size_t>(ip - in.Base);
             const auto count = (std::min)(size, in.CodeSize - offset);
-            std::memcpy(buffer, image.Code + offset, count);
+            std::memcpy(buffer, image.Code + in.CodeOffset + offset, count);
             return static_cast<int>(count);
         }
 
@@ -49,8 +50,9 @@ namespace intel_pt
             std::unique_ptr<pt_packet_decoder, decltype(&pt_pkt_free_decoder)>
                 decoder(pt_pkt_alloc_decoder(&config), pt_pkt_free_decoder);
             if (!decoder || pt_pkt_sync_set(decoder.get(), 0) < 0) { return Gap::Sync; }
-            enum Phase { Start, Header, Body, EndIp, Disable, Stop, Done };
+            enum Phase { Start, Header, Body, EndIp, Disable, ResumeClock, ResumeIp, Stop, Done };
             Phase phase = Start;
+            uint32_t window = 0;
             bool mode = false, paging = false, ip = false, time = false;
             const auto length = static_cast<uint32_t>(config.end - config.begin);
             while (result.Offset < length)
@@ -60,6 +62,7 @@ namespace intel_pt
                 const auto read = pt_pkt_next(decoder.get(), &packet, sizeof(packet));
                 if (read <= 0 || read != packet.size || packet.size > length - result.Offset) { return Gap::Packet; }
                 const auto& data = packet.payload;
+                auto& row = result.Windows[window];
                 if (packet.type == ppt_ovf) { return Gap::Overflow; }
                 if (packet.type != ppt_pad || phase == Start || phase == Done)
                 {
@@ -82,7 +85,8 @@ namespace intel_pt
                             paging = true;
                             break;
                         case ppt_tsc:
-                            if (time || data.tsc.tsc != in.BeginTick) { return Gap::Clock; }
+                            if (time || data.tsc.tsc != in.Windows[0].BeginTick) { return Gap::Clock; }
+                            row.BeginTscOffset = result.Offset;
                             time = true;
                             break;
                         case ppt_fup:
@@ -102,7 +106,9 @@ namespace intel_pt
                     case Body:
                         if (packet.type == ppt_tsc)
                         {
-                            if (data.tsc.tsc != in.EndTick) { return Gap::Clock; }
+                            if (data.tsc.tsc != in.Windows[window].EndTick) { return Gap::Clock; }
+                            row.EndTscOffset = result.Offset;
+                            row.EndOutcome = static_cast<uint32_t>(outcomes.size());
                             phase = EndIp;
                         }
                         else if (packet.type == ppt_tnt_8 || packet.type == ppt_tnt_64)
@@ -128,7 +134,20 @@ namespace intel_pt
                         break;
                     case Disable:
                         if (packet.type != ppt_tip_pgd || data.ip.ipc != pt_ipc_suppressed) { return Gap::Boundary; }
-                        phase = Stop;
+                        row.DisableOffset = result.Offset;
+                        phase = window + 1 == in.WindowCount ? Stop : ResumeClock;
+                        break;
+                    case ResumeClock:
+                        if (packet.type != ppt_tsc || data.tsc.tsc != in.Windows[window+1].BeginTick)
+                            return Gap::Clock;
+                        result.Windows[window+1].BeginTscOffset = result.Offset;
+                        phase = ResumeIp;
+                        break;
+                    case ResumeIp:
+                        if (packet.type != ppt_tip_pge || data.ip.ipc != pt_ipc_full ||
+                            data.ip.ip != in.Windows[window+1].BeginIp) return Gap::Boundary;
+                        result.Windows[++window].ResumeOffset = result.Offset;
+                        phase = Body;
                         break;
                     case Stop:
                         if (packet.type != ppt_stop) { return Gap::Discontinuity; }
@@ -165,7 +184,7 @@ namespace intel_pt
         }
 
         Gap Instructions(const pt_config& config, Image& image, const std::vector<Outcome>& outcomes,
-            std::vector<Step>& steps)
+            Result& result, std::vector<Step>& steps)
         {
             const auto& in = image.Request;
             std::unique_ptr<pt_insn_decoder, decltype(&pt_insn_free_decoder)>
@@ -184,31 +203,52 @@ namespace intel_pt
                     if (status < 0) { break; }
                     const bool initial = event.status_update && steps.empty();
                     const auto& data = event.variant;
+                    if (event.type == ptev_enabled && !initial)
+                    {
+                        if (!disabled || stopped || event.status_update || image.Window + 1 >= in.WindowCount)
+                            return Gap::Discontinuity;
+                        // No byte from the new image is available to the
+                        // instruction walk until the decoder reports enable.
+                        ++image.Window;
+                        disabled = false;
+                        enabled = false;
+                    }
+                    const auto& active = in.Windows[image.Window];
                     if (!event.has_tsc || event.lost_mtc || event.lost_cyc ||
-                        event.tsc != (initial ? in.BeginTick : in.EndTick)) { return Gap::Clock; }
+                        event.tsc != (initial || event.type == ptev_enabled ? active.BeginTick : active.EndTick))
+                        return Gap::Clock;
                     switch (event.type)
                     {
                     case ptev_enabled:
-                        if (!initial || enabled || event.ip_suppressed || data.enabled.ip != in.BeginIp) return Gap::Boundary;
+                        if (enabled || event.ip_suppressed || data.enabled.ip != active.BeginIp) return Gap::Boundary;
                         enabled = true;
                         break;
                     case ptev_async_paging:
-                        if (!initial || paging || data.async_paging.ip != in.BeginIp ||
+                        if (!initial || paging || data.async_paging.ip != active.BeginIp ||
                             data.async_paging.cr3 != in.Root || data.async_paging.non_root != in.NonRoot) return Gap::Paging;
                         paging = true;
                         break;
                     case ptev_exec_mode:
                         if (!initial || mode || data.exec_mode.mode != ptem_64bit ||
-                            data.exec_mode.ip != in.BeginIp) return Gap::Mode;
+                            data.exec_mode.ip != active.BeginIp) return Gap::Mode;
                         mode = true;
                         break;
-                    case ptev_async_disabled:
-                        if (event.status_update || disabled || steps.empty() || !event.ip_suppressed ||
-                            data.async_disabled.at != in.EndIp) return Gap::Boundary;
+                    case ptev_async_disabled: {
+                        auto& row = result.Windows[image.Window];
+                        const auto begin = image.Window ? result.Windows[image.Window-1].EndStep : 0;
+                        if (event.status_update || disabled || !enabled || steps.size() <= begin || !event.ip_suppressed ||
+                            data.async_disabled.at != active.EndIp) return Gap::Boundary;
+                        if (used != row.EndOutcome) return Gap::UnusedDecisions;
+                        row.EndStep = static_cast<uint32_t>(steps.size());
+                        for (size_t i = begin; i < steps.size(); ++i)
+                            if (UsesTip(steps[i].Class) || steps[i].Class == Kind::ReturnTnt)
+                                steps[i].Target = i + 1 == steps.size() ? active.EndIp : steps[i + 1].Ip;
                         disabled = true;
                         break;
+                    }
                     case ptev_stop:
-                        if (!disabled || stopped || event.status_update) return Gap::Discontinuity;
+                        if (!disabled || stopped || event.status_update || image.Window + 1 != in.WindowCount)
+                            return Gap::Discontinuity;
                         stopped = true;
                         break;
                     default: return Gap::Unsupported;
@@ -222,11 +262,6 @@ namespace intel_pt
                         end != static_cast<uint64_t>(config.end - config.begin)) return Gap::Discontinuity;
                     if (image.Miss) return Gap::Code;
                     if (used != outcomes.size()) return Gap::UnusedDecisions;
-                    // The instruction decoder followed the actual target. The
-                    // last transfer may land directly on the disable boundary.
-                    for (size_t i = 0; i < steps.size(); ++i)
-                        if (UsesTip(steps[i].Class) || steps[i].Class == Kind::ReturnTnt)
-                            steps[i].Target = i + 1 == steps.size() ? in.EndIp : steps[i + 1].Ip;
                     return Gap::None;
                 }
                 if (!enabled || !paging || !mode || disabled) return Gap::Discontinuity;
@@ -236,6 +271,7 @@ namespace intel_pt
                 if (status < 0) break;
                 if (insn.mode != ptem_64bit || insn.speculative || insn.truncated ||
                     !insn.size || insn.size > sizeof(insn.raw)) return Gap::Decode;
+                const size_t limit = result.Windows[image.Window].EndOutcome;
                 Step step{};
                 step.Ip = insn.ip;
                 step.Size = insn.size;
@@ -247,7 +283,7 @@ namespace intel_pt
                     if (const auto error = NearBranch(insn, step); error != Gap::None) return error;
                     break;
                 case ptic_return:
-                    if (used == outcomes.size()) return Gap::Target;
+                    if (used == limit) return Gap::Target;
                     if (outcomes[used].TipBytes) step.Class = Kind::ReturnTip;
                     else
                     {
@@ -256,14 +292,14 @@ namespace intel_pt
                     }
                     break;
                 case ptic_cond_jump:
-                    if (used == outcomes.size() || outcomes[used].TipBytes) return Gap::Discontinuity;
+                    if (used == limit || outcomes[used].TipBytes) return Gap::Discontinuity;
                     step.Class = outcomes[used++].Taken ? Kind::Taken : Kind::NotTaken;
                     break;
                 default: return Gap::Unsupported;
                 }
                 if (UsesTip(step.Class))
                 {
-                    if (used == outcomes.size() || !outcomes[used].TipBytes) return Gap::Target;
+                    if (used == limit || !outcomes[used].TipBytes) return Gap::Target;
                     step.TipOffset = outcomes[used].TipOffset;
                     step.TipBytes = outcomes[used++].TipBytes;
                 }
@@ -279,8 +315,7 @@ namespace intel_pt
     {
         const auto version = pt_library_version();
         if (version.major != 2 || version.minor != 2 || version.patch != 1 ||
-            trace.empty() || trace.size() > MaxTrace || input.Version != Protocol ||
-            !input.CodeSize || input.CodeSize > MaxCode ||
+            trace.empty() || trace.size() > MaxTrace || !ImageBytes(input) ||
             input.Family > UINT16_MAX || input.Model > UINT8_MAX || input.Stepping > UINT8_MAX) return false;
         pt_config config;
         pt_config_init(&config);
@@ -297,7 +332,7 @@ namespace intel_pt
         if (result.Reason == Gap::None)
         {
             Image image{input, code};
-            result.Reason = Instructions(config, image, outcomes, steps);
+            result.Reason = Instructions(config, image, outcomes, result, steps);
         }
         if (result.Reason != Gap::None) steps.clear();
         result.Count = static_cast<uint32_t>(steps.size());

@@ -81,16 +81,15 @@ namespace intel_pt
     // A separate manifest can carry loss or code evidence for this interval,
     // even if that manifest cannot itself be decoded. Never use its bytes
     // to fill a missing local version.
-    inline const wchar_t* ConflictingEvidence(const Timeline& timeline, const Segment& current)
+    inline const wchar_t* WindowConflict(const Timeline& timeline, const Segment& current, uint32_t i)
     {
-        const auto& in = current.Request;
-        if (ReportedLoss(timeline, in.BeginTick, in.EndTick)) return L"trace_loss";
-        const auto& selected = *current.Code;
+        const auto& in = current.Request.Windows[i];
+        const auto& selected = *current.Code[i];
         const auto& space = current.Context.Spaces.front();
         for (const auto* part : timeline)
         {
             if (part == &current || part->Context.Vtl != current.Context.Vtl ||
-                part->Request.NonRoot != in.NonRoot) continue;
+                part->Request.NonRoot != current.Request.NonRoot) continue;
             for (const auto& alias : part->Context.Spaces)
             {
                 if (!SameMapping(space, alias)) continue;
@@ -110,6 +109,15 @@ namespace intel_pt
                 }
             }
         }
+        return nullptr;
+    }
+
+    inline const wchar_t* ConflictingEvidence(const Timeline& timeline, const Segment& current)
+    {
+        if (ReportedLoss(timeline, current.Context.Samples.front().Tick, current.Context.Samples.back().Tick))
+            return L"trace_loss";
+        for (uint32_t i = 0; i < current.Request.WindowCount; ++i)
+            if (const auto conflict = WindowConflict(timeline, current, i)) return conflict;
         return nullptr;
     }
 
@@ -168,8 +176,10 @@ namespace intel_pt
             !SameMapping(left.Context.Spaces.front(), next.Context.Spaces.front())) add(L"address_space_changed");
         if (a.ThreadId != b.ThreadId || a.ThreadCreateTime != b.ThreadCreateTime) add(L"thread_changed");
         if (a.Ip != b.Ip) add(L"ip_changed");
-        if (a.CodeVersion != b.CodeVersion || (left.Code && next.Code &&
-            (left.Code->Sha256 != next.Code->Sha256 || left.Code->Base != next.Code->Base))) add(L"code_version_changed");
+        const auto* lastCode = left.Request.WindowCount ? left.Code[left.Request.WindowCount-1] : nullptr;
+        const auto* firstCode = next.Code[0];
+        if (a.CodeVersion != b.CodeVersion || (lastCode && firstCode &&
+            (lastCode->Sha256 != firstCode->Sha256 || lastCode->Base != firstCode->Base))) add(L"code_version_changed");
         return L"{\"left\":" + number(right - 1) + L",\"right\":" + number(right) +
             L",\"pt_from_tick\":" + number(a.Tick) + L",\"pt_to_tick\":" + number(b.Tick) +
             L",\"pt_unobserved_ticks\":" + (ordered ? number(b.Tick - a.Tick) : L"null") +

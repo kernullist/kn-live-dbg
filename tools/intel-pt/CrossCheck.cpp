@@ -73,7 +73,7 @@ namespace intel_pt
             uint32_t Offset, Size;
         };
 
-        bool ReadSegment(Cursor& c, const Input& in, std::vector<Branch>& branches)
+        bool ReadSegment(Cursor& c, const Input& in, std::vector<Branch>& branches, Result& result)
         {
             for (int i = 0; i < 8; ++i)
                 if (!c.Take(0x02) || !c.Take(0x82)) return false;
@@ -91,7 +91,8 @@ namespace intel_pt
                 }
                 else if (c.Take(0x19))
                 {
-                    if ((header & 2) || !c.Read(7, value) || value != in.BeginTick) return false;
+                    if ((header & 2) || !c.Read(7, value) || value != in.Windows[0].BeginTick) return false;
+                    result.Windows[0].BeginTscOffset = c.Offset() - 8;
                     header |= 2;
                 }
                 else if (c.Take(0x99))
@@ -101,55 +102,73 @@ namespace intel_pt
                 }
                 else
                 {
-                    if ((header & 8) || !c.Address(0x1d, last, true) || last != in.BeginIp) return false;
+                    if ((header & 8) || !c.Address(0x1d, last, true) || last != in.Windows[0].BeginIp) return false;
                     header |= 8;
                 }
             }
             if (!c.Next() || !c.Take(0x02) || !c.Take(0x23)) return false;
-            for (;;)
+            for (uint32_t window = 0; window < in.WindowCount; ++window)
             {
-                if (!c.Next()) return false;
-                if (c.Take(0x19)) break;
-                if (c.Tip())
+                auto& row = result.Windows[window];
+                const auto& active = in.Windows[window];
+                if (window)
                 {
-                    const auto offset = c.Offset();
-                    if (branches.size() == MaxSteps || !c.Address(0x0d, last)) return false;
-                    branches.push_back({last, offset, c.Offset() - offset});
-                    continue;
+                    if (!c.Next()) return false;
+                    row.BeginTscOffset = c.Offset();
+                    if (!c.Take(0x19) || !c.Read(7, value) || value != active.BeginTick || !c.Next()) return false;
+                    row.ResumeOffset = c.Offset();
+                    if (!c.Take(0xd1) || !c.Read(8, last) || last != active.BeginIp) return false;
                 }
-                if (c.Take(0x02))
+                for (;;)
                 {
-                    if (!c.Take(0xa3) || !c.Read(6, value)) return false;
+                    if (!c.Next()) return false;
+                    if (c.Take(0x19)) break;
+                    if (c.Tip())
+                    {
+                        const auto offset = c.Offset();
+                        if (branches.size() == MaxSteps || !c.Address(0x0d, last)) return false;
+                        branches.push_back({last, offset, c.Offset() - offset});
+                        continue;
+                    }
+                    if (c.Take(0x02))
+                    {
+                        if (!c.Take(0xa3) || !c.Read(6, value)) return false;
+                    }
+                    else
+                    {
+                        if (!c.Read(1, value) || (value & 1)) return false;
+                        value >>= 1;
+                    }
+                    // Drop the high stop bit. Oldest decision comes first.
+                    if (value < 2) return false;
+                    uint64_t mask = 1;
+                    while ((mask << 1) <= value) mask <<= 1;
+                    while ((mask >>= 1) != 0)
+                    {
+                        if (branches.size() == MaxSteps) return false;
+                        branches.push_back({(value & mask) != 0, 0, 0});
+                    }
                 }
-                else
-                {
-                    if (!c.Read(1, value) || (value & 1)) return false;
-                    value >>= 1;
-                }
-                // Drop the high stop bit. Oldest decision comes first.
-                if (value < 2) return false;
-                uint64_t mask = 1;
-                while ((mask << 1) <= value) mask <<= 1;
-                while ((mask >>= 1) != 0)
-                {
-                    if (branches.size() == MaxSteps) return false;
-                    branches.push_back({(value & mask) != 0, 0, 0});
-                }
+                row.EndTscOffset = c.Offset() - 1;
+                row.EndOutcome = static_cast<uint32_t>(branches.size());
+                if (!c.Read(7, value) || value != active.EndTick || !c.Next() ||
+                    !c.Address(0x1d, last) || last != active.EndIp || !c.Next()) return false;
+                row.DisableOffset = c.Offset();
+                if (!c.Take(0x01)) return false;
             }
-            return c.Read(7, value) && value == in.EndTick && c.Next() &&
-                c.Address(0x1d, last) && last == in.EndIp && c.Next() && c.Take(0x01) &&
-                c.Next() && c.Take(0x02) && c.Take(0x83) && c.Finished();
+            return c.Next() && c.Take(0x02) && c.Take(0x83) && c.Finished();
         }
 
-        bool Walk(const Input& in, const uint8_t* code, const std::vector<Branch>& branches, std::vector<Step>& steps)
+        bool Walk(const CodeWindow& in, const uint8_t* code, const std::vector<Branch>& branches,
+            size_t used, size_t end, std::vector<Step>& steps)
         {
             ZydisDecoder decoder{};
             if (!ZYAN_SUCCESS(ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) return false;
             auto ip = in.BeginIp;
-            size_t used = 0;
+            const auto first = steps.size();
             std::deque<uint64_t> returns;
             // A loop may visit the disable IP before the last recorded branch.
-            while (ip != in.EndIp || used != branches.size())
+            while (ip != in.EndIp || used != end)
             {
                 if (steps.size() == MaxSteps || ip < in.Base || ip - in.Base >= in.CodeSize) return false;
                 const size_t offset = ip - in.Base;
@@ -164,7 +183,7 @@ namespace intel_pt
                 const auto category = insn.meta.category;
                 const auto next = ip + step.Size;
                 const auto followTip = [&](Kind kind) {
-                    if (used == branches.size() || !branches[used].Size) return false;
+                    if (used == end || !branches[used].Size) return false;
                     const auto& tip = branches[used++];
                     step.Class = kind;
                     step.TipOffset = tip.Offset;
@@ -186,7 +205,7 @@ namespace intel_pt
                             !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &operand, ip, &target))) return false;
                         if (category == ZYDIS_CATEGORY_COND_BR)
                         {
-                            if (used == branches.size() || branches[used].Size) return false;
+                            if (used == end || branches[used].Size) return false;
                             step.Class = branches[used++].Value ? Kind::Taken : Kind::NotTaken;
                         }
                         else step.Class = call ? Kind::Call : Kind::Jump;
@@ -207,7 +226,7 @@ namespace intel_pt
                 else if (category == ZYDIS_CATEGORY_RET)
                 {
                     if (insn.mnemonic != ZYDIS_MNEMONIC_RET || insn.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR ||
-                        used == branches.size()) return false;
+                        used == end) return false;
                     if (branches[used].Size)
                     {
                         if (!followTip(Kind::ReturnTip)) return false;
@@ -230,7 +249,7 @@ namespace intel_pt
                 }
                 steps.push_back(step);
             }
-            return !steps.empty() && used == branches.size();
+            return steps.size() != first && used == end;
         }
     }
 
@@ -238,14 +257,23 @@ namespace intel_pt
         Result& result, std::vector<Step>& steps)
     {
         if (ZydisGetVersion() != 0x0004000100000000ull ||
-            trace.empty() || trace.size() > MaxTrace || input.Version != Protocol ||
-            !input.CodeSize || input.CodeSize > MaxCode) return false;
+            trace.empty() || trace.size() > MaxTrace || !ImageBytes(input)) return false;
         result = {};
         result.Version = Protocol;
         steps.clear();
         Cursor cursor(trace);
         std::vector<Branch> branches;
-        if (!ReadSegment(cursor, input, branches) || !Walk(input, code, branches, steps))
+        bool matched = ReadSegment(cursor, input, branches, result);
+        for (uint32_t i = 0; matched && i < input.WindowCount; ++i)
+        {
+            const auto& w = input.Windows[i];
+            auto& row = result.Windows[i];
+            // Start a new return stack even if the same code is active again.
+            matched = Walk(w, code + w.CodeOffset, branches, i ? result.Windows[i-1].EndOutcome : 0,
+                row.EndOutcome, steps);
+            row.EndStep = static_cast<uint32_t>(steps.size());
+        }
+        if (!matched)
         {
             steps.clear();
             result.Reason = Gap::Decode;

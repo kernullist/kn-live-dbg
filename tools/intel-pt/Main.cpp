@@ -53,8 +53,11 @@ namespace
         if (!approved_file::ReadAt(file, offset, bytes.data(), static_cast<DWORD>(count), &received) || received != count ||
             ContentHash::Bytes(bytes) != hash) return 2;
         Input in{};
-        std::array<uint8_t, MaxCode> code{};
-        if (!Receive(&in, sizeof(in)) || in.CodeSize > code.size() || !Receive(code.data(), in.CodeSize)) return 2;
+        static_assert(sizeof(Input) + MaxImage == ParserWorkerRequest::MaxInputBytes);
+        std::array<uint8_t, MaxImage> code{};
+        if (!Receive(&in, sizeof(in))) return 2;
+        const auto bytesNeeded = ImageBytes(in);
+        if (!bytesNeeded || !Receive(code.data(), bytesNeeded)) return 2;
         Result result{};
         std::vector<Step> steps;
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -116,40 +119,16 @@ namespace
         }
     };
 
-    std::string Report(const SchemaArtifact& file, const StreamRange& stream, const SchemaArtifact& exe,
-        const Segment& segment, const std::optional<ControllerBinding>& binding,
-        const wchar_t* gap, const Result& result, const std::vector<Step>& steps)
+    void AppendSteps(std::wstring& text, const std::vector<Step>& steps, const CodeWindow& active,
+        size_t begin, size_t end, size_t& decision)
     {
-        const auto& in = segment.Request;
-        std::wstring text = binding ? L"{\"schema\":\"kn.intel_pt_flow.v2\",\"pt_statement\":" + binding->Json() :
-            L"{\"schema\":\"kn.intel_pt_flow.v1\"";
-        text += L",\"status\":";
-        text += Quote(gap ? L"partial" : L"decoded") + L",\"gap\":" + (gap ? Quote(gap) : L"null");
-        text += L",\"segment_sha256\":" + Quote(file.Sha256) + L",\"pt_stream_sha256\":" + Quote(stream.Sha256) +
-            L",\"pt_stream_bytes\":" + Number(stream.Bytes) + L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) +
-            L",\"decoder\":\"libipt-2.2.1\",\"pt_cpu\":{\"vendor\":" + Quote(segment.Vendor) +
-            L",\"family\":" + Number(in.Family) + L",\"model\":" + Number(in.Model) +
-            L",\"stepping\":" + Number(in.Stepping) + L"},\"pt_vm_mode\":" + Quote(in.NonRoot ? L"non_root" : L"root");
-        text += L",\"sideband\":" + ExecutionTracePageJson(segment.Context, 0, 2);
-        text += L",\"decoder_isolated\":";
-        text += result.Version ? L"true" : L"false";
-        text += L",\"raw_decoder_used\":";
-        text += result.Version && result.Reason != Gap::Cpu ? L"true" : L"false";
-        text += L",\"pt_cross_decoder\":\"Zydis-4.1.0\",\"pt_cross_check\":";
-        text += Quote(!result.Version || result.Reason != Gap::None ? L"not_run" : gap ? L"disagreed" : L"matched");
-        text += L",\"pt_checked_bytes\":" + Number(result.Offset) + L",\"pt_checked_packets\":" + Number(result.Packets);
-        text += L",\"pt_reported_level\":" + Quote(gap ? L"unqualified" : L"X3") +
-            L",\"verified_level\":\"unqualified\",\"collector_authenticated\":false,\"runtime_mapping_verified\":false"
-            L",\"execution_observed\":false,\"control_flow_observed\":false,\"write_observed\":false"
-            L",\"actor_attributed\":false,\"continuous_execution\":false,\"live_backend_opened\":false"
-            L",\"pt_steps\":[";
         constexpr const wchar_t* labels[] = {L"other", L"call", L"jump", L"taken", L"not_taken",
             L"indirect_call", L"indirect_jump", L"return_tip", L"return_tnt"};
-        size_t decision = 0;
-        for (const auto& step : steps)
+        for (size_t i = begin; i < end; ++i)
         {
-            if (&step != &steps.front()) text += L",";
-            text += L"{\"ip\":" + Number(step.Ip) + L",\"pt_code_offset\":" + Number(step.Ip - in.Base) +
+            const auto& step = steps[i];
+            if (i != begin) text += L",";
+            text += L"{\"ip\":" + Number(step.Ip) + L",\"pt_code_offset\":" + Number(step.Ip - active.Base) +
                 L",\"size\":" + Number(step.Size) + L",\"kind\":" + Quote(labels[static_cast<size_t>(step.Class)]) +
                 L",\"pt_decision\":" + (UsesTnt(step.Class) ? Number(decision++) : L"null");
             if (UsesTip(step.Class) || step.Class == Kind::ReturnTnt)
@@ -157,6 +136,60 @@ namespace
             if (UsesTip(step.Class))
                 text += L",\"pt_tip_offset\":" + Number(step.TipOffset) + L",\"pt_tip_bytes\":" + Number(step.TipBytes);
             text += L"}";
+        }
+    }
+
+    std::string Report(const SchemaArtifact& file, const StreamRange& stream, const SchemaArtifact& exe,
+        const Segment& segment, const std::optional<ControllerBinding>& binding,
+        const wchar_t* gap, const Result& result, const std::vector<Step>& steps)
+    {
+        const auto& in = segment.Request;
+        std::wstring text = segment.Resumed() ? L"{\"schema\":\"kn.intel_pt_flow.v3\"" :
+            binding ? L"{\"schema\":\"kn.intel_pt_flow.v2\"" : L"{\"schema\":\"kn.intel_pt_flow.v1\"";
+        if (binding) text += L",\"pt_statement\":" + binding->Json();
+        text += L",\"status\":";
+        text += Quote(gap ? L"partial" : L"decoded") + L",\"gap\":" + (gap ? Quote(gap) : L"null");
+        text += L",\"segment_sha256\":" + Quote(file.Sha256) + L",\"pt_stream_sha256\":" + Quote(stream.Sha256) +
+            L",\"pt_stream_bytes\":" + Number(stream.Bytes) + L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) +
+            L",\"decoder\":\"libipt-2.2.1\",\"pt_cpu\":{\"vendor\":" + Quote(segment.Vendor) +
+            L",\"family\":" + Number(in.Family) + L",\"model\":" + Number(in.Model) +
+            L",\"stepping\":" + Number(in.Stepping) + L"},\"pt_vm_mode\":" + Quote(in.NonRoot ? L"non_root" : L"root");
+        text += L",\"sideband\":" + ExecutionTracePageJson(segment.Context, 0, segment.Context.Samples.size());
+        text += L",\"decoder_isolated\":";
+        text += result.Version ? L"true" : L"false";
+        text += L",\"raw_decoder_used\":";
+        text += result.Version && result.Reason != Gap::Cpu ? L"true" : L"false";
+        text += L",\"pt_cross_decoder\":\"Zydis-4.1.0\",\"pt_cross_check\":";
+        text += Quote(!result.Version || result.Reason != Gap::None ? L"not_run" : steps.empty() ? L"disagreed" : L"matched");
+        text += L",\"pt_checked_bytes\":" + Number(result.Offset) + L",\"pt_checked_packets\":" + Number(result.Packets);
+        text += L",\"pt_reported_level\":" + Quote(gap ? L"unqualified" : L"X3") +
+            L",\"verified_level\":\"unqualified\",\"collector_authenticated\":false,\"runtime_mapping_verified\":false"
+            L",\"execution_observed\":false,\"control_flow_observed\":false,\"write_observed\":false"
+            L",\"actor_attributed\":false,\"continuous_execution\":false,\"live_backend_opened\":false"
+            L",\"pt_steps\":[";
+        size_t decision = 0;
+        if (!segment.Resumed()) AppendSteps(text, steps, in.Windows[0], 0, steps.size(), decision);
+        else
+        {
+            // Never flatten two enabled windows into an apparently continuous path.
+            text += L"],\"pt_window_count\":" + Number(segment.Context.Samples.size() / 2) + L",\"pt_windows\":[";
+            for (uint32_t i = 0; !steps.empty() && i < in.WindowCount; ++i)
+            {
+                const auto& window = in.Windows[i];
+                const auto& row = result.Windows[i];
+                if (i) text += L",";
+                text += L"{\"index\":" + Number(i) + L",\"pt_from_tick\":" + Number(window.BeginTick) +
+                    L",\"pt_to_tick\":" + Number(window.EndTick) +
+                    L",\"pt_unobserved_ticks\":" + (i ? Number(window.BeginTick - in.Windows[i-1].EndTick) : L"null") +
+                    L",\"pt_resume_offset\":" + (i ? Number(row.ResumeOffset) : L"null") +
+                    L",\"pt_disable_offset\":" + Number(row.DisableOffset) +
+                    L",\"pt_code_version\":" + Quote(segment.Code[i]->Id) +
+                    L",\"pt_code_sha256\":" + Quote(segment.Code[i]->Sha256) +
+                    L",\"pt_reported_level\":\"X3\",\"verified_level\":\"unqualified\""
+                    L",\"continuous_execution\":false,\"pt_steps\":[";
+                AppendSteps(text, steps, window, i ? result.Windows[i-1].EndStep : 0, row.EndStep, decision);
+                text += L"]}";
+            }
         }
         text += L"]}";
         return mcpjson::WideToUtf8(text);
@@ -166,6 +199,7 @@ namespace
     {
         SchemaArtifact File, Raw;
         StreamRange Stream;
+        std::vector<uint8_t> WindowRecording;
         Segment Metadata;
         std::optional<ControllerBinding> Binding;
         const wchar_t* Gap = nullptr;
@@ -185,13 +219,14 @@ namespace
                 part ? part->Bytes : static_cast<uint32_t>(Raw.Bytes()), Metadata.StreamHash};
             if (!packed && (Stream.Bytes != Raw.Bytes() || Stream.Sha256 != Raw.Sha256))
                 return "Invalid segment or unrelated PT stream.\n";
-            if (whole)
+            if (whole || Metadata.Resumed())
             {
                 std::vector<uint8_t> buffer(Stream.Bytes);
                 DWORD read = 0;
                 if (!approved_file::ReadAt(Stream.File, Stream.Offset, buffer.data(), Stream.Bytes, &read) ||
                     read != Stream.Bytes || ContentHash::Bytes(buffer) != Stream.Sha256 ||
-                    !whole->Add(buffer.data(), buffer.size())) return "Invalid PT series member.\n";
+                    (whole && !whole->Add(buffer.data(), buffer.size()))) return "Invalid PT series member.\n";
+                if (Metadata.Resumed()) WindowRecording = std::move(buffer);
             }
             return nullptr;
         }
@@ -219,9 +254,14 @@ namespace
         if (!gap && !timeline.empty()) gap = ConflictingEvidence(timeline, segment);
         if (!gap)
         {
-            const auto& code = segment.Code->Bytes;
             std::string frame(reinterpret_cast<const char*>(&segment.Request), sizeof(Input));
-            frame.append(reinterpret_cast<const char*>(code.data()), code.size());
+            for (uint32_t i = 0; i < segment.Request.WindowCount; ++i)
+            {
+                if (segment.Request.Windows[i].CodeOffset != frame.size() - sizeof(Input)) continue;
+                const auto& bytes = segment.Code[i]->Bytes;
+                frame.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            }
+            if (frame.size() != sizeof(Input) + ImageBytes(segment.Request)) return "Invalid PT code frame.\n";
             ParserWorkerRequest request;
             request.Executable = exe.Path;
             request.ExpectedExecutableSha256 = exe.Sha256;
@@ -232,7 +272,7 @@ namespace
             request.OutputLimit = MaxReply;
             const auto worker = RunParserWorker(request);
             if (worker.Status != L"exited" || !worker.SandboxVerified || worker.ExitCode != 0 ||
-                !Accept(worker.Output, segment, stream.Bytes, result, steps))
+                !Accept(worker.Output, segment, stream.Bytes, result, steps, member.WindowRecording))
                 return "Isolated PT replay failed or returned an invalid result.\n";
             gap = GapName(result.Reason);
             if (!gap)
@@ -242,7 +282,7 @@ namespace
                 Result second{};
                 std::vector<Step> walk;
                 if (independent.Status != L"exited" || !independent.SandboxVerified || independent.ExitCode != 0 ||
-                    !Accept(independent.Output, segment, stream.Bytes, second, walk))
+                    !Accept(independent.Output, segment, stream.Bytes, second, walk, member.WindowRecording))
                     return "Independent PT check unavailable or invalid.\n";
                 if (worker.Output != independent.Output)
                 {
@@ -252,6 +292,7 @@ namespace
             }
         }
 
+        if (!gap && segment.Resumed()) gap = L"tracing_disabled";
         member.Text = Report(member.File, stream, exe, segment, member.Binding, gap, result, steps);
         if (member.Text.empty() || member.Text.size() > 2 * 1024 * 1024) return "PT report unavailable.\n";
         member.ReportHash = Digest(member.Text);
@@ -468,6 +509,7 @@ namespace
                 "\"saved_series\":\"compiled\",\"series_format\":\"kn.intel_pt_series.v1\","
                 "\"series_statement_format\":\"kn.intel_pt_series_statement.v1\","
                 "\"max_segments\":8,\"max_series_stream_bytes\":524288,"
+                "\"resumed_format\":\"kn.intel_pt_segment.v2\",\"max_windows\":8,\"max_image_bytes\":7776,"
                 "\"source_cpu\":\"not_probed\",\"host_pt\":\"not_probed\",\"live_collection\":\"unsupported\","
                 "\"vmi\":\"unsupported\",\"format\":\"kn.intel_pt_segment.v1\",\"mode\":\"amd64\","
                 "\"max_stream_bytes\":65536,\"max_instructions\":4096,\"max_packets\":8192,"
@@ -507,7 +549,8 @@ namespace
         if (const auto failure = Replay(member, exe, {})) return Error(failure);
         if (!member.Unchanged() || !exe.Unchanged() || !exe.PathNamesFile())
             return Error("Inputs changed or report unavailable.\n");
-        return Publish(output, withStatement ? "kn.intel_pt_replay.v2" : "kn.intel_pt_replay.v1",
+        return Publish(output, member.Metadata.Resumed() ? "kn.intel_pt_replay.v3" :
+            withStatement ? "kn.intel_pt_replay.v2" : "kn.intel_pt_replay.v1",
             member.Text, member.ReportHash, check, member.Gap != nullptr);
     }
 }
