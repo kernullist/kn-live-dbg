@@ -34,20 +34,38 @@ def content_pin(value):
     return sha((raw + "\n").encode("ascii"))
 
 
+def startup_schedule(count):
+    check(count % 4 == 0, "startup study requires complete four-slot blocks")
+    block = [("serial", 25), ("batch", 100), ("batch", 25), ("serial", 100)]
+    cycle = block + block[::-1]
+    return [dict(startup=mode, cadence_ms=ms) for mode, ms in (cycle * ((count+7)//8))[:count]]
+
+
+def condition(plan, slot):
+    return plan["startup_schedule"][slot-1] if "startup_schedule" in plan else None
+
+
 def validate_plan(plan, pin):
     paired = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v2"
     budget = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v3"
-    extra = " paired_costs max_gap_ms" if budget else " paired_costs" if paired else ""
+    study = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v4"
+    extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
+    if study:
+        extra += " startup_schedule"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if budget:
-        check(type(plan["paired_costs"]) is bool and uint(plan["max_gap_ms"]) > 0, "invalid observation gap plan")
+    if budget or study:
+        check(type(plan["paired_costs"]) is bool and
+              ((study and plan["max_gap_ms"] is None) or uint(plan["max_gap_ms"]) > 0), "invalid observation gap plan")
     elif paired:
         check(plan["paired_costs"] is True, "paired campaign requires paired costs")
     else:
         check(plan["schema"] == "kn.owned_module_plan.v1", "unknown campaign design")
     tickets = plan["tickets"]
     check(type(tickets) is list and 1 <= len(tickets) <= MAX_SLOTS, "invalid planned denominator")
+    if study:
+        check(content_pin(plan["startup_schedule"]) == content_pin(startup_schedule(len(tickets))),
+              "invalid startup schedule")
     ids = [plan["campaign_id"], *tickets]
     check(all(type(x) is str and re.fullmatch(r"[0-9a-f]{32}", x) for x in ids) and len(ids) == len(set(ids)),
           "invalid or repeated campaign identity")
@@ -87,7 +105,7 @@ def database(directory, mode):
             yield db
 
 
-def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None):
+def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False):
     check(1 <= uint(count, MAX_SLOTS) and 1 <= uint(timeout, 3600000), "invalid campaign size or deadline")
     inputs = {}
     for name, path in input_paths(exe).items():
@@ -97,7 +115,10 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if max_gap_ms is not None:
+    if startup_study:
+        plan.update(schema="kn.owned_module_plan.v4", paired_costs=paired_costs, max_gap_ms=max_gap_ms,
+                    startup_schedule=startup_schedule(count))
+    elif max_gap_ms is not None:
         plan.update(schema="kn.owned_module_plan.v3", paired_costs=paired_costs, max_gap_ms=max_gap_ms)
     pin = content_pin(plan)
     validate_plan(plan, pin)
@@ -312,6 +333,7 @@ def main():
     init.add_argument("--core-exe", required=True, type=Path)
     init.add_argument("--attempts", required=True, type=int)
     init.add_argument("--paired-costs", action="store_true", help="require a paired fixed-job measurement in each package")
+    init.add_argument("--startup-study", action="store_true", help="register serial/batch starts at 25/100 ms in four-slot blocks")
     init.add_argument("--timeout-ms", type=int, default=180000)
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
@@ -321,13 +343,14 @@ def main():
     args = parser.parse_args()
     try:
         if args.op == "create":
-            if args.max_gap_ms is not None:
+            if args.max_gap_ms is not None or args.startup_study:
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
-                allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms", "--max-gap-ms"}
+                allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
+                           "--max-gap-ms", "--startup-study"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
-                                             args.paired_costs, max_gap_ms=args.max_gap_ms)}
+                                             args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

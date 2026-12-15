@@ -1123,8 +1123,10 @@ remain outside this measurement.
 Use `--observation-intervals` with the [single package](#replay-an-owned-windows-acquisition)
 or a [frozen campaign](#register-and-evaluate-repeated-acquisitions).
 These offline reports use `owned_module_intervals.py` alongside the existing
-reader. The option selects v2 evaluation for existing inputs. Omitting it
-keeps v1 for earlier plans. A plan with a gap limit always selects v2.
+reader. The option selects v2 evaluation for the original packages and
+plans. Omitting it keeps v1 for plans v1 and v2. A v3 plan always selects
+v2 evaluation. [Startup studies](#compare-child-startup-and-census-spacing)
+include the intervals in v3 evaluation automatically.
 
 ```powershell
 python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
@@ -1176,6 +1178,70 @@ recorded intervals fit the budget. `counts.passed` describes acquisition
 and cleanup. The evaluator's zero exit means it could replay the input.
 Neither is a latency verdict. See the [replay rules](ARCHITECTURE.md#reconstructing-module-observation-gaps)
 and the [Windows measurements](VALIDATION.md#module-observation-gaps-on-2026-12-16).
+
+## Compare child startup and census spacing
+
+Use `--startup-study` to measure how long the first children wait while
+the controller starts the rest of the group. The study uses a private
+Windows job with the same 12 initial children and 16 censuses per workload.
+It measures fixed and changing populations separately. Choose a multiple
+of four attempts from 4 to 32. Each block uses these four settings. Every
+second block runs them in reverse order.
+
+| Position in the first block | Initial children | Minimum spacing |
+| --- | --- | ---: |
+| 1 | Confirm each before starting the next | 25 ms |
+| 2 | Start all before confirming any | 100 ms |
+| 3 | Start all before confirming any | 25 ms |
+| 4 | Confirm each before starting the next | 100 ms |
+
+Run slots in order, one at a time on the same host and boot. Keep both
+pins separately. This example registers a diagnostic limit of 1,000 ms.
+Omit `--max-gap-ms` to collect intervals without a budget. The optional
+`--paired-costs` adds an idle control to the fixed workload throughout
+the study.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-startup-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --startup-study --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts
+$result.startup_study.conditions | Select-Object startup,cadence_ms,counts
+$result.startup_study.blocks[0].contrasts | Select-Object comparison,minuend_slot,subtrahend_slot,withheld
+```
+
+Each entry in `startup_study.conditions` retains the planned slots and
+reports intervals for that setting. Under each workload, `startup`
+separates the wait from child readiness until the last confirmation,
+the delay before the observation request and the time to admission.
+The case windows retain admission to first success and unsuccessful
+observations. Later censuses separate work since the prior admission,
+time in the pacing loop and time from release to the next admission.
+The release delay relative to the due time overlaps those components.
+
+Read `blocks[].contrasts` as the value in `minuend_slot` minus the value
+in `subtrahend_slot`, in milliseconds. For the original 12 children,
+each pair compares the maximum initial wait, maximum admission to first
+success, P99 of successful revisits and maximum gap. Check the sample
+counts and `withheld` before interpreting a difference. Comparisons
+require two verified successful runs, matching recorded build and known
+architecture. Both runs must be strictly ordered against every other
+admitted slot. A tie, overlap or missing end of an earlier run prevents
+the affected comparisons.
+These checks cannot establish host identity or continuous uptime. See
+[replay checks](ARCHITECTURE.md#timing-the-initial-module-census) and
+[measured results](VALIDATION.md#module-startup-and-census-spacing-on-2026-12-16).
 
 ## Measure paired collector costs
 

@@ -8087,6 +8087,44 @@ active processes confirms cleanup. A worker without an acknowledged
 publication gets no extra wait. Forced termination remains a failed attempt
 even if later accounting reaches zero.
 
+### Timing the initial module census
+
+In a [startup study](BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing),
+the v4 campaign plan binds every ticket to a startup mode and a minimum
+spacing. Each four-slot block contains all combinations. The supervisor
+derives the worker arguments from the plan. Both publication and replay
+check the v3 package settings against the slot. Earlier campaigns keep
+their original package formats and evaluation defaults.
+
+The [study reader](../tools/owned_module_study.py) checks the prefix of
+each workload after the outside-job control and any pre-census exit.
+Serial starts alternate a job assignment and a readiness confirmation.
+Batch starts record all 12 assignments before the controller confirms
+children in launch order. A child can become ready before the parent's
+assignment call returns. Its tick must fall between its own launch and
+confirmation. Controller ticks remain ordered and both witnesses must
+identify the same process generation. Every census must include exactly
+the live members. During campaign replay, the workload event clocks must
+fit the assigned worker's recorded interval.
+
+The first census has no pacing delay. Each original child's wait until
+admission splits at the last confirmation and the first observation
+request. The last confirmation precedes the final image check. In a
+paired run, setup and any leading idle request count toward the time
+before the observation request. Later pacing starts after dispatch and
+any population changes. Its due time is the prior admission plus the
+registered spacing. A late arrival can leave zero time in the loop.
+Elapsed time in the loop includes any descheduling.
+
+Per-condition distributions include verified packages and keep missing
+and failed attempts in the planned count. Differences use only eligible
+pairs within a block. Both members must have disjoint, ordered receipts
+relative to every other admitted slot, including those in other blocks.
+An unresolved earlier admission can affect later slots. Child, census
+and pair observations from one host remain correlated. Recorded
+environment labels and ticks alone cannot authenticate a host, boot or
+clock.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

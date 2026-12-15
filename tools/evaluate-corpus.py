@@ -274,9 +274,9 @@ def evaluate(corpus, corpus_hash, results, results_hash):
     }
 
 
-def evaluate_owned(path, pin, *, intervals=False):
-    from owned_module_benchmark import verified_run
-    manifest, scopes = verified_run(path, pin, decode_document, intervals=intervals)
+def evaluate_owned(path, pin, *, intervals=False, bounds=None):
+    from owned_module_benchmark import study_condition, verified_run
+    manifest, scopes = verified_run(path, pin, decode_document, intervals=intervals, bounds=bounds)
     for scope in scopes:
         cases = [dict(id=row["id"], truth="positive", family="owned-main-module", independence_group=manifest["run_id"])
                  for row in scope["cases"]]
@@ -287,7 +287,10 @@ def evaluate_owned(path, pin, *, intervals=False):
         scope.update(layer="owned_fixture", partition="development", task="acquire-owned-main-module",
                      unit="entity", entity_kind="process_generation", metrics=metrics)
     schema = "kn.owned_module_evaluation.v2" if intervals else "kn.owned_module_evaluation.v1"
-    return dict(schema=schema, assessment_basis="pinned_owned_acquisition_replay",
+    condition = study_condition(manifest)
+    return dict(schema="kn.owned_module_evaluation.v3" if condition else schema,
+                **({"startup": condition["startup"]} if condition else {}),
+                assessment_basis="pinned_owned_acquisition_replay",
                 run_id=manifest["run_id"], package_sha256=pin, artifacts=manifest["artifacts"],
                 environment=manifest["environment"], clock=manifest["clock"], cadence_ms=manifest["cadence_ms"],
                 elapsed_basis="child_ready_to_first_qualified_observation_or_last_unsuccessful_dispatch",
@@ -305,6 +308,7 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
     require(len(raw) <= campaign.MAX_SNAPSHOT and hashlib.sha256(raw).hexdigest() == campaign.digest(snapshot_pin),
             "campaign snapshot size or SHA-256 mismatch")
     plan, records = campaign.validate_snapshot(decode_document(raw), plan_pin)
+    study = "startup_schedule" in plan
     intervals = intervals or "max_gap_ms" in plan
     states, evidence = Counter(), Counter()
     admitted = assigned = reported = verified = passed = accounted = 0
@@ -318,11 +322,13 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
         accounted += end is not None and end["job"] is not None
         result = dict(**row, status=state, workloads=None, evidence_status="no_publication_receipt",
                       admission_to_terminal_ms=None if end is None else end["tick_ms"] - row["admitted"]["tick_ms"])
+        if study:
+            result.update(condition=campaign.condition(plan, row["slot"]), environment=None, passed=False)
         run = None
         if state == "published":
             try:
                 run = evaluate_owned(campaign.package_path(path.parent, row["ticket"]), end["package_sha256"],
-                                     intervals=intervals)
+                                     intervals=intervals, bounds=(row["bound"]["tick_ms"], end["tick_ms"]) if study else None)
             except FileNotFoundError:
                 result["evidence_status"] = "missing"
             except OSError:
@@ -336,6 +342,10 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
                     "replayed acquisition differs from registered inputs or ticket")
             require(("paired_costs" in run["scopes"][0]) == plan.get("paired_costs", False),
                     "paired measurement differs from the registered design")
+            condition = dict(startup=run["startup"], cadence_ms=run["cadence_ms"]) if "startup" in run else None
+            require(condition == result.get("condition"), "startup measurement differs from the registered design")
+            if study:
+                result.update(environment=run["environment"], passed=campaign.passed(end))
             gate = True
             for scope in run["scopes"]:
                 changing = scope["workload"] == "changing"
@@ -369,7 +379,10 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
                 success_per_planned_run=ratio(passed, len(rows)), attempts=rows)
     if plan.get("paired_costs"):
         report["paired_costs_per_planned_run"] = ratio(verified, len(rows))
-    if intervals:
+    if study:
+        from owned_module_study import campaign_study
+        report.update(schema="kn.owned_module_campaign_evaluation.v3", startup_study=campaign_study(rows, plan["max_gap_ms"]))
+    elif intervals:
         from owned_module_intervals import campaign_intervals
         report.update(schema="kn.owned_module_campaign_evaluation.v2",
                       observation_intervals=campaign_intervals(report, plan.get("max_gap_ms")))

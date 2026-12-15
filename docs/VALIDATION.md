@@ -14025,6 +14025,53 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module startup and census spacing on 2026-12-16
+
+The [registered study](BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing)
+ran eight slots on Windows build 28000, AMD64, Python 3.12.10 and the x64
+Release core with SHA-256 prefix `8f582814d8f6`. Two four-slot blocks ran
+in opposite order on one host. Each slot ran the fixed workload followed
+by the changing workload, with 16 censuses each. All eight published,
+replayed and closed with zero active job members and no forced cleanup.
+The plan used a diagnostic gap limit of 1,000 ms. The runs used no
+driver or paired idle requests.
+
+Each row covers two runs. Wait starts at each of the 24 original children's
+ready ticks and ends when the controller confirms the last child of that
+run. First success starts at admission and has 24 samples for fixed and 22
+for changing. Revisit counts and P99 cover successful revisits of the
+original children. The last two columns include **all** generations,
+including growth and replacements. Times are in milliseconds.
+
+| Start | Spacing | Load | Wait P50 / max | First success max | Revisits / P99 | Max gap | Over limit |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Serial | 25 | Fixed | 594 / 1,266 | 78 | 232 / 94 | 1,266 | 3 / 24 |
+| Batch | 25 | Fixed | 296 / 859 | 63 | 232 / 109 | 922 | 0 / 24 |
+| Serial | 25 | Changing | 579 / 1,375 | 703 | 109 / 1,125 | 1,391 | 11 / 44 |
+| Batch | 25 | Changing | 359 / 812 | 532 | 121 / 750 | 1,344 | 1 / 44 |
+| Serial | 100 | Fixed | 515 / 1,094 | 219 | 232 / 344 | 1,313 | 4 / 24 |
+| Batch | 100 | Fixed | 297 / 969 | 219 | 232 / 609 | 985 | 0 / 24 |
+| Serial | 100 | Changing | 547 / 1,250 | 609 | 126 / 750 | 1,500 | 5 / 44 |
+| Batch | 100 | Changing | 391 / 969 | 563 | 123 / 641 | 985 | 0 / 44 |
+
+For the same spacing, load and block, batch startup reduced the maximum
+wait by 31 to 563 ms in all eight comparisons. The last confirmation,
+first request and first admission shared a tick in each run. These
+durations are below the clock's resolution. The changing workload kept
+both deliberate misses per run. Two of the 11 gaps over the limit under
+serial starts at 25 ms peaked between successes. All other breaches
+peaked before the first success. In one block at 100 ms the fixed
+workload's revisit P99 increased by 391 ms with batch startup.
+
+An independent calculation from the retained journals and native replies
+reproduced the phase durations, gap counts and signed differences. The
+reader rejected changes to launch order, child identity, readiness, pacing
+and slot assignment. A simulated one-millisecond overlap between slots 2
+and 3 initially left two other comparisons available. After correction
+only the comparison between slots 1 and 4 remained in that block. The real
+eight-slot output was unchanged. This short development series cannot
+establish sustained latency, an optimal cadence or production performance.
+
 ## Module observation gaps on 2026-12-16
 
 The [registered gap experiment](BENCHMARK_CORPUS.md#measure-gaps-between-module-observations)

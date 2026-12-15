@@ -150,12 +150,13 @@ def leased_file(path):
 
 
 class BenchmarkCapture:
-    def __init__(self, stack, exe, ticket=None, paired_costs=False):
+    def __init__(self, stack, exe, ticket=None, paired_costs=False, study=None):
         from owned_module_benchmark import LIMITS
         self.run_id = ticket or uuid.uuid4().hex
         self.parts, self.file_ids, self.worlds = {}, {}, []
         self.owner_loss = None
         self.paired_costs = paired_costs
+        self.study = study
         self.qpc_hz = performance_value(performance_frequency) if paired_costs else None
         self.measured_requests = {'inventory': 0, 'dispatch': 0}
         for name, path in [('collector.bin', exe), ('target.bin', sys.executable), ('controller.py', __file__)]:
@@ -203,8 +204,9 @@ class BenchmarkCapture:
         return source
 
     def publish(self, destination):
-        from owned_module_benchmark import PAIRED_SCHEMA, encoded, write_bundle
-        self.parts['truth.json'] = encoded(dict(schema='kn.owned_module_truth.v2' if self.paired_costs else 'kn.owned_module_truth.v1', run_id=self.run_id,
+        from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, encoded, write_bundle
+        version = 3 if self.study else 2 if self.paired_costs else 1
+        self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
         machine = platform.machine().lower()
         arch = {'amd64': 'amd64', 'arm64': 'arm64', 'x86': 'x86'}.get(machine, 'unknown')
@@ -212,6 +214,8 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
+        if self.study:
+            manifest.update(schema=STUDY_SCHEMA, paired_costs=self.paired_costs, **self.study)
         if self.paired_costs:
             manifest["qpc_hz"] = str(self.qpc_hz)
         return write_bundle(destination, manifest, self.parts)
@@ -342,11 +346,22 @@ class Population:
         self.rows = {}
 
     def start(self, role, member=True):
+        return self.confirm(self.launch(role, member), role, member)
+
+    def launch(self, role, member=True):
         launched = tick()
         peer = Peer([sys.executable, str(Path(__file__).resolve()), '--child'])
         self.stack.callback(peer.close)
         if member:
             native(assign_job(self.job, int(peer.proc._handle)))
+        if self.capture and self.capture.study and role == 'initial':
+            handle = int(peer.proc._handle)
+            parent = native(peer_pid(handle)), str(creation(handle))
+            self.capture.event('spawn', parent=parent, launch=launched, bound=tick())
+        return launched, peer
+
+    def confirm(self, pending, role, member=True):
+        launched, peer = pending
         row = peer.receive('ready')
         key = row['pid'], row['generation']
         parent = native(peer_pid(int(peer.proc._handle))), str(creation(int(peer.proc._handle)))
@@ -503,8 +518,15 @@ def world(exe, changing, trace, capture=None):
         outside = population.start('out_of_scope', member=False)
         if changing:
             population.stop(population.start('exit_before_census'))
-        for _ in range(12):
-            population.start('initial')
+        study = capture.study if capture else None
+        cadence = study['cadence_ms'] if study else CADENCE_MS
+        if study and study['startup'] == 'batch':
+            pending = [population.launch('initial') for _ in range(12)]
+            for child_process in pending:
+                population.confirm(child_process, 'initial')
+        else:
+            for _ in range(12):
+                population.start('initial')
         frames = []
         for i in range(ROUNDS):
             if changing and i in (1, 2, 3):
@@ -516,15 +538,19 @@ def world(exe, changing, trace, capture=None):
                 population.stop(min(seen, key=lambda key: (population.rows[key]['ready'], key)))
                 population.start('replacement')
             if frames:
-                due = frames[-1]['admission'] + CADENCE_MS
+                due = frames[-1]['admission'] + cadence
+                if study:
+                    before = tick()
                 while (remaining := due - tick()) > 0:
                     time.sleep(remaining / 1000)
+                if study:
+                    capture.event('pace', before=before, due=due, released=tick())
             expected_members = sorted(population.live())
             frame = capture.request(peer, 'inventory') if capture else peer.request('inventory')
             frame['controller_members'] = expected_members
             selected = verify_inventory(frame, population, i + 1)
             if frames:
-                require(frame['start'] >= frames[-1]['admission'] + CADENCE_MS, 'measured census pacing')
+                require(frame['start'] >= frames[-1]['admission'] + cadence, 'measured census pacing')
             frames.append(frame)
             if changing and i == 0:
                 victim = selected[0]
@@ -552,7 +578,7 @@ def world(exe, changing, trace, capture=None):
         require(accounting.active == 0 and accounting.total == summary['ready'], 'final job accounting versus every launched member')
         if capture is not None:
             capture.worlds[-1].update(job_total=accounting.total, job_active_after_cleanup=accounting.active)
-        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=ROUNDS, cadence_ms=CADENCE_MS,
+        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=ROUNDS, cadence_ms=cadence,
                       summary=summary, job_total=accounting.total, job_active_after_cleanup=accounting.active)
         if trace:
             result.update(generations=list(population.rows.values()), inventories_raw=frames, ledger=ledger, cutoff=cutoff)
@@ -656,7 +682,7 @@ def finish_worker(worker, job, bound, end):
 
 def supervised_attempt(args):
     import owned_module_campaign as campaign
-    from owned_module_benchmark import PAIRED_SCHEMA, read_bundle
+    from owned_module_benchmark import is_paired, read_bundle, study_condition
 
     admission = dict(supervisor=[os.getpid(), str(creation(self_handle()))], tick_ms=tick())
     plan, admission = campaign.admit(args.campaign, args.plan_sha256, args.slot, admission)
@@ -682,6 +708,9 @@ def supervised_attempt(args):
                         str(args.core_exe.resolve()), "--benchmark-out", str(destination.resolve())]
                 if plan.get("paired_costs"):
                     argv.append("--paired-costs")
+                condition = campaign.condition(plan, args.slot)
+                if condition:
+                    argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
                 with owned_job() as job:
                     worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
                                               creationflags=subprocess.DETACHED_PROCESS)
@@ -708,7 +737,8 @@ def supervised_attempt(args):
                             end["outcome"] = "invalid_package"
                             manifest, _ = read_bundle(destination, pin, json.loads)
                             require(manifest["run_id"] == ticket and
-                                     (manifest["schema"] == PAIRED_SCHEMA) == plan.get("paired_costs", False) and
+                                    is_paired(manifest) == plan.get("paired_costs", False) and
+                                    study_condition(manifest) == condition and
                                     all(manifest["artifacts"][k] == inputs[k] for k in campaign.IMAGES), "package differs from registered inputs")
                             end.update(outcome="published", package_sha256=pin)
                     except subprocess.TimeoutExpired:
@@ -776,7 +806,8 @@ def run_workload(args, ticket):
     try:
         exe = args.core_exe.resolve()
         with ExitStack() as stack:
-            capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs) if args.benchmark_out else None
+            study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
+            capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs, study) if args.benchmark_out else None
             worlds = []
             for changing in (False, True):
                 phase = "changing" if changing else "fixed"
@@ -827,9 +858,14 @@ if __name__ == '__main__':
     parser.add_argument('--watch-owner', action='store_true', help='observe a running supervisor and worker through pinned handles')
     parser.add_argument('--watch-seconds', type=int)
     parser.add_argument('--campaign-worker', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--study-startup', choices=('serial', 'batch'), help=argparse.SUPPRESS)
+    parser.add_argument('--study-cadence-ms', type=int, choices=(25, 100), help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--interrupt-controller', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
+            args.campaign_worker and args.study_startup and args.study_cadence_ms):
+        parser.error('startup conditions require a registered study worker')
     if args.paired_costs and (not args.benchmark_out or not args.core_exe or args.child or args.interrupt_controller):
         parser.error('--paired-costs requires --benchmark-out and --core-exe')
     if args.watch_owner or any(x is not None for x in (args.campaign, args.slot, args.plan_sha256, args.watch_seconds)):

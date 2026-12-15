@@ -17,6 +17,7 @@ MIB = 1024 * 1024
 MANIFEST = "owned-module-manifest.json"
 WORLDS = ("fixed", "changing")
 PAIRED_SCHEMA = "kn.owned_module_benchmark.v2"
+STUDY_SCHEMA = "kn.owned_module_benchmark.v3"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -177,6 +178,17 @@ def stored_extent(stream, entry, cursor, offset):
     return end
 
 
+def is_paired(manifest):
+    return (manifest.get("schema") == PAIRED_SCHEMA or
+            manifest.get("schema") == STUDY_SCHEMA and manifest.get("paired_costs") is True)
+
+
+def study_condition(manifest):
+    if manifest["schema"] == STUDY_SCHEMA:
+        return dict(startup=manifest["startup"], cadence_ms=manifest["cadence_ms"])
+    return None
+
+
 def read_bundle(path, expected, decode):
     check(isinstance(expected, str) and re.fullmatch("[0-9a-f]{64}", expected), "expected a lowercase SHA-256 pin")
     with path.open("rb") as stream:
@@ -202,13 +214,18 @@ def read_bundle(path, expected, decode):
     except (zipfile.BadZipFile, NotImplementedError) as exc:
         raise ValueError("invalid package member encoding or checksum") from exc
     manifest = decode(parts.pop(MANIFEST))
-    paired = type(manifest) is dict and manifest.get("schema") == PAIRED_SCHEMA
+    paired = type(manifest) is dict and is_paired(manifest)
+    study = type(manifest) is dict and manifest.get("schema") == STUDY_SCHEMA
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
-           (" qpc_hz" if paired else ""), "manifest")
+           (" qpc_hz" if paired else "") + (" startup paired_costs" if study else ""), "manifest")
+    if study:
+        check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
+              "invalid startup design")
     if paired:
         check(decimal(manifest["qpc_hz"]) > 0, "invalid supervisor performance frequency")
-    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA) and manifest["clock"] == "GetTickCount64_ms" and
-          uint(manifest["rounds"]) == 16 and uint(manifest["cadence_ms"]) == 25, "unknown acquisition contract")
+    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA) and
+          manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == 16 and
+          uint(manifest["cadence_ms"]) in ((25, 100) if study else (25,)), "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
     for name in ("collector_file_id", "target_file_id"):
         check(isinstance(manifest[name], str) and re.fullmatch("[0-9a-f]{48}", manifest[name]) and
@@ -439,11 +456,15 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
           collector not in seen, "observer binding mismatch")
     seen.add(collector)
     costs = None
-    if name == "fixed" and manifest["schema"] == PAIRED_SCHEMA:
+    if name == "fixed" and is_paired(manifest):
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     fields(replies.take("ready"), "kind", "ready acknowledgement")
     events = truth["events"]
     check(type(events) is list and 1 <= len(events) <= 256, "invalid controller journal size")
+    study = None
+    if manifest["schema"] == STUDY_SCHEMA:
+        from owned_module_study import Study
+        study = Study(events, name, manifest["startup"], manifest["cadence_ms"])
     population, live, selected = {}, set(), deque()
     counts, births, departures = Counter(), Counter(), Counter()
     rounds = 0
@@ -456,6 +477,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         check(type(event) is dict, "invalid controller event")
         kind = event.get("kind")
         check(cutoff is None or kind == "exit", "acquisition after cutoff")
+        if study and study.pace is not None:
+            check(kind == "inventory", "pacing must immediately precede the census")
         if kind in ("inventory", "dispatch"):
             if costs:
                 data, source_reply, previous = costs.request(event, replies, previous, index)
@@ -464,7 +487,12 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 previous = bracket(event, previous, "start", "end")
                 data = replies.take(kind)
                 source_reply = replies.index
-        if kind == "ready":
+        if study and kind == "spawn":
+            previous = study.spawn(event, previous, index)
+        elif study and kind == "pace":
+            check(not selected, "pacing with pending dispatches")
+            previous = study.release(event, previous, index, last_admission)
+        elif kind == "ready":
             fields(event, "kind child parent image_file_id role member base launch ready confirmed", "child readiness")
             key = identity(event["child"])
             check(identity(event["parent"]) == key and key not in seen and key[0] != collector[0] and
@@ -477,7 +505,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             births[rounds, role] += 1
             if role == "replacement":
                 check(departures[rounds, "observed_then_replaced"] == 1, "replacement preceded the controlled exit")
-            previous = bracket(event, previous, "launch", "ready", "confirmed")
+            if study and role == "initial":
+                previous = study.confirm(event, previous, index, key)
+            else:
+                previous = bracket(event, previous, "launch", "ready", "confirmed")
             base = uint(event["base"], 0x00007ffffffeffff)
             check(base >= 0x10000, "invalid child executable base")
             seen.add(key)
@@ -514,9 +545,13 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             admission = uint(data["admission"])
             check(event["start"] <= uint(data["start"]) <= admission <= event["end"] and
                   (last_admission is None or data["start"] >= last_admission + manifest["cadence_ms"]), "invalid census timing")
-            last_admission = admission
             members = set(identities(data["members"], 64))
-            check(members <= {k for k in live if population[k]["member"]}, "census crossed a generation or job boundary")
+            expected = {k for k in live if population[k]["member"]}
+            check(members <= expected, "census crossed a generation or job boundary")
+            if study:
+                check(members == expected, "incomplete study census")
+                study.census(event, index, last_admission, admission, source_reply)
+            last_admission = admission
             for key in members - latest_members:
                 population[key].update(source_first_seen=admission, last_start=None, last_success=None,
                                        last_error=0, last_result="unattempted")
@@ -615,21 +650,27 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         scope["paired_costs"] = costs.report()
     if intervals:
         scope["observation_intervals"] = timings.report(cases)
+    if study:
+        scope["startup_measurement"] = study.report(cases)
     return scope, previous
 
 
-def verified_run(path, pin, decode, *, intervals=False):
+def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     manifest, parts = read_bundle(path, pin, decode)
     truth = decode(parts["truth.json"])
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
-    paired = manifest["schema"] == PAIRED_SCHEMA
-    check(truth["schema"] == ("kn.owned_module_truth.v2" if paired else "kn.owned_module_truth.v1") and truth["run_id"] == manifest["run_id"] and
+    paired = is_paired(manifest)
+    study = manifest["schema"] == STUDY_SCHEMA
+    version = 3 if study else 2 if paired else 1
+    check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")
     seen = verify_owner_loss(truth["owner_loss"], manifest)
     worlds = []
-    previous = 0
+    previous = bounds[0] if bounds and study else 0
     for name, world in zip(WORLDS, truth["worlds"]):
         replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed")
-        scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals)
+        scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals or study)
         worlds.append(scope)
+    if bounds and study:
+        check(previous <= bounds[1], "study evidence outside the assigned worker lifetime")
     return manifest, worlds

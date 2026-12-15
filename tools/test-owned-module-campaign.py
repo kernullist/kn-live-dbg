@@ -306,6 +306,170 @@ class CampaignTests(unittest.TestCase):
                         r = subprocess.run(command(*argv), stdout=output, stderr=output, timeout=30)
                     self.assertEqual((r.returncode, source.read_bytes()), (2, b"preserve this file"))
 
+    def test_startup_registration(self):
+        with tempfile.TemporaryDirectory(prefix="kn-start-plan-") as tmp:
+            series = Path(tmp) / "registered"
+            create = [TOOLS / "owned_module_campaign.py", "create", "--directory", series,
+                      "--core-exe", self.core, "--startup-study", "--attempts"]
+            for flags in ([3], [33], [4, "--startup-study"], [4, "--max-gap-ms", 0], [4, "--attempts=8"]):
+                cli([*create, *flags], 2)
+                self.assertFalse(series.exists())
+            pin = json.loads(cli([*create, 8, "--max-gap-ms", 1000]))["plan_sha256"]
+            slot = [RUNNER, "--core-exe", self.core, "--campaign", series, "--plan-sha256", pin, "--slot", 1]
+            cli([*slot, "--study-startup", "batch", "--study-cadence-ms", 25], 2)
+            path, snap = freeze(series, pin, "empty")
+            data = json.loads(path.read_bytes())
+            design = data["plan"]
+            sequence = [(r["startup"], r["cadence_ms"]) for r in design["startup_schedule"]]
+            block = [("serial", 25), ("batch", 100), ("batch", 25), ("serial", 100)]
+            self.assertEqual(sequence, block+block[::-1])
+            report = json.loads(replay(path, snap, pin))
+            self.assertEqual(report["counts"]["unadmitted"], 8)
+            for group in report["startup_study"]["conditions"]:
+                self.assertEqual(group["counts"], dict(planned=2, passed=0))
+                fixed = group["observation_intervals"]["by_workload"]["fixed"]
+                self.assertEqual(fixed["initial"]["gap_budget"]["status"], "incomplete")
+                self.assertIsNone(fixed["startup"]["initial_wait_ms"]["maximum"])
+            for k, value in (("startup", "batch"), ("cadence_ms", 25.0), ("cadence_ms", 100)):
+                altered = copy.deepcopy(data)
+                altered["plan"]["startup_schedule"][0][k] = value
+                altered["plan_sha256"] = campaign.content_pin(altered["plan"])
+                bad = series / "unregistered.knruns"
+                bad.write_bytes(package.encoded(altered))
+                replay(bad, package.sha(bad.read_bytes()), altered["plan_sha256"], 2)
+
+    def test_batch_failure_before_confirmation(self):
+        # All assigned children, including the last one, must already be owned by the stack.
+        with WIN["owned_job"]() as job:
+            with self.assertRaisesRegex(OSError, "interrupted batch"), ExitStack() as stack:
+                capture = WIN["BenchmarkCapture"](stack, self.core, study=dict(startup="batch", cadence_ms=25))
+                capture.begin("fixed")
+                population = WIN["Population"](stack, job, capture)
+                for _ in range(3):
+                    population.launch("initial")
+                with patch.object(capture, "event", side_effect=OSError("interrupted batch")):
+                    population.launch("initial")
+            usage = WIN["job_usage"](job, confirmed_exit=True).basic
+            self.assertEqual((usage.total, usage.active), (4, 0))
+
+    def test_startup_study_replay(self):
+        with tempfile.TemporaryDirectory(prefix="kn-start-study-") as tmp:
+            root = Path(tmp)
+            series = root / "study"
+            raw = cli([TOOLS / "owned_module_campaign.py", "create", "--directory", series, "--core-exe", self.core,
+                       "--attempts", 4, "--startup-study", "--paired-costs"])
+            pin = json.loads(raw)["plan_sha256"]
+            for slot in range(1, 5):
+                receipt = json.loads(cli([RUNNER, "--campaign", series, "--core-exe", self.core,
+                                          "--plan-sha256", pin, "--slot", slot]))
+                self.assertEqual(receipt["ended"]["job"]["active"], 0)
+                self.assertFalse(receipt["ended"]["forced_cleanup"])
+            path, snap = freeze(series, pin, "all")
+            report = json.loads(replay(path, snap, pin))
+            self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v3")
+            self.assertNotIn("observation_intervals", report)
+            self.assertEqual(report["counts"]["passed"], 4)
+            self.assertIsNone(report["startup_study"]["max_gap_ms"])
+            for row, group in zip(report["attempts"], report["startup_study"]["conditions"]):
+                self.assertEqual(group["slots"], [row["slot"]])
+                self.assertIn("paired_costs", row["workloads"][0])
+                self.assertNotIn("paired_costs", row["workloads"][1])
+                for scope in row["workloads"]:
+                    summary = group["observation_intervals"]["by_workload"][scope["workload"]]
+                    self.assertNotIn("gap_budget", summary["initial"])
+                    m = scope["startup_measurement"]
+                    self.assertEqual(m["initial_wait_ms"]["n"], 12)
+                    self.assertEqual(m["initial_wait_ms"], summary["startup"]["initial_wait_ms"])
+                    cases = {case["truth_event"]: case["observation_window"] for case in scope["cases"]}
+                    for child in m["initial"]:
+                        wait = child["ready_to_group_confirmation_ms"] + m["last_confirmation_to_request_ms"]
+                        self.assertEqual(wait+m["request_to_first_admission_ms"], cases[child["truth_event"]]["ready_to_admission_ms"])
+                    self.assertEqual(len(m["later_censuses"]), 15)
+                    for step in m["later_censuses"]:
+                        total = step["work_ms"]+step["pacing_ms"]+step["release_to_admission_ms"]
+                        self.assertEqual(total, step["interval_ms"])
+                        self.assertEqual(step["work_ms"]+step["pacing_ms"],
+                                         row["condition"]["cadence_ms"]+step["release_after_due_ms"])
+            contrasts = report["startup_study"]["blocks"][0]["contrasts"]
+            for pair, (a, b) in zip(contrasts, [(3, 1), (2, 4), (4, 1), (2, 3)], strict=True):
+                self.assertEqual((pair["minuend_slot"], pair["subtrahend_slot"]), (a, b))
+                self.assertIsNone(pair["withheld"])
+                waits = [r["workloads"][0]["startup_measurement"]["initial_wait_ms"]["maximum"] for r in report["attempts"]]
+                self.assertEqual(pair["by_workload"]["fixed"]["initial_wait_max_ms"], waits[a-1]-waits[b-1])
+            self.check_study_changes(root, path, pin)
+
+    def check_study_changes(self, root, path, pin):
+        data = json.loads(path.read_bytes())
+        slot = data["attempts"][1]
+        original = campaign.package_path(path.parent, slot["ticket"])
+        manifest, blobs = package.read_bundle(original, slot["ended"]["package_sha256"], json.loads)
+        truth = json.loads(blobs["truth.json"])
+        self.assertEqual(manifest["startup"], "batch")
+        self.assertEqual(manifest["cadence_ms"], 100)
+        def run(name, alter, accepted=False):
+            body, description = copy.deepcopy(truth), manifest.copy()
+            events = body["worlds"][1]["events"]
+            alter(description, events)
+            target = root / (name + ".knbench")
+            digest = package.write_bundle(target, description, {**blobs, "truth.json": package.encoded(body)})
+            output = cli([EVALUATE, "--owned-module-run", target, "--sha256", digest], 0 if accepted else 2)
+            if accepted:
+                self.assertEqual(json.loads(output)["schema"], "kn.owned_module_evaluation.v3")
+        run("original", lambda m, e: None, True)
+        start = next(i for i, e in enumerate(truth["worlds"][1]["events"]) if e["kind"] == "spawn")
+        pace = next(i for i, e in enumerate(truth["worlds"][1]["events"]) if e["kind"] == "pace")
+        run("missing", lambda m, e: e.pop(start))
+        run("order", lambda m, e: e.insert(start+1, e.pop(start+12)))
+        run("mode", lambda m, e: m.update(startup="serial"))
+        run("launch", lambda m, e: e[start+12].update(launch=e[start]["launch"]+1))
+        run("bind", lambda m, e: e[start].update(parent=e[start+1]["parent"]))
+        run("clock", lambda m, e: e[start].update(bound=e[start]["launch"]-1))
+        run("confirmation", lambda m, e: e[start+12].update(confirmed=e[start+11]["bound"]-1))
+        run("late", lambda m, e: e[start+12].update(ready=e[start+12]["confirmed"]+1))
+        run("cadence", lambda m, e: m.update(cadence_ms=25))
+        run("deadline", lambda m, e: e[pace].update(due=e[pace]["due"]-1))
+        run("early", lambda m, e: e[pace].update(released=e[pace]["due"]-1))
+        run("absent", lambda m, e: e.pop(pace))
+        run("extra", lambda m, e: e.insert(pace, e[pace]))
+        run("reverse", lambda m, e: e[pace].update(before=e[pace]["released"]+1))
+
+        def changed(snapshot, code=0):
+            out = path.parent / "modified.knruns"
+            out.write_bytes(package.encoded(snapshot))
+            raw = replay(out, package.sha(out.read_bytes()), snapshot["plan_sha256"], code)
+            if not code:
+                return json.loads(raw)["startup_study"]["blocks"][0]["contrasts"]
+        overlap = copy.deepcopy(data)
+        for delay in (0, 1):
+            overlap["attempts"][1]["ended"]["tick_ms"] = data["attempts"][2]["admitted"]["tick_ms"]+delay
+            self.assertEqual([p["withheld"] for p in changed(overlap)],
+                             ["order_or_overlap", "order_or_overlap", None, "order_or_overlap"])
+        outside = copy.deepcopy(data)
+        outside["attempts"][1]["ended"]["tick_ms"] = slot["bound"]["tick_ms"]
+        self.assertEqual(changed(outside)[1]["withheld"], "missing_or_unsuccessful")
+        unfinished = copy.deepcopy(data)
+        unfinished["attempts"][1]["ended"] = None
+        self.assertEqual([p["withheld"] for p in changed(unfinished)],
+                         ["order_or_overlap", "missing_or_unsuccessful", "order_or_overlap", "missing_or_unsuccessful"])
+        # A repinned, valid package for another condition must not fill this slot.
+        swapped = copy.deepcopy(data)
+        tickets = swapped["plan"]["tickets"]
+        tickets[1], tickets[2] = tickets[2], tickets[1]
+        swapped["attempts"][1], swapped["attempts"][2] = swapped["attempts"][2], swapped["attempts"][1]
+        swapped["plan_sha256"] = campaign.content_pin(swapped["plan"])
+        for i, row in enumerate(swapped["attempts"], 1):
+            row["slot"] = i
+            row["admitted"].update(slot=i, plan_sha256=swapped["plan_sha256"])
+            row["bound"]["previous_sha256"] = campaign.content_pin(row["admitted"])
+            row["ended"]["previous_sha256"] = campaign.content_pin(row["bound"])
+        campaign.validate_snapshot(swapped, swapped["plan_sha256"])
+        changed(swapped, 2)
+        original.unlink()
+        self.assertEqual(changed(data)[1]["withheld"], "missing_or_unsuccessful")
+        env = dict(manifest["environment"], os_build="0")
+        slot["ended"]["package_sha256"] = package.write_bundle(original, dict(manifest, environment=env), blobs)
+        self.assertEqual(changed(data)[1]["withheld"], "incomparable_environment")
+
     def test_registered_gap_limit(self):
         with tempfile.TemporaryDirectory(prefix="kn-owned-gap-") as tmp:
             root = Path(tmp)

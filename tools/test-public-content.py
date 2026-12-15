@@ -2112,12 +2112,14 @@ class PublicContentTests(unittest.TestCase):
             self.assertEqual(AUDIT.path_rule(name), "private-container-or-capture")
         head = b"SQLite format 3\0" + bytes(52)
         for raw in (head + b"KNMC", b"\0journal page" + b'{"schema":"kn.owned_module_attempt_receipt.v1",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v3",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v3",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v4",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
     def test_paired_benchmark_documents(self):
-        for kind in ("benchmark.v2", "truth.v2", "plan.v2", "evaluation.v2", "campaign_evaluation.v2", "plan.v3"):
+        for kind in ("benchmark.v2", "truth.v2", "plan.v2", "evaluation.v2", "campaign_evaluation.v2", "plan.v3",
+                     "benchmark.v3", "truth.v3", "evaluation.v3", "campaign_evaluation.v3", "plan.v4"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2620,6 +2622,9 @@ class PublicContentTests(unittest.TestCase):
                     dict(longest_unobserved_ms=5), dict(gap_from_reply=1), dict(gap_to_reply=2),
                     dict(native_ledger_ms={}), dict(dispatch_upper_bounds_ms={}), dict(ready_to_admission_ms=4),
                     dict(longest_gap_phase="tail"), dict(exceeded_by_phase={}), dict(admitted_after_limit=2),
+                    dict(startup_schedule=[]), dict(startup_study={}), dict(startup_measurement={}), dict(pace_event=1),
+                    dict(spawn_event=3), dict(ready_to_group_confirmation_ms=1), dict(release_to_admission_ms=0),
+                    dict(initial_wait_max_ms=0), dict(first_launch_to_last_confirmation_ms=2), dict(minuend_slot=1),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),
                     dict(arithmetic_etl_sha256="a"*64), dict(arithmetic_archive_sha256="b"*64),
