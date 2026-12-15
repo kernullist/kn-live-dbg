@@ -14025,6 +14025,76 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module coverage after load removal on 2026-12-16
+
+The [recovery study](BENCHMARK_CORPUS.md#compare-the-same-children-before-and-after-churn)
+ran eight registered slots over 402,484 ms on Windows build 28000,
+AMD64, Python 3.12.10 and the x64 Release core with SHA-256 prefix
+`8f582814d8f6`. Each slot ran a fixed control and a changing workload.
+Each job kept the same 12 original processes through 16 warmup censuses
+and three phases of 64 censuses each. The plan set minimum spacing to
+100 ms and the diagnostic lifetime limit to 1,000 ms. The second block
+reversed the four settings and switched the order of the two workloads
+for each setting. All eight packages replayed and closed with zero active
+members and no forced cleanup.
+
+The table shows the longest gap among the 12 original children in the
+changing workload, in milliseconds. The peak revisit column counts only
+gaps between two successes during pressure. The final column counts
+original children whose **whole** lifetime gap exceeded 1,000 ms.
+
+| Slot | Added / replacement interval in censuses | Baseline | Pressure | Recovery | Peak revisit | Over limit |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6 / 16 | 265 | 797 | 235 | 500 | 0 / 12 |
+| 2 | 12 / 8 | 578 | 1,797 | 234 | 781 | 12 / 12 |
+| 3 | 6 / 8 | 235 | 828 | 234 | 828 | 2 / 12 |
+| 4 | 12 / 16 | 219 | 1,406 | 250 | 797 | 11 / 12 |
+| 5 | 12 / 16 | 219 | 1,390 | 219 | 594 | 12 / 12 |
+| 6 | 6 / 8 | 468 | 1,000 | 235 | 672 | 0 / 12 |
+| 7 | 12 / 8 | 234 | 1,328 | 391 | 657 | 11 / 12 |
+| 8 | 6 / 16 | 219 | 703 | 422 | 563 | 0 / 12 |
+
+The lifetime limit was exceeded by 48 of 96 original children in the
+changing jobs and 2 of 96 in the fixed jobs. A gap of exactly 1,000 ms
+does not exceed the limit. A lifetime gap can cross a phase boundary.
+
+**Within-generation comparison.** All 96 original children in the eight
+changing jobs had a longer peak gap under pressure than during baseline.
+After removal 36 still had a longer peak gap than during baseline. The
+fixed controls showed 14 and 21 such increases respectively. Every
+original child had a success in each phase. Across all phases and warmup
+the fixed jobs had 12,896 dispatches and the changing jobs had 13,312.
+None failed. Each changing job retained one pre-census exit outside the
+phase counts.
+
+In seven changing jobs the longest pressure gap started when growth
+began. In the 1,797 ms case, 1,218 ms overlapped the sequential starts
+of 12 children. Slot 3 peaked between successes and overlapped 188 ms of
+replacement work. In the changing jobs, the maximum consecutive censuses
+without selection for an original child ranged from two to five during
+pressure. It was one in each baseline and recovery phase. Stopping the
+additional children and confirming the roster took 62 to 125 ms. After
+confirmation every original child was observed within 156 ms.
+
+**Exit and roster evidence.** An earlier pilot failed during the changing
+workload when the collector could not resolve a job member. Its receipt
+records a worker error and zero active members. That pilot lacks the
+membership list needed to establish the cause. In a separate control
+37 of 72 immediate job queries still listed the child after confirmed
+exit. The new check needed another query on 44 of 72 exits in a fresh
+control and established exact membership on all 72. A new pilot passed.
+In the eight measured changing jobs, three removals required a recheck.
+
+A separate calculation from the retained journals and native transcripts
+reproduced selection counts, consecutive skips, per-generation gaps and
+the removal intervals. A 32-slot synthetic replay used copies of the eight
+inputs and withheld all comparisons because their times overlapped. The
+original 16 earlier gap, startup and sustained runs reproduced their
+saved output byte for byte. Each setting has only two runs on one host.
+Serial child creation, different tier populations between jobs and host
+load limit attribution. These observations establish no production
+latency objective.
+
 ## Sustained module coverage on 2026-12-16
 
 The [sustained workload](BENCHMARK_CORPUS.md#measure-sustained-module-coverage)

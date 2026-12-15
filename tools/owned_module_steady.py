@@ -20,15 +20,26 @@ class Sustained(Study):
         if name == "changing":
             self.births[0, "exit_before_census"] = 1
             self.departures[0, "before_first_census"] = 1
+        width = schedule.get("phase_rounds", 0)
         for completed in range(1, self.rounds):
             offset = completed-self.warmup
             if offset == 0:
                 expected.append("steady")
+            if width and offset == width:
+                expected.append("pressure")
+            if width and offset == 2*width:
+                expected.append("drain")
+                if name == "changing":
+                    expected.extend(["exit"]*schedule["burst"])
+                    self.departures[completed, "pressure_removed"] = schedule["burst"]
+                expected.append("recovered")
+            age = offset-width
+            if age == 0:
                 if name == "changing":
                     self.changes.add(completed)
                     expected.extend(["growth"]*schedule["burst"])
                     self.births[completed, "growth"] = schedule["burst"]
-            elif offset > 0 and name == "changing" and offset % schedule["replace_every"] == 0:
+            elif name == "changing" and 0 < age < (width or schedule["steady_rounds"]) and age % schedule["replace_every"] == 0:
                 self.changes.add(completed)
                 expected.extend(["exit", "replacement"]*schedule["replace_count"])
                 self.births[completed, "replacement"] = schedule["replace_count"]
@@ -97,7 +108,7 @@ class Sustained(Study):
                 expected.append(loan)
         check(picked == expected, "steady selection differs from tier rotation")
 
-    def phases(self, members, cutoff):
+    def setup_timeline(self):
         # Called only after the actor, order, timing and terminal ledger checks.
         start = self.initial[0][2]
         changes = []
@@ -110,6 +121,10 @@ class Sustained(Study):
         self.spans = dict(startup_ms=[(start, self.admission)], roster_change_ms=changes,
                           pacing_ms=[(before, release) for _, before, release, _ in self.pacing],
                           release_to_admission_ms=[(release, admission) for _, _, release, admission in self.pacing])
+        return start
+
+    def phases(self, members, cutoff):
+        start = self.setup_timeline()
         initial = [r for r in members if r["role"] == "initial"]
         active = [r for r in members if r["role"] != "exit_before_census"]
         warmup = self.phase(start, self.cut, self.warmup)
@@ -138,10 +153,12 @@ class Sustained(Study):
     def phase(self, start, end, rounds):
         return dict(censuses=rounds, duration_ms=end-start, elapsed_parts=self.elapsed(start, end))
 
-    def cohort(self, rows, steady):
+    def cohort(self, rows, steady, *, bounds=None):
         # Reply order assigns events on the boundary tick. Never substitute a
         # synthetic success at the boundary or join two different generations.
         def included(reply):
+            if bounds:
+                return bounds[2] < reply <= bounds[3]
             return (reply > self.last_warmup_reply) == steady
 
         outcomes = Counter()
@@ -154,9 +171,14 @@ class Sustained(Study):
             clipped = steady and row["role"] == "initial"
             start = self.cut if clipped else row["ready"]
             end = row["window_end"] if steady else self.cut
+            censored = not steady or row["exit_boundary"] == "workload_cutoff"
+            if bounds:
+                start = max(row["ready"], bounds[0])
+                end = min(row["window_end"], bounds[1])
+                censored = censored or row["exit_boundary"] == "pressure_removed"
             missing += not hits
             left += clipped
-            right += not steady or row["exit_boundary"] == "workload_cutoff"
+            right += censored
             points = [(None, start), *hits, (None, end)]
             maximum = 0
             for (a, first), (b, last) in zip(points, points[1:]):
@@ -186,6 +208,17 @@ class Sustained(Study):
                     successful_revisit_ms=distribution(revisits), peak_gap=describe(longest), peak_revisit=describe(revisit))
 
 
+def compact(workloads):
+    # Bound the multi-slot report. Single-package replay retains every
+    # success and pacing pointer, including those outside the steady phase.
+    for workload in workloads:
+        measurement = workload["startup_measurement"]
+        measurement["later_census_count"] = len(measurement.pop("later_censuses"))
+        for case in workload["cases"]:
+            window = case["observation_window"]
+            window["success_count"] = len(window.pop("successes"))
+
+
 def steady_campaign(plan, rows, intervals):
     comparisons = []
     uncertain = uncertain_slots(rows)
@@ -207,12 +240,5 @@ def steady_campaign(plan, rows, intervals):
                 failed_attempts=changing["failed_attempts"]-fixed["failed_attempts"],
                 longest_gap_ms=changing["longest_unobserved_ms"]["maximum"]-fixed["longest_unobserved_ms"]["maximum"],
                 revisit_p99_ms=None if x is None or y is None else x-y)
-        # Bound the multi-slot report. Single-package replay retains every
-        # success and pacing pointer, including those outside the steady phase.
-        for workload in row["workloads"]:
-            measurement = workload["startup_measurement"]
-            measurement["later_census_count"] = len(measurement.pop("later_censuses"))
-            for case in workload["cases"]:
-                window = case["observation_window"]
-                window["success_count"] = len(window.pop("successes"))
+        compact(row["workloads"])
     return dict(schedule=plan["steady_schedule"], max_gap_ms=plan["max_gap_ms"], comparisons=comparisons)

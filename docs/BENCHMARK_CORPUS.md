@@ -1128,6 +1128,8 @@ plans. Omitting it keeps v1 for plans v1 and v2. A v3 plan always selects
 v2 evaluation. [Startup studies](#compare-child-startup-and-census-spacing)
 include the intervals in v3 evaluation automatically. [Sustained campaigns](#measure-sustained-module-coverage)
 use v4 evaluation and include both whole lifetimes and separate phases.
+[Recovery studies](#compare-the-same-children-before-and-after-churn)
+use v5 evaluation and follow each original generation across three phases.
 
 ```powershell
 python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
@@ -1301,6 +1303,72 @@ For long campaigns the report gives counts in place of the individual
 success and pacing lists. Use [single-package replay](#replay-an-owned-windows-acquisition)
 to retrieve these pointers for a slot. See the [phase checks](ARCHITECTURE.md#sustained-module-coverage)
 and [Windows measurements](VALIDATION.md#sustained-module-coverage-on-2026-12-16).
+
+## Compare the same children before and after churn
+
+Use `--recovery-rounds` when the original children must keep their
+process identities and scheduling tiers throughout a comparison. Each
+workload starts with 16 warmup censuses. The remaining three phases
+have the same number of censuses, a multiple of 16 from 32 through 208.
+Choose a multiple of four attempts from 4 to 32. Each slot runs a fixed
+control and a changing workload in separate private jobs.
+
+| First block | Extra children | Replace two every | Workload run first |
+| ---: | ---: | ---: | --- |
+| 1 | 6 | 16 censuses | Fixed |
+| 2 | 12 | 8 censuses | Fixed |
+| 3 | 6 | 8 censuses | Changing |
+| 4 | 12 | 16 censuses | Changing |
+
+Every other block reverses the four settings and swaps which workload
+runs first for each setting. Run the slots sequentially on one host.
+The example registers a 100 ms minimum spacing and a diagnostic gap
+limit of 1,000 ms. Save the two pins separately from the private inputs.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-recovery-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --recovery-rounds 64 --cadence-ms 100 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts
+$result.recovery_campaign.conditions | Select-Object burst,replace_every,planned,verified
+$result.recovery_campaign.comparisons | Select-Object slot,withheld
+```
+
+1. In `baseline`, the job contains just the original 12. In `pressure`,
+   the changing job adds the registered burst, then replaces the two
+   oldest additions at each scheduled change. In `recovery`, only the
+   original children remain. The fixed control uses identical markers
+   with no changes to membership.
+2. Read `phase_measurements.original_trajectories` in each workload.
+   Follow one truth event across all phases. `not_selected` counts
+   censuses in which an admitted child received no slot.
+   `longest_skip_censuses` counts the longest such sequence within the
+   phase. A failed dispatch counts as a selection and a failed attempt.
+3. Inspect `removal` and `removal_gap`. The first measures the time to
+   stop the extra children and verify the job roster. The second spans
+   the last success before removal through the first success after it.
+   A null reply identifies a missing endpoint. `recovered_to_first_ms`
+   starts after the exact roster check and includes only successes.
+4. Compare each phase with its own baseline in `recovery_campaign.comparisons`.
+   `generations_worse` counts children whose longest gap increased. The
+   difference between phase maxima may involve two different children.
+   Check both workloads and each slot's status. A missing package or
+   ambiguous order withholds the comparison. The whole-lifetime budget is
+   reported per setting and retains every planned attempt.
+
+See the [replay checks](ARCHITECTURE.md#module-coverage-after-load-removal)
+and [observed results](VALIDATION.md#module-coverage-after-load-removal-on-2026-12-16).
 
 ## Measure paired collector costs
 

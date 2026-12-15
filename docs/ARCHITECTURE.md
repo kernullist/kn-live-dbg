@@ -8160,6 +8160,37 @@ admission interval begins at the last warmup admission. Only the part
 after the marker contributes to sustained duration. The same child can
 have a long phase gap and a longer whole-lifetime gap.
 
+### Module coverage after load removal
+
+The [recovery plan](BENCHMARK_CORPUS.md#compare-the-same-children-before-and-after-churn)
+binds every ticket to the number of censuses per phase, the added population,
+replacement frequency and workload order. Plan v6 and package v5 keep the
+startup and warmup contract of the sustained workload. The reader follows
+the recorded workload order when checking the worker clock. It returns
+fixed and changing scopes in a stable order. A single collector and the
+same 12 child generations remain active across all phases within each job.
+
+The controller marks the start of pressure, the start of removal and
+the first confirmed return to the original population. Process exit can
+precede the removal of a PID from the job list. The controller reads that
+list after closing all extra children. For up to one second and at most
+101 queries it accepts only the complete original set plus any children
+just retired during removal. An exact result requires the assigned count
+and returned PID count to agree. Query failure, an unknown or missing
+member, a duplicate or timeout fails the attempt. Successful packages
+retain the observations through the first exact match. The next native
+census independently checks the generations.
+
+The [reader](../tools/owned_module_recovery.py) verifies consecutive
+dispatches against the same rotation and reservation state, including
+across phase boundaries. Reply order resolves equal ticks. Removal time
+lies outside the three clipped phases. The whole lifetime retains that
+interval and the gap spanning it. Per-generation recovery waits keep
+missing observations separate from zero-length waits. No phase comparison
+changes the registered lifetime limit. Within a job the tiers of the
+original children are constant. Tier composition can differ across jobs,
+and a workload pair alone cannot establish causality.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

@@ -19,6 +19,7 @@ WORLDS = ("fixed", "changing")
 PAIRED_SCHEMA = "kn.owned_module_benchmark.v2"
 STUDY_SCHEMA = "kn.owned_module_benchmark.v3"
 STEADY_SCHEMA = "kn.owned_module_benchmark.v4"
+RECOVERY_SCHEMA = "kn.owned_module_benchmark.v5"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -199,7 +200,27 @@ def validate_steady(schedule):
     return schedule["warmup_rounds"] + schedule["steady_rounds"]
 
 
+def recovery_schedule(rounds, cadence, burst, every, first):
+    check(32 <= uint(rounds, 208) and rounds % 16 == 0,
+          "recovery phases require a multiple of 16 from 32 to 208")
+    check(uint(burst) in (6, 12) and uint(every) in (8, 16) and first in WORLDS, "invalid recovery condition")
+    return dict(steady_schedule(3*rounds, cadence), phase_rounds=rounds, burst=burst,
+                replace_every=every, first_workload=first)
+
+
+def validate_recovery(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds burst replace_every replace_count "
+           "phase_rounds first_workload", "recovery schedule")
+    expected = recovery_schedule(schedule["phase_rounds"], schedule["cadence_ms"], schedule["burst"],
+                                 schedule["replace_every"], schedule["first_workload"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized recovery schedule")
+    return expected["warmup_rounds"] + expected["steady_rounds"]
+
+
 def study_condition(manifest):
+    if manifest["schema"] == RECOVERY_SCHEMA:
+        return manifest["recovery_schedule"]
     if manifest["schema"] == STEADY_SCHEMA:
         return manifest["steady_schedule"]
     if manifest["schema"] == STUDY_SCHEMA:
@@ -235,17 +256,21 @@ def read_bundle(path, expected, decode):
     paired = type(manifest) is dict and is_paired(manifest)
     study = type(manifest) is dict and manifest.get("schema") == STUDY_SCHEMA
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
+    recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
-           (" steady_schedule" if steady else ""), "manifest")
+           (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else ""), "manifest")
     if study:
         check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
               "invalid startup design")
     if paired:
         check(decimal(manifest["qpc_hz"]) > 0, "invalid supervisor performance frequency")
-    rounds = validate_steady(manifest["steady_schedule"]) if steady else 16
-    cadences = (manifest["steady_schedule"]["cadence_ms"],) if steady else (25, 100) if study else (25,)
-    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA) and
+    rounds, cadences = 16, (25, 100) if study else (25,)
+    if steady or recovery:
+        schedule = study_condition(manifest)
+        rounds = validate_recovery(schedule) if recovery else validate_steady(schedule)
+        cadences = (schedule["cadence_ms"],)
+    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -482,11 +507,15 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     fields(replies.take("ready"), "kind", "ready acknowledgement")
     events = truth["events"]
-    steady = manifest.get("steady_schedule")
+    recovery = manifest.get("recovery_schedule")
+    steady = recovery or manifest.get("steady_schedule")
     event_limit = 256 + 10*manifest["rounds"] if steady else 256
     check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if steady:
+    if recovery:
+        from owned_module_recovery import Recovery
+        study = Recovery(events, name, recovery)
+    elif steady:
         from owned_module_steady import Sustained
         study = Sustained(events, name, steady)
     elif manifest["schema"] == STUDY_SCHEMA:
@@ -514,7 +543,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 previous = bracket(event, previous, "start", "end")
                 data = replies.take(kind)
                 source_reply = replies.index
-        if steady and kind == "steady":
+        if recovery and kind in ("pressure", "drain", "recovered"):
+            check(not selected, "phase change with pending dispatches")
+            previous = study.transition(event, previous, index, rounds, replies.index, population, live)
+        elif steady and kind == "steady":
             check(not selected, "steady phase with pending dispatches")
             previous = study.boundary(event, previous, index, rounds, replies.index)
         elif study and kind == "spawn":
@@ -560,7 +592,7 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             elif steady:
                 check(not selected, "steady retirement with pending dispatches")
                 study.retire(key, population, live)
-                row["exit_boundary"] = "scheduled_replacement"
+                row["exit_boundary"] = study.exit_reason(rounds) if recovery else "scheduled_replacement"
             elif selected_exit is not None and selected and selected[0] == selected_exit == key:
                 selected_exit = None
                 row["exit_boundary"] = "after_selection_before_dispatch"
@@ -706,16 +738,18 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    version = 4 if manifest["schema"] == STEADY_SCHEMA else 3 if study else 2 if paired else 1
+    recovery = manifest.get("recovery_schedule")
+    version = 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else 3 if study else 2 if paired else 1
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")
     seen = verify_owner_loss(truth["owner_loss"], manifest)
     worlds = []
     previous = bounds[0] if bounds and study else 0
-    for name, world in zip(WORLDS, truth["worlds"]):
+    reverse = recovery and recovery["first_workload"] == "changing"
+    for name, world in zip(WORLDS[::-1] if reverse else WORLDS, truth["worlds"]):
         replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed", rounds=manifest["rounds"])
         scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals or study)
         worlds.append(scope)
     if bounds and study:
         check(previous <= bounds[1], "study evidence outside the assigned worker lifetime")
-    return manifest, worlds
+    return manifest, worlds[::-1] if reverse else worlds

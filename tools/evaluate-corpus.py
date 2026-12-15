@@ -289,7 +289,10 @@ def evaluate_owned(path, pin, *, intervals=False, bounds=None):
     schema = "kn.owned_module_evaluation.v2" if intervals else "kn.owned_module_evaluation.v1"
     condition = study_condition(manifest)
     settings = {}
-    if "steady_schedule" in manifest:
+    if "recovery_schedule" in manifest:
+        schema = "kn.owned_module_evaluation.v5"
+        settings["recovery_schedule"] = condition
+    elif "steady_schedule" in manifest:
         schema = "kn.owned_module_evaluation.v4"
         settings["steady_schedule"] = condition
     elif condition:
@@ -315,7 +318,8 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
             "campaign snapshot size or SHA-256 mismatch")
     plan, records = campaign.validate_snapshot(decode_document(raw), plan_pin)
     study = "startup_schedule" in plan
-    steady = "steady_schedule" in plan
+    recovery = "recovery_schedule" in plan
+    steady = recovery or "steady_schedule" in plan
     intervals = intervals or "max_gap_ms" in plan
     states, evidence = Counter(), Counter()
     admitted = assigned = reported = verified = passed = accounted = 0
@@ -350,7 +354,7 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
                     "replayed acquisition differs from registered inputs or ticket")
             require(("paired_costs" in run["scopes"][0]) == plan.get("paired_costs", False),
                     "paired measurement differs from the registered design")
-            condition = run.get("steady_schedule")
+            condition = run.get("recovery_schedule", run.get("steady_schedule"))
             if "startup" in run:
                 condition = dict(startup=run["startup"], cadence_ms=run["cadence_ms"])
             require(condition == result.get("condition"), "startup measurement differs from the registered design")
@@ -395,6 +399,9 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
     if study:
         from owned_module_study import campaign_study
         report.update(schema="kn.owned_module_campaign_evaluation.v3", startup_study=campaign_study(rows, plan["max_gap_ms"]))
+    elif recovery:
+        from owned_module_recovery import recovery_campaign
+        report.update(schema="kn.owned_module_campaign_evaluation.v5", recovery_campaign=recovery_campaign(plan, rows))
     elif intervals:
         from owned_module_intervals import campaign_intervals
         report.update(schema="kn.owned_module_campaign_evaluation.v2",

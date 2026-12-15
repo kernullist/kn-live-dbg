@@ -306,6 +306,165 @@ class CampaignTests(unittest.TestCase):
                         r = subprocess.run(command(*argv), stdout=output, stderr=output, timeout=30)
                     self.assertEqual((r.returncode, source.read_bytes()), (2, b"preserve this file"))
 
+    def test_recovery_waits_for_exact_private_membership(self):
+        from owned_module_recovery import check_membership
+        confirm = WIN["confirm_recovery"]
+        live = {(i+101, "1") for i in range(12)}
+        persistent = sorted(k[0] for k in live)
+        removed = [(200, "2")]
+        population = {k: dict(member=True, exit_boundary=None) for k in live}
+        population[removed[0]] = dict(member=True, exit_boundary="pressure_removed")
+
+        def run(samples, clock):
+            it = iter(samples)
+
+            def query(job, kind, ptr, size, unused):
+                self.assertEqual(kind, 3)
+                data = c.cast(ptr, c.POINTER(WIN["JobMembers"])).contents
+                data.assigned, pids = next(it)
+                data.count = len(pids)
+                for i, pid in enumerate(pids):
+                    data.pids[i] = pid
+                return True
+
+            with patch.dict(confirm.__globals__, query_job=query, tick=iter(clock).__next__), patch.object(time, "sleep"):
+                return confirm(0, live, removed)
+
+        stale = (13, persistent+[200])
+        valid = (12, persistent)
+        event = dict(kind="recovered", **run([stale, (13, persistent), valid], [9, 10, 11, 12]))
+        self.assertEqual(len(event["samples"]), 3)
+        check_membership(event, 8, population, live)
+        for bad in [(13, persistent+[300]), (11, persistent[:-1]), (12, persistent[:-1]+[101])]:
+            with self.assertRaisesRegex(AssertionError, "unexpected recovery membership"):
+                run([bad, valid], [9, 10, 11])
+        with self.assertRaisesRegex(AssertionError, "remained"):
+            run([stale]*101, [1]*102)
+        with self.assertRaisesRegex(AssertionError, "unexpected recovery membership"):
+            run([valid], [1, 1002])
+        for change in (lambda e: e["samples"].pop(), lambda e: e["samples"].insert(0, e["samples"][-1]),
+                       lambda e: e["samples"][0]["pids"].__setitem__(-1, 300),
+                       lambda e: e["samples"][-1].update(assigned=13),
+                       lambda e: e["samples"][0].update(at=13), lambda e: e.update(at=14)):
+            changed = copy.deepcopy(event)
+            change(changed)
+            with self.assertRaises(ValueError):
+                check_membership(changed, 8, population, live)
+
+    def test_registered_recovery_campaign(self):
+        with tempfile.TemporaryDirectory(prefix="kn-recovery-") as tmp:
+            root = Path(tmp)
+            d = root / "series"
+            create = [TOOLS / "owned_module_campaign.py", "create", "--directory", d, "--core-exe", self.core,
+                      "--recovery-rounds", 32, "--cadence-ms", 25, "--attempts"]
+            for flags in ([3], [4, "--startup-study"], [4, "--paired-costs"], [4, "--steady-rounds", 32],
+                          [4, "--recovery-rounds=64"], [4, "--cadence-ms=40"]):
+                cli([*create, *flags], 2)
+                self.assertFalse(d.exists())
+            for width in (0, 16, 33, 224):
+                with self.assertRaises(ValueError):
+                    campaign.recovery_block(4, width, 100)
+            pin = json.loads(cli([*create, 8, "--max-gap-ms", 3600000]))["plan_sha256"]
+            empty, empty_pin = freeze(d, pin, "before")
+            data = json.loads(empty.read_bytes())
+            self.assertEqual(data["plan"]["timeout_ms"], 180000+2*111*25)
+            schedule = data["plan"]["recovery_schedule"]
+            self.assertEqual([(v["burst"], v["replace_every"], v["first_workload"]) for v in schedule],
+                             [(6, 16, "fixed"), (12, 8, "fixed"), (6, 8, "changing"), (12, 16, "changing"),
+                              (12, 16, "fixed"), (6, 8, "fixed"), (12, 8, "changing"), (6, 16, "changing")])
+            self.assertTrue(all(c["withheld"] == "no_verified_package" for c in
+                                json.loads(replay(empty, empty_pin, pin))["recovery_campaign"]["comparisons"]))
+            for key, replacement in (("burst", 6.0), ("first_workload", "changing"), ("replace_every", 8),
+                                     ("phase_rounds", 48)):
+                altered = copy.deepcopy(data["plan"])
+                altered["recovery_schedule"][0][key] = replacement
+                with self.assertRaises(ValueError):
+                    campaign.validate_plan(altered, campaign.content_pin(altered))
+
+            runner = [RUNNER, "--campaign", d, "--core-exe", self.core, "--plan-sha256", pin]
+            cli([*runner, "--slot", 2, "--study-recovery", 32, 6, 8, "changing"], 2)
+            for slot in (2, 3):
+                end = json.loads(cli([*runner, "--slot", slot]))["ended"]
+                self.assertEqual(end["job"]["active"], 0)
+                self.assertFalse(end["forced_cleanup"])
+            path, snap = freeze(d, pin, "measured")
+            report = json.loads(replay(path, snap, pin))
+            self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v5")
+            self.assertEqual((report["counts"]["passed"], report["counts"]["unadmitted"]), (2, 6))
+            study = report["recovery_campaign"]
+            self.assertEqual([r["verified"] for r in study["conditions"]], [0, 1, 1, 0])
+            for condition in study["conditions"]:
+                self.assertEqual(condition["planned"], 2)
+                self.assertEqual(condition["observation_intervals"]["by_workload"]["changing"]["initial"]["gap_budget"]["status"],
+                                 "incomplete")
+            for i in (1, 2):
+                row = report["attempts"][i]
+                raw = campaign.package_path(d, row["ticket"])
+                digest = row["ended"]["package_sha256"]
+                run = json.loads(cli([EVALUATE, "--owned-module-run", raw, "--sha256", digest]))
+                self.assertEqual(run["schema"], "kn.owned_module_evaluation.v5")
+                self.assertEqual(run["recovery_schedule"], schedule[i])
+                self.assertEqual([w["workload"] for w in run["scopes"]], ["fixed", "changing"])
+                for j, scope in enumerate(run["scopes"]):
+                    phases = scope["phase_measurements"]
+                    self.assertEqual(phases, row["workloads"][j]["phase_measurements"])
+                    self.assertEqual(phases["removal"]["removed"], j*schedule[i]["burst"])
+                    self.assertEqual(phases["pressure"]["replacement"]["generations"], 6*j)
+                    self.assertEqual(phases["pressure"]["growth"]["generations"], j*schedule[i]["burst"])
+                    original = phases["original_trajectories"]
+                    self.assertEqual({p["truth_event"] for p in original},
+                                     {c["truth_event"] for c in scope["cases"] if c["observation_window"]["role"] == "initial"})
+                    self.assertEqual(len(original), 12)
+                    for label in ("baseline", "pressure", "recovery"):
+                        part = phases[label]
+                        self.assertEqual(sum(t["opportunities"] for t in part["selection_by_tier"].values()), 384)
+                        self.assertEqual(sum(p[label]["selected"] for p in original), part["initial"]["attempts"])
+                        self.assertEqual(part["initial"]["peak_gap"]["gap_ms"], max(p[label]["longest_unobserved_ms"] for p in original))
+                        for p in original:
+                            self.assertEqual(p[label]["selected"]+p[label]["not_selected"], 32)
+                            self.assertEqual(sum(p["removal_gap"]["elapsed_parts"].values()), p["removal_gap"]["gap_ms"])
+                    diff = study["comparisons"][i]["by_workload"][scope["workload"]]["pressure_minus_baseline"]
+                    self.assertEqual(diff["generations_worse"], sum(p["pressure"]["longest_unobserved_ms"] >
+                                                               p["baseline"]["longest_unobserved_ms"] for p in original))
+            self.check_recovery_changes(root, raw, digest, path)
+            raw.unlink()
+            missing = json.loads(replay(path, snap, pin))["recovery_campaign"]
+            self.assertEqual(missing["comparisons"][2]["withheld"], "no_verified_package")
+            self.assertEqual(missing["conditions"][2]["verified"], 0)
+
+    def check_recovery_changes(self, root, raw, digest, path):
+        manifest, blobs = package.read_bundle(raw, digest, json.loads)
+        truth = json.loads(blobs["truth.json"])
+        self.assertEqual(truth["worlds"][0]["name"], "changing")
+        events = truth["worlds"][0]["events"]
+        index = next(i for i, e in enumerate(events) if e["kind"] == "recovered")
+        pressure = next(i for i, e in enumerate(events) if e["kind"] == "pressure")
+        initial = next(e["child"] for e in events if e.get("role") == "initial")
+        for change in (lambda e: e.pop(index), lambda e: e.insert(index-1, e.pop(index)),
+                       lambda e: e[index-1].update(key=initial), lambda e: e[pressure].update(at=e[pressure-1]["end"]-1),
+                       lambda e: e[index]["samples"][-1]["pids"].pop(), lambda e: e[index].update(samples=[])):
+            changed = copy.deepcopy(truth)
+            change(changed["worlds"][0]["events"])
+            target = root / "forged.knbench"
+            pin = package.write_bundle(target, manifest, {**blobs, "truth.json": package.encoded(changed)})
+            cli([EVALUATE, "--owned-module-run", target, "--sha256", pin], 2)
+            target.unlink()
+        for key, value in (("first_workload", "fixed"), ("burst", 12), ("replace_every", 16), ("steady_rounds", 80)):
+            changed = copy.deepcopy(manifest)
+            changed["recovery_schedule"][key] = value
+            target = root / "altered.knbench"
+            pin = package.write_bundle(target, changed, blobs)
+            cli([EVALUATE, "--owned-module-run", target, "--sha256", pin], 2)
+            target.unlink()
+        snapshot = json.loads(path.read_bytes())
+        snapshot["attempts"][1]["ended"]["tick_ms"] = snapshot["attempts"][2]["admitted"]["tick_ms"]
+        other = path.parent / "tie.knruns"
+        other.write_bytes(package.encoded(snapshot))
+        report = json.loads(replay(other, package.sha(other.read_bytes()), snapshot["plan_sha256"]))
+        for i in (1, 2):
+            self.assertEqual(report["recovery_campaign"]["comparisons"][i]["withheld"], "order_or_overlap")
+            self.assertEqual(report["recovery_campaign"]["conditions"][i]["observation_intervals"]["initial_max_gap_deltas"], [])
+
     def test_steady_phase_boundary_ticks_and_failures(self):
         from owned_module_intervals import campaign_intervals, window
         from owned_module_steady import Sustained

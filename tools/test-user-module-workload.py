@@ -121,6 +121,33 @@ class JobUsage(c.Structure):
     _fields_ = [('basic', Accounting), ('io', c.c_uint64 * 6)]
 
 
+class JobMembers(c.Structure):
+    _fields_ = [('assigned', w.DWORD), ('count', w.DWORD), ('pids', c.c_size_t * 64)]
+
+
+def confirm_recovery(job, live, retired):
+    # Handle exit can precede removal from JobObjectBasicProcessIdList.
+    # Only just-retired members may still appear. Preserve every observation.
+    expected = {pid for pid, _ in live}
+    allowed = expected | {pid for pid, _ in retired}
+    samples = []
+    start = tick()
+    for _ in range(101):
+        members = JobMembers()
+        native(query_job(job, 3, c.byref(members), c.sizeof(members), None))
+        now = tick()
+        pids = sorted(members.pids[:members.count])
+        require(start <= now <= start+1000 and len(expected) <= members.assigned <= len(allowed) and
+                members.count == len(set(pids)) and expected <= set(pids) <= allowed, 'unexpected recovery membership')
+        samples.append(dict(at=now, assigned=members.assigned, pids=pids))
+        if members.assigned == members.count == len(expected):
+            return dict(start=start, at=now, samples=samples)
+        if now >= start+1000 or len(samples) == 101:
+            break
+        time.sleep(0.01)
+    raise AssertionError('retired members remained in the private job')
+
+
 def job_usage(job, *, confirmed_exit):
     """Job accounting can still show a process after its handle signaled."""
     usage = JobUsage()
@@ -204,8 +231,11 @@ class BenchmarkCapture:
         return source
 
     def publish(self, destination):
-        from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, encoded, validate_steady, write_bundle
-        version = 4 if self.study and "steady_rounds" in self.study else 3 if self.study else 2 if self.paired_costs else 1
+        from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
+        from owned_module_benchmark import encoded, validate_steady, validate_recovery, write_bundle
+        version = 2 if self.paired_costs else 1
+        if self.study:
+            version = 5 if "phase_rounds" in self.study else 4 if "steady_rounds" in self.study else 3
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
         machine = platform.machine().lower()
@@ -214,7 +244,10 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version == 4:
+        if version == 5:
+            manifest.update(schema=RECOVERY_SCHEMA, recovery_schedule=self.study, rounds=validate_recovery(self.study),
+                            cadence_ms=self.study["cadence_ms"])
+        elif version == 4:
             manifest.update(schema=STEADY_SCHEMA, steady_schedule=self.study, rounds=validate_steady(self.study),
                             cadence_ms=self.study["cadence_ms"])
         elif self.study:
@@ -524,6 +557,7 @@ def world(exe, changing, trace, capture=None):
         study = capture.study if capture else None
         cadence = study['cadence_ms'] if study else CADENCE_MS
         steady = study if study and 'steady_rounds' in study else None
+        width = steady.get('phase_rounds', 0) if steady else 0
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         if study and study['startup'] == 'batch':
             pending = [population.launch('initial') for _ in range(12)]
@@ -538,9 +572,19 @@ def world(exe, changing, trace, capture=None):
                 offset = i - steady['warmup_rounds']
                 if offset == 0:
                     capture.event('steady', at=tick())
+                if width and offset == width:
+                    capture.event('pressure', at=tick())
+                if width and offset == 2*width:
+                    capture.event('drain', at=tick())
+                    for key in rotating:
+                        population.stop(key)
+                    capture.event('recovered', **confirm_recovery(job, population.live(), rotating))
+                    rotating.clear()
+                age = offset-width
+                if age == 0:
                     if changing:
                         rotating.extend(population.start('growth') for _ in range(steady['burst']))
-                elif changing and offset > 0 and offset % steady['replace_every'] == 0:
+                elif changing and 0 < age < (width or steady['steady_rounds']) and age % steady['replace_every'] == 0:
                     # Retire in creation order regardless of observation success.
                     for _ in range(steady['replace_count']):
                         population.stop(rotating.pop(0))
@@ -586,7 +630,7 @@ def world(exe, changing, trace, capture=None):
         expected_misses = ['exit_after_selection', 'exit_before_census'] if changing else []
         expected_ready = 22 if changing else 12
         if changing and steady:
-            cycles = (steady['steady_rounds']-1) // steady['replace_every']
+            cycles = ((width or steady['steady_rounds'])-1) // steady['replace_every']
             expected_ready = 13 + steady['burst'] + cycles*steady['replace_count']
             expected_misses = ['exit_before_census']
         passed = (summary['ready'] == expected_ready and summary['missed_roles'] == expected_misses and
@@ -732,7 +776,10 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if "steady_rounds" in condition:
+                    if "phase_rounds" in condition:
+                        argv.extend(["--study-recovery", str(condition["phase_rounds"]), str(condition["burst"]),
+                                     str(condition["replace_every"]), condition["first_workload"]])
+                    elif "steady_rounds" in condition:
                         argv.extend(["--study-steady-rounds", str(condition["steady_rounds"])])
                 with owned_job() as job:
                     worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
@@ -830,12 +877,17 @@ def run_workload(args, ticket):
         exe = args.core_exe.resolve()
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
-            if args.study_steady_rounds is not None:
+            if args.study_recovery:
+                from owned_module_benchmark import recovery_schedule
+                width, burst, every, first = args.study_recovery
+                study = recovery_schedule(int(width), args.study_cadence_ms, int(burst), int(every), first)
+            elif args.study_steady_rounds is not None:
                 from owned_module_benchmark import steady_schedule
                 study = steady_schedule(args.study_steady_rounds, args.study_cadence_ms)
             capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs, study) if args.benchmark_out else None
             worlds = []
-            for changing in (False, True):
+            changing_first = study and study.get("first_workload") == "changing"
+            for changing in ((True, False) if changing_first else (False, True)):
                 phase = "changing" if changing else "fixed"
                 worlds.append(world(exe, changing, args.trace, capture))
             phase = "interruption"
@@ -887,14 +939,15 @@ if __name__ == '__main__':
     parser.add_argument('--study-startup', choices=('serial', 'batch'), help=argparse.SUPPRESS)
     parser.add_argument('--study-cadence-ms', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--study-steady-rounds', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--interrupt-controller', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
-    if args.study_steady_rounds is not None:
-        if args.study_startup != 'batch' or args.paired_costs:
+    if args.study_steady_rounds is not None or args.study_recovery:
+        if args.study_startup != 'batch' or args.paired_costs or (args.study_steady_rounds is not None and args.study_recovery):
             parser.error('steady runs require an unpaired batch worker')
     elif args.study_cadence_ms is not None and args.study_cadence_ms not in (25, 100):
         parser.error('invalid startup cadence')
