@@ -1147,7 +1147,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
     def test_intel_pt_private_records(self):
-        for ext in ("knpt", "knptmeta", "knptreport", "knptstatement"):
+        for ext in ("knpt", "knptmeta", "knptreport", "knptstatement", "knptseries"):
             for suffix in ("", ".pending-1"):
                 with self.subTest(ext=ext, suffix=suffix):
                     self.assertEqual(AUDIT.path_rule("run." + ext.upper() + suffix), "private-container-or-capture")
@@ -1158,9 +1158,13 @@ class PublicContentTests(unittest.TestCase):
         fields = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
                   "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
                   "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement",
-                  "pt_target_ip", "pt_tip_offset", "pt_tip_bytes")
+                  "pt_target_ip", "pt_tip_offset", "pt_tip_bytes", "pt_series_sha256", "pt_segments",
+                  "pt_segment_count", "pt_decoded_count", "pt_all_statements_authenticated",
+                  "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
+                  "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples")
         rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay", "statement")]
         rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("flow", "replay"))
+        rows.extend(dict(schema="kn.intel_pt_series" + part + ".v1") for part in ("", "_flow", "_replay"))
         rows.extend({name: None} for name in fields)
         for row in rows:
             for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):

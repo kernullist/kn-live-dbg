@@ -1936,7 +1936,9 @@ and FUP precede a suppressed-IP TIP.PGD and STOP. Padding can occur
 between packets. The closing FUP identifies the last visit to the
 disable IP. Earlier jumps to that address can still be part of the path.
 Far transfers, mode changes, overflow and additional segments cannot
-qualify. Keep unsupported recordings for future replay.
+qualify within one segment. Use an [ordered series](#ordered-intel-pt-series)
+for separately delimited segments. Keep unsupported recordings for
+future replay.
 
 The private `kn.intel_pt_replay.v1` receipt hashes the exact UTF-8
 `report` object. The report binds the raw stream, manifest and decoder
@@ -2021,6 +2023,53 @@ The signature binds the controller's declaration to these inputs.
 It cannot establish which binary ran, the hardware state, uninterrupted
 capture or the actual mapping at execution time. The reader keeps
 `collector_authenticated` and `runtime_mapping_verified` false.
+
+## Ordered Intel PT series
+
+The [series commands](COMMAND_REFERENCE.md#replay-an-ordered-intel-pt-series)
+use a private `.knptseries` index. Preserve the exact UTF-8 bytes without
+a BOM and pin their SHA-256. The limit is 8,192 bytes. The index contains
+exactly three fields.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `kn.intel_pt_series.v1` |
+| `pt_stream_sha256` | Lowercase SHA-256 of the original streams concatenated in order |
+| `pt_segments` | Two to eight objects. Each has a distinct lowercase `segment_sha256` for its complete manifest and `pt_stream_bytes` as a decimal string from 1 through 65,536 without leading zeros. |
+
+The caller supplies all file paths. Each [segment manifest](#single-segment-intel-pt-input)
+still pins its own stream. In packed mode the lengths partition the
+whole recording starting at offset zero. Extra bytes, changed ordering
+or a missing member invalidate the request. The maximum packed size
+is 524,288 bytes. Split and packed storage produce the same report
+for the same index and inputs.
+
+Use a single source ID, producer, target, boot, VM, clock domain and
+tick frequency. Sample sequence numbers must use the same counter
+across the series. Signed mode requires every [controller statement](#signed-intel-pt-controller-statement)
+to match one external key and session UUID. A valid statement covers
+its own segment. The index pin protects the operator's selection and
+order. The controller has not attested that the series is complete.
+
+The receipt `kn.intel_pt_series_replay.v1` hashes a
+`kn.intel_pt_series_flow.v1` report with the same exact UTF-8 rule as a
+single replay. Each `pt_segments` entry includes its zero-based index,
+`pt_stream_offset` in the concatenation, report and report digest.
+When all evidence agrees the member report matches a standalone replay.
+A loss interval reported anywhere in the series can withhold a member's
+path. Conflicting versions of the same mapping produce
+`code_version_conflict`. Distinct address-space epochs keep their own
+bytes. A failed member never supplies code or return history to another.
+
+Each `pt_boundaries` entry compares consecutive members. The earlier
+disable IP and tick must match the next start IP and tick, with
+consecutive sample numbers, the same CPU, thread lifetime, mapping and
+code version. Time or sequence differences, changed identities, loss
+and partial paths appear in `pt_boundary_issues`. The tick difference
+and number of missing samples are decimal strings or null when their
+order cannot be established. A boundary issue makes the series partial
+while retaining separately decoded paths. Even matching endpoints
+cannot establish execution between recordings.
 
 ## Normalized execution trace import
 

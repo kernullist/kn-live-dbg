@@ -18,7 +18,7 @@ from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3", b"KNCASEP4")
 PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knpipecontrol", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
-PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport", ".knptstatement"})
+PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport", ".knptstatement", ".knptseries"})
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -411,11 +411,15 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
                          "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
 PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1",
-              "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2")
+              "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2",
+              "kn.intel_pt_series.v1", "kn.intel_pt_series_flow.v1", "kn.intel_pt_series_replay.v1")
 PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
              "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
              "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement",
-             "pt_target_ip", "pt_tip_offset", "pt_tip_bytes")
+             "pt_target_ip", "pt_tip_offset", "pt_tip_bytes", "pt_series_sha256", "pt_segments",
+             "pt_segment_count", "pt_decoded_count", "pt_all_statements_authenticated",
+             "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
+             "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'

@@ -8306,6 +8306,68 @@ receipt. A valid signature can accompany a partial path with exit 1.
 The signature covers the capture declaration. Execution and the running
 collector remain unverified. The unsigned command still emits v1.
 
+### Replay an ordered Intel PT series
+
+Use the [same reader build](#replay-a-saved-intel-pt-segment) for every
+member. A [private series index](TRACE_IMPORT.md#ordered-intel-pt-series)
+pins two to eight recordings in the order supplied. Use PowerShell 7.2
+or later for these examples. Set `$metaA` and `$metaB` to the original
+segment manifests, `$pinA` and `$pinB` to their independently obtained
+SHA-256 digests and `$ptA` and `$ptB` to the original streams. Choose a
+new local `.knptseries` path in private storage for `$index`.
+
+```powershell
+$inputs = @('--segment', $metaA, '--sha256', $pinA, '--pt', $ptA,
+            '--segment', $metaB, '--sha256', $pinB, '--pt', $ptB)
+$line = & $reader --prepare-series @inputs
+if ($LASTEXITCODE -ne 0 -or !$line) { throw 'PT index preparation failed' }
+$bytes = [Text.Encoding]::UTF8.GetBytes($line + "`n")
+$indexPin = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+$file = [IO.File]::Open($index, 'CreateNew', 'Write', 'None')
+try { $file.Write($bytes, 0, $bytes.Length) }
+finally { $file.Dispose() }
+$indexPin
+```
+
+Retain the printed digest with the approved order. Preparing the index
+checks file identities and common scope. It does not decode packets or
+verify a signature. To replay a saved index, supply its retained
+`$indexPin` and the original files in order.
+
+```powershell
+$series = @('--series', $index, '--sha256', $indexPin,
+            '--segment', $metaA, '--pt', $ptA, '--segment', $metaB, '--pt', $ptB)
+$replay = & $reader @series | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$replay) { throw 'PT series unavailable' }
+$replay.report.pt_segments | Select-Object index, pt_stream_offset, report_sha256
+$replay.report.pt_boundaries
+& $reader @series --check-report $replay.report_sha256
+```
+
+Alternatively, `$combined` can contain the exact concatenation of the
+raw streams. Keep the original manifests. For [signed replay](#require-a-controller-signature-for-intel-pt),
+use the controller point and session from the approved capture log and
+one statement file per member. Here the files are `$statementA` and
+`$statementB`. The same signature options work with separate streams.
+
+```powershell
+$approved = @('--series', $index, '--sha256', $indexPin,
+              '--controller', $controllerPoint, '--session', $sessionId, '--packed-pt', $combined,
+              '--segment', $metaA, '--statement', $statementA, '--segment', $metaB, '--statement', $statementB)
+$checked = & $reader @approved | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$checked.report.pt_all_statements_authenticated) {
+    throw 'PT series signature verification failed'
+}
+$checked.report | Select-Object status, pt_decoded_count, pt_segment_count, verified_level
+```
+
+Exit 0 means every member decoded, the boundaries agreed and any
+requested digest matched. Exit 1 preserves a partial result or reports
+a digest mismatch. Inspect each member's `report.gap` and each boundary's
+`pt_boundary_issues`. Exit 2 rejects the request, including a wrong
+member order, failed signature or incompatible capture identity.
+No series claims continuous execution across recordings.
+
 ### Inspect CPU samples from a saved ETL
 
 ```powershell

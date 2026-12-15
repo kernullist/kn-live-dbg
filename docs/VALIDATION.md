@@ -17422,6 +17422,50 @@ These tests used constructed streams and retained bytes. They did not
 verify a live processor trace, the runtime mapping, a memory operand,
 or a write.
 
+### Intel PT series replay checks
+
+On 2026-12-15 KST the Windows x64 Release build passed all 46
+[CLI tests](../tools/test-intel-pt.py), including 16 for
+[ordered replay](COMMAND_REFERENCE.md#replay-an-ordered-intel-pt-series).
+The three command examples ran with temporary inputs. The
+[native checks](../tools/intel-pt/Checks.cpp) passed 1,013 assertions
+in Release and again with MSVC AddressSanitizer. Two Windows
+interception warnings limit the sanitizer result.
+
+- A separately computed index matched `--prepare-series`. Split and
+  packed playback agreed with each other and the standalone reports.
+  The reader accepted an 8,192-byte index and rejected one more byte.
+  Eight 65,536-byte streams reached the packed limit. All eight had
+  trailing padding and yielded partial results. Replacing just the
+  last with a valid recording allowed decoding at offset 458,752.
+- Missing or reordered inputs, incompatible source identities, a
+  changed stream with a recomputed aggregate hash, a wrong session
+  and a failed member signature produced exit 2 without a receipt.
+  Reopening a previously busy file succeeded after the writer closed.
+- A third member's loss and code evidence could suppress earlier
+  paths. Reusing an address in a new epoch preserved independent
+  results. A damaged middle recording left both neighbors readable.
+  A compressed return could not reuse a preceding segment's call.
+  A fresh explicit return target worked. Clock reversal, sequence
+  wrap and gaps stayed partial even when both paths decoded.
+- With four signed segments of 4,096 steps each, the test read the
+  first byte and held the output pipe open without draining it.
+  Write access failed on all 13 split inputs and all 10 packed inputs
+  during publication. After exit each reopened for writing with its
+  original hash. Both reports had the same digest. The differing
+  boundary IPs still required exit 1.
+
+Against `d27da21`, eight standalone results with and without signatures
+matched apart from reader and report hashes. The cases covered normal
+flow, declared loss, decoder disagreement and indirect transfer with
+return. Malformed manifest and signature errors matched. The public
+content suite passed 144 tests after adding coverage for private
+indexes and report fragments.
+
+These checks used constructed streams. They establish no live capture,
+running collector identity, runtime mapping, continuous execution or
+VMI write evidence. The index preserves the order the caller selected.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:

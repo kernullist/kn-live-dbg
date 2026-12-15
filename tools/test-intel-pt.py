@@ -1,5 +1,6 @@
 """Raw Intel PT controls built independently of either native decoder."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import runpy
@@ -33,9 +34,9 @@ def tip(offset, compression=6, base=0x100000):
     return bytes([0x0d | compression << 5]) + struct.pack("<Q", base + offset)[:width]
 
 
-def stream(tnt=b"\x06", end=6):
-    return (b"\x02\x82"*8 + b"\x02\x43" + (0x100).to_bytes(6, "little") + tsc(77) +
-            b"\x99\x01" + fup(0) + b"\x02\x23" + tnt + tsc(99) + fup(end) + b"\x01\x02\x83")
+def stream(tnt=b"\x06", end=6, *, start=0, begin_tick=77, end_tick=99):
+    return (b"\x02\x82"*8 + b"\x02\x43" + (0x100).to_bytes(6, "little") + tsc(begin_tick) +
+            b"\x99\x01" + fup(start) + b"\x02\x23" + tnt + tsc(end_tick) + fup(end) + b"\x01\x02\x83")
 
 
 def segment(raw, code=b"\x75\x02" + b"\x90"*5, end=6):
@@ -648,6 +649,436 @@ class SignedReplay(ReplayInput):
         self.assertEqual(report["pt_reported_level"], "unqualified")
         self.assertFalse(report["decoder_isolated"])
         self.assertEqual(report["sideband"]["file_sha256"], sha(pretty))
+
+
+class SeriesReplay(ReplayInput):
+    def setUp(self):
+        super().setUp()
+        self.index = self.directory / "ordered records.knptseries"
+        self.packed = self.directory / "all streams.knpt"
+
+    @staticmethod
+    def part(i, *, body=b"\x06", code=b"\x75\x02" + b"\x90"*5, start=0, end=6):
+        a, b = 77 + 22*i, 99 + 22*i
+        raw = stream(body, end, start=start, begin_tick=a, end_tick=b)
+        note = segment(raw, code, end)
+        ctx = note["context"]
+        ctx["source"]["last_tick"] = "1000"
+        ctx["code_versions"][0].update(first_tick=str(a), last_tick=str(b))
+        for sample, seq, tick, ip in zip(ctx["samples"], (2*i+1, 2*i+2), (a, b), (start, end)):
+            sample.update(sequence=str(seq), tick=str(tick), ip=str(0x100000+ip))
+        return raw, note
+
+    def pair(self):
+        code = bytes.fromhex("750290909090909090")
+        return [self.part(0, code=code), self.part(1, body=b"", code=code, start=6, end=8)]
+
+    def arrange(self, parts):
+        self.parts = parts
+        self.files = []
+        for i, (raw, note) in enumerate(parts):
+            meta, pt = self.directory / f"part {i}.knptmeta", self.directory / f"part {i}.knpt"
+            meta.write_bytes(encode(note) + b"\r\n")
+            pt.write_bytes(raw)
+            self.files.append((meta, pt))
+        self.packed.write_bytes(b"".join(raw for raw, _ in parts))
+        self.inventory = dict(schema="kn.intel_pt_series.v1", pt_stream_sha256=sha(self.packed.read_bytes()),
+                              pt_segments=[dict(segment_sha256=sha(m.read_bytes()), pt_stream_bytes=str(p.stat().st_size))
+                                           for m, p in self.files])
+        self.index.write_bytes(encode(self.inventory))
+
+    def command(self, packed=False, auth=None):
+        args = ["--series", self.index, "--sha256", sha(self.index.read_bytes())]
+        if auth:
+            args += ["--controller", auth[0], "--session", auth[1]]
+        if packed:
+            args += ["--packed-pt", self.packed]
+        for i, (meta, pt) in enumerate(self.files):
+            args += ["--segment", meta]
+            if not packed:
+                args += ["--pt", pt]
+            if auth:
+                args += ["--statement", auth[2][i]]
+        return args
+
+    def result(self, rc, *, packed=False, auth=None, repeat=False):
+        args = self.command(packed, auth)
+        data = self.execute(args, rc)
+        self.assertNotIn(str(self.directory).encode(), data)
+        self.assertNotIn(b"bytes_hex", data)
+        receipt = json.loads(data)
+        self.assertEqual(receipt["schema"], "kn.intel_pt_series_replay.v1")
+        self.assertIsNone(receipt["matched"])
+        body = data.partition(b',"report":')[2][:-2]
+        self.assertEqual(sha(body), receipt["report_sha256"])
+        report = receipt["report"]
+        self.assertEqual(report["schema"], "kn.intel_pt_series_flow.v1")
+        self.assertEqual(report["status"], "partial" if rc else "decoded")
+        self.assertEqual(report["pt_series_sha256"], sha(self.index.read_bytes()))
+        self.assertEqual(report["pt_stream_sha256"], self.inventory["pt_stream_sha256"])
+        self.assertEqual(report["pt_decoder_sha256"], EXE_PIN)
+        self.assertEqual(report["pt_all_statements_authenticated"], bool(auth))
+        self.assertEqual(report["verified_level"], "unqualified")
+        for key in ("continuous_execution", "execution_observed", "collector_authenticated",
+                    "pt_series_order_authenticated", "runtime_mapping_verified", "write_observed", "actor_attributed"):
+            self.assertIs(report[key], False, key)
+        self.assertNotIn("pt_steps", report)
+        members = report["pt_segments"]
+        self.assertEqual(len(members), len(self.files))
+        self.assertEqual(len(report["pt_boundaries"]), len(members)-1)
+        combined = self.packed.read_bytes() if packed else None
+        offset = 0
+        for i, ((meta, pt), entry) in enumerate(zip(self.files, members)):
+            row = entry["report"]
+            raw = self.parts[i][0]
+            self.assertEqual(combined[offset:offset+len(raw)] if packed else pt.read_bytes(), raw)
+            self.assertEqual(entry["index"], str(i))
+            self.assertEqual(entry["pt_stream_offset"], str(offset))
+            self.assertEqual(row["pt_stream_sha256"], sha(raw))
+            self.assertEqual(row["segment_sha256"], sha(meta.read_bytes()))
+            self.assertEqual(row["pt_statement"]["session_id"] if auth else None, auth[1] if auth else None)
+            self.assertEqual(row["pt_stream_bytes"], str(len(raw)))
+            self.assertFalse(row["continuous_execution"])
+            self.assertEqual(row["verified_level"], "unqualified")
+            if row["gap"]:
+                self.assertEqual(row["pt_steps"], [])
+            offset += len(raw)
+        self.assertEqual(report["pt_stream_bytes"], str(offset))
+        self.assertEqual(report["pt_decoded_count"], str(sum(r["report"]["status"] == "decoded" for r in members)))
+        if repeat:
+            self.assertEqual(json.loads(self.execute(args + ["--check-report", sha(body)], rc)),
+                             dict(receipt, matched=True))
+            self.assertEqual(json.loads(self.execute(args + ["--check-report", "0"*64], 1)),
+                             dict(receipt, matched=False))
+        return report
+
+    def test_packed_and_split_match_individual_replays(self):
+        self.arrange(self.pair())
+        report = self.result(0, repeat=True)
+        self.assertEqual(report, self.result(0, packed=True))
+        self.assertEqual(report["pt_boundaries"][0]["pt_boundary_issues"], [])
+        for (meta, pt), case in zip(self.files, report["pt_segments"]):
+            single = json.loads(self.execute(["--segment", meta, "--sha256", sha(meta.read_bytes()), "--pt", pt], 0))
+            self.assertEqual(case["report"], single["report"])
+            self.assertEqual(case["report_sha256"], single["report_sha256"])
+
+    def test_prepare_index_from_independently_pinned_members(self):
+        self.arrange(self.pair())
+        args = ["--prepare-series"]
+        for meta, stream_file in self.files:
+            args += ["--segment", meta, "--sha256", sha(meta.read_bytes()), "--pt", stream_file]
+        original = self.index.read_bytes()
+        prepared = self.execute(args, 0)
+        self.assertEqual(prepared, original + b"\n")
+        self.index.write_bytes(prepared)
+        self.result(0, packed=True)
+        for bad in (args[:7], args[:7] + args[1:7], args + args[1:7]*7, args + ["--check-report", "0"*64],
+                    args[:-3] + ["0"*64] + args[-2:], args[:-1] + [self.files[0][1]]):
+            self.execute(bad, 2)
+        with self.files[1][0].open("r+b"):
+            self.execute(args, 2)
+        self.assertEqual(self.execute(args, 0), prepared)
+
+    def test_only_matching_scope_can_share_a_timeline(self):
+        for key in ("id", "producer", "target_id", "boot_id", "vm_id", "clock_domain", "ticks_per_second"):
+            with self.subTest(key=key):
+                parts = self.pair()
+                parts[1][1]["context"]["source"][key] += "1"
+                self.arrange(parts)
+                self.execute(self.command(), 2)
+
+    def test_time_order_and_sample_gaps_are_not_continuity(self):
+        parts = self.pair()
+        parts.reverse()
+        self.arrange(parts)
+        report = self.result(1, repeat=True)
+        self.assertEqual(report["pt_decoded_count"], "2")
+        boundary = report["pt_boundaries"][0]
+        self.assertEqual(boundary["pt_boundary_issues"], ["clock_conflict", "sequence_conflict", "ip_changed"])
+        self.assertIsNone(boundary["pt_unobserved_ticks"])
+        self.assertIsNone(boundary["pt_missing_samples"])
+        self.assertFalse(boundary["continuous_execution"])
+        parts = [self.part(0), self.part(2)]
+        parts[0][1]["context"]["loss_intervals"] = [dict(first_tick="100", last_tick="120", reason="gap")]
+        self.arrange(parts)
+        boundary = self.result(1, packed=True)["pt_boundaries"][0]
+        self.assertEqual(boundary["pt_boundary_issues"], ["time_gap", "trace_loss", "sequence_gap", "ip_changed"])
+        self.assertEqual((boundary["pt_unobserved_ticks"], boundary["pt_missing_samples"]), ("22", "2"))
+        parts = self.pair()
+        for sample, seq in zip(parts[0][1]["context"]["samples"], (2**64-2, 2**64-1)):
+            sample["sequence"] = str(seq)
+        self.arrange(parts)
+        boundary = self.result(1)["pt_boundaries"][0]
+        self.assertEqual(boundary["pt_boundary_issues"], ["sequence_conflict"])
+        self.assertIsNone(boundary["pt_missing_samples"])
+
+    def test_mapping_and_lifetime_changes_keep_separate_paths(self):
+        for field, value, issue in (("epoch", "2", "address_space_changed"), ("pid", "13", "address_space_changed"),
+                                    ("process_create_time", "14", "address_space_changed"),
+                                    ("paging_levels", "5", "address_space_changed"), ("cpu", "1", "cpu_changed_or_unknown"),
+                                    ("tid", "33", "thread_changed"), ("thread_create_time", "32", "thread_changed")):
+            with self.subTest(field=field):
+                parts = self.pair()
+                context = parts[1][1]["context"]
+                rows = context["samples"] if field in context["samples"][0] else context["address_spaces"]
+                for row in rows:
+                    row[field] = value
+                self.arrange(parts)
+                report = self.result(1)
+                self.assertEqual(report["pt_decoded_count"], "2")
+                self.assertEqual(report["pt_boundaries"][0]["pt_boundary_issues"], [issue])
+
+    @staticmethod
+    def version(part, name):
+        context = part[1]["context"]
+        context["code_versions"][0]["id"] = name
+        for sample in context["samples"]:
+            sample["code_version"] = name
+
+    def test_mapping_reuse_and_contradictory_code(self):
+        parts = [self.part(0), self.part(2, code=b"\x75\x02" + b"\x90"*6)]
+        self.arrange(parts)
+        conflict = self.result(1)
+        for member in conflict["pt_segments"]:
+            self.assertEqual(member["report"]["gap"], "code_version_conflict")
+            self.assertFalse(member["report"]["decoder_isolated"])
+        # The same VA in a new epoch is not the old mapping.
+        space = parts[1][1]["context"]["address_spaces"][0]
+        space["epoch"] = "2"
+        self.arrange(parts)
+        report = self.result(1)
+        self.assertEqual(report["pt_decoded_count"], "2")
+        self.assertIn("address_space_changed", report["pt_boundaries"][0]["pt_boundary_issues"])
+        space["epoch"] = "1"
+        self.version(parts[1], "next")
+        self.arrange(parts)
+        report = self.result(1, packed=True)
+        self.assertEqual(report["pt_decoded_count"], "2")
+        self.assertIn("code_version_changed", report["pt_boundaries"][0]["pt_boundary_issues"])
+        # Version windows are inclusive. The later version now covers tick 99.
+        parts[1][1]["context"]["code_versions"][0]["first_tick"] = "99"
+        self.arrange(parts)
+        report = self.result(1)
+        self.assertEqual([m["report"]["gap"] for m in report["pt_segments"]], ["code_version_conflict", None])
+
+    def test_nonadjacent_evidence_can_withhold_a_path(self):
+        parts = [self.part(i) for i in range(3)]
+        source = parts[2][1]["context"]
+        source["source"]["records_lost"] = "1"
+        source["loss_intervals"] = [dict(first_tick="77", last_tick="78", reason="gap")]
+        self.arrange(parts)
+        report = self.result(1, packed=True)
+        self.assertEqual([m["report"]["gap"] for m in report["pt_segments"]], ["trace_loss", None, "trace_loss"])
+        self.assertEqual(report["pt_decoded_count"], "1")
+        source["loss_intervals"] = []
+        self.version(parts[2], "other")
+        source["code_versions"][0]["first_tick"] = "77"
+        self.arrange(parts)
+        report = self.result(1)
+        self.assertEqual([m["report"]["gap"] for m in report["pt_segments"]],
+                         ["code_version_conflict", "code_version_conflict", "trace_loss"])
+
+    def test_return_history_does_not_cross_a_segment(self):
+        code = bytes.fromhex("ffd0eb02c39090")
+        first = self.part(0, body=tip(4), code=code, end=4)
+        self.arrange([first, self.part(1, code=code, start=4, end=2)])
+        report = self.result(1, packed=True, repeat=True)
+        self.assertEqual(report["pt_boundaries"][0]["pt_boundary_issues"], ["member_partial"])
+        self.assertEqual(report["pt_segments"][0]["report"]["pt_steps"][0]["kind"], "indirect_call")
+        self.assertEqual(report["pt_segments"][1]["report"]["gap"], "decode_failed")
+        self.arrange([first, self.part(1, body=tip(2), code=code, start=4, end=2)])
+        self.assertEqual(self.result(0)["pt_segments"][1]["report"]["pt_steps"][0]["kind"], "return_tip")
+
+    def test_member_slices_and_decoder_failures_are_local(self):
+        healthy = [self.part(i) for i in range(3)]
+        raw, note = healthy[1]
+        for damaged, gap in ((raw[:-2], "trace_discontinuity"), (raw + b"\0", "trace_discontinuity"),
+                             (raw[:33] + b"\x09" + raw[34:], "independent_decode_disagreement")):
+            parts = [healthy[0], (damaged, dict(note, pt_stream_sha256=sha(damaged))), healthy[2]]
+            self.arrange(parts)
+            report = self.result(1, packed=True)
+            self.assertEqual([m["report"]["gap"] for m in report["pt_segments"]], [None, gap, None])
+            self.assertEqual(report["pt_decoded_count"], "2")
+
+    def test_index_limits_and_range_coverage(self):
+        cap = json.loads(self.execute(["--capabilities"], 0))
+        self.assertEqual((cap["saved_series"], cap["max_segments"], cap["max_series_stream_bytes"]),
+                         ("compiled", 8, 524288))
+        self.assertIn(b"--packed-pt", self.execute(["--help"], 0))
+        self.execute(["--pt-worker", "0"*64, "0", "1", "1"], 2)
+        self.execute(["--pt-check", "0"*64, "0", "1", "1"], 2)
+        for count in (0, 1, 9):
+            self.arrange([self.part(i) for i in range(count)])
+            self.execute(self.command(packed=True), 2)
+        parts = []
+        for i in range(8):
+            raw, note = self.part(i)
+            padded = raw + bytes(65536 - len(raw))
+            parts.append((padded, dict(note, pt_stream_sha256=sha(padded))))
+        self.arrange(parts)
+        report = self.result(1, packed=True)
+        self.assertEqual(report["pt_stream_bytes"], str(524288))
+        self.assertEqual(report["pt_segment_count"], "8")
+        self.assertTrue(all(m["report"]["gap"] == "trace_discontinuity" for m in report["pt_segments"]))
+        self.packed.write_bytes(self.packed.read_bytes() + b"\0")
+        self.execute(self.command(packed=True), 2)
+        parts[7] = self.part(7)
+        self.arrange(parts)
+        report = self.result(1, packed=True)
+        self.assertEqual(report["pt_decoded_count"], "1")
+        self.assertEqual(report["pt_segments"][-1]["pt_stream_offset"], str(7*65536))
+        self.assertEqual(report, self.result(1))
+
+    def test_index_shape_and_omissions_reject_the_whole_request(self):
+        self.arrange(self.pair())
+        valid = self.index.read_bytes()
+        pins = self.inventory["pt_segments"]
+        duplicate = encode(dict(pt_segments=[]))[:-1]
+        malformed = [b"\xef\xbb\xbf" + valid, valid + b"!", valid.ljust(8193), duplicate + b"," + valid[1:],
+                     encode(dict(self.inventory, extra=True)), encode(dict(self.inventory, schema="other")),
+                     encode(dict(self.inventory, pt_stream_sha256="0"*64)),
+                     encode(dict(self.inventory, pt_segments=pins[::-1]))]
+        for field, value in (("segment_sha256", pins[0]["segment_sha256"]), ("segment_sha256", "0"*64),
+                             ("pt_stream_bytes", 65), ("pt_stream_bytes", "01"), ("pt_stream_bytes", "0"),
+                             ("pt_stream_bytes", "65537"), ("pt_stream_bytes", "18446744073709551616"),
+                             ("pt_stream_bytes", "66"), ("path", "not-allowed")):
+            malformed.append(encode(dict(self.inventory, pt_segments=[pins[0], dict(pins[1], **{field: value})])))
+        for n, contents in enumerate(malformed):
+            with self.subTest(case=n):
+                self.index.write_bytes(contents)
+                self.execute(self.command(), 2)
+                self.execute(self.command(packed=True), 2)
+        self.index.write_bytes(valid.ljust(8192))
+        self.result(0)
+        args = self.command()
+        self.index.write_bytes(valid)
+        self.execute(args, 2)
+        args = self.command()
+        for wrong in (args[:-4], args + args[-4:], args[:4] + args[8:] + args[4:8],
+                      args + ["--check-report", "short"], args + ["--statement", self.index],
+                      args[:4] + ["--packed-pt", self.packed] + args[4:], self.command(packed=True)[:-2]):
+            self.execute(wrong, 2)
+        self.arrange([self.part(0), self.part(0)])
+        self.execute(self.command(), 2)
+
+    def test_rehashed_combined_stream_cannot_override_member_pins(self):
+        self.arrange(self.pair())
+        original = self.packed.read_bytes()
+        bad = original[:45] + b"\x04" + original[46:]
+        self.packed.write_bytes(bad)
+        self.execute(self.command(packed=True), 2)
+        self.inventory["pt_stream_sha256"] = sha(bad)
+        self.index.write_bytes(encode(self.inventory))
+        self.execute(self.command(packed=True), 2)
+        self.files[0][1].write_bytes(bad[:66])
+        self.execute(self.command(), 2)
+        self.arrange(self.pair())
+        self.files[1][0].write_bytes(self.files[1][0].read_bytes() + b" ")
+        self.execute(self.command(packed=True), 2)
+
+    def test_busy_input_and_recovery(self):
+        self.arrange(self.pair())
+        baseline = self.result(0)
+        for path in (self.index, self.files[1][0], self.packed, self.files[1][1]):
+            with path.open("r+b"):
+                self.execute(self.command(packed=path == self.packed), 2)
+        self.assertEqual(self.result(0, packed=True), baseline)
+        self.files[1][1].unlink()
+        self.execute(self.command(), 2)
+        self.assertEqual(self.result(0, packed=True), baseline)
+
+    def test_large_series_receipt_preserves_all_member_steps(self):
+        loop = tip(0, 1) * 4095 + tip(6, 1)
+        self.arrange([self.part(i, body=loop, code=b"\xff\xe0" + b"\x90"*5) for i in range(4)])
+        report = self.result(1, packed=True)
+        self.assertGreater(len(encode(report)), 2*1024*1024)
+        self.assertEqual([len(m["report"]["pt_steps"]) for m in report["pt_segments"]], [4096]*4)
+        self.assertTrue(all(b["pt_boundary_issues"] == ["ip_changed"] for b in report["pt_boundaries"]))
+
+    def sign_members(self):
+        signer = runpy.run_path(str(Path(__file__).with_name("test-etl-capture-statement.py")))["Signer"]
+        controller = signer(OPENSSL, self.directory / "keys")
+        session = SignedReplay.session
+        statements = []
+        declarations = []
+        for i, ((raw, note), (meta, _)) in enumerate(zip(self.parts, self.files)):
+            record = self.directory / f"controller {i}.knptstatement"
+            claims = dict(session_id=session, role="capture_controller", schema="kn.intel_pt_statement.v1",
+                          boot_id="boot", vm_id="vm", target_id="target", source_id="owned", producer="controlled",
+                          segment_sha256=sha(meta.read_bytes()), segment_bytes=str(meta.stat().st_size),
+                          pt_stream_sha256=sha(raw), pt_stream_bytes=str(len(raw)),
+                          context_sha256=sha(encode(note["context"])))
+            record.write_bytes(controller.token(claims, header=SignedReplay.header))
+            statements.append(record)
+            declarations.append(claims)
+        return controller, [controller.point, session, statements], declarations
+
+    def test_all_inputs_stay_leased_until_publication(self):
+        loop = tip(0, 1) * 4095 + tip(6, 1)
+        self.arrange([self.part(i, body=loop, code=b"\xff\xe0" + b"\x90"*5) for i in range(4)])
+        _, auth, _ = self.sign_members()
+        receipts = []
+        for packed in (False, True):
+            paths = [self.index, *auth[2], *(meta for meta, _ in self.files)]
+            paths += [self.packed] if packed else [pt for _, pt in self.files]
+            before = [sha(path.read_bytes()) for path in paths]
+            for path in paths:
+                with path.open("r+b"):
+                    pass
+            # A receipt larger than the pipe keeps WriteFile pending. Observe
+            # the first byte before challenging the original leases.
+            with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+                    [EXE, *self.command(packed, auth)], cwd=self.directory, bufsize=0,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    first = pool.submit(proc.stdout.read, 1).result(timeout=60)
+                    self.assertEqual(first, b"{")
+                    self.assertIsNone(proc.poll())
+                    for path in paths:
+                        with self.assertRaises(PermissionError), path.open("r+b"):
+                            pass
+                    self.assertIsNone(proc.poll())
+                    rest, errors = proc.communicate(timeout=45)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=10)
+            self.assertEqual((proc.returncode, errors), (1, b""))
+            self.assertGreater(len(rest), 2*1024*1024)
+            receipt = json.loads(first + rest)
+            self.assertEqual(receipt["report"]["pt_decoded_count"], "4")
+            self.assertTrue(receipt["report"]["pt_all_statements_authenticated"])
+            self.assertEqual(receipt["report_sha256"], sha(rest.partition(b',"report":')[2][:-2]))
+            receipts.append(receipt["report_sha256"])
+            for path in paths:
+                with path.open("r+b"):
+                    pass
+            self.assertEqual([sha(path.read_bytes()) for path in paths], before)
+        self.assertEqual(receipts[0], receipts[1])
+
+    def test_every_signature_and_expected_session_are_required(self):
+        self.arrange(self.pair())
+        controller, auth, declarations = self.sign_members()
+        _, session, statements = auth
+        signed = self.result(0, auth=auth, repeat=True)
+        self.assertEqual(self.result(0, packed=True, auth=auth), signed)
+        for (meta, pt), path, entry in zip(self.files, statements, signed["pt_segments"]):
+            args = ["--segment", meta, "--sha256", sha(meta.read_bytes()), "--pt", pt, "--statement", path,
+                    "--controller", controller.point, "--session", session]
+            one = json.loads(self.execute(args, 0))
+            self.assertEqual(entry["report_sha256"], one["report_sha256"])
+            self.assertEqual(entry["report"], one["report"])
+        self.execute(self.command(auth=auth)[:-2], 2)
+        self.execute(self.command(auth=[controller.point, "a"+session[1:], statements]), 2)
+        self.execute(self.command(auth=[controller.point, session, statements[::-1]]), 2)
+        for path in statements:
+            with path.open("r+b"):
+                self.execute(self.command(packed=True, auth=auth), 2)
+        statements[-1].write_bytes(controller.token(dict(declarations[-1], session_id="a" + session[1:]),
+                                                   header=SignedReplay.header))
+        self.execute(self.command(auth=auth), 2)
+        self.execute(self.command(packed=True, auth=auth), 2)
+        self.assertFalse(self.result(0)["pt_all_statements_authenticated"])
 
 
 def openssl_path():

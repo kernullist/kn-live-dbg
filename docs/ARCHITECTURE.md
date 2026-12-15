@@ -5646,11 +5646,28 @@ receives the statement or key. The parent rechecks all leased file
 digests before emitting the receipt. A valid signature leaves every
 decoder and evidence requirement in force.
 
+For an [ordered series](TRACE_IMPORT.md#ordered-intel-pt-series), the
+controller verifies the pinned index, each manifest and stream, the
+digest of their concatenation and any required signatures before the
+first decoding pass. It holds every input open through publication.
+The [series checks](../tools/intel-pt/Series.h) consider loss intervals
+and competing code versions from all members, including those with
+incomplete paths. They can suppress a path. They never supply missing
+bytes to another segment.
+
+Each segment starts with fresh decoder state. The parent records
+disagreements at each boundary separately from the two paths. A
+matching boundary establishes neither the execution between segments
+nor the completeness of the operator's selection. The controller
+signatures cover individual recordings only.
+
 [RunParserWorker](../user/ParserWorkerProcess.cpp) starts the pinned
 program in a separate AppContainer for each decoding pass. Each child
-receives a read-only handle to the stream, verifies the stream digest
-and reads a bounded binary frame with the selected code and context on
-standard input. Neither child receives a code file path or the other
+receives a read-only handle, reads the selected range, verifies its
+digest and reads a bounded binary frame with the selected code and
+context on standard input. In packed mode the handle allows access to
+the entire recording. Use separate files when each worker must have
+access to only one stream. Neither child receives a code file path or the other
 decoder's output. The controller rejects a failed sandbox, timeout or
 invalid reply. There is no fallback to the controller for raw decoding.
 

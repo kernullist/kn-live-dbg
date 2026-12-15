@@ -1,5 +1,5 @@
 // Standalone, offline Intel PT replay. Only the AppContainer child calls libipt.
-#include "Segment.h"
+#include "Series.h"
 #include "../../user/EtlCaptureStatement.h"
 #include "../../user/ParserWorkerProcess.h"
 #include "../../user/ReferenceArtifact.h"
@@ -38,17 +38,20 @@ namespace
         return true;
     }
 
-    int Worker(const wchar_t* hash, const wchar_t* handle, bool independent)
+    int Worker(const wchar_t* hash, const wchar_t* start, const wchar_t* length, const wchar_t* handle, bool independent)
     {
-        uint64_t id = 0;
-        if (!IsRestrictedParserWorker() || !trace_json::Decimal(handle, &id)) return 2;
+        uint64_t id = 0, offset = 0, count = 0;
+        if (!IsRestrictedParserWorker() || !trace_json::Decimal(handle, &id) ||
+            !trace_json::Decimal(start, &offset) || !trace_json::Decimal(length, &count) ||
+            !count || count > MaxTrace) return 2;
         const auto file = reinterpret_cast<HANDLE>(id);
         LARGE_INTEGER size{};
         if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size) ||
-            size.QuadPart <= 0 || size.QuadPart > MaxTrace) return 2;
-        std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
+            size.QuadPart <= 0 || size.QuadPart > MaxSeriesBytes || offset > size.LowPart ||
+            count > size.LowPart - offset) return 2;
+        std::vector<uint8_t> bytes(static_cast<size_t>(count));
         DWORD received = 0;
-        if (!approved_file::ReadAt(file, 0, bytes.data(), size.LowPart, &received) || received != size.LowPart ||
+        if (!approved_file::ReadAt(file, offset, bytes.data(), static_cast<DWORD>(count), &received) || received != count ||
             ContentHash::Bytes(bytes) != hash) return 2;
         Input in{};
         std::array<uint8_t, MaxCode> code{};
@@ -64,6 +67,21 @@ namespace
 
     std::wstring Number(uint64_t n) { return Quote(std::to_wstring(n)); }
 
+    bool ReadText(const SchemaArtifact& file, std::string& bytes)
+    {
+        bytes.resize(static_cast<size_t>(file.Bytes()));
+        DWORD received = 0;
+        return approved_file::ReadAt(file.Handle(), 0, bytes.data(), static_cast<DWORD>(bytes.size()), &received) &&
+            received == bytes.size() && Digest(bytes) == file.Sha256;
+    }
+
+    struct StreamRange
+    {
+        HANDLE File = INVALID_HANDLE_VALUE;
+        uint32_t Offset = 0, Bytes = 0;
+        std::wstring Sha256;
+    };
+
     struct ControllerBinding
     {
         SchemaArtifact File;
@@ -71,7 +89,7 @@ namespace
         std::wstring Session;
 
         bool Verify(const wchar_t* path, const wchar_t* point, const wchar_t* session,
-            const SchemaArtifact& file, const SchemaArtifact& stream, const ExecutionTrace& trace)
+            const SchemaArtifact& file, const StreamRange& stream, const ExecutionTrace& trace)
         {
             if (!etl_profile::ParseStatementAuthority(L"capture_controller", point, Key) ||
                 !File.Open(path, etl_profile::MaxStatementBytes)) return false;
@@ -82,7 +100,7 @@ namespace
             Session = session;
             return etl_profile::VerifyProcessorTraceStatement(token, Key, {
                 Session, trace.SourceId, trace.Producer, trace.TargetId, trace.BootId, trace.VmId,
-                file.Sha256, stream.Sha256, trace.FileSha256, file.Bytes(), stream.Bytes()});
+                file.Sha256, stream.Sha256, trace.FileSha256, file.Bytes(), stream.Bytes});
         }
 
         std::wstring Json() const
@@ -92,7 +110,7 @@ namespace
         }
     };
 
-    std::string Report(const SchemaArtifact& file, const SchemaArtifact& stream, const SchemaArtifact& exe,
+    std::string Report(const SchemaArtifact& file, const StreamRange& stream, const SchemaArtifact& exe,
         const Segment& segment, const std::optional<ControllerBinding>& binding,
         const wchar_t* gap, const Result& result, const std::vector<Step>& steps)
     {
@@ -102,7 +120,7 @@ namespace
         text += L",\"status\":";
         text += Quote(gap ? L"partial" : L"decoded") + L",\"gap\":" + (gap ? Quote(gap) : L"null");
         text += L",\"segment_sha256\":" + Quote(file.Sha256) + L",\"pt_stream_sha256\":" + Quote(stream.Sha256) +
-            L",\"pt_stream_bytes\":" + Number(stream.Bytes()) + L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) +
+            L",\"pt_stream_bytes\":" + Number(stream.Bytes) + L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) +
             L",\"decoder\":\"libipt-2.2.1\",\"pt_cpu\":{\"vendor\":" + Quote(segment.Vendor) +
             L",\"family\":" + Number(in.Family) + L",\"model\":" + Number(in.Model) +
             L",\"stepping\":" + Number(in.Stepping) + L"},\"pt_vm_mode\":" + Quote(in.NonRoot ? L"non_root" : L"root");
@@ -138,62 +156,61 @@ namespace
         return mcpjson::WideToUtf8(text);
     }
 
-    bool Hash(const std::wstring& text)
+    struct Capture
     {
-        return text.size() == 64 && text.find_first_not_of(L"0123456789abcdef") == std::wstring::npos;
-    }
+        SchemaArtifact File, Raw;
+        StreamRange Stream;
+        Segment Metadata;
+        std::optional<ControllerBinding> Binding;
+        const wchar_t* Gap = nullptr;
+        std::string Text;
+        std::wstring ReportHash;
 
-    int Run(int argc, wchar_t** argv)
-    {
-        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (!IsLocalConsoleOrPipe(output)) return 2;
-        constexpr char usage[] =
-            "KnPtReplay --segment FILE --sha256 HEX --pt STREAM "
-            "[--statement FILE --controller POINT --session UUID] [--check-report HEX]\n"
-            "KnPtReplay --capabilities\n";
-        if (argc == 2 && std::wstring(argv[1]) == L"--help") return Write(output, usage, sizeof(usage)-1) ? 0 : 2;
-        if (argc == 2 && std::wstring(argv[1]) == L"--capabilities")
+        const char* Open(const wchar_t* path, const std::wstring& expected, const wchar_t* raw,
+            const SchemaArtifact* packed = nullptr, const SeriesIndex::Member* part = nullptr, ContentHash* whole = nullptr)
         {
-            constexpr char capabilities[] =
-                "{\"schema\":\"kn.intel_pt_capabilities.v1\",\"saved_segment\":\"compiled\","
-                "\"source_cpu\":\"not_probed\",\"host_pt\":\"not_probed\",\"live_collection\":\"unsupported\","
-                "\"vmi\":\"unsupported\",\"format\":\"kn.intel_pt_segment.v1\",\"mode\":\"amd64\","
-                "\"max_stream_bytes\":65536,\"max_instructions\":4096,\"max_packets\":8192,"
-                "\"collector_authenticated\":false,\"live_backend_opened\":false}\n";
-            return Write(output, capabilities, sizeof(capabilities)-1) ? 0 : 2;
+            if ((packed && !part) || (!packed && !raw) ||
+                !File.Open(path, ExecutionTraceMaxBytes) || File.Sha256 != expected ||
+                (!packed && !Raw.Open(raw, MaxTrace))) return "Unavailable input or different segment digest.\n";
+            std::string bytes;
+            if (!ReadText(File, bytes) || !Metadata.Parse(bytes) || !Hash(Metadata.StreamHash))
+                return "Invalid segment or unrelated PT stream.\n";
+            Stream = {packed ? packed->Handle() : Raw.Handle(), packed ? part->Offset : 0,
+                part ? part->Bytes : static_cast<uint32_t>(Raw.Bytes()), Metadata.StreamHash};
+            if (!packed && (Stream.Bytes != Raw.Bytes() || Stream.Sha256 != Raw.Sha256))
+                return "Invalid segment or unrelated PT stream.\n";
+            if (whole)
+            {
+                std::vector<uint8_t> buffer(Stream.Bytes);
+                DWORD read = 0;
+                if (!approved_file::ReadAt(Stream.File, Stream.Offset, buffer.data(), Stream.Bytes, &read) ||
+                    read != Stream.Bytes || ContentHash::Bytes(buffer) != Stream.Sha256 ||
+                    !whole->Add(buffer.data(), buffer.size())) return "Invalid PT series member.\n";
+            }
+            return nullptr;
         }
-        const bool withStatement = argc == 13 || argc == 15;
-        const int end = withStatement ? 13 : 7;
-        const bool check = argc == end + 2;
-        if ((argc != end && !check) || std::wstring(argv[1]) != L"--segment" ||
-            std::wstring(argv[3]) != L"--sha256" || !Hash(argv[4]) || std::wstring(argv[5]) != L"--pt" ||
-            (withStatement && (std::wstring(argv[7]) != L"--statement" || std::wstring(argv[9]) != L"--controller" ||
-                std::wstring(argv[11]) != L"--session")) ||
-            (check && (std::wstring(argv[end]) != L"--check-report" || !Hash(argv[end + 1])))) return Error(usage);
 
-        SchemaArtifact file, stream, exe;
-        std::vector<wchar_t> name(32768);
-        const auto n = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
-        if (!n || n >= name.size() || !exe.Open(name.data(), 64u << 20) || !exe.PinPath() ||
-            !file.Open(argv[2], ExecutionTraceMaxBytes) || file.Sha256 != argv[4] ||
-            !stream.Open(argv[6], MaxTrace)) return Error("Unavailable input or different segment digest.\n");
+        bool Verify(const wchar_t* path, const wchar_t* key, const wchar_t* session)
+        {
+            return Binding.emplace().Verify(path, key, session, File, Stream, Metadata.Context);
+        }
 
-        Segment segment;
-        std::string bytes(static_cast<size_t>(file.Bytes()), '\0');
-        DWORD received = 0;
-        if (!approved_file::ReadAt(file.Handle(), 0, bytes.data(), static_cast<DWORD>(bytes.size()), &received) ||
-            received != bytes.size() || Digest(bytes) != file.Sha256 || !segment.Parse(bytes) ||
-            segment.StreamHash != stream.Sha256) return Error("Invalid segment or unrelated PT stream.\n");
+        bool Unchanged()
+        {
+            return File.Unchanged() && (Raw.Handle() == INVALID_HANDLE_VALUE || Raw.Unchanged()) &&
+                (!Binding || Binding->File.Unchanged());
+        }
+    };
 
-        // Authentication is mandatory when requested, even for partial traces.
-        // Keep the original read lease in the parent through report publication.
-        std::optional<ControllerBinding> binding;
-        if (withStatement && !binding.emplace().Verify(argv[8], argv[10], argv[12], file, stream, segment.Context))
-            return Error("Unavailable or unbound PT controller statement.\n");
-
+    const char* Replay(Capture& member, const SchemaArtifact& exe, const Timeline& timeline)
+    {
+        auto& segment = member.Metadata;
+        const auto& stream = member.Stream;
         Result result{};
         std::vector<Step> steps;
-        const auto* gap = segment.Bind();
+        auto& gap = member.Gap;
+        gap = segment.Bind();
+        if (!gap && !timeline.empty()) gap = ConflictingEvidence(timeline, segment);
         if (!gap)
         {
             const auto& code = segment.Code->Bytes;
@@ -202,15 +219,15 @@ namespace
             ParserWorkerRequest request;
             request.Executable = exe.Path;
             request.ExpectedExecutableSha256 = exe.Sha256;
-            request.Arguments = {L"--pt-worker", stream.Sha256};
-            request.ReadOnlyFiles = {stream.Handle()};
+            request.Arguments = {L"--pt-worker", stream.Sha256, std::to_wstring(stream.Offset), std::to_wstring(stream.Bytes)};
+            request.ReadOnlyFiles = {stream.File};
             request.StandardInput = frame;
             request.TimeoutMs = 15000;
             request.OutputLimit = MaxReply;
             const auto worker = RunParserWorker(request);
             if (worker.Status != L"exited" || !worker.SandboxVerified || worker.ExitCode != 0 ||
-                !Accept(worker.Output, segment, stream.Bytes(), result, steps))
-                return Error("Isolated PT replay failed or returned an invalid result.\n");
+                !Accept(worker.Output, segment, stream.Bytes, result, steps))
+                return "Isolated PT replay failed or returned an invalid result.\n";
             gap = GapName(result.Reason);
             if (!gap)
             {
@@ -219,8 +236,8 @@ namespace
                 Result second{};
                 std::vector<Step> walk;
                 if (independent.Status != L"exited" || !independent.SandboxVerified || independent.ExitCode != 0 ||
-                    !Accept(independent.Output, segment, stream.Bytes(), second, walk))
-                    return Error("Independent PT check unavailable or invalid.\n");
+                    !Accept(independent.Output, segment, stream.Bytes, second, walk))
+                    return "Independent PT check unavailable or invalid.\n";
                 if (worker.Output != independent.Output)
                 {
                     steps.clear();
@@ -229,19 +246,222 @@ namespace
             }
         }
 
-        const auto text = Report(file, stream, exe, segment, binding, gap, result, steps);
-        const auto digest = Digest(text);
-        if (text.empty() || text.size() > 2 * 1024 * 1024 || !Hash(digest) ||
-            !file.Unchanged() || !stream.Unchanged() || (binding && !binding->File.Unchanged()) ||
-            !exe.Unchanged() || !exe.PathNamesFile())
-            return Error("Inputs changed or report unavailable.\n");
-        const bool match = !check || digest == argv[end + 1];
-        const auto receipt = std::string("{\"schema\":\"kn.intel_pt_replay.") +
-            (binding ? "v2" : "v1") + "\",\"report_sha256\":\"" +
-            mcpjson::WideToUtf8(digest) + "\",\"matched\":" + (!check ? "null" : match ? "true" : "false") +
+        member.Text = Report(member.File, stream, exe, segment, member.Binding, gap, result, steps);
+        if (member.Text.empty() || member.Text.size() > 2 * 1024 * 1024) return "PT report unavailable.\n";
+        member.ReportHash = Digest(member.Text);
+        return Hash(member.ReportHash) ? nullptr : "PT report unavailable.\n";
+    }
+
+    int Publish(HANDLE output, const char* schema, const std::string& text, const std::wstring& digest,
+        const wchar_t* expected, bool partial)
+    {
+        const bool match = !expected || digest == expected;
+        const auto receipt = std::string("{\"schema\":\"") + schema + "\",\"report_sha256\":\"" +
+            mcpjson::WideToUtf8(digest) + "\",\"matched\":" + (!expected ? "null" : match ? "true" : "false") +
             ",\"report\":" + text + "}\n";
         if (!Write(output, receipt.data(), receipt.size())) return 2;
-        return gap || !match ? 1 : 0;
+        return partial || !match ? 1 : 0;
+    }
+
+    struct Series
+    {
+        SchemaArtifact Index, Packed;
+        SeriesIndex Inventory;
+        // Segment::Code and Timeline borrow from these fixed slots.
+        std::array<Capture, MaxSegments> Members;
+        Timeline Parts;
+
+        int Prepare(HANDLE output, int argc, wchar_t** argv, const char* usage)
+        {
+            if (argc < 14 || (argc - 2) % 6 || static_cast<size_t>(argc - 2) / 6 > MaxSegments) return Error(usage);
+            std::wstring rows;
+            ContentHash whole;
+            for (int pos = 2; pos < argc; pos += 6)
+            {
+                if (std::wstring(argv[pos]) != L"--segment" || std::wstring(argv[pos+2]) != L"--sha256" ||
+                    !Hash(argv[pos+3]) || std::wstring(argv[pos+4]) != L"--pt") return Error(usage);
+                auto& member = Members[Parts.size()];
+                if (const auto failure = member.Open(argv[pos+1], argv[pos+3], argv[pos+5], nullptr, nullptr, &whole))
+                    return Error(failure);
+                if (!Parts.empty() && !SameSource(Parts.front()->Context, member.Metadata.Context))
+                    return Error("Incompatible PT capture scope or clock.\n");
+                Parts.push_back(&member.Metadata);
+                if (!rows.empty()) rows += L",";
+                rows += L"{\"segment_sha256\":" + Quote(member.File.Sha256) +
+                    L",\"pt_stream_bytes\":" + Number(member.Stream.Bytes) + L"}";
+            }
+            const auto text = mcpjson::WideToUtf8(L"{\"schema\":\"kn.intel_pt_series.v1\",\"pt_stream_sha256\":" +
+                Quote(whole.Finish()) + L",\"pt_segments\":[" + rows + L"]}\n");
+            if (!Inventory.Parse(text)) return Error("Invalid or duplicate PT series member.\n");
+            for (size_t i = 0; i < Parts.size(); ++i)
+                if (!Members[i].Unchanged()) return Error("PT series member changed.\n");
+            return Write(output, text.data(), text.size()) ? 0 : 2;
+        }
+
+        std::string ReportJson(const SchemaArtifact& exe, bool& partial) const
+        {
+            std::wstring boundaries;
+            size_t decoded = 0;
+            for (size_t i = 0; i < Parts.size(); ++i)
+            {
+                if (!Members[i].Gap) ++decoded;
+                if (!i) continue;
+                if (i != 1) boundaries += L",";
+                boundaries += Boundary(Parts, i, Members[i-1].Gap || Members[i].Gap, partial);
+            }
+            if (decoded != Parts.size()) partial = true;
+            std::wstring head = L"{\"schema\":\"kn.intel_pt_series_flow.v1\",\"status\":";
+            head += Quote(partial ? L"partial" : L"decoded") + L",\"pt_series_sha256\":" + Quote(Index.Sha256) +
+                L",\"pt_stream_sha256\":" + Quote(Inventory.StreamHash) + L",\"pt_stream_bytes\":" + Number(Inventory.Bytes) +
+                L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) + L",\"pt_segment_count\":" + Number(Parts.size()) +
+                L",\"pt_decoded_count\":" + Number(decoded) + L",\"pt_all_statements_authenticated\":";
+            head += Members[0].Binding ? L"true" : L"false";
+            head += L",\"pt_series_order_authenticated\":false,\"verified_level\":\"unqualified\""
+                L",\"collector_authenticated\":false,\"runtime_mapping_verified\":false,\"execution_observed\":false"
+                L",\"control_flow_observed\":false,\"write_observed\":false,\"actor_attributed\":false"
+                L",\"continuous_execution\":false,\"live_backend_opened\":false,\"pt_boundaries\":[" +
+                boundaries + L"],\"pt_segments\":[";
+            auto text = mcpjson::WideToUtf8(head);
+            for (size_t i = 0; i < Parts.size(); ++i)
+            {
+                if (i) text += ",";
+                text += "{\"index\":\"" + std::to_string(i) + "\",\"pt_stream_offset\":\"" +
+                    std::to_string(Inventory.Parts[i].Offset) + "\",\"report_sha256\":\"" +
+                    mcpjson::WideToUtf8(Members[i].ReportHash) + "\",\"report\":";
+                text += Members[i].Text;
+                text += "}";
+            }
+            return text + "]}";
+        }
+
+        int Run(HANDLE output, SchemaArtifact& exe, int end, wchar_t** argv, const wchar_t* check, const char* usage)
+        {
+            std::string raw;
+            if (!Index.Open(argv[2], MaxSeriesIndex) || Index.Sha256 != argv[4] || !ReadText(Index, raw) ||
+                !Inventory.Parse(raw)) return Error("Invalid or unavailable PT index.\n");
+
+            int pos = 5;
+            const auto flag = [&](const wchar_t* name) { return pos + 1 < end && std::wstring(argv[pos]) == name; };
+            const wchar_t* key = nullptr;
+            const wchar_t* session = nullptr;
+            if (flag(L"--controller"))
+            {
+                key = argv[pos + 1];
+                pos += 2;
+                if (!flag(L"--session")) return Error(usage);
+                session = argv[pos + 1];
+                pos += 2;
+            }
+            const bool packed = flag(L"--packed-pt");
+            if (packed)
+            {
+                if (!Packed.Open(argv[pos + 1], MaxSeriesBytes) || Packed.Bytes() != Inventory.Bytes ||
+                    Packed.Sha256 != Inventory.StreamHash) return Error("Unavailable or unrelated packed PT stream.\n");
+                pos += 2;
+            }
+            ContentHash whole;
+            for (const auto& pin : Inventory.Parts)
+            {
+                if (!flag(L"--segment")) return Error(usage);
+                const auto* path = argv[pos + 1];
+                pos += 2;
+                const wchar_t* file = nullptr;
+                if (!packed)
+                {
+                    if (!flag(L"--pt")) return Error(usage);
+                    file = argv[pos + 1];
+                    pos += 2;
+                }
+                auto& member = Members[Parts.size()];
+                if (const auto failure = member.Open(path, pin.Digest, file, packed ? &Packed : nullptr, &pin, &whole))
+                    return Error(failure);
+                if (key)
+                {
+                    if (!flag(L"--statement")) return Error(usage);
+                    if (!member.Verify(argv[pos + 1], key, session))
+                        return Error("Unavailable or unbound PT controller statement.\n");
+                    pos += 2;
+                }
+                if (!Parts.empty() && !SameSource(Parts.front()->Context, member.Metadata.Context))
+                    return Error("Incompatible PT capture scope or clock.\n");
+                Parts.push_back(&member.Metadata);
+            }
+            if (pos != end) return Error(usage);
+            if (whole.Finish() != Inventory.StreamHash) return Error("PT stream digest mismatch.\n");
+
+            // No worker starts until all member leases, signatures and ranges agree.
+            for (size_t i = 0; i < Parts.size(); ++i)
+                if (const auto failure = Replay(Members[i], exe, Parts)) return Error(failure);
+            bool partial = false;
+            const auto text = ReportJson(exe, partial);
+            const auto digest = Digest(text);
+            if (text.empty() || !Hash(digest) || !Index.Unchanged() || (packed && !Packed.Unchanged()) ||
+                !exe.Unchanged() || !exe.PathNamesFile()) return Error("Inputs changed or series report unavailable.\n");
+            for (size_t i = 0; i < Parts.size(); ++i)
+                if (!Members[i].Unchanged()) return Error("PT series member changed.\n");
+            return Publish(output, "kn.intel_pt_series_replay.v1", text, digest, check, partial);
+        }
+    };
+
+    int Run(int argc, wchar_t** argv)
+    {
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (!IsLocalConsoleOrPipe(output)) return 2;
+        constexpr char usage[] =
+            "KnPtReplay --segment FILE --sha256 HEX --pt STREAM "
+            "[--statement FILE --controller POINT --session UUID] [--check-report HEX]\n"
+            "KnPtReplay --prepare-series (--segment FILE --sha256 HEX --pt STREAM)...\n"
+            "KnPtReplay --series INDEX --sha256 HEX [--controller POINT --session UUID] [--packed-pt FILE] "
+            "(--segment FILE [--pt STREAM] [--statement FILE])... [--check-report HEX]\n"
+            "KnPtReplay --capabilities\n";
+        if (argc == 2 && std::wstring(argv[1]) == L"--help") return Write(output, usage, sizeof(usage)-1) ? 0 : 2;
+        if (argc == 2 && std::wstring(argv[1]) == L"--capabilities")
+        {
+            constexpr char capabilities[] =
+                "{\"schema\":\"kn.intel_pt_capabilities.v1\",\"saved_segment\":\"compiled\","
+                "\"saved_series\":\"compiled\",\"series_format\":\"kn.intel_pt_series.v1\","
+                "\"max_segments\":8,\"max_series_stream_bytes\":524288,"
+                "\"source_cpu\":\"not_probed\",\"host_pt\":\"not_probed\",\"live_collection\":\"unsupported\","
+                "\"vmi\":\"unsupported\",\"format\":\"kn.intel_pt_segment.v1\",\"mode\":\"amd64\","
+                "\"max_stream_bytes\":65536,\"max_instructions\":4096,\"max_packets\":8192,"
+                "\"collector_authenticated\":false,\"live_backend_opened\":false}\n";
+            return Write(output, capabilities, sizeof(capabilities)-1) ? 0 : 2;
+        }
+        if (argc >= 2 && std::wstring(argv[1]) == L"--prepare-series")
+        {
+            Series bundle;
+            return bundle.Prepare(output, argc, argv, usage);
+        }
+        if (argc < 7 || !(argc & 1) || std::wstring(argv[3]) != L"--sha256" || !Hash(argv[4])) return Error(usage);
+        const bool series = std::wstring(argv[1]) == L"--series";
+        const auto* check = std::wstring(argv[argc-2]) == L"--check-report" ? argv[argc-1] : nullptr;
+        const int end = check ? argc - 2 : argc;
+        const bool withStatement = end == 13;
+        if ((check && !Hash(check)) || (!series && ((end != 7 && !withStatement) ||
+            std::wstring(argv[1]) != L"--segment" || std::wstring(argv[5]) != L"--pt" ||
+            (withStatement && (std::wstring(argv[7]) != L"--statement" || std::wstring(argv[9]) != L"--controller" ||
+                std::wstring(argv[11]) != L"--session"))))) return Error(usage);
+
+        SchemaArtifact exe;
+        std::vector<wchar_t> name(32768);
+        const auto n = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+        if (!n || n >= name.size() || !exe.Open(name.data(), 64u << 20) || !exe.PinPath())
+            return Error("Unavailable input or different segment digest.\n");
+        if (series)
+        {
+            Series bundle;
+            return bundle.Run(output, exe, end, argv, check, usage);
+        }
+
+        Capture member;
+        if (const auto failure = member.Open(argv[2], argv[4], argv[6])) return Error(failure);
+        if (withStatement && !member.Verify(argv[8], argv[10], argv[12]))
+            return Error("Unavailable or unbound PT controller statement.\n");
+        if (const auto failure = Replay(member, exe, {})) return Error(failure);
+        if (!member.Unchanged() || !exe.Unchanged() || !exe.PathNamesFile())
+            return Error("Inputs changed or report unavailable.\n");
+        return Publish(output, withStatement ? "kn.intel_pt_replay.v2" : "kn.intel_pt_replay.v1",
+            member.Text, member.ReportHash, check, member.Gap != nullptr);
     }
 }
 
@@ -250,8 +470,8 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        if (argc == 4 && std::wstring(argv[1]) == L"--pt-worker") return Worker(argv[2], argv[3], false);
-        if (argc == 4 && std::wstring(argv[1]) == L"--pt-check") return Worker(argv[2], argv[3], true);
+        if (argc == 6 && std::wstring(argv[1]) == L"--pt-worker") return Worker(argv[2], argv[3], argv[4], argv[5], false);
+        if (argc == 6 && std::wstring(argv[1]) == L"--pt-check") return Worker(argv[2], argv[3], argv[4], argv[5], true);
         return Run(argc, argv);
     }
     catch (...) { return 2; }

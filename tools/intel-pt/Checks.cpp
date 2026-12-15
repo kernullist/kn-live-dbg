@@ -1,5 +1,5 @@
 // Direct controls only. This executable accepts no recordings or paths.
-#include "Segment.h"
+#include "Series.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -33,6 +33,56 @@ namespace
         raw.insert(raw.end(), {0xdd, 0, 0, 16, 0, 0, 0, 0, 0, 2, 0x23, 6, 0x19, 99, 0, 0, 0, 0, 0, 0});
         raw.insert(raw.end(), {0xdd, 6, 0, 16, 0, 0, 0, 0, 0, 1, 2, 0x83});
         return raw;
+    }
+
+    void SeriesControls()
+    {
+        const auto row = [](char digit, unsigned bytes) {
+            return "{\"segment_sha256\":\"" + std::string(64, digit) + "\",\"pt_stream_bytes\":\"" +
+                std::to_string(bytes) + "\"}";
+        };
+        const std::string prefix = "{\"schema\":\"kn.intel_pt_series.v1\",\"pt_stream_sha256\":\"" +
+            std::string(64, '1') + "\",\"pt_segments\":[";
+        const auto pair = prefix + row('a', 91) + "," + row('b', 103) + "]}";
+        SeriesIndex index;
+        Require(index.Parse(pair) && index.Bytes == 194 && index.Parts.size() == 2);
+        Require(index.Parts[0].Offset == 0 && index.Parts[1].Offset == 91 && index.Parts[1].Bytes == 103);
+        for (size_t n = 0; n < pair.size(); ++n)
+            Require(!SeriesIndex{}.Parse(pair.substr(0, n)));
+        for (const auto bytes : {0u, 65537u, UINT32_MAX})
+            Require(!SeriesIndex{}.Parse(prefix + row('a', 91) + "," + row('b', bytes) + "]}"));
+        Require(!SeriesIndex{}.Parse(prefix + row('a', 91) + "," + row('a', 103) + "]}"));
+        Require(!SeriesIndex{}.Parse(prefix + row('a', 91) + "," + row('A', 103) + "]}"));
+        Require(SeriesIndex{}.Parse(pair + std::string(MaxSeriesIndex - pair.size(), ' ')));
+        Require(!SeriesIndex{}.Parse(pair + std::string(MaxSeriesIndex - pair.size() + 1, ' ')));
+
+        Segment a, b;
+        Timeline parts{&a, &b};
+        a.Context.ClockDomain = b.Context.ClockDomain = L"intel_pt_tsc";
+        a.Context.Samples.resize(2);
+        b.Context.Samples.resize(2);
+        a.Context.Spaces.resize(1);
+        b.Context.Spaces.resize(1);
+        auto& left = a.Context.Samples.back();
+        auto& right = b.Context.Samples.front();
+        left.Tick = right.Tick = 7;
+        left.Cpu = right.Cpu = 0;
+        left.Sequence = UINT64_MAX - 1;
+        right.Sequence = UINT64_MAX;
+        bool partial = false;
+        Require(!Boundary(parts, 1, false, partial).empty() && !partial);
+        left.Sequence = UINT64_MAX;
+        right.Sequence = 1;
+        const auto reversed = Boundary(parts, 1, false, partial);
+        Require(partial && reversed.find(L"sequence_conflict") != reversed.npos &&
+            reversed.find(L"\"pt_missing_samples\":null") != reversed.npos);
+        right.Sequence = UINT64_MAX;
+        left.Sequence = 1;
+        const auto large = Boundary(parts, 1, false, partial);
+        Require(large.find(L"18446744073709551613") != large.npos);
+        b.Context.Loss.push_back({8, 10, L"gap"});
+        Require(!ReportedLoss(parts, 5, 7) && ReportedLoss(parts, 7, 8));
+        Require(ReportedLoss(parts, 10, 11) && !ReportedLoss(parts, 11, 12));
     }
 
     void TargetControls()
@@ -178,5 +228,6 @@ int main()
         Require(CrossCheck(partial, input, code.Bytes.data(), second, other) && second.Reason != Gap::None && other.empty());
     }
     TargetControls();
+    SeriesControls();
     std::printf("Intel PT controls passed %u\n", checked);
 }
