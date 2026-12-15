@@ -188,6 +188,12 @@ exercise comparison and exclusion rules. An elevated run with the live
 filter, confirmation of the callback counts on that host and actual
 off/off and off/on measurements remain open.
 
+The [optional page audit](COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload)
+checks each reply header and rejection after unregister. A v2 cost plan
+requires these checks in both arms. [Controlled tests](VALIDATION.md#pending-read-page-receipt-checks)
+caught exchanged denials with unchanged totals. The third registry value
+and the actual probe order still need verification on the isolated host.
+
 A [driver-free pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
 checks both cancellation orders before the surviving READ receives data.
 Its [replay](VALIDATION.md#pipe-read-cancellation-controls) separates

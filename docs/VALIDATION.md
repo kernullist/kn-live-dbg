@@ -10960,6 +10960,61 @@ ETW session ran. The controlled differences test the arithmetic only.
 Actual scheduler cost, loss rates and callback counts on the combined
 fixture still need measurements on an isolated host.
 
+## Pending READ page receipt checks
+
+On 2026-12-15 KST the [native test ring](../tools/pending-io-trace-selftest.cpp)
+and the [independent replay checks](../tools/test-pending-read-final.py)
+agreed on the following counts for the [page audit](COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload).
+These are controlled inputs. The number of saved pages can vary in a live run.
+
+| Wire | Saved pages | Empty replies | Rejections | Total |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 17 | 3 | 3 | 23 |
+| 2 | 19 | 3 | 4 | 26 |
+| 3 | 21 | 3 | 5 | 29 |
+| 4 | 24 | 3 | 6 | 33 |
+
+Changing one byte at eight positions in each of 111 entries located the
+changed ordinal in all 888 trials. Exchanging the two access denials kept
+both counts and status codes unchanged. The collector rejected the run
+and retained the ledger. After setting the success flag and recomputing
+the result digest, replay still identified ordinals 1 and 2. Tests also
+covered reversed completion order, capacity exhaustion, stale and missing
+values, nonzero unused bytes and an interrupted callback. A changed
+header in the [paired cost test](../tools/test-pending-read-cost.py)
+excluded one pair and left the other available.
+
+Running both batches through the controller exposed a reused variable
+in the queue check. The final idle check tried to read a capture epoch
+from the last READ request. Keeping the two discovery pages separate
+let the original peer pass and rejected an idle reply from the owner.
+With the new fixture image the planning CLI created both off/off and
+off/on orders. It refused to overwrite them. Replaying each before
+collection preserved the planned pairs and compared zero of them.
+
+A separate command-line run paired the controlled v2 result with an
+unrelated saved Windows ETL and recomputed the pins. The v33 reader
+confirmed 27 replies and six rejections, left the clock unconfirmed and
+reported no episode count. Swapping the denials reduced the matched
+rejections to four and failed the run check. Both partial reports
+reproduced their digests. For the equivalent v1 input the v28 report
+and receipt matched the prior implementation byte for byte.
+
+The nine suites in [the Windows validation script](../tools/validate-pending-io-trace.ps1)
+passed the same 192 tests in x64 Release and MSVC AddressSanitizer.
+The ASan run continued through 286 Windows interception warnings, limiting
+coverage. The public content suite passed 142 tests including private
+page records and report fragments.
+
+The x64 fixture built with WDK 10.0.26100.0 in Release and Debug with
+zero warnings. Both images matched their PDB identifiers and ages.
+The embedded signatures and PE digests verified independently of trust.
+SignTool returned 1 for both `/pa` and `/kp` on each image because this
+host did not trust the test root. Trust settings stayed unchanged.
+The controller tests used simulated registry, service and capture calls.
+No driver was loaded. Publication after a real unregister, host cleanup,
+same-run scheduling and filter costs remain open.
+
 ## Pending READ teardown replay
 
 On 2026-12-14 KST the [run tests](../tools/test-pending-read-final.py)

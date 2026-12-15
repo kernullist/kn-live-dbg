@@ -1160,6 +1160,8 @@ Windows Server 2025 최종 실측에서 두 API·두 완료 방식·두 슬롯�
 
 현재 main의 [종료 기록 대조](COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)는 `--scheduler-trace`로 수집한 실행의 `result.json`과 그 해시를 `--read-run`으로 받는다. 드라이버를 내린 뒤 읽은 두 원본 기록과 정리 결과를 발행 프로세스, 두 요청 묶음, 같은 실행의 ETL에 연결한다. 요청별 이벤트는 마지막 기록에서 한 번씩 집계하고 페이지 조회 수는 여섯 번의 저장에 사용한 모든 페이지와 별도 확인 요청을 합산한다. 진행 중인 조회, 개수 불일치, 필터나 서비스의 정리 실패가 있으면 스케줄러 관측을 보존하면서 전체 결과를 부분 확인으로 남긴다. [통제 시험](VALIDATION.md#pending-read-teardown-replay)은 실제 필터를 내린 뒤의 검증과 구분한다.
 
+현재 main의 [페이지별 대조](COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload)는 두 거부 요청의 결과가 바뀌어도 조회 총계가 같은 경우를 구분한다. 시험 필터는 해제 후 최초 128건의 판정과 성공 응답의 헤더를 별도로 남긴다. `--page-audit`로 수집하면 여섯 묶음의 페이지와 별도 확인 요청을 순번별로 대조한다. 누락·초과·불일치가 있으면 실행 전체의 확인을 보류하고 비용 비교에서 해당 쌍을 제외한다. [통제 시험](VALIDATION.md#pending-read-page-receipt-checks)까지 마쳤다. 실제 필터 해제 후 기록과 스레드가 깨어난 원인은 별도로 검증해야 한다.
+
 두 요청의 [반환 시각 비교](COMMAND_REFERENCE.md#explain-the-gap-between-two-read-returns)는 호출자 응답이 도착한 순서와 API 종료 표식의 순서를 구분한다. 같은 계층에서 결과를 관측한 시각 차이와 그 뒤 각 작업자가 API 종료 표식에 도달하기까지 걸린 시간의 차이를 더하면 두 반환 시각의 차이가 된다. 상위 계층이 정리된 경우 하위 결과끼리 비교하고 상위 결과는 미관측으로 남긴다. 두 작업자에게 같은 시계 차이를 적용해 Waiting, Ready, 선택한 구간 밖의 시간으로 나눈다. 가능한 모든 시계 차이에서 한 항목이 나머지보다 클 때만 가장 큰 기여로 판정한다. [검증 기록](VALIDATION.md#read-return-comparison)은 통제된 전환 기록과 실제 작업자 시험을 구분한다.
 
 파이프의 [두 완료 이벤트 대조](COMMAND_REFERENCE.md#observe-both-pipe-completion-events)에서는 발행 프로세스의 별도 스레드가 두 요청의 수동 재설정 이벤트를 함께 기다린다. 취소한 슬롯이 먼저 선택되는지, 쓰기 뒤에 두 이벤트 모두 신호 상태인지 확인한다. 제어기는 보관 핸들로 관찰 스레드의 세대와 종료를 확인하고 각 동작 전에 스레드 상태를 기록한다. 준비 응답을 받았더라도 실제 대기 함수는 동작 뒤에 시작할 수 있다. [실측](VALIDATION.md#independent-pipe-event-waits)에서는 이벤트가 확인된 횟수와 대기 함수 안에서 Waiting 상태를 관측한 횟수를 따로 보고한다. 같은 실행의 스케줄러 기록이 있으면 발행 스레드의 Ready 시각과 이벤트 상태 변화 사이의 차이를 범위로 남긴다.

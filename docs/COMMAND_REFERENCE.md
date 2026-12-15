@@ -5558,6 +5558,39 @@ and pin conflicts return 2. The selector derives both the launch and clock.
 Use `--pending-reads` with `--read-clock` separately for earlier recordings
 without a final run record. [Teardown checks](VALIDATION.md#pending-read-teardown-replay)
 
+### Verify individual page requests after unload
+
+Use a current approved fixture build on the [isolated test host](#record-the-scheduler-with-pending-reads).
+For a new recording add `--page-audit` once alongside `--scheduler-trace`.
+Keep the private output tree and the printed `result.json` digest. A v2
+result includes the raw page ledger and the peer capture epoch. The
+controller checks that all three final registry values are absent before
+load and present after unload. An older fixture cannot supply the third one.
+
+Use the [same replay command](#verify-a-pending-read-run-after-teardown).
+With a v2 result, `--read-run` selects v33 automatically. With a v1 result
+it keeps v28. Check these v33 fields alongside the clock and cleanup checks.
+
+| Field | Meaning |
+| --- | --- |
+| `trace_page_audit_verified` | Every expected outcome, both counts and the unused slots match. |
+| `trace_page_replies_matched` | Matching saved page headers plus the two discovery replies and the idle reply when they match. |
+| `trace_page_rejections_matched` | Matching access denials, wire version rejections and the foreign epoch rejection. |
+
+Inspect `pending_read_final.trace_page_audit.trace_page_entries` in the
+private report. Each row gives a one-based callback ordinal, a byte offset
+in the decoded ledger when present and a probe name or zero-based
+`[stream, page]` pair. The stream order is `first`, `pending`, `retired`,
+`drain-first`, `drain-pending`, `drained`. The hash refers to the 72-byte
+reply header. Missing evidence, overflow or a changed outcome keeps the
+run partial even when both totals balance. [Test coverage](VALIDATION.md#pending-read-page-receipt-checks)
+
+For a [cost series](#compare-scheduler-costs-on-the-read-fixture), add
+`--page-audit` to `--plan` for either off/off or off/on. A v2 plan requires
+it in both arms. Omit the flag on `--cost-slot` and `--replay`. The plan
+selects the mode. A v1 result in a v2 series is an input error. An
+unconfirmed page outcome excludes the affected pair from the comparison.
+
 ### Compare scheduler costs on the READ fixture
 
 Use the [isolated fixture host](#capture-a-cooperative-kernel-io-trace)

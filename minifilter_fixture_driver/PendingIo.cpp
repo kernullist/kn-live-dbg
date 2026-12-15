@@ -51,7 +51,10 @@ namespace
         LONG64 Allocated, Freed, PageStarted, PageCompleted;
     };
     static_assert(sizeof(TraceAudit) == 48, "final trace ledger ABI");
+    static_assert(alignof(TraceAudit) >= 8 && FIELD_OFFSET(TraceAudit, PageStarted) == 32, "page ordinal alignment");
+    static_assert(FIELD_OFFSET(KnIoTrace::Page, Events) == KnIoTrace::HeaderBytes, "page receipt header");
     TraceAudit g_TraceAudit = {KnIoTrace::Magic, KnIoTrace::Version, sizeof(TraceAudit), 0, 0, 0, 0, 0};
+    KnIoTrace::PageLedger g_PageLedger = {};
 
     PFLT_FILTER g_Filter;
     PFLT_PORT g_Server;
@@ -596,27 +599,38 @@ namespace
         if (trace != nullptr) FreeTrace(trace, traceOwner);
     }
 
-    NTSTATUS ReadTrace(PVOID cookie, PVOID input, PVOID output, ULONG outputSize, PULONG returned)
+    NTSTATUS TraceReply(KnIoTrace::PageReceipt* entry, KnIoTrace::PageResult result,
+        NTSTATUS status, const KnIoTrace::Page* delivered = nullptr)
     {
+        KnIoTrace::RecordReceipt(entry, result, static_cast<ULONG>(status), delivered);
+        return status;
+    }
+
+    NTSTATUS ReadTrace(PVOID cookie, PVOID input, PVOID output, ULONG outputSize, PULONG returned,
+        KnIoTrace::PageReceipt* entry)
+    {
+        using Result = KnIoTrace::PageResult;
         if (input == nullptr || output == nullptr || outputSize < sizeof(KnIoTrace::Page))
-            return STATUS_INVALID_PARAMETER;
+            return TraceReply(entry, Result::BadBuffer, STATUS_INVALID_PARAMETER);
         KnIoTrace::Query request;
         __try { RtlCopyMemory(&request, input, sizeof(request)); ProbeForWrite(output, sizeof(KnIoTrace::Page), 1); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { return GetExceptionCode(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return TraceReply(entry, Result::InputFault, GetExceptionCode()); }
         KnIoTrace::Page page = {};
-        NTSTATUS status = STATUS_ACCESS_DENIED;
         KIRQL irql;
         KeAcquireSpinLock(&g_Lock, &irql);
         auto client = FindClient(reinterpret_cast<ULONG_PTR>(cookie));
-        if (IsCaller(client) && client->Trace != nullptr)
-            status = client->Trace->Read(request, page) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+        const bool caller = IsCaller(client);
+        const auto result = KnIoTrace::SelectPage(client != nullptr, caller,
+            caller ? client->Trace : nullptr, request, page, entry);
         KeReleaseSpinLock(&g_Lock, irql);
-        if (NT_SUCCESS(status))
+        if (result != Result::Returned)
         {
-            __try { RtlCopyMemory(output, &page, sizeof(page)); *returned = sizeof(page); }
-            __except (EXCEPTION_EXECUTE_HANDLER) { status = GetExceptionCode(); }
+            const bool denied = result == Result::MissingClient || result == Result::ForeignCaller || result == Result::NoTrace;
+            return TraceReply(entry, result, denied ? STATUS_ACCESS_DENIED : STATUS_INVALID_PARAMETER);
         }
-        return status;
+        __try { RtlCopyMemory(output, &page, sizeof(page)); *returned = sizeof(page); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return TraceReply(entry, Result::OutputFault, GetExceptionCode()); }
+        return TraceReply(entry, result, STATUS_SUCCESS, &page);
     }
 
     NTSTATUS FLTAPI Message(PVOID cookie, PVOID input, ULONG inputSize,
@@ -625,8 +639,9 @@ namespace
         *returned = 0;
         if (inputSize == sizeof(KnIoTrace::Query))
         {
-            InterlockedIncrement64(&g_TraceAudit.PageStarted);
-            const NTSTATUS status = ReadTrace(cookie, input, output, outputSize, returned);
+            const auto ordinal = InterlockedIncrement64(&g_TraceAudit.PageStarted);
+            const NTSTATUS status = ReadTrace(cookie, input, output, outputSize, returned,
+                KnIoTrace::Reserve(g_PageLedger, static_cast<KnIoTrace::U64>(ordinal)));
             InterlockedIncrement64(&g_TraceAudit.PageCompleted);
             return status;
         }
@@ -868,6 +883,14 @@ void PendingIoUnregistered()
             g_TraceAudit.AvailableSlots = static_cast<ULONG>(KeReadStateSemaphore(&g_TraceSlots));
             UNICODE_STRING traceValue = RTL_CONSTANT_STRING(L"PendingIoTraceFinalAudit");
             ZwSetValueKey(key, &traceValue, 0, REG_BINARY, &g_TraceAudit, sizeof(g_TraceAudit));
+            g_PageLedger.Magic = KnIoTrace::AuditMagic;
+            g_PageLedger.Version = KnIoTrace::AuditVersion;
+            g_PageLedger.Size = sizeof(g_PageLedger);
+            g_PageLedger.Limit = KnIoTrace::AuditLimit;
+            g_PageLedger.Started = g_TraceAudit.PageStarted;
+            g_PageLedger.Completed = g_TraceAudit.PageCompleted;
+            UNICODE_STRING pageValue = RTL_CONSTANT_STRING(L"PendingIoPageFinalAudit");
+            ZwSetValueKey(key, &pageValue, 0, REG_BINARY, &g_PageLedger, sizeof(g_PageLedger));
         }
         ZwClose(key);
     }

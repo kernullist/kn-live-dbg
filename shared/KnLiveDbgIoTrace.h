@@ -61,4 +61,28 @@ namespace KnIoTrace
 
     static_assert(sizeof(Connect) == 16 && sizeof(Query) == 40, "I/O trace request ABI");
     static_assert(sizeof(Event) == 72 && sizeof(Page) == 648, "I/O trace reply ABI");
+
+    // Post-unregister registry evidence only. No change to the port protocol.
+    constexpr U32 AuditMagic = 0x41504E4Bu; // KNPA
+    constexpr U32 AuditVersion = 1, AuditLimit = 128;
+    constexpr U32 HeaderBytes = sizeof(Page) - PageSize * sizeof(Event);
+    enum class PageResult : U32
+    {
+        Empty, Returned, ForeignCaller, NoTrace, WrongVersion, WrongEpoch,
+        BadQuery, MissingClient, BadBuffer, InputFault, OutputFault
+    };
+    struct PageReceipt
+    {
+        PageResult Reason;
+        U32 Status, ReturnedBytes, RejectedVersion;
+        unsigned char Header[HeaderBytes];
+    };
+    struct PageLedger
+    {
+        U32 Magic, Version, Size, Limit;
+        U64 Started, Completed;
+        PageReceipt Entries[AuditLimit];
+    };
+    static_assert(HeaderBytes == 72 && sizeof(PageReceipt) == 88 && sizeof(PageLedger) == 11296,
+        "post-unregister page ledger ABI");
 }

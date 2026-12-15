@@ -27,10 +27,13 @@ def binary(value, size):
 def read_result(raw, pin, *, traced):
     check(0 < len(raw) <= LIMIT and sha(raw) == digest(pin), "invalid pending READ run")
     note = decode(raw)
+    check(type(note) is dict, "invalid pending READ result")
+    family = "kn.pending_read_run" if traced else "kn.pending_read_control"
+    detailed = note.get("schema") == family + ".v2"
     fields(note, "schema fixture_sha256 cleanup_errors trace_launch_sha256 trace_read_clock_sha256 etl_sha256 "
-           "trace_run_status_hex trace_run_pages_hex " + " ".join(FLAGS), "pending READ run")
-    expected = "kn.pending_read_run.v1" if traced else "kn.pending_read_control.v1"
-    check(note["schema"] == expected, "different pending READ recording mode")
+           "trace_run_status_hex trace_run_pages_hex " + " ".join(FLAGS) +
+           (" trace_page_audit_hex trace_page_peer_epoch" if detailed else ""), "pending READ run")
+    check(detailed or note["schema"] == family + ".v1", "different pending READ recording mode")
     digest(note["fixture_sha256"])
     if not traced:
         check(note["etl_sha256"] is None and note["trace_read_clock_sha256"] is None,
@@ -100,10 +103,17 @@ def assess(note, pin, reads, clock, etl_pin):
             gaps.append("trace_ledger_not_balanced")
         if started != messages:
             gaps.append("trace_message_count_mismatch")
+    detail = {}
+    if "trace_page_audit_hex" in note:
+        import pending_page_audit
+        audit = pending_page_audit.assess(binary(note["trace_page_audit_hex"], pending_page_audit.SIZE),
+                                          binary(note["trace_page_peer_epoch"], 16), reads["page_headers"], pages)
+        gaps.extend(audit["gaps"])
+        detail["trace_page_audit"] = audit
     return dict(status="partial" if gaps else "evaluated", gaps=gaps, trace_run_sha256=pin,
                 fixture_sha256=note["fixture_sha256"], trace_launch_sha256=reads["launch_sha256"],
                 trace_read_clock_sha256=clock[1], etl_sha256=etl_pin, capture_epoch=reads["capture_epoch"],
                 trace_run_checks={name: note[name] for name in FLAGS}, trace_run_cleanup_errors=len(note["cleanup_errors"]),
                 trace_run_pending=summary, trace_run_pages=pages, trace_run_expected=expected,
                 trace_run_messages=messages, trace_run_saved_pages=reads["page_count"],
-                trace_wire_version=reads["wire_version"])
+                trace_wire_version=reads["wire_version"], **detail)

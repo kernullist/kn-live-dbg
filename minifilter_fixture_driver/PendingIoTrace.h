@@ -90,17 +90,18 @@ namespace KnIoTrace
             Events[(event.Sequence - 1) % Capacity] = event;
         }
 
-        bool Read(const Query& query, Page& page) const
+        PageResult Select(const Query& query, Page& page) const
         {
-            if (query.Magic != Magic || query.Version != WireVersion() || query.Size != sizeof(Query) ||
-                query.Reserved != 0 || query.After > Last) return false;
+            if (query.Magic != Magic || query.Size != sizeof(Query) ||
+                query.Reserved != 0 || query.After > Last) return PageResult::BadQuery;
+            if (query.Version != WireVersion()) return PageResult::WrongVersion;
             bool same = true, empty = true;
             for (U32 i = 0; i < 4; ++i)
             {
                 if (query.Capture.Words[i] != Capture.Words[i]) same = false;
                 if (query.Capture.Words[i] != 0) empty = false;
             }
-            if (!same && !(empty && query.After == 0)) return false;
+            if (!same && !(empty && query.After == 0)) return PageResult::WrongEpoch;
             page = {};
             page.Magic = Magic;
             page.Version = WireVersion();
@@ -118,7 +119,40 @@ namespace KnIoTrace
                 page.Events[page.Count++] = Events[cursor % Capacity];
                 ++cursor;
             }
-            return true;
+            return PageResult::Returned;
         }
+
+        bool Read(const Query& query, Page& page) const { return Select(query, page) == PageResult::Returned; }
     };
+
+    // Each callback reserves its own slot using the existing PageStarted counter.
+    // Publication occurs after unregister. Exhaustion never changes query results.
+    inline PageReceipt* Reserve(PageLedger& ledger, U64 ordinal)
+    {
+        return ordinal && ordinal <= AuditLimit ? &ledger.Entries[ordinal - 1] : nullptr;
+    }
+
+    inline PageResult SelectPage(bool connected, bool caller, const Ring* ring, const Query& request,
+        Page& page, PageReceipt* entry)
+    {
+        if (!connected) return PageResult::MissingClient;
+        if (!caller) return PageResult::ForeignCaller;
+        if (!ring) return PageResult::NoTrace;
+        const auto result = ring->Select(request, page);
+        if (entry && result == PageResult::WrongVersion &&
+            request.Version >= Version && request.Version <= SignalVersion)
+            entry->RejectedVersion = request.Version;
+        return result;
+    }
+
+    inline void RecordReceipt(PageReceipt* entry, PageResult result, U32 status, const Page* delivered)
+    {
+        if (!entry) return;
+        entry->Reason = result;
+        entry->Status = status;
+        if (result != PageResult::Returned || status || !delivered) return;
+        entry->ReturnedBytes = sizeof(Page);
+        const auto bytes = reinterpret_cast<const unsigned char*>(delivered);
+        for (U32 n = 0; n < HeaderBytes; ++n) entry->Header[n] = bytes[n];
+    }
 }

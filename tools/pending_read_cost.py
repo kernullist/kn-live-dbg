@@ -26,7 +26,7 @@ METRICS = ("capture_ticks", "issuer_ticks", "outside_issuer_ticks", "cancel_batc
            "cpu_100ns", *COST_COUNTERS, "peak_job_bytes", "etl_bytes", "trace_messages", "status_queries")
 SOURCES = (
     "pending_read_cost", "run-pending-io-trace-e2e", "run-pending-io-race-e2e", "run-pending-io-e2e",
-    "run-managed-callback-e2e", "replay-pending-io-trace", "pending_io_status", "pending_read_final",
+    "run-managed-callback-e2e", "replay-pending-io-trace", "pending_io_status", "pending_read_final", "pending_page_audit",
     "capture-pipe-read-scheduler", "mutex_scheduler_session", "pipe_scheduler_clock", "io_wait_sampler",
     "io_port_waits", "io_wait_study", "etl_reader_process", "mutex_wait_capture", "mutex_wait_evidence",
     "claim_cost_capture", "claim_costs", "claim_cohort", "pipe_scheduler_cost", "pipe_read_control",
@@ -37,7 +37,7 @@ SOURCES = (
 def schedule(plan):
     fields(plan, "schema trace_cost_id pairs control fixture_sha256 reader_sha256 python_sha256 "
            "sources_sha256 environment trace_control_hz", "READ cost plan")
-    check(plan["schema"] == PREFIX + "_plan.v1", "invalid READ plan")
+    check(plan["schema"] in (PREFIX + "_plan.v1", PREFIX + "_plan.v2"), "invalid READ plan")
     digest(plan["fixture_sha256"])
     yield from paired_order(plan, plan["trace_cost_id"])
 
@@ -56,17 +56,18 @@ def fingerprint(files, stack, run):
                 sources_sha256=sha(encoded(hashes)))
 
 
-def plan_series(files, stack, folder, pairs, control, reader_pin):
+def plan_series(files, stack, folder, pairs, control, reader_pin, *, page_audit=False):
     check(folder.drive.upper() == "C:", "use the attached C: fixture volume")
     files.parents(stack, folder.parent, set())
     run = uuid.uuid4().hex
-    plan = dict(schema=PREFIX + "_plan.v1", trace_cost_id=run, pairs=pairs, control=control,
+    version = 2 if page_audit else 1
+    plan = dict(schema=PREFIX + f"_plan.v{version}", trace_cost_id=run, pairs=pairs, control=control,
                 reader_sha256=reader_pin, **fingerprint(files, stack, run))
     order = list(schedule(plan))
     folder.mkdir()
     files.parents(stack, folder, set())
     pin = publish_new(folder / PLAN, lambda out: out.write(encoded(plan)))
-    return dict(schema=PREFIX + "_order.v1", trace_cost_prefix_sha256=pin, fixture_sha256=plan["fixture_sha256"],
+    return dict(schema=PREFIX + f"_order.v{version}", trace_cost_prefix_sha256=pin, fixture_sha256=plan["fixture_sha256"],
                 order=[dict(index=i, pair=p, arm=a, traced=t) for i, (p, a, t) in enumerate(order)])
 
 
@@ -118,6 +119,8 @@ def chain(files, stack, folder, tail):
               and uint(record["index"]) == index and record["traced"] is traced, "different plan, slot or mode")
         result = read(directory / "result.json", final.LIMIT)
         note = final.read_result(result, record["trace_run_sha256"], traced=traced)
+        check(("trace_page_audit_hex" in note) == (plan["schema"] == PREFIX + "_plan.v2"),
+              "different page audit mode")
         check(note["fixture_sha256"] == plan["fixture_sha256"], "different fixture image")
         if note["passed"]:
             check(all(note[k] for k in final.FLAGS) and not note["cleanup_errors"], "contradictory fixture success")
@@ -151,6 +154,7 @@ class Slot:
         self.folder = folder / index
         self.fixture = plan["fixture_sha256"]
         self.traced = order[len(entries)][2]
+        self.page_audit = plan["schema"] == PREFIX + "_plan.v2"
         self.record = dict(schema=PREFIX + "_slot.v1", index=len(entries), traced=self.traced,
                            trace_cost_prefix_sha256=tail.lower(), trace_cost_qpc=[], trace_cost_job={})
         self.launch = None
@@ -258,6 +262,11 @@ def evaluate(plan, entries, interrupted, source):
         identities["launch", reads["launch_sha256"]].append(slot)
         identities["epoch", reads["capture_epoch"]].append(slot)
         gaps.extend(closure["gaps"])
+        if plan["schema"] == PREFIX + "_plan.v2":
+            audit = closure["trace_page_audit"]
+            slot["trace_page_audit_verified"] = audit["status"] == "evaluated"
+            slot["trace_page_replies_matched"] = audit["trace_page_replies_matched"]
+            slot["trace_page_rejections_matched"] = audit["trace_page_rejections_matched"]
         if traced:
             marks = session["trace_pipe_marks"]
             check(session["trace_pipe_writer_pid"] == controller[0] and start <= tick(marks[0]["before_qpc"])
@@ -289,6 +298,7 @@ def evaluate(plan, entries, interrupted, source):
             else:
                 row["delta"] = {k: str(int(b["metrics"][k])-int(a["metrics"][k])) for k in METRICS}
     complete = all(row["delta"] is not None for row in rows)
-    return dict(schema=PREFIX + "_report.v1", status="evaluated" if complete else "partial", plan=plan,
+    version = 2 if plan["schema"] == PREFIX + "_plan.v2" else 1
+    return dict(schema=PREFIX + f"_report.v{version}", status="evaluated" if complete else "partial", plan=plan,
                 trace_cost_pairs=rows, overall=summary(rows, METRICS),
                 by_first={arm: summary([r for r in rows if r["first"] == arm], METRICS) for arm in ARMS})

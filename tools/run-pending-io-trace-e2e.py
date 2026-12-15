@@ -60,6 +60,9 @@ def publish(suite, raw, filename, kind):
 
 def retain(suite, raw, name):
     final, pin = publish(suite, raw, name + '.kniotrace', 'capture')
+    if getattr(suite, 'page_audit', False):
+        from pending_page_audit import headers
+        suite.page_headers.append(headers(raw))
     return trace['replay'](final.read_bytes(), pin)
 
 
@@ -284,11 +287,14 @@ def run_reads(suite, read_timing, read_waits, scheduler_witness, lower_waits, qu
             p.kernel.CloseHandle(duplicate)
         foreign.close()
         expect_error(suite, 'legacy-port-trace-denied', legacy.handle, discover, 0x80070005)
-        first = trace['decode_page'](message(owner.handle, discover))
-        second = trace['decode_page'](message(other.handle, discover))
-        suite.check('distinct-empty-captures', first['epoch'] != second['epoch'] and first['last'] == second['last'] == 0)
+        owner_page = trace['decode_page'](message(owner.handle, discover))
+        peer_page = trace['decode_page'](message(other.handle, discover))
+        suite.check('distinct-empty-captures', owner_page['epoch'] != peer_page['epoch'] and
+                    owner_page['last'] == peer_page['last'] == 0)
+        if getattr(suite, 'page_audit', False):
+            suite.page_peer_epoch = peer_page['epoch']
         if lower_waits:
-            suite.check('wait-version-echo', first['version'] == second['version'] == version)
+            suite.check('wait-version-echo', owner_page['version'] == peer_page['version'] == version)
             old = trace['QUERY'].pack(trace['MAGIC'], trace['VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
             expect_error(suite, 'wait-downgrade-rejected', owner.handle, old, 0x80070057)
         if queue_timing:
@@ -297,7 +303,7 @@ def run_reads(suite, read_timing, read_waits, scheduler_witness, lower_waits, qu
         if signal_timing:
             old = trace['QUERY'].pack(trace['MAGIC'], trace['QUEUE_VERSION'], trace['QUERY'].size, 0, bytes(16), 0)
             expect_error(suite, 'signal-downgrade-rejected', owner.handle, old, 0x80070057)
-        wrong = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, first['epoch'], 0)
+        wrong = trace['QUERY'].pack(trace['MAGIC'], version, trace['QUERY'].size, 0, owner_page['epoch'], 0)
         expect_error(suite, 'foreign-epoch-rejected', other.handle, wrong, 0x80070057)
         timing = start_timing(read_timing)
         _, held, pages, clock = hold_reads(owner, legacy, target, timing, workers)
@@ -388,7 +394,8 @@ def run_reads(suite, read_timing, read_waits, scheduler_witness, lower_waits, qu
                     required = (second,) if name == 'retired' else (first, second)
                     suite.check(name + '-first-signal', all(r['trace_first_signal'] and
                                 r['trace_first_signal']['trace_signal_source'] == 'resume_command' for r in required))
-        suite.check('idle-capture-isolated', trace['decode_page'](message(other.handle, discover))['last'] == 0)
+        idle = trace['decode_page'](message(other.handle, discover))
+        suite.check('idle-capture-isolated', idle['last'] == 0 and idle['epoch'] == peer_page['epoch'])
     if scheduler_witness:
         return finish_issuer(suite, target, launch, (retired_callers, drained_callers))
     target.close()
@@ -400,7 +407,10 @@ def check_empty_ledgers(suite):
     if not suite.owned:
         raise RuntimeError('unowned fixture service')
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
-        for name in ('PendingIoFinalAudit', 'PendingIoTraceFinalAudit'):
+        names = ['PendingIoFinalAudit', 'PendingIoTraceFinalAudit']
+        if getattr(suite, 'page_audit', False):
+            names.append('PendingIoPageFinalAudit')
+        for name in names:
             try:
                 winreg.QueryValueEx(key, name)
             except FileNotFoundError:
@@ -438,6 +448,18 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         suite.trace_final_pages = raw.hex()
     layout = struct.Struct('<4I4Q')
     magic, ver, size, slots, alloc, freed, started, finished = layout.unpack(raw)
+    if getattr(suite, 'page_audit', False):
+        import pending_page_audit
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
+            data, value_type = winreg.QueryValueEx(key, 'PendingIoPageFinalAudit')
+        if value_type != winreg.REG_BINARY or len(data) != pending_page_audit.SIZE:
+            raise ValueError('missing or malformed page audit')
+        suite.page_ledger = data
+        audit = pending_page_audit.assess(data, suite.page_peer_epoch, suite.page_headers,
+                                         dict(started=started, completed=finished))
+        suite.check('post-unregister-page-receipts', audit['status'] == 'evaluated',
+                    replies=audit['trace_page_replies_matched'], rejected=audit['trace_page_rejections_matched'],
+                    gaps=audit['gaps'])
     suite.check('post-unregister-trace-ledger', kind == winreg.REG_BINARY and
                 (magic, ver, size, slots) == (trace['MAGIC'], trace['VERSION'], layout.size, 16) and
                 alloc == freed == 3 and started == finished and finished >= 8,
@@ -467,6 +489,10 @@ def publish_result(suite, completed, errors, scheduler_trace, cost=None):
                   trace_run_service_absent='no-service-residue' in checks and not suite.owned,
                   trace_run_children_exited=bool(suite.children) and
                   all(child.proc.poll() is not None for child in suite.children))
+    if getattr(suite, 'page_audit', False):
+        result.update(schema='kn.pending_read_run.v2' if scheduler_trace else 'kn.pending_read_control.v2',
+                      trace_page_audit_hex=suite.page_ledger.hex() if suite.page_ledger else None,
+                      trace_page_peer_epoch=suite.page_peer_epoch.hex() if suite.page_peer_epoch else None)
     raw = (json.dumps(result, sort_keys=True) + '\n').encode('utf-8')
     _, pin = publish(suite, raw, 'result.json', 'scheduler-run')
     print('result.json SHA-256', pin, flush=True)
@@ -476,6 +502,11 @@ def publish_result(suite, completed, errors, scheduler_trace, cost=None):
 
 def run_fixture(args, cost=None):
     suite = race['Suite'](args.output)
+    suite.page_audit = cost.page_audit if cost else bool(args.page_audit)
+    if suite.page_audit:
+        sys.path.insert(0, str(TOOLS.resolve()))
+        suite.page_headers = []
+        suite.page_ledger = suite.page_peer_epoch = None
     completed = False
     try:
         if cost and suite.hash != cost.fixture:
@@ -512,7 +543,11 @@ def main():
                         help='include --read-waits and bind the issuer launch for separate saved ETL analysis')
     parser.add_argument('--scheduler-trace', action='store_true',
                         help='include --scheduler-witness and collect a separate private ETL with clock markers')
+    parser.add_argument('--page-audit', action='count', default=0,
+                        help='check every page response and denied query after unload with --scheduler-trace')
     args = parser.parse_args()
+    if args.page_audit and (args.page_audit != 1 or not args.scheduler_trace):
+        parser.error('use --page-audit once with --scheduler-trace or select it in the cost plan')
     if not __debug__:
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
     if not c.windll.shell32.IsUserAnAdmin():

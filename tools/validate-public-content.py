@@ -346,6 +346,10 @@ PENDING_TRACE_FIELDS = ("trace_duplicate_events", "trace_earlier_only_events", "
                         "trace_run_children_exited", "trace_run_ledger_verified", "trace_run_pending",
                         "trace_run_pages", "trace_run_expected", "trace_run_messages",
                         "trace_run_saved_pages",
+                        "trace_page_audit_hex", "trace_page_peer_epoch", "trace_page_audit",
+                        "trace_page_audit_verified", "trace_page_entries", "trace_page_header_sha256",
+                        "trace_page_recorded", "trace_page_dropped", "trace_page_replies_matched",
+                        "trace_page_rejections_matched",
                         "trace_cost_id", "trace_cost_prefix_sha256", "trace_cost_qpc", "trace_cost_job",
                         "trace_cost_pairs", "trace_cost_sha256", "trace_cost_loss",
                         "trace_pipe_cost_pairs", "trace_pipe_cost_qpc", "trace_pipe_cost_sha256",
@@ -387,6 +391,10 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.scheduler_wait_receipt.v27",
                          "kn.pending_read_run.v1", "kn.scheduler_wait_overlap.v28",
                          "kn.scheduler_wait_receipt.v28",
+                         "kn.pending_read_run.v2", "kn.pending_read_control.v2",
+                         "kn.pending_read_cost_plan.v2", "kn.pending_read_cost_order.v2",
+                         "kn.pending_read_cost_report.v2", "kn.pending_read_cost_receipt.v2",
+                         "kn.scheduler_wait_overlap.v33", "kn.scheduler_wait_receipt.v33",
                          "kn.pipe_read_control.v2", "kn.pipe_read_report.v2",
                          "kn.pipe_read_receipt.v2", "kn.scheduler_wait_overlap.v29",
                          "kn.scheduler_wait_receipt.v29", "kn.scheduler_wait_overlap.v30",
@@ -1787,6 +1795,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if data.startswith(b"CPER") and ((len(data) <= 10 and bytes.fromhex("1002ffffffff").startswith(data[4:])) or
                                      b"\0" in data[4:128] or data[6:10] == b"\xff" * 4):
         add("private-whea-record")
+        return findings
+    if data.startswith(b"KNPA") and (data in (b"KNPA", b"KNPA\x01") or b"\0" in data[4:64]):
+        add("private-pending-io-trace")
         return findings
     if data.startswith(b"KNIT") and (data in (b"KNIT", b"KNIT\x01", b"KNIT\x02", b"KNIT\x03", b"KNIT\x04") or b"\0" in data[4:64]):
         add("private-pending-io-trace")

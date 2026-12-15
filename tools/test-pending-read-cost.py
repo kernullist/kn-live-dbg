@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owned_module_benchmark import COST_COUNTERS, encoded, sha
 import pending_read_cost as cost
+import pending_page_audit as audit
 import pipe_scheduler_clock as clock
 
 PROGRAM = HERE / "measure-pending-read-cost.py"
@@ -106,11 +107,13 @@ class ReadCost(unittest.TestCase):
         self.assertEqual(len(results), 1)
         return results[0]
 
-    def plan(self, control=False):
+    def plan(self, control=False, detailed=False):
         self.reader = [] if control else ["--exe", EXE, "--exe-sha256", self.pin]
+        options = ["--page-audit"] if detailed else []
         seed = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="2"*32))
         with patch.object(cost, "uuid", seed):
-            result = self.cli(["--plan", self.root, *(["--control"] if control else self.reader[2:])], 0)
+            result = self.cli(["--plan", self.root, *options, *(["--control"] if control else self.reader[2:])], 0)
+        self.assertEqual(result["schema"], "kn.pending_read_cost_order.v2" if detailed else "kn.pending_read_cost_order.v1")
         self.tail = result["trace_cost_prefix_sha256"]
         self.assertEqual(self.tail, sha((self.root / cost.PLAN).read_bytes()))
         self.assertEqual([r["arm"] for r in result["order"]], ["baseline", "candidate", "candidate", "baseline"])
@@ -141,6 +144,9 @@ class ReadCost(unittest.TestCase):
         def query(key, name):
             if suite.loaded or not unloaded[0]:
                 raise FileNotFoundError
+            if name == "PendingIoPageFinalAudit":
+                self.assertTrue(suite.page_audit)
+                return FINAL["native_ledger"](EXE, generation=index+1), 3
             return (FINAL["counters"]() if name == "PendingIoFinalAudit" else FINAL["ledger"](count)), 3
 
         def reads(actual, *settings):
@@ -149,6 +155,9 @@ class ReadCost(unittest.TestCase):
             self.assertTrue(suite.loaded)
             unloaded[0] = True
             launch, self.schedulers[index] = fixture(path, index)
+            if suite.page_audit:
+                suite.page_headers = [audit.headers((path / (n + ".kniotrace")).read_bytes()) for n in NAMES]
+                suite.page_peer_epoch = FINAL["PEER"]
             if bad_content:
                 caller = path / "drained.kniocaller"
                 batch = json.loads(caller.read_bytes())
@@ -224,6 +233,61 @@ class ReadCost(unittest.TestCase):
         change(doc)
         path.write_bytes(encoded(doc))
         self.tail = sha(encoded(doc))
+
+    def test_detailed_plan_checks_both_arms_and_refuses_downgrade(self):
+        self.plan(detailed=True)
+        for index in range(4):
+            self.collect(index)
+        result = self.replay(0)
+        self.assertEqual(result["schema"], "kn.pending_read_cost_receipt.v2")
+        self.assertEqual(result["report"]["schema"], "kn.pending_read_cost_report.v2")
+        self.assertEqual(result["overall"]["compared"], 2)
+        for pair in result["report"]["trace_cost_pairs"]:
+            for name, arm in pair["attempts"].items():
+                self.assertTrue(arm["trace_page_audit_verified"])
+                self.assertEqual((arm["trace_page_replies_matched"], arm["trace_page_rejections_matched"]), (27, 6))
+                if name == "candidate":
+                    self.assertEqual(arm["scheduler"]["schema"], "kn.scheduler_wait_receipt.v33")
+                    self.assertTrue(arm["scheduler"]["trace_page_audit_verified"])
+        with self.assertRaises(ValueError):
+            self.replay(0, "--page-audit")
+        path = self.root / "3" / "result.json"
+        note = json.loads(path.read_bytes())
+        del note["trace_page_audit_hex"], note["trace_page_peer_epoch"]
+        note["schema"] = "kn.pending_read_control.v1"
+        path.write_bytes(encoded(note))
+        self.edit(3, lambda r: r.update(trace_run_sha256=sha(encoded(note))))
+        with self.assertRaisesRegex(ValueError, "different page audit mode"):
+            self.replay(0)
+
+    def test_changed_page_receipt_excludes_only_its_pair(self):
+        self.plan(control=True, detailed=True)
+        for index in range(4):
+            self.collect(index)
+        positive = self.replay(0)
+        self.assertEqual(positive["overall"]["compared"], 2)
+        command = [sys.executable, "-I", "-B", PROGRAM, "--replay", self.root, self.tail, "--details"]
+        actual = subprocess.run(command, capture_output=True, timeout=60)
+        self.assertEqual((actual.returncode, actual.stderr), (0, b""))
+        self.assertEqual(json.loads(actual.stdout), positive)
+        path = self.root / "3" / "result.json"
+        note = json.loads(path.read_bytes())
+        data = bytearray.fromhex(note["trace_page_audit_hex"])
+        data[32+8*88+32] ^= 1
+        note["trace_page_audit_hex"] = data.hex()
+        path.write_bytes(encoded(note))
+        self.edit(3, lambda r: r.update(trace_run_sha256=sha(encoded(note))))
+        result = self.replay(1)
+        self.assertEqual(result["overall"]["compared"], 1)
+        left, right = result["report"]["trace_cost_pairs"]
+        self.assertIsNotNone(left["delta"])
+        self.assertIsNone(right["delta"])
+        arm = right["attempts"]["baseline"]
+        self.assertIsNone(arm["metrics"])
+        self.assertEqual(arm["gaps"], ["page_receipt_mismatch"])
+        self.assertFalse(arm["trace_page_audit_verified"])
+        self.assertEqual(arm["trace_page_replies_matched"], 26)
+        self.assertTrue(self.replay(1, "--check-report", result["trace_cost_sha256"])["matched"])
 
     def test_wrong_read_content_with_fresh_pins(self):
         self.plan(control=True)

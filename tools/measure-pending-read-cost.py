@@ -35,8 +35,14 @@ def scheduler(files, reader, reader_pin, folder, record, note, etl, size, closur
         with files.hold(report) as stream:
             raw = stream.read()
         body = decode(raw)
-        check(receipt["schema"] == "kn.scheduler_wait_receipt.v28" and receipt["report_sha256"] == sha(raw)
-              and body["schema"] == "kn.scheduler_wait_overlap.v28" and body["status"] == receipt["status"]
+        version = 33 if "trace_page_audit" in closure else 28
+        if version == 33:
+            audit = closure["trace_page_audit"]
+            check(receipt["trace_page_audit_verified"] is (audit["status"] == "evaluated")
+                  and all(receipt[k] == audit[k] for k in ("trace_page_replies_matched", "trace_page_rejections_matched")),
+                  "different page audit receipt")
+        check(receipt["schema"] == f"kn.scheduler_wait_receipt.v{version}" and receipt["report_sha256"] == sha(raw)
+              and body["schema"] == f"kn.scheduler_wait_overlap.v{version}" and body["status"] == receipt["status"]
               and body["status"] == ("partial" if p.returncode else "evaluated")
               and body["reader_sha256"] == reader_pin and body["etl_sha256"] == note["etl_sha256"]
               and uint(body["etl_bytes"]) == size and body["pending_read_final"] == closure
@@ -105,6 +111,7 @@ def main():
     mode.add_argument("--replay", action=once, nargs=2, metavar=("DIRECTORY", "LAST_SHA256"))
     parser.add_argument("--pairs", action=once, type=int, choices=cost.COUNTS, help="plan only, default 2")
     parser.add_argument("--control", action="count", help="plan both arms with the logger off")
+    parser.add_argument("--page-audit", action="count", help="require the page outcome ledger on both arms of a new plan")
     parser.add_argument("--exe", action=once, help="local x64 KnLiveDbg reader for off/on replay")
     parser.add_argument("--exe-sha256", action=once, help="trusted reader pin for both off/on planning and replay")
     parser.add_argument("--details", action="store_true", help="include per-attempt evidence and gaps")
@@ -114,15 +121,17 @@ def main():
     pin = digest(args.exe_sha256.lower()) if args.exe_sha256 is not None else None
     with ExitStack() as stack:
         if args.plan is not None:
-            check(args.control in (None, 1) and bool(args.control) == (pin is None) and args.exe is None
+            check(args.page_audit in (None, 1) and args.control in (None, 1) and bool(args.control) == (pin is None) and args.exe is None
                   and not args.details and args.check_report is None, "choose --control or --exe-sha256 when planning")
-            order = cost.plan_series(files, stack, local_path(args.plan), args.pairs or 2, bool(args.control), pin)
+            order = cost.plan_series(files, stack, local_path(args.plan), args.pairs or 2, bool(args.control), pin,
+                                     page_audit=bool(args.page_audit))
             return write_result(encoded(order))
-        check(args.control is None and args.pairs is None and (args.exe is None) == (pin is None),
+        check(args.page_audit is None and args.control is None and args.pairs is None and (args.exe is None) == (pin is None),
               "invalid READ replay options")
         expected = digest(args.check_report.lower()) if args.check_report is not None else None
         report = replay(files, stack, local_path(args.replay[0]), args.replay[1], args.exe, pin)
-        receipt = dict(schema=cost.PREFIX + "_receipt.v1", status=report["status"], control=report["plan"]["control"],
+        version = 2 if report["plan"]["schema"] == cost.PREFIX + "_plan.v2" else 1
+        receipt = dict(schema=cost.PREFIX + f"_receipt.v{version}", status=report["status"], control=report["plan"]["control"],
                        trace_control_hz=report["plan"]["trace_control_hz"], trace_cost_sha256=sha(encoded(report)),
                        trace_cost_prefix_sha256=report["trace_cost_prefix_sha256"], overall=report["overall"],
                        by_first=report["by_first"])

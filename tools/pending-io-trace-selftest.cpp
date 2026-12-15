@@ -144,15 +144,58 @@ namespace
         Check(ring.Read(q, p) && p.Count == 0, "terminal cursor");
     }
 
-    void WritePages(const Ring& ring)
+    void CheckReceipts()
+    {
+        PageLedger ledger = {};
+        const auto first = Reserve(ledger, 1);
+        const auto last = Reserve(ledger, AuditLimit);
+        Check(!Reserve(ledger, 0) && !Reserve(ledger, AuditLimit + 1) && !Reserve(ledger, ~U64{0}) &&
+            first == ledger.Entries && last == &ledger.Entries[AuditLimit - 1], "receipt slots");
+        Page page = {};
+        page.Magic = Magic;
+        // Deliberately finish the last slot before the first.
+        RecordReceipt(last, PageResult::OutputFault, 0xC0000005, &page);
+        RecordReceipt(first, PageResult::Returned, 0, &page);
+        RecordReceipt(Reserve(ledger, AuditLimit + 1), PageResult::Returned, 0, &page);
+        Check(!std::memcmp(first->Header, &page, HeaderBytes) && first->ReturnedBytes == sizeof(Page) &&
+            last->Reason == PageResult::OutputFault && !last->ReturnedBytes &&
+            !std::memcmp(last->Header, ledger.Entries[1].Header, HeaderBytes), "receipt publication");
+        auto q = Discovery();
+        Ring ring = {};
+        Check(SelectPage(false, false, nullptr, q, page, nullptr) == PageResult::MissingClient, "missing client");
+        q.Reserved = 1;
+        Check(SelectPage(true, true, &ring, q, page, nullptr) == PageResult::BadQuery, "bad query");
+        q.Reserved = 0;
+        q.Version = ~0u;
+        Check(SelectPage(true, true, &ring, q, page, last) == PageResult::WrongVersion && !last->RejectedVersion,
+            "unknown version omitted");
+    }
+
+    void Probe(PageLedger& ledger, const Ring* ring, const Query& q, PageResult expected,
+        Page& page, bool owner = true)
+    {
+        auto entry = Reserve(ledger, ++ledger.Started);
+        const auto result = SelectPage(true, owner, ring, q, page, entry);
+        Check(entry && result == expected, "unexpected page decision");
+        const bool denied = result == PageResult::ForeignCaller || result == PageResult::NoTrace;
+        const U32 status = result == PageResult::Returned ? 0 : denied ? 0xC0000022 : 0xC000000D;
+        RecordReceipt(entry, result, status, status ? nullptr : &page);
+        ++ledger.Completed;
+    }
+
+    void WritePages(const Ring& ring, PageLedger* ledger = nullptr)
     {
         Query q = Discovery();
         q.Version = ring.WireVersion();
         Page page;
         do
         {
-            Check(ring.Read(q, page), "sample read");
-            Check(std::fwrite(&page, sizeof(page), 1, stdout) == 1, "sample write");
+            if (ledger) Probe(*ledger, &ring, q, PageResult::Returned, page);
+            else
+            {
+                Check(ring.Read(q, page), "sample read");
+                Check(std::fwrite(&page, sizeof(page), 1, stdout) == 1, "sample write");
+            }
             q.Capture = page.Capture;
             q.After = page.Events[page.Count - 1].Sequence;
         } while (q.After < ring.Last);
@@ -234,19 +277,36 @@ namespace
             cancel, false, false, false, publish);
     }
 
-    void EmitCallerCaptures(U32 version)
+    void EmitCallerCaptures(U32 version, PageLedger* ledger = nullptr)
     {
         Ring ring = {};
         ring.SelectedVersion = version;
         ring.Capture = {{0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00}};
         ring.Frequency = 10000000;
+        Ring idle = ring;
+        idle.Capture.Words[0] = 0x99887766;
+        Query discovery = Discovery();
+        discovery.Version = version;
+        Page page = {};
+        if (ledger)
+        {
+            Probe(*ledger, &idle, discovery, PageResult::ForeignCaller, page, false);
+            Probe(*ledger, nullptr, discovery, PageResult::NoTrace, page);
+            Probe(*ledger, &ring, discovery, PageResult::Returned, page);
+            Probe(*ledger, &idle, discovery, PageResult::Returned, page);
+            auto wrong = discovery;
+            for (wrong.Version = Version; wrong.Version < version; ++wrong.Version)
+                Probe(*ledger, &ring, wrong, PageResult::WrongVersion, page);
+            wrong.Capture = ring.Capture;
+            Probe(*ledger, &idle, wrong, PageResult::WrongEpoch, page);
+        }
         for (bool drain : {false, true})
         {
             const auto first = HoldRead(ring);
             if (version >= QueueVersion) Mark(ring, first, Lower, PreDequeued);
-            WritePages(ring);
+            WritePages(ring, ledger);
             const auto second = HoldRead(ring);
-            WritePages(ring);
+            WritePages(ring, ledger);
             if (drain)
             {
                 for (auto request : {second, first})
@@ -277,8 +337,9 @@ namespace
                 }
                 Mark(ring, request, Lower, Retired);
             }
-            WritePages(ring);
+            WritePages(ring, ledger);
         }
+        if (ledger) Probe(*ledger, &idle, discovery, PageResult::Returned, page);
     }
 
     void EmitCapture(bool history)
@@ -329,6 +390,15 @@ int main(int argc, char** argv)
     CheckPostTransfer();
     CheckBoundaries();
     CheckSignals();
+    CheckReceipts();
+    if (argc == 3 && std::strcmp(argv[1], "--page-audit") == 0)
+    {
+        Check(argv[2][0] >= '1' && argv[2][0] <= '4' && !argv[2][1], "expected page version 1 to 4");
+        PageLedger ledger = {AuditMagic, AuditVersion, sizeof(PageLedger), AuditLimit, 0, 0, {}};
+        EmitCallerCaptures(static_cast<U32>(argv[2][0] - '0'), &ledger);
+        Check(std::fwrite(&ledger, sizeof(ledger), 1, stdout) == 1, "ledger write");
+        return std::fflush(stdout) == 0 ? 0 : 1;
+    }
     const bool history = argc == 2 && std::strcmp(argv[1], "--history") == 0;
     const bool callers = argc == 2 && std::strcmp(argv[1], "--callers") == 0;
     const bool waits = argc == 2 && std::strcmp(argv[1], "--waits") == 0;

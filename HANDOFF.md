@@ -2,9 +2,17 @@
 
 2026-12-15 KST · `main` · Gate 2 / VS3 · P07, P13, P16
 
-**두 읽기 작업자와 완료 이벤트 관찰자가 함께 기다린 시간의 하한을 원본 ETL로 재생한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**READ 시험 필터를 내린 뒤 페이지 응답과 거부 사유를 요청 순서대로 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [시험 필터](docs/ARCHITECTURE.md#pending-read-page-receipts)는 기존 두 종료 기록과 함께 최초 128건의 조회 결과를 별도로 남긴다. 응답이 성공하면 72바이트 헤더를 기록하고, 거부한 경우에는 사유와 상태 코드를 남긴다. 용량이 차면 기존 기록을 보존하고 총계는 계속 센다.
+- [수집과 재생](docs/COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload)에 `--page-audit`를 추가했다. 수집 단계에서 선택하면 `--read-run`이 세 번째 종료 기록을 자동으로 대조한다. 비용 시험에서는 계획할 때 선택해 양쪽 실행에 적용한다.
+- [통제 시험](docs/VALIDATION.md#pending-read-page-receipt-checks)에서 바이트 변경 888건과 총계·상태 코드가 같은 두 거부 요청의 순서 변경을 찾아냈다. 다른 실행의 실제 ETL을 연결하면 페이지 대조가 성공해도 시계와 대기 구간은 미확인으로 남았다. 기존 v28 결과는 이전 커밋과 일치했다.
+- 수집기에서 큐 검사 후 마지막 연결을 확인할 때 요청 정보와 연결 정보를 혼동하던 오류를 수정했다. 두 묶음을 실행하는 회귀 시험을 포함해 Release와 ASan에서 각각 192개, 공개 자료 검사에서 142개 시험을 통과했다. ASan은 일부 Windows 함수를 가로채지 못했다.
+- WDK Release·Debug 빌드와 서명 데이터 검사는 통과했으나 이 PC가 테스트 루트를 신뢰하지 않아 두 이미지 모두 SignTool 정책 검증에 실패했다. 신뢰 설정을 바꾸거나 필터를 로드하지 않았다.
+
+## 앞서 완료한 파이프 동시 대기 비교
 
 - [스케줄러 재생](docs/COMMAND_REFERENCE.md#compare-the-pipe-observer-and-reader-waits)에 `--pipe-observer`를 추가했다. 관찰 스레드의 생성·종료와 대기 함수 안에서 얻은 표본을 대조한다. 취소 전에는 세 스레드, 취소 후에는 남은 읽기 작업자와 관찰자의 대기 구간을 교차한다.
 - [재생 시험](docs/VALIDATION.md#replaying-concurrent-pipe-waits)에서 실제 파이프 기록과 통제된 스케줄러 기록을 사용했다. 새 시험 10개를 별도로 10회 반복했다. 다른 실행의 실제 ETL은 비교를 보류했고, 기존 v25·v29 출력은 바이트 단위로 일치했다.
@@ -46,10 +54,10 @@
 
 ## 재개할 때 우선할 항목
 
-1. **실제 동시 수집** — 승인된 시험용 필터를 실행할 수 있는 격리 호스트에서 [수집 절차](docs/COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)를 따른다. 취소 묶음과 상위 인스턴스 분리 묶음을 같은 실행에서 기록한다. 결과와 원본, 해시, 빌드 정보는 비공개로 보관한다.
-2. **종료 검증** — [실행 전체 재생](docs/COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)에서 두 원본 기록과 실제 조회 수가 일치하는지 확인한다. 종료 후 활성 조회·작업자·연결·보류 문맥과 잔여 세션·필터·서비스를 별도로 확인한다. 실제 호스트의 거부 요청이 카운터에 반영되는지도 검증한다.
+1. **실제 동시 수집** — 승인된 최신 시험용 필터를 실행할 수 있는 격리 호스트에서 [수집 절차](docs/COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)에 `--page-audit`를 추가한다. 취소 묶음과 상위 인스턴스 분리 묶음을 같은 실행에서 기록한다. 결과와 원본, 해시, 빌드 정보는 비공개로 보관한다.
+2. **종료 검증** — [실행 전체 재생](docs/COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)에서 세 종료 기록과 실제 조회 수, 페이지 헤더, 거부 순서를 대조한다. `trace_page_audit_verified`와 실행 전체 판정을 구분한다. 종료 후 활성 조회·작업자·연결·보류 문맥과 잔여 세션·필터·서비스를 따로 확인한다.
 3. **시계와 결과 재현** — `trace_run_ledger_verified`, `trace_read_clock_matched`, `matched_read_episodes`와 각 공백을 따로 확인한다. 같은 보고서 해시로 재생해도 부분 확인은 그대로 남아야 한다. 상위 계층에서 관측하지 못한 완료와 실제로 스레드를 깨운 원인은 추가 근거가 필요하다.
-4. **비용과 독립 비교** — [필터 비용 비교 절차](docs/COMMAND_REFERENCE.md#compare-scheduler-costs-on-the-read-fixture)에 따라 off/off와 off/on 시험을 각각 새 디렉터리에 계획한다. 실행마다 `result.json`과 `cost.knioschedule`의 해시를 따로 보관한다. 순서별 시간·자원 차이, ETW 손실, 제외 사유와 실제 비교한 쌍의 수를 확인한다. [파이프 시험](docs/VALIDATION.md#paired-pipe-collection-cost) 결과로 필터 비용을 추정하지 않는다.
+4. **비용과 독립 비교** — [필터 비용 비교 절차](docs/COMMAND_REFERENCE.md#compare-scheduler-costs-on-the-read-fixture)에 따라 off/off와 off/on 시험을 각각 새 디렉터리에 계획한다. `--plan`에 `--page-audit`를 지정하고 실행마다 `result.json`과 `cost.knioschedule`의 해시를 따로 보관한다. 순서별 시간·자원 차이, ETW 손실, 제외 사유와 실제 비교한 쌍의 수를 확인한다. [파이프 시험](docs/VALIDATION.md#paired-pipe-collection-cost) 결과로 필터 비용을 추정하지 않는다.
 
 ## 전체 설계에서 남은 일
 

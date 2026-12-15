@@ -15,6 +15,7 @@ BATCHES = (("first", "pending", "retired"), ("drain-first", "drain-pending", "dr
 
 def load(path, pin, acquire):
     """Read only the fixed siblings under the same leases as the launch and ETL."""
+    from pending_page_audit import headers
     source, raw = acquire(path, pin, 4096)
     launch = decode(raw)
     fields(launch, "schema command_utf16le_sha256 trace_launch_child trace_launch_created before_qpc "
@@ -85,6 +86,7 @@ def load(path, pin, acquire):
     union = replay["replay_history"](history)
     return dict(launch=launch, roots=roots, batches=batches, launch_sha256=pin.lower(),
                 capture_epoch=union["capture_epoch"], hz=union["qpc_frequency"],
+                page_headers=[headers(raw) for raw, _ in history],
                 page_count=sum(len(raw) // replay["PAGE_BYTES"] for raw, _ in history),
                 wire_version=union.get("trace_wire_version", replay["VERSION"]))
 

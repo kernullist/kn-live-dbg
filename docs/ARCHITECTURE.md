@@ -4058,6 +4058,35 @@ from the trusted controller. The recorded fixture hash identifies the
 input file and does not attest to the loaded image. A closed ledger
 cannot establish when a particular request completed or what woke a thread.
 
+### Pending READ page receipts
+
+The [fixture message callback](../minifilter_fixture_driver/PendingIo.cpp)
+uses the value returned by the existing [atomic increment](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-interlockedincrement64)
+of `PageStarted` as a one-based ordinal. Concurrent callbacks write separate
+slots in a zero-initialized [ledger](../shared/KnLiveDbgIoTrace.h).
+The ordinal describes admission order. Callbacks may finish in any order.
+After 128 requests the counters continue and no earlier slot is reused.
+The serialized controller needs at most 96 saved pages and nine probes.
+
+Each 88-byte slot holds the decision, NTSTATUS, reply length, any rejected
+supported wire version and a 72-byte page header. The callback selects
+the page under the existing lock. It copies the header from the local
+page only after the [reply copy](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/fltkernel/nc-fltkernel-pflt_message_notify)
+succeeds. Faults and denials leave that field zero. The slot omits event
+payloads, caller buffers and pointers.
+
+After unregister the fixture attempts to publish `PendingIoPageFinalAudit`
+beside the trace counters whenever a trace was allocated or a page was
+requested. The little-endian KNPA v1 record is 11,296 bytes including a
+32-byte header with the format, capacity and two final counts. The port
+wire format stays the same. The [optional controller check](COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload)
+requires a fresh registry value and saves the raw bytes. On replay the
+[verifier](../tools/pending_page_audit.py) derives the expected sequence
+from the six validated streams and the peer epoch. It checks every slot,
+the unused tail and the counts against the original 48-byte ledger.
+Matching headers cannot establish event payload integrity on their own.
+The original pinned streams remain necessary.
+
 ### ReadyThread stacks for pending reads
 
 The [stack comparison](../tools/scheduler_read_stacks.py) starts with

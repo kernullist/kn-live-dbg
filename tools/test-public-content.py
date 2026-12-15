@@ -1146,6 +1146,27 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
+    def test_pending_page_audit_evidence(self):
+        for raw in (b"KNPA", b"KNPA\x01", b"KNPA"+bytes.fromhex("01000000202c000080000000")+bytes(11280)):
+            with self.subTest(size=len(raw)):
+                self.assertIn("private-pending-io-trace", {r["rule"] for r in AUDIT.inspect("renamed.dat", raw)})
+        fields = ("trace_page_audit_hex", "trace_page_peer_epoch", "trace_page_audit",
+                  "trace_page_audit_verified", "trace_page_entries", "trace_page_header_sha256",
+                  "trace_page_recorded", "trace_page_dropped", "trace_page_replies_matched",
+                  "trace_page_rejections_matched")
+        schemas = ("kn.pending_read_run.v2", "kn.pending_read_control.v2",
+                   "kn.pending_read_cost_plan.v2", "kn.pending_read_cost_order.v2",
+                   "kn.pending_read_cost_report.v2", "kn.pending_read_cost_receipt.v2",
+                   "kn.scheduler_wait_overlap.v33", "kn.scheduler_wait_receipt.v33")
+        fragments = [json.dumps(dict(schema=value))[:-1] for value in schemas]
+        fragments.extend(json.dumps({key: None})[1:-1] for key in fields)
+        for fragment in fragments:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(fragment=fragment, codec=codec):
+                    rules = {r["rule"] for r in AUDIT.inspect("partial.dat", fragment.encode(codec))}
+                    self.assertIn("private-evidence-bundle", rules)
+        self.assertEqual(AUDIT.inspect("guide.md", b"KNPA records in kn.pending_read_run.v2."), [])
+
     def test_pipe_read_control_evidence(self):
         for path in ("local.KNPIPECONTROL", "local.knpipecontrol.pending-1"):
             self.assertEqual(AUDIT.path_rule(path), "private-container-or-capture")

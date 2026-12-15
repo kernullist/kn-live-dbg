@@ -597,7 +597,8 @@ def main():
                 if args.read_clock:
                     report["schema"] = "kn.scheduler_wait_overlap.v27"
                 if args.read_run:
-                    report.update(schema="kn.scheduler_wait_overlap.v28", pending_read_final=final)
+                    final_version = 33 if "trace_page_audit" in final else 28
+                    report.update(schema=f"kn.scheduler_wait_overlap.v{final_version}", pending_read_final=final)
                     partial |= final["status"] == "partial"
         report["status"] = "partial" if partial else "evaluated"
         check(file_hash(trace) == etl_pin and safe_outputs(), "ETL or output path changed")
@@ -678,8 +679,13 @@ def main():
                     receipt.update(schema="kn.scheduler_wait_receipt.v27",
                                    trace_read_clock_matched=observations["offset_ticks"] is not None)
                 if args.read_run:
-                    receipt.update(schema="kn.scheduler_wait_receipt.v28",
+                    receipt.update(schema=f"kn.scheduler_wait_receipt.v{final_version}",
                                    trace_run_ledger_verified=final["status"] == "evaluated")
+                    if "trace_page_audit" in final:
+                        pages = final["trace_page_audit"]
+                        receipt.update(trace_page_audit_verified=pages["status"] == "evaluated",
+                                       trace_page_replies_matched=pages["trace_page_replies_matched"],
+                                       trace_page_rejections_matched=pages["trace_page_rejections_matched"])
             if expected:
                 receipt["matched"] = expected == pin
                 partial |= not receipt["matched"]
