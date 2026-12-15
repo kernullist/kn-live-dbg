@@ -5,14 +5,14 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 // Keep the work inside each named method for an external sampler. This
-// workload only enables its own private CLR provider, never a CPU profiler.
+// workload enables CLR events and window markers in its own process.
 internal static class TimedArithmetic
 {
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static long Calculate(string name, int serial)
+    internal static long Calculate(string name, int serial, ArithmeticMarkers windows)
     {
         const int iterations = 1_000_000;
         var x = Expression.Parameter(typeof(long), "x");
@@ -43,6 +43,7 @@ internal static class TimedArithmetic
             stop = Stopwatch.GetTimestamp();
         } while (stop - start < Stopwatch.Frequency / 4);
         if (GetCurrentThreadId() != tid) return -1;
+        windows.Write(serial, tid, start, stop, calls, result);
         Console.WriteLine(FormattableString.Invariant(
             $"window {serial} {Environment.ProcessId} {tid} {start} {stop} {Stopwatch.Frequency} {calls} {result}"));
         GC.KeepAlive(method);

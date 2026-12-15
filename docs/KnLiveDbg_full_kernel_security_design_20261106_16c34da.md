@@ -1055,6 +1055,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [CPU 표본 두 건의 CLR 수명 비교](TRACE_IMPORT.md#compare-two-cpu-samples-across-clr-lifetimes)는 한 ETL의 표본 순번 두 개를 지정한다. 같은 프로세스 세대에서 두 주소가 모두 두 메서드 범위의 교집합에 있고, 기록 순서와 QPC 양쪽에서 해제가 다음 적재보다 앞서야 범위 재사용으로 판정한다. [시험 결과](VALIDATION.md#comparing-two-sampled-clr-lifetimes)에는 원본에서 관측한 사실과 통제 입력의 판정을 구분해 기록했다. 실행한 코드 버전과 실제 명령은 미검증이다.
 
+[자체 계산 구간과 CPU 표본을 한 원본에서 대조하는 절차](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)에서는 실행별 식별자, 계산 결과, 스레드와 QPC 구간을 ETW 표식에 담는다. 같은 ETL의 메서드 이름과 JIT 시작·적재·해제 기록, 프로세스와 스레드 수명, CPU 표본과 전환 기록을 대조한다. 동일 시작 주소에서 재사용한 범위를 찾으면 Windows 판독 결과와 네이티브 페이지를 비교한다. [검증](VALIDATION.md#arithmetic-windows-and-cpu-sample-selection)에서 실제 계산 구간과 실제 CPU 표본은 별도 원본으로 관측했다. 수집 프로필은 확인했으며 한 원본에서의 실측이 남아 있다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

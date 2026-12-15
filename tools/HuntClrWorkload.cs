@@ -105,7 +105,7 @@ internal static class HuntClrWorkload
         if (args.Length != 3 || !Guid.TryParseExact(args[1], "N", out session) ||
             (args[2] != "jit" && args[2] != "no-provider" && args[2] != "reuse"
 #if NET10_0_OR_GREATER
-                && args[2] != "sample-reuse"
+                && (args[2] != "sample-reuse" || session == Guid.Empty)
 #endif
             )) return 2;
         string path = Path.GetFullPath(args[0]);
@@ -121,7 +121,15 @@ internal static class HuntClrWorkload
                 if (args[2] != "no-provider") Check(EnableTraceEx2(handle, ref clr, 1, 5, 0x10, 0, 5000, IntPtr.Zero));
                 if (args[2] == "reuse") return Reuse(prefix, Calculate);
 #if NET10_0_OR_GREATER
-                if (args[2] == "sample-reuse") return Reuse(prefix, TimedArithmetic.Calculate);
+                if (args[2] == "sample-reuse")
+                {
+                    using (var windows = new ArithmeticMarkers(session))
+                    {
+                        var markers = ArithmeticMarkers.Provider;
+                        Check(EnableTraceEx2(handle, ref markers, 1, 4, 0, 0, 5000, IntPtr.Zero));
+                        return Reuse(prefix, (name, serial) => TimedArithmetic.Calculate(name, serial, windows));
+                    }
+                }
 #endif
                 Console.WriteLine("ready");
                 long sum = 0;

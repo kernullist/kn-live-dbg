@@ -1043,6 +1043,78 @@ with `after=null` and `limit=2`. Inspect `source_status` on a missing
 sample to distinguish a partial recording from a completed read.
 Keep these records and their excerpts private.
 
+### Find CPU samples around arithmetic address reuse
+
+The [Windows checker](../tools/check-etl-clr-windows.py) selects sample
+ordinals for the .NET 10 arithmetic workload. It reads **one ETL**.
+Each of six completed calculations writes a marker containing the run ID,
+sequence number, PID, TID, QPC window, frequency, call count and result.
+The checker matches those fields to the event header and the named CLR
+JIT start, load and unload records. The finalizer can emit the unload
+from another thread.
+
+Build the workload in a private directory and inspect the
+[WPR profile](../tools/ClrHistoryWorkload/ClrReuse.wprp) from the
+repository root. Set `$work` to a fresh local directory. The inspection
+commands do not start recording.
+
+```powershell
+dotnet publish tools/ClrHistoryWorkload/ClrHistoryWorkload.csproj -c Release --artifacts-path "$work\obj" -o "$work\workload"
+$wprProfile = (Resolve-Path -LiteralPath tools/ClrHistoryWorkload/ClrReuse.wprp).Path
+wpr.exe -profiles $wprProfile
+wpr.exe -profiledetails "$wprProfile!ClrReuse" -filemode
+```
+
+For a CPU comparison, use an approved, isolated profiling host.
+The profile records system-wide process, thread, context switch and
+sampled profile events, CLR JIT events and the arithmetic markers.
+Use the host's WPR workflow to start `ClrReuse` in file mode before
+launching the workload. Keep the recording brief. Stop it after the
+workload exits and save the merged ETL separately. Leave other
+recordings alone. The private workload can also run without WPR.
+
+```powershell
+$run = [guid]::NewGuid().ToString('N')
+$private = Join-Path $work "$run.etl"
+& "$work\workload\ClrHistoryWorkload.exe" $private $run sample-reuse
+```
+
+Retain the run ID separately. Check the exit code, six window lines
+and the final loss counters. Keep both recordings and all excerpts
+private. The private file contains CLR and window records. It has no
+kernel CPU samples. Use it as a partial control or set `$source` to
+the merged ETL for a CPU comparison. Set `$exe` to the approved CLI.
+Retain the source and executable hashes when acquiring the inputs.
+
+```powershell
+$source = $private
+$pin = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$binary = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+python -I -B tools/check-etl-clr-windows.py --exe $exe --exe-sha256 $binary --etl $source --sha256 $pin --run-id $run
+```
+
+Use 64-bit Python 3.11 or later on Windows. The checker holds the input
+files while the CLI and Windows `tracerpt -rts` reopen them. Allow
+temporary disk space for the XML export. Inputs are limited to 512 MiB
+and two million records. The export has a 240-second deadline. XML over
+4 GiB is rejected after export.
+
+| Exit | How to interpret the result |
+| --- | --- |
+| 0 | Every repeated start in the six named lifetimes had a matched sample pair. At least one reuse was required. |
+| 1 | The report is partial. Inspect `gaps`, `withheld_profile_samples` and the individual windows and pairs. Missing markers, losses, clock conflicts and missing CPU evidence can all leave gaps. |
+| 2 | No usable comparison. Check file pins, reader results and contradictions between the records. |
+
+For each repeated start the checker takes the last scheduled candidate
+from the earlier window and the first from the later one within the
+common address range. It calls [`--clr-pair`](#compare-two-cpu-samples-across-clr-lifetimes)
+and checks the page hash, offline query, three switches per sample and
+the method endpoints. A gap for that selection remains visible even if
+some other pair might work. Use the reported ordinals to reproduce the
+page. A match cannot establish producer authenticity, continuous mapping,
+or the exact bytes at either sample.
+[Validation scope](VALIDATION.md#arithmetic-windows-and-cpu-sample-selection)
+
 ### Match a sample to a recorded process generation
 
 Add `--process-evidence` to `--etl-profile` to get a `kn.etl_profile.v4`

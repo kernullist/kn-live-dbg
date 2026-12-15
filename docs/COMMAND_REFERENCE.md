@@ -8393,6 +8393,12 @@ two rows and a `clr_sample_pair` comparison. Missing ordinals return
 `reported_clr_sample_pair` even under `/limit 1`. Repeat both ordinals
 when checking the page. A reused range leaves runtime bytes unverified.
 
+For the owned .NET 10 workload, use the
+[arithmetic window checker](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)
+to select ordinals from one ETL and compare the native page with
+Windows XML records. A private run without kernel samples reports
+the six calculation windows and exits 1 with CPU evidence missing.
+
 In a working directory containing `capture.etl`, choose a fresh output name.
 The native file redirection below preserves the report's UTF-8 bytes on
 Windows PowerShell and PowerShell 7.

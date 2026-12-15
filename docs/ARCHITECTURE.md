@@ -5904,6 +5904,24 @@ omitted samples, cited transitions and conflict records. It recomputes
 the comparison before returning either row. Only replay against the
 pinned ETL can check records omitted from the saved page.
 
+The [arithmetic window checker](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)
+uses a run-specific name and a fixed 72-byte ETW payload. It requires
+six ordered JIT, load, computation, marker and unload sequences in one
+ETL. The marker PID and TID must agree with its header, JIT start and load.
+The unload must agree on process, method identity and range. One explicit
+process lifetime and one thread lifetime must enclose the respective
+events before CPU candidates can be selected.
+
+The Windows XML reader indexes the switches by CPU and then by the
+named TID. For each reused start it checks both sampled addresses in
+the common range and compares the previous departure, arrival and
+next departure against the native page. Native replay checks the
+page bytes and the offline query checks both rows. The readers share
+Windows ETW file traversal. The result preserves the original source
+hash, reader identities, selected ordinals, per-window counts and gaps.
+The workload starts only an in-process session. A separate approved
+recording is required for CPU evidence.
+
 The [saved sample reader](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)
 checks each cited process start/end pair against both thread endpoints,
 the sample and the source counters. CLR and image checks use the same

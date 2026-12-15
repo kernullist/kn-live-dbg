@@ -5250,6 +5250,52 @@ These checks cover consistency within a saved page and reproduction
 from a pinned ETL. They do not authenticate the original collector,
 identify an OS address space or show which bytes ran at the sample tick.
 
+## Arithmetic windows and CPU sample selection
+
+On 2026-12-16 KST the [Windows test](../tools/test-etl-clr-windows.py)
+used the x64 Release CLI from `9d1d90d` and the .NET 10
+[workload](../tools/ClrHistoryWorkload/TimedArithmetic.cs).
+The [collection and replay guide](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)
+describes the two sources used separately in these tests.
+
+| Source | Observed | Limit |
+| --- | --- | --- |
+| Three private ETLs | 659, 501 and 665 events. All 18 arithmetic windows matched the emitted timing lines and the named JIT starts, loads and unloads. Each run reused four method starts. | No kernel CPU samples or context switches. All 12 comparisons stayed partial. |
+| [Scheduling ETL](#context-switch-trace-comparison) | Windows XML and the native reader agreed on 877,318 events, 18,556 samples, 168,474 switches, 4,801 thread and 358 process records. | No arithmetic markers. The checker withheld automatic selection. |
+| In-memory controls | Six named windows with one common method range gave five comparisons. A tie between the first load and switch-in left four matches and one gap. | Constructed events and native response fields. |
+
+For three pairs in the scheduling ETL (3,295/3,532, 4,749/4,905 and
+3,295/3,509), the test requested the native page, checked its hash
+against exact replay, and queried the saved bytes offline. Windows XML
+agreed on each sample, its thread boundaries, the process lifetime and
+the three switches used to check CPU movement. The two readers share
+Windows ETW file traversal.
+
+Review exposed three ways to accept contradictory evidence. Changing
+the load phase could pass, as could moving the process end by one tick.
+A tie between load and switch-in also counted as a match. The checker
+now derives the phase and checks both process endpoints. Equal clocks
+leave the affected pair unqualified. Separate controls covered loss,
+range ends, time boundaries and changes of process or thread.
+The private run rejected nine individual marker edits, changed hashes,
+output aliasing and an existing destination. A private trace missing
+its final byte returned partial. A 128-byte prefix gave no report.
+The publication checks now recognize window lines, method names and
+marker hex in UTF-8 and both UTF-16 byte orders without a BOM.
+
+WPR listed the profile and displayed its providers and keywords.
+This account lacked the system profiling privilege. No system recording
+was started. An actual CPU sample pair across address reuse in **one**
+ETL, capture authentication and exact sample-time bytes remain unverified.
+
+To reproduce, prepare `$work` as in the collection guide. Use the
+scheduling fixture for `$trace`, its SHA-256 for `$pin`, and the
+approved CLI for `$exe`.
+
+```powershell
+python -I -B tools/test-etl-clr-windows.py --exe $exe --workload "$work\workload\ClrHistoryWorkload.exe" --etl $trace --sha256 $pin
+```
+
 ## Comparing two sampled CLR lifetimes
 
 On 2026-12-16 KST the x64 Release CLI (SHA-256 prefix `3fb68abab6d4`)
@@ -5308,7 +5354,8 @@ The CLI passed 581 console checks and 3,111 command checks.
 
 Use the [history test setup](#clr-lifetimes-at-a-sampled-address) and
 set `$baseline` to the v11 CLI built from `d4b4bd5`. The .NET 10
-workload option `sample-reuse` enables only the in-process CLR provider.
+workload option `sample-reuse` now enables the in-process CLR provider
+and [arithmetic markers](#arithmetic-windows-and-cpu-sample-selection).
 Keep the ETL, timing output and any pair pages private.
 
 ```powershell

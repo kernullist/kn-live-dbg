@@ -220,7 +220,9 @@ LOADER_WINDOW_FIELDS = (frozenset(("capture_start_qpc", "capture_end_qpc")), fro
                         frozenset(("original_query_pointer", "overlap_bytes")), frozenset(("continuous_committed_image_contradicted",)),
                         frozenset(("continuous_reservation_contradicted",)), frozenset(("whole_range_free_in_one_query",)),
                         frozenset(("mapping_queries", "capture_end_qpc")), frozenset(("query_address", "region_bytes")))
-TRACE_QUERY_SCHEMAS = (*LOADER_SCHEMAS, *ACTIVITY_WAITS_SCHEMAS, "kn.etl_switches.v5", "kn.etl_switches.v4", DISK_IO_SCHEMA, *FAULT_QUERY_SCHEMAS, "kn.execution_trace_query.v2", "kn.v8_profile_query.v1", "kn.etl_page_replay.v1", "kn.etl_page_replay.v2", "kn.etl_capture_statement.v1", *ETL_ROTATION_SCHEMAS, *HANDOFF_SCHEMAS)
+TRACE_QUERY_SCHEMAS = (*LOADER_SCHEMAS, *ACTIVITY_WAITS_SCHEMAS, "kn.etl_switches.v5", "kn.etl_switches.v4", DISK_IO_SCHEMA, *FAULT_QUERY_SCHEMAS, "kn.execution_trace_query.v2", "kn.v8_profile_query.v1", "kn.etl_page_replay.v1", "kn.etl_page_replay.v2", "kn.etl_capture_statement.v1", "kn.etl_clr_windows.v1", *ETL_ROTATION_SCHEMAS, *HANDOFF_SCHEMAS)
+CLR_WINDOW_DATA = re.compile(r"(?im)(?:\bwindow[ \t]+[1-6](?:[ \t]+[0-9]{1,20}){7}\b|"
+                             r"\bKnArithmetic_[0-9a-f]{32}_[1-6]\b|4b415731[0-9a-f]{136})")
 V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-platform,|"
                            r"tick,0x[0-9a-fA-F]+,\d+,[01],0x|code-creation,[A-Za-z]+,-?\d+,\d+,0x|"
                            r"code-(?:move|delete|source-info|disassemble),0x[0-9a-fA-F]+(?:,|$))")
@@ -1510,6 +1512,9 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"clr_sample_pair"', '"reported_clr_sample_pair"', '"first_sample_ordinal"', '"second_sample_ordinal"',
                     '"same_method_id"', '"same_start"', '"same_thread_bracket"', '"same_scheduled_cpu"',
                     '"ticks_between_samples"', '"ticks_unload_to_load"', '"adjacent_at_start"',
+                    '"arithmetic_windows"', '"sampled_reuse_pairs"', '"window_marker_record"', '"thread_samples_in_window"',
+                    '"observed_reused_starts"', '"checked_reused_starts"', '"withheld_profile_samples"', '"pair_page_sha256"',
+                    '"first_load_phase"', '"second_load_phase"', '"first_migration"', '"second_migration"',
                     '"previous_load_record"', '"previous_unload_record"', '"previous_same_method_id"', '"previous_covers_ip"',
                     '"next_load_record"', '"next_unload_record"', '"next_same_method_id"', '"next_covers_ip"',
                     '"reported_process_relation"', '"reported_process_generation"', '"reported_mapping_relation"',
@@ -1673,6 +1678,9 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("clr_sample_pair",), ("reported_clr_sample_pair",), ("first_sample_ordinal",), ("second_sample_ordinal",),
     ("same_method_id",), ("same_start",), ("same_thread_bracket",), ("same_scheduled_cpu",),
     ("ticks_between_samples",), ("ticks_unload_to_load",), ("adjacent_at_start",),
+    ("arithmetic_windows",), ("sampled_reuse_pairs",), ("window_marker_record",), ("thread_samples_in_window",),
+    ("observed_reused_starts",), ("checked_reused_starts",), ("withheld_profile_samples",), ("pair_page_sha256",),
+    ("first_load_phase",), ("second_load_phase",), ("first_migration",), ("second_migration",),
     ("previous_load_record",), ("previous_unload_record",), ("previous_same_method_id",), ("previous_covers_ip",),
     ("next_load_record",), ("next_unload_record",), ("next_same_method_id",), ("next_covers_ip",),
     ("reported_process_relation",), ("reported_process_generation",), ("reported_mapping_relation",),
@@ -1943,7 +1951,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         for encoding, lane, bom in (("utf-16-le", 1, b"\xff\xfe"), ("utf-16-be", 0, b"\xfe\xff")):
             prefix = data[lane:128:2]
             if (len(prefix) >= 8 and prefix.count(0) * 4 >= len(prefix) * 3 and
-                    any(tag.encode(encoding) in data for tag in (EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
+                    any(tag.encode(encoding) in data for tag in ("window ", "window\t", "KnArithmetic_", "415731",
+                                                                  EVENT_XML_NAMESPACE, *CRASH_SCHEMAS, *PENDING_TRACE_MARKERS, "kn.etl_profile.v", "kn.etl_switches.v",
                                                                   "kn.wait_", "ey", "ew", "Files Processed:", *IO_TIMING_MARKERS, *STORE_REPORT_MARKERS, *STORE_RETENTION_MARKERS, *DISCLOSURE_MARKERS, *ETL_COMPARISON_MARKERS, *ETL_ROW_MARKERS, *DUMP_EVIDENCE_MARKERS, *WAIT_PLAN_MARKERS, *RETAINED_MARKERS, '"target_created"', '"begin_qpc"',
                                                                  "KNDBG_GAME_MANIFEST", "game_reported_registry_slot_v1", "v8-version,", "code-creation,", "tick,0x", "code-move,", "code-delete,", "code-source-info,", "code-disassemble,", "Provider", "Data", "ReportId", "AttachedFiles", "StorePath", "param1", "param2", "param3", '"system_time_utc"', '"requested_record_id"', '"virtual"', '"captured_sha256"', '"type_guid"',
                                                                   '"notify_type"', '"matches_stop_status"', '"physical_address_mask"'))):
@@ -1988,6 +1997,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             add("private-evidence-bundle")
         if (not binary or view is not data) and V8_RAW_RECORD.search(text):
             add("private-v8-profile")
+        if (not binary or view is not data) and ("window" in text or "KnArithmetic_" in text or "415731" in text):
+            if CLR_WINDOW_DATA.search(text):
+                add("private-evidence-bundle")
         if (not binary or view is not data) and ("ey" in text or "ew" in text):
             offset = capture_jws_offset(text)
             if offset is not None:

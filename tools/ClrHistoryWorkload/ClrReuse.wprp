@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="KnLiveDbg">
+  <Profiles>
+    <SystemCollector Id="Kernel" Name="KnLiveDbg scheduler and CPU samples">
+      <BufferSize Value="256" /><Buffers Value="128" />
+    </SystemCollector>
+    <EventCollector Id="Application" Name="KnLiveDbg CLR and arithmetic windows">
+      <BufferSize Value="128" /><Buffers Value="64" />
+    </EventCollector>
+    <SystemProvider Id="CpuEvents">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="CSwitch" />
+        <Keyword Value="SampledProfile" />
+      </Keywords>
+    </SystemProvider>
+    <EventProvider Id="ClrJit" Name="e13c0d23-ccbc-4e12-931b-d9cc2eee27e4" Level="5">
+      <Keywords><Keyword Value="0x10" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="Arithmetic" Name="53d248c5-3208-41d6-8a54-337d4d361f52" Level="4" />
+    <Profile Id="ClrReuse.Verbose.File" Name="ClrReuse" Description="CPU samples across named CLR arithmetic method lifetimes" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="Kernel"><SystemProviderId Value="CpuEvents" /></SystemCollectorId>
+        <EventCollectorId Value="Application">
+          <EventProviders>
+            <EventProviderId Value="ClrJit" />
+            <EventProviderId Value="Arithmetic" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
