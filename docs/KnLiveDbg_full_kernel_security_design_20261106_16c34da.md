@@ -1061,6 +1061,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [같은 실행의 ETW와 EventPipe를 대조하는 경로](TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw)에서는 부모가 별도 JIT 기록에서 읽을 범위를 얻고 자식의 대기 구간에 코드를 읽는다. 자식은 계산 직전·직후의 해시와 매핑을 자체 ETL에 기록한다. 감독자가 확인한 수명, ETL 해시, 연속 기록과 메서드별 보조 기록을 서명에 연결한다. [검증](VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe)에서는 두 관측이 다르면 모든 표본의 오프셋을 보류했다. 같은 호스트의 두 프로세스에서 읽은 값이 일치해도 EventPipe 스레드 표본은 X2의 CPU 표본으로 인정하지 않는다.
 
+[서명된 실행과 병합 ETL 대조](TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)에서는 자체 ETL과 별도 해시로 고정한 병합 ETL의 여섯 계산, 코드 읽기 12회, CLR 기록 18건을 비교한다. 표식에 들어 있는 QPC와 실행 주체, 코드 해시와 영역, CLR 속성이 일치해야 한다. 세션별 헤더 시각은 [서명된 전환 구간과 순서](ARCHITECTURE.md#matching-two-arithmetic-recordings)로 검증한다. 감독자의 핸들 확인 시점과 종료 전후의 수명 경계를 만족할 때만 같은 메서드 세대에 속한 CPU 표본과 EventPipe 표본의 순번·시각·오프셋을 따로 남긴다. 서명은 추가 ETL에 적용되지 않는다. [두 세션의 실측](VALIDATION.md#arithmetic-replay-with-a-separate-etl)은 시각과 내용의 대조까지 확인했다. 같은 실행에서 커널 CPU 표본을 수집하고 표본 순간의 바이트를 독립적으로 검증하는 일은 남아 있다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

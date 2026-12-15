@@ -2915,6 +2915,53 @@ returns `unavailable`. Both partial and unavailable reports exit 1.
 See the [cross-check rules](ARCHITECTURE.md#arithmetic-observations-in-two-processes)
 and [measured results](VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe).
 
+### Compare a signed arithmetic run with a merged ETL
+
+For this comparison use the [ClrReuse recording procedure](#find-cpu-samples-around-arithmetic-address-reuse)
+on an approved, isolated host. Start the profile before the
+[signed arithmetic capture](#cross-check-arithmetic-thread-samples-with-etw).
+Use the signed workload for the six calculations. Stop your recording
+after that workload exits. Keep the system-wide ETL private and separate
+from the four signed inputs. An unrelated run cannot supply missing CPU
+samples.
+
+Set `$merged` to the separately saved ETL and `$mergedPin` to its
+independently retained SHA-256. Use the original `$run`, `$out`, policy
+and reader from the signed example. The supervisor signs the original
+capture. Its signature does not cover the additional ETL.
+
+```powershell
+$profileLine = & $supervisorPython -B tools/managed-samples.py replay @policy @reader `
+    --trace "$out\capture.nettrace" --sha256 $run.nettrace_sha256 `
+    --receipt "$out\controller.knmanaged" --receipt-sha256 $run.managed_receipt_sha256 `
+    --arithmetic "$out\arithmetic.knmanaged" --arithmetic-sha256 $run.arithmetic_archive_sha256 `
+    --etl "$out\arithmetic.etl" --etl-sha256 $run.arithmetic_etl.etl_sha256 `
+    --merged-etl $merged --merged-etl-sha256 $mergedPin
+$profileExit = $LASTEXITCODE
+$comparison = $profileLine | ConvertFrom-Json
+if ($comparison.schema -ne 'kn.managed_sample_replay.v8' -or $comparison.status -notin 'matched','partial' -or
+    $profileExit -ne [int]($comparison.status -eq 'partial')) { throw 'Profile comparison unavailable' }
+$comparison | Select-Object managed_status, status
+$comparison.merged_profile | Select-Object matching_arithmetic_events, profile_clock_checked,
+    shifted_event_timestamps, max_event_delta_qpc, signed_reused_starts, gaps
+$comparison.merged_profile.matched_profile_pairs
+```
+
+`managed_status` retains the v7 thread result. `merged_etl` describes the
+additional file on its own. Use `merged_profile` for the comparison between
+files. Count its pairs against `signed_reused_starts`. Each side lists
+separate EventPipe and CPU sample ordinals, ticks and method offsets.
+The two samples need only fall in the same generation and calculation.
+
+A match requires a managed match, at least one repeated start, every
+repeat covered by both sample sources, a changed code digest and no
+gaps. A partial comparison can retain individual pairs. Missing kernel
+lifetimes or source loss withhold the entire comparison. A wrong hash,
+unrelated run or contradictory observation returns `unavailable`.
+Only a match exits 0. Keep the [clock and lifetime rules](ARCHITECTURE.md#matching-two-arithmetic-recordings)
+and [validation limits](VALIDATION.md#arithmetic-replay-with-a-separate-etl)
+with the result.
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

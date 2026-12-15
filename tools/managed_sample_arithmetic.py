@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import uuid
 
 from managed_sample_trace import MAX_TRACE, positive, verify_controller, verify_supervision
+from managed_sample_profile import check_transition, compare_profile
 from managed_sample_unload import UnloadRecording, summarize, verify_lifetimes
 from owned_module_benchmark import check, sha
 
@@ -15,9 +16,9 @@ MAX_BUNDLE = 4 + 12 * (4 + MAX_TRACE)
 MAX_ETL = 8 << 20
 
 
-def read_private(path, pin, exe, binary):
+def read_etl(path, pin, exe, binary):
     """Use the same pinned Windows and native readers as the standalone checker."""
-    def read(run_id, expected):
+    def read(run_id, expected=pin):
         check(expected == pin, "different arithmetic ETL")
         args = SimpleNamespace(etl=str(path), sha256=pin, exe=exe, exe_sha256=binary,
                                run_id=run_id, require_code=True)
@@ -29,24 +30,19 @@ def read_private(path, pin, exe, binary):
 def check_declaration(main, generation, life, issues):
     i = generation["index"]
     body, w = generation["method"], life.window
-    jit, load, unload = life.jit, life.load, life.unload
-    started, ready, run, done, retiring, released = main.checkpoints[6*i:6*i+6]
+    load, unload = life.load, life.unload
     check((w.serial, w.pid, w.tid) == (i+1, main.pid, body["tid"]) and
           (load.method, load.module, load.instance, load.token, load.start, load.size, load.flags, load.rejit or 0) ==
           (body["method_id"], body["module_id"], body["instance"], body["token"], body["start_address"],
            body["size"], generation["flags"], body["rejit_id"]), "different arithmetic method")
-    starts = [jit.tick, generation["jit"]["tick"], generation["auxiliary_jit"]["tick"]]
-    loads = [load.tick, generation["load"]["tick"], generation["auxiliary_load"]["tick"]]
-    check(started[3] < min(starts) and max(starts) < min(loads) and max(loads) < ready[2] and
-          run[3] < w.begin and w.tick < done[2] and retiring[3] < unload.tick < released[2],
-          "ETW event outside EventPipe transition")
+    bounds = check_transition(main.checkpoints, generation, life)
     for key in ("unload", "auxiliary_unload"):
         retired = generation[key]
         if retired:
             check(retired["tid"] == unload.tid, "different unload thread")
         else:
             issues.add("missing_method_unload")
-    return run[3], done[2]
+    return bounds
 
 
 def cross_check(events, report, main, generations, issues):
@@ -116,7 +112,7 @@ def thread_pairs(result, report):
     return pairs
 
 
-def analyze_arithmetic(raw, control, archive, challenge, reader):
+def analyze_arithmetic(raw, control, archive, challenge, reader, profile=None):
     check(type(control) is dict and control.get("nettrace_sha256") == sha(raw), "wrong arithmetic recording")
     seed = f'{challenge}{positive(control["challenge"]):016x}'.encode("ascii")
     run_id = uuid.UUID(bytes_le=bytes.fromhex(sha(seed)[:32])).hex
@@ -135,4 +131,11 @@ def analyze_arithmetic(raw, control, archive, challenge, reader):
     result.update(arithmetic_etl=report, matching_observer_reads=agreements, thread_reuse_pairs=thread_pairs(result, report),
                   sequence_point_ticks=main.points,
                   sample_time_bytes_verified=False, execution_independently_verified=False)
+    if profile is not None:
+        read_profile, ready = profile
+        merged, other = read_profile(run_id)
+        comparison = compare_profile(dict(control, supervisor_ready_qpc=ready), result, events, merged, other,
+                                     main.checkpoints)
+        result.update(managed_status=result["status"], merged_etl=other, merged_profile=comparison,
+                      status=comparison["status"])
     return result

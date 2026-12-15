@@ -157,7 +157,7 @@ def controls():
     print("Controlled timing, range, process, thread and replay comparisons passed")
 
 
-def code_controls():
+def controlled_code():
     """Make space for a before and after marker without moving the six selected samples."""
     events, source = controlled()
     assert aw.analyze(events, source, page, require_code=True)["gaps"] == {"missing_code_reads": 12}
@@ -181,6 +181,11 @@ def code_controls():
             witness["after_record"] += 1
         return doc, value
 
+    return events, source, native
+
+
+def code_controls():
+    events, source, native = controlled_code()
     answer = aw.analyze(events, source, native)
     assert not answer["gaps"] and answer["bracketed_reuse_pairs"] == answer["code_changed_reused_starts"] == 5
     assert all(row["samples_between_reads"] and row["reuse_mappings_equal"] for row in answer["sampled_reuse_pairs"])

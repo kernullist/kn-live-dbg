@@ -3263,6 +3263,39 @@ stack references are rejected. Both processes rely on the same host and
 runtime. The comparison cannot establish exact sample-time code or
 independent CPU execution.
 
+### Matching two arithmetic recordings
+
+[Optional v8 replay](TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)
+keeps the v7 capture and its signature domain. The reader holds a separate
+ETL of up to 512 MiB with a distinct SHA-256. Both files pass through the
+same native reader and Windows XML decoder. The [comparison](../tools/managed_sample_profile.py)
+uses the run derived from the supervisor and collector challenges.
+
+Each of six generations contributes a JIT start, load, unload, calculation
+and two code observations. The comparison keys these events by generation
+and role. Actor IDs, marker fields including embedded QPC values, code
+digests, mapping fields and decoded CLR properties must agree. File
+ordinals belong to their respective ETLs. Session headers can timestamp
+the same event differently. Replay reports how many differ and the
+largest absolute difference in QPC ticks.
+
+Both ETLs must use the signed frequency. Within a generation every JIT
+start across the ETLs and EventPipe sessions precedes every load in the
+signed preparation interval. Each ETL orders the reads around the same
+calculation. Both final code markers precede the signed completion
+checkpoint. Unloads fall inside the signed retirement interval. The
+reader checks ordering directly without estimating a clock offset.
+
+The merged ETL must place the process and thread starts after launch and
+before the supervisor observed both live handles. The thread and process
+must end in that order after recording stopped and before the collector
+observed exit. Another boundary for either ID inside this interval makes
+the association ambiguous. The [CPU window check](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)
+also checks the scheduler and native page replay. The comparison preserves
+both sets of sample locations even when the offsets differ. The merged
+producer remains unauthenticated. A match leaves execution, runtime
+integrity and sample-time bytes unverified.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

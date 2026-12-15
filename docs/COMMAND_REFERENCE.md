@@ -8363,6 +8363,14 @@ with their respective SHA-256 values. Check `matching_observer_reads`,
 `thread_reuse_pairs` and the nested `arithmetic_etl` report separately.
 A matched managed run remains a thread sample comparison.
 
+To [compare a separate CPU recording](TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl),
+add both `--merged-etl` and `--merged-etl-sha256` to that arithmetic
+replay. Retain the private `--etl` and its pin. The v8 report keeps the
+signed thread result in `managed_status`. Check the overall `status`,
+`merged_profile.gaps` and the pairs relative to `signed_reused_starts`.
+The additional ETL has its own pin and remains unsigned. A partial or
+unavailable result exits 1. Omitting both additional options keeps v7.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

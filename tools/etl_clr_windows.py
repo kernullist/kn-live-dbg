@@ -51,6 +51,7 @@ class Method:
     size: int = 0
     flags: int = 0
     rejit: int | None = None
+    properties: tuple = ()
 
     def identity(self):
         return self.pid, self.method, self.module, self.instance, self.token
@@ -175,8 +176,11 @@ class Events:
         if ident != 145:
             details = [int(data[k], 0) for k in ("MethodStartAddress", "MethodSize", "MethodFlags")]
             details.append(int(data["ReJITID"], 0) if version == 2 else None)
+        # Keep the named CLR payload for comparisons between two ETL files. In
+        # particular, identity and extent alone omit the signature and IL size.
         m = Method(self.records, clock(system), *actor(system), ident, int(data["MethodID"], 0),
-                   int(data["ModuleID"], 0), int(data["ClrInstanceID"], 0), int(data["MethodToken"], 0), *details)
+                   int(data["ModuleID"], 0), int(data["ClrInstanceID"], 0), int(data["MethodToken"], 0),
+                   *details, properties=(version, tuple(sorted(data.items()))))
         group = self.methods[int(suffix)]
         check(len(group) < 3, "duplicate named method declaration")
         group.append(m)

@@ -5577,6 +5577,57 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Arithmetic replay with a separate ETL
+
+On 2026-12-16 KST the [profile tests](../tools/test-managed-profile.py)
+used the [signed arithmetic setup](#signed-arithmetic-observations-in-etw-and-eventpipe)
+on Windows x64. The test also used the x64 KernelTraceControl DLL from
+TraceEvent 3.2.6. Set `$mergeDll` and `$mergePin` to the approved local
+library and SHA-256. Only the test needs this library. The
+[replay command](TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)
+consumes an existing file.
+
+```powershell
+& $supervisorPython -B tools/test-managed-profile.py --collector $exe --exe $native `
+    --merge-dll $mergeDll --merge-dll-sha256 $mergePin
+```
+
+- Three signed runs each had four repeated starts. Saving a second
+  copy with Windows `CreateMergedTraceFile` changed the file hash and
+  all 18 calculation record ordinals. The 108 named observations agreed.
+  Replaying each pair twice produced the same result. The thread result
+  matched in all three cases. All three comparisons stayed partial with
+  zero kernel CPU samples and no kernel lifetime records.
+- A separate temporary test build started two private, in-process ETW
+  sessions in the same child. It enabled the same two providers on both
+  and saved the second stream separately. Across three supervised runs
+  the headers differed in 35, 36 and 36 of the 36 observations. Maximum
+  absolute differences were 2,218, 37 and 25 QPC ticks respectively.
+  All embedded times and payloads agreed and the signed transition
+  checks passed. The reader uses the signed intervals for acceptance. No kernel session ran in this experiment.
+- Another run, a copy with the private file's hash, a different
+  challenge and incomplete, repeated or wrong pins were rejected.
+  Changing a call count or both code hashes for a calculation preserved
+  the standalone file's internal consistency. Supplying a fresh file
+  hash still failed the comparison against the signed recording.
+- In a controlled in-memory schedule, CPU and EventPipe samples had
+  distinct ordinals, ticks and offsets. All five pairs matched.
+  Removing one interior CPU hit left three pairs. Removing the first
+  thread hit left four. Duplicate starts, a boundary tied with supervisor
+  observation, missing code reads, loss and clock conflicts prevented
+  a complete result. The existing ETL suite independently replayed three
+  pairs from a public scheduling trace. Neither test establishes CPU
+  coverage for an actual signed run.
+- The previous reader and this one returned identical bytes and exit
+  codes for 77 archived v1 through v6 inputs, one fresh signed v7
+  replay and one rejected v7 invocation. The documented PowerShell
+  example ran with a separately saved private ETL.
+
+The account lacked kernel profiling privileges. Capturing both CPU
+samples and the named observations in a single authorized profile
+remains open, along with independent producer verification and code
+identity at sample time.
+
 ## Signed arithmetic observations in ETW and EventPipe
 
 On 2026-12-16 KST the [supervised arithmetic test](../tools/test-managed-arithmetic.py)
