@@ -3831,6 +3831,47 @@ A Ready observation alone cannot resolve continuity. This control exposes
 no filter queue, IRP identity, cause of wakeup or deadlock determination.
 [Validation](VALIDATION.md#pipe-read-cancellation-controls).
 
+### Independent pipe event waits
+
+The [optional observer](COMMAND_REFERENCE.md#observe-both-pipe-completion-events)
+lives for one round. It uses the actual OVERLAPPED events and checks
+them against the issuer's query-only references before each wait.
+It accepts only the two manual-reset events. It never resets or signals
+them. No handle value leaves the process.
+
+1. While both reads are pending, a zero-time wait for either event must
+   time out. The observer acknowledges the probe and begins a bounded
+   wait for either event. The expected index is the cancelled slot.
+2. With the surviving read still pending, a zero-time wait for both
+   must time out. After the second acknowledgement the controller
+   writes the data. The wait for both must then succeed.
+3. The issuing process joins the observer before reusing the events.
+   The controller checks termination on the same thread handle it
+   opened before cancellation. Each blocking call has a four-second
+   timeout.
+
+The controller checks the thread's owning process, TID and creation
+time and samples the retained thread before each action. The native
+sample and its QPC interval determine whether Waiting was observed
+inside the call. A scheduling delay can place the call after the
+acknowledgement or even after the action. A successful wait still
+confirms the event state in this case.
+
+The [replay](../tools/pipe_event_waits.py) intersects the observation
+bounds. The latest start of a clear observation gives the lower bound.
+The earliest end of a set observation gives the upper bound. Wait-all
+can localize the second change because the first event remains set
+through the write. The recorder checks both slots at each step and
+retains the original Win32 outcomes.
+
+For the cancelled issuer, use its sample while both reads were pending.
+For the surviving issuer, use the sample after cancellation. For each
+matched switch sequence, subtract both endpoints of the action and
+event intervals from the Ready time range under the same allowed clock
+offsets. A match establishes timing for that sampled episode. It cannot
+identify a particular IRP as the cause of a wake.
+[Local measurements](VALIDATION.md#independent-pipe-event-waits)
+
 ### Clock bounds for the pipe control
 
 The [collector](../tools/capture-pipe-read-scheduler.py) starts a QPC

@@ -11129,6 +11129,49 @@ Repeating the report check matched its digest and kept the partial status.
 The positive scheduler cases used constructed episodes. This run did
 not collect ETW, load a driver, identify a waking IRP or measure overhead.
 
+## Independent pipe event waits
+
+On 2026-12-15 KST, 25 local Windows x64 launches of the
+[event observer](COMMAND_REFERENCE.md#observe-both-pipe-completion-events)
+completed both cancellation orders. Each capture used a fresh child
+and replayed after exit. All 25 receipts and report digests matched.
+A separate check decoded the original event-state words and native
+client IDs, verified the controller's reference to each observer and
+checked its final thread wait.
+
+| Observation | Count |
+| --- | ---: |
+| Wait for either selected the cancelled slot | 50 of 50 |
+| Wait for both completed after the write began | 50 of 50 |
+| Controller sampled Waiting inside the observed call | 81 of 100 |
+| Controller sampled Waiting outside the call | 2 of 100 |
+| Controller sampled Ready | 17 of 100 |
+| Call began after the action started | 15 of 100 |
+
+The last row overlaps the state rows. The observer returned before
+CancelIoEx returned in 14 of 50 cases and before WriteFile returned
+in one of 50. The acknowledgement alone could not establish that the
+observer had entered its wait. This local run used no ETW or filter
+driver. It cannot establish a wake cause or a filter cost.
+
+The [tests](../tools/test-pipe-event-waits.py) interrupted all three
+handshakes and checked child exit, the reader thread and all streams.
+Replay rejected changed generations, a substituted observer TID, a
+sample moved past the cancellation command, reordered clocks and a
+terminated thread that appeared live again. An unconfirmed wait kept
+the other observations. The cost reader rejected v2 inputs.
+
+Controlled scheduler episodes checked both signed time ranges,
+including a surviving read with two different waits. A real unrelated
+ETL returned a partial v29 comparison with no clock and a null count.
+Hash replay preserved exit 1. The v1 receipt and report and the v25
+comparison on those inputs matched `9da4b0e` byte for byte.
+
+The [validation script](../tools/validate-pending-io-trace.ps1) passed
+the same 174 tests in x64 Release and MSVC AddressSanitizer builds.
+ASan continued past Windows interception failures, so coverage was
+incomplete. The 141 public content tests passed separately.
+
 ## Paired pipe collection cost
 
 On 2026-12-14 KST a [Windows Server 2025 job](https://github.com/kernullist/kn-live-dbg/actions/runs/49235107218)

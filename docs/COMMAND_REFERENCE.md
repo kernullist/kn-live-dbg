@@ -5249,6 +5249,50 @@ is null if neither wait could be compared. Use
 to repeat the comparison. See [scope](ARCHITECTURE.md#pipe-read-controls)
 and [validation](VALIDATION.md#pipe-read-cancellation-controls).
 
+### Observe both pipe completion events
+
+On Windows x64, use the same private directory as the
+[pipe control](#check-cancellation-on-a-windows-pipe). The optional
+observer waits on the two manual-reset events in the issuing process.
+It checks for the cancelled slot first and then waits for both events.
+The controller writes only after verifying the cancelled reply and
+receiving the second acknowledgement.
+
+```powershell
+$control = Join-Path $private 'event-waits.knpipecontrol'
+$raw = python -I -B tools/run-pipe-read-control.py --capture $control --event-waits
+if ($LASTEXITCODE -gt 1) { throw 'Pipe capture failed' }
+$receipt = $raw | ConvertFrom-Json
+$pin = $receipt.trace_pipe_sha256
+$receipt | Select-Object status, trace_pipe_waits_verified, trace_pipe_waiting_samples | Format-List
+$raw = python -I -B tools/run-pipe-read-control.py --replay $control $pin --details
+if ($LASTEXITCODE -gt 1) { throw 'Pipe replay failed' }
+$result = $raw | ConvertFrom-Json
+$result.trace_pipe_results.trace_pipe_waits | Select-Object trace_event_round, trace_caller_slot, trace_watch_action, trace_watch_return_delta_ticks | Format-Table
+```
+
+`--event-waits` applies to capture only. Replay recognizes the v2
+recording automatically. A complete receipt has four verified waits.
+`trace_pipe_waiting_samples` counts how many times the controller
+observed the auxiliary thread in Waiting strictly inside its call.
+This count can be smaller than four even when all four waits succeed.
+A negative `trace_watch_return_delta_ticks` means the observer returned
+before the corresponding CancelIoEx or WriteFile call returned.
+
+Exit 1 retains incomplete observations. Exit 2 covers input, identity,
+ordering and publication errors. Keep the recording and output private.
+The paired cost study accepts the original v1 control only.
+
+For a same-run ETL, add `--event-waits` to the
+[scheduler capture](#record-the-pipe-control-and-scheduler-together)
+and use the same comparison and replay commands. V29 uses the launch
+bounds. V30 adds the clock markers. In each `trace_pipe_intervals` row,
+`trace_pipe_wait_alignment` points to the issuer's sample and switch
+records. Signed ranges compare ReadyThread with the action and with
+the observed event change. A range containing zero leaves order open.
+A null `trace_pipe_aligned_waits` means no common clock was established.
+[Evidence and limits](ARCHITECTURE.md#independent-pipe-event-waits) · [Validation](VALIDATION.md#independent-pipe-event-waits)
+
 ### Record the pipe control and scheduler together
 
 On an isolated Windows x64 test host, run [the collector](../tools/capture-pipe-read-scheduler.py)

@@ -543,6 +543,8 @@ def main():
                 clock = (witness, disk_source, (exe, image, etl, private, files)) if args.pipe_clock else None
                 pipe = pipe_read_control.compare(report, control, clock=clock)
                 pipe_version = 26 if clock else 25
+                if control["launch"]["schema"] == "kn.pipe_read_control.v2":
+                    pipe_version = 30 if clock else 29
                 report.update(schema=f"kn.scheduler_wait_overlap.v{pipe_version}", pipe_read_comparison=pipe)
                 partial |= pipe["status"] == "partial"
             if args.pending_reads:

@@ -143,6 +143,7 @@ def source(files, root, reader, reader_pin, index, record):
         pin = record["trace_pipe_sha256"]
         raw = load_file(files, folder / RECORD, pin, pipe.LIMIT)
         control = pipe.load(raw, pin)
+        check(control["launch"]["schema"] == "kn.pipe_read_control.v1", "unexpected observer in pipe cost study")
         if not record["traced"]:
             return control, None, None, 0
         session_pin, etl_pin = record["trace_pipe_clock_sha256"], record["etl_sha256"]

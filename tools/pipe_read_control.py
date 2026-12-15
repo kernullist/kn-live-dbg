@@ -58,9 +58,10 @@ def check_reply(reply, slot, cancelled, tid, hz, entry, sent, admitted, released
 
 
 def examine(launch, record, cancelled, previous, constrain):
+    observer = launch["schema"] == "kn.pipe_read_control.v2"
     fields(record, "trace_send_qpc trace_pipe_pending trace_pipe_admitted_qpc trace_event_cut trace_pipe_cancel_qpc "
            "trace_caller_cancel trace_pipe_separated trace_pipe_write_qpc trace_pipe_written trace_pipe_done_qpc "
-           "trace_caller_replies trace_wait_capture", "pipe round")
+           "trace_caller_replies trace_wait_capture" + (" trace_pipe_observer" if observer else ""), "pipe round")
     child = launch["trace_launch_child"]
     sent, admitted, cancel, write, entries, replies = [pair(record[key]) for key in (
         "trace_send_qpc", "trace_pipe_admitted_qpc", "trace_pipe_cancel_qpc", "trace_pipe_write_qpc",
@@ -68,7 +69,7 @@ def examine(launch, record, cancelled, previous, constrain):
     done = record["trace_pipe_done_qpc"]
     check(uint(record["trace_pipe_written"]) == 4096, "pipe write length")
     ack = record["trace_caller_cancel"]
-    fields(ack, "kind slot started finished ok error", "pipe cancellation")
+    fields(ack, "kind slot started finished ok error" + (" trace_pipe_action_qpc" if observer else ""), "pipe cancellation")
     check(ack["kind"] == "cancel" and uint(ack["slot"]) == cancelled and ack["ok"] is True
           and uint(ack["error"]) == 0, "pipe cancellation failed")
     order(ack["started"], ack["finished"])
@@ -130,8 +131,12 @@ def examine(launch, record, cancelled, previous, constrain):
                                  trace_sample_api=phase if expected else None, trace_io_flags=flags))
         reads.append(dict(trace_caller_slot=slot, trace_caller_reply_index=index, trace_event_states=states,
                           trace_sample_links=observed))
-    return dict(status="partial" if gaps else "observed", gaps=sorted(set(gaps)), trace_pipe_cancelled=cancelled,
-                trace_pipe_reads=reads, trace_pipe_before_write_ticks=str(write[0] - cancel[1]))
+    result = dict(trace_pipe_cancelled=cancelled, trace_pipe_reads=reads, trace_pipe_before_write_ticks=str(write[0] - cancel[1]))
+    if observer:
+        import pipe_event_waits
+        result["trace_pipe_waits"], issues = pipe_event_waits.assess(launch, record, cancelled, reads, constrain)
+        gaps.extend(issues)
+    return dict(status="partial" if gaps else "observed", gaps=sorted(set(gaps)), **result)
 
 
 def load(raw, pin):
@@ -140,7 +145,7 @@ def load(raw, pin):
     fields(launch, "schema command_utf16le_sha256 trace_launch_child trace_launch_created before_qpc "
            "trace_launch_ready_qpc trace_launch_close_qpc retired_by_qpc trace_control_hz trace_pipe_client "
            "trace_pipe_rounds", "pipe recording")
-    check(launch["schema"] == "kn.pipe_read_control.v1", "expected a pipe recording")
+    check(launch["schema"] in ("kn.pipe_read_control.v1", "kn.pipe_read_control.v2"), "expected a pipe recording")
     digest(launch["command_utf16le_sha256"])
     child = launch["trace_launch_child"]
     fields(child, "pid tids", "pipe child")
@@ -181,6 +186,10 @@ def load(raw, pin):
     check(keys[0] == keys[1], "different pipe event roster")
     report = dict(schema="kn.pipe_read_report.v1", trace_pipe_sha256=pin, trace_pipe_results=results,
                   status="partial" if any(r["gaps"] for r in results) else "evaluated", wait_cause_established=False)
+    if launch["schema"] == "kn.pipe_read_control.v2":
+        import pipe_event_waits
+        pipe_event_waits.continuity(first, second)
+        report["schema"] = "kn.pipe_read_report.v2"
     return dict(launch=launch, report=report, roots=[(child["pid"], tid) for tid in tids])
 
 
@@ -213,7 +222,9 @@ def compare(report, control, *, clock=None):
         rounds.append(interval)
         if local["gaps"]:
             gaps.update(local["gaps"])
-            continue
+            if set(local["gaps"]) - {"first_event_unconfirmed", "all_events_unconfirmed",
+                                     "observer_sample_unconfirmed", "observer_exit_unconfirmed"}:
+                continue
         samples = record["trace_wait_capture"]["trace_worker_samples"]
         for slot, read in enumerate(local["trace_pipe_reads"]):
             reply = record["trace_caller_replies"][read["trace_caller_reply_index"]]
@@ -232,6 +243,9 @@ def compare(report, control, *, clock=None):
                 interval["trace_pipe_matches"].append(dict(trace_sample_index=index, episode=episode, gap=gap))
             if slot != cancelled and all(matches):
                 interval["trace_pipe_across_cancel"] = matches[0]["episode_index"] == matches[1]["episode_index"]
+        if "trace_pipe_waits" in local:
+            import pipe_event_waits
+            interval["trace_pipe_wait_alignment"] = pipe_event_waits.align(interval, local["trace_pipe_waits"], delta)
     result.update(trace_pipe_intervals=rounds, gaps=sorted(gaps), status="partial" if gaps else "evaluated")
     return result
 
@@ -239,7 +253,11 @@ def compare(report, control, *, clock=None):
 def counts(comparison):
     rounds = comparison["trace_pipe_intervals"]
     observed = [r["trace_pipe_across_cancel"] for r in rounds or [] if r["trace_pipe_across_cancel"] is not None]
-    return dict(trace_pipe_matched_samples=None if rounds is None else sum(
+    result = dict(trace_pipe_matched_samples=None if rounds is None else sum(
         m["episode"] is not None for r in rounds for m in r["trace_pipe_matches"]),
         trace_pipe_compared_waits=None if rounds is None else len(observed),
         trace_pipe_continuous_waits=sum(observed) if observed else None)
+    if comparison["trace_pipe_report"]["schema"] == "kn.pipe_read_report.v2":
+        result["trace_pipe_aligned_waits"] = None if rounds is None else sum(
+            item["scheduler_records"] is not None for r in rounds for item in r.get("trace_pipe_wait_alignment", ()))
+    return result

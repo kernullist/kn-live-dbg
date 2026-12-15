@@ -2,19 +2,23 @@
 
 2026-12-15 KST · `main` · Gate 2 / VS3 · P07, P13, P16
 
-**활동 대기 중 ReadyThread가 발생한 DPC에서 디스크 완료가 몇 건 관측됐는지 확인할 수 있다.** 공개 ETL의 읽기 6건에서는 해당 대기 중 각각 한 건이 관측됐다. 같은 ETL의 별도 대기에서는 쓰기 두 건이 한 DPC에서 완료됐다. 아래 상태는 현재 `main` 기준이다. 배포판의 지원 범위는 별도로 확인한다.
+**두 파이프 읽기 요청의 완료 이벤트를 별도 스레드가 직접 기다리고, 제어기가 그 스레드의 수명과 상태를 확인한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
 
-- [활동 대기 보고서](docs/COMMAND_REFERENCE.md#compare-disk-completions-in-the-readythread-dpc)의 `--wake-completions`가 다른 스레드가 발행한 요청을 포함해 같은 DPC의 모든 디스크 완료를 확인한다. 파일·디스크 수명 비교와 ReadyThread 스택을 연결하고, ISR이 실행된 시간은 DPC에서 제외한다.
-- [네 활동 구간의 원본 대조](docs/VALIDATION.md#disk-completions-in-the-readythread-dpc)에서 TDH로 인터럽트 6,695건과 디스크 완료 120건을 대조했다. TraceEvent로 스택 6건의 프레임 132개를 대조했다. 활동 마커가 없는 별도 대기에서는 비교 함수가 쓰기 완료 두 건을 모두 남겼다.
-- 구형 CPU 어댑터에서는 스택을 보존하고 DPC 비교를 미확정으로 표시했다. 해시가 일치해도 종료 코드 1을 유지했다. 기존 스케줄러 시험 10건과 공개 내용 검사 141건이 통과했다. 첫 구간에서 v2와 v7 보고서 및 영수증은 `f2f35b2`와 바이트 단위로 같았다.
+- [두 완료 이벤트 관찰](docs/COMMAND_REFERENCE.md#observe-both-pipe-completion-events)에 `--event-waits`를 추가했다. 한 슬롯의 취소와 다른 슬롯의 데이터 수신을 각각 확인한다. 관찰자와 발행 작업자의 스레드 세대를 대조하고 다음 회차가 시작되기 전에 관찰자 종료를 확인한다.
+- [로컬 실측](docs/VALIDATION.md#independent-pipe-event-waits) 25회에서 이벤트 대기 100건을 검증했다. 이 중 대기 함수 안에서 실제 Waiting 상태를 확인한 표본은 81건이었다. 준비 응답만으로 대기 진입을 확정하지 않는다.
+- 같은 실행의 ETL을 비교할 때는 발행 스레드의 Ready 시각과 취소·쓰기 및 신호 변화 시각의 차이를 범위로 표시한다. 다른 실행의 ETL에서는 비교를 보류했다. Release와 ASan에서 각각 174개 시험이 통과했다. ASan은 일부 Windows 함수를 가로채지 못했다.
+
+실제 필터가 관여한 실행에서 대기 객체와 그 객체에 신호를 보낸 요청의 관계를 확인해야 한다. 아래의 필터 동시 수집·종료 검증·비용 비교도 남아 있다.
+
+## 앞서 완료한 DPC 비교
+
+[네 활동 구간의 원본 대조](docs/VALIDATION.md#disk-completions-in-the-readythread-dpc)에서는 읽기 6건 모두 같은 DPC에서 디스크 완료 한 건이 ReadyThread보다 앞섰다. 별도 대기에서는 쓰기 완료 두 건을 모두 보존했다. 후보가 한 건이어도 대기를 해제한 요청은 확정하지 않는다.
 
 ## 앞서 완료한 활동 대기 비교
 
 [일곱 사건의 순서](docs/COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)는 파일과 디스크의 시작·완료, 스레드의 대기 진입·Ready·재실행을 원본 순번과 QPC로 대조한다. [읽기 6건](docs/VALIDATION.md#file-and-disk-completions-around-a-wait) 모두 디스크 완료가 Ready보다 앞섰고 파일 완료는 재실행 뒤에 관측됐다. 요청이 겹쳐도 같은 대기 시간은 한 번만 센다.
-
-이번 단계에서는 저장한 ETL만 판독했다. 같은 실행에서 대기한 객체와 그 객체에 신호를 보낸 요청을 독립적으로 식별하는 근거가 더 필요하다. 실제 필터의 동시 수집과 종료 후 검증은 아래 목록에 남아 있다.
 
 ## 앞서 완료한 파일·디스크 수명 비교
 

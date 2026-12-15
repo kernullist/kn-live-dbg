@@ -39,6 +39,64 @@ def original_clock(oracle, etl, note, join):
     return low, high
 
 
+def event_references(batch, interval, keys, ready_ticks, low, high):
+    """Reconstruct the signal bounds from the raw probes, independent of the replay."""
+    observed = batch["trace_pipe_observer"]
+    steps = observed[2]["trace_watch_value"]["trace_watch_steps"]
+    cuts = [s["trace_watch_cut"] for s in steps] + [observed[2]["trace_watch_value"]["trace_watch_final"]]
+    cancelled = batch["trace_caller_cancel"]["slot"]
+    compared = 0
+    for j, (step, row) in enumerate(zip(steps, interval["trace_pipe_wait_alignment"], strict=True)):
+        read = batch["trace_caller_replies"][j]
+        slot = cancelled ^ j
+        require(read["slot"] == slot and step["trace_watch_call"]["result"] == (0 if j else slot)
+                and step["trace_watch_probe"]["result"] == 258, "unexpected event wait or probe")
+        left = [step["trace_watch_probe"]["trace_watch_qpc"][0]]
+        right = [step["trace_watch_call"]["trace_watch_qpc"][1]]
+        samples = [read["trace_event_reset"], read["trace_event_return"]]
+        samples.extend(c["trace_event_samples"][slot] for c in (*cuts, batch["trace_event_cut"], batch["trace_pipe_separated"]))
+        for sample in samples:
+            state = bytes.fromhex(sample["trace_event_basic"])
+            require(state[:4] == bytes(4) and sample["trace_event_key"] == read["trace_event_reset"]["trace_event_key"],
+                    "different event or reset type")
+            bit = int.from_bytes(state[4:], "little")
+            (right if bit else left).append(sample["trace_event_qpc"][bit])
+        index = (4 if j else 2) + slot
+        records = keys.get(index)
+        require(row["trace_sample_index"] == index and row["scheduler_records"] == records, "different event sample")
+        if records is None:
+            require(row["trace_ready_minus_watch_ticks"] is None and row["trace_ready_minus_action_ticks"] is None,
+                    "times on an unmatched wait")
+            continue
+        stamp = ready_ticks[records[1]]
+        action = batch["trace_pipe_write_qpc"] if j else batch["trace_caller_cancel"]["trace_pipe_action_qpc"]
+        require(list(map(int, row["trace_ready_minus_action_ticks"])) == [stamp+low-action[1], stamp+high-action[0]]
+                and list(map(int, row["trace_ready_minus_watch_ticks"])) == [stamp+low-min(right), stamp+high-max(left)],
+                "event or action interval disagreement")
+        compared += 1
+    return compared
+
+
+def observer_samples(batch, lives, transitions, ready, switches, independent, low, high):
+    messages = batch["trace_pipe_observer"]
+    thread = messages[0]["trace_worker_handle"]
+    tid, pid = thread["thread_id"], thread["owner_pid"]
+    waits = independent(tid, pid, lives[tid], transitions[tid], ready[tid])
+    observed = 0
+    for msg, step in zip(messages[:2], messages[-1]["trace_watch_value"]["trace_watch_steps"], strict=True):
+        row = msg["trace_native_sample"]["thread_row"]
+        begin, end = msg["trace_sample_qpc"]
+        first, last = step["trace_watch_call"]["trace_watch_qpc"]
+        require(row["client_thread_id"] == tid and row["process_id"] == pid, "wrong observer")
+        candidates = [records for a, b, records in waits if row["thread_state"] == 5
+                      and row["raw_wait_reason"] == switches[records[0]]["old_wait_reason"]
+                      and a-1+high < begin <= end < b+1+low
+                      and first <= a-1+low and int(switches[records[2]]["raw_timestamp"])+high <= last]
+        require(len(candidates) <= 1, "ambiguous observer wait")
+        observed += bool(candidates)
+    return observed
+
+
 def originals(exe, oracle, typed, etl, report, note, raw):
     join = report["pipe_read_comparison"]
     low, high = original_clock(oracle, etl, note, join)
@@ -75,6 +133,9 @@ def originals(exe, oracle, typed, etl, report, note, raw):
     require(lo <= hi and list(map(int, join["offset_ticks"])) == [lo, hi], "clock intersection disagreement")
     by_record = {r["record_ordinal"]: r for r in switches}
     matched, continuous = 0, []
+    observed = aligned = 0
+    event_waits = raw["schema"] == "kn.pipe_read_control.v2"
+    ready_ticks = {r["record_ordinal"]: int(r["raw_timestamp"]) for tid in child["tids"] for r in ready[tid]}
     for slot, (batch, interval) in enumerate(zip(raw["trace_pipe_rounds"], join["trace_pipe_intervals"], strict=True)):
         rows = {r["trace_sample_index"]: r for r in interval["trace_pipe_matches"]}
         require(len(rows) == 3 and sorted(rows) == [2, 3, 5-slot], "wrong selection")
@@ -106,13 +167,19 @@ def originals(exe, oracle, typed, etl, report, note, raw):
         same = keys[x] == keys[y] if x in keys and y in keys else None
         require(interval["trace_pipe_across_cancel"] is same, "different waiting intervals joined")
         continuous.append(same)
+        if event_waits:
+            aligned += event_references(batch, interval, keys, ready_ticks, lo, hi)
+            observed += observer_samples(batch, lives, transitions, ready, by_record, independent, lo, hi)
+    if event_waits:
+        print("TDH verified issuer event comparisons", aligned, "of 4, observer Waiting episodes", observed, "of 4", flush=True)
     return matched, continuous, hi-lo
 
 
-def trial(base, exe, oracle, typed):
+def trial(base, exe, oracle, typed, *, event_waits=False):
     folder = base / "owned"
     try:
-        receipt = invoke(COLLECTOR, ["--directory", folder], (0, 1))
+        options = ["--event-waits"] if event_waits else []
+        receipt = invoke(COLLECTOR, ["--directory", folder, *options], (0, 1))
         note_path = folder / "session.knioschedule"
         require(pin(note_path) == receipt["session_sha256"] and pin(folder / "owner.json") == receipt["owner_sha256"],
                 "session receipt mismatch")
@@ -149,6 +216,13 @@ def trial(base, exe, oracle, typed):
         repeated = invoke(MEASURE, [*args, "--check-report", pin(output)], (0, 1))
         require(repeated == dict(summary, matched=True), "original report not reproducible")
         before = baseline["pipe_read_comparison"]
+        if event_waits:
+            require(local["schema"] == "kn.pipe_read_report.v2" and baseline["schema"] == "kn.scheduler_wait_overlap.v29"
+                    and report["schema"] == "kn.scheduler_wait_overlap.v30"
+                    and summary["schema"] == "kn.scheduler_wait_receipt.v30", "missing observer comparison")
+            require(summary["trace_pipe_aligned_waits"] == sum(
+                row["scheduler_records"] is not None for r in join["trace_pipe_intervals"]
+                for row in r["trace_pipe_wait_alignment"]), "event comparison count")
         require(before["offset_ticks"] == join["trace_pipe_clock"]["trace_pipe_launch_bounds"]
                 and before["process_bindings"] == join["process_bindings"], "launch evidence changed")
         matched, continuous, width = originals(exe, oracle, typed, etl, report, note, raw)
@@ -177,13 +251,15 @@ def main():
     args = parser.parse_args()
     try:
         programs = [p.resolve(strict=True) for p in (args.exe, args.oracle, args.typed)]
-        full = 0
-        for _ in range(2):
-            with tempfile.TemporaryDirectory(prefix="kn-pipe-scheduler-") as folder:
-                full += int(trial(Path(folder), *programs))
-            require(not Path(folder).exists(), "private directory remained")
-        print("Fully matched launches", full, "of 2", flush=True)
-        require(full, "neither launch matched all six observations and both continuous waits")
+        for event_waits in (False, True):
+            print("Completion event observer", "on" if event_waits else "off", flush=True)
+            full = 0
+            for _ in range(2):
+                with tempfile.TemporaryDirectory(prefix="kn-pipe-scheduler-") as folder:
+                    full += int(trial(Path(folder), *programs, event_waits=event_waits))
+                require(not Path(folder).exists(), "private directory remained")
+            print("Fully matched launches", full, "of 2", flush=True)
+            require(full, "neither launch matched all six observations and both continuous waits")
     except LIVE["GateFailure"] as error:
         print("Live pipe comparison failed -", error, file=sys.stderr)
         return 1

@@ -187,7 +187,7 @@ def io_child(path, slot_count=2, launch=None):
         with output_lock:
             print(json.dumps(value), flush=True)
 
-    events = None
+    events = observer = None
 
     def worker(index):
         slot = slots[index]
@@ -243,17 +243,37 @@ def io_child(path, slot_count=2, launch=None):
             index = command.get('slot', 0)
             if command.get('trace_identity') and command.get('trace_events') and events is None:
                 events = ReadEvents(slots)
+            if 'trace_pipe_watch' in command:
+                stage = command['trace_pipe_watch']
+                if (not launch or not str(path).startswith('\\\\.\\pipe\\kn-read-') or events is None or
+                        stage not in ('any', 'all', 'done') or (stage == 'any') != (observer is None)):
+                    raise ValueError('unexpected pipe observer request')
+                if stage == 'any':
+                    from pipe_event_waits import Observer
+                    observer = Observer(slots, events, tick, worker_identity)
+                    observer.thread.start()
+                reply = observer.receive(stage)
+                if stage == 'done':
+                    observer.thread.join()
+                    observer = None
+                emit(reply)
+                continue
             if command.get('trace_event_sample'):
                 emit(dict(trace_event_samples=[events.sample(slot, i) for i, slot in enumerate(slots)]))
                 continue
+            if observer is not None and not command.get('cancel'):
+                raise ValueError('cannot reuse a slot while observing its completion event')
             if command.get('cancel'):
                 slot = slots[index]
                 started = time.perf_counter_ns()
+                if observer is not None:
+                    begin = tick()
                 ok = (kernel.CancelIoEx(handle, c.byref(slot['overlap'])) if slot['read'] else
                     kernel.CancelSynchronousIo(slot['thread']))
                 error = 0 if ok else c.get_last_error()
+                action = dict(trace_pipe_action_qpc=[begin, tick()]) if observer is not None else {}
                 emit(dict(kind='cancel', slot=index, ok=bool(ok), error=error,
-                    started=started, finished=time.perf_counter_ns()))
+                    started=started, finished=time.perf_counter_ns(), **action))
             else:
                 slots[index]['work'].put(command)
                 if command.get('trace_pipe_ack'):
@@ -266,6 +286,8 @@ def io_child(path, slot_count=2, launch=None):
         for thread in threads:
             thread.join(10)
             assert not thread.is_alive()
+        if observer is not None and observer.thread.ident is not None:
+            observer.thread.join()
         for slot in slots:
             kernel.CloseHandle(slot['thread'])
             kernel.CloseHandle(slot['event'])

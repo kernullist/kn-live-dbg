@@ -87,8 +87,9 @@ def finish_session(session, writer, note, files):
                     note["etl_sha256"] = file_hash(stream)
 
 
-def acquire(directory, *, pending=None):
+def acquire(directory, *, pending=None, event_waits=False):
     """Bracket one workload. The fixture callback returns the published launch path and hash."""
+    check(pending is None or not event_waits, "pipe event waits require the pipe workload")
     files = WindowsFiles()
     folder = local_path(directory)
     prefix, link, capture = READ_PREFIX, "trace_launch_sha256", pending
@@ -119,12 +120,14 @@ def acquire(directory, *, pending=None):
                                                        session_handle=str(session.handle.value)))
                     if writer.begin(session, note):
                         writer.emit(1, note)
-                        raw = capture()
+                        raw = capture(event_waits=True) if event_waits else capture()
                         writer.emit(2, note)
             finally:
                 finish_session(session, writer, note, files)
             if raw is not None:
                 if pending is None:
+                    if event_waits:
+                        check(decode(raw)["schema"] == "kn.pipe_read_control.v2", "missing event wait capture")
                     pin = publish_new(folder / "reads.knpipecontrol", lambda f: f.write(raw))
                     note[link] = pin
                     evaluated = replay(raw, pin)["status"] == "evaluated"
@@ -161,6 +164,7 @@ def main():
         return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--directory", required=True, action="append", help="new private local directory, existing for recovery")
+    parser.add_argument("--event-waits", action="store_true", help="observe the event pair for each cancellation order")
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument("--stop", metavar="OWNER_SHA256", action="append",
                           help="only recover this directory's interrupted pipe scheduler session")
@@ -168,13 +172,14 @@ def main():
                           help="only recover an interrupted pending READ scheduler session")
     args = parser.parse_args()
     stop = args.stop or args.stop_read
+    check(not (stop and args.event_waits), "event waits are only available during capture")
     check(len(args.directory) == 1 and (stop is None or len(stop) == 1), "one directory and owner required")
     if stop:
         args.directory, args.owner_sha256 = args.directory[0], stop[0]
         result, code = recover_session(args, prefix=READ_PREFIX if args.stop_read else PREFIX)
     else:
         own_reader_lifetime()
-        result, code = acquire(args.directory[0])
+        result, code = acquire(args.directory[0], event_waits=args.event_waits)
     return write_result(encoded(result)) or code
 
 

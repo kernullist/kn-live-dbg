@@ -202,6 +202,12 @@ compares elapsed time and job resources with scheduler tracing off and
 on. It repeats the same work with both loggers off to measure variation.
 The filter fixture still needs a separate recording and cost study.
 
+The [pipe event observer](COMMAND_REFERENCE.md#observe-both-pipe-completion-events)
+now verifies which event satisfied a wait for either slot and whether
+both were set after the write. A retained thread handle and native
+samples distinguish successful event waits from observations of a
+blocked thread. [Validation](VALIDATION.md#independent-pipe-event-waits)
+
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original
 record number. In the SDK recording, four later rundowns provide names

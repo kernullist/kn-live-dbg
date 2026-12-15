@@ -30,6 +30,8 @@ if ($LASTEXITCODE -ne 0) { throw "Pending READ final audit validation failed: $L
 if ($LASTEXITCODE -ne 0) { throw "Pending READ cost validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-read-control.py')
 if ($LASTEXITCODE -ne 0) { throw "Pipe READ validation failed: $LASTEXITCODE" }
+& python -I -B (Join-Path $PSScriptRoot 'test-pipe-event-waits.py')
+if ($LASTEXITCODE -ne 0) { throw "Pipe completion event validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-clock.py')
 if ($LASTEXITCODE -ne 0) { throw "Pipe scheduler clock validation failed: $LASTEXITCODE" }
 & python -I -B (Join-Path $PSScriptRoot 'test-pipe-scheduler-cost.py')

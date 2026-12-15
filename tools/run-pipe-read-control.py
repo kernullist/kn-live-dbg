@@ -57,7 +57,22 @@ class Pipe:
         return sent.value
 
 
-def exercise(pipe, child, workers, tick, cancelled):
+def watch(child, tick, stage):
+    start = tick()
+    child.send(trace_pipe_watch=stage)
+    reply = child.receive()
+    stop = tick()
+    check(reply["trace_watch_stage"] == stage, "different pipe observer stage")
+    return dict(trace_watch_exchange=[start, stop], **reply)
+
+
+def sample_watcher(sampler, handle, binding, message, tick, index):
+    start = tick()
+    sample = sampler.snapshot(handle, binding["owner_pid"], binding["thread_id"], index)
+    message.update(trace_native_sample=sample, trace_sample_qpc=[start, tick()])
+
+
+def exercise(pipe, child, workers, tick, cancelled, *, observer_stack=None):
     samples = workers.start()
     sent, pending, admitted = [], [], []
     for slot, phase in enumerate(("first", "both")):
@@ -70,6 +85,17 @@ def exercise(pipe, child, workers, tick, cancelled):
         pending.append(entry)
         workers.sample(samples, phase)
     held = workers.sample_events(child)
+    if observer_stack is not None:
+        from io_wait_sampler import ThreadSampler
+        sampler = ThreadSampler()
+        first = watch(child, tick, "any")
+        actor = first["trace_watch_worker"]
+        check(actor["pid"] == child.proc.pid and actor["process_created"] == workers.created
+              and actor["tid"] not in child.ready["tids"], "unexpected pipe observer")
+        handle, binding = sampler.bind(observer_stack, actor)
+        check(handle is not None, "cannot bind pipe observer")
+        first["trace_worker_handle"] = binding
+        sample_watcher(sampler, handle, binding, first, tick, 0)
     cancel = [tick()]
     child.send(cancel=True, slot=cancelled)
     # The cancellation acknowledgement and the terminal reply can race.
@@ -80,19 +106,28 @@ def exercise(pipe, child, workers, tick, cancelled):
     check(ack["ok"] and failed["slot"] == cancelled and failed["error"] == 995, "unexpected cancellation")
     workers.sample(samples, "separated")
     separated = workers.sample_events(child)
+    if observer_stack is not None:
+        second = watch(child, tick, "all")
+        sample_watcher(sampler, handle, binding, second, tick, 1)
     start = tick()
     written = pipe.write()
     end = tick()
     result = child.receive()
     done = tick()
+    extra = {}
+    if observer_stack is not None:
+        last = watch(child, tick, "done")
+        begin = tick()
+        last.update(trace_watch_exit=sampler.live(handle, 1000), trace_sample_qpc=[begin, tick()])
+        extra["trace_pipe_observer"] = [first, second, last]
     workers.sample(samples, "final")
     return dict(trace_send_qpc=sent, trace_pipe_pending=pending, trace_pipe_admitted_qpc=admitted,
                 trace_event_cut=held, trace_pipe_cancel_qpc=cancel, trace_caller_cancel=ack,
                 trace_pipe_separated=separated, trace_pipe_write_qpc=[start, end], trace_pipe_written=written,
-                trace_pipe_done_qpc=done, trace_caller_replies=[failed, result], trace_wait_capture=samples)
+                trace_pipe_done_qpc=done, trace_caller_replies=[failed, result], trace_wait_capture=samples, **extra)
 
 
-def capture():
+def capture(*, event_waits=False):
     live = runpy.run_path(str(Path(__file__).with_name("run-pending-io-trace-e2e.py")))
     race = live["race"]
     with ExitStack() as stack:
@@ -103,13 +138,17 @@ def capture():
             client = pipe.client_id(child)
             workers = live["ReadWorkers"](stack, child, True)
             hz = race["tick"](race["kernel"].QueryPerformanceFrequency)
-            rounds = [exercise(pipe, child, workers, race["tick"], slot) for slot in (0, 1)]
+            rounds = []
+            for slot in (0, 1):
+                with ExitStack() as observer_stack:
+                    rounds.append(exercise(pipe, child, workers, race["tick"], slot,
+                                           observer_stack=observer_stack if event_waits else None))
             live["retire_issuer"](child, launch)
         finally:
             for child in suite.children:
                 if child.proc.poll() is None or child.reader.is_alive() or not child.proc.stdin.closed:
                     child.close(force=True)
-    launch.update(schema="kn.pipe_read_control.v1", trace_pipe_client=client,
+    launch.update(schema="kn.pipe_read_control.v2" if event_waits else "kn.pipe_read_control.v1", trace_pipe_client=client,
                   trace_control_hz=hz, trace_pipe_rounds=rounds)
     return encoded(launch)
 
@@ -124,8 +163,11 @@ def main():
     source.add_argument("--replay", action="append", nargs=2, metavar=("FILE", "SHA256"),
                         help="check one pinned recording after issuer exit, with no new READs")
     parser.add_argument("--details", action="store_true", help="print the private replay analysis instead of counts")
+    parser.add_argument("--event-waits", action="store_true",
+                        help="on capture, observe the two READ events with an independent wait-any and wait-all")
     args = parser.parse_args()
     check(len(args.capture or args.replay) == 1, "select one control input or destination")
+    check(not args.event_waits or args.capture, "--event-waits is a capture option")
     path = local_path(args.capture[0] if args.capture else args.replay[0][0])
     files = WindowsFiles()
     with ExitStack() as stack:
@@ -133,7 +175,7 @@ def main():
         if args.capture:
             check(path.suffix.lower() == ".knpipecontrol" and not os.path.lexists(path), "new .knpipecontrol file required")
             own_reader_lifetime()
-            raw = capture()
+            raw = capture(event_waits=args.event_waits)
             pin = sha(raw)
         else:
             pin = digest(args.replay[0][1].lower())
@@ -142,12 +184,19 @@ def main():
                   "recording size or output alias")
             raw = stream.read(LIMIT + 1)
         report = replay(raw, pin)
+        check(not args.event_waits or report["schema"] == "kn.pipe_read_report.v2", "missing event wait observations")
         check(outputs_safe(sys.argv[1:]), "unsafe output")
         if args.capture:
             check(publish_new(path, lambda out: out.write(raw)) == pin, "published recording changed")
         receipt = dict(schema="kn.pipe_read_receipt.v1", status=report["status"], trace_pipe_sha256=pin,
                        trace_pipe_verified=sum(r["status"] == "observed" for r in report["trace_pipe_results"]),
                        trace_pipe_report_sha256=sha(encoded(report)))
+        if report["schema"] == "kn.pipe_read_report.v2":
+            waits = [w for r in report["trace_pipe_results"] for w in r["trace_pipe_waits"]]
+            receipt.update(schema="kn.pipe_read_receipt.v2",
+                           trace_pipe_waits_verified=sum(w["trace_watch_verified"] for w in waits),
+                           trace_pipe_waiting_samples=sum(w["trace_observed_state"] == 5 and w["trace_watch_sample_inside"]
+                                                          for w in waits))
         return write_result(encoded(report if args.details else receipt)) or int(report["status"] == "partial")
 
 
