@@ -8398,6 +8398,11 @@ For the owned .NET 10 workload, use the
 to select ordinals from one ETL and compare the native page with
 Windows XML records. A private run without kernel samples reports
 the six calculation windows and exits 1 with CPU evidence missing.
+With [`sample-reuse-code`](TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address),
+the workload also records its own JIT code hashes and memory regions
+before and after each calculation. Pass `--require-code` to the Python
+checker to retain missing reads as gaps even on an older recording.
+The native page and its execution grade stay unchanged.
 
 In a working directory containing `capture.etl`, choose a fresh output name.
 The native file redirection below preserves the report's UTF-8 bytes on

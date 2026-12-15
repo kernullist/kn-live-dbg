@@ -12,7 +12,7 @@ internal static class TimedArithmetic
     private static extern uint GetCurrentThreadId();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static long Calculate(string name, int serial, ArithmeticMarkers windows)
+    internal static long Calculate(string name, int serial, ArithmeticMarkers windows, ArithmeticCode code)
     {
         const int iterations = 1_000_000;
         var x = Expression.Parameter(typeof(long), "x");
@@ -32,6 +32,7 @@ internal static class TimedArithmetic
         long expected = (7L * serial + 9) * iterations;
         if (method(input) != expected) return -1;
         uint tid = GetCurrentThreadId();
+        code?.Observe(windows, serial, tid, 1);
         long start = Stopwatch.GetTimestamp();
         long stop, result;
         int calls = 0;
@@ -44,6 +45,7 @@ internal static class TimedArithmetic
         } while (stop - start < Stopwatch.Frequency / 4);
         if (GetCurrentThreadId() != tid) return -1;
         windows.Write(serial, tid, start, stop, calls, result);
+        code?.Observe(windows, serial, tid, 2);
         Console.WriteLine(FormattableString.Invariant(
             $"window {serial} {Environment.ProcessId} {tid} {start} {stop} {Stopwatch.Frequency} {calls} {result}"));
         GC.KeepAlive(method);

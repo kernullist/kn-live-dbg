@@ -17,6 +17,7 @@ from saved_etl_comparison import MAX_ETL, MIB, digest, local_path, original, out
 
 
 SCHEMA = "kn.etl_clr_windows.v1"
+CODE_SCHEMA = "kn.etl_clr_windows.v2"
 
 
 class Once(argparse.Action):
@@ -114,10 +115,11 @@ def inspect(args):
         reader = Readers(args, files, stack, directory)
         source, raw = reader.profile(["--clr-history", "--limit", "1"], 11)
         reader.decode(events, source["log_header"]["pointer_bytes"])
-        result = analyze(events, source, reader.pair)
+        result = analyze(events, source, reader.pair, require_code=args.require_code is not None)
         check(file_hash(reader.trace) == reader.source and file_hash(reader.program) == reader.binary,
               "input changed during comparison")
-        return dict(schema=SCHEMA, status="partial" if result["gaps"] else "matched", etl_sha256=reader.source,
+        schema = CODE_SCHEMA if "window_code_observations" in result else SCHEMA
+        return dict(schema=schema, status="partial" if result["gaps"] else "matched", etl_sha256=reader.source,
                     run_id=events.run.hex, reader_sha256=reader.binary, tracerpt_sha256=file_hash(reader.decoder),
                     profile_page_sha256=sha(raw), source_status=source["status"], records_seen=events.records,
                     source_clock=source["clock"], events_lost=source["log_header"]["events_lost"],
@@ -131,6 +133,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for key in ("exe", "exe-sha256", "etl", "sha256", "run-id"):
         parser.add_argument("--"+key, required=True, action=Once)
+    parser.add_argument("--require-code", action=Once, nargs=0,
+                        help="require code observations on both sides of each calculation")
     result = inspect(parser.parse_args())
     return write_result(encoded(result)) or int(result["status"] != "matched")
 

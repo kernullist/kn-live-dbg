@@ -1057,6 +1057,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [자체 계산 구간과 CPU 표본을 한 원본에서 대조하는 절차](TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)에서는 실행별 식별자, 계산 결과, 스레드와 QPC 구간을 ETW 표식에 담는다. 같은 ETL의 메서드 이름과 JIT 시작·적재·해제 기록, 프로세스와 스레드 수명, CPU 표본과 전환 기록을 대조한다. 동일 시작 주소에서 재사용한 범위를 찾으면 Windows 판독 결과와 네이티브 페이지를 비교한다. [검증](VALIDATION.md#arithmetic-windows-and-cpu-sample-selection)에서 실제 계산 구간과 실제 CPU 표본은 별도 원본으로 관측했다. 수집 프로필은 확인했으며 한 원본에서의 실측이 남아 있다.
 
+[계산 구간 전후의 코드 대조](TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address)는 자체 .NET 10 프로세스가 직접 생성하고 유지한 메서드만 대상으로 한다. 동일한 시작 주소와 길이를 가진 두 수명에서 각 계산 전후의 해시와 메모리 영역 정보가 일치해야 수명 간 차이를 계산한다. [실측](VALIDATION.md#code-observations-around-arithmetic-windows)에서 주소와 메서드 ID, 영역 정보가 같아도 코드 해시가 달라지는 사례를 확인했다. 두 읽기 사이의 변경·복원과 표본 순간의 정확한 바이트는 확인할 수 없다. 이 관측은 실행 증거 등급을 높이지 않는다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

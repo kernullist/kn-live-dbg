@@ -5250,6 +5250,50 @@ These checks cover consistency within a saved page and reproduction
 from a pinned ETL. They do not authenticate the original collector,
 identify an OS address space or show which bytes ran at the sample tick.
 
+## Code observations around arithmetic windows
+
+On 2026-12-16 KST the [Windows test](../tools/test-etl-clr-windows.py)
+ran three private captures per mode using .NET 10 x64 and the Release
+CLI from `9d1d90d`. The [code observation procedure](TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address)
+uses the same WPR profile and the same test command as the
+[window test](#arithmetic-windows-and-cpu-sample-selection).
+
+| Check | Result |
+| --- | --- |
+| `sample-reuse-code` | 1,108, 1,105 and 1,096 records. Fixed offsets in the ETLs agreed with Windows XML and the report for all 36 reads. Each of the 18 windows had matching before and after digests and region fields. |
+| Reuse across lifetimes | All 12 reused starts had the same method ID, extent and region fields with **different code digests**. There were no sampled CPU pairs. All three reports stayed partial. |
+| Ordinary `sample-reuse` | 755, 749 and 764 records. The default report stayed at v1. Requesting code evidence on the first trace exposed 12 missing reads. |
+| Other sources | Exact replay and comparison passed for three sample pairs in the separate scheduling ETL. Five pairs in the controlled event sequence fell between the respective reads. |
+
+The test changed individual fields and recomputed the source hash for
+each trial. The checker rejected 26 inconsistent files. Review found
+that the initial protection values 3 and 0xffffffff could pass. Both
+sides now require one supported base protection. A foreign run ID or
+one changed digest withheld the affected comparisons. Controls also
+covered a mapping change, unequal body lengths, missing observations,
+a shortened thread lifetime, source loss and conflicting record or QPC
+order. A separate build with a deliberately unmatched listener name
+timed out with no code markers, stopped its session and reported zero
+loss. A fresh attempt with the same run ID and a new file recorded all
+12 reads.
+
+The v1 reader at `576045a` and the new reader produced identical output
+and exit codes on 18 checks covering intact traces, other run IDs and
+truncated inputs. An initial check wrongly expected every one-byte
+truncation to return a partial report. Depending on the damaged file,
+the native reader returned either `partial` or `process_trace_failed`
+with Windows error 1392. The latter gives no checker report and exits 2.
+Neither result qualifies any samples. The .NET Framework build still
+rejects both timed modes before creating a file.
+
+The collection guide's private example and the 148 publication tests
+passed. Raw marker hex, report fields and schema fragments were checked
+in UTF-8 and both UTF-16 byte orders without a BOM. This account lacked
+the system profiling privilege. No system collection was started.
+Comparing live CPU samples across reuse in one ETL remains open. The
+ETL records the workload's own digests. These checks cannot establish
+the exact instructions at a sample or a continuous mapping.
+
 ## Arithmetic windows and CPU sample selection
 
 On 2026-12-16 KST the [Windows test](../tools/test-etl-clr-windows.py)

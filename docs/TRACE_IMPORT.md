@@ -1101,7 +1101,7 @@ and two million records. The export has a 240-second deadline. XML over
 
 | Exit | How to interpret the result |
 | --- | --- |
-| 0 | Every repeated start in the six named lifetimes had a matched sample pair. At least one reuse was required. |
+| 0 | Every repeated start in the six named lifetimes had a matched sample pair. At least one reuse was required. In code observation mode all six windows also had stable observations and every reused range had equal lengths. |
 | 1 | The report is partial. Inspect `gaps`, `withheld_profile_samples` and the individual windows and pairs. Missing markers, losses, clock conflicts and missing CPU evidence can all leave gaps. |
 | 2 | No usable comparison. Check file pins, reader results and contradictions between the records. |
 
@@ -1114,6 +1114,55 @@ some other pair might work. Use the reported ordinals to reproduce the
 page. A match cannot establish producer authenticity, continuous mapping,
 or the exact bytes at either sample.
 [Validation scope](VALIDATION.md#arithmetic-windows-and-cpu-sample-selection)
+
+### Compare code at a reused arithmetic address
+
+Use the [same build and collection setup](#find-cpu-samples-around-arithmetic-address-reuse).
+For a new private recording run the following from the repository root.
+Keep the run ID and both SHA-256 values with the private evidence.
+
+```powershell
+$run = [guid]::NewGuid().ToString('N')
+$private = Join-Path $work "$run.etl"
+& "$work\workload\ClrHistoryWorkload.exe" $private $run sample-reuse-code
+if ($LASTEXITCODE) { throw "Arithmetic capture failed" }
+$source = $private
+$pin = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$binary = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+python -I -B tools/check-etl-clr-windows.py --exe $exe --exe-sha256 $binary --etl $source --sha256 $pin --run-id $run --require-code
+```
+
+The private control exits 1 because it lacks CPU samples. For a system
+recording, run the workload inside the approved WPR interval and use the
+merged ETL as `$source` before hashing. Keep the two files separate.
+
+The x64 workload waits up to five seconds for its own runtime to report
+the named JIT body. It reads at most 1,024 bytes of that method before
+and after the timed calculation. The region must cover the method and
+remain unchanged across each read. The markers carry a digest, selected
+memory region fields and timing. They omit the original code bytes.
+No process handle or read address is accepted from a caller or trace.
+
+The checker recognizes the version 2 window marker even if all code
+markers are missing. `--require-code` also requests `kn.etl_clr_windows.v2`
+on a version 1 input. Without the option an ordinary `sample-reuse` trace
+still returns version 1.
+
+| Report field | Interpretation |
+| --- | --- |
+| `window_code_observations` | Before and after record numbers, read times, digests and comparisons. A missing read leaves the comparison empty. |
+| `code_compared_reused_starts` | Equal-length bodies observed at the same start in two successive lifetimes there. Both windows must have matching hashes and matching region fields internally. |
+| `code_changed_reused_starts` | Comparisons with different reported digests across lifetimes. `reuse_mappings_equal` separately compares the recorded regions. |
+| `bracketed_reuse_pairs` | Matched CPU pairs with both samples between their respective observations and comparable code ranges. |
+
+An absent read, a change within a window or unequal body lengths leaves
+a gap. CPU pair checks remain visible separately. A conflicting actor,
+method declaration or marker order invalidates the input. Source loss
+withholds comparisons. The workload reports its own readings. Neither
+the source hash nor matching observations authenticate that producer or
+rule out a change and restoration between reads. `sample_time_bytes_verified`
+and `execution_independently_verified` remain false.
+[Validation scope](VALIDATION.md#code-observations-around-arithmetic-windows)
 
 ### Match a sample to a recorded process generation
 

@@ -7,6 +7,7 @@ import struct
 import uuid
 import xml.etree.ElementTree as ET
 
+from etl_clr_window_code import CODE_PAYLOAD, CodeRead, code_window, compare_code
 from owned_module_benchmark import check
 
 
@@ -117,6 +118,8 @@ class Events:
         self.run = uuid.UUID(hex=run_id)
         self.prefix = "KnArithmetic_"+run_id+"_"
         self.windows = []
+        self.window_version = None
+        self.code_reads = {}
         self.methods = defaultdict(list)
         self.threads = defaultdict(list)
         self.processes = defaultdict(list)
@@ -126,11 +129,26 @@ class Events:
 
     def marker(self, event, system):
         descriptor = tuple(int(system.findtext(NS+k), 0) for k in ("EventID", "Version", "Level", "Task", "Opcode", "Keywords"))
-        check(descriptor == (1, 1, 4, 0, 0, 0), "unexpected arithmetic marker descriptor")
+        if descriptor == (2, 1, 4, 0, 0, 0):
+            magic, run, *data = CODE_PAYLOAD.unpack(binary(event))
+            check(magic == b"KAC1", "unknown code marker")
+            if run != self.run.bytes_le:
+                return
+            read = CodeRead(self.records, clock(system), *data)
+            key = read.serial, read.phase
+            check((read.pid, read.tid) == actor(system) and read.serial in SERIALS and read.phase in (1, 2)
+                  and key not in self.code_reads and self.window_version != 1, "unexpected code observation")
+            self.code_reads[key] = read
+            return
+        check(descriptor in ((1, 1, 4, 0, 0, 0), (1, 2, 4, 0, 0, 0)), "unexpected arithmetic marker descriptor")
         magic, run, *data = PAYLOAD.unpack(binary(event))
-        check(magic == b"KAW1", "unknown arithmetic marker")
+        version = descriptor[1]
+        check(magic == (b"KAW1" if version == 1 else b"KAW2"), "unknown arithmetic marker")
         if run != self.run.bytes_le:
             return
+        check(self.window_version in (None, version) and (version == 2 or not self.code_reads),
+              "mixed arithmetic marker versions")
+        self.window_version = version
         w = Window(self.records, clock(system), *data)
         check((w.pid, w.tid) == actor(system) and 0 < w.pid < 0xffffffff and 0 < w.tid < 0xffffffff,
               "marker and event actor disagree")
@@ -379,13 +397,17 @@ def verify_load_phase(row, run, record, tick):
     check(row["sample_migration"]["clr_load_phase"] == phase, "CLR load phase disagreement")
 
 
-def analyze(events, source, read_pair):
+def analyze(events, source, read_pair, *, require_code=False):
     """Account for every named window and every consecutive use of each recorded start."""
     gaps = Counter()
     result = dict(arithmetic_windows=[], sampled_reuse_pairs=[], gaps=gaps, withheld_profile_samples=0,
                   recorded_samples=len(events.samples), recorded_switches=events.switch_count,
                   observed_reused_starts=0, checked_reused_starts=0,
                   execution_independently_verified=False, sample_time_bytes_verified=False)
+    with_code = require_code or events.window_version == 2 or bool(events.code_reads)
+    if with_code:
+        result.update(window_code_observations=[], recorded_code_reads=len(events.code_reads),
+                      code_compared_reused_starts=0, code_changed_reused_starts=0, bracketed_reuse_pairs=0)
     check((events.records, len(events.samples), events.switch_count, events.thread_count, events.process_count) ==
           (source["records_seen"], source["decoded_samples"], source["sample_switch_source"]["decoded_switches"],
            source["thread_source"]["decoded_events"], source["process_source"]["decoded_events"]),
@@ -410,7 +432,8 @@ def analyze(events, source, read_pair):
     first, last = lifetimes[0], lifetimes[-1]
     pid, tid = first.window.pid, first.window.tid
     process = bracket(events.processes.get(pid, []), first.jit, last.unload, pid)
-    thread = bracket(events.threads.get(tid, []), first.jit, last.window, pid)
+    final_marker = events.code_reads.get((last.window.serial, 2), last.window)
+    thread = bracket(events.threads.get(tid, []), first.jit, final_marker, pid)
     if not process:
         gaps["process_lifetime_unavailable"] += 1
     if not thread:
@@ -420,10 +443,15 @@ def analyze(events, source, read_pair):
     if not events.switch_count:
         gaps["no_context_switches"] += 1
     scheduler = Scheduler(events, tid)
-    previous, runs = {}, {}
+    previous, runs, stable = {}, {}, {}
     for life in lifetimes:
         w, load = life.window, life.load
         matching = [s for s in scheduler.samples if w.begin < s.tick < w.end and load.record < s.record < w.record]
+        if with_code:
+            row, stable[w.serial] = code_window(life, events.code_reads, gaps)
+            result["window_code_observations"].append(row)
+            pre = events.code_reads.get((w.serial, 1))
+            check(not pre or all(pre.record < s.record for s in matching), "sample precedes code marker")
         candidates = [s for s in matching if load.start <= s.ip < load.start+load.size]
         qualified = []
         if thread and process:
@@ -449,6 +477,8 @@ def analyze(events, source, read_pair):
                     second_sample_ordinal=after.sample.ordinal if after else None,
                     status="missing_scheduled_sample", pair_page_sha256=None)
         result["sampled_reuse_pairs"].append(item)
+        if with_code:
+            compare_code(prior, life, stable, item, result)
         if not before or not after:
             gaps[item["status"]] += 1
             continue
@@ -469,6 +499,9 @@ def analyze(events, source, read_pair):
                     first_load_phase=page["samples"][0]["sample_migration"]["clr_load_phase"],
                     second_load_phase=page["samples"][1]["sample_migration"]["clr_load_phase"])
         result["checked_reused_starts"] += 1
+        if with_code and item["reuse_hashes_equal"] is not None:
+            item["samples_between_reads"] = True
+            result["bracketed_reuse_pairs"] += 1
     if not result["observed_reused_starts"]:
         gaps["no_start_reuse"] += 1
     return result

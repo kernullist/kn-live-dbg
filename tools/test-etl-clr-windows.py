@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,79 @@ def controls():
     print("Controlled timing, range, process, thread and replay comparisons passed")
 
 
+def code_controls():
+    """Make space for a before and after marker without moving the six selected samples."""
+    events, source = controlled()
+    assert aw.analyze(events, source, page, require_code=True)["gaps"] == {"missing_code_reads": 12}
+    events.window_version = 2
+    for serial in aw.SERIALS:
+        n, t = serial*100, serial*1000
+        jit, load, end = events.methods[serial]
+        events.methods[serial] = [replace(jit, record=n-2), replace(load, record=n-1), replace(end, record=n+9)]
+        first = aw.CodeRead(n+1, t+15, serial, 10, 20, 1, 31, 32, 0x20000, 60, 265, 7,
+                            t+11, t+12, t+14, 0x10000, 0x20000, 4096, 64, 4096, 32, 0x40000, bytes([serial])*32)
+        events.code_reads[serial, 1] = first
+        events.code_reads[serial, 2] = replace(first, phase=2, record=n+8, begin=t+520, end=t+530, tick=t+540)
+
+    def native(a, b):
+        doc, value = page(a, b)
+        for method in doc["clr_records"]:
+            method["record_ordinal"] += -2 if method["event_id"] == 143 else 1
+        for row in doc["samples"]:
+            witness = row["clr_evidence"]["witnesses"][0]
+            witness["before_record"] -= 2
+            witness["after_record"] += 1
+        return doc, value
+
+    answer = aw.analyze(events, source, native)
+    assert not answer["gaps"] and answer["bracketed_reuse_pairs"] == answer["code_changed_reused_starts"] == 5
+    assert all(row["samples_between_reads"] and row["reuse_mappings_equal"] for row in answer["sampled_reuse_pairs"])
+    assert not answer["sample_time_bytes_verified"] and not answer["execution_independently_verified"]
+    lost = aw.analyze(events, dict(source, loss_marker_records=1), None)
+    assert lost["withheld_profile_samples"] == 6 and not lost["window_code_observations"]
+    assert not lost["bracketed_reuse_pairs"] and not lost["code_compared_reused_starts"]
+    absent = deepcopy(events)
+    absent.code_reads.clear()
+    missing = aw.analyze(absent, source, native)
+    assert missing["gaps"] == {"missing_code_reads": 12} and not missing["bracketed_reuse_pairs"]
+    assert missing["checked_reused_starts"] == 5
+    for change, gap in ((None, "missing_code_reads"), (dict(digest=b"f"*32), "window_hash_changed"),
+                        (dict(region_size=8192), "window_mapping_changed")):
+        edited = deepcopy(events)
+        read = edited.code_reads.pop((3, 2))
+        if change:
+            edited.code_reads[3, 2] = replace(read, **change)
+        out = aw.analyze(edited, source, native)
+        assert out["gaps"] == {gap: 1} and out["bracketed_reuse_pairs"] == out["code_compared_reused_starts"] == 3
+        assert out["checked_reused_starts"] == 5 and all(p["reuse_hashes_equal"] is None and
+            p["reuse_mappings_equal"] is None and not p["samples_between_reads"] for p in out["sampled_reuse_pairs"][1:3])
+    same = deepcopy(events)
+    for phase in (1, 2):
+        same.code_reads[2, phase] = replace(same.code_reads[2, phase], digest=events.code_reads[1, 1].digest,
+                                           region_size=8192)
+    out = aw.analyze(same, source, native)
+    assert not out["gaps"] and out["code_changed_reused_starts"] == 4
+    assert out["sampled_reuse_pairs"][0]["reuse_hashes_equal"] and not out["sampled_reuse_pairs"][0]["reuse_mappings_equal"]
+    unequal = deepcopy(events)
+    unequal.samples.clear()
+    for phase in (1, 2):
+        unequal.methods[2][phase] = replace(unequal.methods[2][phase], size=59)
+        unequal.code_reads[2, phase] = replace(unequal.code_reads[2, phase], size=59)
+    out = aw.analyze(unequal, dict(source, decoded_samples=0), None)
+    assert out["gaps"]["unequal_code_extents"] == 2 and out["code_compared_reused_starts"] == 3
+    assert all(p["reuse_hashes_equal"] is None and not p["same_code_extent"] for p in out["sampled_reuse_pairs"][:2])
+    for phase, change in ((1, dict(received=3010)), (1, dict(end=3015)), (1, dict(tick=3020)),
+                          (1, dict(record=303)), (2, dict(begin=3510)), (2, dict(tick=3550)),
+                          (2, dict(received=3012)), (2, dict(record=309))):
+        edited = deepcopy(events)
+        edited.code_reads[3, phase] = replace(edited.code_reads[3, phase], **change)
+        rejected(lambda: aw.analyze(edited, source, native))
+    cut = deepcopy(events)
+    cut.threads[20][-1] = (609, 6535, 2, 10)
+    out = aw.analyze(cut, source, None)
+    assert out["gaps"]["thread_lifetime_unavailable"] and not out["bracketed_reuse_pairs"]
+    print("Controlled code, mapping, missing observation, size, lifetime, ordering and loss cases passed")
+
 def public_schedule(config):
     # This ETL has no arithmetic markers. Independently locate the thread
     # lifetimes and three switches for real samples in the existing fixture.
@@ -192,10 +266,91 @@ def private_fragment(text):
         assert any(item["rule"] == "private-evidence-bundle" for item in matches), encoding
 
 
-def private_run(args, folder, check_failures):
+def code_evidence(events, report, token, target, cli, check_failures):
+    assert report["recorded_code_reads"] == len(events.code_reads) == 12
+    assert not report["sample_time_bytes_verified"] and not report["execution_independently_verified"]
+    assert not report["bracketed_reuse_pairs"] and not report["producer_authenticated"]
+    assert report["code_compared_reused_starts"] == report["observed_reused_starts"]
+    assert len(report["window_code_observations"]) == 6
+    # Read the fixed offsets directly in the original private ETL. A replay
+    # of the same XML decoder alone cannot establish the digest offsets.
+    data = target.read_bytes()
+    head = b"KAC1"+uuid.UUID(hex=token).bytes_le
+    assert data.count(head) == 12
+    markers = {}
+    for row, serial in zip(report["window_code_observations"], aw.SERIALS, strict=True):
+        load = events.methods[serial][1]
+        assert row["serial"] == serial and row["code_extent_bytes"] == load.size
+        assert row["window_hashes_equal"] and row["window_mappings_equal"]
+        for phase, side in ((1, "before"), (2, "after")):
+            prefix = head+struct.pack("<4I", serial, load.pid, load.tid, phase)
+            assert data.count(prefix) == 1
+            pos = data.index(prefix)
+            marker = data[pos:pos+168]
+            markers[serial, phase] = marker
+            assert struct.unpack_from("<3Q3I", marker, 36) == (
+                load.method, load.module, load.start, load.size, load.flags, load.instance)
+            start, end = struct.unpack_from("<qq", marker, 80)
+            read = row[side]
+            assert read["window_code_sha256"] == marker[136:].hex()
+            assert read["window_code_read_record"] == events.code_reads[serial, phase].record
+            assert (int(read["begin_qpc"]), int(read["end_qpc"])) == (start, end)
+        assert markers[serial, 1][96:] == markers[serial, 2][96:]
+    changed = ids = mappings = 0
+    for item in report["sampled_reuse_pairs"]:
+        a, b = item["previous_window"], item["next_window"]
+        x, y = markers[a, 2], markers[b, 1]
+        assert x[52:64] == y[52:64] and item["same_code_extent"] and not item["samples_between_reads"]
+        assert item["same_method_id"] is (x[36:44] == y[36:44])
+        assert item["reuse_mappings_equal"] is (x[96:136] == y[96:136])
+        assert item["reuse_hashes_equal"] is (x[136:] == y[136:])
+        changed += not item["reuse_hashes_equal"]
+        ids += item["same_method_id"]
+        mappings += item["reuse_mappings_equal"]
+    assert changed == report["code_changed_reused_starts"] > 0
+    print("Equal ID / equal mapping / different digest at reused starts", ids, mappings, changed)
+    if not check_failures:
+        return
+    serial = report["sampled_reuse_pairs"][0]["previous_window"]
+    original = markers[serial, 2]
+    private_fragment(original.hex().upper())
+    private_fragment(original.hex())
+    private_fragment(json.dumps(report))
+    private_fragment(json.dumps(report["window_code_observations"][0]["before"]))
+    trial = target.with_suffix(".trial.etl")
+
+    def replay(replacement, expected=2):
+        trial.write_bytes(data.replace(original, replacement))
+        cmd = list(cli)
+        cmd[cmd.index("--etl")+1] = trial
+        cmd[cmd.index("--sha256")+1] = pin(trial)
+        result = subprocess.run(cmd, capture_output=True, timeout=60)
+        assert result.returncode == expected and bool(result.stdout) == (expected == 1)
+        return json.loads(result.stdout) if expected == 1 else None
+
+    for index, length in ((0, 4), (20, 4), (24, 4), (28, 4), (32, 4), (36, 8), (44, 8),
+                          (52, 8), (60, 4), (64, 4), (68, 4), (72, 8), (80, 8), (88, 8),
+                          (96, 8), (104, 8), (112, 8), (120, 4), (124, 4), (128, 4), (132, 4), (136, 32)):
+        replay(original[:index]+bytes(length)+original[index+length:])
+    replay(markers[serial, 1])
+    replay(markers[serial+1, 2])
+    for initial in (3, 0xffffffff):
+        replay(original[:120]+struct.pack("<I", initial)+original[124:])
+    for offset, gap in ((4, "missing_code_reads"), (136, "window_hash_changed")):
+        modified = bytearray(original)
+        modified[offset] ^= 1
+        doc = replay(bytes(modified), 1)
+        assert doc["gaps"][gap] == 1 and doc["code_compared_reused_starts"] < report["code_compared_reused_starts"]
+        assert not doc["bracketed_reuse_pairs"]
+    assert pin(target) == report["etl_sha256"]
+    print("Rejected 26 edited private ETLs and withheld cross-run and changed-digest comparisons")
+
+
+def private_run(args, folder, check_failures, with_code=False):
     token = uuid.uuid4().hex
     target = folder / (token+".etl")
-    worker = [args.workload, target, token, "sample-reuse"]
+    mode = "sample-reuse-code" if with_code else "sample-reuse"
+    worker = [args.workload, target, token, mode]
     result = subprocess.run(worker, check=True, capture_output=True, timeout=60)
     lines = result.stdout.decode("ascii").splitlines()
     assert len(lines) == 7 and lines[-1] == "stopped 0 0 0"
@@ -208,12 +363,20 @@ def private_run(args, folder, check_failures):
         run = subprocess.run(cmd, capture_output=True, timeout=60)
         assert run.returncode == 1 and not run.stderr, (run.returncode, run.stderr[:120])
         doc = json.loads(run.stdout)
-        assert doc["schema"] == CHECK["SCHEMA"] and doc["status"] == "partial" and doc["etl_sha256"] == source_pin
+        version = "CODE_SCHEMA" if with_code or "--require-code" in cmd else "SCHEMA"
+        assert doc["schema"] == CHECK[version] and doc["status"] == "partial" and doc["etl_sha256"] == source_pin
         assert doc["recorded_samples"] == doc["recorded_switches"] == doc["checked_reused_starts"] == 0
         return doc
 
     report = partial(cli)
     assert report == partial(cli)
+    if with_code or check_failures:
+        required = partial([*cli, "--require-code"])
+        if with_code:
+            assert required == report
+        else:
+            assert required["gaps"]["missing_code_reads"] == 12 and not required["code_compared_reused_starts"]
+            assert "window_code_observations" not in report
     assert len(report["arithmetic_windows"]) == 6 and report["gaps"]["no_cpu_samples"] == 1
     assert report["observed_reused_starts"] == len(report["sampled_reuse_pairs"]) > 0
     assert all(p["first_sample_ordinal"] is p["second_sample_ordinal"] is p["pair_page_sha256"] is None
@@ -231,9 +394,13 @@ def private_run(args, folder, check_failures):
         assert row["jit_start_record"] < row["load_record"] < w.record < row["unload_record"]
     print("Private ETL", events.records, "events, six named windows, observed reused starts",
           report["observed_reused_starts"], "sampled pairs", report["checked_reused_starts"])
+    if with_code:
+        code_evidence(events, report, token, target, cli, check_failures)
     if not check_failures:
         return
-    mismatched = partial([*cli[:-1], uuid.uuid4().hex])
+    mismatched = partial([*cli[:-1], uuid.uuid4().hex] + (["--require-code"] if with_code else []))
+    duplicate = subprocess.run([*cli, "--require-code", "--require-code"], capture_output=True, timeout=30)
+    assert duplicate.returncode == 2 and not duplicate.stdout
     assert mismatched["gaps"] == {"incomplete_arithmetic_run": 1} and not mismatched["arithmetic_windows"]
     for index in (cli.index("--exe-sha256")+1, cli.index("--sha256")+1, cli.index("--run-id")+1):
         changed = list(cli)
@@ -247,11 +414,11 @@ def private_run(args, folder, check_failures):
     again = subprocess.run(worker, capture_output=True, timeout=30)
     assert again.returncode == 2 and not again.stdout and pin(target) == source_pin
     bad = folder / "zero.etl"
-    assert subprocess.run([args.workload, bad, "0"*32, "sample-reuse"], timeout=30).returncode == 2 and not bad.exists()
+    assert subprocess.run([args.workload, bad, "0"*32, mode], timeout=30).returncode == 2 and not bad.exists()
     private_fragment(lines[1])
     private_fragment("KnArithmetic_"+token+"_2")
     private_fragment(json.dumps(report))
-    marker = aw.PAYLOAD.pack(b"KAW1", uuid.UUID(hex=token).bytes_le, *expected[0])
+    marker = aw.PAYLOAD.pack(b"KAW2" if with_code else b"KAW1", uuid.UUID(hex=token).bytes_le, *expected[0])
     private_fragment(marker.hex().upper())
     # Real Windows XML with a modified marker must fail even if every
     # surrounding method record is unchanged.
@@ -284,9 +451,11 @@ def main():
                  b"0x10", aw.MARKER.encode("ascii")):
         assert item in details
     controls()
+    code_controls()
     with tempfile.TemporaryDirectory(prefix="kn-clr-marker-test-") as temp:
         for i in range(3):
             private_run(args, Path(temp), i == 0)
+            private_run(args, Path(temp), i == 0, with_code=True)
     public_schedule(args)
     assert pin(args.etl) == args.sha256.lower()
 

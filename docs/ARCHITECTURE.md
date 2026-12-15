@@ -5912,6 +5912,16 @@ The unload must agree on process, method identity and range. One explicit
 process lifetime and one thread lifetime must enclose the respective
 events before CPU candidates can be selected.
 
+In [code observation mode](TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address)
+the same provider emits a 168-byte event on each side of the calculation.
+Only a [local runtime callback](../tools/ClrHistoryWorkload/ArithmeticCode.cs)
+for the named method can supply a read address. The workload keeps the
+delegate alive, checks the memory region before and after each read and
+records SHA-256 digests. The [reader](../tools/etl_clr_window_code.py)
+checks each declaration against the named CLR load in that ETL. It
+requires compatible event ordinals and QPC times from load through unload.
+Two agreeing observations leave changes between the reads unresolved.
+
 The Windows XML reader indexes the switches by CPU and then by the
 named TID. For each reused start it checks both sampled addresses in
 the common range and compares the previous departure, arrival and
