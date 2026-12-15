@@ -2147,6 +2147,19 @@ class PublicContentTests(unittest.TestCase):
             inconsistent = {**runtime, **overrides}
             self.assertTrue(AUDIT.inspect("renamed.json", json.dumps(inconsistent).encode()))
 
+    def test_trace_cpu_probe_fragments(self):
+        samples = [dict(schema="kn.trace_cpu_probe.v1"), dict(scope="trace_cpu_probe"),
+                   dict(trace_cpuid={}), dict(cpuid_evidence={}), dict(trace_processors=[]),
+                   dict(cpu_masks_before=["3"]), dict(cpu_masks_after=[]), dict(cpuid_check_passed=False),
+                   dict(leaf_1_ecx=0), dict(leaf_7_ebx=0), dict(leaf_14_ecx=5),
+                   dict(leaf_80000001_ecx=0), dict(leaf_8000001b_eax=7)]
+        for sample in samples:
+            for encoding in ("utf-8", "utf-16"):
+                for text in (json.dumps(sample), json.dumps(sample, indent=2)[:-1], json.dumps([sample])):
+                    with self.subTest(field=next(iter(sample)), encoding=encoding, length=len(text)):
+                        hits = AUDIT.inspect("fragment.txt", text.encode(encoding))
+                        self.assertIn("private-runtime-probe", {f["rule"] for f in hits})
+
     def test_wait_investigation_exports(self):
         samples = (dict(schema="kn.wait_claim_proposal.v1"), dict(schema="kn.wait_investigation.v1"),
                    dict(schema="kn.mutex_claim_proposal.v1"), dict(schema="kn.mutex_investigation.v1"),

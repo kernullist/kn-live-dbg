@@ -10737,6 +10737,59 @@ inputs. The documented two-slot PowerShell example reproduced its report
 after removing the input trace and both executable paths.
 [Windows interruption harness](../tools/test-registered-etl-builds.py)
 
+## Local trace CPU checks
+
+On 2026-12-15 KST the current `main` x64 Release CLI ran the
+[local trace CPU check](COMMAND_REFERENCE.md#check-local-trace-cpu-features)
+on a virtualized AMD system. Neither logical processor advertised Intel
+PT memory output, AMD IBS fetch sampling or AMD IBS operation sampling. The unfiltered
+inventory returned 0. Each of the three `--require-all` requests returned 1
+with the corresponding `not_advertised` row. A separate .NET reader pinned
+itself with `SetThreadAffinityMask` and used `X86Base.CpuId` on each CPU.
+Vendor, basic and extended maxima, signature and feature words matched.
+
+An early worker used a hard group assignment. With one CPU inherited by the
+child, the process mask grew to both CPUs during the probe. The regression
+test reads the process mask while output is blocked on a pipe. It failed
+against the first executable. After the fix, the first and last single-CPU
+restrictions each survived the inventory and a required PT check. All four
+reports retained both processors, counted the excluded one as unknown and
+returned 1. Nine invalid invocations, four restricted launch modes and a
+broken output pipe also produced the expected failures.
+
+```powershell
+$exe = (Get-Item -LiteralPath .\x64\Release\KnLiveDbg.exe).FullName
+.\tools\validate-runtime-capabilities.ps1
+python tools/test-trace-cpu.py --exe $exe
+python tools/test-source-capabilities.py --exe $exe
+python tools/generate-support-matrix.py --exe $exe --check
+```
+
+* The native harness passed 135 checks, including synthetic vendor and leaf
+  combinations, sparse group masks, a changed processor set, migration and
+  affinity failure. The default ASan runtime stopped before tests during
+  Windows interception. With `ASAN_WIN_CONTINUE_ON_INTERCEPTION_FAILURE=1`
+  limited to the test process tree, all 135 ran with two interception
+  warnings. Coverage of those intercepted paths remains uncertain.
+* The generated matrix matched 83 compiled operations and five probe
+  contracts. Regeneration also restored eight existing AI rows missing from
+  the prior table. The initial full build reported the same 37 warnings by
+  category as the comparison build. The final incremental link repeated
+  20 C4744 warnings outside the changed code.
+* Six comparisons with the prior controller covered the compiled inventory,
+  a readable and a partial ETL, a readable dump and both wrong pins. After
+  accounting for the new catalog entries, per-open dump IDs and read times,
+  reports and exits matched. The synthetic dump suite passed 66 CLI calls.
+  The SimpleAllocator scan matched Windows `tracerpt` on 418,378 records,
+  including 5,496 profile events, 1,717 disk events and four hard faults.
+  The shortened file remained partial. The restricted launch suite checked
+  362 CLI results. All 145 public-content tests passed, including 78 forms
+  of detached CPU evidence.
+
+Positive PT and IBS results and multiple processor groups used controlled
+inputs. Hardware activation, VBS policy compatibility, trace collection,
+execution and writes remain unverified.
+
 ## Compiled probe catalog on 2026-11-22
 
 The Release executable declared four probe contracts across 23 of its 61

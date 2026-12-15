@@ -24,11 +24,20 @@ namespace capability_probes
     inline constexpr Contract SavedDump{L"saved_dump_range", L"--probe-dump",
         L"<local.dmp> --header-sha256 <digest> [--range <hex-va> <1..4096>] [--expect-sha256 <digest>]", L"supplied_dump_virtual_range",
         L"Reads one virtual range in a header-pinned full dump. The default module list head also checks reciprocal links."};
-    inline constexpr const Contract* All[] = {&OwnedRead, &NativeConnection, &SavedEtl, &SavedDump};
+    inline constexpr Contract TraceCpu{L"trace_cpu", L"--probe-trace-cpu", L"[--require-all <feature>]",
+        L"local_cpu_advertisement_only",
+        L"Checks Intel PT memory output and AMD IBS fetch and operation flags on each active logical CPU. Capture is untested."};
+    inline constexpr const Contract* All[] = {&OwnedRead, &NativeConnection, &SavedEtl, &SavedDump, &TraceCpu};
+
+    inline constexpr auto PtMemory = L"intel_pt_memory";
+    inline constexpr auto IbsFetch = L"amd_ibs_fetch";
+    inline constexpr auto IbsOp = L"amd_ibs_op";
 
     inline const Contract* For(std::wstring_view domain, std::wstring_view operation, std::wstring_view backend)
     {
         if (backend == L"native") { return &NativeConnection; }
+        if (backend == L"cpuid" && domain == L"execution" &&
+            (operation == PtMemory || operation == IbsFetch || operation == IbsOp)) { return &TraceCpu; }
         if (domain == L"memory" && operation == L"read_virtual")
         {
             if (backend == L"process_handle") { return &OwnedRead; }

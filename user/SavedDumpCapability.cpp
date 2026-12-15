@@ -66,6 +66,7 @@ namespace
     struct SavedDumpProbe
     {
         static constexpr auto Scope = L"saved_dump_probe";
+        static constexpr bool ProbesTarget = false;
         static constexpr auto AvailabilityScope = capability_probes::SavedDump.AvailabilityScope;
         Options Request;
         DumpInitializationObservation Init;

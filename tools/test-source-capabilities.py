@@ -309,7 +309,7 @@ def main():
     assert "--capabilities" in help_result.stdout
     assert "--capabilities --probe" in help_result.stdout
     catalog = {c["id"]: c for c in data["probe_contracts"]}
-    assert set(catalog) == {"owned_read", "native_connection", "saved_etl_family", "saved_dump_range"}
+    assert set(catalog) == {"owned_read", "native_connection", "saved_etl_family", "saved_dump_range", "trace_cpu"}
     assert len(catalog) == len(data["probe_contracts"])
     for contract in catalog.values():
         assert "KnLiveDbg.exe " + contract["invocation"] in help_result.stdout and contract["observation"]
@@ -319,6 +319,13 @@ def main():
                        ("memory", "read_virtual", "dump"): "saved_dump_range",
                        ("execution", "cpu_profile", "etl"): "saved_etl_family",
                        ("execution", "context_switch", "etl"): "saved_etl_family"}
+    for feature in ("intel_pt_memory", "amd_ibs_fetch", "amd_ibs_op"):
+        key = ("execution", feature, "cpuid")
+        expected_routes[key] = "trace_cpu"
+        row = by_key[key]
+        assert row["address_contract"] == "not_an_address_reader" and row["consistency"] == "per_logical_cpu"
+        assert "advertisement_only" in row["limits"] and "cpuid_evidence" not in row
+        assert feature in help_result.stdout
     for key, row in by_key.items():
         expected_route = "native_connection" if key[2] == "native" and row["implementation"] != "unsupported" else expected_routes.get(key)
         assert row["probe_contract"] == expected_route, key

@@ -118,6 +118,9 @@
     <ClCompile Include="RuntimeCapabilities.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="TraceCpuProbe.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="DriverService.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -553,6 +556,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="RuntimeCapabilities.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="TraceCpuProbe.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DriverService.h">

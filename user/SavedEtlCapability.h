@@ -40,6 +40,7 @@ struct EtlCapabilityCoverage
 struct SavedEtlCapabilityProbe
 {
     static constexpr auto Scope = L"saved_etl_probe";
+    static constexpr bool ProbesTarget = false;
     static constexpr auto AvailabilityScope = capability_probes::SavedEtl.AvailabilityScope;
     std::wstring ExpectedSha256, SourceSha256;
     uint64_t SourceBytes = 0;

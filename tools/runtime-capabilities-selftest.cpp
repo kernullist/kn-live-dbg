@@ -1,4 +1,5 @@
 #include "../user/SourceCapabilities.h"
+#include "trace-cpu-selftest.h"
 
 #include <iostream>
 #include <sddl.h>
@@ -88,6 +89,7 @@ int wmain(int argc, wchar_t** argv)
     {
         return std::wstring(CapabilityAvailability(impl, backend, p));
     };
+    trace_cpu_test::Run(check);
     ObservationReadResult read;
     read.State = ObservationReadState::Complete;
     read.IdentityRevalidated = true;

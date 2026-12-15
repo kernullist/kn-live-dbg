@@ -989,6 +989,8 @@ AMD IBS는 fetch/operation sampling 계열의 정보원이며 PT와 동일한 �
 
 특정 CPU 기능이 없는 환경에서도 기본 static/image/object 조사 흐름은 유지한다. hardware backend가 없다는 이유로 모든 분석이 중단되거나, 빈 trace를 정상 실행으로 해석해서는 안 된다.
 
+현재 `main`의 [로컬 CPU 조회](COMMAND_REFERENCE.md#check-local-trace-cpu-features)는 Windows가 보고하는 논리 CPU마다 Intel PT 메모리 출력과 AMD IBS 명령 가져오기·연산 표본 기능을 구분한다. [프로세서 그룹별 확인 절차](ARCHITECTURE.md#local-trace-cpu-inventory)에 따라 조회에 실패한 CPU도 분모에 남기고 조회 전후의 CPU 목록이 다르면 전체 지원으로 판정하지 않는다. [검증 범위](VALIDATION.md#local-trace-cpu-checks)는 로컬 CPU 기능 조회까지다. 수집기 권한, 가상화 정책에 따른 실제 활성화와 원본 기록의 실행 여부는 별도 근거가 필요하다.
+
 ### 16.6. 선택적 VMI 쓰기 관측
 
 VMI는 이미 발견한 고가치 code·slot·정책 range의 부족 증거를 채우는 옵션으로 시작한다. 전체 RAM의 모든 접근을 무조건 수집하려는 설계는 비용과 안정성 문제를 키운다.

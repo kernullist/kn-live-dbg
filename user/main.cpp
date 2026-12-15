@@ -96,6 +96,7 @@
 #include "WerReports.h"
 #include "EtlProfile.h"
 #include "SavedDumpCapability.h"
+#include "TraceCpuProbe.h"
 #include "IoLifecycleCapture.h"
 #include "WaitChainCapture.h"
 #include "UserModeHunter.h"
@@ -54566,6 +54567,9 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"  KnLiveDbg.exe --capabilities           print compiled source contracts as JSON; no target probe\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::OwnedRead) << L"   probe an owned read and existing device; no driver load\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedDump) << L"\n";
+        std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::TraceCpu)
+            << L"   local CPUID only, no capture\n"
+            << L"    feature = intel_pt_memory | amd_ibs_fetch | amd_ibs_op\n";
         std::wcout << L"  KnLiveDbg.exe " << capability_probes::Invocation(capability_probes::SavedEtl) << L"   check saved CPU sample, context switch, disk I/O and hard page fault records\n";
         std::wcout << L"    append --platform [--check-platform <source-evidence-sha256>] for recorded OS, CPU and boot configuration\n";
         std::wcout << L"    after --platform, --boot-evtx <archive> --event-sha256 <sha256> --record-id <id> compares a saved Windows boot event\n";
@@ -54650,6 +54654,10 @@ int wmain(int argc, wchar_t** argv)
 
     if (argc >= 2 && ToLower(argv[1]) == L"--capabilities")
     {
+        if (std::any_of(argv + 2, argv + argc, [](const wchar_t* arg) { return _wcsicmp(arg, capability_probes::TraceCpu.Selector) == 0; }))
+        {
+            return RunTraceCpuProbe(argc, argv, mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT));
+        }
         if (std::any_of(argv + 2, argv + argc, [](const wchar_t* arg) { return _wcsicmp(arg, capability_probes::SavedDump.Selector) == 0; }))
         {
             return RunDumpCapabilityProbe(std::vector<std::wstring>(argv + 2, argv + argc), mcpjson::Utf8ToWide(KN_LIVE_DBG_VERSION_TEXT));
@@ -54661,6 +54669,7 @@ int wmain(int argc, wchar_t** argv)
         if (argc != 2 && !(argc == 3 && ToLower(argv[2]) == capability_probes::LiveSelector))
         {
             std::wcerr << L"usage: KnLiveDbg.exe --capabilities [" << capability_probes::LiveSelector << L" | "
+                << capability_probes::TraceCpu.Selector << L" " << capability_probes::TraceCpu.Arguments << L" | "
                 << capability_probes::SavedEtl.Selector << L" " << capability_probes::SavedEtl.Arguments << L" | "
                 << capability_probes::SavedDump.Selector << L" " << capability_probes::SavedDump.Arguments << L"]\n";
             return 1;

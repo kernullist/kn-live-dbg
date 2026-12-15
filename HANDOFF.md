@@ -1,10 +1,18 @@
 # KnLiveDbg 구현 인수인계
 
-2026-12-15 KST · `main` · Gate 3 / VS4 · P12, P16
+2026-12-15 KST · `main` · Gate 0, Gate 3 / VS4 · P04, P12, P16
 
-**Intel PT 추적이 재개된 뒤의 경로를 그 시점의 코드로 다시 판독한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**현재 PC에서 추적에 필요한 CPU 기능을 조회한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [로컬 CPU 조회](docs/COMMAND_REFERENCE.md#check-local-trace-cpu-features)가 Intel PT 메모리 출력, AMD IBS 명령 가져오기와 연산 표본 기능을 논리 CPU별로 확인한다. `--require-all`로 고른 기능이 모든 CPU에서 확인돼야 종료 코드 0을 반환한다.
+- [CPU 범위 확인](docs/ARCHITECTURE.md#local-trace-cpu-inventory) 과정에서 작업 스레드가 프로세스에 허용된 CPU 범위를 넓히던 오류를 고쳤다. 첫 번째 또는 마지막 CPU만 허용한 시험 네 건에서 허용 범위가 유지됐다. 제외된 CPU는 분모에 남고 전체 결과는 `incomplete`다.
+- [지원표](docs/SUPPORT_MATRIX.md)에 새 조회와 기존에 빠진 AI 항목 8개를 반영했다. 분리하거나 잘라낸 CPU 기록, 한 줄로 저장한 배열도 공개 자료 검사에서 차단한다.
+- [검증 기록](docs/VALIDATION.md#local-trace-cpu-checks)에서 AMD 가상 환경의 논리 CPU 2개를 별도 .NET 판독과 대조했다. 세 기능 모두 노출되지 않았고 각각의 필수 조건 검사는 실패했다. 네이티브 시험 135개와 공개 자료 검사 145개가 통과했다. ASan은 기본 실행에서 시작하지 못했고 경고 2건을 허용한 재실행에서 135개가 통과했다.
+- 실제 지원 CPU와 여러 프로세서 그룹에서의 양성 검증, 수집기 권한과 활성화, 실행 당시 매핑 및 VMI 쓰기 관측이 남았다.
+
+## 앞서 완료한 Intel PT 추적 중지와 재개 검증
 
 - [추적이 꺼졌다가 재개된 원본](docs/COMMAND_REFERENCE.md#inspect-code-changes-after-intel-pt-resumes)에서 최대 8개 구간의 코드 버전과 명령 순서를 대조한다. 같은 주소에 다른 코드가 들어와도 각 구간의 두 경계에서 유효한 바이트만 사용한다.
 - [판독기 두 개와 제어기](docs/ARCHITECTURE.md#isolated-intel-pt-replay)가 구간별 분기 수와 패킷 위치를 확인한다. 중지 위치를 한 바이트 앞당겨도 제어기가 받아들이던 문제를 고쳤다. 시각·재개 주소·중지 표식의 원본 바이트까지 대조한다.
@@ -98,7 +106,7 @@
 
 ## 재개할 때 우선할 항목
 
-**Gate 3의 실행 검증** — 승인된 장비에서 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
+**Gate 3의 실행 검증** — 승인된 장비에서 `--capabilities --probe-trace-cpu --require-all intel_pt_memory`로 사전 조건을 확인한다. 각 CPU의 조회 결과와 실제 수집기 시작·중지 결과를 따로 보관한다. 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
 
 **Gate 2의 필터 검증** — 다음 절차에는 시험 필터를 로드할 수 있는 격리 호스트가 필요하다.
 
@@ -116,7 +124,7 @@
 | Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
-| Gate 3 · VS4 · P11, P12 | 저장한 ETL·CPU 표본 판독, 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
+| Gate 3 · VS4 · P11, P12 | [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), 저장한 ETL·CPU 표본 판독, 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
 | Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

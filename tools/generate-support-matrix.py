@@ -106,7 +106,7 @@ def render(data):
                 item.get("availability") != "not_probed" or item.get("availability_scope", "none") != "none" or
                 item.get("validation", "not_performed_for_target_environment") != "not_performed_for_target_environment" or
                 item.get("probe_stages", UNPROBED_STAGES) != UNPROBED_STAGES or
-                "range_evidence" in item or "record_evidence" in item):
+                "range_evidence" in item or "record_evidence" in item or "cpuid_evidence" in item):
             raise ValueError("duplicate or probed capability")
         seen.add(key)
         cells = [public_text(cell) for cell in (f"{key[0]} / {key[1]}", key[2], item["implementation"],

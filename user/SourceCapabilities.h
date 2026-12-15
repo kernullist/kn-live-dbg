@@ -208,6 +208,15 @@ inline const std::vector<SourceCapability>& SourceCapabilities()
         {L"io", L"disk_io", L"etl", L"implemented", L"reported_disk_io",
             L"pinned_local_etl;classic_diskio_opcodes10_to_15_v2_v3;original_event_ordinal;header_loss_counters;partition_manager_response_ticks;exact_page_replay_sha256;opt_in_pinned_es256_capture_statement",
             L"512MiB;2000000_event_records;128_rows;file_scoped_operation_counts;numeric_tid_only;unverified_producer;request_generation_and_device_service_time_unobserved"},
+        {L"execution", capability_probes::PtMemory, L"cpuid", L"implemented", L"per_logical_cpu",
+            L"native_x64;worker_affinity;intel_pt;topa_or_single_range",
+            L"advertisement_only;no_capture_activation_policy_or_flow_validation"},
+        {L"execution", capability_probes::IbsFetch, L"cpuid", L"implemented", L"per_logical_cpu",
+            L"native_x64;worker_affinity;amd_ibs;valid_fetch_sampling_flag",
+            L"advertisement_only;no_capture_activation_policy_or_execution_validation"},
+        {L"execution", capability_probes::IbsOp, L"cpuid", L"implemented", L"per_logical_cpu",
+            L"native_x64;worker_affinity;amd_ibs;valid_operation_sampling_flag",
+            L"advertisement_only;no_capture_activation_policy_or_execution_validation"},
         {L"execution", L"context_switch", L"etl", L"implemented", L"reported_scheduler_event",
             L"pinned_local_etl;classic_thread_opcode36_versions2_3_4;classic_cswitch_v5_x64_28_bytes;raw_clock;original_event_ordinal;header_loss_counters;opt_in_on_cpu_and_off_cpu_intervals;readythread_v2_boundaries;numeric_tid_filter;recorded_capture_settings;exact_page_replay_sha256;opt_in_pinned_es256_capture_statement",
             L"512MiB;2000000_event_records;128_rows;unverified_producer;numeric_tid_only;1024_capture_setting_records;no_authenticated_thread_lifetime_or_wait_cause"},
@@ -298,24 +307,24 @@ inline std::wstring CompiledProbeContractsJson()
 
 // Serialization never probes a target. Runtime observations must be supplied
 // explicitly; compiled implementation alone is not availability or validation.
-template<class SavedProbe>
+template<class ScopedProbe>
 inline std::wstring RenderSourceCapabilities(const std::wstring& binaryVersion, const RuntimeCapabilityProbe* probe,
-    const SavedProbe* saved)
+    const ScopedProbe* scoped)
 {
     const auto quote = [](const std::wstring& value)
     {
         return L"\"" + mcpjson::Escape(value) + L"\"";
     };
     std::wostringstream out;
-    out << L"{\"schema\":\"kn.capabilities.v1\",\"scope\":" << quote(saved ? SavedProbe::Scope : probe ? L"runtime_probe" : L"compiled_contract") << L","
+    out << L"{\"schema\":\"kn.capabilities.v1\",\"scope\":" << quote(scoped ? ScopedProbe::Scope : probe ? L"runtime_probe" : L"compiled_contract") << L","
         << L"\"inventory_complete\":false,\"binary_version\":" << quote(binaryVersion)
         << L",\"driver_abi\":" << KNDBG_ABI_VERSION
-        << L",\"architecture\":\"x64\",\"target_probed\":" << (probe != nullptr ? L"true" : L"false") << L","
+        << L",\"architecture\":\"x64\",\"target_probed\":" << (probe || (scoped && ScopedProbe::ProbesTarget) ? L"true" : L"false") << L","
         << L"\"target\":{\"os_build\":null,\"security_state\":\"unknown\","
         << L"\"virtual_address_bits\":null,\"validation\":\"not_performed\"},";
-    const bool compiled = !probe && !saved;
+    const bool compiled = !probe && !scoped;
     if (compiled) { out << L"\"probe_contracts\":" << CompiledProbeContractsJson() << L","; }
-    if (saved) { out << L"\"probe\":" << saved->Json() << L","; }
+    if (scoped) { out << L"\"probe\":" << scoped->Json() << L","; }
     out << L"\"capabilities\":[";
     bool first = true;
     for (const auto& capability : SourceCapabilities())
@@ -323,10 +332,10 @@ inline std::wstring RenderSourceCapabilities(const std::wstring& binaryVersion, 
         const bool unsupported = std::wstring_view(capability.Implementation) == L"unsupported";
         const auto* route = unsupported ? nullptr : capability_probes::For(capability.Domain, capability.Operation, capability.Backend);
         const auto* contractProbe = route == &capability_probes::OwnedRead || route == &capability_probes::NativeConnection ? probe : nullptr;
-        const bool sampled = route && saved && saved->Covers(capability.Domain, capability.Operation, capability.Backend);
+        const bool sampled = route && scoped && scoped->Covers(capability.Domain, capability.Operation, capability.Backend);
         const wchar_t* availabilityScope = L"not_probed";
         if (compiled) { availabilityScope = L"none"; }
-        else if (sampled) { availabilityScope = SavedProbe::AvailabilityScope; }
+        else if (sampled) { availabilityScope = ScopedProbe::AvailabilityScope; }
         else if (probe && !probe->NativeProbeAttempted && std::wstring_view(capability.Backend) == L"native")
         {
             availabilityScope = L"launch_policy";
@@ -341,13 +350,13 @@ inline std::wstring RenderSourceCapabilities(const std::wstring& binaryVersion, 
             << L",\"operation\":" << quote(capability.Operation)
             << L",\"backend\":" << quote(capability.Backend)
             << L",\"implementation\":" << quote(capability.Implementation)
-            << L",\"availability\":" << quote(sampled ? saved->Availability(capability.Operation) : probe && unsupported ? L"unsupported" :
+            << L",\"availability\":" << quote(sampled ? scoped->Availability(capability.Operation) : probe && unsupported ? L"unsupported" :
                 CapabilityAvailability(capability.Implementation, capability.Backend, contractProbe))
             << L",\"availability_scope\":" << quote(availabilityScope)
             << L",\"validation\":\"not_performed_for_target_environment\""
-            << L",\"probe_stages\":" << (sampled ? saved->StagesJson(capability.Operation) : CapabilityProbeStagesJson(capability.Backend, contractProbe));
+            << L",\"probe_stages\":" << (sampled ? scoped->StagesJson(capability.Operation) : CapabilityProbeStagesJson(capability.Backend, contractProbe));
         if (compiled) { out << L",\"probe_contract\":" << (route ? quote(route->Id) : L"null"); }
-        if (sampled) { out << saved->EvidenceJson(capability.Operation); }
+        if (sampled) { out << scoped->EvidenceJson(capability.Operation); }
         out << L",\"address_contract\":" << quote(CapabilityAddressContract(capability.Domain, capability.Operation, capability.Backend))
             << L",\"consistency\":" << quote(capability.Consistency)
             << L",\"requirements\":" << quote(capability.Requirements)

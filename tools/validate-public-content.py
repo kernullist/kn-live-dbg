@@ -1143,6 +1143,9 @@ WAIT_PLAN_FIELDS = tuple(frozenset(fields) for fields in (
     ("requested", "id", "pid", "created", "initial"), ("tick", "result", "error"),
     ("after", "limit", "reader"), ("unqualified_switch_ins", "lifetimes", "spans"), ("offset_ticks", "process_bindings", "overlaps"),
 ))
+TRACE_CPU_FIELDS = ("trace_processors", "trace_cpuid", "cpuid_check_passed", "cpuid_evidence",
+                    "cpu_masks_before", "cpu_masks_after", "leaf_1_ecx", "leaf_7_ebx", "leaf_14_ecx",
+                    "leaf_80000001_ecx", "leaf_8000001b_eax")
 DUMP_EVIDENCE_SCHEMAS = (*REBOOT_REPORT_SCHEMAS, "kn.dump_read.v2", "kn.dump_initialization.v1", "kn.dump_capability_probe.v1")
 ETL_COMPARISON_MARKERS = (*ETL_COMPARISON_SCHEMAS, '"retained_sha256"', '"before_sha256"', '"supported_descriptors"',
                           '"verdict"', '"process_state"', '"started_ns"', '"unresolved_opcode_names"', '"admission_id"',
@@ -1928,6 +1931,12 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
             candidate = re.search(r'(?m)(?:^|[{,])\s*"candidate"\s*:\s*"same_recorded_bugcheck_report"', text)
             if candidate:
                 add("private-evidence-bundle", text.count("\n", 0, candidate.start()) + 1)
+        if (not binary or view is not data) and any(m in text for m in ("trace_cpu_probe", *TRACE_CPU_FIELDS)):
+            marker = re.search(r'(?m)^[ \t]*(?:[\[{][^\r\n]*?)?"(?:scope"\s*:\s*"trace_cpu_probe"|'
+                               r'schema"\s*:\s*"kn\.trace_cpu_probe\.v1"|(?:'
+                               + "|".join(TRACE_CPU_FIELDS) + r')"\s*:)', text)
+            if marker:
+                add("private-runtime-probe", text.count("\n", 0, marker.start()) + 1)
         if (not binary or view is not data) and any(m in text for m in (
                 "saved_etl_probe", "kn.etl_capability_probe.v1", "saved_dump_probe", "kn.dump_capability_probe.v1", *ETL_PLATFORM_MARKERS)):
             # Outer scope and detached probe metadata can survive a truncated export.
@@ -1943,7 +1952,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                 document = json.loads(text)
                 schema = document.get("schema") if isinstance(document, dict) else None
                 if (schema == "kn.capabilities.v1" and
-                        (document.get("target_probed") is not False or document.get("scope") in ("runtime_probe", "saved_etl_probe", "saved_dump_probe") or "probe" in document)):
+                        (document.get("target_probed") is not False or document.get("scope") in ("runtime_probe", "saved_etl_probe", "saved_dump_probe", "trace_cpu_probe") or "probe" in document)):
                     add("private-runtime-probe")
                 if isinstance(schema, str) and (schema in BENCHMARK_RECORD_SCHEMAS or schema in {
                     "kmon.bundle.v1", "kmon.bundle.v2", "kmon.evidence.v1", "kmon.evidence.v2", "kn.temporal_facts.v1", "kn.evidence_publication.v1", "kn.evidence_arrival.v1", "kn.evidence_mapping.v1", "kn.evidence_allocation.v1", "kn.evidence_event_time.v1", "kn.evidence_etw_delivery.v1", "kmon.evidence_session.v1",

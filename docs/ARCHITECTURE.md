@@ -49,6 +49,50 @@ after a valid version reply; it does not perform or validate a native read.
 Runtime reports contain
 identity/address evidence and are rejected by the public-content scanner.
 
+### Local trace CPU inventory
+
+The standalone [trace CPU check](COMMAND_REFERENCE.md#check-local-trace-cpu-features)
+uses `IsWow64Process2` to require native x64. It obtains the active logical
+processor masks from Windows before and after the scan. For each active group
+it creates one short-lived worker and joins it before proceeding. The worker
+checks process group membership. If needed, it requests a
+[preferred processor](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadidealprocessorex)
+in the requested group and verifies the resulting primary group. It intersects
+the initial thread, process and system masks, then sets its own
+[thread affinity](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadaffinitymask)
+to each permitted bit. It checks the current group and processor on both sides
+of the CPUID reads. No worker survives the second inventory or publication.
+The caller's affinity stays unchanged. Matching endpoint masks cannot rule
+out an intervening topology change. The scan accepts up to 64 groups of
+64 processors and has no hard scheduling deadline.
+
+The `kn.trace_cpu_probe.v1` payload retains decimal masks in group order,
+individual processor results and the selected raw registers. An excluded CPU
+(`outside_affinity`), a failed pin or an unexpected CPU leaves the row in the initial denominator with null
+`trace_cpuid`. A changed or missing final mask keeps every feature partial.
+Missing architecture or initial topology evidence prevents a positive result.
+Only the three `cpuid` rows receive evidence. Other probes and the compiled
+catalog do not run the worker.
+
+* [Intel CPUID][intel-cpuid] leaf 7, subleaf 0, EBX bit 25 gates leaf 14h.
+  ECX bits 0 and 2 of subleaf 0 identify ToPA and single-range output.
+  Trace transport alone cannot satisfy a memory output requirement.
+* [AMD CPUID][amd-cpuid] leaf 80000001h ECX bit 10 gates 8000001Bh.
+  EAX bit 0 must be set before bits 1 and 2 can describe fetch and operation
+  sampling. These are independent sampling features.
+
+The reader respects the maximum leaves for the advertised vendor. An
+advertised feature with a missing detail leaf or invalid IBS flags yields
+unknown for the affected mode. The summary distinguishes `advertised_all`,
+`advertised_subset`, `not_advertised`, `partial` and `unavailable`.
+The feature check describes the local CPUID view, including any filtering
+by the hypervisor. It gives no trace session, VBS, VTL or execution guarantee.
+
+[intel-cpuid]: https://www.intel.com/content/dam/develop/external/us/en/documents/architecture-instruction-set-extensions-programming-reference-806695.pdf
+[amd-cpuid]: https://www.amd.com/content/dam/amd/en/documents/archived-tech-docs/design-guides/25481.pdf
+
+### Saved ETL and dump capability probes
+
 The standalone `--capabilities --probe-etl <file> --sha256 <digest>` path
 checks CPU samples, context switches and disk I/O in one traversal. It holds the file
 and its parent directories through the Windows ETW read, checks the file

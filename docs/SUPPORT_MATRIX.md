@@ -15,6 +15,7 @@ one invocation when it collects more than one observation.
 | `native_connection` | `--capabilities --probe` | `connection_contract_only` | Checks the existing device connection, ABI and session. Native operations require separate evidence. |
 | `saved_etl_family` | `--capabilities --probe-etl <local.etl> --sha256 <digest>` | `supplied_etl_record_family` | Checks the decoded layout and records of one event family in a pinned ETL. |
 | `saved_dump_range` | `--capabilities --probe-dump <local.dmp> --header-sha256 <digest> [--range <hex-va> <1..4096>] [--expect-sha256 <digest>]` | `supplied_dump_virtual_range` | Reads one virtual range in a header-pinned full dump. The default module list head also checks reciprocal links. |
+| `trace_cpu` | `--capabilities --probe-trace-cpu [--require-all <feature>]` | `local_cpu_advertisement_only` | Checks Intel PT memory output and AMD IBS fetch and operation flags on each active logical CPU. Capture is untested. |
 
 ## Address and backend contracts
 
@@ -55,6 +56,14 @@ A dash means the binary declares no standalone probe for that operation.
 | evidence / retire_collection | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | coordinated_closed_collection | — |
 | image / capture_verification | dump | implemented | collector_specific;extended_address_pipeline_unvalidated | offline_dump | — |
 | evidence / privacy | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | observed_os_access_controls | — |
+| ai / offline_inference | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | generated_text | — |
+| ai / offline_prompt_choice | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | unverified_choice | — |
+| ai / offline_evidence_explanation | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | reviewed_historical_counts | — |
+| ai / offline_claim_proposal | local_cpu | implemented | collector_specific;extended_address_pipeline_unvalidated | one_reviewed_package_claim | — |
+| ai / offline_claim_check | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | historical_package_counts | — |
+| ai / irp_report_followup | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | same_capture_original_report | — |
+| ai / image_sweep_followup | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | same_temporal_sweep | — |
+| ai / followup_resolution | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | approved_image_or_irp_replay | — |
 | evidence / disclosure | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | reviewed_historical_image_counts | — |
 | evidence / disclosure_irp | local_files | implemented | collector_specific;extended_address_pipeline_unvalidated | reviewed_historical_irp_counts | — |
 | evidence / retention | native | implemented | collector_specific;extended_address_pipeline_unvalidated | recording_session_partitions | `native_connection` |
@@ -81,6 +90,9 @@ A dash means the binary declares no standalone probe for that operation.
 | evidence / rotation_inventory | etl | implemented | collector_specific;extended_address_pipeline_unvalidated | authenticated_file_inventory | — |
 | memory / hard_fault | etl | implemented | not_an_address_reader | reported_hard_fault | `saved_etl_family` |
 | io / disk_io | etl | implemented | collector_specific;extended_address_pipeline_unvalidated | reported_disk_io | `saved_etl_family` |
+| execution / intel_pt_memory | cpuid | implemented | not_an_address_reader | per_logical_cpu | `trace_cpu` |
+| execution / amd_ibs_fetch | cpuid | implemented | not_an_address_reader | per_logical_cpu | `trace_cpu` |
+| execution / amd_ibs_op | cpuid | implemented | not_an_address_reader | per_logical_cpu | `trace_cpu` |
 | execution / context_switch | etl | implemented | collector_specific;extended_address_pipeline_unvalidated | reported_scheduler_event | `saved_etl_family` |
 | execution / cpu_profile | etl | implemented | collector_specific;extended_address_pipeline_unvalidated | reported_cpu_samples | `saved_etl_family` |
 | objects / game_object_lifetime | game_build_manifest | implemented | collector_specific;extended_address_pipeline_unvalidated | game_reported_two_observations | — |

@@ -53,6 +53,7 @@ def malformed_inventories(data):
     yield vary(lambda c: row(c).pop("probe_stages"))
     yield vary(lambda c: row(c).update(range_evidence=None))
     yield vary(lambda c: row(c).update(record_evidence={}))
+    yield vary(lambda c: row(c).update(cpuid_evidence={}))
     yield vary(lambda c: c["target"].update(os_build=1))
     yield vary(lambda c: c.pop("target"))
     yield vary(lambda c: c.pop("probe_contracts"))
@@ -104,6 +105,7 @@ def main():
         assert contract["invocation"] in public and contract["availability_scope"] in public
 
     calls = ((["--capabilities", "--probe"], {"owned_read", "native_connection"}, False),
+             (["--capabilities", "--probe-trace-cpu"], {"trace_cpu"}, False),
              (["--mode", "observe", "--capabilities", "--probe", "--allow-residency"], {"owned_read", "native_connection"}, True),
              (["--capabilities", "--probe-dump", dump, "--header-sha256", header_pin], {"saved_dump_range"}, False),
              (["--capabilities", "--probe-etl", etl, "--sha256", etl_pin], {"saved_etl_family"}, False))

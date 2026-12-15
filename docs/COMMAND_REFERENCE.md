@@ -648,6 +648,51 @@ to a catalog ID to find its scope. A null value means the executable declares
 no standalone probe for that operation. The generated table includes these
 bindings. [Address and backend contracts](SUPPORT_MATRIX.md)
 
+### Check local trace CPU features
+
+On current `main`, inspect the CPU features visible to the running Windows
+instance before planning a hardware trace. Run the standalone command from
+a native x64 session. The first example shows one row per feature. The second
+requires Intel PT memory output on every active logical processor.
+
+```powershell
+$exe = (Get-Item -LiteralPath .\x64\Release\KnLiveDbg.exe).FullName
+$report = & $exe --capabilities --probe-trace-cpu | ConvertFrom-Json
+$report.capabilities | Where-Object backend -eq cpuid |
+    Select-Object operation, availability, cpuid_evidence
+
+$pt = & $exe --capabilities --probe-trace-cpu --require-all intel_pt_memory | ConvertFrom-Json
+$code = $LASTEXITCODE
+$pt.probe.trace_processors | Select-Object group, number, status, trace_cpuid
+```
+
+Use one of these names with `--require-all`.
+
+| Feature | What the CPU must report |
+| --- | --- |
+| `intel_pt_memory` | Intel PT with ToPA or single-range output |
+| `amd_ibs_fetch` | Valid AMD IBS fetch sampling support |
+| `amd_ibs_op` | Valid AMD IBS operation sampling support |
+
+Without a requirement, exit 0 means the inventory classified all three
+features, even when none is advertised. With a requirement, only
+`advertised_all` for that feature passes. A missing flag, support on a
+subset of CPUs, an unknown required flag or incomplete coverage returns 1
+with a report. Invalid arguments return 1 without a report. Output failure
+returns 2. Use `cpuid_evidence` to distinguish absence from unknown results.
+
+Each worker briefly pins itself to the CPUs allowed in its group.
+`outside_affinity` counts an excluded CPU as unknown and makes the report
+incomplete. No trace starts and no driver opens. A passing check leaves
+`trace_activation` at `not_probed`.
+Check the actual collector, permissions, virtualization policy, loss and
+code versions separately. A local result cannot qualify the CPU in a saved
+trace. Keep the inventory and its processor masks private.
+[Measurement details](ARCHITECTURE.md#local-trace-cpu-inventory) and
+[validation limits](VALIDATION.md#local-trace-cpu-checks)
+
+### Probe saved trace and dump files
+
 To check what a saved Windows ETL contains, supply the file and its SHA-256 to
 the standalone probe. In this example, `case.etl.sha256` contains the 64 hex
 digits supplied with the capture. The probe reads the ETL before controller startup.

@@ -120,6 +120,7 @@
     <ClCompile Include="DbgEngBackend.cpp" />
     <ClCompile Include="DeviceClient.cpp" />
     <ClCompile Include="RuntimeCapabilities.cpp" />
+    <ClCompile Include="TraceCpuProbe.cpp" />
     <ClCompile Include="DriverService.cpp" />
     <ClCompile Include="EtwScanner.cpp" />
     <ClCompile Include="FirmwareTableScanner.cpp" />
@@ -365,6 +366,7 @@
     <ClInclude Include="CommandRegistry.h" />
     <ClInclude Include="SourceCapabilities.h" />
     <ClInclude Include="RuntimeCapabilities.h" />
+    <ClInclude Include="TraceCpuProbe.h" />
     <ClInclude Include="AddressSpaceDescriptor.h" />
     <ClInclude Include="ObservationSource.h" />
     <ClInclude Include="ObservationSourceJson.h" />
