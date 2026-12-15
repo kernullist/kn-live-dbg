@@ -8025,7 +8025,7 @@ and observation ledger. The runner checks each acquired executable base
 against the value supplied by the child. An additional process outside the
 job stays alive throughout the measurement to check scope.
 
-The fixed and changing workloads each run 16 censuses, paced at least 25 ms
+The default fixed and changing workloads each run 16 censuses, paced at least 25 ms
 from the preceding admission. The workload assigns tiers using
 `(PID / 4) % 3`. In the changing workload one child exits before the first
 census, another exits after selection and three observed children retire
@@ -8124,6 +8124,41 @@ An unresolved earlier admission can affect later slots. Child, census
 and pair observations from one host remain correlated. Recorded
 environment labels and ticks alone cannot authenticate a host, boot or
 clock.
+
+### Sustained module coverage
+
+A [v5 plan](BENCHMARK_CORPUS.md#measure-sustained-module-coverage) registers a
+single schedule across the slots. It binds the duration in censuses, the
+minimum admission spacing, the initial burst and the replacement pattern.
+The v4 package stores both the schedule and the total census count. The
+supervisor checks them at publication and the evaluator checks them again
+against the plan. The package and transcript byte ceilings stay in force.
+The reader bounds the number of requests by the registered round count
+and eight dispatches per census.
+
+The [sustained reader](../tools/owned_module_steady.py) independently
+rebuilds the tier rotation and the reservation offered on every fourth
+census. It checks membership against all live job generations and the
+terminal retirement count against recorded exits. Each replacement follows
+a confirmed exit. The oldest eligible generation is determined by insertion
+order even when readiness ticks tie. The original 12 are never eligible.
+The short workload's deliberate exit between selection and dispatch only
+applies to the 16-round design.
+
+A controller marker follows the final warmup dispatch and precedes growth.
+Source reply order decides which phase owns an observation at that tick.
+The original children have a censored tail at the marker and a clipped
+start in the next phase. A phase with no success contributes the entire
+recorded window. Only successive successes within a phase form a revisit.
+The lifetime calculation separately retains intervals spanning the marker.
+
+For each phase and longest gap the reader intersects the interval with
+startup through first admission, child launch and exit requests through
+confirmation, pacing waits and release through admission. The remainder
+includes dispatch, controller work and descheduling. The first sustained
+admission interval begins at the last warmup admission. Only the part
+after the marker contributes to sustained duration. The same child can
+have a long phase gap and a longer whole-lifetime gap.
 
 ## Layout collection and verification scheduling
 

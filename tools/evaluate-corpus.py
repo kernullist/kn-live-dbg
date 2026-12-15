@@ -288,8 +288,14 @@ def evaluate_owned(path, pin, *, intervals=False, bounds=None):
                      unit="entity", entity_kind="process_generation", metrics=metrics)
     schema = "kn.owned_module_evaluation.v2" if intervals else "kn.owned_module_evaluation.v1"
     condition = study_condition(manifest)
-    return dict(schema="kn.owned_module_evaluation.v3" if condition else schema,
-                **({"startup": condition["startup"]} if condition else {}),
+    settings = {}
+    if "steady_schedule" in manifest:
+        schema = "kn.owned_module_evaluation.v4"
+        settings["steady_schedule"] = condition
+    elif condition:
+        schema = "kn.owned_module_evaluation.v3"
+        settings["startup"] = condition["startup"]
+    return dict(schema=schema, **settings,
                 assessment_basis="pinned_owned_acquisition_replay",
                 run_id=manifest["run_id"], package_sha256=pin, artifacts=manifest["artifacts"],
                 environment=manifest["environment"], clock=manifest["clock"], cadence_ms=manifest["cadence_ms"],
@@ -309,6 +315,7 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
             "campaign snapshot size or SHA-256 mismatch")
     plan, records = campaign.validate_snapshot(decode_document(raw), plan_pin)
     study = "startup_schedule" in plan
+    steady = "steady_schedule" in plan
     intervals = intervals or "max_gap_ms" in plan
     states, evidence = Counter(), Counter()
     admitted = assigned = reported = verified = passed = accounted = 0
@@ -322,13 +329,14 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
         accounted += end is not None and end["job"] is not None
         result = dict(**row, status=state, workloads=None, evidence_status="no_publication_receipt",
                       admission_to_terminal_ms=None if end is None else end["tick_ms"] - row["admitted"]["tick_ms"])
-        if study:
+        if study or steady:
             result.update(condition=campaign.condition(plan, row["slot"]), environment=None, passed=False)
         run = None
         if state == "published":
             try:
+                bounds = (row["bound"]["tick_ms"], end["tick_ms"]) if study or steady else None
                 run = evaluate_owned(campaign.package_path(path.parent, row["ticket"]), end["package_sha256"],
-                                     intervals=intervals, bounds=(row["bound"]["tick_ms"], end["tick_ms"]) if study else None)
+                                     intervals=intervals, bounds=bounds)
             except FileNotFoundError:
                 result["evidence_status"] = "missing"
             except OSError:
@@ -342,17 +350,22 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
                     "replayed acquisition differs from registered inputs or ticket")
             require(("paired_costs" in run["scopes"][0]) == plan.get("paired_costs", False),
                     "paired measurement differs from the registered design")
-            condition = dict(startup=run["startup"], cadence_ms=run["cadence_ms"]) if "startup" in run else None
+            condition = run.get("steady_schedule")
+            if "startup" in run:
+                condition = dict(startup=run["startup"], cadence_ms=run["cadence_ms"])
             require(condition == result.get("condition"), "startup measurement differs from the registered design")
-            if study:
+            if study or steady:
                 result.update(environment=run["environment"], passed=campaign.passed(end))
             gate = True
             for scope in run["scopes"]:
                 changing = scope["workload"] == "changing"
                 misses = sorted(r["exit_boundary"] for r in scope["cases"] if r["outcome"] != "positive")
                 observed = scope["source_results"].get("observed", 0)
-                gate &= (misses == (["after_selection_before_dispatch", "before_first_census"] if changing else []) and
-                         observed > scope["metrics"]["true_positives"] and scope["attempts"] == observed + changing)
+                expected = ["before_first_census"] if changing else []
+                if changing and not steady:
+                    expected.insert(0, "after_selection_before_dispatch")
+                gate &= (misses == expected and observed > scope["metrics"]["true_positives"] and
+                         scope["attempts"] == observed + int(changing and not steady))
             require((end["worker_exit"] == 0) == gate, "worker exit disagrees with replayed workload gate")
             minimum_processes = 1 + 3 + sum(1 + s["out_of_scope_controls"] + s["metrics"]["cases"] for s in run["scopes"])
             require(end["job"] is None or end["job"]["total"] >= minimum_processes, "job total omits a witnessed process")
@@ -386,6 +399,10 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
         from owned_module_intervals import campaign_intervals
         report.update(schema="kn.owned_module_campaign_evaluation.v2",
                       observation_intervals=campaign_intervals(report, plan.get("max_gap_ms")))
+        if steady:
+            from owned_module_steady import steady_campaign
+            report.update(schema="kn.owned_module_campaign_evaluation.v4",
+                          steady_campaign=steady_campaign(plan, rows, report["observation_intervals"]))
     return report
 
 

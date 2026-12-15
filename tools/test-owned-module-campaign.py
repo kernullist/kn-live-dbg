@@ -306,6 +306,163 @@ class CampaignTests(unittest.TestCase):
                         r = subprocess.run(command(*argv), stdout=output, stderr=output, timeout=30)
                     self.assertEqual((r.returncode, source.read_bytes()), (2, b"preserve this file"))
 
+    def test_steady_phase_boundary_ticks_and_failures(self):
+        from owned_module_intervals import campaign_intervals, window
+        from owned_module_steady import Sustained
+        # Three visits share the boundary tick. Only reply order distinguishes
+        # warmup hits from later failures and successes.
+        study = Sustained.__new__(Sustained)
+        study.cut, study.last_warmup_reply = 500, 20
+        study.spans = dict(pacing_ms=[(300, 400), (510, 560)], roster_change_ms=[(570, 600)])
+        first = dict(role="initial", truth_event=1, ready=100, window_end=700, exit_boundary="workload_cutoff",
+                     hits=[(20, 500), (22, 500), (23, 650)],
+                     dispatches=[(20, "observed"), (21, "access_denied"), (22, "observed"), (23, "observed")])
+        second = dict(role="replacement", truth_event=2, ready=580, window_end=810, exit_boundary="scheduled_replacement",
+                      dispatches=[(24, "incomplete")])
+        early = study.cohort([first], False)
+        self.assertEqual((early["attempts"], early["failed_attempts"], early["peak_gap"]["gap_ms"]), (1, 0, 400))
+        late = study.cohort([first, second], True)
+        self.assertEqual((late["attempts"], late["failed_attempts"], late["no_success"]), (4, 2, 1))
+        self.assertEqual((late["left_censored"], late["right_censored"]), (1, 1))
+        self.assertEqual(late["peak_gap"]["gap_ms"], 230)
+        self.assertIsNone(late["peak_gap"]["gap_to_reply"])
+        self.assertEqual(late["peak_revisit"], dict(gap_ms=150, truth_event=1, gap_from_reply=22, gap_to_reply=23,
+                         elapsed_parts=dict(pacing_ms=50, roster_change_ms=30, other_work_ms=70)))
+        self.assertIsNone(study.cohort([second], True)["peak_revisit"])
+
+        # A single revisit can exceed a lifetime budget even when neither
+        # clipped interval exceeds it. An unsuccessful, verified run still counts.
+        crossing = dict(first, ready=300, window_end=700, window_end_event=15,
+                        hits=[(19, 350), (22, 650)], dispatches=[(19, "observed"), (22, "observed")], admission=320)
+        for steady in (False, True):
+            self.assertEqual(study.cohort([crossing], steady)["peak_gap"]["gap_ms"], 150)
+        case = dict(admitted=True, observation_window=window(crossing))
+        slot = dict(slot=1, workloads=[dict(workload=name, cases=[case],
+                    observation_intervals=dict(by_generation=dict(initial=dict(longest_unobserved_ms=dict(maximum=300)))))
+                    for name in ("fixed", "changing")])
+        intervals = campaign_intervals(dict(counts=dict(planned=1, passed=0), attempts=[slot]), 200)
+        self.assertFalse(intervals["complete"])
+        budget = intervals["by_workload"]["changing"]["initial"]["gap_budget"]
+        self.assertEqual((budget["status"], budget["exceeded_by_phase"]), ("exceeded", {"revisit": 1}))
+
+    def test_registered_steady_rounds(self):
+        with tempfile.TemporaryDirectory(prefix="kn-steady-") as tmp:
+            root = Path(tmp)
+            series = root / "registered"
+            create = [TOOLS / "owned_module_campaign.py", "create", "--directory", series,
+                      "--core-exe", self.core, "--attempts", 2]
+            for flags in (["--cadence-ms", 25], ["--steady-rounds", 16], ["--steady-rounds", 33],
+                          ["--steady-rounds", 656], ["--steady-rounds", 32, "--startup-study"],
+                          ["--steady-rounds", 32, "--paired-costs"], ["--steady-rounds", 32, "--cadence-ms", 24],
+                          ["--steady-rounds", 32, "--cadence-ms", 1001], ["--steady-rounds", 32, "--steady-rounds=64"]):
+                cli([*create, *flags], 2)
+                self.assertFalse(series.exists())
+            raw = cli([*create, "--steady-rounds", 80, "--cadence-ms", 25, "--max-gap-ms", 3600000])
+            pin = json.loads(raw)["plan_sha256"]
+            args = [RUNNER, "--campaign", series, "--core-exe", self.core, "--plan-sha256", pin, "--slot", 1]
+            cli([*args, "--study-steady-rounds", 32], 2)
+            receipt = json.loads(cli(args))
+            self.assertEqual(receipt["ended"]["job"]["active"], 0)
+            self.assertFalse(receipt["ended"]["forced_cleanup"])
+            path, snap = freeze(series, pin, "first")
+            report = json.loads(replay(path, snap, pin))
+            self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v4")
+            self.assertEqual((report["counts"]["planned"], report["counts"]["passed"]), (2, 1))
+            self.assertEqual(report["timeout_ms"], 180000+2*95*25)
+            self.assertEqual(report["steady_campaign"]["schedule"]["steady_rounds"], 80)
+            self.assertEqual(report["steady_campaign"]["comparisons"][1]["withheld"], "no_verified_package")
+            self.assertEqual(report["observation_intervals"]["by_workload"]["fixed"]["all"]["gap_budget"]["status"], "incomplete")
+            self.assertEqual(json.loads(replay(path, snap, pin)), report)
+            raw = campaign.package_path(series, receipt["ticket"])
+            digest = receipt["ended"]["package_sha256"]
+            run = json.loads(cli([EVALUATE, "--owned-module-run", raw, "--sha256", digest]))
+            self.assertEqual(run["schema"], "kn.owned_module_evaluation.v4")
+            self.assertEqual(run["steady_schedule"], report["steady_campaign"]["schedule"])
+            for i, scope in enumerate(run["scopes"]):
+                short = report["attempts"][0]["workloads"][i]
+                self.assertEqual(len(scope["startup_measurement"]["later_censuses"]), 95)
+                self.assertEqual(short["startup_measurement"]["later_census_count"], 95)
+                self.assertNotIn("later_censuses", short["startup_measurement"])
+                phases = scope["phase_measurements"]
+                self.assertEqual(short["phase_measurements"], phases)
+                warm, steady = phases["warmup"], phases["steady"]
+                self.assertEqual((warm["censuses"], steady["censuses"]), (16, 80))
+                self.assertEqual(phases["before_census_controls"], i)
+                self.assertEqual(warm["initial"]["attempts"]+steady["all"]["attempts"], scope["attempts"])
+                self.assertEqual(steady["admission_intervals_ms"]["with_change"]["n"], 5*i)
+                self.assertEqual((steady["initial"]["generations"], steady["initial"]["left_censored"],
+                                  steady["initial"]["right_censored"]), (12, 12, 12))
+                self.assertEqual((steady["growth"]["generations"], steady["replacement"]["generations"]), (6*i, 8*i))
+                self.assertEqual(steady["all"]["right_censored"], 12+6*i)
+                for phase in (warm, steady):
+                    self.assertEqual(sum(phase["elapsed_parts"].values()), phase["duration_ms"])
+                for full, compact in zip(scope["cases"], short["cases"], strict=True):
+                    self.assertEqual(len(full["observation_window"]["successes"]), compact["observation_window"]["success_count"])
+            fixed, changing = [w["phase_measurements"]["steady"]["initial"] for w in run["scopes"]]
+            diff = report["steady_campaign"]["comparisons"][0]["changing_minus_fixed"]
+            self.assertEqual(diff["longest_gap_ms"], changing["peak_gap"]["gap_ms"]-fixed["peak_gap"]["gap_ms"])
+            self.check_steady_changes(root, raw, digest, path)
+            failed = json.loads(path.read_bytes())
+            failed["attempts"][0]["ended"]["forced_cleanup"] = True
+            copy_path = series / "failed.knruns"
+            copy_path.write_bytes(package.encoded(failed))
+            retained = json.loads(replay(copy_path, package.sha(copy_path.read_bytes()), pin))
+            self.assertEqual((retained["counts"]["passed"], retained["counts"]["verified_packages"]), (0, 1))
+            self.assertEqual(retained["steady_campaign"]["comparisons"][0]["changing_minus_fixed"], diff)
+            raw.unlink()
+            missing = json.loads(replay(path, snap, pin))
+            self.assertEqual(missing["evidence"]["missing"], 1)
+            self.assertTrue(all(item["changing_minus_fixed"] is None for item in missing["steady_campaign"]["comparisons"]))
+
+    def check_steady_changes(self, root, raw, pin, path):
+        manifest, blobs = package.read_bundle(raw, pin, json.loads)
+        truth = json.loads(blobs["truth.json"])
+        events = truth["worlds"][1]["events"]
+        boundary = next(i for i, e in enumerate(events) if e["kind"] == "steady")
+        retire = next(i for i, e in enumerate(events) if i > boundary and e["kind"] == "exit")
+        initial = next(e["child"] for e in events if e.get("role") == "initial")
+
+        def reject(**changes):
+            target = root / "changed.knbench"
+            digest = package.write_bundle(target, changes.get("manifest", manifest), {**blobs, **changes.get("parts", {})})
+            cli([EVALUATE, "--owned-module-run", target, "--sha256", digest], 2)
+            target.unlink()
+
+        for change in (lambda e: e.pop(boundary), lambda e: e.insert(boundary+1, e.pop(boundary)),
+                       lambda e: e[boundary].update(at=e[boundary-1]["end"]-1),
+                       lambda e: e[retire].update(key=initial), lambda e: e[retire].update(key=e[retire+2]["key"]),
+                       lambda e: e[retire+1].update(role="growth")):
+            altered = copy.deepcopy(truth)
+            change(altered["worlds"][1]["events"])
+            reject(parts={"truth.json": package.encoded(altered)})
+        for key, value in (("replace_every", 8), ("burst", 6.0), ("steady_rounds", 96)):
+            other = copy.deepcopy(manifest)
+            other["steady_schedule"][key] = value
+            reject(manifest=other)
+        for change in ("rotation", "loan", "retired"):
+            replies = [json.loads(s) for s in blobs["changing.jsonl"].splitlines()]
+            inventories = [r["payload"] for r in replies if r["payload"]["kind"] == "inventory"]
+            if change == "rotation":
+                inventories[20]["selected"].reverse()
+            elif change == "loan":
+                inventories[19]["loan"] = [0, "0"]
+            else:
+                replies[-1]["payload"]["ledger"]["retired_absent"] = "0"
+            reject(parts={"changing.jsonl": b"".join(map(package.encoded, replies))})
+
+        # Keep the receipts internally consistent but assign a different valid schedule.
+        data = json.loads(path.read_bytes())
+        data["plan"]["steady_schedule"]["cadence_ms"] = 30
+        data["plan_sha256"] = campaign.content_pin(data["plan"])
+        row = data["attempts"][0]
+        row["admitted"]["plan_sha256"] = data["plan_sha256"]
+        row["bound"]["previous_sha256"] = campaign.content_pin(row["admitted"])
+        row["ended"]["previous_sha256"] = campaign.content_pin(row["bound"])
+        campaign.validate_snapshot(data, data["plan_sha256"])
+        changed = path.parent / "modified.knruns"
+        changed.write_bytes(package.encoded(data))
+        replay(changed, package.sha(changed.read_bytes()), data["plan_sha256"], 2)
+
     def test_startup_registration(self):
         with tempfile.TemporaryDirectory(prefix="kn-start-plan-") as tmp:
             series = Path(tmp) / "registered"

@@ -204,8 +204,8 @@ class BenchmarkCapture:
         return source
 
     def publish(self, destination):
-        from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, encoded, write_bundle
-        version = 3 if self.study else 2 if self.paired_costs else 1
+        from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, encoded, validate_steady, write_bundle
+        version = 4 if self.study and "steady_rounds" in self.study else 3 if self.study else 2 if self.paired_costs else 1
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
         machine = platform.machine().lower()
@@ -214,7 +214,10 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if self.study:
+        if version == 4:
+            manifest.update(schema=STEADY_SCHEMA, steady_schedule=self.study, rounds=validate_steady(self.study),
+                            cadence_ms=self.study["cadence_ms"])
+        elif self.study:
             manifest.update(schema=STUDY_SCHEMA, paired_costs=self.paired_costs, **self.study)
         if self.paired_costs:
             manifest["qpc_hz"] = str(self.qpc_hz)
@@ -520,6 +523,8 @@ def world(exe, changing, trace, capture=None):
             population.stop(population.start('exit_before_census'))
         study = capture.study if capture else None
         cadence = study['cadence_ms'] if study else CADENCE_MS
+        steady = study if study and 'steady_rounds' in study else None
+        rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         if study and study['startup'] == 'batch':
             pending = [population.launch('initial') for _ in range(12)]
             for child_process in pending:
@@ -527,12 +532,23 @@ def world(exe, changing, trace, capture=None):
         else:
             for _ in range(12):
                 population.start('initial')
-        frames = []
-        for i in range(ROUNDS):
-            if changing and i in (1, 2, 3):
+        frames, rotating = [], []
+        for i in range(rounds):
+            if steady:
+                offset = i - steady['warmup_rounds']
+                if offset == 0:
+                    capture.event('steady', at=tick())
+                    if changing:
+                        rotating.extend(population.start('growth') for _ in range(steady['burst']))
+                elif changing and offset > 0 and offset % steady['replace_every'] == 0:
+                    # Retire in creation order regardless of observation success.
+                    for _ in range(steady['replace_count']):
+                        population.stop(rotating.pop(0))
+                        rotating.append(population.start('replacement'))
+            elif changing and i in (1, 2, 3):
                 for _ in range(2):
                     population.start('growth')
-            if changing and i in (5, 8, 11):
+            elif changing and i in (5, 8, 11):
                 seen = [key for key in population.live() if population.rows[key]['successes']]
                 require(seen, 'positive source observation before controlled removal')
                 population.stop(min(seen, key=lambda key: (population.rows[key]['ready'], key)))
@@ -552,7 +568,7 @@ def world(exe, changing, trace, capture=None):
             if frames:
                 require(frame['start'] >= frames[-1]['admission'] + cadence, 'measured census pacing')
             frames.append(frame)
-            if changing and i == 0:
+            if changing and not steady and i == 0:
                 victim = selected[0]
                 population.rows[victim]['role'] = 'exit_after_selection'
                 population.stop(victim)
@@ -568,9 +584,14 @@ def world(exe, changing, trace, capture=None):
             capture.event('finish', start=finish['controller_start'], end=finish['controller_end'], cutoff=cutoff, code=code)
         summary = summarize(population, frames, ledger, cutoff)
         expected_misses = ['exit_after_selection', 'exit_before_census'] if changing else []
-        passed = (summary['ready'] == (22 if changing else 12) and summary['missed_roles'] == expected_misses and
+        expected_ready = 22 if changing else 12
+        if changing and steady:
+            cycles = (steady['steady_rounds']-1) // steady['replace_every']
+            expected_ready = 13 + steady['burst'] + cycles*steady['replace_count']
+            expected_misses = ['exit_before_census']
+        passed = (summary['ready'] == expected_ready and summary['missed_roles'] == expected_misses and
                   summary['revisit_ms']['n'] > 0 and
-                  summary['visits'] == summary['outcomes']['observed'] + int(changing))
+                  summary['visits'] == summary['outcomes']['observed'] + int(changing and not steady))
         for key in sorted(population.live()):
             population.stop(key)
         population.stop(outside)
@@ -578,7 +599,7 @@ def world(exe, changing, trace, capture=None):
         require(accounting.active == 0 and accounting.total == summary['ready'], 'final job accounting versus every launched member')
         if capture is not None:
             capture.worlds[-1].update(job_total=accounting.total, job_active_after_cleanup=accounting.active)
-        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=ROUNDS, cadence_ms=cadence,
+        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=rounds, cadence_ms=cadence,
                       summary=summary, job_total=accounting.total, job_active_after_cleanup=accounting.active)
         if trace:
             result.update(generations=list(population.rows.values()), inventories_raw=frames, ledger=ledger, cutoff=cutoff)
@@ -711,6 +732,8 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
+                    if "steady_rounds" in condition:
+                        argv.extend(["--study-steady-rounds", str(condition["steady_rounds"])])
                 with owned_job() as job:
                     worker = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
                                               creationflags=subprocess.DETACHED_PROCESS)
@@ -807,6 +830,9 @@ def run_workload(args, ticket):
         exe = args.core_exe.resolve()
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
+            if args.study_steady_rounds is not None:
+                from owned_module_benchmark import steady_schedule
+                study = steady_schedule(args.study_steady_rounds, args.study_cadence_ms)
             capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs, study) if args.benchmark_out else None
             worlds = []
             for changing in (False, True):
@@ -859,13 +885,19 @@ if __name__ == '__main__':
     parser.add_argument('--watch-seconds', type=int)
     parser.add_argument('--campaign-worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--study-startup', choices=('serial', 'batch'), help=argparse.SUPPRESS)
-    parser.add_argument('--study-cadence-ms', type=int, choices=(25, 100), help=argparse.SUPPRESS)
+    parser.add_argument('--study-cadence-ms', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--study-steady-rounds', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--interrupt-controller', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
+    if args.study_steady_rounds is not None:
+        if args.study_startup != 'batch' or args.paired_costs:
+            parser.error('steady runs require an unpaired batch worker')
+    elif args.study_cadence_ms is not None and args.study_cadence_ms not in (25, 100):
+        parser.error('invalid startup cadence')
     if args.paired_costs and (not args.benchmark_out or not args.core_exe or args.child or args.interrupt_controller):
         parser.error('--paired-costs requires --benchmark-out and --core-exe')
     if args.watch_owner or any(x is not None for x in (args.campaign, args.slot, args.plan_sha256, args.watch_seconds)):

@@ -2113,13 +2113,15 @@ class PublicContentTests(unittest.TestCase):
         head = b"SQLite format 3\0" + bytes(52)
         for raw in (head + b"KNMC", b"\0journal page" + b'{"schema":"kn.owned_module_attempt_receipt.v1",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v3",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v4",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v4",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v5",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
     def test_paired_benchmark_documents(self):
         for kind in ("benchmark.v2", "truth.v2", "plan.v2", "evaluation.v2", "campaign_evaluation.v2", "plan.v3",
-                     "benchmark.v3", "truth.v3", "evaluation.v3", "campaign_evaluation.v3", "plan.v4"):
+                     "benchmark.v3", "truth.v3", "evaluation.v3", "campaign_evaluation.v3", "plan.v4",
+                     "benchmark.v4", "truth.v4", "evaluation.v4", "campaign_evaluation.v4", "plan.v5"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2625,6 +2627,8 @@ class PublicContentTests(unittest.TestCase):
                     dict(startup_schedule=[]), dict(startup_study={}), dict(startup_measurement={}), dict(pace_event=1),
                     dict(spawn_event=3), dict(ready_to_group_confirmation_ms=1), dict(release_to_admission_ms=0),
                     dict(initial_wait_max_ms=0), dict(first_launch_to_last_confirmation_ms=2), dict(minuend_slot=1),
+                    dict(steady_schedule={}), dict(steady_campaign={}), dict(steady_rounds=320), dict(phase_measurements={}),
+                    dict(last_warmup_reply=10), dict(roster_change_ms=15), dict(admission_intervals_ms={}), dict(peak_revisit=None),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),
                     dict(arithmetic_etl_sha256="a"*64), dict(arithmetic_archive_sha256="b"*64),

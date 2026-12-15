@@ -18,6 +18,7 @@ MANIFEST = "owned-module-manifest.json"
 WORLDS = ("fixed", "changing")
 PAIRED_SCHEMA = "kn.owned_module_benchmark.v2"
 STUDY_SCHEMA = "kn.owned_module_benchmark.v3"
+STEADY_SCHEMA = "kn.owned_module_benchmark.v4"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -183,7 +184,24 @@ def is_paired(manifest):
             manifest.get("schema") == STUDY_SCHEMA and manifest.get("paired_costs") is True)
 
 
+def steady_schedule(rounds, cadence):
+    check(32 <= uint(rounds, 640) and rounds % 16 == 0, "steady rounds must be a multiple of 16 from 32 to 640")
+    check(25 <= uint(cadence, 1000), "steady census spacing must be 25 to 1000 ms")
+    return dict(startup="batch", cadence_ms=cadence, warmup_rounds=16, steady_rounds=rounds,
+                burst=6, replace_every=16, replace_count=2)
+
+
+def validate_steady(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds burst replace_every replace_count", "steady schedule")
+    expected = steady_schedule(schedule["steady_rounds"], schedule["cadence_ms"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized steady schedule")
+    return schedule["warmup_rounds"] + schedule["steady_rounds"]
+
+
 def study_condition(manifest):
+    if manifest["schema"] == STEADY_SCHEMA:
+        return manifest["steady_schedule"]
     if manifest["schema"] == STUDY_SCHEMA:
         return dict(startup=manifest["startup"], cadence_ms=manifest["cadence_ms"])
     return None
@@ -216,16 +234,20 @@ def read_bundle(path, expected, decode):
     manifest = decode(parts.pop(MANIFEST))
     paired = type(manifest) is dict and is_paired(manifest)
     study = type(manifest) is dict and manifest.get("schema") == STUDY_SCHEMA
+    steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
-           (" qpc_hz" if paired else "") + (" startup paired_costs" if study else ""), "manifest")
+           (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
+           (" steady_schedule" if steady else ""), "manifest")
     if study:
         check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
               "invalid startup design")
     if paired:
         check(decimal(manifest["qpc_hz"]) > 0, "invalid supervisor performance frequency")
-    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA) and
-          manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == 16 and
-          uint(manifest["cadence_ms"]) in ((25, 100) if study else (25,)), "unknown acquisition contract")
+    rounds = validate_steady(manifest["steady_schedule"]) if steady else 16
+    cadences = (manifest["steady_schedule"]["cadence_ms"],) if steady else (25, 100) if study else (25,)
+    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA) and
+          manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
+          uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
     for name in ("collector_file_id", "target_file_id"):
         check(isinstance(manifest[name], str) and re.fullmatch("[0-9a-f]{48}", manifest[name]) and
@@ -240,8 +262,8 @@ def read_bundle(path, expected, decode):
 
 
 class Replies:
-    def __init__(self, raw, decode, paired=False):
-        limit = 2 + 16 * 9 * (2 if paired else 1)
+    def __init__(self, raw, decode, paired=False, rounds=16):
+        limit = 2 + rounds * 9 * (2 if paired else 1)
         check(raw.endswith(b"\n") and raw.count(b"\n") <= limit, "incomplete or oversized observer transcript")
         self.lines = raw[:-1].split(b"\n")
         self.index = 0
@@ -460,9 +482,14 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     fields(replies.take("ready"), "kind", "ready acknowledgement")
     events = truth["events"]
-    check(type(events) is list and 1 <= len(events) <= 256, "invalid controller journal size")
+    steady = manifest.get("steady_schedule")
+    event_limit = 256 + 10*manifest["rounds"] if steady else 256
+    check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if manifest["schema"] == STUDY_SCHEMA:
+    if steady:
+        from owned_module_steady import Sustained
+        study = Sustained(events, name, steady)
+    elif manifest["schema"] == STUDY_SCHEMA:
         from owned_module_study import Study
         study = Study(events, name, manifest["startup"], manifest["cadence_ms"])
     population, live, selected = {}, set(), deque()
@@ -487,7 +514,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 previous = bracket(event, previous, "start", "end")
                 data = replies.take(kind)
                 source_reply = replies.index
-        if study and kind == "spawn":
+        if steady and kind == "steady":
+            check(not selected, "steady phase with pending dispatches")
+            previous = study.boundary(event, previous, index, rounds, replies.index)
+        elif study and kind == "spawn":
             previous = study.spawn(event, previous, index)
         elif study and kind == "pace":
             check(not selected, "pacing with pending dispatches")
@@ -503,7 +533,7 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                   type(event["member"]) is bool and event["member"] == (role != "out_of_scope") and
                   not selected, "invalid workload admission")
             births[rounds, role] += 1
-            if role == "replacement":
+            if role == "replacement" and not steady:
                 check(departures[rounds, "observed_then_replaced"] == 1, "replacement preceded the controlled exit")
             if study and role == "initial":
                 previous = study.confirm(event, previous, index, key)
@@ -527,6 +557,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 row["exit_boundary"] = "workload_cutoff"
             elif rounds == 0 and row["role"] == "exit_before_census":
                 row["exit_boundary"] = "before_first_census"
+            elif steady:
+                check(not selected, "steady retirement with pending dispatches")
+                study.retire(key, population, live)
+                row["exit_boundary"] = "scheduled_replacement"
             elif selected_exit is not None and selected and selected[0] == selected_exit == key:
                 selected_exit = None
                 row["exit_boundary"] = "after_selection_before_dispatch"
@@ -562,10 +596,12 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             picked = identities(data["selected"], 8)
             loan = identity(data["loan"], nullable=True)
             check(set(picked) <= members and (not loan[0] or loan in picked), "selection outside its census")
+            if steady:
+                study.selection(population, members, picked, loan, admission, rounds+1)
             loans += bool(loan[0])
             selected.extend(picked)
             rounds += 1
-            if name == "changing" and rounds == 1:
+            if not steady and name == "changing" and rounds == 1:
                 check(picked, "missing controlled selection")
                 selected_exit = picked[0]
         elif kind == "dispatch":
@@ -574,6 +610,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             row = population[key]
             prior_success = row["last_success"]
             result = read_visit(data, row, key, key in live, event["start"], event["end"])
+            if steady:
+                row.setdefault("dispatches", []).append((source_reply, result))
             first_observations += result == "observed" and prior_success is None
             if intervals:
                 timings.dispatch(row, data, prior_success, source_reply)
@@ -605,6 +643,9 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                   decimal(ledger.get("loan_offers")) == decimal(ledger.get("loan_entries")) == loans,
                   "terminal service or reservation counts disagree with receipts")
             verify_retained_scopes(ledger, latest_members, population, last_admission)
+            if steady:
+                check(decimal(ledger.get("retired_absent")) == sum(r["admitted"] and k not in live
+                      for k, r in population.items()), "wrong steady retirement count")
             cutoff = previous
             if intervals:
                 timings.verify(ledger)
@@ -614,7 +655,9 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
             raise ValueError("unknown controller event")
     expected_births = Counter({(0, "initial"): 12, (0, "out_of_scope"): 1})
     expected_departures = Counter()
-    if name == "changing":
+    if steady:
+        study.expected_changes(expected_births, expected_departures)
+    elif name == "changing":
         expected_births[0, "exit_before_census"] = 1
         expected_births.update({(n, "growth"): 2 for n in (1, 2, 3)})
         expected_births.update({(n, "replacement"): 1 for n in (5, 8, 11)})
@@ -652,6 +695,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         scope["observation_intervals"] = timings.report(cases)
     if study:
         scope["startup_measurement"] = study.report(cases)
+    if steady:
+        scope["phase_measurements"] = study.phases(members, cutoff)
     return scope, previous
 
 
@@ -660,15 +705,15 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     truth = decode(parts["truth.json"])
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
-    study = manifest["schema"] == STUDY_SCHEMA
-    version = 3 if study else 2 if paired else 1
+    study = study_condition(manifest) is not None
+    version = 4 if manifest["schema"] == STEADY_SCHEMA else 3 if study else 2 if paired else 1
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")
     seen = verify_owner_loss(truth["owner_loss"], manifest)
     worlds = []
     previous = bounds[0] if bounds and study else 0
     for name, world in zip(WORLDS, truth["worlds"]):
-        replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed")
+        replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed", rounds=manifest["rounds"])
         scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals or study)
         worlds.append(scope)
     if bounds and study:

@@ -14025,6 +14025,61 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Sustained module coverage on 2026-12-16
+
+The [sustained workload](BENCHMARK_CORPUS.md#measure-sustained-module-coverage)
+ran one registered slot on Windows build 28000, AMD64, Python 3.12.10 and
+the x64 Release core with SHA-256 prefix `8f582814d8f6`. The supervisor
+recorded 672,719 ms from admission to completion. The job counted 117
+processes over its lifetime and zero active at the end. Cleanup required
+no forced termination. No driver was loaded for this workload.
+
+Each workload ran 16 warmup censuses followed by 640 measured censuses
+spaced at least 500 ms apart. Fixed ran first. Each retained all 12 original
+children. Changing added six, then replaced two at a time over 39 cycles.
+One extra changing child exited before the first census. It remains in
+the lifetime denominator and had no dispatch.
+
+| Sustained population | Generations | Attempts | Revisits | Revisit P99 ms | Max gap ms | Right-censored |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed, original | 12 | 4,480 | 4,468 | 2,157 | 2,484 | 12 |
+| Changing, original | 12 | 3,577 | 3,565 | 2,016 | 3,125 | 12 |
+| Changing, growth | 6 | 63 | 57 | 2,641 | 2,641 | 0 |
+| Changing, replacements | 78 | 1,480 | 1,402 | 2,047 | 3,031 | 6 |
+| Changing, combined | 96 | 5,120 | 5,024 | 2,031 | 3,125 | 18 |
+
+All 9,600 sustained dispatches succeeded. All original children had at
+least one success in each phase. The registered 2,000 ms lifetime limit
+was exceeded by **7 of 12 fixed** and **40 of 97 changing** generations.
+All longest breaches were between successes. The changing total includes
+nine original, five growth and 26 replacement children. Warmup had 112
+fixed and 128 changing dispatches, all successful.
+
+The sustained phases lasted 326,875 ms fixed and 326,343 ms changing.
+Among the original children the maximum gap grew by 641 ms while revisit
+P99 fell by 141 ms. In both peak intervals the child stayed in the job
+through four censuses and was selected at the fourth. The pacing loop
+overlapped 2,452 ms of the fixed peak and 3,109 ms of the changing peak.
+Neither peak overlapped a launch or retirement. Across the changing
+phase those operations accounted for 12,859 ms. Among 40 admission
+intervals with a roster change the maximum was 1,359 ms. Among 600
+without one it was 1,031 ms.
+
+The original watched, priority and background tier sizes were 4/1/7 for
+fixed and 6/3/3 for changing. The changing peak involved a priority child
+with tier sizes 6/7/5. Thus the two runs differ in tier distribution,
+execution order and membership. This one pair cannot isolate the effect
+of churn or establish a service objective.
+
+An independent calculation from child, census and dispatch receipts
+matched the roster, durations, peak components, quantiles and breaches.
+A separate 32-round pilot used 25 ms spacing. With a synthetic 950 ms
+limit on a copy, clipping the gaps at warmup would have counted 7 of 12
+changing originals over the limit. The lifetime reader correctly counted
+10. This control did not change the registered limits. All 14 earlier
+runs in the gap and startup series reproduced their saved output byte for
+byte.
+
 ## Module startup and census spacing on 2026-12-16
 
 The [registered study](BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing)

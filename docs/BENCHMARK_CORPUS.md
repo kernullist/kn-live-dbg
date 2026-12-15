@@ -1018,7 +1018,7 @@ architecture, clock, run ID, image file identities and hashes of the six inputs.
 
 Each in-scope child generation contributes one positive ground truth for
 observing its own main module. The outside-job child is a scope control. The
-fixed cohort contains 12 generations. The changing cohort contains 22,
+fixed cohort contains 12 generations. In a 16-round run the changing cohort contains 22,
 including the pre-census exit, the exit after selection, six additions and
 three replacements. The evaluator checks these transitions against the 16
 inventory rounds, including event order when clock ticks coincide.
@@ -1126,7 +1126,8 @@ These offline reports use `owned_module_intervals.py` alongside the existing
 reader. The option selects v2 evaluation for the original packages and
 plans. Omitting it keeps v1 for plans v1 and v2. A v3 plan always selects
 v2 evaluation. [Startup studies](#compare-child-startup-and-census-spacing)
-include the intervals in v3 evaluation automatically.
+include the intervals in v3 evaluation automatically. [Sustained campaigns](#measure-sustained-module-coverage)
+use v4 evaluation and include both whole lifetimes and separate phases.
 
 ```powershell
 python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
@@ -1242,6 +1243,64 @@ the affected comparisons.
 These checks cannot establish host identity or continuous uptime. See
 [replay checks](ARCHITECTURE.md#timing-the-initial-module-census) and
 [measured results](VALIDATION.md#module-startup-and-census-spacing-on-2026-12-16).
+
+## Measure sustained module coverage
+
+Use `--steady-rounds` to follow the same 12 original children in each
+workload through warmup and sustained measurement. Choose a multiple of
+16 between 32 and 640. The controller starts all 12 before confirming
+readiness. Each workload has 16 warmup censuses followed by the registered
+count. In the changing workload one separate child exits before the first
+census. All 12 original children stay alive until the cutoff. Six children
+join after warmup. After every 16 sustained censuses, if another census
+remains, the two oldest additions retire and two replacements join.
+Observation success has no effect on retirement order.
+
+The example uses 500 ms minimum spacing and a 2,000 ms diagnostic limit.
+Allow at least 655 seconds for both workloads. The worker deadline defaults
+to that minimum plus 180 seconds. `--timeout-ms` overrides the total.
+`--cadence-ms` accepts 25 to 1,000 ms and defaults to 100 ms. Omit
+`--max-gap-ms` to measure without a limit. Use separate plans for
+`--startup-study` and `--paired-costs`. Keep the plan and snapshot hashes
+separately from the private evidence.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-steady-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 1 --steady-rounds 640 --cadence-ms 500 --max-gap-ms 2000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+$slot = 1
+$receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts
+$result.steady_campaign.comparisons
+$result.observation_intervals.by_workload.changing.initial.gap_budget
+```
+
+Inspect `attempts[].workloads[].phase_measurements`. The warmup and steady
+sections each show how many of the original children had no success.
+The steady section also groups the new children by growth and replacement.
+Each cohort reports attempts, failures, censored windows, revisit P99 and
+peak intervals. The elapsed parts show how much of an interval coincided
+with roster changes or pacing. They cannot establish why a dispatch was late.
+
+`steady_campaign.comparisons` subtracts fixed from changing for the original
+12 during sustained measurement. A missing package or uncertain slot order
+withholds the comparison. Inspect the acquisition status alongside any
+difference, including when a verified workload failed. The gap limit still
+applies to each entire recorded lifetime, including the pre-census exit and
+gaps crossing the phase boundary. A successful run can exceed the limit.
+
+For long campaigns the report gives counts in place of the individual
+success and pacing lists. Use [single-package replay](#replay-an-owned-windows-acquisition)
+to retrieve these pointers for a slot. See the [phase checks](ARCHITECTURE.md#sustained-module-coverage)
+and [Windows measurements](VALIDATION.md#sustained-module-coverage-on-2026-12-16).
 
 ## Measure paired collector costs
 

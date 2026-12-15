@@ -9,6 +9,7 @@ import sys
 import uuid
 
 from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
+from owned_module_benchmark import steady_schedule, validate_steady
 
 
 DATABASE = "attempts.kncampaign"
@@ -42,19 +43,25 @@ def startup_schedule(count):
 
 
 def condition(plan, slot):
-    return plan["startup_schedule"][slot-1] if "startup_schedule" in plan else None
+    return plan["startup_schedule"][slot-1] if "startup_schedule" in plan else plan.get("steady_schedule")
 
 
 def validate_plan(plan, pin):
     paired = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v2"
     budget = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v3"
     study = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v4"
+    steady = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v5"
     extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
     if study:
         extra += " startup_schedule"
+    if steady:
+        extra = " steady_schedule max_gap_ms"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if budget or study:
+    if steady:
+        validate_steady(plan["steady_schedule"])
+        check(plan["max_gap_ms"] is None or uint(plan["max_gap_ms"]) > 0, "invalid steady observation limit")
+    elif budget or study:
         check(type(plan["paired_costs"]) is bool and
               ((study and plan["max_gap_ms"] is None) or uint(plan["max_gap_ms"]) > 0), "invalid observation gap plan")
     elif paired:
@@ -105,7 +112,17 @@ def database(directory, mode):
             yield db
 
 
-def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False):
+def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False,
+           steady_rounds=None, cadence_ms=None):
+    check(steady_rounds is not None or cadence_ms is None, "cadence requires steady rounds")
+    steady = None
+    if steady_rounds is not None:
+        check(not paired_costs and not startup_study, "steady workloads use one unpaired fixed and changing run")
+        steady = steady_schedule(steady_rounds, 100 if cadence_ms is None else cadence_ms)
+    if timeout is None:
+        timeout = 180000
+        if steady:
+            timeout += 2 * (validate_steady(steady)-1) * steady["cadence_ms"]
     check(1 <= uint(count, MAX_SLOTS) and 1 <= uint(timeout, 3600000), "invalid campaign size or deadline")
     inputs = {}
     for name, path in input_paths(exe).items():
@@ -115,7 +132,9 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if startup_study:
+    if steady:
+        plan.update(schema="kn.owned_module_plan.v5", steady_schedule=steady, max_gap_ms=max_gap_ms)
+    elif startup_study:
         plan.update(schema="kn.owned_module_plan.v4", paired_costs=paired_costs, max_gap_ms=max_gap_ms,
                     startup_schedule=startup_schedule(count))
     elif max_gap_ms is not None:
@@ -334,7 +353,9 @@ def main():
     init.add_argument("--attempts", required=True, type=int)
     init.add_argument("--paired-costs", action="store_true", help="require a paired fixed-job measurement in each package")
     init.add_argument("--startup-study", action="store_true", help="register serial/batch starts at 25/100 ms in four-slot blocks")
-    init.add_argument("--timeout-ms", type=int, default=180000)
+    init.add_argument("--steady-rounds", type=int, help="register 32..640 post-warmup censuses in multiples of 16")
+    init.add_argument("--cadence-ms", type=int, help="minimum spacing in a steady run (25..1000, default 100)")
+    init.add_argument("--timeout-ms", type=int, help="worker deadline (default 180000 plus registered steady pacing)")
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
     snapshot.add_argument("--directory", required=True, type=Path)
@@ -343,14 +364,15 @@ def main():
     args = parser.parse_args()
     try:
         if args.op == "create":
-            if args.max_gap_ms is not None or args.startup_study:
+            if args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None:
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
                 allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
-                           "--max-gap-ms", "--startup-study"}
+                           "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
-                                             args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study)}
+                                             args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study,
+                                             steady_rounds=args.steady_rounds, cadence_ms=args.cadence_ms)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

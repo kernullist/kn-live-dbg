@@ -2,9 +2,16 @@
 
 2026-12-16 KST · `main` · Gate 4 · P09, P16
 
-**자체 프로세스의 시작 방식과 조사 간격을 바꿔 첫 조사 전 대기와 편입 후 지연을 구분했다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**지속 부하 시험에서 초기 자식 12개를 끝까지 추적하고, 신규 유입과 반복 교체가 있을 때의 관측 공백을 비교한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [지속 부하 계획](docs/BENCHMARK_CORPUS.md#measure-sustained-module-coverage)에 `--steady-rounds`와 `--cadence-ms`를 추가했다. 고정 부하와 교체 부하를 각각 16회 준비 조사한 뒤 본 측정을 시작한다. 교체 부하에서는 새 세대 6개를 추가하고 이후 16회마다 먼저 들어온 2개를 바꾼다. 초기 12개는 유지한다.
+- [재생 도구](tools/owned_module_steady.py)가 세대별 수명, 등급별 순환과 우선 배정, 교체 순서를 대조한다. 준비·본 측정 경계에 걸친 공백은 전체 길이로 한도 초과 여부를 판정한다. 각 구간의 최장 공백 중 대상 변경과 주기 대기에 겹친 시간을 따로 표시한다.
+- [실측 1회](docs/VALIDATION.md#sustained-module-coverage-on-2026-12-16)는 두 부하를 합쳐 약 11분 13초 걸렸다. 각 부하의 본 조사 640회에서 초기 12개 세대의 최장 공백은 고정 부하 2,484ms, 교체 부하 3,125ms였다. 전체 수명 기준 2,000ms 초과는 각각 12개 중 7개와 97개 중 40개였다. 강제 정리 없이 작업 개체의 활성 프로세스가 0개임을 확인했다.
+- 두 최장 공백 모두 대상이 네 번 연속 조사 목록에 있었고 네 번째에 선택됐다. 교체 부하의 최장 공백 중 3,109ms는 주기 대기에 겹쳤다. 실제 자식 교체와 겹친 시간은 없었다. 초기 등급별 대상 수가 서로 달라 교체만의 영향은 확인하지 못했다.
+
+## 앞서 완료한 자식 시작 방식과 조사 간격 대조
 
 - [실행 계획](docs/BENCHMARK_CORPUS.md#compare-child-startup-and-census-spacing)에 `--startup-study`를 추가했다. 초기 자식 12개를 한 개씩 시작하고 확인하는 방식과 모두 시작한 뒤 확인하는 방식을 각각 25ms·100ms 조사 간격과 조합한다. 네 번씩 묶어 순서를 번갈아 뒤집는다.
 - [재생 도구](tools/owned_module_study.py)가 자식별 시작·준비·확인과 첫 조사 요청·편입을 대조한다. 이후 15회는 처리 시간과 주기를 맞추는 대기, 다음 편입까지의 시간을 구분한다. 자료가 빠지거나 다른 실행과 시간이 겹치면 영향을 받은 비교를 보류한다. 등록한 시도는 분모에 남긴다.
@@ -272,7 +279,7 @@
 
 ## 재개할 때 우선할 항목
 
-**Gate 4의 관측 지연 검증** — 이번 시험은 실행당 조사 16회에 한정된다. 다음에는 장시간 측정 구간과 부하 변화를 미리 등록하고 초기 집합과 신규·교체 대상의 최장 공백, 실패 시도, 종료 시 잘린 구간을 비교한다. 시작 단계와 정상 부하를 나눠 재관측 간격이 길어진 시점의 처리 시간과 주기 대기를 확인한다. 다른 장비, 모듈 관측 외의 읽기·저장 지연과 독립 평가 집합은 별도 검증이 필요하다.
+**Gate 4의 관측 지연 검증** — 지속 부하 시험에서 두 부하는 자식의 PID와 등급별 분포가 다르고 고정 부하가 먼저 실행된다. 다음에는 같은 초기 세대와 등급 구성을 유지하면서 신규 유입 전후와 부하 제거 후를 비교한다. 신규 대상 수와 교체율을 달리한 반복 측정, 대형 이미지와 신규 후보 폭주, 다른 장비, 실제 읽기·저장 경로와 독립 평가 집합의 검증도 남았다.
 
 **Gate 3의 실행 검증** — 승인된 격리 장비에서 [수집·대조 절차](docs/TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)에 따라 `ClrReuse` 프로필을 시작한 뒤 [`sample-reuse-code` 작업](docs/TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address)을 실행한다. 종료 후 병합 ETL을 `tools/check-etl-clr-windows.py`의 `--require-code` 옵션으로 대조한다. 주소 재사용과 해시 변화, CPU 표본 대조, 두 읽기 사이에 들어온 표본 쌍의 수와 보류 사유를 따로 남긴다. 자체 ETL과 공개 CPU 표본을 섞지 않는다. [서명 수집](docs/TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw)을 쓸 때는 자체 ETL과 병합 ETL을 따로 보존한다. [서명된 실행과 병합 ETL 대조](docs/TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)로 두 원본의 기록 36건과 감독자가 확인한 수명을 검증한다. `merged_profile.signed_reused_starts` 중 `matched_profile_pairs`에 포함된 수를 확인하고 공백의 원인을 기록한다. 표본 순간의 매핑과 코드 바이트는 별도 근거로 확인한다. 손실과 시계 충돌로 연결을 보류한 표본도 집계한다. EventPipe 스레드 표본은 CPU 실행 등급으로 올리지 않는다. 운영 키 관리와 관측기의 런타임 무결성 검증도 남아 있다. 승인된 장비에서 `--capabilities --probe-trace-cpu --require-all intel_pt_memory`로 사전 조건을 확인한다. 각 CPU의 조회 결과와 실제 수집기 시작·중지 결과를 따로 보관한다. 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
 
@@ -293,6 +300,6 @@
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
 | Gate 3 · VS4 · P11, P12 | [서명된 실행과 별도 ETL 대조](docs/VALIDATION.md#arithmetic-replay-with-a-separate-etl), [같은 실행의 ETW와 EventPipe 대조](docs/VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe), [계산 전후의 코드 해시와 메모리 영역](docs/VALIDATION.md#code-observations-around-arithmetic-windows), [계산 구간과 CPU 표본 선택](docs/VALIDATION.md#arithmetic-windows-and-cpu-sample-selection), [두 CPU 표본의 CLR 수명 대조](docs/VALIDATION.md#comparing-two-sampled-clr-lifetimes), [CPU 표본의 CLR 수명과 주소 재사용](docs/VALIDATION.md#clr-lifetimes-at-a-sampled-address), [CPU 이동과 적재 시점](docs/VALIDATION.md#cpu-changes-before-a-sample), [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [프로세스 종료 후 표식 재생](docs/VALIDATION.md#replay-of-saved-etw-writer-contexts), [부모의 스레드 수명 관측](docs/VALIDATION.md#etw-writer-observations-from-the-parent-process), [관측기 실행 서명](docs/VALIDATION.md#signed-etw-observer-launches), [감독자의 기록 스레드 수명 검증](docs/VALIDATION.md#supervisor-observation-of-live-etw-writer-handles), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), [별도 수집기의 .NET 스레드 표본](docs/VALIDATION.md#managed-thread-samples-from-an-owned-process), [작업 구간 전후의 JIT 코드·매핑](docs/VALIDATION.md#managed-code-observations-around-samples), [.NET 수집기 실행과 대상 수명 서명](docs/VALIDATION.md#supervised-managed-sample-captures), [JIT 버전별 표본과 코드 대조](docs/VALIDATION.md#managed-jit-version-comparisons), [모듈 해제 뒤 주소 재사용](docs/VALIDATION.md#managed-module-unload-and-address-reuse), [동적 메서드별 해제와 ID·주소 재사용](docs/VALIDATION.md#individual-dynamic-method-unloads), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
-| Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [자식 시작 방식과 조사 간격 대조](docs/VALIDATION.md#module-startup-and-census-spacing-on-2026-12-16), [미관측 시간 재생과 사전 한도 등록](docs/VALIDATION.md#module-observation-gaps-on-2026-12-16), [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
+| Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [지속 부하와 반복 교체](docs/VALIDATION.md#sustained-module-coverage-on-2026-12-16), [자식 시작 방식과 조사 간격 대조](docs/VALIDATION.md#module-startup-and-census-spacing-on-2026-12-16), [미관측 시간 재생과 사전 한도 등록](docs/VALIDATION.md#module-observation-gaps-on-2026-12-16), [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

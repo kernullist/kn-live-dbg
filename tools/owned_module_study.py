@@ -8,7 +8,7 @@ from owned_module_intervals import campaign_intervals, distribution
 class Study:
     """Controller chronology is serial. The children's readiness clocks may overlap."""
 
-    def __init__(self, events, name, mode, cadence):
+    def __init__(self, events, name, mode, cadence, rounds=16):
         prefix = ["out_of_scope"]
         if name == "changing":
             prefix += ["exit_before_census", "exit"]
@@ -20,6 +20,7 @@ class Study:
         check(order[:self.first] == prefix and "spawn" not in order[self.first:], "wrong initial launch sequence")
         self.pending = deque()
         self.cadence = cadence
+        self.rounds = rounds
         self.initial = []
         self.pace = None
         self.steps = []
@@ -64,7 +65,7 @@ class Study:
             self.pace = None
 
     def report(self, cases):
-        check(len(self.steps) == 15, "incomplete pacing record")
+        check(len(self.steps) == self.rounds-1, "incomplete pacing record")
         start, end = self.initial[0][2], self.initial[-1][4]
         windows = {r["truth_event"]: r["observation_window"] for r in cases}
         waits = []
