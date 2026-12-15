@@ -5250,6 +5250,77 @@ These checks cover consistency within a saved page and reproduction
 from a pinned ETL. They do not authenticate the original collector,
 identify an OS address space or show which bytes ran at the sample tick.
 
+## CLR lifetimes at a sampled address
+
+On 2026-12-16 KST the x64 Release CLI (SHA-256 prefix `025823238fc4`)
+ran [`--clr-history`](TRACE_IMPORT.md#inspect-clr-lifetimes-at-the-same-start-address)
+on the [ETWAnalyzer scheduling ETL](#context-switch-trace-comparison)
+(`b4cf77219bac`). The [checker](../tools/test-etl-clr-history.py) compared
+all 145 pages and their offline queries with Windows `tracerpt -rts`.
+The independent reading had 877,318 events, 18,556 CPU samples, 168,474
+switches, 544 CLR loads, 463 unloads and 11,891 inventory records.
+Windows TDH also agreed on the fields of all 12,898 CLR declarations.
+
+The reader found 1,117 samples between matching CLR loads and unloads.
+Of the remaining samples, 13,881 lacked a process generation and 3,558
+had no covering declaration. Both timing fields were checked against
+the recorded endpoints for all 1,117 samples.
+
+| CPU at resumption | Loaded before the preceding switch-out | Loaded after resumption, before the sample |
+| --- | ---: | ---: |
+| Different CPU | 957 | 22 |
+| Same CPU | 135 | 3 |
+
+No load in this set fell inside the gap. Each category reproduced as a
+single-row page. A copy missing the last byte withheld the history for
+sample 3,509 and replayed as partial. In the [PerfView x64 ETL](#saved-etl-cpu-profile-validation-on-2026-11-22)
+there were no switches. The 128 samples after ordinal 25,421 still gave
+13 measured CLR lifetimes and no qualified CPU migrations.
+
+**Address reuse.** The public scheduling ETL had no repeated load at
+one start in a PID. In a separate test the [private workload](../tools/HuntClrWorkload.cs)
+kept one delegate alive while it compiled and retired six arithmetic
+expressions in its own .NET 10 process. All three runs stopped with zero
+reported event or buffer loss. Each run yielded 50 CLR declarations, six
+named load/unload pairs and four cases where a start and method ID recurred.
+The [native checker](../tools/clr-method-event-selftest.cpp) compared
+fields with TDH. The XML check found the named pairs and independently
+confirmed the previous and next ordinals. The private traces have no
+kernel CPU samples. Neither experiment establishes exact sample-time
+bytes or proves execution across address reuse.
+
+**Reader controls.** The CLI and both standalone readers rejected 30
+edited pages each. Two edits exposed errors during review. A load could
+move earlier in time than a preceding thread record. A neighboring
+lifetime cited by the second row could also overlap the first sampled
+IP by one byte. Both now fail under `/limit 1`. A range ending at the
+first IP still passes. A consistent change to both method IDs remains
+a reported claim. Replay against the pinned original detects the change.
+
+Release and AddressSanitizer each passed the ETL, cancellation, 93
+execution trace and V8 controls. Windows interceptor warnings limit
+ASan coverage. The CLI passed 581 console and 3,111 command checks.
+Eleven combinations spanning v1 through v10 preserved the native page
+and offline query bytes for two rows starting at sample 3,509.
+
+To repeat the comparisons, use an x64 Visual Studio developer shell with
+the .NET 10 SDK and runtime. Set `$exe` to the Release CLI and `$trace` and
+`$pin` to the extracted scheduling ETL and its SHA-256 above. Use a fresh
+private build directory for the two test programs.
+
+```powershell
+$work = Join-Path $PWD '.build\clr-history-check'
+New-Item -ItemType Directory -Path $work | Out-Null
+dotnet publish tools/ClrHistoryWorkload/ClrHistoryWorkload.csproj -c Release --artifacts-path "$work\obj" -o "$work\workload"
+cl /nologo /std:c++17 /EHsc /W4 /WX /O2 /MD /DWIN32_LEAN_AND_MEAN /DNOMINMAX tools\clr-method-event-selftest.cpp /Fo"$work\clr.obj" /Fe"$work\reader.exe"
+python -B tools/test-etl-clr-history.py --exe $exe --etl $trace --sha256 $pin --workload "$work\workload\ClrHistoryWorkload.exe" --reader "$work\reader.exe"
+```
+
+The checker requires observed reuse in each private run. Missing reuse
+leaves that part of the test unverified. Both the CLI and the independent
+decoders rely on Windows ETW for file traversal. The XML checks do not
+independently establish the logger ID or authenticate the producer.
+
 ## CPU changes before a sample
 
 On 2026-12-16 KST the x64 Release reader (SHA-256 prefix

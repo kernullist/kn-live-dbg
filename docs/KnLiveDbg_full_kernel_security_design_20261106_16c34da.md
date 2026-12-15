@@ -1051,6 +1051,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [실측 결과](VALIDATION.md#individual-dynamic-method-unloads)에서 서로 다른 코드가 같은 메서드 ID와 주소를 썼다. 표본은 해당 세대의 작업 구간과 코드 범위 안에서만 연결한다. 한쪽 해제 기록이 없거나 손실·매핑 충돌이 있으면 연결을 보류한다. 같은 기록 스레드의 순번을 따라 시각이 역행해도 전체 연결을 보류한다. 이 대조로 표본 순간의 바이트나 실제 CPU 실행을 입증할 수 없다.
 
+[CPU 표본의 CLR 수명 대조](TRACE_IMPORT.md#inspect-clr-lifetimes-at-the-same-start-address)는 원본 해시와 프로세스 시작 순번, 메서드 적재·해제 순번으로 수명을 구분한다. 같은 시작 주소와 메서드 ID가 다시 나와도 앞뒤 수명을 합치지 않는다. 현재 표본과 양쪽 끝의 QPC 차이를 구하고, 앞뒤 코드 범위가 표본 주소를 포함하는지 따로 확인한다. 저장한 페이지의 다른 수명이 표본 시각에 같은 주소를 덮으면 판정을 거부한다. [실측](VALIDATION.md#clr-lifetimes-at-a-sampled-address)에서 CPU 이동과 메서드 수명은 공개 ETL로, 주소·ID 재사용은 자체 작업의 CLR 기록으로 확인했다. 한 원본에서 CPU 표본과 주소 재사용을 함께 확인하는 일과 표본 순간의 코드 바이트 검증은 남아 있다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

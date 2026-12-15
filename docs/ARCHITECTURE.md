@@ -5879,8 +5879,19 @@ earlier departure. Only a qualified run with an earlier switch-out inside
 its thread bracket can supply off-CPU ticks. The reader compares the
 record and QPC order of process-bound image and CLR loads with those two
 edges. The offline reader checks the visible switch ordinals and clocks
-across the whole v10 page, including samples outside the output limit.
+across the whole v10 or v11 page, including samples outside the output limit.
 Only replay against the ETL can check omitted events.
+
+[`--clr-history`](TRACE_IMPORT.md#inspect-clr-lifetimes-at-the-same-start-address)
+searches the bounded CLR index by PID and method start. Within the recorded
+process generation, each explicit unload closes its own interval even if
+the next load has the same identifiers. The v11 page retains up to six
+distinct CLR endpoints per sample. The offline reader checks the resulting
+QPC order against the visible sample, process and thread records before
+adding image clocks to the mapping check. It compares all reported closed
+intervals against every attributed IP in that process, including earlier
+rows and records outside the output limit. The query keeps runtime code
+identity unverified.
 
 The [saved sample reader](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)
 checks each cited process start/end pair against both thread endpoints,

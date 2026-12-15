@@ -950,6 +950,47 @@ and the verified level stays `unqualified`. A CLR declaration supplies an
 address range and identity at the time of the event. The ETL inputs used here
 carry no runtime method bytes.
 
+### Inspect CLR lifetimes at the same start address
+
+Add `--clr-history` for a v11 page. This includes the
+[scheduling and migration fields](#check-whether-a-sampled-thread-changed-cpus).
+A recording with CPU samples but no context switches can still have CLR
+lifetimes. Check the two results separately.
+
+```powershell
+$etl = Get-Item -LiteralPath .\capture.etl
+$pin = (Get-FileHash -LiteralPath $etl.FullName -Algorithm SHA256).Hash
+$page = .\KnLiveDbg.exe --etl-profile $etl.FullName --sha256 $pin --clr-history --limit 128 | ConvertFrom-Json
+$page.samples | Where-Object { $null -ne $_.clr_history } | Select-Object sample_ordinal, clr_history
+```
+
+For a sample between a matching load and unload, `ticks_since_load`
+and `ticks_to_unload` measure the distance to each endpoint in raw QPC
+ticks. The native reader also searches outside the selected page for
+the previous and next declarations at **the same method start in the same
+process generation**. Use the source ETL hash and the record ordinals
+to distinguish lifetimes even when the runtime reused every identifier.
+
+| Fields under `clr_history` | How to read them |
+| --- | --- |
+| `previous_load_record`, `previous_unload_record` | Nearest earlier lifetime. Follow these ordinals into `clr_records`. |
+| `next_load_record`, `next_unload_record` | Corresponding later records. A missing endpoint stays null. |
+| `previous_same_method_id`, `next_same_method_id` | Compare the numeric method ID only. Equal IDs can belong to distinct lifetimes. |
+| `previous_covers_ip`, `next_covers_ip` | Whether the adjacent range would include this IP. Its end address is excluded. |
+
+A single endpoint cannot supply either comparison. A rundown snapshot
+cannot create an endpoint. An absent neighbor means none was reported
+by this lookup. The reader withholds the whole history for an unpaired
+sample, a partial page, unsupported CLR events or an unsuitable clock.
+Use `clr_evidence` and `clr_source` to inspect the reason.
+
+The [offline query](#query-and-reproduce-a-saved-etl-profile-page) returns
+`reported_clr_history`. Reproduce the page with the same arguments and
+`--check-page` to check for omitted records. The declarations do not
+establish executable bytes, uninterrupted mapping or execution of a
+particular instruction. Keep the ETL, pages and excerpts private.
+[Validation results](VALIDATION.md#clr-lifetimes-at-a-sampled-address)
+
 ### Match a sample to a recorded process generation
 
 Add `--process-evidence` to `--etl-profile` to get a `kn.etl_profile.v4`
@@ -3015,7 +3056,7 @@ identity or the bytes in memory when the sample was taken. See the
 ### Query and reproduce a saved ETL profile page
 
 The trace query accepts the JSON produced by `--etl-profile`, from
-`kn.etl_profile.v1` through `v10`, within the same 2 MiB input limit.
+`kn.etl_profile.v1` through `v11`, within the same 2 MiB input limit.
 The output schema is `kn.execution_trace_query.v2`. Each normalized sample
 retains its sampled TID, instruction pointer, CPU field, signed raw tick,
 descriptor, stack-extension count, header PID/TID and both original
@@ -3035,18 +3076,23 @@ boundaries, method identity, extent and offset before exposing a reported
 method. Replaying the page against the pinned ETL checks its actual source
 records.
 
-For v9 and v10, `reported_sample_schedule` carries the relation, switch record
+For v9 through v11, `reported_sample_schedule` carries the relation, switch record
 numbers and any conflict record. A measured row also retains its thread
 boundary ordinals, reported PID, bracket type and both durations. The
 query checks the supporting fields and page-local contradictions. It
 cannot inspect records absent from the report. Use exact ETL replay to
 check the source behind the page.
 
-For v10, [`reported_sample_migration`](#check-whether-a-sampled-thread-changed-cpus)
+For v10 and v11, [`reported_sample_migration`](#check-whether-a-sampled-thread-changed-cpus)
 adds the previous CPU and switch-out record, conflict record, off-CPU
 ticks, process start and both load phases. The query checks all visible
 rows before applying a cursor or output limit. Samples sharing an arrival
 must agree on the departure and any conflicting sample.
+
+For v11, [`reported_clr_history`](#inspect-clr-lifetimes-at-the-same-start-address)
+uses the sample's QPC tick and the neighboring declarations. A lifetime
+cited anywhere on the page can invalidate another row's method attribution
+if it covers that row's address at the time of its sample.
 
 `reported_level=X2` describes the CPU sample type reported by the source.
 `qualified_reported_level` and `verified_level` remain `unqualified`.

@@ -57,7 +57,7 @@ namespace
         {L"hard_fault", L",\"provider_guid\":\"3d6fa8d3-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,\"opcode\":32,\"version\":2",
             L",\"decoded_hard_faults\":", L",\"unsupported_hard_fault_records\":"}
     };
-    constexpr size_t MaxArguments = 24;
+    constexpr size_t MaxArguments = 25;
     constexpr FamilyFields MarkerFields{L"activity_marker", L",\"opcodes\":[1,2],\"header_scope\":\"keyed_nonclassic_start_stop\"",
         L",\"decoded_activity_markers\":", L",\"excluded_start_stop_records\":"};
 
@@ -68,7 +68,7 @@ namespace
         std::wstring digest, referencePath, referenceDigest, expectedPage, statementPath;
         etl_profile::StatementAuthority statementAuthority;
         Family family = Family::Profile;
-        bool threads = false, images = false, processes = false, sampleSchedule = false, migration = false;
+        bool threads = false, images = false, processes = false, sampleSchedule = false, migration = false, clrHistory = false;
         bool intervals = false, haveTid = false, builds = false, settings = false, clr = false;
         uint32_t tid = 0, waitPid = 0;
         uint32_t scheduleOf = 0;
@@ -118,6 +118,7 @@ namespace
             if (SchedulingActivity()) { return L"{\"schema\":\"kn.etl_switches.v4\",\"status\":"; }
             if (activityStart) { return L"{\"schema\":\"kn.etl_hard_faults.v3\",\"status\":"; }
             if (HardFaults()) { return scheduleOf ? L"{\"schema\":\"kn.etl_hard_faults.v2\",\"status\":" : L"{\"schema\":\"kn.etl_hard_faults.v1\",\"status\":"; }
+            if (clrHistory) { return L"{\"schema\":\"kn.etl_profile.v11\",\"status\":"; }
             if (migration) { return L"{\"schema\":\"kn.etl_profile.v10\",\"status\":"; }
             if (sampleSchedule) { return L"{\"schema\":\"kn.etl_profile.v9\",\"status\":"; }
             if (clr) { return L"{\"schema\":\"kn.etl_profile.v8\",\"status\":"; }
@@ -176,6 +177,8 @@ namespace
             { options.sampleSchedule = true; continue; }
             if (args[i] == L"--sample-migration" && options.family == Family::Profile && !options.migration)
             { options.migration = true; continue; }
+            if (args[i] == L"--clr-history" && options.family == Family::Profile && !options.clrHistory)
+            { options.clrHistory = true; continue; }
             if (args[i] == L"--capture-settings" && (options.family == Family::Profile || options.Switches()) && !options.settings)
             { options.settings = true; continue; }
             if (args[i] == L"--thread-evidence" && options.family == Family::Profile && !options.threads) { options.threads = true; continue; }
@@ -262,6 +265,7 @@ namespace
             options.after = options.scheduleOf - 1;
             options.limit = 1;
         }
+        if (options.clrHistory) { options.migration = true; }
         if (options.migration) { options.sampleSchedule = options.images = options.clr = true; }
         if (options.builds || !options.referencePath.empty()) { options.images = true; options.processes = true; }
         if (options.clr) { options.processes = true; }
@@ -1749,6 +1753,20 @@ namespace
                     {
                         const auto match = scan.clrIndex.Lookup(scan.page[i], process, comparableClock, captureGap);
                         evidence += ClrMatchJson(match, scan.page[i], process, clrRecords);
+                        if (scan.options.clrHistory)
+                        {
+                            evidence += L",\"clr_history\":";
+                            const auto& lifetime = match.witnesses[0];
+                            if (match.lifetime && !partial && !scan.clrIndex.unsupported && h.ReservedFlags == 1 &&
+                                h.PerfFreq.QuadPart > 0 && lifetime.before->tick > 0)
+                            {
+                                const auto history = scan.clrIndex.History(*lifetime.before, *lifetime.after,
+                                    process.before->record, process.after->record);
+                                for (const auto* p : history.Points()) { if (p) { clrRecords.push_back(p); } }
+                                evidence += history.Json(scan.page[i], *lifetime.before, *lifetime.after);
+                            }
+                            else { evidence += L"null"; }
+                        }
                         if (match.lifetime)
                         {
                             const auto& load = *match.witnesses[0].before;
@@ -2074,7 +2092,7 @@ static int ReadSavedEtl(const std::vector<std::wstring>& args, Family family)
         L"usage: KnLiveDbg.exe --etl-hard-faults <local.etl> --sha256 <digest> [[--activity-markers|--handoff-markers [--thread-id TID]] [--after N] [--limit 1..128] | --schedule-of <fault-ordinal> | --activity-window <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.DiskIo() ?
         L"usage: KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.Switches() ?
         L"usage: KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [[--after N] [--limit 1..128] [--intervals] [--thread-id N] [--capture-settings] | --thread-id N --wait-process PID | --schedule-activity <start-record> <stop-record> | --ready-origin <record> | --ready-origins <records> | --ready-stack <record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" :
-        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--sample-schedule] [--sample-migration] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
+        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--sample-schedule] [--sample-migration] [--clr-history] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
     return 2;
 }
 

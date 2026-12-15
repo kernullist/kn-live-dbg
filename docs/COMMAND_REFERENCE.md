@@ -13,7 +13,7 @@ Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
-`kn.etl_profile.v1` through `v10` CPU profile page. Redirect a
+`kn.etl_profile.v1` through `v11` CPU profile page. Redirect a
 readable regular file on a fixed local volume to standard input. For example,
 in **cmd.exe**, using a saved trace named `saved trace.kntrace` in the working
 directory, run
@@ -8377,6 +8377,13 @@ and includes the schedule, thread, process, image and CLR checks. Inspect
 `reported_sample_migration` for the CPUs' relationship, raw off-CPU ticks
 and when a qualifying image or CLR method loaded. Repeat the flag on each
 page and on replay. The default and `--sample-schedule` formats are unchanged.
+
+[`--clr-history`](TRACE_IMPORT.md#inspect-clr-lifetimes-at-the-same-start-address)
+includes the v10 checks and selects v11. Inspect `reported_clr_history`
+for the QPC distance to the enclosing load and unload, then follow
+the adjacent record numbers into the saved page's `clr_records`. Method
+IDs and start addresses can recur. Keep the original ETL digest and
+repeat `--clr-history` when continuing or checking the page.
 
 In a working directory containing `capture.etl`, choose a fresh output name.
 The native file redirection below preserves the report's UTF-8 bytes on

@@ -64,6 +64,32 @@ namespace etl_clr_test
     {
         Fixture f;
         ClrIndex index;
+        // Identical method IDs and addresses in three disjoint lifetimes.
+        // Do not cross a process edge or borrow a neighboring range or PID.
+        Add(index, A::Load, 1);
+        Add(index, A::Unload, 9);
+        Add(index, A::Load, 20);
+        Add(index, A::Unload, 24);
+        Add(index, A::Load, 25, 0x20000, 1, 2, 8);
+        Add(index, A::Rundown, 27);
+        Add(index, A::Load, 30);
+        Add(index, A::Rundown, 39);
+        Add(index, A::Unload, 60);
+        Add(index, A::Load, 62, 0x20100);
+        Add(index, A::Load, 65, 0x20000, 1, 2, 7, 3, 0, 0x44);
+        Add(index, A::Unload, 85, 0x20000, 1, 2, 7, 3, 0, 0x44);
+        Add(index, A::Load, 91);
+        const auto selected = f.Match(index);
+        if (!selected.lifetime) { return false; }
+        const auto& w = selected.witnesses[0];
+        const auto spans = index.History(*w.before, *w.after, f.open.record, f.close.record);
+        if (!spans.previous.Paired() || !spans.next.Paired() || spans.previous.load->record != 20 ||
+            spans.previous.unload->record != 24 || spans.next.load->record != 65 || spans.next.unload->record != 85 ||
+            !ClrCovers(spans.previous.load, f.sample.ip) || ClrCovers(spans.next.load, f.sample.ip)) { return false; }
+        const auto trimmed = index.History(*w.before, *w.after, 20, 85);
+        if (trimmed.previous.load || trimmed.next.unload || trimmed.previous.unload != spans.previous.unload ||
+            trimmed.next.load != spans.next.load || trimmed.previous.Paired() || trimmed.next.Paired()) { return false; }
+        index = {};
         Add(index, A::Unload, 5, 0x20000, 13); // Previous incarnation of the same PID.
         Add(index, A::Load, 20);
         Add(index, A::Rundown, 30);

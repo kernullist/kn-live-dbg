@@ -1,4 +1,4 @@
-// An x64 .NET Framework arithmetic workload with its own file-backed CLR trace.
+// An x64 arithmetic workload with its own file-backed CLR trace.
 using System;
 using System.ComponentModel;
 using System.Globalization;
@@ -81,11 +81,29 @@ internal static class HuntClrWorkload
         return method(2L * serial + 3);
     }
 
+    private static int Reuse(string prefix)
+    {
+        // Keep the dynamic module alive while individual delegates retire.
+        var anchor = Expression.Lambda<Func<int>>(Expression.Constant(42)).Compile();
+        if (anchor() != 42) return 1;
+        for (int i = 1; i <= 6; ++i)
+        {
+            if (Calculate(prefix + i.ToString(CultureInfo.InvariantCulture), i) != 7L * i + 9) return 1;
+            for (int pass = 0; pass < 6; ++pass)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        GC.KeepAlive(anchor);
+        return 0;
+    }
+
     private static int Main(string[] args)
     {
         Guid session;
         if (args.Length != 3 || !Guid.TryParseExact(args[1], "N", out session) ||
-            (args[2] != "jit" && args[2] != "no-provider")) return 2;
+            (args[2] != "jit" && args[2] != "no-provider" && args[2] != "reuse")) return 2;
         string path = Path.GetFullPath(args[0]);
         if (path.Length >= 1000 || File.Exists(path)) return 2;
         string prefix = "KnArithmetic_" + session.ToString("N") + "_";
@@ -96,7 +114,8 @@ internal static class HuntClrWorkload
             Check(StartTraceW(out handle, SessionName(session), new Properties(session, path)));
             try
             {
-                if (args[2] == "jit") Check(EnableTraceEx2(handle, ref clr, 1, 5, 0x10, 0, 5000, IntPtr.Zero));
+                if (args[2] != "no-provider") Check(EnableTraceEx2(handle, ref clr, 1, 5, 0x10, 0, 5000, IntPtr.Zero));
+                if (args[2] == "reuse") return Reuse(prefix);
                 Console.WriteLine("ready");
                 long sum = 0;
                 for (int serial = 1; serial <= 257; ++serial)

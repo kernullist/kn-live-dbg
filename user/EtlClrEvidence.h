@@ -3,6 +3,7 @@
 #include "ClrMethodEvent.h"
 #include "EtlProcessEvidence.h"
 #include <array>
+#include <string>
 
 namespace etl_profile
 {
@@ -37,6 +38,64 @@ namespace etl_profile
     {
         return point && ip >= point->method.Start && ip - point->method.Start < point->method.Size;
     }
+
+    // A method ID, address and even every field of a declaration may recur.
+    // The two explicit transition records identify a lifetime in this ETL.
+    struct ClrAddressHistory
+    {
+        struct Span
+        {
+            const ClrPoint* load = nullptr;
+            const ClrPoint* unload = nullptr;
+
+            bool Paired() const
+            {
+                return load && unload && load->method.MethodId && load->method.ModuleId &&
+                    SameClrMethodRange(load->method, unload->method);
+            }
+        };
+        Span previous, next;
+
+        // Visit the same process generation and start in callback order.
+        // Inventory alone cannot supply either endpoint. Keep one-sided
+        // observations at the limits of the recording without filling gaps.
+        void Observe(const ClrPoint& e, uint32_t load, uint32_t unload)
+        {
+            if (e.method.Observation == ClrMethodAction::Rundown) { return; }
+            const bool open = e.method.Observation == ClrMethodAction::Load;
+            if (e.record < load)
+            {
+                if (open) { previous = {&e, nullptr}; }
+                else { previous = {previous.unload ? nullptr : previous.load, &e}; }
+            }
+            if (e.record > unload && !next.unload)
+            {
+                if (open) { next.load = &e; }
+                else { next.unload = &e; }
+            }
+        }
+
+        std::array<const ClrPoint*, 4> Points() const
+        {
+            return {previous.load, previous.unload, next.load, next.unload};
+        }
+
+        std::wstring Json(const Sample& s, const ClrPoint& load, const ClrPoint& unload) const
+        {
+            const auto ref = [](const ClrPoint* p) { return p ? std::to_wstring(p->record) : L"null"; };
+            const auto flag = [](bool b) { return b ? L"true" : L"false"; };
+            const auto side = [&](const wchar_t* name, const Span& span) {
+                const std::wstring prefix = std::wstring(L",\"") + name;
+                return prefix + L"_load_record\":" + ref(span.load) +
+                    prefix + L"_unload_record\":" + ref(span.unload) +
+                    prefix + L"_same_method_id\":" + (span.Paired() ? flag(span.load->method.MethodId == load.method.MethodId) : L"null") +
+                    prefix + L"_covers_ip\":" + (span.Paired() ? flag(ClrCovers(span.load, s.ip)) : L"null");
+            };
+            return L"{\"ticks_since_load\":\"" + std::to_wstring(s.timestamp - load.tick) +
+                L"\",\"ticks_to_unload\":\"" + std::to_wstring(unload.tick - s.timestamp) + L"\"" +
+                side(L"previous", previous) + side(L"next", next) + L"}";
+        }
+    };
 
     struct ClrIndex
     {
@@ -90,6 +149,21 @@ namespace etl_profile
         }
 
         using Iterator = std::vector<ClrPoint>::const_iterator;
+
+        ClrAddressHistory History(const ClrPoint& load, const ClrPoint& unload, uint32_t begin, uint32_t end) const
+        {
+            ClrAddressHistory history;
+            auto it = std::lower_bound(events.begin(), events.end(), load, [](const ClrPoint& e, const ClrPoint& key) {
+                return e.pid != key.pid ? e.pid < key.pid : e.method.Start < key.method.Start;
+            });
+            for (; it != events.end() && it->pid == load.pid && it->method.Start == load.method.Start; ++it)
+            {
+                if (it->record <= begin) { continue; }
+                if (it->record >= end) { break; }
+                history.Observe(*it, load.record, unload.record);
+            }
+            return history;
+        }
 
         static ClrWitness At(Iterator begin, Iterator end, const Sample& sample, const ProcessPair& process)
         {

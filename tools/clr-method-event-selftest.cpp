@@ -1,6 +1,6 @@
 // Run without arguments for the manifest boundary controls. With an ETL,
 // compare every CLR method declaration to Windows TDH's named properties.
-#include "../user/ClrMethodEvent.h"
+#include "../user/EtlClrEvidence.h"
 
 #include <tdh.h>
 
@@ -162,6 +162,7 @@ namespace
         uint64_t Records = 0, Load = 0, Unload = 0, Rundown = 0, Jitted = 0, Mismatch = 0;
         uint64_t CompactRundown = 0, LegacyRundown = 0;
         std::array<uint64_t, 3> Versions{};
+        etl_profile::ClrIndex* History = nullptr;
     };
 
     void WINAPI Compare(EVENT_RECORD* event)
@@ -169,6 +170,8 @@ namespace
         auto& h = event->EventHeader;
         auto& n = *static_cast<Counts*>(event->UserContext);
         ++n.Records;
+        if (n.History && n.Records < UINT32_MAX)
+        { n.History->Observe(*event, static_cast<uint32_t>(n.Records)); }
         if (!IsEqualGUID(h.ProviderId, kClrRuntime) && !IsEqualGUID(h.ProviderId, kClrRundown)) return;
         KmonRuntimeCodeRange range;
         const auto action = ReadClrMethodRange(*event, range);
@@ -213,10 +216,13 @@ int wmain(int argc, wchar_t** argv)
         std::puts("CLR method descriptor and payload controls passed");
         return 0;
     }
-    if (argc != 3) return 2;
+    const bool history = argc == 4 && std::wstring(argv[3]) == L"--private-history";
+    if (argc != 3 && !history) return 2;
     std::wstring countArg(argv[2]);
     if (countArg.empty() || countArg.find_first_not_of(L"0123456789") != std::wstring::npos) return 2;
     Counts counts;
+    etl_profile::ClrIndex index;
+    if (history) { index.Prepare(); counts.History = &index; }
     EVENT_TRACE_LOGFILEW file{};
     file.LogFileName = argv[1];
     file.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
@@ -229,6 +235,28 @@ int wmain(int argc, wchar_t** argv)
     std::printf("load=%llu unload=%llu rundown=%llu jit_flag=%llu v0=%llu v1=%llu v2=%llu mismatches=%llu\n",
         counts.Load, counts.Unload, counts.Rundown, counts.Jitted, counts.Versions[0], counts.Versions[1], counts.Versions[2], counts.Mismatch);
     std::printf("records=%llu compact_rundown=%llu legacy_rundown=%llu\n", counts.Records, counts.CompactRundown, counts.LegacyRundown);
-    return processed == ERROR_SUCCESS && closed == ERROR_SUCCESS && counts.Records != 0 && counts.Mismatch == 0 &&
-        std::to_wstring(counts.Load + counts.Unload + counts.Rundown) == countArg ? 0 : 1;
+    if (processed != ERROR_SUCCESS || closed != ERROR_SUCCESS || !counts.Records || counts.Mismatch ||
+        std::to_wstring(counts.Load + counts.Unload + counts.Rundown) != countArg) return 1;
+    if (!history) return 0;
+
+    // Only the in-process fixture supplies these bounds. It has no kernel
+    // process events or CPU samples. Report raw ordinals for the XML check.
+    if (counts.Records >= UINT32_MAX || !index.Complete() || index.unsupported || index.clock.reversed ||
+        index.events.empty() || index.events.size() > 4096 || file.LogfileHeader.EventsLost ||
+        file.LogfileHeader.BuffersLost) return 1;
+    index.Sort();
+    if (index.events.front().pid != index.events.back().pid) return 1;
+    for (size_t i = 1; i < index.events.size(); ++i)
+    {
+        const auto& a = index.events[i - 1];
+        const auto& b = index.events[i];
+        if (a.method.Observation != ClrMethodAction::Load || b.method.Observation != ClrMethodAction::Unload ||
+            !SameClrMethodRange(a.method, b.method)) continue;
+        if (a.tick >= b.tick || a.logger != b.logger) return 1;
+        const auto neighbors = index.History(a, b, 0, static_cast<uint32_t>(counts.Records) + 1);
+        std::printf("lifetime %u %u", a.record, b.record);
+        for (const auto* p : neighbors.Points()) { std::printf(" %u", p ? p->record : 0u); }
+        std::puts("");
+    }
+    return 0;
 }

@@ -65,12 +65,12 @@ namespace
 
     struct EvidenceTables
     {
-        bool thread, image, process, reference, build, settings, clr, schedule, migration;
+        bool thread, image, process, reference, build, settings, clr, schedule, migration, history;
 
         bool Valid(const Object& root, unsigned version) const
         {
             if (migration && !(schedule && clr && image && process)) { return false; }
-            const unsigned schema = migration ? 10 : schedule ? 9 : clr ? 8 : settings ? 7 : build ? 6 : reference ? 5 : process ? 4 : image ? 3 : thread ? 2 : 1;
+            const unsigned schema = history ? 11 : migration ? 10 : schedule ? 9 : clr ? 8 : settings ? 7 : build ? 6 : reference ? 5 : process ? 4 : image ? 3 : thread ? 2 : 1;
             return version == schema && (!clr || process) && (!(image || process || schedule) || thread) && (!(build || reference) || (image && process)) &&
                 OptionalField(root, L"sample_switch_source", schedule) &&
                 OptionalField(root, L"thread_source", thread) && OptionalField(root, L"image_source", image) &&
@@ -88,7 +88,8 @@ namespace
                 OptionalField(row, L"process_evidence", process) && OptionalField(row, L"image_process_evidence", image && process) &&
                 OptionalField(row, L"reference_evidence", reference) && OptionalField(row, L"build_evidence", build) &&
                 OptionalField(row, L"capture_setting_evidence", settings) && OptionalField(row, L"clr_evidence", clr) &&
-                OptionalField(row, L"sample_schedule", schedule) && OptionalField(row, L"sample_migration", migration);
+                OptionalField(row, L"sample_schedule", schedule) && OptionalField(row, L"sample_migration", migration) &&
+                (row.count(L"clr_history") != 0) == history;
         }
     };
 
@@ -528,10 +529,12 @@ namespace
             uint64_t ip;
         };
         std::vector<Claim> claims;
-        bool usable = false, indexTruncated = false;
+        std::vector<etl_profile::ClrAddressHistory::Span> intervals;
+        bool usable = false, indexTruncated = false, historyUsable = false;
 
-        bool Read(const Object& root, uint32_t total, bool captureOk, bool partial)
+        bool Read(const Object& root, const EtlTracePage& page, bool captureOk, bool history)
         {
+            const auto total = page.RecordsSeen;
             Object source;
             uint32_t loads = 0, unloads = 0, inventory = 0, unsupported = 0, unknown = 0, retained = 0;
             if (!trace_json::Members(root.at(L"clr_source"), {L"load_events", L"unload_events", L"rundown_events", L"unsupported_events",
@@ -544,10 +547,12 @@ namespace
             const uint64_t seen = uint64_t{loads} + unloads + inventory + unsupported;
             if (seen > total || retained != (std::min)(seen, static_cast<uint64_t>(etl_profile::MaxClrEvents))) { return false; }
             indexTruncated = seen != retained;
-            if (indexTruncated && !partial) { return false; }
+            if (indexTruncated && !page.Partial) { return false; }
             usable = captureOk && !indexTruncated && !unknown && source[L"clock_reversed"] == L"false";
+            historyUsable = usable && !page.Partial && !unsupported && page.ClockKind == L"qpc";
             std::vector<std::wstring> rows;
-            if (!trace_json::Array(root.at(L"clr_records"), 4 * etl_profile::MaxPageRows, &rows) || rows.size() > retained) { return false; }
+            const size_t limit = (history ? 6u : 4u) * etl_profile::MaxPageRows;
+            if (!trace_json::Array(root.at(L"clr_records"), limit, &rows) || rows.size() > retained) { return false; }
             uint32_t last = 0;
             for (const auto& raw : rows)
             {
@@ -624,15 +629,7 @@ namespace
                     (point.method.Observation != ClrMethodAction::Rundown || !SameClrMethodRange(before->method, point.method)))
                 { return false; }
             }
-            // Two rows may cite the same lifetime. Distinct claimed lifetimes for
-            // the same PID cannot both cover either attributed IP at its sample.
-            for (const auto& c : claims)
-            {
-                if (c.load->pid != before->pid || (c.load == before && c.unload == after)) { continue; }
-                if ((c.load->record < s.record && s.record < c.unload->record && etl_profile::ClrCovers(c.load, s.ip)) ||
-                    (before->record < c.sampleRecord && c.sampleRecord < after->record && etl_profile::ClrCovers(before, c.ip)))
-                { return false; }
-            }
+            intervals.push_back({before, after});
             claims.push_back({before, after, s.record, s.ip});
             const auto& m = before->method;
             s.ReportedClrFields += L"{\"process_start_record\":" + std::to_wstring(start) + L",\"pid\":" + std::to_wstring(before->pid) +
@@ -644,6 +641,61 @@ namespace
                 (m.RuntimeInstance ? std::to_wstring(*m.RuntimeInstance) : L"null") + L",\"rejit_id\":" +
                 (m.ReJitId ? Quote(std::to_wstring(*m.ReJitId)) : L"null") + L",\"runtime_bytes_observed\":false}";
             return true;
+        }
+
+        bool History(const std::wstring& field, EtlTraceSample& s, const Generation& gen)
+        {
+            s.ReportedClrFields += L",\"reported_clr_history\":";
+            if (!historyUsable || claims.empty() || claims.back().sampleRecord != s.record || claims.back().load->tick <= 0)
+            {
+                s.ReportedClrFields += L"null";
+                return field == L"null";
+            }
+            const auto& lifetime = claims.back();
+            const auto& load = *lifetime.load;
+            const auto& unload = *lifetime.unload;
+            etl_profile::ClrAddressHistory history;
+            auto tick = gen.first->tick;
+            // Consider every cited transition in the same process generation,
+            // even when it came from a row beyond the requested output limit.
+            for (auto it = methods.upper_bound(gen.first->record); it != methods.end() && it->first < gen.last->record; ++it)
+            {
+                const auto& e = it->second;
+                if (e.pid != load.pid || e.method.Start != load.method.Start) { continue; }
+                if (e.logger != s.loggerId || e.tick <= tick || e.tick >= gen.last->tick) { return false; }
+                tick = e.tick;
+                history.Observe(e, load.record, unload.record);
+            }
+            for (const auto& side : {history.previous, history.next})
+            {
+                if (!side.load || !side.unload) { continue; }
+                if (!SameClrMethodRange(side.load->method, side.unload->method)) { return false; }
+                intervals.push_back(side);
+            }
+            if (history.previous.load && !history.previous.unload) { return false; }
+            const auto expected = history.Json(s, load, unload);
+            Object supplied, calculated;
+            if (!trace_json::ReadObject(field, &supplied) || !trace_json::ReadObject(expected, &calculated) ||
+                supplied != calculated) { return false; }
+            for (const auto* p : history.Points()) { if (p) { used.insert(p->record); } }
+            s.ReportedClrFields += expected;
+            return true;
+        }
+
+        bool Consistent() const
+        {
+            // A neighboring lifetime cited by a later row may also cover
+            // an earlier sample, even if the two current methods do not overlap.
+            for (const auto& c : claims)
+            {
+                for (const auto& span : intervals)
+                {
+                    if (span.load->pid != c.load->pid || (span.load == c.load && span.unload == c.unload)) { continue; }
+                    if (span.load->record < c.sampleRecord && c.sampleRecord < span.unload->record &&
+                        etl_profile::ClrCovers(span.load, c.ip)) { return false; }
+                }
+            }
+            return used.size() == methods.size();
         }
     };
 
@@ -959,7 +1011,7 @@ namespace
             L"header_thread_id", L"header_process_id", L"header_flags", L"logger_id", L"event_keyword", L"event_level",
             L"event_channel", L"event_task", L"extended_data_items", L"stack_extension_items"}, {L"thread_evidence", L"image_evidence",
             L"process_evidence", L"image_process_evidence", L"reference_evidence", L"build_evidence", L"capture_setting_evidence", L"clr_evidence",
-            L"sample_schedule", L"sample_migration"}) ||
+            L"sample_schedule", L"sample_migration", L"clr_history"}) ||
             !evidence.Row(r) || !UInt(r.at(L"sample_ordinal"), s.ordinal) || !UInt(r.at(L"record_ordinal"), s.record) ||
             !SignedString(r.at(L"raw_timestamp"), s.timestamp) || !UInt(r.at(L"cpu"), s.cpu) ||
             !HexString(r.at(L"instruction_pointer"), s.ip) || !UInt(r.at(L"sampled_thread_id"), s.tid) ||
@@ -992,7 +1044,8 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         L"sample_switch_source"})) { return false; }
     const EvidenceTables tables{root.count(L"thread_source") != 0, root.count(L"image_source") != 0,
         root.count(L"process_source") != 0, root.count(L"reference_image") != 0, root.count(L"build_source") != 0,
-        root.count(L"capture_settings") != 0, root.count(L"clr_source") != 0, root.count(L"sample_switch_source") != 0, version == 10};
+        root.count(L"capture_settings") != 0, root.count(L"clr_source") != 0, root.count(L"sample_switch_source") != 0,
+        version == 10 || version == 11, version == 11};
     p.Schema = L"kn.etl_profile.v" + std::to_wstring(version);
     p.Partial = Label(root.at(L"status"), L"partial");
     bool comparableCoverage = false;
@@ -1011,7 +1064,7 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
     MappingPage mapping;
     if (tables.process && !mapping.Read(root, tables, p, comparableCoverage)) { return false; }
     ClrPage clr;
-    if (tables.clr && !clr.Read(root, p.RecordsSeen, comparableCoverage, p.Partial)) { return false; }
+    if (tables.clr && !clr.Read(root, p, comparableCoverage, tables.history)) { return false; }
     SchedulePage schedule;
     if (tables.schedule && !schedule.Read(root, p, comparableCoverage)) { return false; }
     std::vector<std::wstring> rows;
@@ -1026,6 +1079,7 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         Generation gen;
         if (tables.process && (!mapping.Process(fields, s, gen) || (tables.image && !mapping.Image(fields, s, gen)))) { return false; }
         if (tables.clr && !clr.Sample(fields, s, gen)) { return false; }
+        if (tables.history && !clr.History(fields.at(L"clr_history"), s, gen)) { return false; }
         const auto before = schedule.claims.size();
         if (tables.schedule && !schedule.Sample(fields, s)) { return false; }
         if (tables.migration)
@@ -1055,11 +1109,20 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         }
         p.Rows.push_back(s);
     }
-    if (clr.used.size() != clr.methods.size() || (p.ReversedTicks && !clr.claims.empty())) { return false; }
+    if (!clr.Consistent() || (p.ReversedTicks && !clr.claims.empty())) { return false; }
     if (tables.schedule && !schedule.Consistent(p)) { return false; }
     if (tables.migration && !schedule.ConsistentMigrations(p, mapping, clr)) { return false; }
     if (tables.process)
     {
+        if (tables.history && !clr.claims.empty())
+        {
+            // Mirror the CLR source clock, which includes profile and
+            // process/thread records. Image times have a separate scope.
+            auto ticks = mapping.ticks;
+            for (const auto& [record, e] : clr.methods) { ticks.emplace(record, e.tick); }
+            if (!std::is_sorted(ticks.begin(), ticks.end(),
+                [](const auto& a, const auto& b) { return a.second < b.second; })) { return false; }
+        }
         if (!mapping.Consistent()) { return false; }
         for (const auto& [record, point] : mapping.ticks)
         {
