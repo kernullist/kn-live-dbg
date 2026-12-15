@@ -5299,6 +5299,57 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Signed ETW observer launches
+
+On 2026-12-15 KST the [supervisor](../tools/Invoke-EtlCanaryObservation.ps1)
+started an approved Python 3.12.10 observer from PowerShell 7.6.9 on a
+two-CPU AMD Windows VM without elevation. The x64 Release CLI had
+SHA-256 prefix `55860c6597ad`. The test used temporary P-256 keys.
+To repeat it, set `$exe` to the Release executable, `$openssl` to
+OpenSSL and `$reader` to the x64
+[TraceEvent reader](../tools/TraceEventSwitchTest/TraceEventSwitchTest.csproj).
+
+```powershell
+python tools/test-etl-canary-supervision.py --exe $exe --openssl $openssl --trace-event $reader
+```
+
+- The [test](../tools/test-etl-canary-supervision.py) built two byte-identical
+  packages and checked each entry against its source. OpenSSL 3.5.9
+  independently verified both supervisor signatures. The normal run
+  delivered ten markers. The loss probe delivered seven and rejected
+  three. The saved ETLs were checked with TraceEvent and `tracerpt`.
+- Changing the thread exit time in both reports and refreshing their
+  hashes passed unsigned v2 replay. Signed v3 refused the same edits
+  with the original signature. Both Release and a separate MSVC
+  AddressSanitizer reader accepted an independent OpenSSL signature
+  and refused 24 separately signed payload changes covering all 18
+  claims, plus four invalid protected headers. Wrong challenges,
+  mismatched launches and busy or missing statements returned no rows.
+- A test observer moved the witness after a successful comparison.
+  The first supervisor still published a signature. With the fix it
+  reopens the ETL and both reports by digest and holds them through
+  publication. The same interruption left no statement. A retry
+  preserved the first capture. Launch tests covered wrong pins and
+  junctions. Release also checked hard-linked output and restricted modes.
+- Both readers held all five inputs during blocked output and released
+  them after completion and pipe closure. The original signed run
+  reopened successfully. Sixteen v1 and v2 comparisons with the previous
+  CLI (`59c673d6fec3`) gave identical output bytes and exit codes.
+
+The [PowerShell example](TRACE_IMPORT.md#verify-a-signed-observer-launch),
+signed ETL controller test, trace CPU checks, capability catalog and
+support matrix passed. The console suite passed 581 checks. All 146
+public content tests passed after adding detection for detached
+supervision records. The Release build reported one C4456 warning in
+`EtlProfile.cpp` and 20 C4744 warnings. The sanitizer covered native
+replay only and continued after two Windows interception warnings.
+
+This test checked a local supervisor's signed launch. The verifier
+supplied the public key, challenge and approved hashes separately.
+Deployment keys, runtime integrity, external collectors, live code
+mappings and actual instruction execution remain unverified. The
+reader kept the execution grade at `unqualified`.
+
 ## ETW writer observations from the parent process
 
 On 2026-12-15 KST the [Windows parent recorder](../tools/record-etl-canary.py)

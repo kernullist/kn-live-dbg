@@ -8273,6 +8273,19 @@ Append `--writer-witness <writer-witness.json> <witness-sha256>` to
 `--report` and `--reference-image` arguments. A failed witness check
 returns no delivered rows. [Parent observation and replay](TRACE_IMPORT.md#observe-the-writer-from-its-parent)
 
+### Require the supervisor signature for an ETW writer
+
+Append `--observer-statement <observer.jws> <statement-sha256> <trusted-p256-point> <challenge> <python-sha256> <package-sha256>`
+after `--writer-witness <json> <sha256>`. Use the uncompressed P-256
+point as 130 hex digits starting with `04`. The verifier's nonzero
+challenge and each SHA-256 value are 64 hex digits. The supervisor
+statement is limited to 8 KiB.
+
+The signed comparison uses replay v3. An invalid argument returns 2.
+Missing material or a mismatched signature returns 1 and no marker rows.
+A matching signed launch leaves the execution grade unqualified.
+[Build the observer, sign a live launch and replay it](TRACE_IMPORT.md#verify-a-signed-observer-launch)
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

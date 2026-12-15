@@ -2566,6 +2566,23 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"etwHeader":{},"processorIndex":0}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
+    def test_etw_supervision_records(self):
+        schema = "kn.etl_canary_supervision.v1"
+        header = base64.urlsafe_b64encode(json.dumps(dict(alg="ES256", typ=schema + "+jws")).encode()).rstrip(b"=")
+        claims = base64.urlsafe_b64encode(json.dumps(dict(role="canary_supervisor", schema=schema)).encode()).rstrip(b"=")
+        for sample in (header, claims, header + b"." + claims + b".AA"):
+            self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", sample)})
+        for fragment in (dict(schema=schema), dict(schema="kn.etl_canary_replay.v3"),
+                         dict(schema="kn.etl_canary_observation.v2"), dict(observer_challenge="0" * 64),
+                         dict(observer_python_sha256="a" * 64), dict(observer_package_sha256="b" * 64),
+                         dict(observer_statement_sha256="c" * 64), dict(supervisor_key_sha256="d" * 64),
+                         dict(observer_authentication="supervisor_signed_launch"), dict(supervisor_begin_qpc="1"),
+                         dict(supervisor_end_qpc="2"), dict(observer_exit_filetime="3"),
+                         dict(supervisor_signature_verified=True, observer_runtime_attested=False)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                data = ("row\n" + json.dumps({"nested": [fragment]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
+
     def test_etw_canary_receipts(self):
         for fragment in (dict(schema="kn.etl_canary.v1"), dict(schema="kn.etl_canary.v2"),
                          dict(schema="kn.etl_canary.v3"), dict(canary_code={}), dict(canary_context={}),

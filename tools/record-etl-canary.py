@@ -167,6 +167,9 @@ def acquire(args, result):
     exe = local_path(args.exe)
     folder = local_path(args.output)
     pin = digest(args.exe_sha256.lower())
+    challenge = args.supervisor_challenge
+    if challenge is not None:
+        check(digest(challenge) != "0" * 64, "invalid supervisor challenge")
     check(exe.suffix.lower() == ".exe" and len(args.cpu) <= 64, "invalid executable or CPU count")
     check(len(set(args.cpu)) == len(args.cpu) and all(re.fullmatch(r"0:(?:[0-9]|[1-5][0-9]|6[0-3])", cpu)
                                                      for cpu in args.cpu), "invalid or repeated CPU")
@@ -218,6 +221,13 @@ def acquire(args, result):
                       canary_report_sha256=row["canary_report_sha256"], writer_witness_sha256=witness_pin,
                       contexts_replayed=proof["contexts_replayed"], rejected_writes_reported=proof["rejected_writes_reported"],
                       verified_level=proof["verified_level"])
+        if challenge is not None:
+            # An echo alone grants no trust. Only the supervising process
+            # holds the key and observes the recorder's lifetime from outside.
+            result["observer_challenge"] = challenge
+            for field in ("session_id", "provider_id", "observer_pid", "observer_create_filetime", "process_exit_filetime",
+                          "qpc_frequency", "witness_begin_qpc", "witness_end_qpc"):
+                result[field] = row[field]
 
 
 def safe_launch(argv):
@@ -253,8 +263,10 @@ def main():
     parser.add_argument("--output", required=True, help="New private directory on a local fixed drive")
     parser.add_argument("--cpu", action="append", default=[], metavar="0:N")
     parser.add_argument("--probe-loss", action="store_true")
+    parser.add_argument("--supervisor-challenge", help="Exchange a live launch receipt with the signing supervisor")
     args = parser.parse_args()
-    result = dict(schema=CAPTURE_SCHEMA, status="unavailable", stage="inputs")
+    schema = "kn.etl_canary_observation.v2" if args.supervisor_challenge is not None else CAPTURE_SCHEMA
+    result = dict(schema=schema, status="unavailable", stage="inputs")
     try:
         acquire(args, result)
     except (OSError, ValueError, KeyError, TypeError, RecursionError, struct.error, subprocess.SubprocessError):

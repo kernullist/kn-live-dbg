@@ -55,6 +55,28 @@ namespace etl_profile
 
     // The caller supplies the trusted uncompressed SEC 1 point, independently of the JWS.
     bool ParseStatementAuthority(const std::wstring& role, const std::wstring& hex, StatementAuthority& result);
+
+    // Separate role and input contract. A canary supervisor key must never
+    // become an accepted role for a generic ETL or processor trace statement.
+    bool ParseCanarySupervisor(const std::wstring& hex, StatementAuthority& result);
+
+    struct CanaryObservation
+    {
+        std::wstring Challenge, PythonSha256, PackageSha256;
+        std::wstring SessionId, ProviderId, EtlSha256, ExeSha256, ReportSha256, WitnessSha256;
+        uint32_t ObserverPid = 0;
+        uint64_t ObserverCreated = 0, WriterExited = 0;
+        int64_t Frequency = 0, WitnessBegin = 0, WitnessEnd = 0;
+    };
+
+    struct CanarySupervision
+    {
+        uint64_t ObserverExited = 0, Begin = 0, End = 0;
+    };
+
+    std::optional<CanarySupervision> VerifyCanarySupervision(const std::vector<uint8_t>& file,
+        const StatementAuthority& key, const CanaryObservation& expected);
+
     CaptureStatement VerifyCaptureStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,
         const std::wstring& etlSha256, uint64_t etlBytes);
 

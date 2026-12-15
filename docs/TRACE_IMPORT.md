@@ -304,6 +304,98 @@ false. The original memory checks, continuous code mapping and actual
 CPU execution remain outside this observation.
 [Controls and limitations](VALIDATION.md#etw-writer-observations-from-the-parent-process)
 
+### Verify a signed observer launch
+
+Use this option when the verifier trusts a supervisor's signing key and
+knows which observer and interpreter the supervisor may start. The
+[PowerShell supervisor](../tools/Invoke-EtlCanaryObservation.ps1) starts
+the observer itself. It accepts no existing capture for signing. The
+observer starts the private ETW writer, checks its lifetime and runs the
+four-file comparison. The supervisor signs only after the observer exits
+successfully and the supervisor reopens all three capture files.
+
+Use PowerShell 7.4 or later on Windows with an approved Python 3.11 or
+later installation. In the repository root, set `$work` to an existing
+private local directory and `$exe` to the absolute path of an approved
+x64 writer. Use fresh names for the package and output directory.
+
+```powershell
+$python = (Get-Command python.exe).Source
+$package = Join-Path $work 'observer.pyz'
+& $python -B tools/pack-etl-canary-observer.py --output $package
+if ($LASTEXITCODE) { throw 'Package build failed' }
+```
+
+The [package builder](../tools/pack-etl-canary-observer.py) places the
+recorder and three local modules in a [Python zip application](https://docs.python.org/3.12/library/zipapp.html#the-python-zip-application-archive-format).
+Approve its digest and those of the interpreter and writer before use.
+The supervisor starts Python with `-I -S -B`, including
+[isolated mode](https://docs.python.org/3.12/using/cmdline.html#cmdoption-I).
+Use a trusted host and installation. The pins do not cover every runtime
+library or the code in memory.
+
+This local exercise creates a temporary P-256 key and measures the
+trusted files on hand. For a real check, the verifier should supply a
+fresh nonzero 32-byte challenge and retain it with the approved digests
+and supervisor public point before launch. The trusted supervisor
+supplies its own in-memory signing key. Never take the expected key or
+challenge from the capture being checked.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$dir = Join-Path $work 'observed'
+$config = @{
+    PythonExe = $python
+    PythonSha256 = (Get-FileHash -LiteralPath $python).Hash
+    Package = $package
+    PackageSha256 = (Get-FileHash -LiteralPath $package).Hash
+    WriterExe = $exe
+    WriterSha256 = (Get-FileHash -LiteralPath $exe).Hash
+    OutputDirectory = $dir
+    Challenge = $challenge
+}
+$key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+try {
+    $q = $key.ExportParameters($false).Q
+    $point = '04' + [Convert]::ToHexString($q.X) + [Convert]::ToHexString($q.Y)
+    $signed = & ./tools/Invoke-EtlCanaryObservation.ps1 @config -SigningKey $key
+} finally {
+    $key.Dispose()
+}
+```
+
+Retain `$signed` separately, along with the challenge, point and
+configuration. Keep the four files under `$dir` and the original writer
+private. For later replay, restore those variables and use the saved
+writer for `--reference-image` if you have upgraded the reader.
+
+```powershell
+$r = $signed.Receipt
+$etl = Join-Path $dir $r.etl_name
+$line = & $exe --etl-canary-replay $etl --sha256 $r.etl_sha256 `
+    --report "$dir\writer.json" $r.canary_report_sha256 --reference-image $exe $config.WriterSha256 `
+    --writer-witness "$dir\writer-witness.json" $r.writer_witness_sha256 `
+    --observer-statement "$dir\observer.jws" $signed.StatementSha256 $point $challenge `
+    $config.PythonSha256 $config.PackageSha256
+if ($LASTEXITCODE) { throw 'Supervisor comparison failed' }
+$verified = $line | ConvertFrom-Json
+$verified.writer_witness | Select-Object status, observer_authentication, observer_runtime_attested
+```
+
+Require `kn.etl_canary_replay.v3`, `status=matched` and
+`writer_witness.observer_authentication=supervisor_signed_launch`.
+The signature binds the observer's launch and lifetime to the specified
+challenge, interpreter, package, session, provider and four input
+digests. It does not attest the runtime or qualify a kernel CPU sample.
+The result stays at reported X1 with an unqualified execution grade.
+
+A missing or inconsistent statement returns no marker rows. Omitting
+`--observer-statement` selects unsigned v2, which can accept mutually
+consistent changes to both reports. A replay may reproduce the same
+signed result repeatedly. Keep track of issued challenges externally
+when each new collection must answer a different request.
+[Signed launch controls](VALIDATION.md#signed-etw-observer-launches)
+
 ## Native loader intervals for image captures
 
 Start a sequential, QPC-clocked file session before launching the target and

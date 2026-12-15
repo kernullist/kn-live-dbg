@@ -214,10 +214,9 @@ namespace etl_profile
         }
     }
 
-    bool ParseStatementAuthority(const std::wstring& role, const std::wstring& hex, StatementAuthority& result)
+    static bool ParsePoint(const std::wstring& role, const std::wstring& hex, StatementAuthority& result)
     {
         result = {};
-        if (role != L"capture_controller" && role != L"archive_witness") { return false; }
         if (hex.size() != 130 || hex.compare(0, 2, L"04")) { return false; }
         std::vector<uint8_t> key;
         for (size_t i = 0; i < hex.size(); i += 2)
@@ -230,6 +229,59 @@ namespace etl_profile
         result.Sha256 = ContentHash::Bytes(key);
         result.PublicPoint = std::move(key);
         return !result.Sha256.empty();
+    }
+
+    bool ParseStatementAuthority(const std::wstring& role, const std::wstring& hex, StatementAuthority& result)
+    {
+        if (role != L"capture_controller" && role != L"archive_witness") { result = {}; return false; }
+        return ParsePoint(role, hex, result);
+    }
+
+    bool ParseCanarySupervisor(const std::wstring& hex, StatementAuthority& result)
+    {
+        return ParsePoint(L"canary_supervisor", hex, result);
+    }
+
+    std::optional<CanarySupervision> VerifyCanarySupervision(const std::vector<uint8_t>& file,
+        const StatementAuthority& key, const CanaryObservation& expected)
+    {
+        std::optional<bool> verified;
+        std::vector<uint8_t> payload;
+        Object fields;
+        if (key.Role != L"canary_supervisor" ||
+            SignedPayload(file, key, L"kn.etl_canary_supervision.v1+jws", MaxStatementBytes, 4096, verified, payload) ||
+            !JsonObject(payload, fields) || !trace_json::HasFields(fields, {
+                L"schema", L"role", L"observer_challenge", L"observer_python_sha256", L"observer_package_sha256",
+                L"session_id", L"provider_id", L"etl_sha256", L"exe_sha256", L"canary_report_sha256",
+                L"writer_witness_sha256", L"observer_pid", L"observer_create_filetime", L"observer_exit_filetime",
+                L"observer_exit_code", L"qpc_frequency", L"supervisor_begin_qpc", L"supervisor_end_qpc"}))
+        { return std::nullopt; }
+
+        const auto digest = [&](const wchar_t* field, const std::wstring& value) {
+            return value.size() == 64 && value.find_first_not_of(L"0123456789abcdef") == std::wstring::npos &&
+                fields.at(field) == Quote(value);
+        };
+        CanarySupervision result;
+        if (!Label(fields.at(L"schema"), L"kn.etl_canary_supervision.v1") ||
+            !Label(fields.at(L"role"), L"canary_supervisor") ||
+            !digest(L"observer_challenge", expected.Challenge) || expected.Challenge.find_first_not_of(L'0') == std::wstring::npos ||
+            !digest(L"observer_python_sha256", expected.PythonSha256) || !digest(L"observer_package_sha256", expected.PackageSha256) ||
+            !digest(L"etl_sha256", expected.EtlSha256) || !digest(L"exe_sha256", expected.ExeSha256) ||
+            !digest(L"canary_report_sha256", expected.ReportSha256) || !digest(L"writer_witness_sha256", expected.WitnessSha256) ||
+            fields.at(L"session_id") != Quote(expected.SessionId) || fields.at(L"provider_id") != Quote(expected.ProviderId) ||
+            !expected.ObserverPid || fields.at(L"observer_pid") != std::to_wstring(expected.ObserverPid) ||
+            !expected.ObserverCreated || fields.at(L"observer_create_filetime") != Quote(std::to_wstring(expected.ObserverCreated)) ||
+            fields.at(L"observer_exit_code") != L"0" || expected.WriterExited < expected.ObserverCreated ||
+            !trace_json::Number(fields.at(L"observer_exit_filetime"), &result.ObserverExited) ||
+            result.ObserverExited < expected.WriterExited || result.ObserverExited > INT64_MAX ||
+            expected.Frequency <= 0 || fields.at(L"qpc_frequency") != Quote(std::to_wstring(expected.Frequency)) ||
+            expected.WitnessBegin <= 0 || expected.WitnessEnd < expected.WitnessBegin ||
+            !trace_json::Number(fields.at(L"supervisor_begin_qpc"), &result.Begin) ||
+            !trace_json::Number(fields.at(L"supervisor_end_qpc"), &result.End) || !result.Begin ||
+            result.Begin > static_cast<uint64_t>(expected.WitnessBegin) ||
+            result.End < static_cast<uint64_t>(expected.WitnessEnd) || result.End > INT64_MAX)
+        { return std::nullopt; }
+        return result;
     }
 
     CaptureStatement VerifyCaptureStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,

@@ -6208,6 +6208,29 @@ that the parent's QPC readings enclose the child's release and exit
 observations. A match describes agreement between retained records.
 Independent observer authentication still requires a trusted source.
 
+[Signed observer launch](TRACE_IMPORT.md#verify-a-signed-observer-launch)
+adds a supervisor outside the observer and writer. It holds the approved
+interpreter, observer package, writer and ancestor directories. It
+compares the running interpreter's file identity, PID and creation time
+with the launch inputs and receipt. The observer and writer never receive
+the signing key. After exit, the supervisor reopens the ETL and both JSON
+files, verifies their hashes and holds the files through publication of
+`observer.jws`.
+
+The protected header selects `kn.etl_canary_supervision.v1+jws` and
+[ES256](https://datatracker.ietf.org/doc/html/rfc7518#section-3.4).
+The only accepted role is `canary_supervisor`. The reader requires a
+separately supplied public point, challenge and interpreter and package
+digests. It verifies the signature, file identities, observer creation
+and exit, zero exit status and enclosing QPC interval before handing
+the ETL to Windows. It returns observations only after the original
+native replay and final input checks pass.
+
+Authentication covers the supervisor's statement about that launch.
+The observer's runtime, the collector and the sampled address space
+remain outside the signature's scope. Other ETL statement roles retain
+their own checks.
+
 The worker checks every requested CPU against its inherited affinity before
 the first pin. This keeps the first pin from deciding which later requests
 are eligible. Within a group the worker uses

@@ -225,6 +225,7 @@ V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-
 # Detect a complete protected header or payload even after a JWS is renamed or cut.
 CAPTURE_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,32768})(?![A-Za-z0-9_-])")
 CAPTURE_JWS_SCHEMAS = ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1",
+                       "kn.etl_canary_supervision.v1",
                        "kn.capture_clock_witness.v1", "kn.intel_pt_statement.v1", "kn.intel_pt_series_statement.v1")
 CAPTURE_JWS_TYPES = tuple(schema + "+jws" for schema in CAPTURE_JWS_SCHEMAS)
 
@@ -1418,7 +1419,9 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
     ("contiguous_inventory_verified", "closed_controller_inventory_verified"),
 ))
 RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archive.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.etl_canary.v2", "kn.etl_canary.v3", "kn.etl_canary_replay.v1", "kn.etl_canary_replay.v2",
-                    "kn.etl_canary_writer_witness.v1", "kn.etl_canary_observation.v1", "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
+                    "kn.etl_canary_writer_witness.v1", "kn.etl_canary_observation.v1", "kn.etl_canary_observation.v2",
+                    "kn.etl_canary_supervision.v1", "kn.etl_canary_replay.v3",
+                    "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
                     "kn.image_iat_reference.v1", "kn.minidump_iat_observation.v1", "kn.minidump_import_declaration.v1", "kn.minidump_iat_archive.v1", "kn.kmon_query_archive.v1",
                     "kn.benchmark_original_files.v1", "kn.benchmark_publisher_report.v1", "kn.benchmark_publisher_report.v2",
@@ -1471,6 +1474,9 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"canary_report_sha256"', '"delivered_markers"', '"contexts_replayed"',
                     '"rejected_writes_reported"', '"writer_lifetime_independently_verified"',
                     '"writer_witness_sha256"', '"writer_witness"', '"witness_ready_qpc"', '"witness_begin_qpc"', '"witness_end_qpc"',
+                    '"observer_challenge"', '"observer_python_sha256"', '"observer_package_sha256"', '"observer_statement_sha256"',
+                    '"supervisor_key_sha256"', '"observer_authentication"', '"supervisor_begin_qpc"', '"supervisor_end_qpc"',
+                    '"observer_exit_filetime"', '"supervisor_signature_verified"', '"observer_runtime_attested"',
                     '"thread_owner_pid"', '"thread_wait_before"', '"process_create_filetime_at_exit"', '"process_wait_after"', '"thread_wait_after"',
                     '"context_capture_begin_qpc"', '"context_capture_end_qpc"', '"canary_code_before"', '"canary_code_after"',
                     '"context_read_begin_qpc"', '"context_read_end_qpc"', '"controller_code_before"', '"controller_code_after"',
@@ -1613,6 +1619,9 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("canary_report_sha256",), ("delivered_markers",), ("contexts_replayed",),
     ("rejected_writes_reported",), ("writer_lifetime_independently_verified",),
     ("writer_witness_sha256",), ("writer_witness",), ("witness_ready_qpc",), ("witness_begin_qpc",), ("witness_end_qpc",),
+    ("observer_challenge",), ("observer_python_sha256",), ("observer_package_sha256",), ("observer_statement_sha256",),
+    ("supervisor_key_sha256",), ("observer_authentication",), ("supervisor_begin_qpc",), ("supervisor_end_qpc",),
+    ("observer_exit_filetime",), ("supervisor_signature_verified", "observer_runtime_attested"),
     ("thread_owner_pid", "thread_wait_before"), ("process_create_filetime_at_exit",), ("process_wait_after", "thread_wait_after"),
     ("context_capture_begin_qpc",), ("context_capture_end_qpc",), ("canary_code_before",), ("canary_code_after",),
     ("context_read_begin_qpc",), ("context_read_end_qpc",), ("controller_code_before", "controller_code_after"),

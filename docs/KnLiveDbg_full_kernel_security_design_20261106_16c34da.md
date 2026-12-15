@@ -1021,6 +1021,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 현재 main에서는 [PT 수집 제어기의 서명](TRACE_IMPORT.md#signed-intel-pt-controller-statement)을 검증할 수 있다. 운영자가 별도로 확보한 공개키와 세션 ID를 사용해 제어기가 서명한 원본·구간·문맥의 해시와 수집 범위를 대조한다. 서명 검증을 요청하면 불일치 시 판독기를 시작하지 않는다. 검증에 성공해도 실제 수집 프로세스의 정체와 실행 당시의 매핑은 미확인으로 남는다. 기록 손실 등으로 경로를 복원할 수 없을 때는 서명 확인 결과와 경로의 공백을 함께 보존한다.
 
+[관측기 실행 서명](TRACE_IMPORT.md#verify-a-signed-observer-launch)은 자체 ETW 표식의 X1 경로에 적용한다. 감독자는 별도로 승인한 인터프리터와 관측 패키지를 직접 실행하고, 관측기 프로세스의 식별자·생성 시각·종료 상태와 QPC 범위를 확인한다. 실행별 확인값과 원본 네 파일의 해시를 함께 서명한다. 재생 시 독립적으로 보관한 공개키, 확인값, 승인 해시로 검증한 경우에만 감독자가 확인한 실행으로 표시한다. [대조 시험](VALIDATION.md#signed-etw-observer-launches)에서는 제어기와 부모 기록을 함께 수정하고 해시를 다시 계산해도 원래 서명과 불일치했다. 런타임 전체의 무결성, 외부 수집기, 실제 CPU 실행과 코드 매핑은 이 서명으로 검증할 수 없다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>
