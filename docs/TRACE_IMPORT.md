@@ -2355,6 +2355,58 @@ nothing about the other rows. Inspect `sample_relations` for the counts and
 both the files and their trusted pins can change what is reported.
 [How the two decoders compare samples](ARCHITECTURE.md#managed-thread-sampling)
 
+### Compare the JIT code around managed samples
+
+Use `--verify-code` on a new capture to compare the bytes of the fixed
+`ComputeSample` method. Use `$exe`, `$approved` and `$private` from the
+[managed sample setup](#managed-thread-samples-from-a-separate-process).
+The collector records a short JIT preparation session alongside the main
+session and observes the method before, between and after three 250 ms
+work intervals. No PID or memory address is accepted.
+
+```powershell
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = python -B tools/managed-samples.py capture --verify-code `
+    --collector $exe --collector-sha256 $approved --output $out
+if ($LASTEXITCODE) { throw 'Inspect code capture status' }
+$run = $line | ConvertFrom-Json
+$trace = Join-Path $out 'capture.nettrace'
+$jit = Join-Path $out 'jit.nettrace'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = python -B tools/managed-samples.py replay --trace $trace --sha256 $run.nettrace_sha256 `
+    --jit-trace $jit --jit-sha256 $run.jit_trace_sha256 `
+    --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256
+if ($LASTEXITCODE -or $line -cne $again) { throw 'Check code replay status' }
+$run.code_window_status
+$run.sample_relations
+```
+
+Retain all three pins separately. The private v2 receipt includes the
+method bytes. The result exposes hashes, addresses and timing, and omits
+the byte strings. Replay requires both preparation options for v2.
+Omitting them cannot downgrade a capture. Default v1 recordings still
+use the original two-file replay.
+
+Each matched sample has a `code_read_pair` of zero-based indices into
+`code_reads`. For example, `[1,2]` identifies the observations on either
+side of the second work interval. During a checkpoint the target waits
+for the collector and those samples receive no offsets. Read
+`code_window_status` alongside the overall status.
+
+| Window status | What the reader found |
+| --- | --- |
+| `consistent` | The four observations agree. A sample must still qualify independently. |
+| `mapping_changed` or `code_changed` | A mapping field or byte sequence differed. No interval receives offsets. |
+| `preparation_loss` or `recording_loss` | The reader found a sequence gap or reported loss. |
+| `preparation_ambiguous` or `recording_ambiguous` | A conflicting method or unresolved transition prevents attribution. |
+
+A failed read or inconsistent evidence returns `unavailable`. A complete
+comparison without eligible matches returns `partial`. For either outcome
+inspect `$line` privately before retrying. An unchanged observation on
+both sides of a sample leaves changes and restoration between reads
+possible. See [the checks](ARCHITECTURE.md#observing-the-owned-jit-method)
+and [the measured limits](VALIDATION.md#managed-code-observations-around-samples).
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

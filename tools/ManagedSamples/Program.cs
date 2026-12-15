@@ -17,14 +17,16 @@ static class Program
     const string Markers = "KnLiveDbg-ManagedSample";
     const int MaxTrace = 4 << 20;
     static string phase = "startup";
+    static int Token => typeof(Target).GetMethod(nameof(Target.ComputeSample),
+        BindingFlags.NonPublic | BindingFlags.Static)!.MetadataToken;
 
     // Marker windows and process observations share the Windows QPC domain.
     // A relative millisecond conversion would lose the original coordinates.
 #pragma warning disable CS0618
-    static long Tick(TraceEvent e) => e.TimeStampQPC;
+    internal static long Tick(TraceEvent e) => e.TimeStampQPC;
 #pragma warning restore CS0618
 
-    static object Decode(byte[] bytes, int pid)
+    static object Decode(byte[] bytes, int pid, string? expectedWindow)
     {
         using var input = new MemoryStream(bytes, false);
         using var source = new EventPipeEventSource(input);
@@ -32,7 +34,9 @@ static class Program
         var samples = new List<(long tick, int tid, int kind)>();
         var methods = new List<object>();
         int records = 0;
-        int token = typeof(Target).GetMethod(nameof(Target.ComputeSample), BindingFlags.NonPublic | BindingFlags.Static)!.MetadataToken;
+        int token = Token;
+        bool seenWindow = false;
+        int checkpoints = 0;
         source.Dynamic.All += _ => { }; // Register metadata for EventSource and the sampling provider.
         source.Clr.MethodLoadVerbose += m =>
         {
@@ -54,11 +58,28 @@ static class Program
             }
             if (e.ProviderName == Markers)
             {
+                if ((int)e.ID == 3)
+                {
+                    if (expectedWindow == null || ++checkpoints > 4 || e.EventName != "Checkpoint" ||
+                        e.EventDataLength != 24 || (long)e.PayloadValue(0) != checkpoints)
+                        throw new InvalidDataException();
+                    return;
+                }
+                if ((int)e.ID == 2)
+                {
+                    if (expectedWindow == null || seenWindow || e.EventName != "CodeWindow" ||
+                        e.EventDataLength != 130 || (string)e.PayloadValue(0) != expectedWindow)
+                        throw new InvalidDataException();
+                    seenWindow = true;
+                    return;
+                }
                 if ((int)e.ID != 1 || e.EventDataLength != 24 || e.EventName != "Stamp") throw new InvalidDataException();
                 stamps.Add(Tick(e));
             }
         };
-        if (!source.Process() || source.PointerSize != 8) throw new InvalidDataException();
+        if (!source.Process() || source.PointerSize != 8 || seenWindow != (expectedWindow != null) ||
+            checkpoints != (seenWindow ? 4 : 0))
+            throw new InvalidDataException();
         string stackDigest = ReadStacks(bytes, pid, samples);
         return new { records, events_lost = source.EventsLost, markers = stamps, methods,
             sample_count = samples.Count, sample_stacks_sha256 = stackDigest };
@@ -134,7 +155,7 @@ static class Program
         return values;
     }
 
-    static int Capture()
+    static int Capture(bool verifyCode)
     {
         phase = "target_launch";
         long challenge = BitConverter.ToInt64(RandomNumberGenerator.GetBytes(8)) & long.MaxValue;
@@ -165,14 +186,54 @@ static class Program
             var copy = Collect(session.EventStream);
             long release, finished, stopped;
             long[] limits;
+            byte[]? jitTrace = null;
+            object? codeWindow = null;
+            string? commitment = null;
             try
             {
+                CodeWindow? window = null;
+                if (verifyCode)
+                {
+                    phase = "jit_prepare";
+                    using var prepare = client.StartEventPipeSessionAsync(providers[1], false, 8, startup.Token)
+                                              .GetAwaiter().GetResult();
+                    var calibration = Collect(prepare.EventStream);
+                    child.StandardInput.WriteLine("prepare");
+                    var ready = ReadReply(child, 3);
+                    prepare.Stop();
+                    jitTrace = calibration.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+                    phase = "jit_method";
+                    window = new CodeWindow(child, checked((int)hello[1]), jitTrace, ready, Token);
+                    phase = "code_begin";
+                    window.Observe();
+                }
                 phase = "recording";
                 if (Native.Times(child, thread, false) != before) throw new IOException();
                 release = Stopwatch.GetTimestamp();
                 child.StandardInput.WriteLine(challenge);
+                if (window != null)
+                {
+                    phase = "code_checkpoint";
+                    for (int part = 1; part <= 2; part++)
+                    {
+                        if (ReadReply(child, 1)[0] != part || Native.Times(child, thread, false) != before)
+                            throw new InvalidDataException();
+                        window.Observe();
+                        child.StandardInput.WriteLine($"continue {part}");
+                    }
+                }
                 limits = ReadReply(child, 4);
                 finished = Stopwatch.GetTimestamp();
+                if (window != null)
+                {
+                    phase = "code_end";
+                    if (Native.Times(child, thread, false) != before) throw new IOException();
+                    window.Observe();
+                    codeWindow = window.Report(challenge, hello[1], before.Process, before.Thread);
+                    commitment = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(codeWindow)));
+                    child.StandardInput.WriteLine(commitment);
+                    if (ReadReply(child, 1)[0] != 1) throw new InvalidDataException();
+                }
             }
             finally
             {
@@ -190,21 +251,27 @@ static class Program
             long ended = Stopwatch.GetTimestamp();
 
             phase = "traceevent";
-            var decoded = Decode(bytes, child.Id);
+            var decoded = Decode(bytes, child.Id, commitment);
             var controller = JsonSerializer.SerializeToUtf8Bytes(new {
-                schema = "kn.managed_controller.v1", collector_pid = Environment.ProcessId, target_pid = child.Id,
+                schema = verifyCode ? "kn.managed_controller.v2" : "kn.managed_controller.v1",
+                collector_pid = Environment.ProcessId, target_pid = child.Id,
                 target_tid = hello[1], process_created = before.Process, thread_created = before.Thread,
                 thread_exited = after.ThreadExit, process_exited = after.ProcessExit,
                 challenge, qpc_frequency = Stopwatch.Frequency, launch_qpc = begin, session_start_qpc = start,
                 release_qpc = release, marker_limits = limits, finished_qpc = finished, stopped_qpc = stopped,
                 exit_observed_qpc = ended, runtime = Environment.Version.ToString(), traceevent = decoded,
-                nettrace_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes))
-            });
+                nettrace_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), code_window = codeWindow
+            }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
             phase = "transfer";
             using var output = new BinaryWriter(Console.OpenStandardOutput());
-            output.Write("KNE1"u8);
+            output.Write(verifyCode ? "KNE2"u8 : "KNE1"u8);
             output.Write(bytes.Length);
             output.Write(bytes);
+            if (jitTrace != null)
+            {
+                output.Write(jitTrace.Length);
+                output.Write(jitTrace);
+            }
             output.Write(controller);
             return 0;
         }
@@ -231,7 +298,8 @@ static class Program
             args.Length != 1 || !Native.PrivatePipes()) return 2;
         try
         {
-            return args[0] switch { "--collect" => Capture(), "--workload" => Target.Execute(), _ => 2 };
+            return args[0] switch { "--collect" => Capture(false), "--collect-code" => Capture(true),
+                "--workload" => Target.Execute(), _ => 2 };
         }
         catch (Exception)
         {

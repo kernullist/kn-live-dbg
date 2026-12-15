@@ -2570,9 +2570,13 @@ class PublicContentTests(unittest.TestCase):
         for name in ("run.NETTRACE", "tmp.Etlx", "controller.knmanaged", "run.knmanaged.pending-1"):
             self.assertEqual("private-container-or-capture", AUDIT.path_rule(name))
         for blob in (b"Nettrace", b"Nettrace\x14\0\0\0!FastSerialization.1", b"\x14\0\0\0!FastSerialization.1",
-                     b"KNE1\x80\0\0\0Nettrace"):
+                     b"KNE1\x80\0\0\0Nettrace", b"KNE2\x80\0\0\0Nettrace"):
             self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.bin", blob)})
         for row in (dict(schema="kn.managed_controller.v1"), dict(schema="kn.managed_sample_run.v1"),
+                    dict(schema="kn.managed_controller.v2"), dict(schema="kn.managed_sample_run.v2"),
+                    dict(schema="kn.managed_sample_replay.v2"), dict(jit_code_hex="ab" * 8),
+                    dict(jit_code_sha256="a" * 64), dict(code_read_pair=[1, 2]), dict(code_window_status="consistent"),
+                    dict(jit_trace_sha256="b" * 64), dict(code_window_sha256="d" * 64),
                     dict(schema="kn.managed_sample_replay.v1"), dict(nettrace_sha256="a" * 64),
                     dict(managed_receipt_sha256="b" * 64), dict(sample_stacks_sha256="c" * 64),
                     dict(capture_sequence=3, stack_id=2, leaf_pc=1), dict(nettrace_begin_qpc=1),

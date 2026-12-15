@@ -8314,6 +8314,13 @@ unavailable runs return one. Usage and output errors return two.
 Keep both streams off regular files. The result describes thread samples
 and does not qualify CPU execution.
 
+For a [managed code comparison](TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples),
+add `--verify-code` to capture. Keep `jit.nettrace` with the main recording
+and receipt. Replay v2 requires `--jit-trace` and `--jit-sha256` in addition
+to the original four arguments. The private receipt now contains method
+bytes. The caller receives a pair of read indices for each matched sample.
+Changed mappings, changed bytes or detected loss suppress every offset.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

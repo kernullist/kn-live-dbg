@@ -5299,6 +5299,56 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Managed code observations around samples
+
+On 2026-12-16 KST the [code comparison example](TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples)
+ran on an unprivileged x64 Windows VM with two AMD logical CPUs. It used
+Python 3.12.10, .NET SDK 10.0.405, runtime 10.0.16 and the locked Release
+build with SHA-256 prefix `e78ae2fc6b7f`. Run the [managed sample test](#managed-thread-samples-from-an-owned-process)
+with the new executable to exercise both formats.
+
+An early timed loop sometimes obtained only the two endpoint reads.
+Moving the pipe read to a separate thread still missed both intervening
+observations in one trial. Two explicit pauses now separate the three
+250 ms calls. Four captures each recorded four matching reads of 171
+bytes and the same mapping within that run. Every capture reproduced
+its output bytes and exit code when replayed from the three saved files.
+
+| Run | All samples | Other thread | Outside markers | At checkpoints | Outside method | Matches by interval |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 194 | 155 | 26 | 1 | 2 | 2, 2, 6 |
+| 2 | 179 | 143 | 17 | 2 | 0 | 8, 4, 5 |
+| 3 | 212 | 169 | 22 | 6 | 0 | 9, 4, 2 |
+| 4 | 455 | 364 | 71 | 1 | 5 | 7, 5, 2 |
+
+The final reader associated 56 of 1,040 samples with a pair of reads.
+The raw preparation and main sessions reported different QPC ticks for
+the same load. Each timestamp must fall within preparation. Changing a
+JIT flag only in the main session and refreshing its hashes previously
+retained a match. Comparing all flags rejected the same input.
+
+The [regression test](../tools/test-managed-samples.py) rejected 30
+changes, including substituted bytes with refreshed hashes, missing
+observations and contradictory clocks. Where needed the test replaced
+the digest marker as well, so the reader had to check the fields.
+A changed byte at one read, a changed region size and a sequence gap
+in either recording each preserved the rows as `partial` without any
+offsets or read pairs. These four cases used edited recordings. No live
+code was modified or remapped. All 12 cross-run substitutions of the
+preparation file failed. All three inputs denied writing during blocked
+output and allowed writing after completion or disconnection.
+
+The previous and current readers gave identical bytes and exit codes on
+20 v1 recordings and both rejected an early prototype lacking the stack
+digest. Each launcher accepted the other build's default collector.
+The old collector could not satisfy a request for code comparison.
+Disabling diagnostics prevented capture. Terminating the launcher with
+both descendants alive ended both without publishing files.
+
+The checks cover one owned method. Runtime trust, continuous mapping
+identity, CPU execution and the exact bytes at the instant of a sample
+remain unverified.
+
 ## Managed thread samples from an owned process
 
 On 2026-12-16 KST an unprivileged x64 Windows VM with two AMD logical

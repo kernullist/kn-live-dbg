@@ -2,7 +2,7 @@
 from collections import Counter
 import struct
 
-from owned_module_benchmark import check, fields, sha, uint
+from owned_module_benchmark import check, encoded, fields, sha, uint
 
 
 MAX_TRACE = 4 << 20
@@ -99,9 +99,14 @@ def register(table, payload):
     keywords, version, level = meta.values("QII")
     check(key and key not in table and len(table) < 128, "invalid metadata key")
     if provider == MARKERS:
-        check((event, name, version, level) == (1, "Stamp", 0, 4) and meta.u32() == 3, "bad marker definition")
-        for field in ("slot", "challenge", "tick"):
-            check(meta.u32() == 11 and meta.wide() == field, "marker layout")
+        if event == 2:
+            check((name, version, level, meta.u32(), meta.u32(), meta.wide()) ==
+                  ("CodeWindow", 0, 4, 1, 18, "digest"), "code window layout")
+        else:
+            check((event, name) in ((1, "Stamp"), (3, "Checkpoint")) and
+                  (version, level, meta.u32()) == (0, 4, 3), "bad marker definition")
+            for field in ("slot", "challenge", "tick"):
+                check(meta.u32() == 11 and meta.wide() == field, "marker layout")
     elif provider == PROFILER:
         check((event, name, keywords, version, level, meta.u32()) == (0, "", 0, 0, 4, 0), "bad profiler definition")
     elif provider == RUNTIME:
@@ -134,6 +139,8 @@ class Recording:
         self.sequences = {}
         self.gaps = self.records = self.end = 0
         self.stamps = []
+        self.checkpoints = []
+        self.window = None
         self.samples = []
         self.methods = []
         self.other_transition = False
@@ -176,10 +183,16 @@ class Recording:
             pc, depth = self.frames.get(stack, (None, 0))
             self.samples.append(dict(ordinal=self.records, tick=tick, tid=tid, capture_tid=emitter,
                                      capture_sequence=seq, stack_id=stack, depth=depth, leaf_pc=pc, sample_type=kind))
+        elif provider == MARKERS and event == 2:
+            check(self.window is None and len(self.stamps) == 2 and tid == emitter and
+                  len(payload) == 130 and payload[-2:] == b"\0\0", "invalid code marker")
+            self.window = (payload[:-2].decode("utf-16le"), tick, tid)
         elif provider == MARKERS:
-            check(tid == emitter and len(payload) == 24 and len(self.stamps) < 2, "invalid marker")
+            active = self.checkpoints if event == 3 else self.stamps
+            check(tid == emitter and len(payload) == 24 and
+                  (len(active) < 4 and len(self.stamps) == 1 if event == 3 else len(active) < 2), "invalid marker")
             slot, nonce, issued = struct.unpack("<qqq", payload)
-            self.stamps.append((slot, nonce, issued, tick, tid))
+            active.append((slot, nonce, issued, tick, tid))
         elif provider == RUNTIME:
             if event == 143:
                 self.methods.append(load_method(payload, version, tick, tid))
@@ -224,11 +237,13 @@ def positive(value, maximum=(1 << 63) - 1):
     return value
 
 
-def verify_controller(control, recorded):
+def verify_controller(control, recorded, has_code):
     fields(control, "schema collector_pid target_pid target_tid process_created thread_created thread_exited process_exited "
            "challenge qpc_frequency launch_qpc session_start_qpc release_qpc marker_limits finished_qpc stopped_qpc "
-           "exit_observed_qpc runtime traceevent nettrace_sha256", "managed controller")
-    check(control["schema"] == "kn.managed_controller.v1" and isinstance(control["runtime"], str) and
+           "exit_observed_qpc runtime traceevent nettrace_sha256" + (" code_window" if has_code else ""), "managed controller")
+    check(control["schema"] == ("kn.managed_controller.v2" if has_code else "kn.managed_controller.v1") and
+          (recorded.window is not None) == has_code and len(recorded.checkpoints) == (4 if has_code else 0) and
+          isinstance(control["runtime"], str) and
           control["runtime"].startswith("10.0.") and control["runtime"][5:].isascii() and
           control["runtime"][5:].isdigit() and len(control["runtime"]) < 14, "runtime contract")
     pid, tid = (positive(control[key], 0xffffffff) for key in ("target_pid", "target_tid"))
@@ -261,7 +276,7 @@ def verify_controller(control, recorded):
           all(type(n) is int for n in typed["methods"][0].values()), "ambiguous or unmatched JIT method")
     method = methods[0]
     base, length = method["start_address"], method["size"]
-    check(method["tid"] == tid and limits[1] <= method["tick"] < limits[2] and
+    check(method["tid"] == tid and (has_code or limits[1] <= method["tick"] < limits[2]) and
           method["token"] >> 24 == 6 and method["instance"] and method["rejit_id"] == 0 and
           all(flags & 8 for match, flags, _ in recorded.methods if match), "unexpected JIT load")
     for match, _, other in recorded.methods:
@@ -273,15 +288,105 @@ def verify_controller(control, recorded):
     return method, uint(typed["events_lost"], 0x7fffffff)
 
 
-def analyze(raw, control):
+def verify_code(control, data, method, lost, jit_trace):
+    window = control["code_window"]
+    fields(window, "challenge collector_pid target_pid target_tid process_created thread_created preparation reads",
+           "code observations")
+    digest, committed, writer = data.window
+    check(digest == sha(encoded(window)[:-1]) and writer == control["target_tid"], "code marker mismatch")
+    for key in ("challenge", "collector_pid", "target_pid", "target_tid", "process_created", "thread_created"):
+        check(positive(window[key]) == control[key], "wrong observation owner")
+
+    # The same JIT notification is written separately to the two sessions.
+    # Its QPC values need not be identical. Both must be inside preparation.
+    prep = window["preparation"]
+    fields(prep, "jit_trace_sha256 records begin_qpc ready_qpc method_id token load_qpc start_address size",
+           "JIT preparation")
+    check(prep["jit_trace_sha256"] == sha(jit_trace), "wrong preparation recording")
+    short = Recording().parse(jit_trace)
+    check(short.pid == data.pid and short.frequency == data.frequency and
+          short.records == positive(prep["records"]) and not (short.samples or short.stamps or short.window),
+          "unexpected preparation recording")
+    for key in ("method_id", "token", "start_address", "size"):
+        check(positive(prep[key]) == method[key], "JIT record mismatch")
+    loads = [(flags, row) for match, flags, row in short.methods if match]
+    original_flags = next(flags for match, flags, _ in data.methods if match)
+    check(len(loads) == 1 and loads[0][0] == original_flags and
+          loads[0][1] == dict(method, tick=positive(prep["load_qpc"])), "different prepared method")
+    base, size = method["start_address"], positive(method["size"], 1024)
+    check(65536 <= base < base + size < 1 << 47, "unsupported code address")
+    reads = window["reads"]
+    check(type(reads) is list and len(reads) == 4, "expected four reads")
+    mappings, codes = set(), set()
+    for read in reads:
+        fields(read, "begin_qpc end_qpc allocation initial_protect region region_size state protect type "
+               "jit_code_hex jit_code_sha256", "code read")
+        mapping = tuple(positive(read[k]) for k in
+                        ("allocation", "initial_protect", "region", "region_size", "state", "protect", "type"))
+        allocation, initial, page, span, state, protect, kind = mapping
+        check(65536 <= allocation <= page <= base < base + size <= page + span <= 1 << 47 and
+              allocation % 65536 == page % 4096 == span % 4096 == 0 and initial <= 0xffffffff and
+              state == 0x1000 and protect in (0x20, 0x40, 0x80) and kind in (0x20000, 0x40000),
+              "unbound mapping")
+        text = read["jit_code_hex"]
+        check(type(text) is str and len(text) == 2 * size, "wrong code length")
+        code = bytes.fromhex(text)
+        check(code.hex() == text and sha(code) == read["jit_code_sha256"], "code digest mismatch")
+        mappings.add(mapping)
+        codes.add(code)
+
+    first, last = reads[0], reads[-1]
+    limits = control["marker_limits"]
+    clocks = [data.start, short.start, prep["begin_qpc"], *sorted((prep["load_qpc"], method["tick"])),
+              prep["ready_qpc"], short.end, first["begin_qpc"], first["end_qpc"], control["release_qpc"], limits[1]]
+    intervals = []
+    lower = limits[1]
+    for i, read in enumerate(reads[1:3]):
+        pause, resume = data.checkpoints[i*2:i*2+2]
+        for n, row in enumerate((pause, resume), 2*i + 1):
+            check((row[0], row[1], row[4]) == (n, control["challenge"], writer), "checkpoint identity")
+        clocks.extend((pause[2], pause[3], read["begin_qpc"], read["end_qpc"], resume[2], resume[3]))
+        intervals.append((lower, pause[2]))
+        lower = resume[3]
+    intervals.append((lower, limits[2]))
+    clocks.extend((limits[2], control["finished_qpc"], last["begin_qpc"], last["end_qpc"], committed, data.end))
+    check([positive(t) for t in clocks] == sorted(clocks) and all(lo < hi for lo, hi in intervals),
+          "unbracketed workload")
+
+    ambiguous = short.other_transition or any(
+        not match and (row["method_id"] == method["method_id"] or
+                       (row["start_address"] < base + size and base < row["start_address"] + row["size"]))
+        for match, _, row in short.methods)
+    if short.gaps:
+        status = "preparation_loss"
+    elif ambiguous:
+        status = "preparation_ambiguous"
+    elif data.gaps or lost:
+        status = "recording_loss"
+    elif data.other_transition:
+        status = "recording_ambiguous"
+    elif len(mappings) > 1:
+        status = "mapping_changed"
+    elif len(codes) > 1:
+        status = "code_changed"
+    else:
+        status = "consistent"
+    return dict(jit_trace_sha256=prep["jit_trace_sha256"], code_window_sha256=digest, code_window_status=status,
+                preparation_sequence_gaps=short.gaps, workload_intervals=intervals,
+                code_reads=[{key: value for key, value in r.items() if key != "jit_code_hex"} for r in reads])
+
+
+def analyze(raw, control, jit_trace=None):
     check(type(control) is dict and control.get("nettrace_sha256") == sha(raw), "recording mismatch")
     data = Recording().parse(raw)
-    method, lost = verify_controller(control, data)
+    method, lost = verify_controller(control, data, jit_trace is not None)
+    window = verify_code(control, data, method, lost, jit_trace) if jit_trace is not None else {}
     limits = control["marker_limits"]
     rows = []
     for sample in data.samples:
         pc = sample["leaf_pc"]
         tick = sample["tick"]
+        interval = next((i for i, (lo, hi) in enumerate(window.get("workload_intervals", ())) if lo < tick < hi), None)
         check(data.start <= tick <= data.end, "sample outside session")
         if sample["tid"] != control["target_tid"]:
             reason = "other_thread"
@@ -293,6 +398,10 @@ def analyze(raw, control):
             reason = "loss"
         elif data.other_transition:
             reason = "mapping_ambiguous"
+        elif window and window["code_window_status"] != "consistent":
+            reason = window["code_window_status"]
+        elif window and interval is None:
+            reason = "checkpoint"
         elif tick <= method["tick"]:
             reason = "before_load"
         elif not method["start_address"] <= pc < method["start_address"] + method["size"]:
@@ -301,10 +410,12 @@ def analyze(raw, control):
             reason = "reported_jit_range"
         rows.append(dict(**sample, relation=reason, method_offset=pc - method["start_address"]
                          if reason == "reported_jit_range" else None))
+        if window:
+            rows[-1]["code_read_pair"] = [interval, interval + 1] if reason == "reported_jit_range" else None
     counts = Counter(row["relation"] for row in rows)
     return dict(status="matched" if counts["reported_jit_range"] else "partial",
                 profile_kind="eventpipe_thread_time", nettrace_records=data.records,
                 nettrace_begin_qpc=data.start, nettrace_end_qpc=data.end, sequence_gaps=data.gaps, events_lost=lost,
                 transitions_unresolved=data.other_transition, sample_count=len(rows), sample_relations=dict(counts),
                 observed_method=method, samples=rows, execution_observed=False, collector_authenticated=False,
-                cpu_sample=False, runtime_mapping_verified=False, verified_level="unqualified")
+                cpu_sample=False, runtime_mapping_verified=False, verified_level="unqualified", **window)

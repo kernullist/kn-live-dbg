@@ -2,9 +2,16 @@
 
 2026-12-16 KST · `main` · Gate 3 / VS4 · P11, P16
 
-**별도 수집기로 자체 .NET 프로세스의 스레드 표본을 기록하고 종료 후 재생한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**자체 .NET 스레드 표본의 앞뒤에서 같은 메서드의 코드와 매핑을 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [수집 명령](docs/TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples)에 `--verify-code`를 추가했다. [수집기](tools/ManagedSamples/CodeWindow.cs)는 직접 실행한 자식의 메서드를 준비한 뒤 작업 전후와 두 중간 정지 시점에 코드와 매핑을 읽는다. 대상은 관측 기록 해시를 본 세션에 남긴다.
+- [재생](tools/managed-samples.py) 시 준비 원본과 해시를 `--jit-trace`, `--jit-sha256`으로 함께 지정한다. 두 세션의 메서드 정보와 시각을 확인하고 표본을 둘러싼 읽기 번호를 표시한다. 코드·매핑 변화나 손실이 있으면 상대 주소와 읽기 번호를 비운다.
+- [검증](docs/VALIDATION.md#managed-code-observations-around-samples)에서 네 번의 수집으로 표본 1,040개 중 56개를 연결했다. 중간 읽기를 건너뛰던 문제와 두 세션에서 JIT 플래그가 다른 기록을 수락하던 문제를 고쳤다. 기존 v1 정상 기록 20건의 출력과 종료 코드는 같았다.
+- 실제 변경·재매핑은 미검증이다. 오류 시험에서는 저장한 자료를 바꿨다. 두 관측 사이의 변경과 복원은 배제할 수 없다. 수집기 인증과 실제 CPU 실행은 계속 미검증이다.
+
+## 앞서 완료한 별도 수집기의 .NET 스레드 표본 기록과 재생
 
 - [수집 명령](docs/TRACE_IMPORT.md#managed-thread-samples-from-a-separate-process)이 승인한 수집기를 실행하고, 수집기는 같은 실행 파일로 자체 작업만 시작한다. 두 프로세스와 대상 주 스레드의 수명을 확인한다. 작업 시작 전에 대상에게 보내는 확인값을 두 표식에 기록한다.
 - [재생 도구](tools/managed-samples.py)가 원본과 보고서의 해시를 확인한다. [별도 판독기](tools/managed_sample_trace.py)와 TraceEvent가 얻은 스레드별 시각과 표본 종류, 스택 맨 위 주소를 대조한다. 표식 사이에 기록된 JIT 메서드의 범위와 연결한 표본에만 상대 주소를 붙인다.
@@ -175,7 +182,7 @@
 
 ## 재개할 때 우선할 항목
 
-**Gate 3의 실행 검증** — 별도 수집기로 자체 .NET 스레드 표본과 JIT 적재 범위를 연결했다. 다음에는 표본 시점의 주소 공간·코드 바이트와 재매핑을 독립 근거로 검증하고 수집기 및 대상의 수명 기록을 인증한다. 운영 키 관리와 관측기의 런타임 무결성 검증도 남아 있다. 승인된 장비에서 `--capabilities --probe-trace-cpu --require-all intel_pt_memory`로 사전 조건을 확인한다. 각 CPU의 조회 결과와 실제 수집기 시작·중지 결과를 따로 보관한다. 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
+**Gate 3의 실행 검증** — 자체 .NET 스레드 표본의 앞뒤에서 JIT 코드와 매핑을 대조했다. 다음에는 수집기 실행과 대상의 수명 기록을 인증하고, 실제 코드 교체와 재매핑을 관측해 표본 시점의 코드 버전을 검증한다. 운영 키 관리와 관측기의 런타임 무결성 검증도 남아 있다. 승인된 장비에서 `--capabilities --probe-trace-cpu --require-all intel_pt_memory`로 사전 조건을 확인한다. 각 CPU의 조회 결과와 실제 수집기 시작·중지 결과를 따로 보관한다. 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
 
 **Gate 2의 필터 검증** — 다음 절차에는 시험 필터를 로드할 수 있는 격리 호스트가 필요하다.
 
@@ -193,7 +200,7 @@
 | Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
-| Gate 3 · VS4 · P11, P12 | [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [프로세스 종료 후 표식 재생](docs/VALIDATION.md#replay-of-saved-etw-writer-contexts), [부모의 스레드 수명 관측](docs/VALIDATION.md#etw-writer-observations-from-the-parent-process), [관측기 실행 서명](docs/VALIDATION.md#signed-etw-observer-launches), [감독자의 기록 스레드 수명 검증](docs/VALIDATION.md#supervisor-observation-of-live-etw-writer-handles), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), [별도 수집기의 .NET 스레드 표본](docs/VALIDATION.md#managed-thread-samples-from-an-owned-process), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
+| Gate 3 · VS4 · P11, P12 | [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [프로세스 종료 후 표식 재생](docs/VALIDATION.md#replay-of-saved-etw-writer-contexts), [부모의 스레드 수명 관측](docs/VALIDATION.md#etw-writer-observations-from-the-parent-process), [관측기 실행 서명](docs/VALIDATION.md#signed-etw-observer-launches), [감독자의 기록 스레드 수명 검증](docs/VALIDATION.md#supervisor-observation-of-live-etw-writer-handles), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), [별도 수집기의 .NET 스레드 표본](docs/VALIDATION.md#managed-thread-samples-from-an-owned-process), [작업 구간 전후의 JIT 코드·매핑](docs/VALIDATION.md#managed-code-observations-around-samples), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
 | Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

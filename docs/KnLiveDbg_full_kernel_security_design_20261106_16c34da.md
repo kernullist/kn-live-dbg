@@ -981,6 +981,10 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 [검증 범위](VALIDATION.md#managed-thread-samples-from-an-owned-process)는 자체 대상의 스레드 표본과 런타임이 보고한 주소 범위까지다. 기록자의 CPU 번호로 대상 CPU를 추정하지 않는다. 이 경로는 서명되지 않았으며 실행 당시의 주소 공간·코드 바이트와 버전, 수집기 인증은 미검증이다. 정규화한 실행 근거와 분리해 보관한다.
 
+[선택적 JIT 코드 대조](TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples)는 자체 대상의 고정된 메서드를 준비하는 동안 짧은 EventPipe 세션을 추가한다. 수집기는 그 세션이 보고한 메서드와 자체 빌드의 토큰, 대상이 보낸 메서드 식별자를 확인한다. 작업 전후와 두 번의 중간 정지 시점에 같은 자식 프로세스 핸들로 코드 바이트와 매핑을 확인한다. 대상은 수집기의 관측 기록 해시를 본 세션의 마지막 표식에 남긴다.
+
+[재생 검증](VALIDATION.md#managed-code-observations-around-samples)에서는 원본 두 개와 관측 기록의 해시를 따로 확인한다. 같은 적재를 기록한 두 이벤트의 시각은 각각 준비 구간 안에 있어야 한다. 메서드 식별자·주소·크기·플래그가 일치하고 네 관측이 같아야 작업 구간 안의 표본에 양쪽 읽기 번호와 상대 주소를 연결한다. 정지 중인 표본은 제외한다. 조회 사이의 일시적 변경과 복원, 같은 주소의 재매핑 가능성이 남으므로 X2로 승격하지 않는다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

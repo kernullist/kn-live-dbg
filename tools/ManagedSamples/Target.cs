@@ -14,6 +14,12 @@ sealed class Marker : EventSource
     // The manifest and the selected WriteEvent overload both use three Int64s.
     [Event(1, Level = EventLevel.Informational)]
     public void Stamp(long slot, long challenge, long tick) => WriteEvent(1, slot, challenge, tick);
+
+    [Event(2, Level = EventLevel.Informational)]
+    public void CodeWindow(string digest) => WriteEvent(2, digest);
+
+    [Event(3, Level = EventLevel.Informational)]
+    public void Checkpoint(long slot, long challenge, long tick) => WriteEvent(3, slot, challenge, tick);
 }
 
 static class Target
@@ -42,16 +48,45 @@ static class Target
         using var thread = Native.SelfThread();
         Console.WriteLine($"{Environment.ProcessId} {Native.GetCurrentThreadId()} {thread.DangerousGetHandle().ToInt64()}");
         string? command = Command(20);
+        bool prepare = command == "prepare";
+        if (prepare)
+        {
+            long begin = Stopwatch.GetTimestamp();
+            var method = typeof(Target).GetMethod(nameof(ComputeSample),
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            GC.KeepAlive(ComputeSample(0));
+            long ready = Stopwatch.GetTimestamp();
+            Console.WriteLine($"{begin} {ready} {method.MethodHandle.Value.ToInt64()}");
+            command = Command(30);
+        }
         if (!long.TryParse(command, out long challenge) || challenge <= 0 || !marker.IsEnabled()) return 1;
         long start = Stopwatch.GetTimestamp();
         marker.Stamp(1, challenge, start);
         long started = Stopwatch.GetTimestamp();
-        long result = ComputeSample(750);
+        long result = ComputeSample(prepare ? 250 : 750);
+        if (prepare)
+        {
+            for (int part = 1; part <= 2; part++)
+            {
+                marker.Checkpoint(2 * part - 1, challenge, Stopwatch.GetTimestamp());
+                Console.WriteLine(part);
+                if (Command(15) != $"continue {part}") return 1;
+                marker.Checkpoint(2 * part, challenge, Stopwatch.GetTimestamp());
+                result ^= ComputeSample(250);
+            }
+        }
         long end = Stopwatch.GetTimestamp();
         marker.Stamp(2, challenge, end);
         long finished = Stopwatch.GetTimestamp();
         GC.KeepAlive(result);
         Console.WriteLine($"{start} {started} {end} {finished}");
+        if (prepare)
+        {
+            string? digest = Command(20);
+            if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower)) return 1;
+            marker.CodeWindow(digest);
+            Console.WriteLine("1");
+        }
         return Command(30) == "stop" ? 0 : 1;
     }
 }

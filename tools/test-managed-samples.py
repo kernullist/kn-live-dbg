@@ -26,7 +26,8 @@ def run(command, status):
     child = subprocess.run(command, capture_output=True, timeout=125)
     assert not child.stderr, "unexpected diagnostics"
     result = json.loads(child.stdout)
-    assert result["schema"] == "kn.managed_sample_replay.v1"
+    code = any(flag in command for flag in ("--verify-code", "--jit-trace", "--jit-sha256"))
+    assert result["schema"] == ("kn.managed_sample_replay.v2" if code else "kn.managed_sample_replay.v1")
     assert (result["status"], child.returncode) == (status, int(status != "matched")), (
         result["status"], result.get("stage"), child.returncode, result.get("sample_relations"))
     if status == "unavailable":
@@ -231,6 +232,154 @@ def exercise(root, exe):
     print("Identical relocated replay before and after failure checks")
 
 
+def with_preparation(command, jit):
+    return [*command, "--jit-trace", jit, "--jit-sha256", pin(jit.read_bytes())]
+
+
+def check_window(result, raw, report, jit):
+    controller = json.loads(report)["controller"]
+    window = controller["code_window"]
+    reads = window["reads"]
+    assert len(reads) == 4
+    assert result["code_window_status"] == "consistent"
+    assert result["jit_trace_sha256"] == pin(jit) == window["preparation"]["jit_trace_sha256"]
+    assert result["code_window_sha256"] == pin(encoded(window)[:-1])
+    assert raw.count(result["code_window_sha256"].encode("utf-16le")) == 1
+    assert result["code_reads"] == [{k: v for k, v in r.items() if k != "jit_code_hex"} for r in reads]
+    assert len({r["jit_code_hex"] for r in reads}) == 1
+    code = bytes.fromhex(reads[0]["jit_code_hex"])
+    method = result["observed_method"]
+    assert len(code) == method["size"] and all(pin(code) == r["jit_code_sha256"] for r in reads)
+    assert method["start_address"] == window["preparation"]["start_address"]
+    assert len(result["workload_intervals"]) == 3
+    assert not result["sequence_gaps"] and not result["events_lost"] and not result["preparation_sequence_gaps"]
+    for i, (start, end) in enumerate(result["workload_intervals"]):
+        assert reads[i]["end_qpc"] <= start < end <= reads[i + 1]["begin_qpc"]
+    count = 0
+    for sample in result["samples"]:
+        slot = next((i for i, (lo, hi) in enumerate(result["workload_intervals"]) if lo < sample["tick"] < hi), None)
+        delta = (sample["leaf_pc"] or 0) - method["start_address"]
+        if sample["tid"] == result["target_tid"] and slot is not None and 0 <= delta < len(code):
+            assert sample["code_read_pair"] == [slot, slot + 1]
+            assert sample["method_offset"] == delta and sample["relation"] == "reported_jit_range"
+            count += 1
+        else:
+            assert sample["code_read_pair"] is None and sample["method_offset"] is None
+    assert count > 0
+    print("Read the owned method four times, associated samples", count)
+
+
+def window_changes(root, raw, report, jit_bytes):
+    trace, receipt, jit = root / "sample.nettrace", root / "observed.knmanaged", root / "prepared.nettrace"
+    original = json.loads(report)["controller"]["code_window"]
+    old = pin(encoded(original)[:-1]).encode("utf-16le")
+
+    def trial(window, expected="unavailable", *, commit=True, preparation=jit_bytes, data=raw):
+        # Refresh even the digest in the original session to reach field
+        # and timing checks. This is a consistency test of unsigned evidence.
+        window["preparation"]["jit_trace_sha256"] = pin(preparation)
+        if commit:
+            data = data.replace(old, pin(encoded(window)[:-1]).encode("utf-16le"))
+        record = json.loads(report)
+        record["controller"].update(code_window=window, nettrace_sha256=pin(data))
+        trace.write_bytes(data)
+        jit.write_bytes(preparation)
+        receipt.write_bytes(encoded(record))
+        result = run(with_preparation(replay(trace, receipt), jit), expected)[0]
+        if expected == "unavailable":
+            assert result["stage"] == "comparison"
+        else:
+            assert all(s["code_read_pair"] is None for s in result["samples"])
+        return result
+
+    def edit_byte(read):
+        code = bytearray.fromhex(read["jit_code_hex"])
+        code[0] ^= 1
+        read.update(jit_code_hex=code.hex(), jit_code_sha256=pin(code))
+
+    changed = deepcopy(original)
+    for read in changed["reads"]:
+        edit_byte(read)
+    trial(changed, commit=False)
+    changed = deepcopy(original)
+    edit_byte(changed["reads"][1])
+    assert trial(changed, "partial")["code_window_status"] == "code_changed"
+    changed = deepcopy(original)
+    changed["reads"][2]["region_size"] += 4096
+    assert trial(changed, "partial")["code_window_status"] == "mapping_changed"
+
+    for field in ("target_tid", "process_created", "collector_pid", "challenge"):
+        changed = deepcopy(original)
+        changed[field] += 1
+        trial(changed)
+    for field in ("method_id", "token", "load_qpc", "records", "start_address", "size"):
+        changed = deepcopy(original)
+        changed["preparation"][field] += 1
+        trial(changed)
+    for index in range(4):
+        changed = deepcopy(original)
+        changed["reads"][index]["begin_qpc"] = 1
+        trial(changed)
+    for field, value in (("state", 0), ("type", 0), ("protect", 1), ("allocation", 3), ("region_size", 1),
+                         ("jit_code_hex", "aa"), ("jit_code_sha256", "0" * 64), ("unknown", 1)):
+        changed = deepcopy(original)
+        changed["reads"][1][field] = value
+        trial(changed)
+    for count in (2, 3, 5):
+        changed = deepcopy(original)
+        changed["reads"] = (changed["reads"] * 2)[:count]
+        trial(changed)
+    trial(deepcopy(original), preparation=jit_bytes[:-1])
+    trial(deepcopy(original), preparation=raw)
+    control = json.loads(report)["controller"]
+    recording = Recording().parse(raw)
+    _, flags, method = next(entry for entry in recording.methods if entry[0])
+    key = struct.pack("<QQQIII", method["method_id"], method["module_id"], method["start_address"],
+                      method["size"], method["token"], flags)
+    assert raw.count(key) == 1
+    trial(deepcopy(original), data=raw.replace(key, key[:-4] + struct.pack("<I", flags ^ 0x80)))
+    issued = recording.checkpoints[1][2]
+    stamp = struct.pack("<qqq", 2, control["challenge"], issued)
+    assert raw.count(stamp) == 1
+    trial(deepcopy(original), data=raw.replace(stamp, bytes(8) + stamp[8:]))
+    seq, = struct.unpack("<I", jit_bytes[-6:-2])
+    incomplete = jit_bytes[:-6] + struct.pack("<I", seq + 1) + jit_bytes[-2:]
+    loss = trial(deepcopy(original), "partial", preparation=incomplete)
+    assert loss["preparation_sequence_gaps"] == 1 and loss["code_window_status"] == "preparation_loss"
+    seq, = struct.unpack("<I", raw[-6:-2])
+    incomplete = raw[:-6] + struct.pack("<I", seq + 1) + raw[-2:]
+    loss = trial(deepcopy(original), "partial", data=incomplete)
+    assert loss["sequence_gaps"] == 1 and loss["code_window_status"] == "recording_loss"
+    print("Checked owner, declaration, read windows, raw commitment, loss and changed code or mapping")
+
+
+def exercise_code(root, exe):
+    folder = root / "code observation"
+    capture = [*TOOL, "capture", "--collector", exe, "--collector-sha256", pin(exe.read_bytes()),
+               "--output", folder, "--verify-code"]
+    result, expected = run(capture, "matched")
+    assert sorted(p.name for p in folder.iterdir()) == ["capture.nettrace", "controller.knmanaged", "jit.nettrace"]
+    assert run(capture, "unavailable")[0]["stage"] == "output_directory"
+    moved = root / "relocated"
+    folder.rename(moved)
+    trace, receipt, jit = moved / "capture.nettrace", moved / "controller.knmanaged", moved / "jit.nettrace"
+    raw, report, jit_bytes = (p.read_bytes() for p in (trace, receipt, jit))
+    check_window(result, raw, report, jit_bytes)
+    pair = replay(trace, receipt)
+    full = with_preparation(pair, jit)
+    assert run(full, "matched")[1] == expected
+    for missing in (pair, full[:-2], [*pair, *full[-2:]], [*full[:-1], "0" * 64], with_preparation(pair, trace)):
+        run(missing, "unavailable")
+    prior = root / "saved"
+    run(with_preparation(replay(prior / trace.name, prior / receipt.name), jit), "unavailable")
+    with jit.open("r+b") as stream:
+        run(full, "unavailable")
+        assert subprocess.run(full, stdout=stream, stderr=subprocess.PIPE, timeout=30).returncode == 2
+    window_changes(root, raw, report, jit_bytes)
+    assert run(full, "matched")[1] == expected
+    print("Replayed the relocated three-file capture after failure tests")
+
+
 def silent_parent(exe):
     with subprocess.Popen([exe, "--workload"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as child:
@@ -254,6 +403,7 @@ def main():
         raise RuntimeError("Run with assertions enabled")
     with tempfile.TemporaryDirectory(prefix="kn-eventpipe-") as folder:
         exercise(Path(folder), args.collector.absolute())
+        exercise_code(Path(folder), args.collector.absolute())
         silent_parent(args.collector.absolute())
 
 

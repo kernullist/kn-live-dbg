@@ -2997,6 +2997,44 @@ cannot establish the sampled thread's CPU. CPU, VTL, address space and
 code version remain unverified. The result stays outside the normalized
 execution claims.
 
+#### Observing the owned JIT method
+
+The [optional code comparison](TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples)
+uses a second, short EventPipe session during preparation. Its
+[method load](https://learn.microsoft.com/en-us/dotnet/fundamentals/diagnostics/runtime-method-events)
+must identify the expected namespace, method, token in the collector build
+and method handle reported by the child on its main thread. Only this
+live session supplies the address for the [reader](../tools/ManagedSamples/CodeWindow.cs).
+The two sessions can stamp the load at different QPC ticks. Both must
+lie within preparation and agree on the method, including the flags.
+
+The collector retains the original child process handle. It queries
+the mapping with [VirtualQueryEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+before and after each [read](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-readprocessmemory).
+The entire method must fit within one committed, readable executable
+private or mapped region and at most 1,024 bytes. A short read or a
+mapping change during a read fails the capture. Each observation records
+its own QPC interval, region, allocation, protection, bytes and SHA-256.
+
+The first observation precedes release. At each of two checkpoints
+the target emits an event and waits for a numbered reply. The collector
+checks liveness and reads the method before replying. The target records
+resumption and continues. The last observation follows the final work
+marker. Before stopping the session the collector sends the child the
+SHA-256 of the compact UTF-8 `code_window` object in receipt field order,
+without a trailing newline. The child emits that value into the main
+recording. The digest covers the challenge, identities, preparation
+details and four reads. It detects a report-only substitution even if
+the caller refreshes the file hashes.
+
+Replay orders the reads against both sets of markers. A sample must be
+strictly inside a work interval. The result identifies the observations
+that bound it. Stored addresses never drive a live read during replay.
+The two traces share a producer and the digest is unsigned. Consistency
+cannot exclude a brief code change or remap between observations. The
+reader leaves runtime mapping, CPU execution and collector authentication
+unverified.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64
