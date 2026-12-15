@@ -8338,6 +8338,15 @@ The v2 JIT input options are incompatible with this mode. Check
 in two distinct code bodies with both load times between those samples.
 The comparison covers the launched workload only.
 
+For [collectible module address reuse](TRACE_IMPORT.md#check-address-reuse-after-module-unload),
+use `--track-reuse` with the signing key and policy. Supply `--reuse`
+and `--reuse-sha256` for the private v5 archive on replay alongside
+the main trace, receipt, their pins and the policy. Choose one capture
+mode and only its corresponding archive options. A match describes
+samples in overlapping code ranges from two consecutive generations
+separated by unload records and a check of the former range. Inspect
+`reuse_witness`, `reuse_status` and `reuse_issues` before using it.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

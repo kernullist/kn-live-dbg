@@ -93,7 +93,7 @@ def compressed(block):
         yield meta, seq, emitter, cpu, tid, stack, tick, block.take(size)
 
 
-def register(table, payload):
+def register(table, payload, allow_loader=False):
     meta = Cursor(payload)
     key, provider, event, name = meta.u32(), meta.wide(), meta.u32(), meta.wide()
     keywords, version, level = meta.values("QII")
@@ -110,6 +110,9 @@ def register(table, payload):
                 check(meta.u32() == 11 and meta.wide() == field, "marker layout")
     elif provider == PROFILER:
         check((event, name, keywords, version, level, meta.u32()) == (0, "", 0, 0, 4, 0), "bad profiler definition")
+    elif provider == RUNTIME and allow_loader and event in (151, 152, 153, 154, 155):
+        check(not name and level == 4 and meta.u32() == 0 and
+              (version, keywords) == ((2, 0x20000008) if event in (152, 153) else (1, 8)), "loader definition")
     elif provider == RUNTIME:
         check(event in (141, 142, 143, 144, 145, 146) and version in (0, 1, 2) and
               keywords & 16 and meta.u32() == 0, "unexpected runtime definition")
@@ -121,19 +124,20 @@ def register(table, payload):
     table[key] = provider, event, version
 
 
-def load_method(payload, version, tick, tid, expected):
+def method_record(payload, version, tick, tid):
     data = Cursor(payload)
     method, module, base, length, token, flags = data.values("QQQIII")
     names = data.wide(), data.wide(), data.wide()
     instance = data.values("H")[0] if version else 0
     rejit = data.values("Q")[0] if version == 2 else 0
     check(not data.remaining() and method and module and 0 < base < base + length < 1 << 63, "method range")
-    # Retain no names of unrelated runtime methods.
-    return names == expected, flags, dict(tick=tick, tid=tid, method_id=method, module_id=module, token=token,
-                                        start_address=base, size=length, rejit_id=rejit, instance=instance)
+    return names, flags, dict(tick=tick, tid=tid, method_id=method, module_id=module, token=token,
+                              start_address=base, size=length, rejit_id=rejit, instance=instance)
 
 
 class Recording:
+    allow_loader = False
+
     def __init__(self, method=METHOD, max_checkpoints=4):
         self.method = method
         self.max_checkpoints = max_checkpoints
@@ -204,11 +208,15 @@ class Recording:
             slot, nonce, issued = struct.unpack("<qqq", payload)
             active.append((slot, nonce, issued, tick, tid))
         elif provider == RUNTIME:
-            if event == 143:
-                self.methods.append(load_method(payload, version, tick, tid, self.method))
-            elif event in (141, 142, 144):
-                self.other_transition = True
+            self.runtime_event(event, version, tick, tid, emitter, payload)
         # ProcessorNumber describes the physical recorder, never the sampled thread.
+
+    def runtime_event(self, event, version, tick, tid, emitter, payload):
+        if event == 143:
+            names, flags, row = method_record(payload, version, tick, tid)
+            self.methods.append((names == self.method, flags, row))
+        elif event in (141, 142, 144):
+            self.other_transition = True
 
     def parse(self, raw):
         check(len(raw) <= MAX_TRACE, "oversized recording")
@@ -232,7 +240,7 @@ class Recording:
                 for item in compressed(block):
                     if tag == b"MetadataBlock":
                         check(item[0] == 0, "metadata reference")
-                        register(self.metadata, item[-1])
+                        register(self.metadata, item[-1], self.allow_loader)
                     else:
                         self.event(item)
             else:
@@ -247,14 +255,16 @@ def positive(value, maximum=(1 << 63) - 1):
     return value
 
 
-def verify_controller(control, recorded, has_code, *, versions=False):
+def verify_controller(control, recorded, has_code, *, versions=False, reuse=False):
     fields(control, "schema collector_pid target_pid target_tid process_created thread_created thread_exited process_exited "
            "challenge qpc_frequency launch_qpc session_start_qpc release_qpc marker_limits finished_qpc stopped_qpc "
            "exit_observed_qpc runtime traceevent nettrace_sha256" + (" code_window" if has_code else ""), "managed controller")
     schema = "kn.managed_controller.v3" if versions else "kn.managed_controller.v2" if has_code else "kn.managed_controller.v1"
+    if reuse:
+        schema = "kn.managed_controller.v4"
     check(control["schema"] == schema and
           (recorded.window is not None) == has_code and
-          len(recorded.checkpoints) == (6 if versions else 4 if has_code else 0) and
+          len(recorded.checkpoints) == (recorded.max_checkpoints if has_code else 0) and
           isinstance(control["runtime"], str) and
           control["runtime"].startswith("10.0.") and control["runtime"][5:].isascii() and
           control["runtime"][5:].isdigit() and len(control["runtime"]) < 14, "runtime contract")
@@ -277,13 +287,14 @@ def verify_controller(control, recorded, has_code, *, versions=False):
     check([positive(v) for v in clocks] == sorted(clocks) and limits[1] < limits[2], "marker outside target lifetime")
 
     typed = control["traceevent"]
-    fields(typed, "records events_lost markers methods sample_count sample_stacks_sha256", "TraceEvent comparison")
+    fields(typed, "records events_lost markers methods sample_count sample_stacks_sha256" +
+           (" loader" if reuse else ""), "TraceEvent comparison")
     keys = sorted((s["tick"], s["tid"], s["sample_type"], s["leaf_pc"] or 0) for s in recorded.samples)
     check(uint(typed["records"]) == recorded.records and typed["markers"] == ticks and
           all(type(n) is int for n in typed["markers"]) and uint(typed["sample_count"]) == len(keys) and
           typed["sample_stacks_sha256"] == sha(b"".join(struct.pack("<qiiQ", *key) for key in keys)),
           "sample or marker decoder disagreement")
-    if versions:
+    if versions or reuse:
         return typed["methods"], uint(typed["events_lost"], 0x7fffffff)
     methods = [method for match, flags, method in recorded.methods if match]
     check(len(methods) == 1 and typed["methods"] == methods and

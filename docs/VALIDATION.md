@@ -5299,6 +5299,69 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Managed module unload and address reuse
+
+On 2026-12-16 KST a Windows x64 VM ran the
+[address reuse example](TRACE_IMPORT.md#check-address-reuse-after-module-unload)
+with .NET SDK 10.0.405, runtime 10.0.16, Python 3.12.10 and cryptography
+50.0.2. The Release executable had SHA-256 prefix `3c797c998945`. The
+documented build produced the same binary and the example reproduced
+the capture output on replay.
+
+```powershell
+& $supervisorPython -B tools/test-managed-reuse.py --collector $exe
+```
+
+The [test](../tools/test-managed-reuse.py) uses a temporary Ed25519 key.
+It reports each attempt and requires an observed pair in at most four
+captures. Availability of the same address is up to the allocator.
+An early prototype reported a marker mismatch because it included an
+empty method field in the hash but omitted the field from the receipt.
+The two serializations now share their settings. A separate check found
+that a previously unloaded dynamic helper could prevent any association
+when its old range was reused. Only a prior dynamic unload with distinct
+method and module identities qualifies for that exception. A timestamp
+tie, a later unload and an overlapping load still block the comparison.
+
+Six independent signed runs each exercised four generations. In all
+24 retirements the former code range was free when queried. Twelve
+adjacent generation pairs reused a start address with different bytes
+in the shared range. Each pair had a common sampled leaf address. In
+each process, generations 1 and 3 also shared the method ID, module ID
+and native start address. Generation numbering starts at zero.
+
+Of 14,284 thread samples across all threads, 845 were associated with a
+specific generation. All six replays initially reproduced the capture
+output. After the reader began preferring equal leaf addresses, a second
+replay preserved those sample rows and selected a common address in every
+run. The embedded assembly digest matched the build output. OpenSSL 3.5.9
+verified all six signatures and rejected the old signature domain.
+
+The live test moved the files and replayed them. It then exchanged two
+retirement recordings and their full controller rows, updated the
+commitment and signed again. Replay rejected the inconsistent timeline.
+A stack address one byte beyond the shorter body's last byte fell in
+the longer body at the same base. Even with an updated stack digest it
+received no offset in the shorter generation. A still-committed range,
+changed code or mapping, or reported loss in any one of the nine
+sessions suppressed all associations.
+
+In separate diagnostic builds, retaining a strong reference stopped
+capture during unloading. Early target exit stopped it during work.
+Neither wrote a capture file. An incorrect method ID prevented signing
+and left only the private recordings. Reusing any of those output
+directories failed. Normal release, disconnect and wrong-ticket trials
+closed 18 duplicated handles over nine launches. Disconnect during
+output released the three held files.
+
+Readers before and after this change agreed byte for byte and on exit
+status for 24 v1, five v2, six v3 and seven v4 inputs. All four earlier
+modes also ran live. The observed boundary uses module and assembly
+unload records, a weak reference check and a memory query. The runtime
+did not emit an individual unload record for these methods. A point
+query cannot establish continuous absence between two observations.
+The samples give no CPU execution guarantee.
+
 ## Managed JIT version comparisons
 
 On 2026-12-16 KST the [version capture example](TRACE_IMPORT.md#compare-sampled-jit-versions)

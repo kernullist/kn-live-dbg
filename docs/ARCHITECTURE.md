@@ -3116,6 +3116,57 @@ body must fall strictly between those samples. This records a change in
 sampled ranges. It cannot exclude transient changes, identify the exact
 switch instant, prove a same-address remap or establish CPU execution.
 
+#### Collectible module generations
+
+The [address reuse comparison](TRACE_IMPORT.md#check-address-reuse-after-module-unload)
+indexes four successive loads by their place in a sequence of handshakes.
+The [target](../tools/ManagedSamples/ReuseTarget.cs) creates a collectible
+assembly load context for each, using only a fixed assembly embedded in
+the approved executable. It alternates the methods `First` and `Second`.
+The [collector](../tools/ManagedSamples/ReuseWindow.cs) holds the same
+child and thread handles throughout. One EventPipe session spans all
+four lifetimes. Each generation also has a load session and a second
+session covering work and retirement.
+
+Six checkpoints per generation bound preparation, work and retirement.
+The first short session supplies the address of the method just prepared.
+The collector verifies the method handle and token from the child, then
+reads the code and queries its memory region before and after work.
+Only then can the child request unload. [Assembly unload is cooperative](https://learn.microsoft.com/en-us/dotnet/standard/assembly/unloadability).
+The child returns from the call frame holding the delegate and performs
+3 to 12 collections with finalizer waits. A surviving long weak reference
+prevents a successful release. After release the collector queries the
+former range without reading its bytes. The
+[memory state](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information)
+must be free or reserved across the whole body before the next load.
+The report distinguishes these states.
+
+The v5 signed envelope uses the v3 field layout with the domain
+`kn.managed_supervision.v3`, one zero byte and the encoded body. It
+contains a `kn.managed_reuse_run.v1` run with a v4 controller. The
+`KJR1` archive contains eight original streams in generation order,
+each preceded by a little-endian 32-bit length and limited to 4 MiB.
+The main marker commits to the target and session identities, embedded
+assembly digest, individual trace hashes, loader records and observations.
+
+The [reader](../tools/managed_sample_reuse.py) compares TraceEvent and raw
+records for the assembly load, module load, domain link, JIT load, module
+unload and assembly unload. The [loader events](https://learn.microsoft.com/en-us/dotnet/framework/performance/loader-etw-events)
+must agree in both sessions for their phase, including payload hashes.
+Each pair of timestamps must be inside the corresponding checkpoints.
+The two unload events must share a writer thread distinct from the
+workload thread. This establishes an enclosing module lifetime. It does not
+require a separate method unload event. An unrelated dynamic helper
+unloaded before preparation can previously have used the same address.
+An overlapping lifetime with unresolved identity prevents association.
+
+Only samples strictly within the current work interval and method range
+can receive an offset. Loss, conflicting reads or incomplete evidence of
+release suppress all associations. The witness prefers two identical
+leaf addresses when available. A match remains an unqualified thread
+sample comparison. Neither uninterrupted mapping identity nor execution
+of particular instruction bytes is established.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

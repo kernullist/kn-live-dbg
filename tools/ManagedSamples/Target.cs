@@ -25,7 +25,7 @@ sealed class Marker : EventSource
     public void Supervisor(string nonce) => WriteEvent(4, nonce);
 }
 
-static class Target
+static partial class Target
 {
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
     internal static long ComputeSample(int milliseconds)
@@ -86,9 +86,10 @@ static class Target
             command = Command(30);
         }
         var request = command?.Split(' ');
-        if (request is not { Length: 1 or 2 } || !long.TryParse(request[0], out long challenge) ||
+        bool reuse = !prepare && request is [_, _, "reuse"];
+        if (request is null || (!reuse && request.Length is not (1 or 2)) || !long.TryParse(request[0], out long challenge) ||
             challenge <= 0 || !marker.IsEnabled() || (versions && request.Length != 2)) return 1;
-        if (request.Length == 2)
+        if (request.Length >= 2)
         {
             if (request[1].Length != 64 || !request[1].All(char.IsAsciiHexDigitLower)) return 1;
             marker.Supervisor(request[1]);
@@ -96,7 +97,8 @@ static class Target
         long start = Stopwatch.GetTimestamp();
         marker.Stamp(1, challenge, start);
         long started = Stopwatch.GetTimestamp();
-        long result = versions ? ExerciseVersions(120) : ComputeSample(prepare ? 250 : 750);
+        long result = reuse ? ExerciseReuse(marker, challenge) :
+            versions ? ExerciseVersions(120) : ComputeSample(prepare ? 250 : 750);
         if (prepare)
         {
             for (int part = 1; part <= (versions ? 3 : 2); part++)
@@ -113,7 +115,7 @@ static class Target
         long finished = Stopwatch.GetTimestamp();
         GC.KeepAlive(result);
         Console.WriteLine($"{start} {started} {end} {finished}");
-        if (prepare)
+        if (prepare || reuse)
         {
             string? digest = Command(20);
             if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower)) return 1;

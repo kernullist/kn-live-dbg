@@ -78,6 +78,18 @@ sealed class CodeWindow
         return info;
     }
 
+    // Query only the body observed earlier in this same child. Do not read
+    // any bytes once its context has been released.
+    internal static object AfterRelease(Process child, ulong address)
+    {
+        long begin = Stopwatch.GetTimestamp();
+        nuint size = (nuint)Marshal.SizeOf<MemoryInfo>();
+        if (VirtualQueryEx(child.SafeHandle, address, out var info, size) != size)
+            throw new IOException();
+        long end = Stopwatch.GetTimestamp();
+        return new { begin_qpc = begin, end_qpc = end, region = info.Base, region_size = info.Size, state = info.State };
+    }
+
     internal void Observe() => reads.Add(Read(child, address, length));
 
     internal static object Read(Process child, ulong address, int length)

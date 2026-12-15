@@ -14,6 +14,11 @@ RESULT = "kn.managed_sample_replay.v3"
 DOMAIN = b"kn.managed_supervision.v1\0"
 VERSION_SCHEMA = "kn.managed_sample_run.v4"
 VERSION_DOMAIN = b"kn.managed_supervision.v2\0"
+SIGNATURES = {
+    None: (SCHEMA, DOMAIN),
+    "versions": (VERSION_SCHEMA, VERSION_DOMAIN),
+    "reuse": ("kn.managed_sample_run.v5", b"kn.managed_supervision.v3\0"),
+}
 GATE = struct.Struct("<4sIIQQ16s")
 
 
@@ -124,22 +129,24 @@ def check_lifetime(run, live):
           run["collector_end_qpc"] <= positive(live["supervisor_end_qpc"]), "invalid supervision timing")
 
 
-def seal(run, live, expected, key, versions=False):
+def seal(run, live, expected, key, track=None):
     check_lifetime(run, live)
     check(run["collector_sha256"] == expected["collector_sha256"], "collector approval mismatch")
     body = dict(**expected, supervisor_target=live, run=run)
-    signature = key.sign((VERSION_DOMAIN if versions else DOMAIN) + encoded(body))
-    return encoded(dict(schema=VERSION_SCHEMA if versions else SCHEMA, body=body,
+    schema, domain = SIGNATURES[track]
+    signature = key.sign(domain + encoded(body))
+    return encoded(dict(schema=schema, body=body,
                         public_key=key.public_key().public_bytes_raw().hex(),
                         signature=signature.hex()))
 
 
-def open_signed(envelope, expected, versions=False):
+def open_signed(envelope, expected, track=None):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     fields(envelope, "schema body public_key signature", "signed receipt")
-    check(envelope["schema"] == (VERSION_SCHEMA if versions else SCHEMA), "expected supervised capture")
+    schema, domain = SIGNATURES[track]
+    check(envelope["schema"] == schema, "expected supervised capture")
     body = envelope["body"]
     fields(body, "collector_sha256 supervisor_key_sha256 supervisor_challenge supervisor_target run",
            "supervised observation")
@@ -149,7 +156,6 @@ def open_signed(envelope, expected, versions=False):
     signature = bytes.fromhex(envelope["signature"])
     check(len(signature) == 64 and signature.hex() == envelope["signature"], "signature format")
     try:
-        domain = VERSION_DOMAIN if versions else DOMAIN
         Ed25519PublicKey.from_public_bytes(public).verify(signature, domain + encoded(body))
     except InvalidSignature:
         raise ValueError("invalid supervisor signature") from None

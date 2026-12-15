@@ -3,4 +3,8 @@
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\.build\managed-samples\obj\</BaseIntermediateOutputPath>
     <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\.build\managed-samples\bin\</BaseOutputPath>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'SampleBodies'">
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\.build\managed-samples\bodies\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\.build\managed-samples\bodies\bin\</BaseOutputPath>
+  </PropertyGroup>
 </Project>

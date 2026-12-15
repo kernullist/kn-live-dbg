@@ -2506,6 +2506,53 @@ Partial results can retain individual range matches without a witness.
 See [the comparison rules](ARCHITECTURE.md#sampled-jit-versions) and
 [the controls and limits](VALIDATION.md#managed-jit-version-comparisons).
 
+### Check address reuse after module unload
+
+Use `--track-reuse` to see whether an address sampled in one collectible
+.NET module is sampled again after that module is gone. Use the
+[signed launch setup](#verify-a-signed-managed-collector-launch), including
+the approved executable hash, supervisor interpreter and key. Publishing
+the collector embeds a fixed [two-method workload](../tools/ManagedSamples/Bodies/Bodies.cs).
+The command accepts no target path, PID or address.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$policy = @('--collector-sha256', $approved, '--supervisor-key-sha256', $keyPin, '--challenge', $challenge)
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = & $supervisorPython -B tools/managed-samples.py capture --track-reuse --collector $exe `
+    --output $out --signing-key $keyFile @policy
+$exit = $LASTEXITCODE
+$run = $line | ConvertFrom-Json
+if ($run.supervisor_signature_verified -ne $true -or $exit -notin 0,1) { throw 'No verified receipt' }
+$trace = Join-Path $out 'capture.nettrace'
+$archive = Join-Path $out 'reuse.knmanaged'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = & $supervisorPython -B tools/managed-samples.py replay @policy `
+    --trace $trace --sha256 $run.nettrace_sha256 --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256 `
+    --reuse $archive --reuse-sha256 $run.reuse_archive_sha256
+if ($LASTEXITCODE -ne $exit -or $line -cne $again) { throw 'Address reuse replay disagrees' }
+$run | Select-Object status, reuse_status, reuse_issues, reuse_witness
+```
+
+Keep the original policy values and the three file hashes separately.
+The archive contains eight raw sessions. The private receipt includes
+code bytes. Keep the archive, main trace, receipt and JSON output private.
+
+Inspect `method_generations` in order. Each entry includes the method,
+paired loader records, work interval, two reads and the memory state
+after release. Use `method_generation` on a sample to select its entry.
+A repeated address or numeric ID alone cannot identify a generation.
+
+The workload alternates two methods across four collectible contexts.
+A match requires adjacent generations with the same start address,
+different bytes in their overlap and a sample from each in that overlap.
+`reuse_witness` points to the two sample ordinals. `same_leaf` says
+whether those exact sample addresses agree. No address placement is
+forced. A run without reuse or enough samples may still contain
+individual matches and returns `partial`. An unresolved lifetime clears
+all associations. See [the evidence checks](ARCHITECTURE.md#collectible-module-generations)
+and [live results](VALIDATION.md#managed-module-unload-and-address-reuse).
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

@@ -17,6 +17,9 @@ static partial class Program
     const string Profiler = "Microsoft-DotNETCore-SampleProfiler";
     const string Markers = "KnLiveDbg-ManagedSample";
     const int MaxTrace = 4 << 20;
+    static readonly JsonSerializerOptions Wire = new() {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
     static string phase = "startup";
     static int Token(string method) => typeof(Target).GetMethod(method,
         BindingFlags.NonPublic | BindingFlags.Static)!.MetadataToken;
@@ -34,7 +37,7 @@ static partial class Program
     internal static long Tick(TraceEvent e) => e.TimeStampQPC;
 #pragma warning restore CS0618
 
-    static object Decode(byte[] bytes, int pid, string? expectedWindow, string? supervisor, string method)
+    static object Decode(byte[] bytes, int pid, string? expectedWindow, string? supervisor, string method, bool reuse)
     {
         using var input = new MemoryStream(bytes, false);
         using var source = new EventPipeEventSource(input);
@@ -42,15 +45,21 @@ static partial class Program
         var samples = new List<(long tick, int tid, int kind)>();
         var methods = new List<object>();
         int records = 0;
-        int token = Token(method);
+        int token = reuse ? 0 : Token(method);
+        var loader = reuse ? ObserveLoader(source) : null;
         bool seenWindow = false;
         bool seenSupervisor = false;
         int checkpoints = 0;
-        int expectedCheckpoints = method == nameof(Target.ComputeVersion) ? 6 : 4;
+        int expectedCheckpoints = reuse ? Target.Generations * 6 : method == nameof(Target.ComputeVersion) ? 6 : 4;
         source.Dynamic.All += _ => { }; // Register metadata for EventSource and the sampling provider.
         source.Clr.MethodLoadVerbose += m =>
         {
-            if (m.MethodNamespace == typeof(Target).FullName && m.MethodName == method)
+            if (reuse && m.MethodNamespace == Target.BodyType)
+            {
+                if (m.MethodName is not ("First" or "Second")) throw new InvalidDataException();
+                methods.Add(Load(m));
+            }
+            else if (!reuse && m.MethodNamespace == typeof(Target).FullName && m.MethodName == method)
             {
                 if (m.MethodToken != token) throw new InvalidDataException();
                 methods.Add(Load(m));
@@ -98,7 +107,7 @@ static partial class Program
             throw new InvalidDataException();
         string stackDigest = ReadStacks(bytes, pid, samples);
         return new { records, events_lost = source.EventsLost, markers = stamps, methods,
-            sample_count = samples.Count, sample_stacks_sha256 = stackDigest };
+            sample_count = samples.Count, sample_stacks_sha256 = stackDigest, loader };
     }
 
     // TraceEvent resolves stack references through its ETLX index. Only
@@ -245,8 +254,12 @@ static partial class Program
         return (release, limits, finished, codeWindow, jitTrace);
     }
 
-    static int Capture(bool verifyCode, bool supervised = false, bool versions = false)
+    enum Mode { Basic, Code, Versions, Reuse }
+
+    static int Capture(Mode mode, bool supervised = false)
     {
+        bool versions = mode == Mode.Versions, reuse = mode == Mode.Reuse, verifyCode = mode == Mode.Code;
+        if ((versions || reuse) && !supervised) throw new InvalidDataException();
         string method = versions ? nameof(Target.ComputeVersion) : nameof(Target.ComputeSample);
         phase = "target_launch";
         long challenge = BitConverter.ToInt64(RandomNumberGenerator.GetBytes(8)) & long.MaxValue;
@@ -273,7 +286,7 @@ static partial class Program
             }
             var providers = new EventPipeProvider[] {
                 new(Profiler, EventLevel.Informational, 0),
-                new("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, 0x10),
+                new("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, reuse ? 0x18 : 0x10),
                 new(Markers, EventLevel.Informational)
             };
             phase = "session_start";
@@ -289,14 +302,17 @@ static partial class Program
             string? commitment = null;
             try
             {
-                (release, limits, finished, codeWindow, jitTrace) = versions
-                    ? TrackVersions(client, providers[1], child, thread, before, hello[1], challenge, supervisor!)
-                    : TrackSingle(client, providers[1], child, thread, before, hello[1], challenge, supervisor,
-                                  verifyCode, startup.Token);
+                (release, limits, finished, codeWindow, jitTrace) = mode switch
+                {
+                    Mode.Reuse => TrackReuse(client, providers[1], child, thread, before, hello[1], challenge, supervisor!),
+                    Mode.Versions => TrackVersions(client, providers[1], child, thread, before, hello[1], challenge, supervisor!),
+                    _ => TrackSingle(client, providers[1], child, thread, before, hello[1], challenge, supervisor,
+                                     verifyCode, startup.Token)
+                };
                 if (codeWindow != null)
                 {
                     phase = "code_commitment";
-                    commitment = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(codeWindow)));
+                    commitment = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(codeWindow, Wire)));
                     child.StandardInput.WriteLine(commitment);
                     if (ReadReply(child, 1)[0] != 1) throw new InvalidDataException();
                 }
@@ -317,9 +333,9 @@ static partial class Program
             long ended = Stopwatch.GetTimestamp();
 
             phase = "traceevent";
-            var decoded = Decode(bytes, child.Id, commitment, supervisor, method);
+            var decoded = Decode(bytes, child.Id, commitment, supervisor, method, reuse);
             var controller = JsonSerializer.SerializeToUtf8Bytes(new {
-                schema = versions ? "kn.managed_controller.v3" :
+                schema = reuse ? "kn.managed_controller.v4" : versions ? "kn.managed_controller.v3" :
                     verifyCode ? "kn.managed_controller.v2" : "kn.managed_controller.v1",
                 collector_pid = Environment.ProcessId, target_pid = child.Id,
                 target_tid = hello[1], process_created = before.Process, thread_created = before.Thread,
@@ -328,10 +344,10 @@ static partial class Program
                 release_qpc = release, marker_limits = limits, finished_qpc = finished, stopped_qpc = stopped,
                 exit_observed_qpc = ended, runtime = Environment.Version.ToString(), traceevent = decoded,
                 nettrace_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)), code_window = codeWindow
-            }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
+            }, Wire);
             phase = "transfer";
             using var output = new BinaryWriter(Console.OpenStandardOutput());
-            output.Write(versions ? "KNE3"u8 : verifyCode ? "KNE2"u8 : "KNE1"u8);
+            output.Write(reuse ? "KNE4"u8 : versions ? "KNE3"u8 : verifyCode ? "KNE2"u8 : "KNE1"u8);
             output.Write(bytes.Length);
             output.Write(bytes);
             if (jitTrace != null)
@@ -365,9 +381,10 @@ static partial class Program
             args.Length != 1 || !Native.PrivatePipes()) return 2;
         try
         {
-            return args[0] switch { "--collect" => Capture(false), "--collect-code" => Capture(true),
-                "--collect-supervised" => Capture(false, true), "--collect-code-supervised" => Capture(true, true),
-                "--collect-versions-supervised" => Capture(false, true, true),
+            return args[0] switch { "--collect" => Capture(Mode.Basic), "--collect-code" => Capture(Mode.Code),
+                "--collect-supervised" => Capture(Mode.Basic, true), "--collect-code-supervised" => Capture(Mode.Code, true),
+                "--collect-versions-supervised" => Capture(Mode.Versions, true),
+                "--collect-reuse-supervised" => Capture(Mode.Reuse, true),
                 "--workload" => Target.Execute(), _ => 2 };
         }
         catch (Exception)

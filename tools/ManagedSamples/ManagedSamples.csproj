@@ -15,6 +15,9 @@
     <RestoreLockedMode>true</RestoreLockedMode>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Bodies/**/*.cs" />
+    <ProjectReference Include="Bodies/SampleBodies.csproj" ReferenceOutputAssembly="false"
+                      OutputItemType="EmbeddedResource" LogicalName="SampleBodies.dll" />
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="[0.2.510501]" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="[3.2.6]" />
   </ItemGroup>

@@ -1041,6 +1041,10 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 조회한 메모리 영역의 크기만 달라지면 해당 읽기 쌍의 연결을 보류한다. 같은 주소의 재사용, 손실, 바이트 변경 등으로 연결이 모호해지면 전체 오프셋을 비운다. 이 대조로 두 읽기 사이의 변경이나 복원, 같은 주소의 실제 재매핑, 정확한 전환 시각과 CPU 실행을 입증할 수 없다.
 
+[모듈 해제 뒤 같은 주소를 다시 사용한 경우](TRACE_IMPORT.md#check-address-reuse-after-module-unload)는 별도 수집 모드에서 검증한다. 자체 작업이 고정 어셈블리를 네 번 적재한다. 각 세대에서 준비·실행·해제를 구분하고 모듈과 어셈블리의 적재·해제, JIT 메서드, 작업 전후의 코드와 매핑, 해제 뒤 이전 주소의 메모리 상태를 대조한다. 새 세대가 같은 주소와 식별자를 사용해도 이전 세대의 표본을 넘겨주지 않는다.
+
+[실측과 오류 시험](VALIDATION.md#managed-module-unload-and-address-reuse)에서는 해제 뒤 비어 있던 주소에 다른 바이트가 관측됐다. 두 세대가 공유하는 주소 범위에 각각 표본이 있을 때 원본 순번을 표시한다. 메서드별 해제 이벤트는 확인되지 않아 모듈 수명과 관측한 시점의 메모리 상태를 근거로 삼는다. 이 결과는 임의 대상의 연속적인 주소 공간 관측과 실제 CPU 실행을 보증하지 않는다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

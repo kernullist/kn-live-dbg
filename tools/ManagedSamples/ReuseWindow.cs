@@ -1,0 +1,148 @@
+using Microsoft.Diagnostics.NETCore.Client;
+using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.Parsers.Clr;
+using Microsoft.Win32.SafeHandles;
+using System.Diagnostics;
+using System.Security.Cryptography;
+
+namespace KnLiveDbg.ManagedSamples;
+
+static partial class Program
+{
+    sealed record LoaderRow(long tick, int tid, int event_id, long assembly_id, long module_id, long domain_id,
+        int instance, int flags, bool owned, string payload_sha256);
+
+    static List<LoaderRow> ObserveLoader(EventPipeEventSource source)
+    {
+        var rows = new List<LoaderRow>();
+        void Add(TraceEvent e, long assembly, long module, long domain, int instance, int flags, bool owned)
+        {
+            if (rows.Count >= 128) throw new InvalidDataException();
+            rows.Add(new(Tick(e), e.ThreadID, (int)e.ID, assembly, module, domain, instance, flags, owned,
+                Convert.ToHexStringLower(SHA256.HashData(e.EventData()))));
+        }
+        void Assembly(AssemblyLoadUnloadTraceData m) => Add(m, m.AssemblyID, 0, m.AppDomainID, m.ClrInstanceID,
+            (int)m.AssemblyFlags, m.FullyQualifiedAssemblyName.StartsWith("SampleBodies,", StringComparison.Ordinal));
+        void Module(ModuleLoadUnloadTraceData m) => Add(m, m.AssemblyID, m.ModuleID, 0, m.ClrInstanceID,
+            (int)m.ModuleFlags, m.ModuleILPath == "SampleBodies");
+        source.Clr.LoaderAssemblyLoad += Assembly;
+        source.Clr.LoaderAssemblyUnload += Assembly;
+        source.Clr.LoaderModuleLoad += Module;
+        source.Clr.LoaderModuleUnload += Module;
+        source.Clr.LoaderDomainModuleLoad += m => Add(m, m.AssemblyID, m.ModuleID, m.AppDomainID, m.ClrInstanceID,
+            (int)m.ModuleFlags, m.ModuleILPath == "SampleBodies");
+        return rows;
+    }
+
+    // Pair the continuous session with two short sessions per generation.
+    // The first supplies the only live address. The second spans retirement.
+    static (long, long[], long, object, byte[]) TrackReuse(DiagnosticsClient client, EventPipeProvider provider,
+        Process child, SafeWaitHandle thread, (long Process, long Thread, long ThreadExit, long ProcessExit) before,
+        long tid, long challenge, string supervisor)
+    {
+        using var bundle = new MemoryStream();
+        using var writer = new BinaryWriter(bundle);
+        writer.Write("KJR1"u8);
+        var generations = new List<object>();
+
+        void CheckLive()
+        {
+            if (Native.Times(child, thread, false) != before) throw new IOException();
+        }
+
+        (object report, JitLoad? body) Record(int index, bool loading, Action work)
+        {
+            phase = "reuse_session";
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            using var session = client.StartEventPipeSessionAsync(provider, false, 8, timeout.Token)
+                                      .GetAwaiter().GetResult();
+            var copy = Collect(session.EventStream);
+            try
+            {
+                CheckLive();
+                work();
+            }
+            finally
+            {
+                session.Stop();
+            }
+            phase = "reuse_drain";
+            byte[] raw = copy.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            writer.Write(raw.Length);
+            writer.Write(raw);
+            using var input = new MemoryStream(raw, false);
+            using var source = new EventPipeEventSource(input);
+            var loader = ObserveLoader(source);
+            int records = 0;
+            JitLoad? body = null;
+            source.Dynamic.All += _ => { };
+            source.Clr.MethodLoadVerbose += m =>
+            {
+                if (m.MethodNamespace != Target.BodyType) return;
+                if (!loading || body != null || m.MethodName != Target.BodyName(index) || m.ThreadID != tid ||
+                    m.MethodID <= 0 || m.ModuleID <= 0 || m.ClrInstanceID <= 0 || m.ReJITID != 0)
+                    throw new InvalidDataException();
+                body = Load(m);
+            };
+            source.AllEvents += e =>
+            {
+                if (++records > 32768 || e.ProcessID != child.Id) throw new InvalidDataException();
+            };
+            if (!source.Process() || source.PointerSize != 8 || loading != (body != null))
+                throw new InvalidDataException();
+            CheckLive();
+            return (new { trace_sha256 = Convert.ToHexStringLower(SHA256.HashData(raw)), records,
+                events_lost = source.EventsLost, loader, body }, body);
+        }
+
+        phase = "reuse_start";
+        CheckLive();
+        long release = Stopwatch.GetTimestamp();
+        child.StandardInput.WriteLine($"{challenge} {supervisor} reuse");
+        if (ReadReply(child, 1)[0] != Target.Generations) throw new InvalidDataException();
+        for (int i = 0; i < Target.Generations; i++)
+        {
+            long[] ready = [];
+            var entry = Record(i, true, () =>
+            {
+                phase = "reuse_load";
+                child.StandardInput.WriteLine($"load {i}");
+                ready = ReadReply(child, 3);
+            });
+            phase = "reuse_read";
+            var method = entry.body!;
+            if (ready[0] != i || ready[1] != method.method_id || ready[2] != method.token ||
+                method.token != 0x06000001 + i % 2) throw new InvalidDataException();
+            object Read() => CodeWindow.Read(child, method.start_address, method.size);
+            var initial = Read();
+            object? final = null;
+            long collections = 0;
+            var exit = Record(i, false, () =>
+            {
+                phase = "reuse_run";
+                child.StandardInput.WriteLine($"run {i}");
+                if (ReadReply(child, 1)[0] != i) throw new InvalidDataException();
+                CheckLive();
+                final = Read();
+                phase = "reuse_unload";
+                child.StandardInput.WriteLine($"unload {i}");
+                var released = ReadReply(child, 2);
+                if (released[0] != i || released[1] is < 3 or > 12) throw new InvalidDataException();
+                collections = released[1];
+            });
+            phase = "reuse_query";
+            var retired = CodeWindow.AfterRelease(child, method.start_address);
+            generations.Add(new { index = i, name = Target.BodyName(i), method_id = ready[1], token = ready[2],
+                entry = entry.report, initial, final, exit = exit.report, collections, retired });
+        }
+        child.StandardInput.WriteLine("finish");
+        var limits = ReadReply(child, 4);
+        long finished = Stopwatch.GetTimestamp();
+        CheckLive();
+        using var resource = typeof(Target).Assembly.GetManifestResourceStream("SampleBodies.dll")!;
+        var window = new { challenge, collector_pid = Environment.ProcessId, target_pid = child.Id, target_tid = tid,
+            process_created = before.Process, thread_created = before.Thread,
+            bodies_sha256 = Convert.ToHexStringLower(SHA256.HashData(resource)), generations };
+        return (release, limits, finished, window, bundle.ToArray());
+    }
+}
