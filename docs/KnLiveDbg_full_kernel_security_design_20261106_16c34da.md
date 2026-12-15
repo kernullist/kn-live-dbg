@@ -965,6 +965,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 일반 ETW와 ETW-TI를 “모든 kernel API 또는 모든 메모리 접근을 보여 주는 센서”로 취급하지 않는다. 구독 권한과 실제 이벤트 범위가 부족하면 다른 source를 제안하거나 unobserved로 남긴다. 정상 보안 정책을 바꾸는 우회 조치를 자동 실행하지 않는다.
 
+현재 구현에서는 [자체 ETW 공급자의 기록 위치와 시간](TRACE_IMPORT.md#verify-etw-marker-placement)을 먼저 확인한다. 기록 스레드는 상속한 CPU 범위를 지키며, 각 호출 전후의 CPU와 성능 카운터(QPC)를 남긴다. 세션을 종료한 뒤 ETL에서 프로세스·스레드 생성 시각을 담은 표식과 원본 시각, CPU, 손실 수를 대조한다. CPU 번호가 연속된 단일 그룹에서만 위치를 판정한다. [검증 범위](VALIDATION.md#private-etw-marker-placement)는 자체 표식의 전달까지다. 타깃 코드의 실행, 외부 공급자의 손실과 메모리 쓰기 주체는 별도 근거가 필요하다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

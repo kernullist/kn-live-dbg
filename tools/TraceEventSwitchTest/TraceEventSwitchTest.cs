@@ -12,6 +12,33 @@ internal static class TraceEventSwitchTest
     [DllImport("kernel32.dll")]
     private static extern uint GetFileType(IntPtr handle);
 
+    private static int Canary(string path, string provider)
+    {
+        Guid id;
+        if (!Guid.TryParseExact(provider, "D", out id) || id == Guid.Empty || new FileInfo(path).Length > (4 << 20)) { return 2; }
+        using (var source = new ETWTraceEventSource(path))
+        using (var digest = System.Security.Cryptography.SHA256.Create())
+        {
+            var rows = new System.Collections.Generic.List<object>();
+            var invalid = false;
+            source.AllEvents += e =>
+            {
+                if (e.ProviderGuid != id || invalid) { return; }
+                if (rows.Count >= 320 || e.Version != 2 || e.EventDataLength != 48) { invalid = true; return; }
+                rows.Add(new {
+                    event_id = (int)e.ID, pid = (uint)e.ProcessID, tid = (uint)e.ThreadID, cpu = e.ProcessorNumber,
+#pragma warning disable 618
+                    canary_raw_timestamp = e.TimeStampQPC.ToString(CultureInfo.InvariantCulture),
+#pragma warning restore 618
+                    marker_sha256 = BitConverter.ToString(digest.ComputeHash(e.EventData())).Replace("-", "").ToLowerInvariant()
+                });
+            };
+            if (!source.Process() || invalid) { return 1; }
+            Console.WriteLine(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(rows));
+            return 0;
+        }
+    }
+
     private static int Transfers(string path)
     {
         using (var source = new ETWTraceEventSource(path))
@@ -42,6 +69,7 @@ internal static class TraceEventSwitchTest
         if (GetFileType(GetStdHandle(-11)) != 3) { return 2; }
         try
         {
+            if (args.Length == 3 && args[1] == "--canary") { return Canary(args[0], args[2]); }
             if (args.Length == 2 && args[1] == "--transfer-rows") { return Transfers(args[0]); }
             if ((args.Length == 2 || args.Length == 3) && args[1] == "--kernel-build-rows")
             { return KernelBuildEvidence.Run(args[0], args.Length == 3 ? args[2] : null); }

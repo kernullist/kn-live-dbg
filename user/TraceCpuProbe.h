@@ -35,6 +35,10 @@ namespace trace_cpu
 
     using Groups = std::vector<KAFFINITY>;
     bool ParseGroups(const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX& record, size_t bytes, Groups& groups);
+    DWORD Topology(Groups& groups);
+    // Call from a disposable worker before its first hard pin. A successful
+    // query can return an empty mask for a group outside the process.
+    DWORD AllowedMask(WORD group, BYTE first, KAFFINITY& allowed);
 
     struct Probe
     {

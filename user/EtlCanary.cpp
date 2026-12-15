@@ -3,6 +3,7 @@
 #include "CommandInput.h"
 #include "RuntimeCapabilities.h"
 #include "SavedEtlInput.h"
+#include "TraceCpuProbe.h"
 
 #include <evntrace.h>
 #include <evntcons.h>
@@ -13,6 +14,7 @@
 #include <iostream>
 #include <optional>
 #include <thread>
+#include <type_traits>
 
 namespace
 {
@@ -29,6 +31,19 @@ namespace
     };
     static_assert(sizeof(Marker) == 24);
 
+    struct TimedMarker
+    {
+        Marker Prefix;
+        ULONGLONG ProcessCreated, ThreadCreated;
+        LONGLONG IssuedQpc;
+    };
+    static_assert(sizeof(TimedMarker) == 48);
+
+    ULONGLONG FileTicks(FILETIME value)
+    {
+        return (static_cast<ULONGLONG>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+    }
+
     struct Attempt
     {
         std::optional<ULONG> Code;
@@ -36,6 +51,8 @@ namespace
         std::optional<PROCESSOR_NUMBER> Before, After;
         USHORT HeaderCpu = 0, Logger = 0;
         bool Indexed = false;
+        LONGLONG Begin = 0, End = 0, Recorded = 0;
+        ULONG Record = 0;
     };
 
     struct Lane
@@ -43,6 +60,7 @@ namespace
         PROCESSOR_NUMBER Cpu{};
         std::optional<DWORD> Pin;
         std::array<Attempt, WritesPerCpu> Writes{};
+        const wchar_t* Placement = L"not_checked";
     };
 
     struct Properties
@@ -109,11 +127,24 @@ namespace
             : BufferKB(p.BufferSize), Events(p.EventsLost), LogBuffers(p.LogBuffersLost), RealtimeBuffers(p.RealTimeBuffersLost) {}
     };
 
+    // Retain only the scalar header fields used after CloseTrace.
+    struct TraceCounts
+    {
+        ULONG ReservedFlags = 0, NumberOfProcessors = 0, LogFileMode = 0;
+        ULONG BuffersWritten = 0, EventsLost = 0, BuffersLost = 0;
+        LARGE_INTEGER PerfFreq{};
+    };
+
     struct Run
     {
         GUID SessionId{}, ProviderId{};
-        bool ProbeLoss = false, Replayed = false;
+        bool ProbeLoss = false, Replayed = false, VerifyPlacement = false;
         DWORD WriterTid = 0;
+        ULONGLONG ProcessCreated = 0, ThreadCreated = 0;
+        LONGLONG Frequency = 0;
+        trace_cpu::Groups Before, After;
+        std::optional<TraceCounts> Header;
+        ULONG Records = 0, Buffers = 0;
         std::vector<Lane> Lanes;
         std::optional<LossSample> Initial, Final;
         std::optional<ULONG> Start, Enable, Stop, Cleanup, Unregister;
@@ -128,69 +159,172 @@ namespace
             if (!Failure) { Failure = stage; Error = error; }
         }
 
-        void WriteMarkers(REGHANDLE registration)
+        ULONG MarkerBytes() const { return VerifyPlacement ? sizeof(TimedMarker) : sizeof(Marker); }
+
+        bool IdentifyWriter()
         {
-            WriterTid = GetCurrentThreadId();
+            FILETIME process{}, thread{}, exit{}, kernel{}, user{};
+            LARGE_INTEGER frequency{};
+            if (!GetProcessTimes(GetCurrentProcess(), &process, &exit, &kernel, &user) ||
+                !GetThreadTimes(GetCurrentThread(), &thread, &exit, &kernel, &user) ||
+                !QueryPerformanceFrequency(&frequency))
+            {
+                Fail(L"writer_identity", GetLastError());
+                return false;
+            }
+            ProcessCreated = FileTicks(process);
+            ThreadCreated = FileTicks(thread);
+            Frequency = frequency.QuadPart;
+            if (!ProcessCreated || !ThreadCreated || Frequency <= 0) { Fail(L"writer_identity"); return false; }
+            const auto error = trace_cpu::Topology(Before);
+            if (error) { Fail(L"writer_topology", error); return false; }
+            return true;
+        }
+
+        bool ClockMatches() const
+        {
+            return Header && Header->ReservedFlags == 1 && Frequency > 0 && Header->PerfFreq.QuadPart == Frequency;
+        }
+
+        bool CpuMapMatches() const
+        {
+            // No global index arithmetic for sparse or multi-group hosts.
+            if (!Header || Before.size() != 1 || Before != After) { return false; }
+            const auto count = Header->NumberOfProcessors;
+            return count && count <= 64 && Before[0] == (~KAFFINITY{0} >> (64 - count));
+        }
+
+        bool FileMatches() const
+        {
+            return Header && Final && Header->LogFileMode == PrivateFile && Header->BuffersWritten &&
+                Header->BuffersWritten == Buffers && Header->EventsLost == Final->Events &&
+                Header->BuffersLost == Final->LogBuffers;
+        }
+
+        void PlanProcessors()
+        {
             if (Lanes.empty())
             {
                 GROUP_AFFINITY allowed{};
                 if (!GetThreadGroupAffinity(GetCurrentThread(), &allowed)) { Fail(L"allowed_processors", GetLastError()); return; }
+                const auto error = trace_cpu::AllowedMask(allowed.Group, 0, allowed.Mask);
+                if (error) { Fail(L"allowed_processors", error); return; }
                 for (BYTE n = 0; n < sizeof(KAFFINITY) * 8 && Lanes.size() < 2; ++n)
                 {
                     if (allowed.Mask & (KAFFINITY{1} << n)) { Lanes.push_back({{allowed.Group, n, 0}}); }
                 }
             }
             if (Lanes.empty()) { Fail(L"allowed_processors"); return; }
+            // Inspect every requested group before the first pin narrows the
+            // worker's mask. A hard group assignment alone can widen affinity.
+            for (auto& lane : Lanes)
+            {
+                KAFFINITY allowed = 0;
+                const auto error = trace_cpu::AllowedMask(lane.Cpu.Group, lane.Cpu.Number, allowed);
+                if (error) { lane.Placement = L"query_failed"; lane.Pin = error; }
+                else if (!(allowed & (KAFFINITY{1} << lane.Cpu.Number)))
+                {
+                    lane.Placement = L"outside_affinity";
+                    lane.Pin = ERROR_ACCESS_DENIED;
+                }
+                else { lane.Placement = L"permitted"; }
+            }
+        }
+
+        static DWORD Pin(const PROCESSOR_NUMBER& cpu)
+        {
+            GROUP_AFFINITY current{};
+            if (!GetThreadGroupAffinity(GetCurrentThread(), &current)) { return GetLastError(); }
+            GROUP_AFFINITY desired{};
+            desired.Group = cpu.Group;
+            desired.Mask = KAFFINITY{1} << cpu.Number;
+            if (current.Group == cpu.Group)
+            {
+                if (SetThreadAffinityMask(GetCurrentThread(), desired.Mask)) { return ERROR_SUCCESS; }
+            }
+            else if (SetThreadGroupAffinity(GetCurrentThread(), &desired, nullptr)) { return ERROR_SUCCESS; }
+            const DWORD error = GetLastError();
+            return error ? error : ERROR_GEN_FAILURE;
+        }
+
+        void WriteMarkers(REGHANDLE registration)
+        {
+            WriterTid = GetCurrentThreadId();
+            if (VerifyPlacement && !IdentifyWriter()) { return; }
+            PlanProcessors();
             for (size_t i = 0; i < Lanes.size(); ++i)
             {
                 auto& lane = Lanes[i];
-                GROUP_AFFINITY affinity{};
-                affinity.Group = lane.Cpu.Group;
-                affinity.Mask = KAFFINITY{1} << lane.Cpu.Number;
-                if (!SetThreadGroupAffinity(GetCurrentThread(), &affinity, nullptr))
+                if (!lane.Pin) { lane.Pin = Pin(lane.Cpu); }
+                if (*lane.Pin)
                 {
-                    lane.Pin = GetLastError();
                     Fail(L"pin_writer", *lane.Pin);
                     continue;
                 }
-                lane.Pin = ERROR_SUCCESS;
                 for (unsigned slot = 0; slot < WritesPerCpu; ++slot)
                 {
                     auto& a = lane.Writes[slot];
                     const auto id = static_cast<USHORT>(i * WritesPerCpu + slot + 1);
                     const bool large = Oversized(ProbeLoss, i, slot);
-                    const Marker marker{SessionId, id, lane.Cpu.Group, lane.Cpu.Number, 1};
-                    EVENT_DESCRIPTOR descriptor{id, 1, 0, TRACE_LEVEL_INFORMATION, 0, 0, 1};
+                    const BYTE version = VerifyPlacement ? 2 : 1;
+                    TimedMarker marker{{SessionId, id, lane.Cpu.Group, lane.Cpu.Number, version}, ProcessCreated, ThreadCreated, 0};
+                    EVENT_DESCRIPTOR descriptor{id, version, 0, TRACE_LEVEL_INFORMATION, 0, 0, 1};
                     EVENT_DATA_DESCRIPTOR data[2]{};
-                    EventDataDescCreate(&data[0], &marker, sizeof(marker));
+                    EventDataDescCreate(&data[0], &marker, MarkerBytes());
                     EventDataDescCreate(&data[1], Padding.data(), static_cast<ULONG>(Padding.size()));
                     GetCurrentProcessorNumberEx(&a.Before.emplace());
                     if (!SameCpu(*a.Before, lane.Cpu)) { Fail(L"writer_affinity"); break; }
+                    LARGE_INTEGER tick{};
+                    if (VerifyPlacement)
+                    {
+                        if (!QueryPerformanceCounter(&tick)) { Fail(L"clock_before", GetLastError()); break; }
+                        marker.IssuedQpc = a.Begin = tick.QuadPart;
+                    }
                     const ULONG code = EventWrite(registration, &descriptor, large ? 2 : 1, data);
+                    if (VerifyPlacement)
+                    {
+                        if (!QueryPerformanceCounter(&tick)) { Fail(L"clock_after", GetLastError()); }
+                        else { a.End = tick.QuadPart; }
+                    }
                     GetCurrentProcessorNumberEx(&a.After.emplace());
                     a.Code = code;
-                    a.Bytes = sizeof(marker) + (large ? static_cast<ULONG>(Padding.size()) : 0);
+                    a.Bytes = MarkerBytes() + (large ? static_cast<ULONG>(Padding.size()) : 0);
                     if (!SameCpu(*a.After, lane.Cpu)) { Fail(L"writer_affinity"); break; }
                 }
             }
+            if (VerifyPlacement)
+            {
+                const auto error = trace_cpu::Topology(After);
+                if (error) { Fail(L"recheck_topology", error); }
+            }
+        }
+
+        static ULONG WINAPI Buffer(EVENT_TRACE_LOGFILEW* file)
+        {
+            ++static_cast<Run*>(file->Context)->Buffers;
+            return TRUE;
         }
 
         static VOID WINAPI Read(EVENT_RECORD* e)
         {
             auto& r = *static_cast<Run*>(e->UserContext);
+            ++r.Records;
             const auto& h = e->EventHeader;
             if (!IsEqualGUID(h.ProviderId, r.ProviderId)) { ++r.Foreign; return; }
             const auto& d = h.EventDescriptor;
-            if (!d.Id || d.Id > r.Lanes.size() * WritesPerCpu || !e->UserData || e->UserDataLength < sizeof(Marker))
+            if (!d.Id || d.Id > r.Lanes.size() * WritesPerCpu || !e->UserData || e->UserDataLength < r.MarkerBytes())
                 { ++r.Invalid; return; }
             auto& lane = r.Lanes[(d.Id - 1) / WritesPerCpu];
             auto& a = lane.Writes[(d.Id - 1) % WritesPerCpu];
-            Marker m{};
-            std::memcpy(&m, e->UserData, sizeof(m));
+            TimedMarker timed{};
+            std::memcpy(&timed, e->UserData, r.MarkerBytes());
+            const auto& m = timed.Prefix;
+            if (r.VerifyPlacement && (timed.ProcessCreated != r.ProcessCreated || timed.ThreadCreated != r.ThreadCreated ||
+                timed.IssuedQpc != a.Begin)) { ++r.Invalid; return; }
             if (!a.Code || e->UserDataLength != a.Bytes || !IsEqualGUID(m.Session, r.SessionId) || m.Id != d.Id ||
-                m.Group != lane.Cpu.Group || m.Number != lane.Cpu.Number || m.Version != 1 ||
+                m.Group != lane.Cpu.Group || m.Number != lane.Cpu.Number || m.Version != (r.VerifyPlacement ? 2 : 1) ||
                 (h.Flags & (EVENT_HEADER_FLAG_CLASSIC_HEADER | EVENT_HEADER_FLAG_TRACE_MESSAGE | EVENT_HEADER_FLAG_STRING_ONLY)) ||
-                h.ProcessId != GetCurrentProcessId() || h.ThreadId != r.WriterTid || d.Version != 1 || d.Channel ||
+                h.ProcessId != GetCurrentProcessId() || h.ThreadId != r.WriterTid || d.Version != m.Version || d.Channel ||
                 d.Level != TRACE_LEVEL_INFORMATION || d.Opcode || d.Task || d.Keyword != 1)
                 { ++r.Invalid; return; }
             if (++a.Deliveries == 1)
@@ -198,6 +332,8 @@ namespace
                 a.Indexed = (h.Flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX) != 0;
                 a.HeaderCpu = static_cast<USHORT>(GetEventProcessorIndex(e));
                 a.Logger = e->BufferContext.LoggerId;
+                a.Recorded = h.TimeStamp.QuadPart;
+                a.Record = r.Records;
             }
         }
 
@@ -215,7 +351,8 @@ namespace
             auto pinned = input.PinnedVolumePath();
             EVENT_TRACE_LOGFILEW log{};
             log.LogFileName = pinned.data();
-            log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD;
+            log.ProcessTraceMode = PROCESS_TRACE_MODE_EVENT_RECORD | (VerifyPlacement ? PROCESS_TRACE_MODE_RAW_TIMESTAMP : 0);
+            if (VerifyPlacement) { log.BufferCallback = Buffer; }
             log.Context = this;
             log.EventRecordCallback = Read;
             auto reader = OpenTraceW(&log);
@@ -224,6 +361,12 @@ namespace
             else
             {
                 const auto processed = ProcessTrace(&reader, 1, nullptr, nullptr);
+                if (VerifyPlacement)
+                {
+                    const auto& h = log.LogfileHeader;
+                    Header = TraceCounts{h.ReservedFlags, h.NumberOfProcessors, h.LogFileMode, h.BuffersWritten,
+                        h.EventsLost, h.BuffersLost, h.PerfFreq};
+                }
                 const auto closed = CloseTrace(reader);
                 if (processed) { Fail(L"process_recording", processed); }
                 if (closed) { Fail(L"close_reader", closed); }
@@ -233,6 +376,11 @@ namespace
             Digest = input.File.Sha256;
             FileBytes = input.File.Bytes();
             Replayed = complete;
+            if (Replayed && VerifyPlacement)
+            {
+                if (!ClockMatches()) { Fail(L"clock_contract"); }
+                if (!CpuMapMatches()) { Fail(L"processor_mapping"); }
+            }
         }
 
         void Capture(const std::filesystem::path& dir)
@@ -311,7 +459,7 @@ namespace
             else { trace.Registration = 0; }
             // STOP can settle ownership while returning an incomplete control
             // buffer. A closed, pinned file remains an independent observation.
-            if (!trace.Handle && Cleanup == ERROR_WMI_INSTANCE_NOT_FOUND) { Replay(path.wstring(), raw); }
+            if (!trace.Handle && Cleanup == static_cast<ULONG>(ERROR_WMI_INSTANCE_NOT_FOUND)) { Replay(path.wstring(), raw); }
         }
     };
 
@@ -333,12 +481,53 @@ namespace
         return L"{\"group\":" + std::to_wstring(cpu.Group) + L",\"number\":" + std::to_wstring(cpu.Number) + L"}";
     }
 
+    const wchar_t* Boolean(bool value) { return value ? L"true" : L"false"; }
+
+    std::wstring MasksJson(const trace_cpu::Groups& masks)
+    {
+        std::wstring json = L"[";
+        for (auto mask : masks)
+        {
+            if (json.size() > 1) { json += L","; }
+            json += mcpjson::Quote(std::to_wstring(mask));
+        }
+        return json + L"]";
+    }
+
+    std::wstring PlacementJson(const Run& r)
+    {
+        const auto ticks = [](auto value) { return value ? mcpjson::Quote(std::to_wstring(value)) : L"null"; };
+        std::wstring info = L",\"canary_placement\":{\"writer_pid\":" +
+            (r.WriterTid ? std::to_wstring(GetCurrentProcessId()) : L"null") +
+            L",\"process_create_filetime\":" + ticks(r.ProcessCreated) + L",\"thread_create_filetime\":" + ticks(r.ThreadCreated) +
+            L",\"qpc_frequency\":" + ticks(r.Frequency) +
+            L",\"cpu_masks_before\":" + MasksJson(r.Before) + L",\"cpu_masks_after\":" + MasksJson(r.After) +
+            L",\"execution_observed\":false,\"etl_accounting\":";
+        if (!r.Header || !r.Replayed) { return info + L"null}"; }
+        const auto& h = *r.Header;
+        return info + L"{\"clock_type\":" + std::to_wstring(h.ReservedFlags) +
+            L",\"perf_frequency\":" + mcpjson::Quote(std::to_wstring(h.PerfFreq.QuadPart)) +
+            L",\"processors\":" + std::to_wstring(h.NumberOfProcessors) + L",\"log_mode\":" + std::to_wstring(h.LogFileMode) +
+            L",\"events_lost\":" + std::to_wstring(h.EventsLost) + L",\"buffers_lost\":" + std::to_wstring(h.BuffersLost) +
+            L",\"buffers_written\":" + std::to_wstring(h.BuffersWritten) + L",\"buffers_processed\":" + std::to_wstring(r.Buffers) +
+            L",\"records\":" + std::to_wstring(r.Records) +
+            L",\"qpc_clock_matched\":" + Boolean(r.ClockMatches()) +
+            L",\"processor_map_matched\":" + Boolean(r.CpuMapMatches()) +
+            L",\"file_counts_matched\":" + (r.Final ? Boolean(r.FileMatches()) : L"null") + L"}}";
+    }
+
     std::wstring Report(const Run& r, bool& matched)
     {
         std::wstring processors = L"[";
         unsigned totalRejected = 0;
         const bool available = !r.Failure && r.Replayed && r.Initial && r.Final && !r.Lanes.empty();
         matched = available && !r.Invalid;
+        if (r.VerifyPlacement)
+        {
+            matched &= r.WriterTid && r.ProcessCreated && r.ThreadCreated && r.ClockMatches() && r.CpuMapMatches() &&
+                r.FileMatches();
+        }
+        LONGLONG previous = 0;
         for (size_t i = 0; i < r.Lanes.size(); ++i)
         {
             const auto& lane = r.Lanes[i];
@@ -356,26 +545,48 @@ namespace
                 if (a.Code && !*a.Code) { ++succeeded; if (!a.Deliveries) { ++missing; } }
                 const bool large = Oversized(r.ProbeLoss, i, slot);
                 const ULONG expected = large ? ERROR_MORE_DATA : ERROR_SUCCESS;
-                matched &= placed && *a.Code == expected && a.Bytes == sizeof(Marker) + (large ? Padding.size() : 0) &&
+                matched &= lane.Pin == 0u && placed && *a.Code == expected && a.Bytes == r.MarkerBytes() + (large ? Padding.size() : 0) &&
                     a.Deliveries == (large ? 0u : 1u);
                 if (slot) { writes += L","; }
                 writes += L"{\"event_id\":" + std::to_wstring(i * WritesPerCpu + slot + 1) +
                     L",\"payload_bytes\":" + (a.Code ? std::to_wstring(a.Bytes) : L"null") +
                     L",\"write_win32\":" + Number(a.Code) + L",\"cpu_before\":" + (a.Before ? CpuJson(*a.Before) : L"null") +
-                    L",\"cpu_after\":" + (a.After ? CpuJson(*a.After) : L"null") +
-                    L",\"deliveries\":" + (r.Replayed ? std::to_wstring(a.Deliveries) : L"null") + L",\"etl_header\":";
+                    L",\"cpu_after\":" + (a.After ? CpuJson(*a.After) : L"null");
+                if (r.VerifyPlacement)
+                {
+                    const bool bracket = a.Code && a.Begin > 0 && a.Begin >= previous && a.End >= a.Begin;
+                    matched &= bracket;
+                    if (a.Code) { previous = a.End; }
+                    writes += L",\"canary_begin_qpc\":" + (a.Begin ? mcpjson::Quote(std::to_wstring(a.Begin)) : L"null") +
+                        L",\"canary_end_qpc\":" + (a.End ? mcpjson::Quote(std::to_wstring(a.End)) : L"null") +
+                        L",\"ordered_bracket\":" + (a.Code ? std::wstring(Boolean(bracket)) : L"null");
+                }
+                writes += L",\"deliveries\":" + (r.Replayed ? std::to_wstring(a.Deliveries) : L"null") + L",\"etl_header\":";
                 if (r.Replayed && a.Deliveries == 1)
                 {
                     const auto cpu = std::to_wstring(a.HeaderCpu);
                     writes += L"{\"logger_id\":" + std::to_wstring(a.Logger) +
                         L",\"processor_index\":" + (a.Indexed ? cpu : L"null") +
-                        L",\"processor_number\":" + (a.Indexed ? L"null" : cpu) + L"}";
+                        L",\"processor_number\":" + (a.Indexed ? L"null" : cpu);
+                    if (r.VerifyPlacement)
+                    {
+                        const bool same = !lane.Cpu.Group && a.HeaderCpu == lane.Cpu.Number &&
+                            r.Header && a.HeaderCpu < r.Header->NumberOfProcessors;
+                        const bool enclosed = a.Begin > 0 && a.Begin <= a.Recorded && a.Recorded <= a.End;
+                        matched &= same && enclosed && a.Record && a.Record <= r.Records;
+                        writes += L",\"record_ordinal\":" + std::to_wstring(a.Record) +
+                            L",\"canary_raw_timestamp\":" + mcpjson::Quote(std::to_wstring(a.Recorded)) +
+                            L",\"etl_cpu_matched\":" + (r.CpuMapMatches() ? Boolean(same) : L"null") +
+                            L",\"etl_time_enclosed\":" + (r.ClockMatches() ? Boolean(enclosed) : L"null");
+                    }
+                    writes += L"}";
                 }
                 else { writes += L"null"; }
                 writes += L"}";
             }
             if (i) { processors += L","; }
             processors += L"{\"requested_cpu\":" + CpuJson(lane.Cpu) + L",\"pin_win32\":" + Number(lane.Pin) +
+                ((r.VerifyPlacement || (lane.Pin && *lane.Pin)) ? L",\"pin_policy\":" + mcpjson::Quote(lane.Placement) : L"") +
                 L",\"write_success\":" + std::to_wstring(succeeded) + L",\"rejected_on_cpu\":" + std::to_wstring(rejectedHere) +
                 L",\"unplaced_rejections\":" + std::to_wstring(unplaced) + L",\"accepted_unseen\":" +
                 (r.Replayed ? std::to_wstring(missing) : L"null") + L",\"writes\":" + writes + L"]}";
@@ -384,7 +595,8 @@ namespace
             r.Initial->LogBuffers == r.Final->LogBuffers && r.Initial->RealtimeBuffers == r.Final->RealtimeBuffers;
         const wchar_t* status = !available ? L"unavailable" : matched ? L"matched" : L"discrepancy";
         const auto guid = [](const GUID& id) { return IsEqualGUID(id, GUID_NULL) ? L"null" : mcpjson::Quote(GuidText(id)); };
-        return L"{\"schema\":\"kn.etl_canary.v1\",\"status\":" + mcpjson::Quote(status) +
+        return std::wstring(r.VerifyPlacement ? L"{\"schema\":\"kn.etl_canary.v2\"" : L"{\"schema\":\"kn.etl_canary.v1\"") +
+            L",\"status\":" + mcpjson::Quote(status) +
             L",\"stage\":" + (r.Failure ? mcpjson::Quote(r.Failure) : L"null") +
             L",\"win32\":" + Number(r.Error) +
             L",\"probe_loss\":" + (r.ProbeLoss ? L"true" : L"false") +
@@ -394,6 +606,7 @@ namespace
             L",\"etl_bytes\":" + (r.Digest.empty() ? L"null" : std::to_wstring(r.FileBytes)) +
             L",\"replay_complete\":" + (r.Replayed ? L"true" : L"false") +
             L",\"writer_tid\":" + (r.WriterTid ? std::to_wstring(r.WriterTid) : L"null") +
+            (r.VerifyPlacement ? PlacementJson(r) : L"") +
             L",\"initial_loss\":" + LossJson(r.Initial) + L",\"final_loss\":" + LossJson(r.Final) +
             L",\"start_win32\":" + Number(r.Start) + L",\"enable_win32\":" + Number(r.Enable) +
             L",\"stop_win32\":" + Number(r.Stop) + L",\"cleanup_query_win32\":" + Number(r.Cleanup) +
@@ -403,12 +616,104 @@ namespace
             L",\"processors\":" + processors + L"]}";
     }
 
+    bool PlacementSelfTest()
+    {
+        Run r;
+        r.VerifyPlacement = true;
+        r.Replayed = true;
+        r.SessionId.Data1 = 1;
+        r.ProviderId.Data1 = 2;
+        r.ProcessCreated = 100;
+        r.ThreadCreated = 200;
+        r.WriterTid = GetCurrentThreadId();
+        r.Before = r.After = {3};
+        r.Initial.emplace(EVENT_TRACE_PROPERTIES{});
+        r.Final = r.Initial;
+        auto& h = r.Header.emplace();
+        h.LogFileMode = PrivateFile;
+        h.BuffersWritten = r.Buffers = 2;
+        h.PerfFreq.QuadPart = r.Frequency = 1000;
+        h.ReservedFlags = 1;
+        h.NumberOfProcessors = 2;
+        r.Lanes.push_back({{0, 1, 0}});
+        auto& lane = r.Lanes.front();
+        lane.Pin = ERROR_SUCCESS;
+        lane.Placement = L"permitted";
+        TimedMarker marker{{r.SessionId, 0, 0, 1, 2}, r.ProcessCreated, r.ThreadCreated, 0};
+        EVENT_RECORD row{};
+        row.UserData = &marker;
+        row.UserDataLength = sizeof(marker);
+        row.UserContext = &r;
+        auto& event = row.EventHeader;
+        event.ProviderId = r.ProviderId;
+        event.ThreadId = r.WriterTid;
+        event.ProcessId = GetCurrentProcessId();
+        event.EventDescriptor = {0, 2, 0, TRACE_LEVEL_INFORMATION, 0, 0, 1};
+        event.Flags = EVENT_HEADER_FLAG_PROCESSOR_INDEX;
+        row.BufferContext.ProcessorIndex = 1;
+        bool matched = false;
+        const auto accepted = [&]() { Report(r, matched); return matched; };
+        for (USHORT i = 1; i <= WritesPerCpu; ++i)
+        {
+            auto& a = lane.Writes[i - 1];
+            a.Code = ERROR_SUCCESS;
+            a.Bytes = sizeof(marker);
+            a.Before = a.After = lane.Cpu;
+            a.Begin = marker.IssuedQpc = 100 * i;
+            a.End = a.Begin + 10;
+            marker.Prefix.Id = event.EventDescriptor.Id = i;
+            event.TimeStamp.QuadPart = a.Begin + 5;
+            Run::Read(&row);
+        }
+        if (!accepted()) { return false; }
+        auto& last = lane.Writes.back();
+        const auto refuses = [&](auto& field, auto replacement)
+        {
+            const auto previous = field;
+            field = static_cast<std::decay_t<decltype(field)>>(replacement);
+            const bool rejected = !accepted();
+            field = previous;
+            return rejected;
+        };
+        if (!refuses(last.Recorded, last.Begin - 1) || !refuses(last.Recorded, last.End + 1) ||
+            !refuses(last.HeaderCpu, 0) || !refuses(last.Begin, lane.Writes[3].End - 1) ||
+            !refuses(h.ReservedFlags, 2) || !refuses(h.PerfFreq.QuadPart, 999) ||
+            !refuses(h.BuffersWritten, 1) || !refuses(h.EventsLost, 1) || !refuses(h.BuffersLost, 1) ||
+            !refuses(h.NumberOfProcessors, 3) || !refuses(r.After.front(), 1)) { return false; }
+        r.Before = r.After = {3, 3};
+        if (accepted()) { return false; }
+        r.Before = r.After = {3};
+        const auto rejectsEvent = [&]()
+        {
+            Run::Read(&row);
+            const bool rejected = r.Invalid == 1 && last.Deliveries == 1 && !accepted();
+            r.Invalid = 0;
+            return rejected;
+        };
+        ++marker.ProcessCreated;
+        if (!rejectsEvent()) { return false; }
+        --marker.ProcessCreated;
+        ++marker.ThreadCreated;
+        if (!rejectsEvent()) { return false; }
+        --marker.ThreadCreated;
+        ++marker.IssuedQpc;
+        if (!rejectsEvent()) { return false; }
+        --marker.IssuedQpc;
+        row.UserDataLength = sizeof(Marker);
+        if (!rejectsEvent()) { return false; }
+        row.UserDataLength = sizeof(marker);
+        if (!accepted()) { return false; }
+        Run::Read(&row);
+        return last.Deliveries == 2 && !accepted();
+    }
+
     bool Parse(const std::vector<std::wstring>& args, Run& run)
     {
         if (args.empty() || args[0].empty() || args[0].rfind(L"--", 0) == 0) { return false; }
         for (size_t i = 1; i < args.size(); ++i)
         {
             if (args[i] == L"--probe-loss" && !run.ProbeLoss) { run.ProbeLoss = true; continue; }
+            if (args[i] == L"--verify-placement" && !run.VerifyPlacement) { run.VerifyPlacement = true; continue; }
             if (args[i] != L"--cpu" || ++i == args.size() || run.Lanes.size() >= MaxCpus) { return false; }
             const auto& value = args[i];
             const auto colon = value.find(L':');
@@ -431,7 +736,7 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
     if (!Parse(args, run))
     {
         return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args[0], [] {
-            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss]\n";
+            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement]\n";
             return 2;
         }, true);
     }
@@ -450,6 +755,7 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
 
 bool EtlCanaryReceiptSelfTest()
 {
+    if (!PlacementSelfTest()) { return false; }
     Run run;
     run.SessionId.Data1 = 101;
     run.ProviderId.Data1 = 102;

@@ -2560,7 +2560,12 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
     def test_etw_canary_receipts(self):
-        for fragment in (dict(schema="kn.etl_canary.v1"), dict(requested_cpu={}, pin_win32=0),
+        for fragment in (dict(schema="kn.etl_canary.v1"), dict(schema="kn.etl_canary.v2"),
+                         dict(canary_placement={}), dict(canary_begin_qpc="21", canary_end_qpc="29"),
+                         dict(canary_raw_timestamp="25", etl_cpu_matched=True, etl_time_enclosed=True),
+                         dict(process_create_filetime="100", thread_create_filetime="110", writer_pid=1),
+                         dict(qpc_clock_matched=True, processor_map_matched=True, file_counts_matched=True),
+                         dict(requested_cpu={}, pin_win32=0),
                          dict(rejected_on_cpu=1, unplaced_rejections=0), dict(other_provider_records=2, invalid_canary_records=0),
                          dict(write_win32=234, cpu_before={}, cpu_after={}), dict(logger_id=0, processor_index=1, processor_number=None),
                          dict(etl_sha256="ab" * 32, etl_bytes=34, replay_complete=False)):

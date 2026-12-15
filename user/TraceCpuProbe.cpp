@@ -100,7 +100,7 @@ namespace trace_cpu
         return true;
     }
 
-    static DWORD Topology(Groups& groups)
+    DWORD Topology(Groups& groups)
     {
         DWORD length = static_cast<DWORD>(GroupOffset + MaxGroups * sizeof(PROCESSOR_GROUP_INFO));
         std::vector<BYTE> buffer(length);
@@ -165,8 +165,9 @@ namespace trace_cpu
         Status = L"observed";
     }
 
-    static DWORD AllowedMask(WORD group, BYTE first, KAFFINITY& allowed)
+    DWORD AllowedMask(WORD group, BYTE first, KAFFINITY& allowed)
     {
+        allowed = 0;
         USHORT count = static_cast<USHORT>(MaxGroups);
         USHORT groups[MaxGroups]{};
         if (!GetProcessGroupAffinity(GetCurrentProcess(), &count, groups)) { return GetLastError(); }

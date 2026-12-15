@@ -6,9 +6,13 @@
 provider. A dedicated writer pins itself to one logical processor at a time,
 samples its group and number around each `EventWrite`, and issues five markers
 per processor. By default it selects up to two processors from its primary
-group affinity mask. Repeat `--cpu <group:number>` to select up to 64 distinct
-processors. The report retains a failed placement alongside any completed
-ones. [Windows thread group affinity](https://learn.microsoft.com/en-us/windows/win32/api/processtopologyapi/nf-processtopologyapi-setthreadgroupaffinity)
+group within the inherited thread, process and system masks. Repeat
+`--cpu <group:number>` to select up to 64 distinct processors. Both report
+versions check the requests before pinning. For a CPU outside the allowed
+mask the writer skips all five calls. The report preserves any completed
+requests and returns `unavailable` at `pin_writer`. With
+`pin_policy: outside_affinity`, error 5 in `pin_win32` records the local
+decision to skip the pin. A mask lookup failure gives `query_failed`.
 
 ```powershell
 $canaryDir = (New-Item -ItemType Directory -Force .\canary).FullName
@@ -18,7 +22,7 @@ $file = Join-Path $canaryDir $run.etl_name
 .\KnLiveDbg.exe --etl-profile $file --sha256 $run.etl_sha256
 ```
 
-Each normal marker carries a 24-byte payload with the run GUID, ordinal and
+The default v1 marker carries a 24-byte payload with the run GUID, ordinal and
 requested processor. The optional `--probe-loss` adds 16 KiB to one or two
 writes per processor in the session with a requested 4 KiB buffer. The report
 retains the actual buffer size and each return code. `rejected_on_cpu` counts
@@ -42,6 +46,53 @@ when `replay_complete` is false. A stable file can still have a verified
 SHA-256 and byte count when Windows cannot decode it. The recording can
 remain on disk after a partial run. These observations cover the canary provider and the
 selected CPUs on this host. Other providers require their own evidence.
+
+### Verify ETW marker placement
+
+Add `--verify-placement` for `kn.etl_canary.v2`. Use an existing private
+directory or create one in a private workspace. Check the overall status
+even when some markers have matching headers.
+
+```powershell
+$canaryDir = (New-Item -ItemType Directory -Force .\canary).FullName
+$run = .\KnLiveDbg.exe --etl-canary $canaryDir --verify-placement | ConvertFrom-Json
+$run | Select-Object status, stage, replay_complete
+$run.canary_placement.etl_accounting
+$run.processors.writes.etl_header | Select-Object record_ordinal, etl_cpu_matched, etl_time_enclosed
+```
+
+The 48-byte marker extends the v1 layout with the process and thread creation
+times (Windows FILETIME) and the QPC reading just before `EventWrite`. The
+descriptor and payload both carry version 2. Creation times, counter ticks,
+frequency and group masks are decimal strings in JSON. The writer reports
+both creation times itself. The reader checks them together with the PID,
+TID and marker identity. Keep the ETL, report and extracted rows private.
+
+In addition to the delivery checks, `matched` requires all of the following.
+
+- Each call ran on the requested CPU at both observations. The QPC intervals
+  from `canary_begin_qpc` through `canary_end_qpc` are ordered, including
+  rejected writes. A delivered marker's
+  [raw timestamp](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-event_trace_logfilea)
+  falls inside that interval, endpoints included. The file must use the
+  [QPC clock](https://learn.microsoft.com/en-us/windows/win32/etw/wnode-header)
+  at the writer's frequency.
+- The active CPU masks before and after the writes agree. The ETL processor
+  count matches one group numbered from zero without gaps. The ETL processor
+  index or number agrees with the requested CPU for each delivery.
+- The file has the expected private session mode. Processed buffers equal
+  buffers written and the count is positive. File event and buffer losses
+  equal the final controller counts. `record_ordinal` counts all callbacks
+  starting at one, including records from other providers.
+
+`canary_placement.etl_accounting` is null without a complete replay. A clock
+or processor map that cannot be used gives `unavailable` and leaves the
+affected per-record comparison null. A disagreement on a comparable record
+gives `discrepancy`. Both outcomes exit 1. A unique delivered marker is
+required for `etl_header`. Even on success, `execution_observed` stays false.
+This probe measures delivery of the writer's own events. It cannot establish
+which target instructions ran or who wrote to memory.
+[Test results and limits](VALIDATION.md#private-etw-marker-placement)
 
 ## Native loader intervals for image captures
 

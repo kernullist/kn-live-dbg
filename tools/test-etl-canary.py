@@ -1,5 +1,6 @@
 """Compare an owned ETW canary's producer receipts with Windows tracerpt on the closed file."""
 import argparse
+import ctypes
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import uuid
 import xml.etree.ElementTree as ET
@@ -20,10 +22,31 @@ def command(exe, *args, expected=0):
 
 
 def capture(exe, folder, *args, expected=0):
-    return json.loads(command(exe, "--etl-canary", folder, *args, expected=expected).stdout)
+    with subprocess.Popen([exe, "--etl-canary", folder, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            out, err = proc.communicate(timeout=60)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+        assert proc.returncode == expected and not err, (args, proc.returncode, err[:100])
+        data = json.loads(out)
+        if "--verify-placement" in args:
+            assert data["schema"] == "kn.etl_canary.v2"
+            placement = data["canary_placement"]
+            assert placement["execution_observed"] is False
+            if data["writer_tid"]:
+                times = (ctypes.c_ulonglong * 4)()
+                api = ctypes.WinDLL("kernel32", use_last_error=True)
+                assert api.GetProcessTimes(ctypes.c_void_p(int(proc._handle)), *[ctypes.byref(times, n * 8) for n in range(4)])
+                assert placement["writer_pid"] == proc.pid and int(placement["process_create_filetime"]) == times[0]
+                assert int(placement["thread_create_filetime"]) > 0
+        else:
+            assert data["schema"] == "kn.etl_canary.v1" and "canary_placement" not in data
+        return data
 
 
-def check_file(exe, folder, report):
+def check_file(exe, folder, report, trace_event=None):
     session = uuid.UUID(report["session_id"])
     provider = uuid.UUID(report["provider_id"])
     path = folder / report["etl_name"]
@@ -34,12 +57,25 @@ def check_file(exe, folder, report):
     saved = json.loads(command(exe, "--etl-profile", path, "--sha256", report["etl_sha256"]).stdout)
     assert saved["status"] == "read" and saved["decoded_samples"] == 0 and not saved["samples"]
     assert saved["log_header"]["events_lost"] == report["final_loss"]["events_lost"]
+    details = report.get("canary_placement")
+    timed = details is not None
+    version = 2 if timed else 1
+    if timed:
+        audit = details["etl_accounting"]
+        assert audit["qpc_clock_matched"] and audit["processor_map_matched"] and audit["file_counts_matched"]
+        assert audit["clock_type"] == saved["clock"]["raw_type"] == 1
+        assert details["qpc_frequency"] == audit["perf_frequency"] == saved["clock"]["header_perf_frequency"]
+        for key in ("processors", "log_mode", "events_lost", "buffers_lost", "buffers_written"):
+            assert audit[key] == saved["log_header"][key]
+        assert audit["buffers_written"] == audit["buffers_processed"] > 0
+        assert details["cpu_masks_before"] == details["cpu_masks_after"] == [str(2**audit["processors"] - 1)]
     xml = path.with_suffix(".xml")
     subprocess.run(["tracerpt", str(path), "-of", "XML", "-o", str(xml),
                     "-summary", str(path.with_suffix(".txt")), "-y"], cwd=folder, capture_output=True, check=True, timeout=60)
     receipts = {}
     foreign = 0
-    for event in ET.parse(xml).iterfind(".//{*}Event"):
+    independently_read = []
+    for record, event in enumerate(ET.parse(xml).iterfind(".//{*}Event"), 1):
         system = event.find("{*}System")
         if uuid.UUID(system.find("{*}Provider").get("Guid")) != provider:
             foreign += 1
@@ -48,21 +84,43 @@ def check_file(exe, folder, report):
         assert event_id not in receipts
         execution = system.find("{*}Execution")
         assert int(execution.get("ThreadID")) == report["writer_tid"]
-        assert int(system.findtext("{*}Version")) == 1
+        assert int(system.findtext("{*}Version")) == version
         binary = bytes.fromhex(event.findtext(".//{*}BinaryEventData"))
-        run, ordinal, group, number, version = struct.unpack("<16sIHBB", binary[:24])
-        assert uuid.UUID(bytes_le=run) == session and ordinal == event_id and version == 1
+        run, ordinal, group, number, marker_version = struct.unpack("<16sIHBB", binary[:24])
+        assert uuid.UUID(bytes_le=run) == session and ordinal == event_id and marker_version == version
+        if timed:
+            pid = int(execution.get("ProcessID"))
+            assert pid == details["writer_pid"]
+            born, created, begin = struct.unpack("<QQq", binary[24:])
+            assert born == int(details["process_create_filetime"]) and created == int(details["thread_create_filetime"])
+            lane, slot = divmod(ordinal - 1, 5)
+            write = report["processors"][lane]["writes"][slot]
+            header = write["etl_header"]
+            assert int(write["canary_begin_qpc"]) == begin and header["record_ordinal"] == record
+            assert begin <= int(header["canary_raw_timestamp"]) <= int(write["canary_end_qpc"])
+            assert header["etl_cpu_matched"] and header["etl_time_enclosed"]
+            assert group == 0 and int(execution.get("ProcessorID")) == number
+            independently_read.append(dict(event_id=ordinal, pid=pid, tid=report["writer_tid"], cpu=number,
+                                            canary_raw_timestamp=header["canary_raw_timestamp"],
+                                            marker_sha256=hashlib.sha256(binary).hexdigest()))
         receipts[event_id] = (group, number, int(execution.get("ProcessorID")), len(binary))
     assert report["other_provider_records"] == foreign and report["invalid_canary_records"] == 0
+    if timed:
+        assert audit["records"] == foreign + len(receipts)
+        if trace_event:
+            raw = command(trace_event, path, "--canary", provider).stdout
+            assert json.loads(raw) == independently_read
     return receipts
 
 
-def check_run(exe, folder, report):
-    assert report["schema"] == "kn.etl_canary.v1" and report["status"] == "matched"
+def check_run(exe, folder, report, trace_event=None):
+    timed = report["schema"] == "kn.etl_canary.v2"
+    assert (timed or report["schema"] == "kn.etl_canary.v1") and report["status"] == "matched"
     assert report["stage"] is None and report["win32"] is None
     assert all(report[field] == 0 for field in ("start_win32", "enable_win32", "stop_win32", "unregister_win32"))
     assert report["cleanup_query_win32"] == 4201
-    receipts = check_file(exe, folder, report)
+    receipts = check_file(exe, folder, report, trace_event)
+    previous = 0
     rejected = 0
     consumed = set()
     for i, lane in enumerate(report["processors"]):
@@ -74,7 +132,12 @@ def check_run(exe, folder, report):
             ordinal = i * 5 + j + 1
             assert row["event_id"] == ordinal and row["cpu_before"] == row["cpu_after"] == target
             oversized = report["probe_loss"] and (j == 1 or (i % 2 and j == 2))
-            assert row["payload_bytes"] == 24 + (16384 if oversized else 0)
+            assert row["payload_bytes"] == (48 if timed else 24) + (16384 if oversized else 0)
+            if timed:
+                assert lane["pin_policy"] == "permitted" and row["ordered_bracket"] is True
+                assert 0 < int(row["canary_begin_qpc"]) <= int(row["canary_end_qpc"])
+                assert previous <= int(row["canary_begin_qpc"])
+                previous = int(row["canary_end_qpc"])
             assert row["write_win32"] == (234 if oversized else 0)
             codes[row["write_win32"]] += 1
             if oversized:
@@ -95,10 +158,65 @@ def check_run(exe, folder, report):
     return len(consumed), rejected
 
 
+def inherited_mask(exe, trace_event):
+    # Run in an isolated parent. Its children inherit the one-bit process mask.
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    k.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+    process = k.GetCurrentProcess()
+
+    def allowed():
+        mask, system = ctypes.c_size_t(), ctypes.c_size_t()
+        assert k.GetProcessAffinityMask(process, ctypes.byref(mask), ctypes.byref(system))
+        return mask.value
+
+    original = allowed()
+    if k.GetActiveProcessorGroupCount() != 1 or original.bit_count() < 2:
+        print("Inherited mask controls need two allowed processors in a single group")
+        return
+    bit = original & -original
+    good, denied = bit.bit_length() - 1, original.bit_length() - 1
+    assert k.SetProcessAffinityMask(process, bit) and allowed() == bit
+    with tempfile.TemporaryDirectory(prefix="kn-etw-inherited-") as temp:
+        folder = Path(temp).resolve()
+        for mode in ([], ["--verify-placement"]):
+            for sequence in ((denied, good), (good, denied), (denied,)):
+                targets = [arg for number in sequence for arg in ("--cpu", f"0:{number}")]
+                report = capture(exe, folder, *mode, *targets, expected=1)
+                assert report["status"] == "unavailable" and report["stage"] == "pin_writer"
+                assert report["win32"] == 5 and report["cleanup_query_win32"] == 4201
+                assert report["stop_win32"] == report["unregister_win32"] == 0
+                assert report["initial_loss"] == report["final_loss"]
+                receipts = check_file(exe, folder, report, trace_event)
+                expected = set()
+                for i, (number, lane) in enumerate(zip(sequence, report["processors"], strict=True)):
+                    assert lane["requested_cpu"] == {"group": 0, "number": number}
+                    if number == denied:
+                        assert lane["pin_win32"] == 5 and lane["pin_policy"] == "outside_affinity"
+                        assert lane["write_success"] == lane["rejected_on_cpu"] == lane["unplaced_rejections"] == 0
+                        for write in lane["writes"]:
+                            assert write["write_win32"] is write["cpu_before"] is write["cpu_after"] is None
+                            assert write["deliveries"] == 0 and write["etl_header"] is None
+                            assert write.get("canary_begin_qpc") is write.get("canary_end_qpc") is None
+                    else:
+                        assert lane["pin_win32"] == 0 and lane["write_success"] == 5
+                        expected.update(range(i * 5 + 1, i * 5 + 6))
+                assert set(receipts) == expected and all(cpu == good for _, _, cpu, _ in receipts.values())
+                assert allowed() == bit
+            default = capture(exe, folder, *mode)
+            assert len(default["processors"]) == 1 and default["processors"][0]["requested_cpu"]["number"] == good
+            assert check_run(exe, folder, default, trace_event) == (5, 0)
+    print("Six mixed or denied requests and two default requests preserved inherited CPU limits")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
-    exe = parser.parse_args().exe.resolve(strict=True)
+    parser.add_argument("--trace-event", type=Path, help="TraceEventSwitchTest.exe for independent raw QPC checks")
+    options = parser.parse_args()
+    exe = options.exe.resolve(strict=True)
+    reader = options.trace_event.resolve(strict=True) if options.trace_event else None
     with tempfile.TemporaryDirectory(prefix="kn-etw-canary-") as temp:
         folder = Path(temp).resolve()
         control = capture(exe, folder)
@@ -126,9 +244,29 @@ def main():
                            check=True, timeout=60)
         assert check_run(exe, folder, json.loads(output.read_bytes())) == (5, 0)
 
+        if ctypes.WinDLL("kernel32").GetActiveProcessorGroupCount() == 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                plain = pool.submit(capture, exe, folder, "--verify-placement")
+                gaps = pool.submit(capture, exe, folder, "--verify-placement", "--probe-loss", *targets)
+                placed = [plain.result(), gaps.result()]
+            assert placed[0]["session_id"] != placed[1]["session_id"]
+            verified = [check_run(exe, folder, run, reader) for run in placed]
+            assert verified == runs[:2]
+            if reader:
+                path = folder / placed[0]["etl_name"]
+                assert json.loads(command(reader, path, "--canary", placed[1]["provider_id"]).stdout) == []
+                assert not command(reader, path, "--canary", "invalid", expected=2).stdout
+                assert not command(reader, folder / control["etl_name"], "--canary", control["provider_id"], expected=1).stdout
+            print("Verified v2 marker clocks, identities and closed-file totals:", verified, "TraceEvent:", bool(reader))
+        else:
+            mapped = capture(exe, folder, "--verify-placement", expected=1)
+            assert mapped["stage"] == "processor_mapping" and mapped["status"] == "unavailable"
+            assert not mapped["canary_placement"]["etl_accounting"]["processor_map_matched"]
+
         before = set(folder.iterdir())
         for args in (("--cpu", cpus[0], "--cpu", cpus[0]), ("--cpu", "0:64"), ("--cpu", "0x0:0"),
-                     ("--cpu", "65536:0"), ("--probe-loss", "--probe-loss"), ("--cpu",), ("--other",)):
+                     ("--cpu", "65536:0"), ("--probe-loss", "--probe-loss"), ("--cpu",), ("--other",),
+                     ("--verify-placement", "--verify-placement")):
             command(exe, "--etl-canary", folder, *args, expected=2)
         too_many = [arg for n in range(65) for arg in ("--cpu", f"{n // 64}:{n % 64}")]
         command(exe, "--etl-canary", folder, *too_many, expected=2)
@@ -136,6 +274,10 @@ def main():
         assert missing["status"] == "unavailable" and missing["stage"] == "open_directory" and missing["etl_name"] is None
         assert missing["replay_complete"] is False
         assert all(missing[f] is None for f in ("start_win32", "final_loss", "etl_sha256", "invalid_canary_records"))
+        no_start = capture(exe, folder / "absent", "--verify-placement", "--cpu", cpus[0], expected=1)
+        assert no_start["canary_placement"]["etl_accounting"] is None and no_start["start_win32"] is None
+        assert no_start["processors"][0]["pin_policy"] == "not_checked" and no_start["writer_tid"] is None
+        assert all(row["ordered_bracket"] is None for row in no_start["processors"][0]["writes"])
         for args in (("--mode", "offline", "--etl-canary", folder), ("--etl-canary", folder, "--mode", "observe")):
             result = subprocess.run([exe, *map(str, args)], capture_output=True, timeout=30)
             assert result.returncode and json.loads(result.stdout)["schema"] == "kn.launch_authority.v1"
@@ -160,6 +302,10 @@ def main():
             assert alias.read_bytes() == original.read_bytes() == content
         print("Verified clean, loss-probe and single-CPU runs (delivered, rejected):", runs)
         print("Verified per-write payloads and CPUs, partial affinity failure, argument rejection, restricted launch and aliased outputs")
+
+    subprocess.run([sys.executable, "-I", "-B", "-c",
+                    "import runpy,sys; runpy.run_path(sys.argv[1])['inherited_mask'](sys.argv[2], sys.argv[3] or None)",
+                    str(Path(__file__).resolve()), exe, reader or ""], check=True, timeout=240)
 
 
 if __name__ == "__main__":

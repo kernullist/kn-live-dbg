@@ -6136,6 +6136,21 @@ The run and provider GUIDs, writer identity, marker ordinal and retained
 file digest bind the observations to the canary. Its results have no
 cross-provider coverage. [ETW canary](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
 
+The worker checks every requested CPU against its inherited affinity before
+the first pin. This keeps the first pin from deciding which later requests
+are eligible. Within a group the worker uses
+[`SetThreadAffinityMask`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadaffinitymask).
+It skips denied requests and retains their positions in the report.
+
+[Placement verification](TRACE_IMPORT.md#verify-etw-marker-placement) adds
+process and thread creation times and the starting performance counter to
+each marker. After the worker exits and the private session stops, the reader
+checks the raw ETL timestamp against the two counter readings around that
+write. It compares CPU numbers only with a stable, dense single-group map.
+The controller, buffer callbacks and file header must agree on buffer
+processing and losses. The producer supplies its own creation times. These
+checks establish consistency within one run and leave execution unverified.
+
 A recent TI page can carry the owned controller's loss counters for the
 subscriber generation read with that page. A later generation can still
 have older rows in its ring. The first sequence for the generation marks

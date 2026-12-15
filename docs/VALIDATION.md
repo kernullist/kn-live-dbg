@@ -5198,6 +5198,55 @@ also passed with a new in-process recording. Starting a new rotating ETW
 session returned Win32 error 5 on this host. The rotation inventory reader
 passed its signature and membership checks on three retained files.
 
+## Private ETW marker placement
+
+On 2026-12-15 KST the x64 Release executable (SHA-256 prefix
+`66a978914611`) ran a private in-process provider on group 0, CPUs 0 and 1
+in an AMD VM. [Placement verification](TRACE_IMPORT.md#verify-etw-marker-placement)
+and default v1 each delivered all ten normal markers. Reversing the CPU
+order with the loss probe delivered seven and rejected three with
+`ERROR_MORE_DATA` (234). Both the final controller and the closed file
+counted three lost events. Processed and written buffers agreed for v2.
+
+- [The CLI test](../tools/test-etl-canary.py) used the child process handle
+  to check its creation time. Windows `tracerpt` supplied event order, payload
+  bytes, IDs and CPU. The optional `--trace-event` comparison with
+  [TraceEventSwitchTest](../tools/TraceEventSwitchTest/TraceEventSwitchTest.cs)
+  independently read raw QPC values and hashed each delivered v2 payload.
+  The reader returned no rows for another provider and rejected an invalid
+  GUID and v1 input to the v2 comparison. The separate SHA-256 checked
+  `--etl-profile` read found zero sampled instructions.
+- With only CPU 0 allowed, the previous build at `6b132ea` wrote all five
+  markers on CPU 1 when explicitly requested. The corrected v1 and v2
+  skipped all five in either order and when CPU 1 was requested alone.
+  All six runs returned 1, kept any allowed writes, closed the session
+  (query result 4201) and left the parent's affinity unchanged. Each default
+  run used only CPU 0. An absent group now reports a local denial (5)
+  before pinning. The previous Windows pin attempt returned 87.
+- For the normal, reversed loss and single-CPU v1 controls, the old and new
+  reports agreed after excluding per-run identifiers and the recording
+  digest. A missing directory left v2 placement unmeasured. Closing the
+  output pipe after the first byte returned 3. The sole resulting ETL
+  reopened with the expected three losses.
+- Four pairs of concurrent Release launches delivered 68 markers and
+  rejected 12. A pair of standalone AddressSanitizer (ASan) launches
+  delivered 17 and rejected three. Each launch had a distinct session,
+  provider and recording digest. The ASan build covered the canary,
+  CPU probe and file reader paths. Its controls passed with two Windows
+  interception warnings per process and continuation enabled. The Release
+  link emitted 20 existing C4744 warnings about `KmonHuntIndex`.
+- All 581 console checks passed, including synthetic changes to creation
+  times, QPC bounds, CPU, group count, buffer totals, loss and duplicate
+  deliveries. All 145 public content tests passed. Detached marker rows,
+  arrays and placement records from the paired runs were also rejected
+  by the public content check.
+
+The writer supplied the thread creation time. Its agreement with the
+recording does not independently authenticate the writer. Only a dense
+single group was available for live measurement. Multiple groups were
+tested with synthetic inputs. No kernel session, external provider, hardware
+instruction trace or target code mapping was validated by this check.
+
 ## Owned ETW producer loss by processor
 
 On 2026-11-29 the Release x64 canary (executable SHA-256 prefix
