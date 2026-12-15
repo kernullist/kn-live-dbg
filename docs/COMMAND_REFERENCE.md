@@ -8235,7 +8235,8 @@ discrepancy, 2 an invalid request or withheld output and 3 an output failure.
 [Canary fields and replay example](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
 
 Use [`--verify-placement`](TRACE_IMPORT.md#verify-etw-marker-placement) to check
-the ETL processor and raw timestamp against each write. It selects report v2
+the ETL processor and raw timestamp against each write. Report v2 includes
+the [controller's observations of the writer](TRACE_IMPORT.md#check-the-writer-lifetime)
 and requires a stable, densely numbered group 0. Both versions skip CPUs
 outside the writer's allowed mask and return 1 if any placement fails.
 Keep the recording and report private.

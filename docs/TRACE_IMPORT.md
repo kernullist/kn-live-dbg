@@ -57,6 +57,7 @@ even when some markers have matching headers.
 $canaryDir = (New-Item -ItemType Directory -Force .\canary).FullName
 $run = .\KnLiveDbg.exe --etl-canary $canaryDir --verify-placement | ConvertFrom-Json
 $run | Select-Object status, stage, replay_complete
+$run.canary_placement.writer_lifetime | Select-Object lifetime_matched, writes_enclosed, thread_exit_code
 $run.canary_placement.etl_accounting
 $run.processors.writes.etl_header | Select-Object record_ordinal, etl_cpu_matched, etl_time_enclosed
 ```
@@ -64,12 +65,15 @@ $run.processors.writes.etl_header | Select-Object record_ordinal, etl_cpu_matche
 The 48-byte marker extends the v1 layout with the process and thread creation
 times (Windows FILETIME) and the QPC reading just before `EventWrite`. The
 descriptor and payload both carry version 2. Creation times, counter ticks,
-frequency and group masks are decimal strings in JSON. The writer reports
-both creation times itself. The reader checks them together with the PID,
-TID and marker identity. Keep the ETL, report and extracted rows private.
+frequency and group masks are decimal strings in JSON. The reader checks
+the creation times together with the PID, TID and marker identity. Keep
+the ETL, report and extracted rows private.
 
 In addition to the delivery checks, `matched` requires all of the following.
 
+- The controller and writer agree on the [writer's lifetime](#check-the-writer-lifetime).
+  The controller observes a normal exit and its QPC interval covers every
+  attempted write.
 - Each call ran on the requested CPU at both observations. The QPC intervals
   from `canary_begin_qpc` through `canary_end_qpc` are ordered, including
   rejected writes. A delivered marker's
@@ -93,6 +97,36 @@ required for `etl_header`. Even on success, `execution_observed` stays false.
 This probe measures delivery of the writer's own events. It cannot establish
 which target instructions ran or who wrote to memory.
 [Test results and limits](VALIDATION.md#private-etw-marker-placement)
+
+### Check the writer lifetime
+
+Current v2 reports include `canary_placement.writer_lifetime`. Older v2
+reports lack this field. Their ETL payload alone cannot reconstruct the
+controller's observations. A null object means no observation was attempted.
+
+Before allowing writes, the controller checks the owner PID, thread ID
+and both creation times using its own process handle and a retained handle
+to the worker. The worker reads its own IDs and creation times separately.
+If the first query fails or these observations disagree, no marker is sent.
+The controller checks that the worker has
+[terminated](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-thread)
+before reading the [exit time](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes).
+
+- `lifetime_matched` requires the same generation on both reads, an exit
+  time at or after creation, a zero thread exit code and ordered controller
+  readings. The FILETIME values and QPC readings use separate clocks.
+- `writes_enclosed` compares all attempted writes, including rejections,
+  with `writer_release_qpc` and `writer_exit_observed_qpc`. These are the
+  controller's observations on either side of the work. They bound the
+  calls without giving the exact QPC tick at which the thread exited.
+  This field is null without attempts or both controller readings.
+- `start_query_win32` and `exit_query_win32` preserve failures separately.
+  A missing observation leaves the corresponding check unverified.
+  If all requested CPUs were denied, the thread may have exited normally
+  while the run remains `unavailable`.
+
+The controller and writer share a process. This check cannot authenticate
+an external producer. [Lifetime tests](VALIDATION.md#etw-writer-lifetime-checks)
 
 ## Native loader intervals for image captures
 

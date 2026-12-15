@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <type_traits>
@@ -135,11 +136,68 @@ namespace
         LARGE_INTEGER PerfFreq{};
     };
 
+    // Owned by the controller. Keep a reference to the original thread
+    // object across join, even when Windows has already recycled its ID.
+    struct WriterLifetime
+    {
+        DWORD Owner = 0, Tid = 0;
+        ULONGLONG ProcessCreated = 0, Created = 0, CreatedAtExit = 0, Exited = 0;
+        LONGLONG Release = 0, ExitObserved = 0;
+        std::optional<ULONG> StartQuery, ExitQuery, ExitCode;
+
+        DWORD ObserveStart(HANDLE thread)
+        {
+            const auto state = WaitForSingleObject(thread, 0);
+            if (state != WAIT_TIMEOUT) { return state == WAIT_FAILED ? GetLastError() : ERROR_INVALID_STATE; }
+            FILETIME process{}, created{}, ignored{}, kernel{}, user{};
+            if (!(Owner = GetProcessIdOfThread(thread)) || !(Tid = GetThreadId(thread)) ||
+                !GetProcessTimes(GetCurrentProcess(), &process, &ignored, &kernel, &user) ||
+                !GetThreadTimes(thread, &created, &ignored, &kernel, &user)) { return GetLastError(); }
+            ProcessCreated = FileTicks(process);
+            Created = FileTicks(created);
+            if (Owner != GetCurrentProcessId() || !ProcessCreated || Created < ProcessCreated) { return ERROR_INVALID_DATA; }
+            LARGE_INTEGER qpc{};
+            if (!QueryPerformanceCounter(&qpc) || qpc.QuadPart <= 0) { return ERROR_GEN_FAILURE; }
+            Release = qpc.QuadPart;
+            return ERROR_SUCCESS;
+        }
+
+        DWORD ObserveExit(HANDLE thread)
+        {
+            const auto state = WaitForSingleObject(thread, 0);
+            if (state != WAIT_OBJECT_0) { return state == WAIT_FAILED ? GetLastError() : ERROR_INVALID_STATE; }
+            LARGE_INTEGER qpc{};
+            if (!QueryPerformanceCounter(&qpc) || qpc.QuadPart <= 0) { return ERROR_GEN_FAILURE; }
+            ExitObserved = qpc.QuadPart;
+            FILETIME created{}, exited{}, kernel{}, user{};
+            DWORD code = 0;
+            if (!GetThreadTimes(thread, &created, &exited, &kernel, &user) ||
+                !GetExitCodeThread(thread, &code)) { return GetLastError(); }
+            CreatedAtExit = FileTicks(created);
+            Exited = FileTicks(exited);
+            ExitCode = code;
+            return ERROR_SUCCESS;
+        }
+
+        bool SameWriter(DWORD tid, ULONGLONG process, ULONGLONG thread) const
+        {
+            return StartQuery == 0u && Owner == GetCurrentProcessId() && Tid && Tid == tid &&
+                ProcessCreated && ProcessCreated == process && Created >= ProcessCreated && Created == thread;
+        }
+
+        bool Complete() const
+        {
+            return ExitQuery == 0u && ExitCode == 0u && CreatedAtExit == Created && Exited >= Created &&
+                Release > 0 && ExitObserved >= Release;
+        }
+    };
+
     struct Run
     {
         GUID SessionId{}, ProviderId{};
         bool ProbeLoss = false, Replayed = false, VerifyPlacement = false;
         DWORD WriterTid = 0;
+        WriterLifetime Lifetime;
         ULONGLONG ProcessCreated = 0, ThreadCreated = 0;
         LONGLONG Frequency = 0;
         trace_cpu::Groups Before, After;
@@ -176,6 +234,7 @@ namespace
             ThreadCreated = FileTicks(thread);
             Frequency = frequency.QuadPart;
             if (!ProcessCreated || !ThreadCreated || Frequency <= 0) { Fail(L"writer_identity"); return false; }
+            if (!Lifetime.SameWriter(WriterTid, ProcessCreated, ThreadCreated)) { Fail(L"writer_generation"); return false; }
             const auto error = trace_cpu::Topology(Before);
             if (error) { Fail(L"writer_topology", error); return false; }
             return true;
@@ -383,6 +442,46 @@ namespace
             }
         }
 
+        void StartWriter(REGHANDLE registration)
+        {
+            // The controller takes the live sample before the worker may
+            // identify itself or emit any marker. No polling by thread ID.
+            std::mutex gate;
+            std::unique_lock hold(gate);
+            std::thread writer([&] {
+                try
+                {
+                    if (VerifyPlacement)
+                    {
+                        std::lock_guard ready(gate);
+                        if (Lifetime.StartQuery != 0u) { return; }
+                    }
+                    WriteMarkers(registration);
+                }
+                catch (...) { Fail(L"writer"); }
+            });
+            std::unique_ptr<void, decltype(&CloseHandle)> observed(nullptr, &CloseHandle);
+            if (VerifyPlacement)
+            {
+                HANDLE handle = nullptr;
+                if (!DuplicateHandle(GetCurrentProcess(), writer.native_handle(), GetCurrentProcess(), &handle,
+                    THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) { Lifetime.StartQuery = GetLastError(); }
+                else
+                {
+                    observed.reset(handle);
+                    Lifetime.StartQuery = Lifetime.ObserveStart(handle);
+                }
+                if (*Lifetime.StartQuery) { Fail(L"writer_lifetime_start", Lifetime.StartQuery); }
+            }
+            hold.unlock();
+            writer.join();
+            if (observed)
+            {
+                Lifetime.ExitQuery = Lifetime.ObserveExit(observed.get());
+                if (*Lifetime.ExitQuery) { Fail(L"writer_lifetime_exit", Lifetime.ExitQuery); }
+            }
+        }
+
         void Capture(const std::filesystem::path& dir)
         {
             if (FAILED(CoCreateGuid(&SessionId)) || FAILED(CoCreateGuid(&ProviderId)))
@@ -431,13 +530,7 @@ namespace
             if (!Failure)
             {
                 // Only this short-lived OS thread changes its group affinity.
-                try
-                {
-                    std::thread writer([&] {
-                        try { WriteMarkers(registered); } catch (...) { Fail(L"writer"); }
-                    });
-                    writer.join();
-                }
+                try { StartWriter(registered); }
                 catch (const std::system_error&) { Fail(L"start_writer"); }
             }
             Properties current, final;
@@ -494,7 +587,36 @@ namespace
         return json + L"]";
     }
 
-    std::wstring PlacementJson(const Run& r)
+    std::wstring LifetimeJson(const Run& r, bool& matched)
+    {
+        const auto& life = r.Lifetime;
+        if (!life.StartQuery) { matched = false; return L"null"; }
+        const bool observed = life.StartQuery == 0u && life.ExitQuery == 0u && r.WriterTid && r.ProcessCreated && r.ThreadCreated;
+        const bool same = observed && life.SameWriter(r.WriterTid, r.ProcessCreated, r.ThreadCreated) && life.Complete();
+        bool attempted = false, enclosed = true;
+        for (const auto& lane : r.Lanes)
+        {
+            for (const auto& write : lane.Writes)
+            {
+                if (!write.Code) { continue; }
+                attempted = true;
+                enclosed &= life.Release <= write.Begin && write.Begin <= write.End && write.End <= life.ExitObserved;
+            }
+        }
+        matched &= same && attempted && enclosed;
+        const auto ticks = [](auto value) { return value ? mcpjson::Quote(std::to_wstring(value)) : L"null"; };
+        return L"{\"start_query_win32\":" + Number(life.StartQuery) + L",\"exit_query_win32\":" + Number(life.ExitQuery) +
+            L",\"owner_pid\":" + (life.Owner ? std::to_wstring(life.Owner) : L"null") +
+            L",\"thread_id\":" + (life.Tid ? std::to_wstring(life.Tid) : L"null") +
+            L",\"process_create_filetime\":" + ticks(life.ProcessCreated) + L",\"thread_create_filetime\":" + ticks(life.Created) +
+            L",\"thread_create_filetime_at_exit\":" + ticks(life.CreatedAtExit) +
+            L",\"thread_exit_filetime\":" + ticks(life.Exited) + L",\"thread_exit_code\":" + Number(life.ExitCode) +
+            L",\"writer_release_qpc\":" + ticks(life.Release) + L",\"writer_exit_observed_qpc\":" + ticks(life.ExitObserved) +
+            L",\"lifetime_matched\":" + (observed ? Boolean(same) : L"null") +
+            L",\"writes_enclosed\":" + (attempted && life.Release && life.ExitObserved ? Boolean(enclosed) : L"null") + L"}";
+    }
+
+    std::wstring PlacementJson(const Run& r, const std::wstring& lifetime)
     {
         const auto ticks = [](auto value) { return value ? mcpjson::Quote(std::to_wstring(value)) : L"null"; };
         std::wstring info = L",\"canary_placement\":{\"writer_pid\":" +
@@ -502,7 +624,7 @@ namespace
             L",\"process_create_filetime\":" + ticks(r.ProcessCreated) + L",\"thread_create_filetime\":" + ticks(r.ThreadCreated) +
             L",\"qpc_frequency\":" + ticks(r.Frequency) +
             L",\"cpu_masks_before\":" + MasksJson(r.Before) + L",\"cpu_masks_after\":" + MasksJson(r.After) +
-            L",\"execution_observed\":false,\"etl_accounting\":";
+            L",\"writer_lifetime\":" + lifetime + L",\"execution_observed\":false,\"etl_accounting\":";
         if (!r.Header || !r.Replayed) { return info + L"null}"; }
         const auto& h = *r.Header;
         return info + L"{\"clock_type\":" + std::to_wstring(h.ReservedFlags) +
@@ -522,8 +644,10 @@ namespace
         unsigned totalRejected = 0;
         const bool available = !r.Failure && r.Replayed && r.Initial && r.Final && !r.Lanes.empty();
         matched = available && !r.Invalid;
+        std::wstring lifetime;
         if (r.VerifyPlacement)
         {
+            lifetime = LifetimeJson(r, matched);
             matched &= r.WriterTid && r.ProcessCreated && r.ThreadCreated && r.ClockMatches() && r.CpuMapMatches() &&
                 r.FileMatches();
         }
@@ -606,7 +730,7 @@ namespace
             L",\"etl_bytes\":" + (r.Digest.empty() ? L"null" : std::to_wstring(r.FileBytes)) +
             L",\"replay_complete\":" + (r.Replayed ? L"true" : L"false") +
             L",\"writer_tid\":" + (r.WriterTid ? std::to_wstring(r.WriterTid) : L"null") +
-            (r.VerifyPlacement ? PlacementJson(r) : L"") +
+            (r.VerifyPlacement ? PlacementJson(r, lifetime) : L"") +
             L",\"initial_loss\":" + LossJson(r.Initial) + L",\"final_loss\":" + LossJson(r.Final) +
             L",\"start_win32\":" + Number(r.Start) + L",\"enable_win32\":" + Number(r.Enable) +
             L",\"stop_win32\":" + Number(r.Stop) + L",\"cleanup_query_win32\":" + Number(r.Cleanup) +
@@ -626,6 +750,15 @@ namespace
         r.ProcessCreated = 100;
         r.ThreadCreated = 200;
         r.WriterTid = GetCurrentThreadId();
+        auto& life = r.Lifetime;
+        life.Owner = GetCurrentProcessId();
+        life.Tid = r.WriterTid;
+        life.ProcessCreated = r.ProcessCreated;
+        life.Created = life.CreatedAtExit = r.ThreadCreated;
+        life.Exited = 300;
+        life.StartQuery = life.ExitQuery = life.ExitCode = 0;
+        life.Release = 100;
+        life.ExitObserved = 510;
         r.Before = r.After = {3};
         r.Initial.emplace(EVENT_TRACE_PROPERTIES{});
         r.Final = r.Initial;
@@ -675,6 +808,14 @@ namespace
             field = previous;
             return rejected;
         };
+        // Even perfectly consistent ETL markers cannot certify the wrong
+        // object, an unobserved termination or a write outside the gate.
+        if (!refuses(life.Owner, life.Owner + 1) || !refuses(life.Tid, life.Tid + 1) ||
+            !refuses(life.ProcessCreated, 101) || !refuses(life.Created, 201) ||
+            !refuses(life.CreatedAtExit, 201) || !refuses(life.Exited, 199) ||
+            !refuses(life.StartQuery, std::nullopt) || !refuses(life.ExitQuery, ERROR_INVALID_HANDLE) ||
+            !refuses(life.ExitCode, std::nullopt) || !refuses(life.ExitCode, 1u) ||
+            !refuses(life.Release, 101) || !refuses(life.ExitObserved, 509)) { return false; }
         if (!refuses(last.Recorded, last.Begin - 1) || !refuses(last.Recorded, last.End + 1) ||
             !refuses(last.HeaderCpu, 0) || !refuses(last.Begin, lane.Writes[3].End - 1) ||
             !refuses(h.ReservedFlags, 2) || !refuses(h.PerfFreq.QuadPart, 999) ||

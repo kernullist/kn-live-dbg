@@ -21,7 +21,32 @@ def command(exe, *args, expected=0):
     return result
 
 
+def counter():
+    tick = ctypes.c_longlong()
+    assert ctypes.WinDLL("kernel32").QueryPerformanceCounter(ctypes.byref(tick))
+    return tick.value
+
+
+def check_lifetime(data):
+    placement = data["canary_placement"]
+    life = placement["writer_lifetime"]
+    assert life["start_query_win32"] == life["exit_query_win32"] == 0
+    assert life["owner_pid"] == placement["writer_pid"] and life["thread_id"] == data["writer_tid"]
+    assert life["process_create_filetime"] == placement["process_create_filetime"]
+    assert life["thread_create_filetime"] == placement["thread_create_filetime"] == life["thread_create_filetime_at_exit"]
+    assert 0 < int(life["process_create_filetime"]) <= int(life["thread_create_filetime"]) <= int(life["thread_exit_filetime"])
+    assert life["thread_exit_code"] == 0 and life["lifetime_matched"] is True
+    low, high = int(life["writer_release_qpc"]), int(life["writer_exit_observed_qpc"])
+    assert 0 < low <= high
+    writes = [w for lane in data["processors"] for w in lane["writes"] if w["write_win32"] is not None]
+    assert life["writes_enclosed"] is (True if writes else None)
+    for write in writes:
+        assert low <= int(write["canary_begin_qpc"]) <= int(write["canary_end_qpc"]) <= high
+    return life
+
+
 def capture(exe, folder, *args, expected=0):
+    before = counter()
     with subprocess.Popen([exe, "--etl-canary", folder, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             out, err = proc.communicate(timeout=60)
@@ -29,6 +54,7 @@ def capture(exe, folder, *args, expected=0):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
+        after = counter()
         assert proc.returncode == expected and not err, (args, proc.returncode, err[:100])
         data = json.loads(out)
         if "--verify-placement" in args:
@@ -40,7 +66,11 @@ def capture(exe, folder, *args, expected=0):
                 api = ctypes.WinDLL("kernel32", use_last_error=True)
                 assert api.GetProcessTimes(ctypes.c_void_p(int(proc._handle)), *[ctypes.byref(times, n * 8) for n in range(4)])
                 assert placement["writer_pid"] == proc.pid and int(placement["process_create_filetime"]) == times[0]
-                assert int(placement["thread_create_filetime"]) > 0
+                life = check_lifetime(data)
+                assert int(life["thread_exit_filetime"]) <= times[1]
+                assert before <= int(life["writer_release_qpc"]) <= int(life["writer_exit_observed_qpc"]) <= after
+            else:
+                assert placement["writer_lifetime"] is None
         else:
             assert data["schema"] == "kn.etl_canary.v1" and "canary_placement" not in data
         return data
@@ -61,6 +91,7 @@ def check_file(exe, folder, report, trace_event=None):
     timed = details is not None
     version = 2 if timed else 1
     if timed:
+        check_lifetime(report)
         audit = details["etl_accounting"]
         assert audit["qpc_clock_matched"] and audit["processor_map_matched"] and audit["file_counts_matched"]
         assert audit["clock_type"] == saved["clock"]["raw_type"] == 1
@@ -258,6 +289,7 @@ def main():
                 assert not command(reader, path, "--canary", "invalid", expected=2).stdout
                 assert not command(reader, folder / control["etl_name"], "--canary", control["provider_id"], expected=1).stdout
             print("Verified v2 marker clocks, identities and closed-file totals:", verified, "TraceEvent:", bool(reader))
+            print("Verified controller thread receipts and write bounds inside the child process lifetime")
         else:
             mapped = capture(exe, folder, "--verify-placement", expected=1)
             assert mapped["stage"] == "processor_mapping" and mapped["status"] == "unavailable"

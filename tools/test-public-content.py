@@ -2562,6 +2562,12 @@ class PublicContentTests(unittest.TestCase):
     def test_etw_canary_receipts(self):
         for fragment in (dict(schema="kn.etl_canary.v1"), dict(schema="kn.etl_canary.v2"),
                          dict(canary_placement={}), dict(canary_begin_qpc="21", canary_end_qpc="29"),
+                         dict(writer_lifetime={}), dict(writer_release_qpc="10"),
+                         dict(writer_exit_observed_qpc="45"), dict(thread_create_filetime_at_exit="110"),
+                         dict(thread_exit_filetime="120", thread_exit_code=0, lifetime_matched=True),
+                         dict(thread_exit_filetime="120"),
+                         dict(start_query_win32=0, exit_query_win32=0, owner_pid=4, thread_id=9),
+                         dict(owner_pid=4, thread_id=9, process_create_filetime="100", thread_create_filetime="110"),
                          dict(canary_raw_timestamp="25", etl_cpu_matched=True, etl_time_enclosed=True),
                          dict(process_create_filetime="100", thread_create_filetime="110", writer_pid=1),
                          dict(qpc_clock_matched=True, processor_map_matched=True, file_counts_matched=True),
@@ -2573,6 +2579,7 @@ class PublicContentTests(unittest.TestCase):
                 data = ("row\n" + json.dumps({"nested": [fragment]})[:-2]).encode(encoding)
                 self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("renamed.txt", data)})
         self.assertFalse(AUDIT.inspect("example.json", b'{"cpu_before":1,"processor_index":0}'))
+        self.assertFalse(AUDIT.inspect("example.json", b'{"owner_pid":4,"thread_id":9}'))
 
     def test_capture_clock_witness(self):
         schema = "kn.capture_clock_witness.v1"

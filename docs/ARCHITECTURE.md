@@ -6148,8 +6148,17 @@ each marker. After the worker exits and the private session stops, the reader
 checks the raw ETL timestamp against the two counter readings around that
 write. It compares CPU numbers only with a stable, dense single-group map.
 The controller, buffer callbacks and file header must agree on buffer
-processing and losses. The producer supplies its own creation times. These
-checks establish consistency within one run and leave execution unverified.
+processing and losses.
+
+The [writer lifetime check](TRACE_IMPORT.md#check-the-writer-lifetime)
+uses a second handle to the same thread object. The controller holds a
+mutex across thread creation and its first query. The worker can issue
+markers only after the controller releases the mutex and both observations
+agree on the process and thread. The controller joins the worker before
+checking termination through its retained handle. It never reopens a thread
+by numeric ID. A failed exit query preserves delivery results and prevents
+an overall match. This comparison takes place within one process and
+leaves target execution unverified.
 
 A recent TI page can carry the owned controller's loss counters for the
 subscriber generation read with that page. A later generation can still

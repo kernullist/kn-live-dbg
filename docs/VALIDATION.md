@@ -5198,6 +5198,50 @@ also passed with a new in-process recording. Starting a new rotating ETW
 session returned Win32 error 5 on this host. The rotation inventory reader
 passed its signature and membership checks on three retained files.
 
+## ETW writer lifetime checks
+
+On 2026-12-15 KST, [the v2 placement test](TRACE_IMPORT.md#check-the-writer-lifetime)
+ran on the two logical CPUs of an AMD VM. The x64 Release executable
+(SHA-256 prefix `64100ea2fe5d`) matched ten normal deliveries and seven
+deliveries with three rejected writes. The [CLI test](../tools/test-etl-canary.py)
+checked the controller's readings against the child's process times from
+the parent's handle and QPC readings around the launch and exit. The v2
+run at `58affa9` lacked the new lifetime record.
+
+- The writer and controller agreed on both creation times and IDs. The
+  same thread creation time was present after termination. Each call fell
+  within the controller interval. Denying all requested CPUs left
+  `writes_enclosed` null and the run unavailable. The v1 normal, loss and
+  single-CPU reports agreed with the previous build after excluding
+  per-run IDs and the digest. The closed output pipe returned 3 and the
+  ETL remained readable with three losses.
+- A separate local build varied the return values of thread queries while
+  retaining actual private ETW sessions. In two passes, with and without a
+  loss probe, handle duplication failure, live query denial and a changed
+  writer birth time prevented all writes. Exit query denial retained the
+  deliveries with an unavailable result. A different creation time at
+  exit, missing exit time and nonzero exit code each yielded a discrepancy.
+  The controller rejected exit inspection while a worker was still blocked
+  and start inspection after that worker had exited.
+- All 18 sessions in that process closed (query 4201). Four controls
+  matched, 14 failed as intended and TraceEvent independently read 105
+  markers. In a separate comparison of v1 and v2 at both revisions,
+  process handle counts rose by three on the first run in each of four
+  fresh processes and stayed constant over the next 11 runs. The source
+  of the initial increase was not isolated.
+- Four paired Release launches delivered 68 and rejected 12. One pair in a
+  standalone AddressSanitizer build delivered 17 and rejected three.
+  Each ASan process reported two Windows interception warnings with
+  continuation enabled. The Release link retained 20 C4744 warnings
+  from `KmonHuntIndex`.
+- All 581 console checks and 145 public content tests passed. The public
+  scanner also rejected detached lifetime objects, exit times and owner
+  records from the concurrent runs.
+
+The observations are independent of the marker payload but share a
+process and OS. This test does not establish external collector identity,
+actual thread ID reuse, a sampled instruction or a memory write.
+
 ## Private ETW marker placement
 
 On 2026-12-15 KST the x64 Release executable (SHA-256 prefix
