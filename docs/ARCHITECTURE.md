@@ -5627,6 +5627,36 @@ against the whole file's clock, continuity and loss evidence. A TID filter
 selects the page while replay still examines all switches.
 [Interval evidence and limits](TRACE_IMPORT.md#reconstruct-scheduler-intervals)
 
+## Isolated Intel PT replay
+
+The [optional reader](../tools/intel-pt/Main.cpp) binds the approved
+manifest to the raw stream before starting a decoder. It uses
+`ParseExecutionTrace` for the embedded context and [checks the interval](../tools/intel-pt/Segment.h)
+against the capture clock, epoch, loss and code versions. It holds the
+inputs and its own executable open through report generation.
+
+[RunParserWorker](../user/ParserWorkerProcess.cpp) starts the pinned
+program in a separate AppContainer for each decoding pass. Each child
+receives a read-only handle to the stream, verifies the stream digest
+and reads a bounded binary frame with the selected code and context on
+standard input. Neither child receives a code file path or the other
+decoder's output. The controller rejects a failed sandbox, timeout or
+invalid reply. There is no fallback to the controller for raw decoding.
+
+The [libipt pass](../tools/intel-pt/Flow.cpp) checks the packet sequence
+from byte zero through STOP and decodes instructions with a callback
+limited to the retained bytes and expected address space. For a candidate
+path, the [second pass](../tools/intel-pt/CrossCheck.cpp) reads the packet
+bytes separately. It follows direct branch targets using the repository's
+Zydis decoder and consumes conditional outcomes in stream order. Reaching
+the disable IP while decisions remain does not end the walk.
+
+The parent checks both frames against the selected bytes, allowed lengths,
+fall-through addresses, packet and decision counts. It requires byte-for-byte
+agreement before it publishes any steps. The limits are 8,192 packets,
+4,096 instructions and 15 seconds per child. [Input and trust limits](TRACE_IMPORT.md#single-segment-intel-pt-input)
+apply even when both decoders agree.
+
 ## Imported execution samples
 
 `--offline !kmon trace` imports the versioned normalized format described in

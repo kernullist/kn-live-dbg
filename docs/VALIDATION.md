@@ -17285,6 +17285,51 @@ writer. Production game-engine allocation and GC protocols, virtual bases,
 independent lifetime evidence and live driver-backed collection remain open.
 [Registry contract and field meanings](KMON_DETECTION_VERIFICATION.md#game-object-lifetime)
 
+## Offline Intel PT segments
+
+On 2026-12-15 KST the [optional reader](COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)
+built with MSVC 19.44 x64, Windows SDK 10.0.26100.0 and CMake 3.31.6.
+The [build](../tools/build-intel-pt.ps1) used the pinned Intel libipt
+2.2.1 source and the repository's Zydis 4.1.0. These tests used
+constructed packet streams for known amd64 instructions. No recording
+came from a live PT session.
+
+All 13 [CLI tests](../tools/test-intel-pt.py) passed with the two
+AppContainer workers. The original conditional jump produced offsets
+0, 4, 5 when taken and 0, 2, 3, 4, 5 on fall-through. All 126 possible
+short TNT patterns with one through six decisions matched the predicted
+offsets and branch directions. The controls also covered long TNT,
+compressed final IPs, direct jumps, non-root paging and repeated IPs.
+The Intel packet dumper separately read the 11 packets of the 66-byte
+taken case. It shares libipt with the first pass. The other worker reads
+the packets independently.
+
+A loop exposed a premature stop in the second decoder. All six cases
+that revisited the terminal IP failed until the walk consumed the
+remaining decisions. A reserved MODE bit accepted by the first reader
+still produced a disagreement and an empty path. Loss, a changed clock,
+CPU migration, a new address-space epoch or an overlapping version
+also withheld the path. The reader accepted 4,096 instructions and
+8,192 packets at their respective boundaries. One more yielded a partial
+report in each case. Replaying a digest preserved partial status.
+
+The [native checks](../tools/intel-pt/Checks.cpp) passed 360 assertions
+in both Release and a separate MSVC AddressSanitizer build of the
+decoders and protocol checks. They included every proper nonempty
+prefix of the 66-byte stream, short or extended replies, changed code
+bytes, bad sizes and unknown classes. Two Windows interception warnings
+limit the ASan result. The sandboxed CLI tests used Release.
+
+The existing normalized importer passed 93 controls and the V8 profile
+suite in Release and ASan. Four interception warnings appeared in that
+ASan run. The public content suite passed 143 tests. Before adding the
+PT rules, 73 filename, byte pattern and report fragment controls failed.
+
+The result checks internal agreement within the [supported segment](TRACE_IMPORT.md#single-segment-intel-pt-input).
+No test authenticated the producer, verified the original runtime bytes,
+measured hardware loss or established an actual write. Real PT capture,
+other flow types and live VMI validation remain open.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:

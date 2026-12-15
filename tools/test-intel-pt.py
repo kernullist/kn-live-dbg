@@ -1,0 +1,330 @@
+"""Raw Intel PT controls built independently of either native decoder."""
+import argparse
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode(note):
+    return json.dumps(note, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def tsc(tick):
+    return b"\x19" + tick.to_bytes(7, "little")
+
+
+def fup(offset):
+    return b"\xdd" + struct.pack("<Q", 0x100000 + offset)
+
+
+def stream(tnt=b"\x06", end=6):
+    return (b"\x02\x82"*8 + b"\x02\x43" + (0x100).to_bytes(6, "little") + tsc(77) +
+            b"\x99\x01" + fup(0) + b"\x02\x23" + tnt + tsc(99) + fup(end) + b"\x01\x02\x83")
+
+
+def segment(raw, code=b"\x75\x02" + b"\x90"*5, end=6):
+    source = dict(id="owned", producer="controlled", kind="saved_context", target_id="target",
+                  boot_id="boot", vm_id="vm", vtl="0", architecture="amd64", clock_domain="intel_pt_tsc",
+                  ticks_per_second="3000000000", first_tick="1", last_tick="120", records_lost="0")
+    space = dict(id="p", domain="user", pid="11", process_create_time="13", root_identity="4096", epoch="1",
+                 paging_levels="4")
+    version = dict(id="v1", space="p", base=str(0x100000), bytes_hex=code.hex(), sha256=sha(code),
+                   first_tick="77", last_tick="99")
+    sample = dict(sequence="1", tick="77", cpu="0", space="p", tid="21", thread_create_time="31",
+                  ip=str(0x100000), code_version="v1")
+    context = dict(schema="kn.execution_trace.v1", source=source, address_spaces=[space], code_versions=[version],
+                   samples=[sample, dict(sample, sequence="2", tick="99", ip=str(0x100000 + end))], loss_intervals=[])
+    return dict(schema="kn.intel_pt_segment.v1", pt_stream_sha256=sha(raw), pt_vm_mode="root",
+                pt_cpu=dict(vendor="GenuineIntel", family="6", model="94", stepping="3"), context=context)
+
+
+class Replay(unittest.TestCase):
+    def setUp(self):
+        owned = tempfile.TemporaryDirectory(prefix="PT replay ")
+        self.addCleanup(owned.cleanup)
+        self.directory = Path(owned.name)
+        self.trace = self.directory / "raw recording.knpt"
+        self.meta = self.directory / "timing.knptmeta"
+
+    def execute(self, args, rc, **more):
+        p = subprocess.run([EXE, *args], cwd=self.directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=45, **more)
+        self.assertEqual(p.returncode, rc, (p.returncode, p.stderr[:200], p.stdout[:300]))
+        if rc == 2:
+            self.assertFalse(p.stdout)
+            self.assertNotIn(str(self.directory).encode(), p.stderr)
+        else:
+            self.assertFalse(p.stderr)
+        return p.stdout
+
+    def args(self, raw, note):
+        doc = note if isinstance(note, bytes) else encode(note)
+        self.trace.write_bytes(raw)
+        self.meta.write_bytes(doc)
+        return ["--segment", self.meta, "--sha256", sha(doc), "--pt", self.trace]
+
+    def replay(self, raw, note, gap=None, *, repeat=False):
+        args = self.args(raw, note)
+        rc = int(gap is not None)
+        data = self.execute(args, rc)
+        receipt = json.loads(data)
+        self.assertEqual(receipt["schema"], "kn.intel_pt_replay.v1")
+        self.assertIsNone(receipt["matched"])
+        self.assertTrue(data.endswith(b"}\n"))
+        body = data.partition(b',"report":')[2][:-2]
+        self.assertEqual(sha(body), receipt["report_sha256"])
+        report = receipt["report"]
+        self.assertEqual(report, json.loads(body))
+        self.assertEqual(report["schema"], "kn.intel_pt_flow.v1")
+        self.assertEqual(report["pt_stream_sha256"], sha(raw))
+        self.assertEqual(report["segment_sha256"], args[3])
+        self.assertEqual(report["pt_decoder_sha256"], EXE_PIN)
+        self.assertEqual(report["pt_stream_bytes"], str(len(raw)))
+        self.assertEqual(report["verified_level"], "unqualified")
+        self.assertEqual(report["pt_reported_level"], "X3" if not gap else "unqualified")
+        for flag in ("runtime_mapping_verified", "execution_observed", "collector_authenticated",
+                     "control_flow_observed", "write_observed", "actor_attributed", "live_backend_opened",
+                     "continuous_execution"):
+            self.assertIs(report[flag], False, flag)
+        self.assertEqual(report["sideband"]["schema"], "kn.execution_trace_query.v1")
+        self.assertFalse(report["sideband"]["raw_decoder_used"])
+        self.assertEqual(report["sideband"]["file_sha256"], sha(encode(note["context"])))
+        self.assertNotIn("bytes_hex", str(report))
+        self.assertEqual(report["gap"], gap)
+        if gap:
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual(report["pt_steps"], [])
+        else:
+            self.assertEqual(report["status"], "decoded")
+            self.assertEqual(report["pt_checked_bytes"], str(len(raw)))
+            self.assertTrue(report["decoder_isolated"] and report["raw_decoder_used"])
+            self.assertEqual(report["pt_cross_check"], "matched")
+            self.assertTrue(all(s["qualified_reported_level"] == "X1" for s in report["sideband"]["samples"]))
+        if repeat:
+            again = self.execute([*args, "--check-report", sha(body)], rc)
+            self.assertEqual(json.loads(again), dict(receipt, matched=True))
+            mismatch = self.execute([*args, "--check-report", "0"*64], 1)
+            self.assertEqual(json.loads(mismatch), dict(receipt, matched=False))
+        self.assertEqual(self.trace.read_bytes(), raw)
+        self.assertEqual(sha(self.meta.read_bytes()), args[3])
+        return report
+
+    def test_capabilities_and_private_worker_modes(self):
+        self.assertIn(b"--check-report", self.execute(["--help"], 0))
+        cap = json.loads(self.execute(["--capabilities"], 0))
+        self.assertEqual(cap["saved_segment"], "compiled")
+        self.assertEqual(cap["max_stream_bytes"], 65536)
+        self.assertEqual(cap["host_pt"], "not_probed")
+        self.assertEqual(cap["live_collection"], "unsupported")
+        self.assertEqual(cap["vmi"], "unsupported")
+        for mode in ("--pt-worker", "--pt-check"):
+            self.execute([mode, "0"*64, "1"], 2, stdin=subprocess.DEVNULL)
+
+    def test_conditional_branches_and_nested_context(self):
+        for bit, offsets, direction in [(6, [0, 4, 5], "taken"), (4, [0, 2, 3, 4, 5], "not_taken")]:
+            raw = stream(bytes([bit]))
+            note = segment(raw)
+            note["context"]["source"]["producer"] = "controlled 시험"
+            report = self.replay(raw, note, repeat=True)
+            self.assertEqual(report["pt_checked_packets"], "11")
+            self.assertEqual(report["sideband"]["source"]["producer"], "controlled 시험")
+            expected = [dict(ip=str(0x100000 + i), pt_code_offset=str(i), size="2" if not i else "1",
+                             kind=direction if not i else "other", pt_decision="0" if not i else None)
+                        for i in offsets]
+            self.assertEqual(report["pt_steps"], expected)
+
+    def test_end_ip_revisited_before_the_last_decision(self):
+        # The asynchronous stop points back to an earlier IP. All preceding
+        # TNT outcomes must be consumed before this visit can end the walk.
+        for end in (0, 1):
+            for count in range(1, 4):
+                with self.subTest(end=end, count=count):
+                    raw = stream(bytes([((1 << (count+1))-1) << 1]), end)
+                    code = b"\x90"*end + b"\x75\xfe\x90"
+                    report = self.replay(raw, segment(raw, code, end))
+                    self.assertEqual([int(s["pt_code_offset"]) for s in report["pt_steps"]],
+                                     list(range(end)) + [end]*count)
+
+    def test_real_tnt_widths_loop_direct_branch_and_compressed_end(self):
+        # A backwards conditional branch executes twice. The second decision exits the loop.
+        for tnt in (b"\x0c", b"\x06\x04", b"\x02\xa3\x06"+bytes(5)):
+            raw = stream(tnt, 3)
+            report = self.replay(raw, segment(raw, b"\x75\xfe\x90\x90", 3))
+            self.assertEqual([(s["pt_code_offset"], s["kind"], s["pt_decision"]) for s in report["pt_steps"]],
+                             [("0", "taken", "0"), ("0", "not_taken", "1"), ("2", "other", None)])
+        raw = stream(b"")
+        raw = raw[:-12] + b"\x3d\x06\x00" + raw[-3:]
+        report = self.replay(raw, segment(raw, b"\xeb\x02" + b"\x90"*5))
+        self.assertEqual([(s["pt_code_offset"], s["kind"]) for s in report["pt_steps"]],
+                         [("0", "jump"), ("4", "other"), ("5", "other")])
+
+    def test_every_short_tnt_decision_sequence(self):
+        for count in range(1, 7):
+            # A forward JNE conditionally skips one NOP at each site.
+            code = b"\x75\x01\x90"*count + b"\x90\x90"
+            end = len(code)-1
+            for mask in range(1 << count):
+                with self.subTest(count=count, mask=mask):
+                    bits = f"{mask:0{count}b}"
+                    raw = stream(bytes([((1 << count) | mask) << 1]), end)
+                    report = self.replay(raw, segment(raw, code, end))
+                    expected = []
+                    for i, bit in enumerate(bits):
+                        expected.append((3*i, "taken" if bit == "1" else "not_taken", str(i)))
+                        if bit == "0":
+                            expected.append((3*i+2, "other", None))
+                    expected.append((end-1, "other", None))
+                    self.assertEqual([(int(row["pt_code_offset"]), row["kind"], row["pt_decision"])
+                                      for row in report["pt_steps"]], expected)
+
+    def test_root_mode_and_padding(self):
+        raw = stream()
+        guest = raw[:18] + b"\x01" + raw[19:45] + b"\0\0" + raw[45:]
+        note = segment(guest)
+        note["pt_vm_mode"] = "non_root"
+        self.assertEqual(self.replay(guest, note)["pt_checked_packets"], "13")
+        self.replay(raw, segment(raw), repeat=True)
+
+    def test_unavailable_identity_clock_and_losses(self):
+        raw = stream()
+        for key, value, reason in [
+            ("cpu", "1", "cpu_migration_or_unknown"), ("cpu", None, "cpu_migration_or_unknown"),
+            ("tid", "22", "lifetime_unresolved"), ("thread_create_time", "33", "lifetime_unresolved"),
+            ("tick", "77", "clock_unresolved"), ("code_version", None, "code_version_unresolved")]:
+            with self.subTest(key=key, value=value):
+                note = segment(raw)
+                note["context"]["samples"][1][key] = value
+                self.assertFalse(self.replay(raw, note, reason)["decoder_isolated"])
+        for key, value, reason in [
+            ("vtl", None, "unsupported_vtl"), ("vtl", "1", "unsupported_vtl"),
+            ("clock_domain", "qpc", "clock_unresolved"), ("records_lost", "1", "trace_loss"),
+            ("records_lost", None, "trace_loss")]:
+            note = segment(raw)
+            note["context"]["source"][key] = value
+            self.assertFalse(self.replay(raw, note, reason)["raw_decoder_used"])
+        note = segment(raw)
+        note["context"]["loss_intervals"].append(dict(first_tick="99", last_tick="110", reason="gap"))
+        self.replay(raw, note, "trace_loss", repeat=True)
+        note["context"]["loss_intervals"][0]["first_tick"] = "100"
+        self.replay(raw, note)
+
+    def test_code_versions_remap_and_reuse(self):
+        raw = stream()
+        note = segment(raw)
+        context = note["context"]
+        version = context["code_versions"][0]
+        context["code_versions"].append(dict(version, id="v2", first_tick="99", last_tick="110"))
+        self.replay(raw, note, "code_version_unresolved")
+        context["code_versions"][1]["first_tick"] = "100"
+        self.replay(raw, note)
+        context["samples"][1]["code_version"] = "v2"
+        self.replay(raw, note, "code_version_unresolved")
+        note = segment(raw)
+        note["context"]["code_versions"][0]["last_tick"] = "98"
+        self.replay(raw, note, "code_version_unresolved")
+        note = segment(raw)
+        note["context"]["address_spaces"].append(dict(note["context"]["address_spaces"][0], id="new", epoch="2"))
+        note["context"]["samples"][1]["space"] = "new"
+        self.replay(raw, note, "address_space_unresolved")
+        # Re-hashing the bytes cannot authorize a branch outside the available version.
+        self.replay(raw, segment(raw, b"\x75\x09" + b"\x90"*5), "code_version_unresolved")
+
+    def test_cpu_and_packet_identity(self):
+        raw = stream()
+        for field, value in (("vendor", "AuthenticAMD"), ("model", "255")):
+            note = segment(raw)
+            note["pt_cpu"][field] = value
+            report = self.replay(raw, note, "unsupported_cpu")
+            self.assertFalse(report["raw_decoder_used"])
+        note = segment(raw)
+        note["pt_vm_mode"] = "non_root"
+        self.replay(raw, note, "address_space_unresolved")
+        note = segment(raw)
+        note["context"]["address_spaces"][0]["root_identity"] = "8192"
+        self.replay(raw, note, "address_space_unresolved")
+        for i, value, gap in [(25, 76, "clock_unresolved"), (47, 100, "clock_unresolved"),
+                              (33, 2, "mode_unresolved"), (35, 1, "boundary_mismatch"),
+                              (55, 5, "boundary_mismatch")]:
+            with self.subTest(offset=i):
+                changed = raw[:i] + bytes([value]) + raw[i+1:]
+                self.replay(changed, segment(changed), gap)
+
+    def test_decoder_disagreement_discards_every_step(self):
+        raw = stream()
+        # libipt ignores a reserved MODE bit. The separate packet reader rejects it.
+        changed = raw[:33] + b"\x09" + raw[34:]
+        report = self.replay(changed, segment(changed), "independent_decode_disagreement", repeat=True)
+        self.assertEqual(report["pt_cross_check"], "disagreed")
+
+    def test_no_resync_overflow_extra_or_truncated_packets(self):
+        raw = stream()
+        for bad, reason in [(raw+raw, "trace_discontinuity"), (raw+b"\0", "trace_discontinuity"),
+                            (raw[:-1], "invalid_packet"), (raw[:-2], "trace_discontinuity"),
+                            (raw[:45]+b"\x02\xf3"+raw[45:], "trace_overflow"),
+                            (raw[:16]+raw[24:], "address_space_unresolved"),
+                            (raw[:32]+raw[34:], "mode_unresolved"),
+                            (b"\0"+raw, "missing_sync"), (stream(b""), "decode_failed")]:
+            with self.subTest(reason=reason, size=len(bad)):
+                report = self.replay(bad, segment(bad), reason)
+                self.assertTrue(report["decoder_isolated"])
+                self.assertEqual(report["pt_cross_check"], "not_run")
+
+    def test_budget_and_final_packet_boundary(self):
+        raw = stream(b"")
+        self.replay(raw, segment(raw, b"\xeb\xfe" + b"\x90"*5), "decoder_limit")
+        for count in (4095, 4096, 4097):
+            decisions = "1"*(count-1) + "0"
+            tnt = b"".join(b"\x02\xa3" + int("1" + decisions[i:i+47], 2).to_bytes(6, "little")
+                           for i in range(0, count, 47))
+            loop = stream(tnt, 3)
+            gap = None if count == 4095 else "decoder_limit"
+            report = self.replay(loop, segment(loop, b"\x75\xfe\x90\x90", 3), gap)
+            if gap is None:
+                self.assertEqual(len(report["pt_steps"]), 4096)
+        raw = stream(b"\0"*(8192 - 11)+b"\x06")
+        self.assertEqual(self.replay(raw, segment(raw))["pt_checked_packets"], "8192")
+        raw = stream(b"\0"*(8193 - 11)+b"\x06")
+        self.replay(raw, segment(raw), "decoder_limit")
+
+    def test_pin_format_and_delivery(self):
+        raw = stream()
+        note = segment(raw)
+        args = self.args(raw, note)
+        self.trace.write_bytes(stream(b"\x04"))
+        self.execute(args, 2)
+        self.trace.write_bytes(raw)
+        self.execute([*args, "--check-report", "bad"], 2)
+        self.execute([*args, "--pt", self.trace], 2)
+        self.execute([*args[:3], "f"*64, *args[4:]], 2)
+        with self.meta.open("ab") as writable:
+            p = subprocess.run([EXE, *args], stdout=writable, stderr=subprocess.PIPE, timeout=30)
+            self.assertEqual(p.returncode, 2)
+        self.assertEqual(self.meta.read_bytes(), encode(note))
+        with self.trace.open("ab"):
+            self.execute(args, 2)
+        note["context"]["code_versions"][0]["bytes_hex"] = "00"
+        self.execute(self.args(raw, note), 2)
+        self.execute(self.args(bytes(65537), segment(bytes(65537))), 2)
+        self.execute(self.args(b"", segment(b"")), 2)
+        encoded = encode(segment(raw))
+        for data in (b"\xef\xbb\xbf"+encoded, b"\xff", encoded+b"x", encoded[:-1],
+                     b'{"context":{},'+encoded[1:], encode(dict(segment(raw), extra=True)), bytes((2 << 20)+1)):
+            self.execute(self.args(raw, data), 2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, required=True)
+    args, rest = parser.parse_known_args()
+    EXE = args.exe.resolve(strict=True)
+    EXE_PIN = sha(EXE.read_bytes())
+    unittest.main(argv=[sys.argv[0], *rest], verbosity=2)

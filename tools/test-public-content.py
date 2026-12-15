@@ -1146,6 +1146,28 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", rules)
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
+    def test_intel_pt_private_records(self):
+        for ext in ("knpt", "knptmeta", "knptreport"):
+            for suffix in ("", ".pending-1"):
+                with self.subTest(ext=ext, suffix=suffix):
+                    self.assertEqual(AUDIT.path_rule("run." + ext.upper() + suffix), "private-container-or-capture")
+        psb = b"\x02\x82" * 8
+        for raw in (psb[:8], psb, b"preamble" + psb + bytes(100)):
+            with self.subTest(size=len(raw)):
+                self.assertIn("private-intel-pt", {r["rule"] for r in AUDIT.inspect("renamed.dat", raw)})
+        fields = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
+                  "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
+                  "pt_cross_check", "pt_cross_decoder", "pt_decision")
+        rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay")]
+        rows.extend({name: None} for name in fields)
+        for row in rows:
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(row=row, codec=codec):
+                    fragment = json.dumps(row)[1:-1].encode(codec)
+                    self.assertIn("private-evidence-bundle",
+                                  {r["rule"] for r in AUDIT.inspect("renamed.dat", fragment)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Keep kn.intel_pt_segment.v1 private."))
+
     def test_pending_page_audit_evidence(self):
         for raw in (b"KNPA", b"KNPA\x01", b"KNPA"+bytes.fromhex("01000000202c000080000000")+bytes(11280)):
             with self.subTest(size=len(raw)):

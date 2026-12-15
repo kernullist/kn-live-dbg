@@ -59,6 +59,12 @@
 *.knetlstatement
 *.knetlset
 *.knetlowner
+*.knpt
+*.knpt.pending-*
+*.knptmeta
+*.knptmeta.pending-*
+*.knptreport
+*.knptreport.pending-*
 *.kniotrace
 *.kniotrace.pending-*
 *.kniocaller

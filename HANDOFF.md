@@ -1,10 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
-2026-12-15 KST · `main` · Gate 2 / VS3 · P07, P13, P16
+2026-12-15 KST · `main` · Gate 3 / VS4 · P12, P16
 
-**READ 시험 필터를 내린 뒤 페이지 응답과 거부 사유를 요청 순서대로 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**저장된 Intel PT 구간을 두 판독기로 재생하고 명령 순서를 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [KnPtReplay](docs/COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)는 선택적으로 빌드하는 x64 오프라인 도구다. 원본 패킷과 두 경계의 CPU·시각·스레드·주소 공간, 당시 코드 버전을 [한 구간](docs/TRACE_IMPORT.md#single-segment-intel-pt-input)으로 묶는다.
+- [두 격리 프로세스](docs/ARCHITECTURE.md#isolated-intel-pt-replay)가 libipt와 별도 패킷 판독기·Zydis로 각각 재생한다. 판독 결과가 다르거나 코드 변경·기록 손실로 근거가 부족하면 명령 목록을 비운다. 경로가 일치해도 수집기와 당시 매핑은 미검증으로 남는다.
+- [통제 시험](docs/VALIDATION.md#offline-intel-pt-segments)에서 짧은 분기 조합 126개가 모두 예상 경로와 일치했다. 반복문의 마지막 주소를 처음 지날 때 판독을 멈추던 오류를 고쳤다. 명령행 시험 13개, 네이티브 검사 360개, 공개 자료 검사 143개가 통과했다. 네이티브 ASan 검사에는 Windows 함수 가로채기 경고 2건이 있었다.
+- 실제 PT 장비와 VMI는 사용하지 않았다. 이 호스트에서 기존 READ 시험 필터를 로드할 수 있는 격리 환경도 확인되지 않았다. 아래 두 검증 작업을 각각 이어 간다.
+
+## 앞서 완료한 READ 페이지별 종료 검증
 
 - [시험 필터](docs/ARCHITECTURE.md#pending-read-page-receipts)는 기존 두 종료 기록과 함께 최초 128건의 조회 결과를 별도로 남긴다. 응답이 성공하면 72바이트 헤더를 기록하고, 거부한 경우에는 사유와 상태 코드를 남긴다. 용량이 차면 기존 기록을 보존하고 총계는 계속 센다.
 - [수집과 재생](docs/COMMAND_REFERENCE.md#verify-individual-page-requests-after-unload)에 `--page-audit`를 추가했다. 수집 단계에서 선택하면 `--read-run`이 세 번째 종료 기록을 자동으로 대조한다. 비용 시험에서는 계획할 때 선택해 양쪽 실행에 적용한다.
@@ -54,6 +61,10 @@
 
 ## 재개할 때 우선할 항목
 
+**Gate 3의 실행 검증** — 승인된 장비에서 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 수집기 인증과 실제 코드 변경·재매핑·손실을 검증한다. 추가 구간과 간접 분기 등 지원 범위를 넓힐 때도 미관측 구간을 남긴다. VMI 쓰기 검증은 별도 과제다.
+
+**Gate 2의 필터 검증** — 다음 절차에는 시험 필터를 로드할 수 있는 격리 호스트가 필요하다.
+
 1. **실제 동시 수집** — 승인된 최신 시험용 필터를 실행할 수 있는 격리 호스트에서 [수집 절차](docs/COMMAND_REFERENCE.md#record-the-scheduler-with-pending-reads)에 `--page-audit`를 추가한다. 취소 묶음과 상위 인스턴스 분리 묶음을 같은 실행에서 기록한다. 결과와 원본, 해시, 빌드 정보는 비공개로 보관한다.
 2. **종료 검증** — [실행 전체 재생](docs/COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)에서 세 종료 기록과 실제 조회 수, 페이지 헤더, 거부 순서를 대조한다. `trace_page_audit_verified`와 실행 전체 판정을 구분한다. 종료 후 활성 조회·작업자·연결·보류 문맥과 잔여 세션·필터·서비스를 따로 확인한다.
 3. **시계와 결과 재현** — `trace_run_ledger_verified`, `trace_read_clock_matched`, `matched_read_episodes`와 각 공백을 따로 확인한다. 같은 보고서 해시로 재생해도 부분 확인은 그대로 남아야 한다. 상위 계층에서 관측하지 못한 완료와 실제로 스레드를 깨운 원인은 추가 근거가 필요하다.
@@ -68,7 +79,7 @@
 | Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
-| Gate 3 · VS4 · P11, P12 | 저장한 ETL과 CPU 표본 판독 | 수집 시점 코드 버전과 실제 실행 근거 연결, 손실·재매핑·시계 충돌 검증, 지원 장비에서 PT/VMI 검증 |
+| Gate 3 · VS4 · P11, P12 | 저장한 ETL·CPU 표본 판독, 보관한 코드와 단일 PT 구간 대조 | 실제 수집 시점의 코드 버전과 실행 근거 연결, 손실·재매핑·시계 충돌 검증, 지원 장비에서 PT/VMI 검증 |
 | Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

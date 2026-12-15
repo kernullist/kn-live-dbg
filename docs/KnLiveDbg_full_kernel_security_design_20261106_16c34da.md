@@ -973,6 +973,8 @@ decoded flow가 가리키는 code bytes는 그 실행 구간에 대응해야 한
 
 PT 제어 흐름 해석을 모든 memory operand 값이나 write actor의 완전한 기록으로 확대하지 않는다. API 호출 경로와 특정 데이터 변경의 인과 관계는 추가 데이터·write 관측 또는 trace가 실제로 제공하는 상태에 따라 별도로 평가한다.
 
+현재 main의 [저장된 Intel PT 구간 재생](COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)은 원본 스트림 해시와 CPU 정보, 주소 공간, 두 경계 문맥, 유효한 코드 바이트를 [한 기록](TRACE_IMPORT.md#single-segment-intel-pt-input)으로 묶는다. libipt와 별도 패킷 판독기·Zydis가 서로 다른 AppContainer에서 명령 순서를 복원한다. 두 결과가 일치한 범위에서만 생산자가 보고한 X3 경로를 표시한다. 수집기 인증과 실행 당시 매핑은 미검증이므로 `verified_level`은 `unqualified`로 유지한다. [통제된 원본 시험](VALIDATION.md#offline-intel-pt-segments) 이후 실제 장비의 수집·손실·변경 코드 검증과 VMI 연동이 남아 있다.
+
 ### 16.5. AMD 및 다른 CPU의 관측 차이
 
 AMD IBS는 fetch/operation sampling 계열의 정보원이며 PT와 동일한 연속 branch stream으로 취급하지 않는다. CPU별 지원과 활성화 조건을 probe하고 제공하는 증거 수준을 명확히 한다. 같은 UI에서 보여 줄 수 있어도 source capability는 같지 않다. [E15]

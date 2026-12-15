@@ -1895,6 +1895,63 @@ versions, malformed recognized records, exhausted text mapping budgets and
 incorrect pins yield `unavailable` and exit 1. A complete page returns
 `ok` and exit 0. [V8 validation](VALIDATION.md#v8-cpu-samples-and-recorded-code-bytes-on-2026-11-22)
 
+## Single segment Intel PT input
+
+The [optional offline tool](COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)
+consumes an original binary PT stream and a separate UTF-8 manifest
+without a BOM. Retain both privately, for example as `.knpt` and
+`.knptmeta`. The manifest digest pins the recording, CPU declaration and
+sideband together. The stream limit is 64 KiB and the manifest limit is
+2 MiB. A [controlled example generator](../tools/test-intel-pt.py)
+constructs both inputs from known instructions and branch outcomes.
+
+The manifest has exactly five fields.
+
+| Field | Required value |
+| --- | --- |
+| `schema` | `kn.intel_pt_segment.v1` |
+| `pt_stream_sha256` | Lowercase SHA-256 of all original packet bytes |
+| `pt_cpu` | Object containing `vendor`, `family`, `model` and `stepping`. The three unsigned decimal strings have widths 16, 8 and 8 bits. |
+| `pt_vm_mode` | `root` or `non_root` matching the paging packet |
+| `context` | A complete [normalized execution trace](#input-contract) with two `saved_context` samples |
+
+Use one address space, a page-aligned recorded CR3 as `root_identity`
+and a known acquisition epoch. Both samples identify the same CPU,
+process, thread generation and code version. The first IP is the start
+of the enabled interval. The last IP is the asynchronous disable point,
+excluded from the instruction list. Both IPs must be inside the retained
+version. Its validity must cover the whole interval. A second version
+overlapping that range in space and time leaves the code unresolved.
+The two boundary ticks are the increasing 56-bit TSC values in the
+packets. Use `intel_pt_tsc` as the clock domain. There is no host clock
+conversion or wrap inference.
+
+The current decoder accepts a single amd64 interval for a declared
+`GenuineIntel` CPU recognized by libipt, with VTL 0, zero reported loss,
+consecutive sample sequences and no overlapping loss interval. A PSB
+starts the stream. The header supplies PIP, TSC, MODE.Exec and a full
+or sign-extended FUP before PSBEND. The body carries short or long TNT
+packets for conditional branches. The closing TSC and FUP precede a
+suppressed-IP TIP.PGD and STOP. Padding can occur between packets.
+Indirect transfers, returns, mode changes, overflow and additional
+segments cannot qualify. Keep unsupported recordings for future replay.
+
+The private `kn.intel_pt_replay.v1` receipt hashes the exact UTF-8
+`report` object. The report binds the raw stream, manifest and decoder
+image digests. Its nested `sideband` is the existing normalized import
+of the embedded context. Its file hash covers that JSON value including
+internal whitespace. A step's `pt_code_offset` is relative to the retained
+code base. `pt_decision` is the zero-based TNT decision or null. The time
+bracket applies to the segment. Individual instructions have no assigned
+timestamps.
+
+Only agreement between both decoders yields `pt_reported_level` X3.
+The bytes and mapping history came from the producer. The independent
+readers cannot authenticate those inputs. `verified_level` stays
+`unqualified` and execution, writes and actor attribution remain unverified.
+A partial result keeps its gap and emits no steps. Keep reports in
+private storage such as a `.knptreport` file.
+
 ## Normalized execution trace import
 
 The trace query reads a local normalized trace or a saved CPU profile page.

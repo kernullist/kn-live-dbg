@@ -18,6 +18,7 @@ from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3", b"KNCASEP4")
 PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knpipecontrol", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
+PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport"})
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -406,10 +407,14 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pending_read_cost_report.v1", "kn.pending_read_cost_receipt.v1",
                          "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
                          "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
-PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS,
+PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1")
+PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
+             "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
+             "pt_cross_check", "pt_cross_decoder", "pt_decision")
+PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
-PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, PENDING_TRACE_SCHEMAS)) + r')"'
-                                  r'|"(?:' + '|'.join(PENDING_TRACE_FIELDS) + r')"\s*:')
+PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'
+                                  r'|"(?:' + '|'.join((*PENDING_TRACE_FIELDS, *PT_FIELDS)) + r')"\s*:')
 IO_LIFETIME_SCHEMAS = ("kn.io_lifetime.v1", "kn.io_lifetime_assessment.v1", "kn.io_lifetime_timing.v1",
                        "kn.io_lifetime_investigation.v1", "kn.io_lifetime_claim_proposal.v1",
                        "kn.pool_lifetime_rows.v1", "kn.pool_lifetime_study.v1", "kn.pool_lifetime_receipt.v1", "kn.pool_lifetime_oracle.v1",
@@ -1795,6 +1800,9 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if data.startswith(b"CPER") and ((len(data) <= 10 and bytes.fromhex("1002ffffffff").startswith(data[4:])) or
                                      b"\0" in data[4:128] or data[6:10] == b"\xff" * 4):
         add("private-whea-record")
+        return findings
+    if data.startswith(b"\x02\x82" * 4) or b"\x02\x82" * 8 in data:
+        add("private-intel-pt")
         return findings
     if data.startswith(b"KNPA") and (data in (b"KNPA", b"KNPA\x01") or b"\0" in data[4:64]):
         add("private-pending-io-trace")

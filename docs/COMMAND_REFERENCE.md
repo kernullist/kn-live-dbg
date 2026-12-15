@@ -8230,6 +8230,46 @@ Use `--etl-rotation-set` to verify the order, file identities and any signed
 controller stop for a rotating recording. Supply an explicit ordinal for
 each file. Missing positions stay in the report. [Rotation inventory format and example](TRACE_IMPORT.md#verify-an-ordered-rotation-inventory)
 
+### Replay a saved Intel PT segment
+
+`KnPtReplay.exe` is an optional x64 Windows tool. Build it from the
+repository root with Visual Studio 2022 C++ tools, CMake, Git and Python.
+Give the [build script](../tools/build-intel-pt.ps1) a local Git repository
+containing [Intel libipt v2.2.1](https://github.com/intel/libipt/releases/tag/v2.2.1).
+It exports the pinned commit and builds a static decoder. The `-Test`
+switch runs the native checks and the end-to-end CLI controls.
+
+```powershell
+git clone --depth 1 --branch v2.2.1 https://github.com/intel/libipt.git .build/libipt
+pwsh -NoProfile -File tools/build-intel-pt.ps1 -Libipt .build/libipt -Test
+```
+
+Set `$reader` to the printed `KnPtReplay` path. Keep the license files with
+the executable. For a [private recording](TRACE_IMPORT.md#single-segment-intel-pt-input)
+set `$segment` and `$stream` to its manifest and original PT stream. Obtain
+`$segmentPin` from the trusted record of the capture. Both digests below
+use lowercase hexadecimal SHA-256. Write output to a console or pipe.
+
+```powershell
+& $reader --capabilities
+$query = @('--segment', $segment, '--sha256', $segmentPin, '--pt', $stream)
+$receipt = & $reader @query | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $null -eq $receipt) { throw 'Intel PT replay unavailable' }
+$receipt.report | Select-Object status, gap, pt_cross_check, verified_level
+$receipt.report.pt_steps
+& $reader @query --check-report $receipt.report_sha256
+```
+
+Keep the original digest, both files and the same reader build. Exit 0
+means the decoders agreed on the bounded path and any requested report
+digest matched. Exit 1 means a partial comparison or digest mismatch.
+A matching partial report stays partial. Exit 2 covers invalid input,
+a missing or changed file, a failed sandbox or an invalid worker reply.
+Check the exit status before consuming the receipt.
+
+The reader has no live collection or VMI mode. Hardware support and
+collector identity remain unverified. [Controlled results](VALIDATION.md#offline-intel-pt-segments)
+
 ### Inspect CPU samples from a saved ETL
 
 ```powershell
