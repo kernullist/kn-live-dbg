@@ -13,7 +13,7 @@ Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
-`kn.etl_profile.v1` through `v11` CPU profile page. Redirect a
+`kn.etl_profile.v1` through `v12` CPU profile page. Redirect a
 readable regular file on a fixed local volume to standard input. For example,
 in **cmd.exe**, using a saved trace named `saved trace.kntrace` in the working
 directory, run
@@ -8384,6 +8384,14 @@ for the QPC distance to the enclosing load and unload, then follow
 the adjacent record numbers into the saved page's `clr_records`. Method
 IDs and start addresses can recur. Keep the original ETL digest and
 repeat `--clr-history` when continuing or checking the page.
+
+[`--clr-pair A B`](TRACE_IMPORT.md#compare-two-cpu-samples-across-clr-lifetimes)
+selects two increasing sample ordinals in the same ETL and includes the
+history checks. Omit native `--after` and `--limit`. The v12 page has
+two rows and a `clr_sample_pair` comparison. Missing ordinals return
+`sample_not_observed` and exit 1. The offline query returns
+`reported_clr_sample_pair` even under `/limit 1`. Repeat both ordinals
+when checking the page. A reused range leaves runtime bytes unverified.
 
 In a working directory containing `capture.etl`, choose a fresh output name.
 The native file redirection below preserves the report's UTF-8 bytes on

@@ -1389,7 +1389,7 @@ ETL_PLATFORM_MARKERS = ("kn.etl_capability_probe.v2", "kn.etl_platform.v1", "kn.
 ETL_ROW_MARKERS = (*TRACE_QUERY_SCHEMAS, *LOADER_WINDOW_MARKERS, *READY_ORIGIN_MARKERS, *DISK_IO_MARKERS, *HARD_FAULT_MARKERS, *HANDOFF_MARKERS, *ETL_ROTATION_MARKERS, *ETL_PLATFORM_MARKERS, "kn.etl_capability_probe.v1", "saved_etl_probe", '"first_decoded_record"', '"first_payload_sha256"', '"statement_file_sha256"', '"trusted_key_sha256"', '"se_system_profile_privilege_enabled"', '"record_ordinal"', '"reported_etl_sha256"', '"expected_page_sha256"', '"event_keyword_decimal"',
                    '"source_after"', '"header_perf_frequency"', '"start_filetime"', '"sampled_thread_id"', '"paired_record_pid"', '"payload_tid"', '"image_base"',
                    '"recorded_file_name"', '"reported_rva"', '"before_record"', '"switch_ordinal"', '"new_thread_id"',
-                   '"elapsed_ticks"', '"ready_records"', '"ready_flags"', '"thread_filter"', '"ready_to_switch_in_ticks"', 'kn.etl_switches.v', 'kn.etl_profile.v4', 'kn.etl_profile.v5', 'kn.etl_profile.v6', 'kn.etl_profile.v7', 'kn.etl_profile.v8', 'kn.etl_profile.v9', 'kn.etl_profile.v10', 'kn.etl_profile.v11',
+                   '"elapsed_ticks"', '"ready_records"', '"ready_flags"', '"thread_filter"', '"ready_to_switch_in_ticks"', 'kn.etl_switches.v', 'kn.etl_profile.v4', 'kn.etl_profile.v5', 'kn.etl_profile.v6', 'kn.etl_profile.v7', 'kn.etl_profile.v8', 'kn.etl_profile.v9', 'kn.etl_profile.v10', 'kn.etl_profile.v11', 'kn.etl_profile.v12',
                    '"profile_sha256"', '"logger_time_us"', '"creation_record"', '"binary_record"', '"byte_relation"',
                    '"load_events"', '"candidate_ranges"', '"method_start"', '"method_offset"', '"reported_clr_relation"', '"load_record"',
                    '"recorded_generation"', '"candidate_pid"', '"parent_pid"', '"start_record"', '"process_start_record"',
@@ -1507,6 +1507,9 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"sample_migration"', '"reported_sample_migration"', '"previous_switch_out"', '"previous_switch_out_record"',
                     '"image_load_phase"', '"clr_load_phase"', '"previous_cpu"', '"off_cpu_ticks"',
                     '"clr_history"', '"reported_clr_history"', '"ticks_since_load"', '"ticks_to_unload"',
+                    '"clr_sample_pair"', '"reported_clr_sample_pair"', '"first_sample_ordinal"', '"second_sample_ordinal"',
+                    '"same_method_id"', '"same_start"', '"same_thread_bracket"', '"same_scheduled_cpu"',
+                    '"ticks_between_samples"', '"ticks_unload_to_load"', '"adjacent_at_start"',
                     '"previous_load_record"', '"previous_unload_record"', '"previous_same_method_id"', '"previous_covers_ip"',
                     '"next_load_record"', '"next_unload_record"', '"next_same_method_id"', '"next_covers_ip"',
                     '"reported_process_relation"', '"reported_process_generation"', '"reported_mapping_relation"',
@@ -1667,6 +1670,9 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("sample_migration",), ("reported_sample_migration",), ("previous_switch_out",), ("previous_switch_out_record",),
     ("image_load_phase",), ("clr_load_phase",), ("previous_cpu",), ("off_cpu_ticks",),
     ("clr_history",), ("reported_clr_history",), ("ticks_since_load",), ("ticks_to_unload",),
+    ("clr_sample_pair",), ("reported_clr_sample_pair",), ("first_sample_ordinal",), ("second_sample_ordinal",),
+    ("same_method_id",), ("same_start",), ("same_thread_bracket",), ("same_scheduled_cpu",),
+    ("ticks_between_samples",), ("ticks_unload_to_load",), ("adjacent_at_start",),
     ("previous_load_record",), ("previous_unload_record",), ("previous_same_method_id",), ("previous_covers_ip",),
     ("next_load_record",), ("next_unload_record",), ("next_same_method_id",), ("next_covers_ip",),
     ("reported_process_relation",), ("reported_process_generation",), ("reported_mapping_relation",),
@@ -1777,7 +1783,7 @@ JSON_SPACE = re.compile(r'[ \t\r\n]*')
 
 
 DETACHED_SCHEMAS = (*RETAINED_SCHEMAS, *WAIT_PLAN_SCHEMAS, *DUMP_EVIDENCE_SCHEMAS, *TRACE_QUERY_SCHEMAS, "kn.etl_switches.v1", "kn.etl_switches.v2", "kn.etl_switches.v3",
-                    "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11")
+                    "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_profile.v12")
 
 
 def detached_evidence_object(text, offset, decoder, field_sets, schemas) -> bool:
@@ -2056,7 +2062,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                     "kn.translation_receipt.v1", "kn.dump_read.v1", "kn.dump_read.v2", "kn.dump_initialization.v1", *CRASH_SCHEMAS,
                     "kn.authorized_image_changes.v1", "kn.image_approval_policy.v1", "kn.image_change_assessment.v1", "kn.image_scope_change_assessment.v1", "kn.image_scope_approval_publication.v1", "kn.image_scope_approval_collection.v1", "kn.image_scope_approval_replay.v1", "kn.image_scope_approval_session.v1", "kn.image_approval_publication.v1", "kn.image_approval_replay.v1", "kn.image_approval_collection.v1", "kn.image_approval_session.v1", "kn.image_recipe.v1", "kn.image_recipe.v2", "kn.image_recipe.v3", "kn.process_image_mappings.v1", "kn.process_image_mapping_assessment.v1", "kn.image_replay.v1", "kn.image_capture.v1", "kn.image_capture.v2", "kn.image_capture.v3", "kn.image_capture_collection.v1", "kn.image_capture_session.v1", "kn.image_proof.v1", "kn.image_claim_report.v1", "kn.image_claim_publication.v1", "kn.image_scope_claim_publication.v1", "kn.capture_scheduling.v1", "kn.reference_scheduling.v1", "kn.reference_scheduler_test.v1", "kn.image_scheduling.v1", "kn.image_scheduler_test.v1", "kn.discovery_scheduling.v1", "kn.discovery_scheduler_test.v1", "kn.discovery_scheduler_fixtures.v1", "kn.user_inventory.v1", "kn.user_module_observation_debt.v1", "kn.owned_module_workload.v1", "kn.user_inventory_test.v1", "kn.user_inventory_fixtures.v1", "kn.user_deep_scheduling.v1", "kn.user_deep_test.v1", "kn.user_deep_fixtures.v1", "kn.analysis_scheduling.v1", "kn.analysis_scheduler_test.v1", "kn.analysis_scheduler_fixtures.v1", "kn.publication_scheduling.v1", "kn.publication_timing.v1", "kn.collection_timing.v1", "kn.publication_picker_test.v1", "kn.publication_writer_test.v1", "kn.layout_collection_scheduling.v1", "kn.layout_verification_scheduling.v1", "kn.layout_scheduler_test.v1", "kn.layout_scheduling_fixture.v1", "kn.image_reference_preparation.v1", "kn.image_preparation_test.v1", "kn.image_preparation_core.v1",
                     "kn.evidence_graph.v1", "kn-live-dbg.hidden-process.v1", "kn.execution_evidence.v1", "kn.irp_observation.v1",
-                    "kn.execution_trace.v1", "kn.execution_trace_query.v1", *TRACE_QUERY_SCHEMAS, "kn.etl_profile.v1", "kn.etl_profile.v2", "kn.etl_profile.v3", "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_switches.v1", "kn.etl_switches.v2", "kn.etl_switches.v3", "kn.mcp_operation.v1",
+                    "kn.execution_trace.v1", "kn.execution_trace_query.v1", *TRACE_QUERY_SCHEMAS, "kn.etl_profile.v1", "kn.etl_profile.v2", "kn.etl_profile.v3", "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_profile.v12", "kn.etl_switches.v1", "kn.etl_switches.v2", "kn.etl_switches.v3", "kn.mcp_operation.v1",
                     *IO_LIFETIME_SCHEMAS, *PENDING_TRACE_MARKERS,
                     "kn.wait_chain.v1", "kn.wait_assessment.v1", "kn.wait_series.v1", "kn.wait_series_assessment.v1", "kn.wait_diagnosis.v1", *WAIT_PLAN_SCHEMAS,
                     "kn.benchmark_corpus.v1", "kn.benchmark_results.v1", "kn.benchmark_report.v1", *RETAINED_SCHEMAS
@@ -2078,7 +2084,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
                         row = json.loads(line)
                     except (ValueError, RecursionError):
                         continue
-                    if isinstance(row, dict) and row.get("schema") in (*TRACE_QUERY_SCHEMAS, *IO_LIFETIME_SCHEMAS, *PENDING_TRACE_SCHEMAS, *CRASH_SCHEMAS, "kn.etl_profile.v1", "kn.etl_profile.v2", "kn.etl_profile.v3", "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_switches.v1", "kn.etl_switches.v2", "kn.etl_switches.v3"):
+                    if isinstance(row, dict) and row.get("schema") in (*TRACE_QUERY_SCHEMAS, *IO_LIFETIME_SCHEMAS, *PENDING_TRACE_SCHEMAS, *CRASH_SCHEMAS, "kn.etl_profile.v1", "kn.etl_profile.v2", "kn.etl_profile.v3", "kn.etl_profile.v4", "kn.etl_profile.v5", "kn.etl_profile.v6", "kn.etl_profile.v7", "kn.etl_profile.v8", "kn.etl_profile.v9", "kn.etl_profile.v10", "kn.etl_profile.v11", "kn.etl_profile.v12", "kn.etl_switches.v1", "kn.etl_switches.v2", "kn.etl_switches.v3"):
                         add("private-evidence-bundle", number)
                         break
         if ((not binary or view is not data) and '"virtual"' in text and

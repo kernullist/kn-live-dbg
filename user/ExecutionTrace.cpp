@@ -170,7 +170,7 @@ bool ParseExecutionTrace(const std::wstring& json, ExecutionTrace* trace, std::w
     ExecutionTrace parsed;
     if (!ReadObject(json, &root) || !Text(root[L"schema"], &schema)) { return false; }
     const std::wstring profile = L"kn.etl_profile.v";
-    if (schema == L"kn.etl_profile.v10" || schema == L"kn.etl_profile.v11" ||
+    if (schema == L"kn.etl_profile.v10" || schema == L"kn.etl_profile.v11" || schema == L"kn.etl_profile.v12" ||
         (schema.size() == profile.size() + 1 && schema.compare(0, profile.size(), profile) == 0 &&
          schema.back() >= L'1' && schema.back() <= L'9'))
     {

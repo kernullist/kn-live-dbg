@@ -5250,6 +5250,71 @@ These checks cover consistency within a saved page and reproduction
 from a pinned ETL. They do not authenticate the original collector,
 identify an OS address space or show which bytes ran at the sample tick.
 
+## Comparing two sampled CLR lifetimes
+
+On 2026-12-16 KST the x64 Release CLI (SHA-256 prefix `3fb68abab6d4`)
+ran [`--clr-pair`](TRACE_IMPORT.md#compare-two-cpu-samples-across-clr-lifetimes)
+on the [ETWAnalyzer scheduling ETL](#context-switch-trace-comparison).
+The [checker](../tools/test-etl-clr-pair.py) compared six pairs with
+Windows `tracerpt -rts` and requested each row separately from the
+previous v11 reader (`025823238fc4`). All twelve rows matched. The
+Windows and native readers share ETW file traversal.
+
+| Sample ordinals | Result |
+| --- | --- |
+| 3,295 and 3,532 | One lifetime and thread bracket, different scheduled CPUs, 1,492,299 QPC ticks apart |
+| 4,749 and 4,905 | One lifetime and thread bracket, different scheduled CPUs, 958,920 ticks apart |
+| 3,295 and 3,509 | Disjoint method ranges in the same process generation |
+| 3,201 and 3,509 · 3,509 and 3,510 · 1 and 18,556 | At least one missing lifetime per pair |
+
+In the [PerfView x64 ETL](#saved-etl-cpu-profile-validation-on-2026-11-22),
+samples 25,422 and 25,470 shared a lifetime. The trace had no switches
+and the scheduled CPU comparison stayed null. Removing the final byte
+from the scheduling ETL left both selected rows available for 3,295
+and 3,532. The comparison and replay retained the partial status.
+
+**Address reuse.** The scheduling ETL had no repeated CLR load at the
+same start in a process. In three separate private runs the
+[timed workload](../tools/ClrHistoryWorkload/TimedArithmetic.cs) kept
+each of six named arithmetic methods busy for at least 250 ms. All
+18 windows fell between their own CLR load and unload. The XML and
+[native reader](../tools/clr-method-event-selftest.cpp) agreed on four
+reused starts per run. All three traces stopped with zero reported
+event and buffer loss. They contained no CPU samples and each pair
+request returned `sample_not_observed`.
+
+**Controlled pages.** The CLI and the Release and ASan readers each
+accepted seven controls and rejected 29 edits under `/limit 1`.
+The controls covered overlapping half-open ranges, intervening loads,
+changed method IDs and a conflict outside the selected rows. A gap
+too small for the omitted samples or for a cited conflict failed.
+An internally consistent replacement of the second lifetime passed
+the offline checks and failed exact replay against the pinned ETL.
+Only controlled inputs established reuse with samples on both sides.
+The tests leave actual sample-time code bytes unverified.
+
+During review, replay of two different pairs returned `after=0` and
+`limit=2` without the requested ordinals. The corrected receipt retained
+both ordinals and a null cursor for matching, mismatching and missing
+pairs. A temporary archive signature verified with and without optional
+evidence. A damaged signature failed in both cases. Twelve combinations
+across v1 through v11 preserved the earlier page and offline query bytes.
+Matched and mismatched replay receipts also agreed for v1, v10 and v11.
+
+Release and ASan each passed ETL record and cancellation checks, 93
+execution trace controls and the V8 suite. Windows interception warnings
+limit ASan coverage. Release retained warnings C4456 and C4744.
+The CLI passed 581 console checks and 3,111 command checks.
+
+Use the [history test setup](#clr-lifetimes-at-a-sampled-address) and
+set `$baseline` to the v11 CLI built from `d4b4bd5`. The .NET 10
+workload option `sample-reuse` enables only the in-process CLR provider.
+Keep the ETL, timing output and any pair pages private.
+
+```powershell
+python -B tools/test-etl-clr-pair.py --exe $exe --baseline $baseline --etl $trace --sha256 $pin --workload "$work\workload\ClrHistoryWorkload.exe" --reader "$work\reader.exe"
+```
+
 ## CLR lifetimes at a sampled address
 
 On 2026-12-16 KST the x64 Release CLI (SHA-256 prefix `025823238fc4`)

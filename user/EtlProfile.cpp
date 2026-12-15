@@ -72,6 +72,7 @@ namespace
         bool intervals = false, haveTid = false, builds = false, settings = false, clr = false;
         uint32_t tid = 0, waitPid = 0;
         uint32_t scheduleOf = 0;
+        uint32_t firstSample = 0, secondSample = 0;
         std::vector<uint32_t> readyRecords;
         bool multipleReady = false, readyStack = false;
         bool ReadyQuery() const { return !readyRecords.empty(); }
@@ -102,6 +103,11 @@ namespace
             }
             return result + L"]";
         }
+        std::wstring SampleSelectorJson() const
+        {
+            return firstSample ? L",\"first_sample_ordinal\":" + std::to_wstring(firstSample) +
+                L",\"second_sample_ordinal\":" + std::to_wstring(secondSample) : L"";
+        }
         std::wstring ActivityPagingJson() const
         {
             return SchedulingActivity() ? L",\"after\":" + std::to_wstring(after) + L",\"interval_page_limit\":" + std::to_wstring(limit) : L"";
@@ -118,6 +124,7 @@ namespace
             if (SchedulingActivity()) { return L"{\"schema\":\"kn.etl_switches.v4\",\"status\":"; }
             if (activityStart) { return L"{\"schema\":\"kn.etl_hard_faults.v3\",\"status\":"; }
             if (HardFaults()) { return scheduleOf ? L"{\"schema\":\"kn.etl_hard_faults.v2\",\"status\":" : L"{\"schema\":\"kn.etl_hard_faults.v1\",\"status\":"; }
+            if (firstSample) { return L"{\"schema\":\"kn.etl_profile.v12\",\"status\":"; }
             if (clrHistory) { return L"{\"schema\":\"kn.etl_profile.v11\",\"status\":"; }
             if (migration) { return L"{\"schema\":\"kn.etl_profile.v10\",\"status\":"; }
             if (sampleSchedule) { return L"{\"schema\":\"kn.etl_profile.v9\",\"status\":"; }
@@ -212,6 +219,12 @@ namespace
             { haveAfter = true; }
             else if (args[i] == L"--limit" && !haveLimit && Decimal(args[i + 1], MaxPage, options.limit) && options.limit)
             { haveLimit = true; }
+            else if (args[i] == L"--clr-pair" && options.family == Family::Profile && !options.firstSample)
+            {
+                if (i + 2 >= args.size() || !Decimal(args[i + 1], MaxRecords, options.firstSample) || !options.firstSample ||
+                    !Decimal(args[i + 2], MaxRecords, options.secondSample) || options.secondSample <= options.firstSample) { return false; }
+                ++i;
+            }
             else if (args[i] == L"--check-page" && options.expectedPage.empty())
             {
                 if (!etl_profile::NormalizeDigest(args[i + 1], options.expectedPage)) { return false; }
@@ -264,6 +277,12 @@ namespace
             if (haveAfter || haveLimit) { return false; }
             options.after = options.scheduleOf - 1;
             options.limit = 1;
+        }
+        if (options.firstSample)
+        {
+            if (haveAfter || haveLimit) { return false; }
+            options.clrHistory = true;
+            options.limit = 2;
         }
         if (options.clrHistory) { options.migration = true; }
         if (options.migration) { options.sampleSchedule = options.images = options.clr = true; }
@@ -610,7 +629,9 @@ namespace
         if (scan.options.clr) { scan.clrIndex.Observe(*event, scan.records); }
         if (scan.options.images) { scan.imageIndex.Observe(*event, scan.records); }
         if (scan.options.processes) { scan.processIndex.Observe(*event, scan.records, scan.options.images); }
-        const bool keep = !scan.options.SchedulingActivity() && scan.matched >= scan.options.after && scan.used < scan.options.limit;
+        const bool keep = !scan.options.SchedulingActivity() && scan.used < scan.options.limit &&
+            (scan.options.firstSample ? scan.decoded + 1 == scan.options.firstSample || scan.decoded + 1 == scan.options.secondSample :
+                scan.matched >= scan.options.after);
         etl_profile::SwitchEvent scratch;
         auto* sw = keep ? &scan.switchPage[scan.used] : (scan.options.haveTid ? &scratch : nullptr);
         const auto match = scan.options.Switches() ? etl_profile::DecodeSwitch(*event, sw) :
@@ -1134,7 +1155,7 @@ namespace
 
     std::wstring SampleScheduleJson(const etl_profile::SampleWindow& window, const Sample& s,
         const etl_profile::ScheduleHistory& history, const etl_profile::ThreadPair& thread, bool qpc, bool gap,
-        const etl_profile::ResumeCode* code)
+        const etl_profile::ResumeCode* code, bool* scheduled)
     {
         const auto point = [](const etl_profile::ScheduleEdge& edge) -> std::wstring {
             if (!edge.at.record) { return L"null"; }
@@ -1142,6 +1163,7 @@ namespace
                 L",\"version\":" + std::to_wstring(edge.version) + L",\"payload_tid\":" + std::to_wstring(edge.tid) + L"}";
         };
         const auto result = window.Assess(s, history, thread, qpc, gap);
+        if (scheduled) { *scheduled = result.measured; }
         const auto out = window.span.End();
         auto text = L",\"sample_schedule\":{\"relation\":" + Quote(result.relation) +
             L",\"switch_in\":" + point(window.in) + L",\"switch_out\":" + point(out) +
@@ -1305,7 +1327,8 @@ namespace
             (o.scheduleOf ? L",\"requested_fault_ordinal\":" + std::to_wstring(o.scheduleOf) : L"") + o.ActivitySelectorJson() + o.ReadySelectorJson() +
             (badRecord ? L",\"failed_ready_record\":" + std::to_wstring(badRecord) : L"") +
             (o.activityMarkers ? L",\"thread_filter\":" + (o.haveTid ? std::to_wstring(o.tid) : L"null") : L"") +
-            L",\"after\":" + std::to_wstring(o.after) + L",\"limit\":" + std::to_wstring(o.limit) +
+            o.SampleSelectorJson() + L",\"after\":" + (o.firstSample ? L"null" : std::to_wstring(o.after)) +
+            L",\"limit\":" + std::to_wstring(o.limit) +
             (withStatement ? L",\"capture_statement\":" + statement.Json(o.statementAuthority, replayed == o.expectedPage) : L"") +
             L",\"collector_authenticated\":false,\"win32_status\":" + (error ? std::to_wstring(error) : L"null") + L"}";
     }
@@ -1320,7 +1343,8 @@ namespace
             (digest.empty() ? L"null" : Quote(digest)) + L",\"win32_status\":" +
             (error ? std::to_wstring(error) : L"null") + (options.referencePath.empty() ? L"" :
                 L",\"reference_sha256\":" + (referenceDigest.empty() ? L"null" : Quote(referenceDigest))) +
-            (options.SchedulingActivity() ? options.ActivitySelectorJson() + options.ActivityPagingJson() : options.ReadySelectorJson()) + L"}";
+            (options.SchedulingActivity() ? options.ActivitySelectorJson() + options.ActivityPagingJson() : options.ReadySelectorJson()) +
+            options.SampleSelectorJson() + L"}";
         return WriteCapabilityJson(report) ? 1 : 2;
     }
 
@@ -1588,11 +1612,13 @@ namespace
             scan.options.Fields().unsupported + std::to_wstring(scan.unsupported) +
             (scan.options.ReadyQuery() ? scan.options.ReadySelectorJson() :
                 scan.options.SchedulingActivity() ? scan.options.ActivitySelectorJson() + scan.options.ActivityPagingJson() :
+                scan.options.firstSample ? L",\"after\":null" :
                 L",\"after\":" + std::to_wstring(scan.options.after)) +
             L",\"next_after\":";
         const auto pageEnd = scan.options.after + (scan.options.SchedulingActivity() ? scan.residency.page.size() : scan.used);
         const auto matches = scan.options.SchedulingActivity() ? scan.residency.count : scan.matched;
-        result += !scan.options.scheduleOf && pageEnd > scan.options.after && pageEnd < matches ? std::to_wstring(pageEnd) : L"null";
+        result += !scan.options.scheduleOf && !scan.options.firstSample && pageEnd > scan.options.after && pageEnd < matches ?
+            std::to_wstring(pageEnd) : L"null";
         if (scan.options.ReadyQuery())
         {
             const bool qpc = h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0;
@@ -1734,6 +1760,7 @@ namespace
         std::vector<const etl_profile::ImageEvent*> records;
         std::vector<const etl_profile::ProcessEvent*> processRecords;
         std::vector<const etl_profile::ClrPoint*> clrRecords;
+        std::array<etl_profile::ClrSamplePoint, 2> pairPoints{};
         result += L",\"samples\":[";
         for (size_t i = 0; i < scan.used; ++i)
         {
@@ -1762,6 +1789,11 @@ namespace
                             {
                                 const auto history = scan.clrIndex.History(*lifetime.before, *lifetime.after,
                                     process.before->record, process.after->record);
+                                if (scan.options.firstSample)
+                                {
+                                    pairPoints[i] = {lifetime.before, lifetime.after, process.before->record,
+                                        pair.before->record, pair.after->record, history};
+                                }
                                 for (const auto* p : history.Points()) { if (p) { clrRecords.push_back(p); } }
                                 evidence += history.Json(scan.page[i], *lifetime.before, *lifetime.after);
                             }
@@ -1807,7 +1839,8 @@ namespace
                 if (scan.options.sampleSchedule)
                 {
                     evidence += SampleScheduleJson(scan.sampleSchedule.windows[i], scan.page[i], scan.history, pair,
-                        h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0, partial, scan.options.migration ? &code : nullptr);
+                        h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0, partial, scan.options.migration ? &code : nullptr,
+                        scan.options.firstSample ? &pairPoints[i].scheduled : nullptr);
                 }
                 result += SampleJson(scan.page[i], &pair, evidence, scan.options.processes || scan.options.sampleSchedule);
             }
@@ -1828,6 +1861,11 @@ namespace
         if (scan.options.clr) { AppendRecords(result, L"clr_records", clrRecords, ClrPointJson); }
         if (scan.options.builds) { AppendRecords(result, L"build_records", buildRecords, BuildEventJson); }
         if (scan.options.processes) { AppendRecords(result, L"process_records", processRecords, ProcessEventJson); }
+        if (scan.options.firstSample)
+        {
+            return result + L"],\"clr_sample_pair\":" + etl_profile::ClrSamplePairJson(scan.page[0], scan.page[1],
+                pairPoints[0], pairPoints[1], partial, h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0) + L"}";
+        }
         return result + L"]}";
     }
 
@@ -1983,6 +2021,16 @@ static int ReadValidatedEtl(const std::vector<std::wstring>& args, Scan& scan)
             ReplayReceipt(scan.options, L"activity_record_not_observed", source.Sha256, {}, sourceStatus);
         return WriteCapabilityJson(diagnostic) ? 1 : 2;
     }
+    if (scan.options.firstSample && scan.used != 2)
+    {
+        const auto sourceStatus = partial ? L"partial" : L"read";
+        const auto diagnostic = scan.options.expectedPage.empty() ?
+            std::wstring(scan.options.Prefix()) + L"\"sample_not_observed\",\"source_status\":" + Quote(sourceStatus) +
+                L",\"source_sha256\":" + Quote(source.Sha256) + scan.options.SampleSelectorJson() +
+                L",\"decoded_samples\":" + std::to_wstring(scan.decoded) + L"}" :
+            ReplayReceipt(scan.options, L"sample_not_observed", source.Sha256, {}, sourceStatus);
+        return WriteCapabilityJson(diagnostic) ? 1 : 2;
+    }
     if (scan.options.scheduleOf && !scan.used)
     {
         const auto sourceStatus = partial ? L"partial" : L"read";
@@ -2092,7 +2140,7 @@ static int ReadSavedEtl(const std::vector<std::wstring>& args, Family family)
         L"usage: KnLiveDbg.exe --etl-hard-faults <local.etl> --sha256 <digest> [[--activity-markers|--handoff-markers [--thread-id TID]] [--after N] [--limit 1..128] | --schedule-of <fault-ordinal> | --activity-window <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.DiskIo() ?
         L"usage: KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.Switches() ?
         L"usage: KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [[--after N] [--limit 1..128] [--intervals] [--thread-id N] [--capture-settings] | --thread-id N --wait-process PID | --schedule-activity <start-record> <stop-record> | --ready-origin <record> | --ready-origins <records> | --ready-stack <record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" :
-        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--sample-schedule] [--sample-migration] [--clr-history] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
+        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [[--after N] [--limit 1..128] | --clr-pair <first-ordinal> <second-ordinal>] [--thread-evidence] [--sample-schedule] [--sample-migration] [--clr-history] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
     return 2;
 }
 

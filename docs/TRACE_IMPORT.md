@@ -991,6 +991,58 @@ establish executable bytes, uninterrupted mapping or execution of a
 particular instruction. Keep the ETL, pages and excerpts private.
 [Validation results](VALIDATION.md#clr-lifetimes-at-a-sampled-address)
 
+### Compare two CPU samples across CLR lifetimes
+
+Use `--clr-pair A B` to keep two [history rows](#inspect-clr-lifetimes-at-the-same-start-address)
+from the same ETL. Supply increasing, one-based **sample ordinals**.
+They can be more than 128 samples apart. Omit `--after` and `--limit`
+on the native command. The example uses ordinals from the
+[scheduling fixture](VALIDATION.md#comparing-two-sampled-clr-lifetimes).
+
+```powershell
+$etl = Get-Item -LiteralPath .\capture.etl
+$pin = (Get-FileHash -LiteralPath $etl.FullName -Algorithm SHA256).Hash
+$pair = .\KnLiveDbg.exe --etl-profile $etl.FullName --sha256 $pin --clr-pair 3295 3532 | ConvertFrom-Json
+$pair.clr_sample_pair
+$pair.samples | Select-Object sample_ordinal, clr_evidence, sample_migration
+```
+
+The v12 page always has two samples and null source cursors. A missing
+ordinal gives `sample_not_observed` and exit 1. In a partial recording
+with both rows available, the comparison is `coverage_unqualified`.
+
+| `clr_sample_pair.relation` | What the two samples establish |
+| --- | --- |
+| `same_lifetime` | Both refer to the same load and unload records. |
+| `different_ranges` | The two declared address ranges are disjoint. |
+| `range_overlap_only` | The ranges intersect, but at least one sampled IP falls outside the intersection. |
+| `range_reused` | Both IPs lie in the intersection. The first unload precedes the second load in both record and QPC order. |
+| `order_unqualified` | The ranges cover both IPs but the endpoints lack that strict order. |
+| `different_process`, `logger_conflict` | A shared process generation and logger could not be established. |
+| `coverage_unqualified`, `clock_unqualified`, `lifetime_unqualified` | The page is partial, the sample clock is unsuitable, or a row lacks usable CLR history. |
+
+Within one recorded process generation, `same_method_id` compares the
+numbers and `same_start` compares the start addresses. Only matching
+thread IDs **and** boundary records give `same_thread_bracket=true`.
+`same_scheduled_cpu` requires two measured runs and comparable CPU
+fields. A false value alone cannot show how a thread migrated.
+
+`ticks_between_samples` measures the two samples in raw QPC ticks.
+For reuse, `ticks_unload_to_load` measures the separation of the cited
+endpoints. Other loads may intervene. At an identical start,
+`adjacent_at_start` checks whether both rows name each other as immediate
+neighbors. These results describe declarations. The bytes executed at
+either sample remain unknown.
+
+The [offline query](#query-and-reproduce-a-saved-etl-profile-page)
+recomputes `reported_clr_sample_pair` against both rows before applying
+`/limit`. Replay with the original ETL digest, both ordinals and
+`--check-page` to test whether the file reproduces the whole page.
+The receipt includes `first_sample_ordinal` and `second_sample_ordinal`
+with `after=null` and `limit=2`. Inspect `source_status` on a missing
+sample to distinguish a partial recording from a completed read.
+Keep these records and their excerpts private.
+
 ### Match a sample to a recorded process generation
 
 Add `--process-evidence` to `--etl-profile` to get a `kn.etl_profile.v4`
@@ -3056,7 +3108,7 @@ identity or the bytes in memory when the sample was taken. See the
 ### Query and reproduce a saved ETL profile page
 
 The trace query accepts the JSON produced by `--etl-profile`, from
-`kn.etl_profile.v1` through `v11`, within the same 2 MiB input limit.
+`kn.etl_profile.v1` through `v12`, within the same 2 MiB input limit.
 The output schema is `kn.execution_trace_query.v2`. Each normalized sample
 retains its sampled TID, instruction pointer, CPU field, signed raw tick,
 descriptor, stack-extension count, header PID/TID and both original
@@ -3076,23 +3128,27 @@ boundaries, method identity, extent and offset before exposing a reported
 method. Replaying the page against the pinned ETL checks its actual source
 records.
 
-For v9 through v11, `reported_sample_schedule` carries the relation, switch record
+For v9 through v12, `reported_sample_schedule` carries the relation, switch record
 numbers and any conflict record. A measured row also retains its thread
 boundary ordinals, reported PID, bracket type and both durations. The
 query checks the supporting fields and page-local contradictions. It
 cannot inspect records absent from the report. Use exact ETL replay to
 check the source behind the page.
 
-For v10 and v11, [`reported_sample_migration`](#check-whether-a-sampled-thread-changed-cpus)
+For v10 through v12, [`reported_sample_migration`](#check-whether-a-sampled-thread-changed-cpus)
 adds the previous CPU and switch-out record, conflict record, off-CPU
 ticks, process start and both load phases. The query checks all visible
 rows before applying a cursor or output limit. Samples sharing an arrival
 must agree on the departure and any conflicting sample.
 
-For v11, [`reported_clr_history`](#inspect-clr-lifetimes-at-the-same-start-address)
+For v11 and v12, [`reported_clr_history`](#inspect-clr-lifetimes-at-the-same-start-address)
 uses the sample's QPC tick and the neighboring declarations. A lifetime
 cited anywhere on the page can invalidate another row's method attribution
 if it covers that row's address at the time of its sample.
+
+For v12, [`reported_clr_sample_pair`](#compare-two-cpu-samples-across-clr-lifetimes)
+stays visible on both cursor pages. The source cursors are null because
+the two ordinals select individual samples.
 
 `reported_level=X2` describes the CPU sample type reported by the source.
 `qualified_reported_level` and `verified_level` remain `unqualified`.

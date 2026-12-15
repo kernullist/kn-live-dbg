@@ -97,6 +97,65 @@ namespace etl_profile
         }
     };
 
+    // These pointers refer to one immutable event table for the entire pair.
+    struct ClrSamplePoint
+    {
+        const ClrPoint* load = nullptr;
+        const ClrPoint* unload = nullptr;
+        uint32_t processStart = 0, threadStart = 0, threadEnd = 0;
+        ClrAddressHistory history{};
+        bool scheduled = false;
+    };
+
+    inline std::wstring ClrSamplePairJson(const Sample& first, const Sample& second,
+        const ClrSamplePoint& a, const ClrSamplePoint& b, bool partial, bool qpc)
+    {
+        const auto flag = [](bool value) { return value ? L"true" : L"false"; };
+        const auto ticks = [](int64_t delta) { return L"\"" + std::to_wstring(delta) + L"\""; };
+        const wchar_t* relation;
+        const wchar_t* sameMethod = L"null", *sameStart = L"null", *sameThread = L"null", *sameCpu = L"null", *adjacent = L"null";
+        std::wstring elapsed = L"null", between = L"null";
+        if (partial) { relation = L"coverage_unqualified"; }
+        else if (!qpc || first.timestamp <= 0 || second.timestamp <= first.timestamp) { relation = L"clock_unqualified"; }
+        else if (!a.load || !a.unload || !b.load || !b.unload) { relation = L"lifetime_unqualified"; }
+        else if (first.loggerId != second.loggerId) { relation = L"logger_conflict"; }
+        else if (a.load->pid != b.load->pid || a.processStart != b.processStart) { relation = L"different_process"; }
+        else
+        {
+            const auto& left = a.load->method;
+            const auto& right = b.load->method;
+            elapsed = ticks(second.timestamp - first.timestamp);
+            sameMethod = flag(left.MethodId == right.MethodId);
+            sameStart = flag(left.Start == right.Start);
+            sameThread = flag(first.tid == second.tid && a.threadStart == b.threadStart && a.threadEnd == b.threadEnd);
+            if (a.scheduled && b.scheduled && !((first.flags ^ second.flags) & EVENT_HEADER_FLAG_PROCESSOR_INDEX))
+            { sameCpu = flag(first.cpu == second.cpu); }
+
+            if (a.load == b.load && a.unload == b.unload) { relation = L"same_lifetime"; }
+            else if (!ClrCovers(a.load, right.Start) && !ClrCovers(b.load, left.Start)) { relation = L"different_ranges"; }
+            else if (!ClrCovers(a.load, second.ip) || !ClrCovers(b.load, first.ip)) { relation = L"range_overlap_only"; }
+            else if (a.unload->record >= b.load->record || a.unload->tick >= b.load->tick) { relation = L"order_unqualified"; }
+            else
+            {
+                // Other loads can intervene. This duration is not evidence that
+                // the common bytes were unmapped or unchanged between samples.
+                relation = L"range_reused";
+                between = ticks(b.load->tick - a.unload->tick);
+                if (left.Start == right.Start)
+                {
+                    adjacent = flag(a.history.next.load == b.load && a.history.next.unload == b.unload &&
+                        b.history.previous.load == a.load && b.history.previous.unload == a.unload);
+                }
+            }
+        }
+        return L"{\"first_sample_ordinal\":" + std::to_wstring(first.ordinal) +
+            L",\"second_sample_ordinal\":" + std::to_wstring(second.ordinal) +
+            L",\"relation\":\"" + relation + L"\",\"same_method_id\":" + sameMethod +
+            L",\"same_start\":" + sameStart + L",\"same_thread_bracket\":" + sameThread +
+            L",\"same_scheduled_cpu\":" + sameCpu + L",\"ticks_between_samples\":" + elapsed +
+            L",\"ticks_unload_to_load\":" + between + L",\"adjacent_at_start\":" + adjacent + L"}";
+    }
+
     struct ClrIndex
     {
         std::vector<ClrPoint> events;

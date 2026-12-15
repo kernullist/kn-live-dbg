@@ -60,8 +60,56 @@ namespace etl_clr_test
         return std::wstring_view(m.relation) == reason && m.lifetime == lifetime;
     }
 
+    inline bool CheckSamplePair()
+    {
+        Fixture f;
+        ClrIndex index;
+        Add(index, A::Load, 20);
+        Add(index, A::Unload, 35);
+        Add(index, A::Load, 42);
+        Add(index, A::Unload, 70);
+        index.Sort();
+        Sample first = f.sample, second = f.sample;
+        first.ordinal = 1; first.record = 30; first.timestamp = 300;
+        second.ordinal = 8;
+        first.tid = second.tid = 9;
+        ProcessPair process;
+        process.before = &f.open; process.after = &f.close; process.candidatePid = f.open.pid; process.generation = true;
+        const auto point = [&](const Sample& sample) {
+            const auto match = index.Lookup(sample, process, true, false);
+            if (!match.lifetime) { return ClrSamplePoint{}; }
+            const auto& w = match.witnesses[0];
+            return ClrSamplePoint{w.before, w.after, f.open.record, 12, 74,
+                index.History(*w.before, *w.after, f.open.record, f.close.record), true};
+        };
+        auto a = point(first), b = point(second);
+        if (!a.load || !b.load) { return false; }
+        if (ClrSamplePairJson(first, second, a, b, false, true) !=
+            L"{\"first_sample_ordinal\":1,\"second_sample_ordinal\":8,\"relation\":\"range_reused\","
+            L"\"same_method_id\":true,\"same_start\":true,\"same_thread_bracket\":true,\"same_scheduled_cpu\":true,"
+            L"\"ticks_between_samples\":\"200\",\"ticks_unload_to_load\":\"70\",\"adjacent_at_start\":true}") { return false; }
+        const auto has = [&](const wchar_t* field, bool partial = false, bool qpc = true) {
+            return ClrSamplePairJson(first, second, a, b, partial, qpc).find(field) != std::wstring::npos;
+        };
+        if (!has(L"coverage_unqualified", true) || !has(L"clock_unqualified", false, false)) { return false; }
+        ++b.processStart;
+        if (!has(L"different_process") || !has(L"\"same_method_id\":null")) { return false; }
+        --b.processStart;
+        ++second.loggerId;
+        if (!has(L"logger_conflict")) { return false; }
+        --second.loggerId;
+        ++b.threadStart;
+        b.history.previous = {};
+        if (!has(L"\"same_thread_bracket\":false") || !has(L"\"adjacent_at_start\":false")) { return false; }
+        index.events[2].tick = index.events[1].tick;
+        if (!has(L"order_unqualified")) { return false; }
+        second.timestamp = first.timestamp;
+        return has(L"clock_unqualified");
+    }
+
     inline bool Check()
     {
+        if (!CheckSamplePair()) { return false; }
         Fixture f;
         ClrIndex index;
         // Identical method IDs and addresses in three disjoint lifetimes.

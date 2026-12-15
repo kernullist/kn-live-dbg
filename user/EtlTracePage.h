@@ -17,6 +17,7 @@ struct EtlTraceSample : etl_profile::Sample
 struct EtlTracePage
 {
     std::wstring Schema, EtlSha256, ClockKind, ClockJson, LogHeaderJson, BufferComparison;
+    std::wstring ReportedClrPair;
     uint64_t EtlBytes = 0, BuffersProcessed = 0;
     std::optional<uint64_t> TicksPerSecond;
     uint32_t RecordsSeen = 0, Decoded = 0, Unsupported = 0, LossMarkers = 0, After = 0;
