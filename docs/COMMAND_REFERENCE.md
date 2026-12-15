@@ -8243,6 +8243,13 @@ Keep the recording and report private.
 
 ### Query a saved ETL profile page
 
+For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),
+use `--process-evidence --image-evidence` when saving and replaying the page.
+Look at `reported_process_generation` first. If the generation is present
+but `reported_image_mapping` is null, check `reported_mapping_relation`.
+An image range for a numeric PID alone cannot identify the image for that
+process lifetime.
+
 Add [`--sample-schedule`](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)
 to `--etl-profile` to compare each sampled thread with the surrounding
 context switches on its CPU. Include the same option when continuing

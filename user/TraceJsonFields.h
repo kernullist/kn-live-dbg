@@ -67,7 +67,7 @@ namespace trace_json
         return ReadObject(json, out) && HasFields(*out, keys);
     }
 
-    inline bool Text(const std::wstring& raw, std::wstring* value, size_t maximum = 128)
+    inline bool Utf16(const std::wstring& raw, std::wstring* value, size_t maximum)
     {
         if (raw.size() < 2 || raw.front() != L'"' || raw.back() != L'"')
         {
@@ -118,7 +118,12 @@ namespace trace_json
             return false;
         }
         *value = mcpjson::Unescape(raw);
-        return !value->empty() && value->size() <= maximum && mcpjson::SanitizeUtf16(*value) == *value &&
+        return value->size() <= maximum && mcpjson::SanitizeUtf16(*value) == *value;
+    }
+
+    inline bool Text(const std::wstring& raw, std::wstring* value, size_t maximum = 128)
+    {
+        return Utf16(raw, value, maximum) && !value->empty() &&
             std::none_of(value->begin(), value->end(), [](wchar_t c)
             {
                 return c < 0x20;

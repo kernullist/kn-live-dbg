@@ -5198,6 +5198,58 @@ also passed with a new in-process recording. Starting a new rotating ETW
 session returned Win32 error 5 on this host. The rotation inventory reader
 passed its signature and membership checks on three retained files.
 
+## Process and image records for saved CPU samples
+
+On 2026-12-15 KST the x64 Release reader (executable SHA-256 prefix
+`bd46f14e7be0`) checked [process and image links](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)
+on saved ETL pages. Each count below refers to samples. Several samples
+can cite the same process start or image load.
+
+| ETL SHA-256 prefix | Samples | Image range for the numeric PID | Process start and end | Image inside that process lifetime |
+| --- | ---: | ---: | ---: | ---: |
+| `8a59fa63479e` | 4,676 | 1,293 | 89 | 8 |
+| `5876415dbc49` | 5,496 | 2,831 | 0 | 0 |
+| `ba4c4df533ae` | 17,488 | 3,185 | 723 | 299 |
+
+The [comparison script](../tools/test-etl-sample-mapping.py) used Windows
+`tracerpt` with raw timestamps on the first two files. It checked the
+sample, thread, process and image records on every page, then compared
+the offline query with those results. The XML omits the native logger ID.
+The comparison assumes a single logger and checks that the reported IDs
+agree. On the first file, all eight bound samples also had matching CPU
+switches. On the second, every numeric PID match left the mapping null.
+The third file was a compatibility check using the previous reader.
+
+```powershell
+python tools/test-etl-sample-mapping.py --exe $exe --etl $taskbar --sha256 $taskbarPin --sample-schedule --expect-mapped 8
+python tools/test-etl-sample-mapping.py --exe $exe --etl $allocator --sha256 $allocatorPin --expect-mapped 0
+```
+
+- Across the three recordings the native report bytes matched `49daaed`
+  on 217 pages. The normalized query preserved the process and image
+  results. Selected v1 through v8 native pages also matched the earlier
+  build. The three query modes agreed on process, image, build, capture
+  settings and CLR combinations for sample 238 of the first file.
+- Release and AddressSanitizer (ASan) standalone readers each accepted
+  nine pages and rejected 50 edits. The edits included a false RVA, an
+  overflowing range, conflicting key comparisons and a second overlapping
+  image cited beyond the query limit. A separate constructed CLR method
+  exercised the shared process check, including a wrong start record.
+  Synthetic rundown records preserved the thread and image labels.
+  A process rundown pair yielded no generation or mapping.
+- Removing the final byte from a copy of the first recording produced
+  `fewer_than_declared`. Both v4 and v9 queries retained 128 samples
+  after ordinal 128, with null generations and mappings. Exact replay
+  returned `partial` for both.
+- Both standalone builds passed 93 execution trace controls and the V8
+  suite. ASan continued with Windows interception warnings. The Release
+  application build retained one C4456 and 20 C4744 warnings. All 581
+  console checks and 145 public content tests passed.
+
+These checks cover consistency within a saved page and reproduction
+from a pinned ETL. They do not authenticate the original collector,
+identify an OS address space or show which bytes ran at the sample tick.
+
 ## CPU samples between context switches
 
 On 2026-12-15 KST the x64 Release reader (executable SHA-256 prefix

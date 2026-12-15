@@ -5615,6 +5615,17 @@ enclosing thread records, matching logger and CPU fields, strict record
 and QPC order, and complete coverage. The query preserves source ordinals
 and keeps the execution level unqualified.
 
+The [saved sample reader](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)
+checks each cited process start/end pair against both thread endpoints,
+the sample and the source counters. CLR and image checks use the same
+process generation. An image must agree at both endpoints on PID, range,
+layout, name, preferred base, PE fields and signature metadata. Record
+numbers are unique across the sample, thread, process, image, CLR and
+switch evidence used for the lookup. Repeated references must agree.
+The reader checks for conflicting thread boundaries and overlapping
+claimed image ranges before it slices the page. A report retains only
+cited records, so the native reader still owns the full-file lookup.
+
 `--image-evidence` extends the thread report with classic Image v2/v3 load,
 unload and rundown records. The index groups each payload PID and image base
 by original event ordinal. A paired thread PID narrows the search to recorded

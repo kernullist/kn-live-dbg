@@ -25,6 +25,13 @@ namespace etl_profile
 
     inline bool ImageOpening(uint8_t opcode) { return opcode == 10 || opcode == 3; }
 
+    inline bool SameImageMetadata(const ImageEvent& a, const ImageEvent& b)
+    {
+        return a.pid == b.pid && a.base == b.base && a.size == b.size && a.width == b.width &&
+            a.preferred == b.preferred && a.checksum == b.checksum && a.stamp == b.stamp &&
+            a.version == b.version && a.signatureLevel == b.signatureLevel && a.signatureType == b.signatureType;
+    }
+
     inline Match DecodeImage(const EVENT_RECORD& event, uint32_t ordinal, ImageEvent& result, const uint8_t*& name)
     {
         const auto& h = event.EventHeader;
@@ -176,10 +183,8 @@ namespace etl_profile
             // A preceding unload or a future load alone does not place this image at the sample.
             if (!(inLeft && ImageOpening(left->opcode)) && !(inRight && !ImageOpening(right->opcode))) { return {}; }
             if (!left || !right) { return {left, right, L"one_boundary"}; }
-            if (!inLeft || !inRight || left->size != right->size || left->width != right->width ||
-                left->preferred != right->preferred || left->checksum != right->checksum || left->stamp != right->stamp ||
-                left->version != right->version || left->signatureLevel != right->signatureLevel ||
-                left->signatureType != right->signatureType || Name(*left) != Name(*right)) { return {left, right, L"image_identity_conflict"}; }
+            if (!inLeft || !inRight || !SameImageMetadata(*left, *right) || Name(*left) != Name(*right))
+            { return {left, right, L"image_identity_conflict"}; }
             if (!left->nameUnits) { return {left, right, L"missing_image_name"}; }
             if (gap || unsupported) { return {left, right, L"coverage_unqualified"}; }
             return {left, right, left->opcode == 10 && right->opcode == 2 ? L"load_unload" : L"rundown_bracket", true};

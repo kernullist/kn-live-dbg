@@ -9,6 +9,7 @@
 
 struct EtlTraceSample : etl_profile::Sample
 {
+    std::wstring ReportedMappingFields;
     std::wstring ReportedClrFields;
     std::wstring ReportedScheduleFields;
 };

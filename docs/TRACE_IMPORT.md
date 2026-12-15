@@ -2311,6 +2311,36 @@ The trace query reads a local normalized trace or a saved CPU profile page.
 Use `KnLiveDbg.exe --offline !kmon trace capture.kntrace /limit 64 /json`.
 A continuation uses the same file and limit with `/cursor <next_cursor>`.
 
+### Read process and image records for a saved sample
+
+When saving an `--etl-profile` page, add `--process-evidence` to retain
+process endpoints. Add `--image-evidence` as well to relate the IP to an
+image during that process lifetime. Keep both options on later pages and
+during `--check-page`. The [offline query](#query-and-reproduce-a-saved-etl-profile-page)
+returns these fields on each sample with the corresponding evidence.
+
+| Query field | What to check |
+| --- | --- |
+| `reported_process_relation` | Only `start_end` supplies a generation. A process rundown pair leaves it null. |
+| `reported_process_generation` | Read the payload PID and process start record together with `source.reported_etl_sha256`. The end record, thread endpoints, thread relation and opaque key comparison describe the limits of the match. |
+| `reported_mapping_relation` | Only `inside_process_generation` supplies a mapping. A numeric PID and an in-range address alone leave it null. |
+| `reported_image_mapping` | Follow the process start record and the two image record numbers. `image_relation` distinguishes load/unload from a bracket using rundown. Base, size and RVA are decimal strings. |
+
+For a mapping, the reader checks that the two image records enclose the
+sample in both callback order and raw time, agree on the image metadata
+and fit inside the same process lifetime. It recomputes the RVA from the
+sampled IP. The saved page retains the recorded name. The query compares
+the names without opening either path or copying it to the output.
+
+The reader checks the entire saved page before applying the query limit.
+A broken reference or contradictory positive match makes the query
+`unavailable`. A supported gap leaves the affected object null and keeps
+its reason. The report can omit relevant ETL events. Use exact replay
+against the pinned recording to verify the original selection. These
+record numbers do not establish OS creation time, address space, collector
+identity or the bytes in memory when the sample was taken. See the
+[validation results](VALIDATION.md#process-and-image-records-for-saved-cpu-samples).
+
 ### Query and reproduce a saved ETL profile page
 
 The trace query accepts the JSON produced by `--etl-profile`, from
