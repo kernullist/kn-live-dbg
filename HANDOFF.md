@@ -8,6 +8,7 @@
 
 - [스케줄러 재생](docs/COMMAND_REFERENCE.md#compare-the-pipe-observer-and-reader-waits)에 `--pipe-observer`를 추가했다. 관찰 스레드의 생성·종료와 대기 함수 안에서 얻은 표본을 대조한다. 취소 전에는 세 스레드, 취소 후에는 남은 읽기 작업자와 관찰자의 대기 구간을 교차한다.
 - [재생 시험](docs/VALIDATION.md#replaying-concurrent-pipe-waits)에서 실제 파이프 기록과 통제된 스케줄러 기록을 사용했다. 새 시험 10개를 별도로 10회 반복했다. 다른 실행의 실제 ETL은 비교를 보류했고, 기존 v25·v29 출력은 바이트 단위로 일치했다.
+- [Windows Server 2025 실측](docs/VALIDATION.md#concurrent-pipe-waits-on-windows-server-2025)에서 관찰자를 켠 두 실행의 대기 8건 모두 원본 기록과 일치했다. 취소 전 세 스레드가 함께 기다린 구간 4건, 취소 후 두 스레드가 함께 기다린 구간 4건을 확인했다. 두 보고서 모두 재생한 해시가 일치했다.
 - Release와 ASan에서 각각 184개 시험이 통과했다. ASan의 Windows 함수 가로채기 경고로 검사 범위에 제한이 있다. 공개 자료 검사 시험 141개도 통과했다.
 
 ## 앞서 완료한 파이프 이벤트 관찰

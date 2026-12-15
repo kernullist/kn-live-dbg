@@ -11155,6 +11155,33 @@ ASan continued after 220 Windows interception warnings, limiting its
 coverage. The public content suite passed 141 tests, including 80 new
 checks for private fragments in four encodings.
 
+### Concurrent pipe waits on Windows Server 2025
+
+On 2026-12-15 KST the [live comparison](https://github.com/kernullist/kn-live-dbg/actions/runs/49488713630)
+ran at `7f277ec`. All four launches matched six issuer samples apiece
+after applying the 16 clock markers. Launch bounds alone matched none.
+In all eight rounds, the samples before and after cancellation placed
+the surviving reader in the same wait.
+
+The [independent check](../tools/test-live-pipe-scheduler.py) used TDH
+records and TraceEvent switch data. With the observer enabled it checked
+the thread boundaries, original switch and ReadyThread records, signed
+timestamp differences and intersections in both v32 reports. Replaying
+each report reproduced its hash and the issuer results agreed with v30.
+
+| Observer launch | Observer waits matched | Positive intersections | Sum of lower bounds in QPC ticks |
+| --- | ---: | ---: | ---: |
+| First | 4 of 4 | 4 of 4 | 86,954 |
+| Second | 4 of 4 | 4 of 4 | 57,405 |
+
+In both rounds of each observer launch, all three threads waited
+together before cancellation. The observer then shared a wait interval
+with the surviving reader. All four logging sessions reported zero
+lost events and file buffers, and all four final
+queries returned Win32 `4201`. The counts describe this pipe workload.
+They cannot establish which kernel request woke a thread or how much
+a minifilter costs.
+
 ## Independent pipe event waits
 
 On 2026-12-15 KST, 25 local Windows x64 launches of the
