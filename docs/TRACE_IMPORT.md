@@ -2407,6 +2407,58 @@ both sides of a sample leaves changes and restoration between reads
 possible. See [the checks](ARCHITECTURE.md#observing-the-owned-jit-method)
 and [the measured limits](VALIDATION.md#managed-code-observations-around-samples).
 
+### Verify a signed managed collector launch
+
+Use this option to have a trusted Python supervisor check the collector
+image and observe the target process and main thread itself. A v3
+`controller.knmanaged` contains the signed record. There is no command for
+signing an existing recording.
+
+Use [the managed build](#managed-thread-samples-from-a-separate-process)
+and its `$exe`, `$approved` and `$private`. Set `$supervisorPython` to a
+trusted Python 3.12 interpreter with the `cryptography` version pinned in
+[the event reader requirements](../tools/requirements-native-event-reader.txt).
+Set `$keyFile` to an access-controlled local unencrypted Ed25519 private
+PEM outside the repository and the capture directory. Keep it private.
+Set `$keyPin` to the independently approved SHA-256 of the 32 raw public
+key bytes in hexadecimal. Use a fresh 32-byte challenge per acquisition.
+Keep the original policy values and the returned file pins separately
+from the evidence. Do not use values from an untrusted receipt as policy.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$policy = @('--collector-sha256', $approved, '--supervisor-key-sha256', $keyPin, '--challenge', $challenge)
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = & $supervisorPython -B tools/managed-samples.py capture --collector $exe --output $out `
+    --verify-code --signing-key $keyFile @policy
+$exit = $LASTEXITCODE
+$run = $line | ConvertFrom-Json
+if ($run.supervisor_signature_verified -ne $true -or $exit -notin 0,1) { throw 'No verified receipt' }
+$trace = Join-Path $out 'capture.nettrace'
+$jit = Join-Path $out 'jit.nettrace'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = & $supervisorPython -B tools/managed-samples.py replay @policy `
+    --trace $trace --sha256 $run.nettrace_sha256 --jit-trace $jit --jit-sha256 $run.jit_trace_sha256 `
+    --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256
+if ($LASTEXITCODE -ne $exit -or $line -cne $again) { throw 'Signed replay disagrees' }
+$run | Select-Object status, supervisor_signature_verified, collector_launch_verified, target_lifetime_verified
+```
+
+For basic sampling omit `--verify-code` and both JIT replay arguments.
+The supervisor key file is needed only during capture. Signed replay needs
+the public key pin, original challenge and approved executable hash.
+An incomplete policy, signature mismatch or conflicting lifetime evidence
+returns `unavailable`. The [launch checks](ARCHITECTURE.md#signed-managed-collector-launches)
+can succeed for a `partial` recording. Inspect the status, gaps and sample
+relations before using the result.
+
+The signature authenticates the supervisor's observations on a trusted
+host. It does not establish runtime integrity or prevent replay under a
+reused challenge. The supervisor and the collector share a host security
+boundary. Use a trusted interpreter, modules and runtime. Keep the
+receipt, both traces and the JSON result private.
+[Validation and key limits](VALIDATION.md#supervised-managed-sample-captures)
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

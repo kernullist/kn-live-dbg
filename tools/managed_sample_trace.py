@@ -99,9 +99,10 @@ def register(table, payload):
     keywords, version, level = meta.values("QII")
     check(key and key not in table and len(table) < 128, "invalid metadata key")
     if provider == MARKERS:
-        if event == 2:
+        if event in (2, 4):
+            label, field = ("CodeWindow", "digest") if event == 2 else ("Supervisor", "nonce")
             check((name, version, level, meta.u32(), meta.u32(), meta.wide()) ==
-                  ("CodeWindow", 0, 4, 1, 18, "digest"), "code window layout")
+                  (label, 0, 4, 1, 18, field), "string marker layout")
         else:
             check((event, name) in ((1, "Stamp"), (3, "Checkpoint")) and
                   (version, level, meta.u32()) == (0, 4, 3), "bad marker definition")
@@ -141,6 +142,7 @@ class Recording:
         self.stamps = []
         self.checkpoints = []
         self.window = None
+        self.supervisor = None
         self.samples = []
         self.methods = []
         self.other_transition = False
@@ -183,10 +185,15 @@ class Recording:
             pc, depth = self.frames.get(stack, (None, 0))
             self.samples.append(dict(ordinal=self.records, tick=tick, tid=tid, capture_tid=emitter,
                                      capture_sequence=seq, stack_id=stack, depth=depth, leaf_pc=pc, sample_type=kind))
-        elif provider == MARKERS and event == 2:
-            check(self.window is None and len(self.stamps) == 2 and tid == emitter and
-                  len(payload) == 130 and payload[-2:] == b"\0\0", "invalid code marker")
-            self.window = (payload[:-2].decode("utf-16le"), tick, tid)
+        elif provider == MARKERS and event in (2, 4):
+            check(tid == emitter and len(payload) == 130 and payload[-2:] == b"\0\0", "string marker payload")
+            row = (payload[:-2].decode("utf-16le"), tick, tid)
+            if event == 2:
+                check(self.window is None and len(self.stamps) == 2, "invalid code marker")
+                self.window = row
+            else:
+                check(self.supervisor is None and not self.stamps, "invalid supervisor marker")
+                self.supervisor = row
         elif provider == MARKERS:
             active = self.checkpoints if event == 3 else self.stamps
             check(tid == emitter and len(payload) == 24 and
@@ -305,7 +312,7 @@ def verify_code(control, data, method, lost, jit_trace):
     check(prep["jit_trace_sha256"] == sha(jit_trace), "wrong preparation recording")
     short = Recording().parse(jit_trace)
     check(short.pid == data.pid and short.frequency == data.frequency and
-          short.records == positive(prep["records"]) and not (short.samples or short.stamps or short.window),
+          short.records == positive(prep["records"]) and not (short.samples or short.stamps or short.window or short.supervisor),
           "unexpected preparation recording")
     for key in ("method_id", "token", "start_address", "size"):
         check(positive(prep[key]) == method[key], "JIT record mismatch")
@@ -376,12 +383,21 @@ def verify_code(control, data, method, lost, jit_trace):
                 code_reads=[{key: value for key, value in r.items() if key != "jit_code_hex"} for r in reads])
 
 
-def analyze(raw, control, jit_trace=None):
+def analyze(raw, control, jit_trace=None, challenge=None):
     check(type(control) is dict and control.get("nettrace_sha256") == sha(raw), "recording mismatch")
     data = Recording().parse(raw)
     method, lost = verify_controller(control, data, jit_trace is not None)
     window = verify_code(control, data, method, lost, jit_trace) if jit_trace is not None else {}
     limits = control["marker_limits"]
+    supervision = {}
+    if challenge is None:
+        check(data.supervisor is None, "signed receipt required")
+    else:
+        check(data.supervisor is not None, "missing supervisor marker")
+        nonce, tick, tid = data.supervisor
+        check(nonce == challenge and tid == control["target_tid"] and
+              control["release_qpc"] <= tick <= limits[0], "wrong supervisor marker")
+        supervision["supervisor_marker_qpc"] = tick
     rows = []
     for sample in data.samples:
         pc = sample["leaf_pc"]
@@ -418,4 +434,4 @@ def analyze(raw, control, jit_trace=None):
                 nettrace_begin_qpc=data.start, nettrace_end_qpc=data.end, sequence_gaps=data.gaps, events_lost=lost,
                 transitions_unresolved=data.other_transition, sample_count=len(rows), sample_relations=dict(counts),
                 observed_method=method, samples=rows, execution_observed=False, collector_authenticated=False,
-                cpu_sample=False, runtime_mapping_verified=False, verified_level="unqualified", **window)
+                cpu_sample=False, runtime_mapping_verified=False, verified_level="unqualified", **window, **supervision)

@@ -1425,6 +1425,7 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.etl_canary_observation.v3", "kn.etl_canary_supervision.v1", "kn.etl_canary_supervision.v2",
                     "kn.managed_controller.v1", "kn.managed_sample_run.v1", "kn.managed_sample_replay.v1",
                     "kn.managed_controller.v2", "kn.managed_sample_run.v2", "kn.managed_sample_replay.v2",
+                    "kn.managed_sample_run.v3", "kn.managed_sample_replay.v3",
                     "kn.etl_canary_replay.v3", "kn.etl_canary_replay.v4",
                     "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
@@ -1481,6 +1482,8 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"writer_witness_sha256"', '"writer_witness"', '"witness_ready_qpc"', '"witness_begin_qpc"', '"witness_end_qpc"',
                     '"observer_challenge"', '"observer_python_sha256"', '"observer_package_sha256"', '"observer_statement_sha256"',
                     '"supervisor_key_sha256"', '"observer_authentication"', '"supervisor_begin_qpc"', '"supervisor_end_qpc"',
+                    '"supervisor_challenge"', '"supervisor_target"', '"supervisor_marker_qpc"',
+                    '"collector_launch_verified"', '"target_lifetime_verified"',
                     '"observer_exit_filetime"', '"supervisor_signature_verified"', '"observer_runtime_attested"',
                     '"writer_lifetime_source"', '"supervisor_writer_ready_qpc"', '"supervisor_writer_exit_observed_qpc"',
                     '"nettrace_sha256"', '"managed_receipt_sha256"', '"sample_stacks_sha256"', '"nettrace_begin_qpc"',
@@ -1631,6 +1634,8 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("writer_witness_sha256",), ("writer_witness",), ("witness_ready_qpc",), ("witness_begin_qpc",), ("witness_end_qpc",),
     ("observer_challenge",), ("observer_python_sha256",), ("observer_package_sha256",), ("observer_statement_sha256",),
     ("supervisor_key_sha256",), ("observer_authentication",), ("supervisor_begin_qpc",), ("supervisor_end_qpc",),
+    ("supervisor_challenge",), ("supervisor_target",), ("supervisor_marker_qpc",),
+    ("collector_launch_verified",), ("target_lifetime_verified",),
     ("observer_exit_filetime",), ("supervisor_signature_verified", "observer_runtime_attested"),
     ("writer_lifetime_source",), ("supervisor_writer_ready_qpc",), ("supervisor_writer_exit_observed_qpc",),
     ("nettrace_sha256",), ("managed_receipt_sha256",), ("sample_stacks_sha256",), ("nettrace_begin_qpc",),
@@ -1851,7 +1856,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         add(bad_path)
     # A partially written or renamed acquisition still contains private executable and process evidence.
     if (data.startswith(PRIVATE_ARCHIVE_HEADERS) or data.startswith(b"\x14\0\0\0!FastSerialization.1") or
-            (data.startswith((b"KNE1", b"KNE2")) and data[8:16] == b"Nettrace")):
+            (data.startswith((b"KNE1", b"KNE2")) and data[8:16] == b"Nettrace") or
+            data.startswith(b"KMS1")):
         add("private-evidence-bundle")
         return findings
     if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0", b"KNEVSUB1")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):

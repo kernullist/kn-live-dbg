@@ -26,7 +26,7 @@ static class Program
     internal static long Tick(TraceEvent e) => e.TimeStampQPC;
 #pragma warning restore CS0618
 
-    static object Decode(byte[] bytes, int pid, string? expectedWindow)
+    static object Decode(byte[] bytes, int pid, string? expectedWindow, string? supervisor)
     {
         using var input = new MemoryStream(bytes, false);
         using var source = new EventPipeEventSource(input);
@@ -36,6 +36,7 @@ static class Program
         int records = 0;
         int token = Token;
         bool seenWindow = false;
+        bool seenSupervisor = false;
         int checkpoints = 0;
         source.Dynamic.All += _ => { }; // Register metadata for EventSource and the sampling provider.
         source.Clr.MethodLoadVerbose += m =>
@@ -58,6 +59,14 @@ static class Program
             }
             if (e.ProviderName == Markers)
             {
+                if ((int)e.ID == 4)
+                {
+                    if (supervisor == null || seenSupervisor || stamps.Count != 0 ||
+                        e.EventName != "Supervisor" || e.EventDataLength != 130 ||
+                        (string)e.PayloadValue(0) != supervisor) throw new InvalidDataException();
+                    seenSupervisor = true;
+                    return;
+                }
                 if ((int)e.ID == 3)
                 {
                     if (expectedWindow == null || ++checkpoints > 4 || e.EventName != "Checkpoint" ||
@@ -78,7 +87,7 @@ static class Program
             }
         };
         if (!source.Process() || source.PointerSize != 8 || seenWindow != (expectedWindow != null) ||
-            checkpoints != (seenWindow ? 4 : 0))
+            checkpoints != (seenWindow ? 4 : 0) || seenSupervisor != (supervisor != null))
             throw new InvalidDataException();
         string stackDigest = ReadStacks(bytes, pid, samples);
         return new { records, events_lost = source.EventsLost, markers = stamps, methods,
@@ -155,7 +164,28 @@ static class Program
         return values;
     }
 
-    static int Capture(bool verifyCode)
+    static string WaitForSupervisor(Process child, SafeHandle thread, uint tid)
+    {
+        // Handle values are meaningful only in this collector. The parent
+        // duplicates them while the target is waiting for its first command.
+        byte[] ticket = RandomNumberGenerator.GetBytes(16);
+        using (var pipe = new BinaryWriter(Console.OpenStandardOutput()))
+        {
+            pipe.Write("KMS1"u8);
+            pipe.Write(child.Id);
+            pipe.Write(tid);
+            pipe.Write(child.SafeHandle.DangerousGetHandle().ToInt64());
+            pipe.Write(thread.DangerousGetHandle().ToInt64());
+            pipe.Write(ticket);
+        }
+        string? reply = Task.Run(Console.ReadLine).WaitAsync(TimeSpan.FromSeconds(12)).GetAwaiter().GetResult();
+        if (reply is not { Length: 96 } || !reply.All(char.IsAsciiHexDigitLower) ||
+            !reply.StartsWith(Convert.ToHexStringLower(ticket), StringComparison.Ordinal) ||
+            reply[32..].All(c => c == '0')) throw new InvalidDataException();
+        return reply[32..];
+    }
+
+    static int Capture(bool verifyCode, bool supervised = false)
     {
         phase = "target_launch";
         long challenge = BitConverter.ToInt64(RandomNumberGenerator.GetBytes(8)) & long.MaxValue;
@@ -173,6 +203,13 @@ static class Program
             var hello = ReadReply(child, 3);
             using var thread = Native.Bind(child, hello);
             var before = Native.Times(child, thread, false);
+            string? supervisor = null;
+            if (supervised)
+            {
+                phase = "supervisor_gate";
+                supervisor = WaitForSupervisor(child, thread, checked((uint)hello[1]));
+                if (Native.Times(child, thread, false) != before) throw new IOException();
+            }
             var providers = new EventPipeProvider[] {
                 new(Profiler, EventLevel.Informational, 0),
                 new("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, 0x10),
@@ -210,7 +247,8 @@ static class Program
                 phase = "recording";
                 if (Native.Times(child, thread, false) != before) throw new IOException();
                 release = Stopwatch.GetTimestamp();
-                child.StandardInput.WriteLine(challenge);
+                if (supervisor == null) child.StandardInput.WriteLine(challenge);
+                else child.StandardInput.WriteLine($"{challenge} {supervisor}");
                 if (window != null)
                 {
                     phase = "code_checkpoint";
@@ -251,7 +289,7 @@ static class Program
             long ended = Stopwatch.GetTimestamp();
 
             phase = "traceevent";
-            var decoded = Decode(bytes, child.Id, commitment);
+            var decoded = Decode(bytes, child.Id, commitment, supervisor);
             var controller = JsonSerializer.SerializeToUtf8Bytes(new {
                 schema = verifyCode ? "kn.managed_controller.v2" : "kn.managed_controller.v1",
                 collector_pid = Environment.ProcessId, target_pid = child.Id,
@@ -299,6 +337,7 @@ static class Program
         try
         {
             return args[0] switch { "--collect" => Capture(false), "--collect-code" => Capture(true),
+                "--collect-supervised" => Capture(false, true), "--collect-code-supervised" => Capture(true, true),
                 "--workload" => Target.Execute(), _ => 2 };
         }
         catch (Exception)

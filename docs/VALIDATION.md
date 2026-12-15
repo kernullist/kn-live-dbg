@@ -5299,6 +5299,58 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Supervised managed sample captures
+
+On 2026-12-16 KST an unprivileged Windows x64 VM with two AMD logical
+CPUs ran the [signed managed example](TRACE_IMPORT.md#verify-a-signed-managed-collector-launch).
+The Release executable had SHA-256 prefix `8b012c4f7bf6`. The environment
+used .NET SDK 10.0.405, runtime 10.0.16, Python 3.12.10, cryptography
+50.0.2 and OpenSSL 3.5.9. Set `$openssl` to the OpenSSL executable.
+The test creates a temporary Ed25519 key. It needs no operational key.
+
+```powershell
+& $supervisorPython -B tools/test-managed-supervision.py --collector $exe --openssl $openssl
+python -B tools/test-managed-samples.py --collector $exe
+```
+
+An unsigned v2 replay accepted a one-tick change to the recorded thread
+exit time when the report pin was refreshed. A diagnostic collector then
+reported the same error during live capture. It still matched in unsigned
+basic mode. Both supervised modes refused the discrepancy before publishing
+a receipt. The raw files remained private. The [supervision test](../tools/test-managed-supervision.py)
+also rejected pre-sent releases, mismatched approval values, edited
+signatures, conflicting lifetimes signed again with the test key, a
+substituted challenge marker and attempts to replay the unsigned inner
+record. OpenSSL accepted both original signatures and rejected a byte
+appended to either message. Injected decoder loss kept the valid
+signature and cleared all offsets.
+
+In a separate series both basic captures matched. Three of four code
+captures matched. The fourth had 550 samples and reported
+`mapping_changed`. Its final observed region grew from 4,096 to 16,384
+bytes while the method bytes stayed equal. All six signatures and target
+lifetimes verified. Offline replay reproduced each output and exit code,
+including the partial result. The signed three-file replay held all
+inputs until output completed or the output pipe disconnected. The
+previous and current readers agreed byte for byte and on exit codes for
+24 v1 inputs, including one rejected prototype, and five v2 inputs.
+
+The previous regression expected every live code comparison to match.
+One unsigned run instead reported a changed mapping. In six additional
+ordinary runs, the reader counted two to seven other method loads between
+the first and last reads. In six runs with
+[.NET tiered compilation](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation)
+disabled it counted none. All twelve matched. The comparison does not
+establish the cause of the earlier size change. The test now checks the
+inherited runtime policy and separately requires a match for the mutation
+controls with `DOTNET_TieredCompilation=0` set for that invocation only.
+A live partial result must show different region sizes with equal method
+bytes and no read pairs. The capture tool preserves the caller's policy.
+
+The key and signing code ran on the test host. This evidence does not
+establish operational key custody, continuous code identity, runtime
+integrity, actual remapping or CPU execution.
+
 ## Managed code observations around samples
 
 On 2026-12-16 KST the [code comparison example](TRACE_IMPORT.md#compare-the-jit-code-around-managed-samples)

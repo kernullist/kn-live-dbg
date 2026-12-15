@@ -4,6 +4,7 @@ from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -22,8 +23,8 @@ def pin(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(command, status):
-    child = subprocess.run(command, capture_output=True, timeout=125)
+def run(command, status, *, env=None):
+    child = subprocess.run(command, capture_output=True, timeout=125, env=env)
     assert not child.stderr, "unexpected diagnostics"
     result = json.loads(child.stdout)
     code = any(flag in command for flag in ("--verify-code", "--jit-trace", "--jit-sha256"))
@@ -353,11 +354,38 @@ def window_changes(root, raw, report, jit_bytes):
     print("Checked owner, declaration, read windows, raw commitment, loss and changed code or mapping")
 
 
+def live_mapping(root, exe):
+    # With the normal runtime policy other JIT loads can extend the region
+    # containing the method. Require evidence of that difference for a partial.
+    folder = root / "runtime policy"
+    args = [*TOOL, "capture", "--collector", exe, "--collector-sha256", pin(exe.read_bytes()),
+            "--output", folder, "--verify-code"]
+    trial = subprocess.run(args, capture_output=True, timeout=125)
+    assert not trial.stderr
+    result = json.loads(trial.stdout)
+    assert result["status"] in ("matched", "partial"), result.get("stage")
+    trace, report, jit = folder / "capture.nettrace", folder / "controller.knmanaged", folder / "jit.nettrace"
+    replayed, output = run(with_preparation(replay(trace, report), jit), result["status"])
+    assert trial.returncode == int(result["status"] == "partial") and output == trial.stdout
+    if replayed["status"] == "matched":
+        check_window(replayed, trace.read_bytes(), report.read_bytes(), jit.read_bytes())
+    else:
+        assert replayed["code_window_status"] == "mapping_changed"
+        reads = json.loads(report.read_bytes())["controller"]["code_window"]["reads"]
+        assert len(reads) == 4 and len({r["jit_code_hex"] for r in reads}) == 1
+        assert len({r["region_size"] for r in reads}) > 1
+        assert replayed["sample_relations"]["mapping_changed"] > 0
+        assert all(row["code_read_pair"] is None for row in replayed["samples"])
+        print("Observed a real change in region size with unchanged bytes")
+
+
 def exercise_code(root, exe):
     folder = root / "code observation"
     capture = [*TOOL, "capture", "--collector", exe, "--collector-sha256", pin(exe.read_bytes()),
                "--output", folder, "--verify-code"]
-    result, expected = run(capture, "matched")
+    # Keep a separate positive control for every mutation below, regardless
+    # of the live mapping outcome. Only this child invocation gets the override.
+    result, expected = run(capture, "matched", env=dict(os.environ, DOTNET_TieredCompilation="0"))
     assert sorted(p.name for p in folder.iterdir()) == ["capture.nettrace", "controller.knmanaged", "jit.nettrace"]
     assert run(capture, "unavailable")[0]["stage"] == "output_directory"
     moved = root / "relocated"
@@ -403,6 +431,7 @@ def main():
         raise RuntimeError("Run with assertions enabled")
     with tempfile.TemporaryDirectory(prefix="kn-eventpipe-") as folder:
         exercise(Path(folder), args.collector.absolute())
+        live_mapping(Path(folder), args.collector.absolute())
         exercise_code(Path(folder), args.collector.absolute())
         silent_parent(args.collector.absolute())
 

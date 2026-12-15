@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
+import managed_sample_supervision as supervision
 from managed_sample_trace import MAX_TRACE, analyze, positive
 from owned_module_benchmark import check, encoded, fields, publish_new, sha
 from saved_etl_comparison import digest, local_path, outputs_safe, write_result
@@ -34,34 +35,46 @@ def parse(data):
     return json.loads(data.decode("ascii"), object_pairs_hook=unique)
 
 
-def capture(files, image, exe, folder, pin, failure, verify_code):
+def capture(files, image, exe, folder, pin, failure, verify_code, trust):
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     tick = clock_reader(api, "QueryPerformanceCounter", True)
     frequency = clock_reader(api, "QueryPerformanceFrequency", True)()
     own_reader_lifetime()
     failure["stage"] = "collector_start"
     begin = tick()
+    live = None
     with tempfile.TemporaryDirectory(prefix="worker-", dir=folder) as work:
         command = "--collect-code" if verify_code else "--collect"
-        with subprocess.Popen([exe, command], executable=exe, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as child:
+        if trust:
+            command += "-supervised"
+        with ExitStack() as handles, subprocess.Popen(
+                [exe, command], executable=exe, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as child:
             failure["stage"] = "collector_identity"
             try:
                 check_running_image(files, child, image)
                 original = files.process_identity(child.pid, process_handle=int(child._handle))
                 check(original is not None, "collector identity unavailable")
+                reply = None
+                if trust:
+                    failure["stage"] = "supervisor_gate"
+                    observer = supervision.TargetObservation(files, tick)
+                    reply = observer.bind(handles, child, image, trust["supervisor_challenge"])
                 failure["stage"] = "collector_exit"
-                data, error = child.communicate(timeout=90)
+                data, error = child.communicate(input=reply, timeout=90)
                 if child.returncode or error:
                     if error.strip() in (b"target_launch", b"target_identity", b"session_start", b"recording",
                                          b"session_drain", b"target_exit", b"traceevent", b"transfer", b"jit_prepare",
-                                         b"jit_method", b"code_begin", b"code_checkpoint", b"code_end"):
+                                         b"jit_method", b"code_begin", b"code_checkpoint", b"code_end", b"supervisor_gate"):
                         failure["stage"] = error.strip().decode("ascii")
                     raise ValueError("collector failed")
                 final = files.final_process_times(child)
                 end = tick()
                 check(final["win32"] == 0 and final["created_100ns"] == original["process_created"] and
                       file_hash(image) == pin, "collector changed")
+                if trust:
+                    failure["stage"] = "supervisor_exit"
+                    live = observer.finish()
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -81,24 +94,42 @@ def capture(files, image, exe, folder, pin, failure, verify_code):
     receipt = dict(schema=CODE_SCHEMA if verify_code else SCHEMA, collector_sha256=pin, collector_pid=child.pid,
                    collector_created=int(final["created_100ns"]), collector_exited=int(final["exited_100ns"]),
                    collector_begin_qpc=begin, collector_end_qpc=end, qpc_frequency=frequency, controller=controller)
-    return raw, encoded(receipt), jit_trace
+    return raw, receipt, jit_trace, live
 
 
-def replay(raw, report, jit_trace=None):
-    receipt = parse(report)
+def compare(raw, receipt, jit_trace, trust):
     fields(receipt, "schema collector_sha256 collector_pid collector_created collector_exited collector_begin_qpc "
            "collector_end_qpc qpc_frequency controller", "collector receipt")
     expected = CODE_SCHEMA if jit_trace is not None else SCHEMA
-    check(receipt["schema"] == expected and encoded(receipt) == report, "invalid collector receipt")
+    check(receipt["schema"] == expected, "invalid collector receipt")
     control = receipt["controller"]
-    evidence = analyze(raw, control, jit_trace)
+    evidence = analyze(raw, control, jit_trace, trust["supervisor_challenge"] if trust else None)
     check(positive(receipt["collector_pid"]) == control["collector_pid"] and
           positive(receipt["qpc_frequency"]) == control["qpc_frequency"] and
           positive(receipt["collector_created"]) <= control["process_created"] <= control["process_exited"] <=
           positive(receipt["collector_exited"]) and
           positive(receipt["collector_begin_qpc"]) <= control["launch_qpc"] <= control["exit_observed_qpc"] <=
           positive(receipt["collector_end_qpc"]), "collector bounds")
-    return dict(schema=CODE_RESULT if jit_trace is not None else RESULT,
+    return evidence
+
+
+def replay(raw, report, jit_trace=None, trust=None):
+    receipt = parse(report)
+    check(encoded(receipt) == report, "noncanonical receipt")
+    schema = CODE_RESULT if jit_trace is not None else RESULT
+    if trust:
+        receipt, live = supervision.open_signed(receipt, trust)
+        schema = supervision.RESULT
+    evidence = compare(raw, receipt, jit_trace, trust)
+    if trust:
+        supervision.check_lifetime(receipt, live)
+        evidence.update(supervisor_signature_verified=True, collector_launch_verified=True,
+                        target_lifetime_verified=True, runtime_attested=False,
+                        supervisor_key_sha256=trust["supervisor_key_sha256"],
+                        supervisor_challenge=trust["supervisor_challenge"],
+                        supervisor_ready_qpc=live["supervisor_ready_qpc"], supervisor_end_qpc=live["supervisor_end_qpc"])
+    control = receipt["controller"]
+    return dict(schema=schema,
                 nettrace_sha256=sha(raw), managed_receipt_sha256=sha(report),
                 collector_sha256=digest(receipt["collector_sha256"]), collector_pid=control["collector_pid"],
                 collector_created=receipt["collector_created"], collector_exited=receipt["collector_exited"],
@@ -119,7 +150,10 @@ def read_held(stack, files, path, limit, pin):
 def execute(args, failure):
     files = WindowsFiles()
     held = set()
-    verify_code = failure["schema"] == CODE_RESULT
+    verify_code = args.verify_code if args.mode == "capture" else args.jit_trace is not None or args.jit_sha256 is not None
+    trust = None
+    if failure["schema"] == supervision.RESULT:
+        trust = supervision.policy(args.collector_sha256, args.supervisor_key_sha256, args.challenge)
     jit_trace = None
     with ExitStack() as stack:
         if args.mode == "capture":
@@ -129,11 +163,18 @@ def execute(args, failure):
             files.parents(stack, exe.parent, held)
             image = stack.enter_context(files.hold(exe))
             check(0 < os.fstat(image.fileno()).st_size <= 64 << 20 and file_hash(image) == pin, "collector mismatch")
+            if trust:
+                failure["stage"] = "signing_key"
+                check(args.signing_key, "missing signing key")
+                key_path = local_path(args.signing_key)
+                files.parents(stack, key_path.parent, held)
+                with files.hold(key_path) as stream:
+                    key = supervision.load_key(stream, trust)
             failure["stage"] = "output_directory"
             files.parents(stack, folder.parent, held)
             folder.mkdir()
             files.parents(stack, folder, held)
-            raw, report, jit_trace = capture(files, image, exe, folder, pin, failure, verify_code)
+            raw, run, jit_trace, live = capture(files, image, exe, folder, pin, failure, verify_code, trust)
             failure["stage"] = "publication"
             trace, receipt = folder / "capture.nettrace", folder / "controller.knmanaged"
             trace_pin = publish_new(trace, lambda stream: stream.write(raw))
@@ -155,11 +196,18 @@ def execute(args, failure):
         if verify_code:
             preparation, jit_trace = read_held(stack, files, jit, MAX_TRACE, jit_pin)
         if args.mode == "capture":
+            if trust:
+                failure["stage"] = "supervisor_comparison"
+                compare(raw, run, jit_trace, trust)
+                report = supervision.seal(run, live, trust, key)
+                failure["stage"] = "publication"
+            else:
+                report = encoded(run)
             report_pin = publish_new(receipt, lambda stream: stream.write(report))
             check(report_pin == sha(report), "receipt publication")
         observed, report = read_held(stack, files, receipt, MAX_REPORT, report_pin)
         failure["stage"] = "comparison"
-        result = replay(raw, report, jit_trace)
+        result = replay(raw, report, jit_trace, trust)
         if verify_code:
             check(file_hash(preparation) == jit_pin, "preparation changed")
         check(file_hash(source) == trace_pin and file_hash(observed) == report_pin, "input changed")
@@ -177,17 +225,26 @@ def main():
     record.add_argument("--collector-sha256", required=True)
     record.add_argument("--output", required=True, help="New directory under an existing private directory")
     record.add_argument("--verify-code", action="store_true", help="Compare the owned method across three work intervals")
+    record.add_argument("--signing-key", help="Local Ed25519 private PEM for a supervised launch")
     saved = modes.add_parser("replay", allow_abbrev=False)
     for flag in ("--trace", "--sha256", "--receipt", "--receipt-sha256"):
         saved.add_argument(flag, required=True)
     saved.add_argument("--jit-trace", help="Required with --jit-sha256 for a code comparison")
     saved.add_argument("--jit-sha256")
+    saved.add_argument("--collector-sha256", help="Preapproved collector pin for supervised replay")
+    for mode in (record, saved):
+        mode.add_argument("--supervisor-key-sha256", help="SHA-256 of the approved raw Ed25519 public key")
+        mode.add_argument("--challenge", help="Nonzero 32-byte supervisor challenge in hexadecimal")
     args = parser.parse_args()
     code = args.verify_code if args.mode == "capture" else args.jit_trace is not None or args.jit_sha256 is not None
-    failure = dict(schema=CODE_RESULT if code else RESULT, status="unavailable", stage="inputs")
+    required = (args.signing_key if args.mode == "capture" else args.collector_sha256,
+                args.supervisor_key_sha256, args.challenge)
+    schema = supervision.RESULT if any(v is not None for v in required) else CODE_RESULT if code else RESULT
+    failure = dict(schema=schema, status="unavailable", stage="inputs")
     try:
         return execute(args, failure)
-    except (OSError, ValueError, OverflowError, TypeError, KeyError, RecursionError, struct.error, subprocess.SubprocessError):
+    except (OSError, ValueError, OverflowError, TypeError, KeyError, RecursionError, ImportError, struct.error,
+            subprocess.SubprocessError):
         return write_result(encoded(failure)) or 1
 
 

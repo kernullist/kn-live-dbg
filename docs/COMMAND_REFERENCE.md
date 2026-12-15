@@ -8321,6 +8321,14 @@ to the original four arguments. The private receipt now contains method
 bytes. The caller receives a pair of read indices for each matched sample.
 Changed mappings, changed bytes or detected loss suppress every offset.
 
+For a [signed managed launch](TRACE_IMPORT.md#verify-a-signed-managed-collector-launch)
+supply `--signing-key` on capture and use `--collector-sha256`,
+`--supervisor-key-sha256` and `--challenge` on both commands. This works
+with or without the code comparison. Signed v3 replay still requires
+the original files and pins for the selected mode. Check
+`supervisor_signature_verified`, `collector_launch_verified` and
+`target_lifetime_verified` separately from the sample status.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

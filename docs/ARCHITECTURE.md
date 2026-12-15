@@ -3035,6 +3035,42 @@ cannot exclude a brief code change or remap between observations. The
 reader leaves runtime mapping, CPU execution and collector authentication
 unverified.
 
+#### Signed managed collector launches
+
+In [supervised mode](TRACE_IMPORT.md#verify-a-signed-managed-collector-launch)
+the trusted [Python parent](../tools/managed_sample_supervision.py)
+keeps the approved image open and checks the running collector's file
+identity. Before session start the collector reports its child's process
+and thread IDs, two handle values and a fresh 16-byte ticket through
+a private pipe. The parent [duplicates the handles](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+from the collector with limited query and synchronization access. It
+checks the target image path, thread owner, IDs, creation times and
+liveness. Only then does it return the ticket and the independently
+chosen challenge. The target emits the challenge on its own main thread
+before the workload. Both decoders check the marker.
+
+After collector exit the supervisor observes both target exits through
+the same handles, including exit status and creation times. It compares
+the collector's report to those observations and replays the held trace
+bytes before signing. Replay checks the observed lifetimes, QPC ordering,
+marker and challenge again. A file hash alone cannot certify a launch.
+
+The v3 envelope has exactly four fields, `schema`, `body`, `public_key`
+and `signature`. The [Ed25519 signature](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/)
+covers the ASCII domain `kn.managed_supervision.v1`, one zero byte and
+the compact ASCII JSON body in stored field order with a final LF.
+The body contains the three policy values, the independent target record
+and the complete v1 or v2 run including the recording hashes. Verification
+requires an external pin for the raw public key and the approved collector
+hash. A supervised marker also prevents treating an extracted inner run
+as an ordinary unsigned recording.
+
+The verified facts have separate result fields for the signature, launch
+and target lifetime. The supervisor cannot attest to all runtime modules
+or the integrity of the host. `collector_authenticated`, `runtime_attested`
+and `execution_observed` stay false. The verified level stays
+`unqualified` even with matching samples.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

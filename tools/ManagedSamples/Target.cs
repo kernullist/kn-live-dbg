@@ -20,6 +20,9 @@ sealed class Marker : EventSource
 
     [Event(3, Level = EventLevel.Informational)]
     public void Checkpoint(long slot, long challenge, long tick) => WriteEvent(3, slot, challenge, tick);
+
+    [Event(4, Level = EventLevel.Informational)]
+    public void Supervisor(string nonce) => WriteEvent(4, nonce);
 }
 
 static class Target
@@ -59,7 +62,14 @@ static class Target
             Console.WriteLine($"{begin} {ready} {method.MethodHandle.Value.ToInt64()}");
             command = Command(30);
         }
-        if (!long.TryParse(command, out long challenge) || challenge <= 0 || !marker.IsEnabled()) return 1;
+        var request = command?.Split(' ');
+        if (request is not { Length: 1 or 2 } || !long.TryParse(request[0], out long challenge) ||
+            challenge <= 0 || !marker.IsEnabled()) return 1;
+        if (request.Length == 2)
+        {
+            if (request[1].Length != 64 || !request[1].All(char.IsAsciiHexDigitLower)) return 1;
+            marker.Supervisor(request[1]);
+        }
         long start = Stopwatch.GetTimestamp();
         marker.Stamp(1, challenge, start);
         long started = Stopwatch.GetTimestamp();
