@@ -1,11 +1,13 @@
 #pragma once
 #include "../user/KmonHandleTracking.h"
 #include "../user/KmonUserModuleSource.h"
+#include "kmon-owned-image-load.h"
 #include <charconv>
 #include <iostream>
 
 // A read-only measurement endpoint in the validation EXE. The controller
-// passes one inherited query handle to its private job. No PID input is accepted.
+// passes a query handle to its private job and optionally a read handle
+// to the deterministic fixture. No PID input is accepted.
 namespace user_module_workload
 {
     using Key = KmonUserModuleDebt::Key;
@@ -182,32 +184,56 @@ namespace user_module_workload
     {
         std::wcout << L"{\"schema\":\"kn.owned_module_workload.v1\",\"payload\":" << payload << timing << L"}" << std::endl;
     }
-    inline int Run(const std::string& argument)
+    inline HANDLE ParseHandle(const std::string& argument)
     {
         uintptr_t value = 0;
         const auto parsed = std::from_chars(argument.data(), argument.data() + argument.size(), value);
-        if (parsed.ec != std::errc{} || parsed.ptr != argument.data() + argument.size() || !value || value == UINTPTR_MAX) { return 2; }
-        const auto inherited = reinterpret_cast<HANDLE>(value);
+        if (parsed.ec != std::errc{} || parsed.ptr != argument.data() + argument.size() || !value || value == UINTPTR_MAX) { return nullptr; }
+        return reinterpret_cast<HANDLE>(value);
+    }
+    inline int Run(const std::string& argument, const std::string& fixture)
+    {
+        const auto inherited = ParseHandle(argument);
+        if (!inherited) { return 2; }
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
         if (!QueryInformationJobObject(inherited, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) { return 2; }
         Handle job(inherited, &CloseHandle);
         Session session(job.get());
         const Key collector{GetCurrentProcessId(), Creation(GetCurrentProcess(), 0)};
-        Reply(L"{\"kind\":\"ready\"}");
         try
         {
+            std::unique_ptr<ImageLoad> image;
+            std::wstring extra;
+            if (!fixture.empty())
+            {
+                const auto source = ParseHandle(fixture);
+                if (!source || source == inherited) { return 2; }
+                Handle owner(source, &CloseHandle);
+                image = std::make_unique<ImageLoad>();
+                extra = image->Prepare(owner.get());
+            }
+            Reply(L"{\"kind\":\"ready\"" + extra + L"}");
             for (std::string command; std::getline(std::cin, command);)
             {
                 const bool measured = command.rfind("timed ", 0) == 0;
                 if (measured) { command.erase(0, 6); }
-                if (command == "finish" && !measured) { Reply(session.Finish()); return 0; }
+                if (command == "finish" && !measured)
+                {
+                    if (image && !image->Complete()) { return 2; }
+                    Reply(session.Finish());
+                    return 0;
+                }
+                if (image && !measured) { return 2; }
 
                 LARGE_INTEGER hz{}, begin{}, end{};
                 if (measured && (!collector.second || !QueryPerformanceFrequency(&hz) || !QueryPerformanceCounter(&begin))) { return 2; }
                 std::wstring payload;
                 if (command == "inventory") { payload = session.Inventory(); }
                 else if (command == "dispatch") { payload = session.Dispatch(); }
-                else if (command == "idle" && measured) { payload = L"{\"kind\":\"idle\",\"tick\":" + std::to_wstring(GetTickCount64()) + L"}"; }
+                else if (image && !session.Pending() && (command == "image_on" || command == "image_off"))
+                { payload = image->Begin(command == "image_on"); }
+                else if (image && !session.Pending() && command == "image_end") { payload = image->End(); }
+                else if (!image && command == "idle" && measured) { payload = L"{\"kind\":\"idle\",\"tick\":" + std::to_wstring(GetTickCount64()) + L"}"; }
                 else { return 2; }
                 std::wstring timing;
                 if (measured)

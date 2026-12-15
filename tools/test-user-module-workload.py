@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import uuid
 
@@ -178,14 +179,21 @@ def leased_file(path):
 
 
 class BenchmarkCapture:
-    def __init__(self, stack, exe, ticket=None, paired_costs=False, study=None):
+    def __init__(self, stack, exe, ticket=None, paired_costs=False, study=None, fixture=None):
         from owned_module_benchmark import LIMITS
         self.run_id = ticket or uuid.uuid4().hex
         self.parts, self.file_ids, self.worlds = {}, {}, []
         self.owner_loss = None
         self.paired_costs = paired_costs
         self.study = study
-        self.qpc_hz = performance_value(performance_frequency) if paired_costs else None
+        self.qpc_hz = performance_value(performance_frequency) if paired_costs or fixture else None
+        self.fixture = None
+        if fixture:
+            from owned_module_benchmark import image_fixture, sha
+            self.fixture, self.fixture_id = stack.enter_context(leased_file(fixture))
+            expected = image_fixture(study["image_mib"])
+            require(self.fixture.read(len(expected)+1) == expected, "unexpected registered image")
+            self.fixture_sha = sha(expected)
         self.measured_requests = {'inventory': 0, 'dispatch': 0}
         for name, path in [('collector.bin', exe), ('target.bin', sys.executable), ('controller.py', __file__)]:
             stream, self.file_ids[name] = stack.enter_context(leased_file(path))
@@ -209,10 +217,14 @@ class BenchmarkCapture:
     def event(self, kind, **values):
         self.worlds[-1]['events'].append(dict(kind=kind, **values))
 
-    def request(self, peer, kind):
+    def request(self, peer, kind, *, command=None):
         from owned_module_benchmark import arm_order
         arms = []
-        if self.paired_costs and self.worlds[-1]['name'] == 'fixed':
+        if self.fixture:
+            before_qpc = performance_value(performance_counter)
+            source = peer.request(kind, measured=True, command=command)
+            after_qpc = performance_value(performance_counter)
+        elif self.paired_costs and self.worlds[-1]['name'] == 'fixed':
             ordinal = self.measured_requests[kind]
             self.measured_requests[kind] += 1
             for mode in arm_order(self.run_id, kind, ordinal):
@@ -226,6 +238,8 @@ class BenchmarkCapture:
         else:
             source = peer.request(kind)
         event = dict(start=source['controller_start'], end=source['controller_end'])
+        if self.fixture:
+            event.update(begin_qpc=before_qpc, end_qpc=after_qpc)
         if arms:
             event['arms'] = arms
         self.event(kind, **event)
@@ -234,9 +248,10 @@ class BenchmarkCapture:
     def publish(self, destination):
         from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
         from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
+        from owned_module_benchmark import IMAGE_SCHEMA, validate_image
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = (6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
+            version = (7 if self.fixture else 6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
                        4 if "steady_rounds" in self.study else 3)
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
@@ -246,7 +261,11 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version == 6:
+        if version == 7:
+            manifest.update(schema=IMAGE_SCHEMA, image_schedule=self.study, rounds=validate_image(self.study),
+                            cadence_ms=self.study["cadence_ms"], qpc_hz=str(self.qpc_hz),
+                            sweep_fixture_sha256=self.fixture_sha, sweep_file_id=self.fixture_id)
+        elif version == 6:
             manifest.update(schema=ENTRY_SCHEMA, entry_schedule=self.study, rounds=validate_entry(self.study),
                             cadence_ms=self.study["cadence_ms"])
         elif version == 5:
@@ -322,8 +341,8 @@ class Peer:
         require(data.get('kind') == kind, f'expected {kind} acknowledgement')
         return data
 
-    def request(self, kind, measured=False):
-        command = ('timed ' if measured else '') + kind
+    def request(self, kind, measured=False, *, command=None):
+        command = ('timed ' if measured else '') + (command or kind)
         start = tick()
         self.proc.stdin.write((command + '\n').encode('ascii'))
         self.proc.stdin.flush()
@@ -353,18 +372,28 @@ class Peer:
         return code
 
 
-def collector(stack, exe, job, transcript=None):
+def collector(stack, exe, job, transcript=None, capture=None):
     query = w.HANDLE()
     # The endpoint can query membership. Only the independent controller can
     # assign processes or change job limits.
     native(duplicate(self_handle(), job, self_handle(), c.byref(query), 0x0004, True, 0))
-    try:
-        startup = subprocess.STARTUPINFO(lpAttributeList={'handle_list': [query.value]})
-        peer = Peer([str(exe), '--owned-user-module-workload', str(query.value)], startup, transcript)
+    with ExitStack() as duplicates:
+        duplicates.callback(close_handle, query)
+        handles = [query.value]
+        if capture and capture.fixture:
+            image = w.HANDLE()
+            native(duplicate(self_handle(), msvcrt.get_osfhandle(capture.fixture.fileno()),
+                             self_handle(), c.byref(image), 0, True, 2))
+            duplicates.callback(close_handle, image)
+            handles.append(image.value)
+        startup = subprocess.STARTUPINFO(lpAttributeList={'handle_list': handles})
+        peer = Peer([str(exe), '--owned-user-module-workload', *map(str, handles)], startup, transcript)
         stack.callback(peer.close)
-    finally:
-        native(close_handle(query))
-    peer.receive('ready')
+    response = peer.receive('ready')
+    if capture and capture.fixture:
+        volume = int.from_bytes(bytes.fromhex(capture.fixture_id[:16]), 'little')
+        require(response['sweep_file_id'] == f"{volume}:{capture.fixture_id[16:]}" and
+                response['sweep_fixture_sha256'] == capture.fixture_sha, 'collector image differs from controller')
     return peer
 
 
@@ -372,11 +401,14 @@ def announce(payload):
     print(json.dumps(dict(schema=SCHEMA, payload=payload)), flush=True)
 
 
-def child():
+def child(*, owner_loss=False):
     announce(dict(kind='ready', pid=os.getpid(), generation=str(creation(self_handle())),
                   base=native(module_base(None)), ready=tick()))
     sys.stdin.buffer.read()  # The controller closes its writer to end this lifetime.
-    announce(dict(kind='exit', tick=tick()))
+    # The deliberate owner-loss control has no surviving reader. In that
+    # case the supervisor observes termination through a pinned handle.
+    if not owner_loss:
+        announce(dict(kind='exit', tick=tick()))
 
 
 class Population:
@@ -391,7 +423,8 @@ class Population:
 
     def launch(self, role, member=True):
         launched = tick()
-        peer = Peer([sys.executable, str(Path(__file__).resolve()), '--child'])
+        mode = '--owner-loss-child' if role == 'interruption' else '--child'
+        peer = Peer([sys.executable, str(Path(__file__).resolve()), mode])
         self.stack.callback(peer.close)
         if member:
             native(assign_job(self.job, int(peer.proc._handle)))
@@ -593,10 +626,26 @@ def entry_boundary(population, schedule, changing, prepared, rotating, offset):
         rotating.clear()
 
 
+def image_boundary(capture, peer, changing, schedule, offset):
+    width = schedule['image_rounds']
+    start = 0 if schedule['position'] == 'early' else width
+    if offset == 0:
+        capture.event('steady', at=tick())
+    if offset == start:
+        reply = capture.request(peer, 'image_begin', command='image_on' if changing else 'image_off')
+        require(reply['active'] is changing, 'wrong image load')
+    if offset == start+width:
+        reply = capture.request(peer, 'image_end')
+        require((reply['sweep_passes'] > 0) == changing and
+                len(reply['sweep_slices'])*2 == reply['sweep_passes']*schedule['image_mib'], 'incomplete image load')
+    if offset == 2*width:
+        capture.event('cooldown', at=tick())
+
+
 def world(exe, changing, trace, capture=None):
     with owned_job() as job, ExitStack() as stack:
         name = 'changing' if changing else 'fixed'
-        peer = collector(stack, exe, job, capture.begin(name) if capture is not None else None)
+        peer = collector(stack, exe, job, capture.begin(name) if capture is not None else None, capture)
         if capture is not None:
             capture.worlds[-1].update(collector=[peer.proc.pid, str(creation(int(peer.proc._handle)))],
                                       collector_file_id=capture.image_id(int(peer.proc._handle), 'collector.bin'))
@@ -610,6 +659,7 @@ def world(exe, changing, trace, capture=None):
         width = steady.get('phase_rounds', 0) if steady else 0
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         entry = steady and 'entry_rounds' in steady
+        image = steady and 'image_rounds' in steady
         prepared = []
         if entry and changing:
             prepared = [population.start('prepared', member=False) for _ in range(steady['burst'])]
@@ -622,7 +672,9 @@ def world(exe, changing, trace, capture=None):
                 population.start('initial')
         frames, rotating = [], []
         for i in range(rounds):
-            if entry:
+            if image:
+                image_boundary(capture, peer, changing, steady, i-steady['warmup_rounds'])
+            elif entry:
                 entry_boundary(population, steady, changing, prepared, rotating, i-steady['warmup_rounds'])
             elif steady:
                 offset = i - steady['warmup_rounds']
@@ -685,7 +737,10 @@ def world(exe, changing, trace, capture=None):
         summary = summarize(population, frames, ledger, cutoff)
         expected_misses = ['exit_after_selection', 'exit_before_census'] if changing else []
         expected_ready = 22 if changing else 12
-        if changing and entry:
+        if changing and image:
+            expected_ready = 13
+            expected_misses = ['exit_before_census']
+        elif changing and entry:
             expected_ready = 13 + 2*steady['burst']
             expected_misses = ['exit_before_census']
         elif changing and steady:
@@ -804,6 +859,20 @@ def finish_worker(worker, job, bound, end):
             end["accounting_error"] = exc.winerror if exc.winerror is not None else 0
 
 
+def remove_sweep_fixture(path):
+    # A terminated job can show zero active processes before the last
+    # inherited read handle releases its deny-delete share.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 def supervised_attempt(args):
     import owned_module_campaign as campaign
     from owned_module_benchmark import is_paired, read_bundle, study_condition
@@ -835,7 +904,17 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if "entry_rounds" in condition:
+                    if "image_rounds" in condition:
+                        from owned_module_benchmark import image_fixture
+                        folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kn-sweep-"))
+                        fixture = Path(folder) / "fixture.dat"
+                        with fixture.open("xb") as stream:
+                            stream.write(image_fixture(condition["image_mib"]))
+                        stack.callback(remove_sweep_fixture, fixture)
+                        stack.enter_context(leased_file(fixture))
+                        argv.extend(["--study-image", str(condition["image_rounds"]), str(condition["image_mib"]),
+                                     condition["position"], condition["first_workload"], str(fixture)])
+                    elif "entry_rounds" in condition:
                         argv.extend(["--study-entry", str(condition["entry_rounds"]), str(condition["burst"]),
                                      condition["entry_order"][0], condition["first_workload"]])
                     elif "phase_rounds" in condition:
@@ -939,7 +1018,12 @@ def run_workload(args, ticket):
         exe = args.core_exe.resolve()
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
-            if args.study_entry:
+            fixture = None
+            if args.study_image:
+                from owned_module_benchmark import image_schedule
+                width, mib, position, first_workload, fixture = args.study_image
+                study = image_schedule(int(width), args.study_cadence_ms, int(mib), position, first_workload)
+            elif args.study_entry:
                 from owned_module_benchmark import entry_schedule
                 width, burst, first_entry, first_workload = args.study_entry
                 study = entry_schedule(int(width), args.study_cadence_ms, int(burst), first_entry, first_workload)
@@ -950,7 +1034,7 @@ def run_workload(args, ticket):
             elif args.study_steady_rounds is not None:
                 from owned_module_benchmark import steady_schedule
                 study = steady_schedule(args.study_steady_rounds, args.study_cadence_ms)
-            capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs, study) if args.benchmark_out else None
+            capture = BenchmarkCapture(stack, exe, ticket, args.paired_costs, study, fixture) if args.benchmark_out else None
             worlds = []
             changing_first = study and study.get("first_workload") == "changing"
             for changing in ((True, False) if changing_first else (False, True)):
@@ -1007,13 +1091,16 @@ if __name__ == '__main__':
     parser.add_argument('--study-steady-rounds', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument('--study-image', nargs=5, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--owner-loss-child', dest='child', action='store_const', const='owner_loss',
+                        help=argparse.SUPPRESS)
     parser.add_argument('--interrupt-controller', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
-    timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry))
+    timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry, args.study_image))
     if timed:
         if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')
@@ -1042,7 +1129,7 @@ if __name__ == '__main__':
             sys.exit(2)
         ticket = grant[:-1].decode('ascii')
     if args.child:
-        child()
+        child(owner_loss=args.child == 'owner_loss')
     elif not args.core_exe:
         parser.error('--core-exe is required')
     elif args.interrupt_controller:

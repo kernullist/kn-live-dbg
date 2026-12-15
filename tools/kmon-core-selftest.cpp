@@ -70,9 +70,10 @@ bool ArbitraryImageSelfTest()
 
 int main(int argc, char** argv)
 {
-    if (argc == 3 && std::string(argv[1]) == "--owned-user-module-workload")
+    if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--owned-user-module-workload")
     {
-        return user_module_workload::Run(argv[2]);
+        if (argc == 4 && !*argv[3]) { return 2; }
+        return user_module_workload::Run(argv[2], argc == 4 ? argv[3] : "");
     }
     if (argc == 2 && std::string(argv[1]) == "--user-module-debt-json")
     {

@@ -8018,7 +8018,10 @@ The [owned workload runner](../tools/test-user-module-workload.py) starts
 Windows processes in a private job. Each process announces its own PID,
 creation time, executable base and ready clock. The controller confirms its
 identity using the process handle and confirms termination after the exit
-acknowledgement. A separate observer has query access to the job. It takes
+acknowledgement. In a separate owner-loss control the supervisor pins the
+child and collector handles before terminating their controller. Those
+handles establish termination after the response pipe disappears. A
+separate observer has query access to the job. It takes
 a kernel census of job members, reopens live generations, then uses the
 production inventory, tier selector, inspection scheduler, Toolhelp reader
 and observation ledger. The runner checks each acquired executable base
@@ -8035,7 +8038,7 @@ between successes. For each generation it also takes the longest interval
 including the initial wait and the tail through the exit acknowledgement or
 the workload cutoff. A child that exits before observation contributes its
 full measured ready-to-exit interval. Surviving processes have a right-censored
-tail. All clocks use `GetTickCount64`. The private trace contains generation
+tail. Observation gaps use `GetTickCount64`. The private trace contains generation
 identifiers and executable bases. The [dated measurements](VALIDATION.md#owned-windows-process-module-workloads-2026-11-18)
 publish aggregate intervals for these workloads.
 
@@ -8222,6 +8225,54 @@ ticks. The two pressure phases have separate baselines and shared
 original generations. Full-lifetime coverage includes the deliberate
 hold, drain intervals and any missed observations. The controls retain
 their own process identities and tier counts.
+
+### Concurrent image sweeps on an owned cohort
+
+The [image study](BENCHMARK_CORPUS.md#measure-module-coverage-during-image-sweeps)
+uses plan v8 and package v7. The supervisor creates a deterministic
+data file in its own temporary directory. The worker verifies all bytes
+and passes an inherited read handle along with the private job query
+handle. The [native collector](../tools/kmon-owned-image-load.h) checks
+the header and section pattern independently before parsing metadata.
+It compares an in-memory copy against that file with
+`AdvanceExecutableSweep`. The fixture is never mapped as executable code.
+Both jobs prepare the image before starting the original children.
+A pre-census exit remains in the changing job as a negative control.
+
+The comparison thread signals readiness after the first verified
+2 MiB slice. It records performance-counter brackets around each call,
+requires all pages to match and checks complete byte coverage for
+each pass. It checks for a stop at pass boundaries. A stop request
+joins the thread and rechecks the leased file. The reader distinguishes
+the last slice end, the time when the worker saw the stop and the join.
+The last slice may have ended before the stop request. Disconnect or
+protocol failure also joins the thread. An incomplete pass, a changed
+reference, or exceeding the bounds of 32,768 slices or 60 seconds
+prevents a successful load report.
+
+After job teardown the supervisor closes its lease and removes the
+fixture. Process accounting can reach zero while an inherited handle
+still blocks deletion. The supervisor retries a sharing violation for
+up to five seconds. A persistent error remains in the terminal receipt
+and prevents a pass. A timed-out attempt keeps its original outcome.
+
+The [offline reader](../tools/owned_module_image.py) reconciles the
+registered image size and order with the regenerated file digest, file
+identity, collector generation, performance frequency, request bounds
+and verified slice count. It uses performance-counter ticks for overlap
+and the existing millisecond clock for observation gaps. It excludes
+one tick at either edge when comparing different threads. Crediting
+overlap requires both a full slice inside the interval from first census
+start to last dispatch end and a positive intersection between a
+comparison and a native census or dispatch request. The intervals
+include preemption and I/O waits. They cannot establish simultaneous
+CPU execution.
+
+The pressure phase begins at the controller's start request and ends
+at its stop request. The following phase starts after the response.
+The full lifetime and per-child stop crossings retain this interval.
+The same child can have a shorter pressure peak and a longer gap across
+the stop. Quiet phases after an early load can include residual effects.
 
 ## Layout collection and verification scheduling
 

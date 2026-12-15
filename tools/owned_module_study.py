@@ -53,7 +53,7 @@ class Study:
     def census(self, event, index, last, admission, reply):
         if last is None:
             check(index == self.first and len(self.initial) == 12 and not self.pending, "incomplete initial census")
-            self.request = event["start"]
+            self.first_request = event["start"]
             self.admission = admission
             self.reply = reply
         else:
@@ -77,7 +77,8 @@ class Study:
             waits.append(dict(spawn_event=spawn, truth_event=index, launch_to_ready_ms=ready-launch,
                               ready_to_confirmation_ms=confirmed-ready, ready_to_group_confirmation_ms=end-ready))
         return dict(first_launch_to_last_confirmation_ms=end-start, first_admission_reply=self.reply,
-                    last_confirmation_to_request_ms=self.request-end, request_to_first_admission_ms=self.admission-self.request,
+                    last_confirmation_to_request_ms=self.first_request-end,
+                    request_to_first_admission_ms=self.admission-self.first_request,
                     initial=waits, later_censuses=self.steps, **summarize(waits, self.steps))
 
 

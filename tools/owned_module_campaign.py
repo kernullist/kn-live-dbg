@@ -10,6 +10,7 @@ import uuid
 
 from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
 from owned_module_benchmark import entry_schedule, recovery_schedule, steady_schedule, validate_entry, validate_recovery, validate_steady
+from owned_module_benchmark import image_schedule, validate_image
 
 
 DATABASE = "attempts.kncampaign"
@@ -67,7 +68,22 @@ def entry_block(count, rounds, cadence):
     return result
 
 
+def image_block(count, rounds, cadence):
+    check(1 <= uint(count, MAX_SLOTS) and count % 4 == 0, "image study requires complete four-slot blocks")
+    cells = [(4, "early"), (32, "late"), (4, "late"), (32, "early")]
+    result = []
+    for i in range(count):
+        reverse = i % 8 >= 4
+        index = 3-i%4 if reverse else i%4
+        mib, position = cells[index]
+        workload = "changing" if (index >= 2) ^ reverse else "fixed"
+        result.append(image_schedule(rounds, cadence, mib, position, workload))
+    return result
+
+
 def condition(plan, slot):
+    if "image_schedule" in plan:
+        return plan["image_schedule"][slot-1]
     if "entry_schedule" in plan:
         return plan["entry_schedule"][slot-1]
     if "recovery_schedule" in plan:
@@ -82,6 +98,7 @@ def validate_plan(plan, pin):
     steady = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v5"
     recovery = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v6"
     entry = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v7"
+    image = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v8"
     extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
     if study:
         extra += " startup_schedule"
@@ -91,9 +108,11 @@ def validate_plan(plan, pin):
         extra = " recovery_schedule max_gap_ms"
     if entry:
         extra = " entry_schedule max_gap_ms"
+    if image:
+        extra = " image_schedule max_gap_ms"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if steady or recovery or entry:
+    if steady or recovery or entry or image:
         if steady:
             validate_steady(plan["steady_schedule"])
         check(plan["max_gap_ms"] is None or uint(plan["max_gap_ms"]) > 0, "invalid steady observation limit")
@@ -106,6 +125,12 @@ def validate_plan(plan, pin):
         check(plan["schema"] == "kn.owned_module_plan.v1", "unknown campaign design")
     tickets = plan["tickets"]
     check(type(tickets) is list and 1 <= len(tickets) <= MAX_SLOTS, "invalid planned denominator")
+    if image:
+        settings = plan["image_schedule"]
+        check(type(settings) is list and len(settings) == len(tickets), "incomplete image assignment")
+        validate_image(settings[0])
+        expected = image_block(len(tickets), settings[0]["image_rounds"], settings[0]["cadence_ms"])
+        check(content_pin(settings) == content_pin(expected), "image conditions differ from registered design")
     if recovery or entry:
         settings = plan["entry_schedule" if entry else "recovery_schedule"]
         check(type(settings) is list and len(settings) == len(tickets), "incomplete phase assignment")
@@ -157,10 +182,14 @@ def database(directory, mode):
 
 
 def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False,
-           steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None):
-    timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds))
+           steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None, image_rounds=None):
+    timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds, image_rounds))
     check(timed or cadence_ms is None, "cadence requires a timed workload")
     check(timed <= 1, "register one timed workload")
+    image = None
+    if image_rounds is not None:
+        check(not paired_costs and not startup_study, "use image rounds as a separate campaign")
+        image = image_block(count, image_rounds, 100 if cadence_ms is None else cadence_ms)
     entry = None
     if entry_rounds is not None:
         check(not paired_costs and not startup_study, "use entry rounds as a separate campaign")
@@ -175,6 +204,8 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
         steady = steady_schedule(steady_rounds, 100 if cadence_ms is None else cadence_ms)
     if timeout is None:
         timeout = 180000
+        if image:
+            timeout += 2 * (validate_image(image[0])-1) * image[0]["cadence_ms"]
         if entry:
             timeout += 2 * (validate_entry(entry[0])-1) * entry[0]["cadence_ms"]
         if recovery:
@@ -190,7 +221,9 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if entry:
+    if image:
+        plan.update(schema="kn.owned_module_plan.v8", image_schedule=image, max_gap_ms=max_gap_ms)
+    elif entry:
         plan.update(schema="kn.owned_module_plan.v7", entry_schedule=entry, max_gap_ms=max_gap_ms)
     elif recovery:
         plan.update(schema="kn.owned_module_plan.v6", recovery_schedule=recovery, max_gap_ms=max_gap_ms)
@@ -418,7 +451,8 @@ def main():
     init.add_argument("--steady-rounds", type=int, help="register 32..640 post-warmup censuses in multiples of 16")
     init.add_argument("--recovery-rounds", type=int, help="register 32..208 censuses per phase in four-slot blocks")
     init.add_argument("--entry-rounds", type=int, help="compare serial and prepared arrivals over 16..112 censuses per phase")
-    init.add_argument("--cadence-ms", type=int, help="minimum spacing in timed runs (25..1000, default 100)")
+    init.add_argument("--image-rounds", type=int, help="compare 4/32 MiB sweeps over 16..64 censuses per phase")
+    init.add_argument("--cadence-ms", type=int, help="minimum spacing (25..125 for images, 25..1000 otherwise, default 100)")
     init.add_argument("--timeout-ms", type=int, help="worker deadline (default 180000 plus registered steady pacing)")
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
@@ -429,17 +463,18 @@ def main():
     try:
         if args.op == "create":
             if (args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None or
-                    args.recovery_rounds is not None or args.entry_rounds is not None):
+                    args.recovery_rounds is not None or args.entry_rounds is not None or args.image_rounds is not None):
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
                 allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
                            "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms", "--recovery-rounds",
-                           "--entry-rounds"}
+                           "--entry-rounds", "--image-rounds"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
                                              args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study,
                                              steady_rounds=args.steady_rounds, cadence_ms=args.cadence_ms,
-                                             recovery_rounds=args.recovery_rounds, entry_rounds=args.entry_rounds)}
+                                             recovery_rounds=args.recovery_rounds, entry_rounds=args.entry_rounds,
+                                             image_rounds=args.image_rounds)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

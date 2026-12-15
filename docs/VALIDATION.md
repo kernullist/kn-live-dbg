@@ -14025,6 +14025,83 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module coverage during image sweeps on 2026-12-16
+
+The [image study](BENCHMARK_CORPUS.md#measure-module-coverage-during-image-sweeps)
+ran eight registered slots over 136,766 ms on Windows build 28000, AMD64,
+Python 3.12.10 and the x64 Release core with SHA-256 prefix
+`ea4a4e1d7cd7`. Each job kept its original 12 children through 16 warmup
+censuses and three phases of 32 censuses each, spaced at least 50 ms
+apart. Both jobs prepared the same synthetic PE32+ and an in-memory
+copy. Only the changing job started a comparison thread. Its extra
+exit control finished before the first census. The second block
+reversed the order of settings and the job order for each setting.
+
+**Coverage.** In the changing jobs, 81 of 96 children had a longer
+peak gap in the pressure phase than in their own quiet phase. The
+median paired difference was 30 ms. In the fixed jobs with the
+thread off, 7 of 96 had a longer gap and the median difference
+was 0 ms. In recovery, 22 of 96 changing and 31 of
+96 fixed cases exceeded their quiet peak. Over the entire observed
+lifetime, all 192 original children stayed within the registered
+1,000 ms limit. Each phase after warmup included at least one
+successful observation per original child. The 641 ms peak in slot 4
+included 360 ms of pacing. The other 281 ms cannot be attributed to
+image comparisons from these records.
+
+**Verified work.** The changing jobs completed 1,489 passes covering
+10,296 MiB. Throughput ranged from 548.0 to 791.8 MiB/s for the 4 MiB
+image and 413.5 to 728.4 MiB/s for the 32 MiB image. Each rate includes
+the gaps between comparisons from the first slice start through the
+last slice end. Of 256 census requests, 249 intersected a verified
+comparison. Of 2,016 module dispatches in the pressure phases, 1,932
+intersected one. These are elapsed intervals and can include preemption.
+
+The table shows changing jobs. Early slots ran pressure before quiet.
+Late slots ran quiet first. Both ended with recovery. Overlap columns
+give intersecting requests over total requests within pressure. The
+last four columns show the largest gap in milliseconds among the 12
+children. Phase peaks are clipped at their boundaries. Crossing spans
+the last success before the stop request and the next success after
+its response. The longest stop request took 62 ms including the
+response. The longest native wait from stop signal to join was 48.255 ms.
+
+| Slot | MiB | Pressure | Passes | Verified MiB | Census overlap | Dispatch overlap | Quiet | Pressure peak | Crossing | Recovery |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | early | 271 | 1084 | 30/32 | 238/256 | 188 | 204 | 188 | 188 |
+| 2 | 32 | late | 46 | 1472 | 32/32 | 256/256 | 156 | 156 | 125 | 141 |
+| 3 | 4 | late | 416 | 1664 | 31/32 | 248/256 | 125 | 172 | 156 | 172 |
+| 4 | 32 | early | 33 | 1056 | 32/32 | 244/256 | 219 | 641 | 219 | 188 |
+| 5 | 32 | early | 42 | 1344 | 31/32 | 252/256 | 188 | 235 | 203 | 188 |
+| 6 | 4 | late | 291 | 1164 | 31/32 | 236/256 | 219 | 234 | 204 | 219 |
+| 7 | 32 | late | 34 | 1088 | 30/32 | 240/256 | 188 | 219 | 188 | 219 |
+| 8 | 4 | early | 356 | 1424 | 32/32 | 218/224 | 250 | 282 | 250 | 250 |
+
+**Checks.** A separate reader recomputed the schedule, native
+intersections, byte counts, selections, stop crossings and paired
+differences from the journals and transcripts. All 6,832 fixed
+and 7,056 changing dispatches succeeded. All eight packages replayed.
+Every measured job ended with zero active members and no forced cleanup.
+The 34 earlier packages reproduced their stored reports. A synthetic
+32-slot replay reused the eight measured packages with overlapping
+times. All 32 comparisons were withheld. A modified transcript
+with progress outside the observation window also withheld comparison.
+
+**Failure controls.** An earlier series emitted a pipe write error on
+exit. Closing the reader reproduced the error. The intentional owner-loss
+child now exits without a final reply. Normal children still acknowledge
+exit. A separate 6,200 ms deadline test left a leased file after the job
+reported zero active processes. The supervisor now retries a sharing
+violation on that file. The repeated timeout ended with 16 assigned
+processes, zero active, no file left and no credited package. Only the
+eight slots recorded after both repairs contribute to the table.
+
+These observations cover one host, fixed synthetic bytes and the
+development cohort. Scheduling tiers can differ between jobs. Children
+in the same job share a schedule and the quiet phase can follow a load.
+The differences cannot establish causation, production read or storage
+costs, sustained latency under churn or performance on independent data.
+
 ## Serial and prepared arrivals on 2026-12-16
 
 The [arrival study](BENCHMARK_CORPUS.md#compare-serial-and-prepared-arrivals)

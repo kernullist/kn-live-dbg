@@ -1132,6 +1132,8 @@ use v4 evaluation and include both whole lifetimes and separate phases.
 use v5 evaluation and follow each original generation across three phases.
 [Arrival studies](#compare-serial-and-prepared-arrivals) use v6 evaluation
 to separate child startup from admission in two successive bursts.
+[Concurrent image sweeps](#measure-module-coverage-during-image-sweeps)
+use v7 evaluation with native timing for each sweep slice and observation.
 
 ```powershell
 python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
@@ -1442,6 +1444,74 @@ if ($result.attempts[0].workloads) {
 
 See the [membership and timing checks](ARCHITECTURE.md#staged-admission-of-owned-children)
 and [Windows measurements](VALIDATION.md#serial-and-prepared-arrivals-on-2026-12-16).
+
+## Measure module coverage during image sweeps
+
+Run [the Release core checks](../tools/validate-kmon-core.ps1) on Windows
+before creating a study with `--image-rounds`. The validation collector
+uses the production page comparison on a synthetic PE32+ file with
+4 or 32 MiB of section data. It never loads the file as code. The
+controller generates the bytes locally, leases the file and passes the
+collector a read handle. The same reference and memory copy are present
+in the control. Only the changing job starts the comparison thread.
+
+Choose 4 to 32 slots in multiples of four. In each block the two image
+sizes each run once with pressure first and once with quiet first.
+The next block reverses those four settings and switches the order of
+the two jobs per setting. Each job keeps 12 original processes through
+16 warmup censuses and three equal phases. The first two compare quiet
+and pressure. The third measures recovery without image work. A phase
+can contain 16, 32, 48 or 64 censuses. Spacing ranges from 25 to 125 ms
+and defaults to 100 ms. Run slots sequentially on one host. Save the
+two SHA-256 values separately from the private directory.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-image-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --image-rounds 32 --cadence-ms 50 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.image_campaign.conditions | Format-Table image_mib,position,planned,verified
+$result.image_campaign.comparisons | Format-Table slot,withheld
+if ($result.attempts[0].workloads) {
+    $loaded = $result.attempts[0].workloads[1].phase_measurements
+    $loaded.image_work
+    $loaded.pressure.initial.longest_unobserved_ms
+    $loaded.quiet.initial.longest_unobserved_ms
+}
+```
+
+- Inspect `counts` and `image_campaign.comparisons[].withheld` first.
+  A missing package, uncertain run order, failed workload or absence of
+  verified overlap withholds the comparison. All planned slots remain
+  in the denominator. The fixed job has the same markers with no sweeps.
+- In each job, `phase_measurements.original_trajectories` compares each
+  child with its own quiet phase. The pressure and recovery differences
+  count how many children had a longer peak gap. Check failed attempts,
+  missing successes and the registered whole-lifetime limit separately.
+- `image_work.bytes_per_second` uses the first slice start through the
+  last slice end, including work during shutdown. `comparison_ticks`
+  sums only the individual comparison intervals. Divide ticks by
+  `qpc_hz` for seconds. `native_overlap` separates census requests and
+  module dispatches. A slice can span several calls or finish between
+  calls. Neither count measures CPU residency.
+- `stop_request_ms` includes the join, reference check and response.
+  `stop_crossing_ms` uses successful observations on both sides of that
+  request. A missing endpoint leaves the individual gap null. The
+  registered limit still includes every gap and censored tail.
+
+See the [clock and coverage checks](ARCHITECTURE.md#concurrent-image-sweeps-on-an-owned-cohort)
+and [measurements](VALIDATION.md#module-coverage-during-image-sweeps-on-2026-12-16).
 
 ## Measure paired collector costs
 
