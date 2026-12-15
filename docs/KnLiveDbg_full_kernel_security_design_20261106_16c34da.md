@@ -1032,6 +1032,8 @@ Any state -> ObservationGap / IdentityConflict / UnknownOutcome
 
 저장 ETL에서 개별 읽기·쓰기·플러시의 `FileObject` 수명을 조회할 수 있다. 원본 레코드 번호와 QPC 순서가 모두 맞고, Create와 I/O 양쪽에서 요청 패킷의 완료가 확인되며, 성공한 열기부터 닫기까지 구간이 하나로 정해지면 `bracketed`로 기록한다. Create의 경로 바이트는 열기 시점의 근거로 보존한다. 공개 ETL에서 별도로 선택한 읽기 3건은 이 조건을 충족했다. 앞서 표시한 읽기 6건은 각각 I/O 완료가 확인됐지만 해당 객체의 열기·정리·닫기 기록은 없었다. 이 6건과 스레드 대기를 연결하는 인과 관계는 미확정이다. [파일 객체 수명 검증](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+저장 ETL에서 `--record`와 `--disk-init`으로 파일 연산과 디스크 요청을 각각 선택한다. 같은 로거와 포인터 폭에서 두 패킷의 시작과 완료를 따로 추적한다. 한 스레드 수명 안에 파일 시작, 디스크 시작, 디스크 완료, 파일 완료가 레코드 번호와 QPC 양쪽에서 이 순서로 관측되면 `temporal_candidate`로 기록한다. 공개 ETL에서는 파일 쓰기 두 건이 같은 디스크 쓰기 한 건을 포함했다. 이 관계만으로는 동일 IRP나 대기 해제 원인을 확정할 수 없다. [파일·디스크 요청 수명 검증](VALIDATION.md#file-and-disk-request-lifetimes)
+
 디렉터리 변경 통지와 열거도 원본 레코드 번호로 선택한다. 같은 로거에서 요청부터 종료까지 IRP 값의 중복 사용과 순서를 검사한다. ETWAnalyzer 원본의 변경 통지 6건 중 4건에서 같은 IRP 값의 종료 레코드를 찾았다. 그중 1건은 요청의 완료가 확인됐고, 나머지 3건은 중간에 해석할 수 없는 파일 이벤트가 있어 후보로 남았다. 별도의 열거 요청에서는 열기부터 닫기까지의 수명과 실패 NTSTATUS를 함께 확인했다. [디렉터리 요청 검증](VALIDATION.md#directory-requests-and-scheduler-records-on-2026-12-02)
 
 현재 main의 `--change-witness`는 로컬 NTFS 디렉터리 요청이 돌려준 확장 통지 바이트를 보존한다. 완료된 요청 세대마다 이름 변경 전후의 파일 ID, 부모 ID와 UTF-16 이름을 원본 버퍼 위치에서 확인할 수 있다. 버퍼가 비었거나 레코드가 잘리면 이름 변경 귀속은 미확정으로 남긴다. [통지 수집과 재생](COMMAND_REFERENCE.md#identify-an-ntfs-rename-in-a-waiting-request)

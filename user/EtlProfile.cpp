@@ -9,6 +9,7 @@
 #include "EtlCaptureSettings.h"
 #include "EtlDiskIo.h"
 #include "EtlFileLifetime.h"
+#include "EtlFileDisk.h"
 #include "EtlDirectoryDriver.h"
 #include "EtlDirectoryDispatch.h"
 #include "EtlFaultSchedule.h"
@@ -271,6 +272,7 @@ namespace
         etl_file_lifetime::Study& study;
         etl_file_lifetime::Pass pass;
         etl_file_lifetime::DirectoryDispatch* dispatch = nullptr;
+        etl_file_lifetime::FileDisk* disk = nullptr;
         bool allocationFailed = false;
     };
 
@@ -281,6 +283,7 @@ namespace
         {
             if (scan.dispatch) { scan.dispatch->Observe(event, scan.records); }
             else { scan.study.Observe(scan.pass, event, scan.records); }
+            if (scan.disk) { scan.disk->Observe(scan.pass, event, scan.records, scan.study); }
         }
         catch (const std::bad_alloc&) { scan.budgetExceeded = true; scan.allocationFailed = true; }
     }
@@ -2428,11 +2431,13 @@ namespace
     }
 
     int ReadFileLifetime(const std::wstring& path, const std::wstring& pin, uint32_t selected, const std::wstring& expected,
-        bool directory, bool typed, uint32_t manifest)
+        bool directory, bool typed, uint32_t manifest, uint32_t diskInit)
     {
         using etl_file_lifetime::Pass;
         etl_file_lifetime::Study study(selected, directory, typed, manifest);
         std::optional<etl_file_lifetime::DirectoryDispatch> dispatch;
+        std::optional<etl_file_lifetime::FileDisk> disk;
+        if (diskInit) { disk.emplace(diskInit); }
         etl_profile::SavedEtlInput input;
         DWORD error = ERROR_SUCCESS;
         const bool opened = input.Open(path, MaxBytes, &error);
@@ -2449,7 +2454,7 @@ namespace
                     if (!directory || sourceStatus != L"read" || !study.HasDirectoryCompletion()) { break; }
                     dispatch.emplace(study.Operation(), study.Completion(), processors);
                 }
-                FileLifetimeScan scan{{}, study, pass, dispatch ? &*dispatch : nullptr};
+                FileLifetimeScan scan{{}, study, pass, dispatch ? &*dispatch : nullptr, disk ? &*disk : nullptr};
                 auto log = ConfigureLog(volumePath, scan);
                 Trace trace;
                 auto result = trace.OpenSingle(log);
@@ -2471,7 +2476,11 @@ namespace
                 processors = h.NumberOfProcessors;
                 if (!CompleteFileCoverage(h, scan)) { sourceStatus = L"partial"; }
                 if (!study.HasOperation()) { break; }
-                if (pass == Pass::Boundaries) { study.ChooseBoundaries(); }
+                if (pass == Pass::Boundaries)
+                {
+                    study.ChooseBoundaries();
+                    if (disk) { disk->ChooseIssuer(study); }
+                }
                 if (pass == Pass::Dispatch)
                 {
                     dispatch->threads.Sort();
@@ -2482,13 +2491,15 @@ namespace
         const bool covered = sourceStatus == L"read";
         const auto status = study.Result(covered);
         const bool packet = covered && study.HasDirectoryCompletion();
-        const auto schema = manifest ? L"kn.etl_manifest_directory_request.v1" : typed ? L"kn.etl_typed_directory_request.v1" :
+        const auto schema = disk ? L"kn.etl_file_disk_lifetime.v1" :
+            manifest ? L"kn.etl_manifest_directory_request.v1" : typed ? L"kn.etl_typed_directory_request.v1" :
             directory ? L"kn.etl_directory_request.v1" : L"kn.etl_file_lifetime.v1";
         std::wstring report = L"{\"schema\":" + Quote(schema) + L",\"source_status\":" + Quote(sourceStatus) +
             L",\"source_sha256\":" + (opened ? Quote(input.File.Sha256) : L"null") + L",\"expected_source_sha256\":" + Quote(pin) +
             L",\"source_bytes\":" + (opened ? std::to_wstring(input.File.Bytes()) : L"null") + L",\"win32_status\":" + std::to_wstring(error) +
             L",\"requested_file_start\":" + std::to_wstring(selected) + L",\"file_provider_guid\":\"90cbdc39-4a3e-11d1-84f4-0000f80464e3\"" +
             L",\"lifetime_passes\":" + passes + L"]" + study.Json(covered);
+        if (disk) { report += L",\"file_disk_lifetime\":" + disk->Json(study, covered); }
         if (directory)
         {
             report += L",\"request_completion_observed\":" + std::wstring(packet ? L"true" : L"false") +
@@ -2500,13 +2511,16 @@ namespace
         {
             const auto hash = etl_profile::ReportFileSha256(report);
             matched = !hash.empty() && hash == expected;
-            report = L"{\"schema\":" + Quote(manifest ? L"kn.etl_manifest_directory_request_replay.v1" : typed ? L"kn.etl_typed_directory_request_replay.v1" :
+            report = L"{\"schema\":" + Quote(disk ? L"kn.etl_file_disk_lifetime_replay.v1" :
+                manifest ? L"kn.etl_manifest_directory_request_replay.v1" : typed ? L"kn.etl_typed_directory_request_replay.v1" :
                 directory ? L"kn.etl_directory_request_replay.v1" : L"kn.etl_file_lifetime_replay.v1") +
                 L",\"status\":" + Quote(matched ? L"matched" : L"mismatch") +
                 L",\"source_status\":" + Quote(sourceStatus) + L",\"lifetime_status\":" + Quote(status) +
+                (disk ? L",\"relation_status\":" + Quote(disk->Result(study, covered)) : L"") +
                 L",\"expected_page_sha256\":" + Quote(expected) + L",\"page_sha256\":" + (hash.empty() ? L"null" : Quote(hash)) + L"}";
         }
-        const bool qualified = manifest ? covered && study.HasManifestCompletion() : directory ? packet : std::wcscmp(status, L"bracketed") == 0;
+        const bool qualified = disk ? !std::wcscmp(disk->Result(study, covered), L"temporal_candidate") :
+            manifest ? covered && study.HasManifestCompletion() : directory ? packet : std::wcscmp(status, L"bracketed") == 0;
         return WriteCapabilityJson(report) ? (matched && qualified ? 0 : 1) : 2;
     }
 }
@@ -2541,8 +2555,13 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
         !etl_profile::NormalizeDigest(args[2], pin) ||
         (args[3] != L"--record" && args[3] != L"--directory-record" && args[3] != L"--typed-directory-record") ||
         !Decimal(args[4], MaxRecords, selected) || !selected) { return 2; }
-    uint32_t manifest = 0;
+    uint32_t manifest = 0, diskInit = 0;
     size_t next = 5;
+    if (args.size() > next && args[next] == L"--disk-init")
+    {
+        if (args[3] != L"--record" || !Decimal(args[next+1], MaxRecords, diskInit) || !diskInit || diskInit == selected) { return 2; }
+        next += 2;
+    }
     if (args.size() > next && args[next] == L"--manifest-start")
     {
         if (args[3] != L"--typed-directory-record" || !Decimal(args[next+1], MaxRecords, manifest) || !manifest || manifest == selected) { return 2; }
@@ -2553,7 +2572,7 @@ int RunEtlFileLifetime(const std::vector<std::wstring>& args)
     try
     {
         return WriteWithDistinctInput(STD_OUTPUT_HANDLE, args[0], [&] {
-            return ReadFileLifetime(args[0], pin, selected, expected, args[3] != L"--record", args[3] == L"--typed-directory-record", manifest);
+            return ReadFileLifetime(args[0], pin, selected, expected, args[3] != L"--record", args[3] == L"--typed-directory-record", manifest, diskInit);
         }, true);
     }
     catch (const std::bad_alloc&) { return 2; }

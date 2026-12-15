@@ -173,6 +173,7 @@ DISK_IO_SCHEMA = "kn.etl_disk_io.v1"
 DISK_REQUEST_SCHEMA = "kn.traceprocessor_disk_requests.v1"
 FILE_OPERATION_SCHEMAS = ("kn.traceprocessor_file_operations.v1", "kn.etl_operation_records.v1", "kn.etl_fault_file_records.v1",
                           "kn.etl_file_name_records.v1", "kn.etl_file_lifetime.v1", "kn.etl_file_lifetime_replay.v1",
+                          "kn.etl_file_disk_lifetime.v1", "kn.etl_file_disk_lifetime_replay.v1",
                           "kn.etl_directory_request.v1", "kn.etl_directory_request_replay.v1",
                           "kn.etl_typed_directory_request.v1", "kn.etl_typed_directory_request_replay.v1",
                           "kn.etl_manifest_directory_request.v1", "kn.etl_manifest_directory_request_replay.v1")
@@ -1135,6 +1136,8 @@ DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS,
                    '"pattern_utf16le"', '"pattern_sha256"', '"completion_header_tid"', '"issuer_dispatch"',
                    '"completion_extra_info"', '"ready_header_tid"', '"recorded_tid_interval"',
                    '"lifetime_passes"', '"payload_sha256"', '"create_record"', '"lifetime_status"',
+                   '"file_disk_lifetime"', '"file_disk_candidate"', '"disk_packet_status"', '"file_key_to_disk_object"',
+                   '"same_value_previous_end"', '"same_value_next_init"', '"requested_disk_init"', '"first_disk_conflict"',
                    '"table_row"', '"packet"', '"fault_io_status"', '"fault_query"', '"fault_file_object_value"', '"fault_disk_object_value"',
                    '"disk_overlap_ticks"', '"matching_disk_ticks"', '"waiting_before_ready"', '"faulting_tid"', '"initial"')
 HARD_FAULT_FIELDS = tuple(frozenset(keys) for keys in (
@@ -1223,6 +1226,8 @@ DISK_IO_FIELDS = tuple(frozenset(fields) for fields in (
     ("issuer_dispatch", "request_completion_observed"), ("completion_extra_info", "request_elapsed_qpc"),
     ("ready_header_tid", "ready_header_pid"), ("recorded_tid_interval", "switch_out"),
     ("matching_boundaries", "boundary_records"), ("lifetime_passes", "requested_file_start"),
+    ("file_disk_lifetime",), ("file_disk_candidate",), ("disk_packet_status",), ("file_key_to_disk_object",),
+    ("same_value_previous_end",), ("same_value_next_init",), ("requested_disk_init",), ("first_disk_conflict",),
     ("record_ordinal", "payload_sha256"), ("create_record", "close_record"), ("lifetime_status", "page_sha256"),
     ("file_record_reader_sha256", "package_sha256"), ("table_row", "operation", "start_ns", "stop_ns"),
     ("record", "tick", "tid", "packet", "object"), ("record", "tick", "tid", "initial", "object"),

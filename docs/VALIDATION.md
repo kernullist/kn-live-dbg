@@ -8395,6 +8395,56 @@ AddressSanitizer run required the Windows interception continuation setting
 for two host interceptor failures. Release produced the same 20 C4744
 linker warnings as the preceding build. [Replay checks](../tools/test-etl-ready-stack.py) · [Boundary cases](../tools/test-etl-ready-stack.cpp)
 
+## File and disk request lifetimes
+
+On 2026-12-15 the x64 Release [comparison command](COMMAND_REFERENCE.md#compare-file-and-disk-request-lifetimes)
+(`329ecc907bd5`) and a separately built [TDH reader](../tools/etl-hard-fault-oracle.cpp)
+(`546c03f51a9f`) read the same TaskbarLatency ETL (`8a59fa63479e`).
+Each of the three native passes reported 1,093,447 original records.
+The [independent check](../tools/test-etl-file-disk.py) grouped 241 disk
+events by 23 packet values. It found 120 completed intervals and one
+initiation at 1091129 with no recorded completion.
+
+Ten selected comparisons agreed on all four endpoints and the three
+elapsed times. In the [six reads](#file-operations-enclosing-disk-requests-on-2026-11-23),
+each file start's FileKey equaled the disk completion's FileObject.
+The two packet values differed, as did the two FileObject values. For
+373168 → 373169 → 373206 → 373213 the three segments lasted 89, 5,635
+and 238 QPC ticks at 10 MHz. Thread rundown records bracketed the
+operation. The file's Create and Close remained unobserved.
+
+| Operation | File start → end | Disk init → completion |
+| --- | --- | --- |
+| Write | 86029 → 86123 | 86040 → 86074 |
+| Write | 86029 → 86123 | 86081 → 86117 |
+| Write | 86038 → 86080 | 86040 → 86074 |
+| Flush | 87737 → 87793 | 87770 → 87790 |
+
+These writes show why containment cannot identify a unique request.
+File start 86038 also provided a negative control. It ended before
+disk init 86081 and returned `containment_unconfirmed`. Selecting a
+completion as an initiation returned `other_event`. Selecting record 1
+as the file start stopped after one pass and left the disk history
+unscanned. A matched replay of a partial page still returned exit 1.
+Controls also covered a declared lost event, mismatched digests, invalid
+selectors and direct and hard-linked output aliases.
+
+The [native controls](../tools/test-etl-file-disk.cpp) exercised 76 cases
+with 32-bit and 64-bit payloads under x64 Release and MSVC AddressSanitizer.
+They covered reused values, conflicting clocks, truncated records, changes
+between passes, a missing FileKey value, thread reuse and index exhaustion.
+ASan continued after two Windows interception warnings, limiting coverage.
+The final incremental Release build retained a C4456 warning in the existing
+trace reader and 20 C4744 linker warnings for `KmonHuntIndex::NextQueryEpoch`.
+Eight existing file and directory queries and four page replays returned
+the same bytes and exit codes as reader `fd0556901880`.
+The [file lifetime regression](../tools/test-etl-file-lifetime.py) and
+3,111 command self-tests passed.
+
+This comparison uses one saved trace. Cross-source IRP identity, the
+object that woke a thread and the cost of live filter collection remain open.
+[Interpretation](TRACE_IMPORT.md#file-and-disk-request-lifetimes)
+
 ## Opened file object lifetimes on 2026-12-02
 
 On the public TaskbarLatency ETL, each native pass visited 1,093,447

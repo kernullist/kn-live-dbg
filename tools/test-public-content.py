@@ -103,6 +103,10 @@ class PublicContentTests(unittest.TestCase):
 
     def test_private_etl_file_lifetime(self):
         rows = (dict(schema="kn.etl_file_lifetime.v1"), dict(schema="kn.etl_file_lifetime_replay.v1"),
+                dict(schema="kn.etl_file_disk_lifetime.v1"), dict(schema="kn.etl_file_disk_lifetime_replay.v1"),
+                dict(file_disk_lifetime={}), dict(file_disk_candidate=None), dict(disk_packet_status="completed"),
+                dict(same_value_previous_end={}), dict(same_value_next_init=None), dict(requested_disk_init=5),
+                dict(file_key_to_disk_object="equal"), dict(first_disk_conflict=99),
                 dict(open_path_utf16le="6100"), dict(open_path_sha256="ab"*32), dict(lifetime_witness="io"),
                 dict(packet_status="completed", candidate_end=None), dict(matching_boundaries=2, boundary_records=[]),
                 dict(lifetime_passes=[], requested_file_start=4), dict(record_ordinal=3, payload_sha256="ab"*32),

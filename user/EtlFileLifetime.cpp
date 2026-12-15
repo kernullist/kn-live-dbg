@@ -506,10 +506,12 @@ namespace etl_file_lifetime
         return L"unconfirmed";
     }
 
-    bool Study::HasDirectoryCompletion() const
+    bool Study::HasPacketCompletion() const
     {
-        return directoryMode && decoded && !unplacedPackets && std::wcscmp(ioPacket.Status(), L"completed") == 0;
+        return decoded && !unplacedPackets && std::wcscmp(ioPacket.Status(), L"completed") == 0;
     }
+
+    bool Study::HasDirectoryCompletion() const { return directoryMode && HasPacketCompletion(); }
 
     bool Study::HasManifestCompletion() const
     {

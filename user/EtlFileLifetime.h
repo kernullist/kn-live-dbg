@@ -63,6 +63,7 @@ namespace etl_file_lifetime
         void Observe(Pass pass, PEVENT_RECORD e, uint32_t n);
         void ChooseBoundaries();
         bool HasOperation() const { return decoded; }
+        bool HasPacketCompletion() const;
         bool HasDirectoryCompletion() const;
         bool HasManifestCompletion() const;
         const Record& Operation() const { return operation; }

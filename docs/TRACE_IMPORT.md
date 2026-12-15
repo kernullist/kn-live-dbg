@@ -1524,6 +1524,44 @@ comparison unavailable. The report preserves the native reply and the
 preceding scheduler, disk and file evidence.
 [Command and replay](COMMAND_REFERENCE.md#look-up-recorded-file-names) · [Measured coverage](VALIDATION.md#recorded-file-names-on-2026-12-02)
 
+### File and disk request lifetimes
+
+The [native comparison](COMMAND_REFERENCE.md#compare-file-and-disk-request-lifetimes)
+reuses the three passes of the file lifetime reader. It accepts classic
+v3 read, write and flush records. Every comparison is local to one pinned
+ETL, logger and pointer width. Select a disk initiation by its original
+record number even when several packet values repeat in the trace.
+
+1. Select both starts. Preserve the payload digest, timestamp and record
+   number. Check the DiskIo initiation packet and issuing TID with TDH.
+   If the file start cannot be selected, the reader stops after this
+   pass. A valid disk start then has `disk_packet_status` set to
+   `history_not_scanned`.
+2. Follow that packet value through the disk stream. Require a matching
+   operation and issuer at completion. Save the nearest prior completion
+   and next initiation when observed. Competing starts, an extra completion,
+   clock reversals into the interval or unplaceable disk records prevent a
+   confirmed pair. Index thread boundaries in the file logger.
+3. Check the FileIo packet through OpEnd, recheck the disk completion
+   and verify both thread boundaries against the original events. The
+   thread bracket must cover the whole file interval in ordinal and QPC
+   order. Either missing boundary keeps the relation open.
+
+The `kn.etl_file_disk_lifetime.v1` report identifies the file, disk and
+thread providers. Its `file_disk_lifetime.relation_status` is
+`temporal_candidate` only when both orders are strict from file start
+through disk init, disk completion
+and file end. The edge shows the four record numbers and the three elapsed
+times in QPC ticks. The independent file object lifetime can still lack a
+Create or Close. A failed operation can have an observed completion.
+
+The reader reports equality of the two packet values, the two file object
+values, and the file start's FileKey against the disk completion's file
+object. A missing or zero operand gives `unreported`. Addresses stay out
+of the report. Equality alone cannot establish a shared IRP generation.
+The selection is pairwise and makes no claim of uniqueness, storage
+dependency, a wait cause or the identity of a signaling actor.
+
 ### Opened file objects in a saved trace
 
 The `--etl-file-lifetime` reader uses `--record` to select one classic FileIo v3 read, write

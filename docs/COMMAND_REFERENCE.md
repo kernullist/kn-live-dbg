@@ -8924,6 +8924,38 @@ page digest matched. Exit 1 retains incomplete evidence, an input digest
 mismatch or a replay mismatch. Exit 2 covers invalid arguments or an output
 failure. [Field meanings and limits](TRACE_IMPORT.md#opened-file-objects-in-a-saved-trace) · [Measured record numbers](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+### Compare file and disk request lifetimes
+
+Use `--disk-init` with `--record` to check two original record numbers
+in a single saved ETL. Both numbers are one-based ProcessTrace ordinals.
+Choose the FileIo read, write or flush and the DiskIo initiation. The
+[file and disk table](VALIDATION.md#file-operations-enclosing-disk-requests-on-2026-11-23)
+gives examples for the pinned TaskbarLatency recording. Keep the page
+private because it can include a path recorded at file creation.
+
+With `$exe`, `$etl` and `$sha` from the preceding example, compare a
+file read at 373168 with the disk read initiated at 373169.
+
+```powershell
+$request = @('--etl-file-lifetime', $etl, '--sha256', $sha, '--record', '373168', '--disk-init', '373169')
+$page = & $exe @request | ConvertFrom-Json
+$page.file_disk_lifetime | Select-Object relation_status, disk_packet_status, thread_bracket
+$page.file_disk_lifetime.file_disk_candidate
+$pin = python -c "import hashlib,subprocess,sys; print(hashlib.sha256(subprocess.run(sys.argv[1:],stdout=subprocess.PIPE).stdout).hexdigest())" $exe @request
+& $exe @request --check-page $pin
+```
+
+Exit 0 means the selected disk interval lies strictly inside the file
+operation on one observed issuer generation and any requested page hash
+matched. The file object's open and close can remain unobserved. Read
+`lifetime_status` separately for those boundaries. Exit 1 keeps missing
+or conflicting evidence and hash mismatches visible. Invalid selectors
+and output failures return 2.
+
+The [comparison rules](TRACE_IMPORT.md#file-and-disk-request-lifetimes)
+explain why another disk interval or another enclosing file operation
+can also qualify. [Recorded examples and controls](VALIDATION.md#file-and-disk-request-lifetimes)
+
 ### Follow a directory request to completion
 
 Use `--directory-record` with the original one-based record number of a

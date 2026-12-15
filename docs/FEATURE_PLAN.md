@@ -215,6 +215,13 @@ trace had complete intervals. The six marked reads above had traceable I/O
 completions and zero matching Create, Cleanup or Close records.
 [Opened file object lifetimes](VALIDATION.md#opened-file-object-lifetimes-on-2026-12-02)
 
+The native [file and disk comparison](COMMAND_REFERENCE.md#compare-file-and-disk-request-lifetimes)
+now checks two original record numbers in one pinned ETL. It follows
+each packet separately and verifies that the same issuing thread covers
+both intervals. In the SDK trace, two different file writes each enclosed
+the same disk write. A time match leaves request identity and the cause
+of a wake unresolved. [Measured pairs](VALIDATION.md#file-and-disk-request-lifetimes)
+
 For all six reads, the target's ReadyThread now has a recorded storage DPC
 stack between disk completion and redispatch. Original loader records and
 independently matched public symbols identify the NTFS completion routine

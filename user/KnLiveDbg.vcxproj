@@ -291,6 +291,7 @@
     <ClCompile Include="PeCatalog.cpp" />
     <ClCompile Include="CiSigningEvent.cpp" />
     <ClCompile Include="EtlFileLifetime.cpp" />
+    <ClCompile Include="EtlFileDisk.cpp" />
     <ClCompile Include="EtlDirectoryDriver.cpp" />
     <ClCompile Include="EtlReadyStack.cpp" />
     <ClCompile Include="EtlCanary.cpp" />
@@ -585,6 +586,7 @@
     <ClInclude Include="EtlWaitLifetimes.h" />
     <ClInclude Include="EtlFileIoFields.h" />
     <ClInclude Include="EtlFileLifetime.h" />
+    <ClInclude Include="EtlFileDisk.h" />
     <ClInclude Include="EtlDirectoryDispatch.h" />
     <ClInclude Include="EtlDirectoryDriver.h" />
     <ClInclude Include="EtlScheduleIntervals.h" />
