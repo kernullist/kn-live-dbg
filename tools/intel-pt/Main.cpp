@@ -119,15 +119,20 @@ namespace
             L",\"execution_observed\":false,\"control_flow_observed\":false,\"write_observed\":false"
             L",\"actor_attributed\":false,\"continuous_execution\":false,\"live_backend_opened\":false"
             L",\"pt_steps\":[";
-        constexpr const wchar_t* labels[] = {L"other", L"call", L"jump", L"taken", L"not_taken"};
+        constexpr const wchar_t* labels[] = {L"other", L"call", L"jump", L"taken", L"not_taken",
+            L"indirect_call", L"indirect_jump", L"return_tip", L"return_tnt"};
         size_t decision = 0;
         for (const auto& step : steps)
         {
             if (&step != &steps.front()) text += L",";
-            const bool conditional = step.Class == Kind::Taken || step.Class == Kind::NotTaken;
             text += L"{\"ip\":" + Number(step.Ip) + L",\"pt_code_offset\":" + Number(step.Ip - in.Base) +
                 L",\"size\":" + Number(step.Size) + L",\"kind\":" + Quote(labels[static_cast<size_t>(step.Class)]) +
-                L",\"pt_decision\":" + (conditional ? Number(decision++) : L"null") + L"}";
+                L",\"pt_decision\":" + (UsesTnt(step.Class) ? Number(decision++) : L"null");
+            if (UsesTip(step.Class) || step.Class == Kind::ReturnTnt)
+                text += L",\"pt_target_ip\":" + Number(step.Target);
+            if (UsesTip(step.Class))
+                text += L",\"pt_tip_offset\":" + Number(step.TipOffset) + L",\"pt_tip_bytes\":" + Number(step.TipBytes);
+            text += L"}";
         }
         text += L"]}";
         return mcpjson::WideToUtf8(text);

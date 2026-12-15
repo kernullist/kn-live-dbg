@@ -1931,10 +1931,12 @@ The current decoder accepts a single amd64 interval for a declared
 consecutive sample sequences and no overlapping loss interval. A PSB
 starts the stream. The header supplies PIP, TSC, MODE.Exec and a full
 or sign-extended FUP before PSBEND. The body carries short or long TNT
-packets for conditional branches. The closing TSC and FUP precede a
-suppressed-IP TIP.PGD and STOP. Padding can occur between packets.
-Indirect transfers, returns, mode changes, overflow and additional
-segments cannot qualify. Keep unsupported recordings for future replay.
+packets and target IP packets (TIP) in execution order. The closing TSC
+and FUP precede a suppressed-IP TIP.PGD and STOP. Padding can occur
+between packets. The closing FUP identifies the last visit to the
+disable IP. Earlier jumps to that address can still be part of the path.
+Far transfers, mode changes, overflow and additional segments cannot
+qualify. Keep unsupported recordings for future replay.
 
 The private `kn.intel_pt_replay.v1` receipt hashes the exact UTF-8
 `report` object. The report binds the raw stream, manifest and decoder
@@ -1951,6 +1953,33 @@ readers cannot authenticate those inputs. `verified_level` stays
 `unqualified` and execution, writes and actor attribution remain unverified.
 A partial result keeps its gap and emits no steps. Keep reports in
 private storage such as a `.knptreport` file.
+
+### Intel PT branch targets
+
+The reader resolves near indirect calls, jumps and returns inside the
+same retained code version. The unsigned v1 and signed v2 reports use
+the same step fields. Values for addresses, offsets and lengths are
+decimal strings.
+
+| Step kind | Evidence used for the next IP |
+| --- | --- |
+| `indirect_call`, `indirect_jump` | A TIP for a register or memory operand |
+| `return_tip` | An explicit TIP for a near return |
+| `return_tnt` | A taken TNT bit and the top of the segment's return compression stack |
+
+Each of these steps includes `pt_target_ip`. The target must equal
+the next step's IP or the final disable IP. For explicit targets,
+`pt_tip_offset` counts bytes from the beginning of the recording and
+`pt_tip_bytes` includes the packet header. TIP steps have a null
+`pt_decision`. A compressed return consumes one TNT decision and omits
+both TIP fields. Direct branches and ordinary instructions keep their
+previous fields.
+
+The [two readers](ARCHITECTURE.md#isolated-intel-pt-replay) must consume
+every outcome in order. A suppressed target in the body, missing return
+history, a destination outside the version or disagreement between
+readers leaves an empty path. An indirect destination cannot establish
+the value of an operand in memory or prove a runtime call stack.
 
 ### Signed Intel PT controller statement
 

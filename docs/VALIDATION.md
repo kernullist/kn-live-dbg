@@ -17379,6 +17379,49 @@ changed verifier.
 The fixtures establish what the controller signed. Live PT acquisition,
 the identity of the running collector and the runtime mapping remain open.
 
+### Intel PT target and return checks
+
+On 2026-12-15 KST the x64 Release [reader](COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)
+passed 30 [CLI tests](../tools/test-intel-pt.py). The two isolated
+passes agreed on register and memory calls and jumps using all five
+supported IP encodings. The [target fields](TRACE_IMPORT.md#intel-pt-branch-targets)
+in the PowerShell example identified both transfers in each of two
+recordings, one with an explicit return and one with a compressed return.
+
+In a separate comparison, Intel's `ptdump --raw --lastip` and the reader
+agreed on the destination, packet offset and length of 50 transfers.
+The 25 recordings used each pairing of the five call and return IP
+encodings with padding between them. The packet dumper shares libipt
+with the first pass. The Zydis worker reads the packet bytes separately.
+
+The controls crossed 64 KiB and 4 GiB address boundaries, revisited the
+disable IP and interleaved TNT and TIP records. A low-32-bit update
+that could not carry into the upper half left the version unresolved.
+After 65 nested calls, 64 compressed returns could be reconstructed.
+Requiring the discarded address left no path. The reader accepted 4,096
+indirect jumps and reported a limit at 4,097. Suppressed targets,
+reordered packets, missing history and out-of-range addresses produced
+empty paths. Moving a valid target and updating the input digests
+invalidated the original controller statement.
+
+A [worker reply test](../tools/intel-pt/Checks.cpp) exposed a packet
+count that left no room for a reported TNT outcome. The parent now
+checks packet and byte minima between TIPs. Native checks passed 644
+assertions in Release and with MSVC AddressSanitizer, including all
+nonempty proper prefixes of the explicit call and return recording.
+Two Windows interception warnings limit the sanitizer result.
+
+With and without controller signatures, the normal, declared loss
+and decoder disagreement results matched `d56088b` except for the
+reader image and report hashes. Malformed manifest and signature errors
+and capability output matched byte for byte. The public content suite
+passed 144 tests. Before the field rules changed, 12 fragment checks
+missed the new target data.
+
+These tests used constructed streams and retained bytes. They did not
+verify a live processor trace, the runtime mapping, a memory operand,
+or a write.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:

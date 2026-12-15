@@ -414,7 +414,8 @@ PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_repl
               "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2")
 PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
              "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
-             "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement")
+             "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement",
+             "pt_target_ip", "pt_tip_offset", "pt_tip_bytes")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'

@@ -975,6 +975,8 @@ PT 제어 흐름 해석을 모든 memory operand 값이나 write actor의 완전
 
 현재 main의 [저장된 Intel PT 구간 재생](COMMAND_REFERENCE.md#replay-a-saved-intel-pt-segment)은 원본 스트림 해시와 CPU 정보, 주소 공간, 두 경계 문맥, 유효한 코드 바이트를 [한 기록](TRACE_IMPORT.md#single-segment-intel-pt-input)으로 묶는다. libipt와 별도 패킷 판독기·Zydis가 서로 다른 AppContainer에서 명령 순서를 복원한다. 두 결과가 일치한 범위에서만 생산자가 보고한 X3 경로를 표시한다. 수집기 인증과 실행 당시 매핑은 미검증이므로 `verified_level`은 `unqualified`로 유지한다. [통제된 원본 시험](VALIDATION.md#offline-intel-pt-segments) 이후 실제 장비의 수집·손실·변경 코드 검증과 VMI 연동이 남아 있다.
 
+한 코드 버전 안에서 [간접 호출·점프와 복귀](TRACE_IMPORT.md#intel-pt-branch-targets)의 목적지를 대조한다. 명시된 목적지는 원본 TIP 패킷의 위치·크기와 함께 보존한다. 압축된 복귀는 같은 구간 안에서 확보한 호출 이력과 TNT 결정으로 복원한다. 두 판독기가 분기 순서와 목적지에 동의해야 하며 코드 범위를 벗어나거나 복귀 이력이 부족하면 경로를 비운다. [검증한 범위](VALIDATION.md#intel-pt-target-and-return-checks)는 통제한 단일 구간이다.
+
 ### 16.5. AMD 및 다른 CPU의 관측 차이
 
 AMD IBS는 fetch/operation sampling 계열의 정보원이며 PT와 동일한 연속 branch stream으로 취급하지 않는다. CPU별 지원과 활성화 조건을 probe하고 제공하는 증거 수준을 명확히 한다. 같은 UI에서 보여 줄 수 있어도 source capability는 같지 않다. [E15]

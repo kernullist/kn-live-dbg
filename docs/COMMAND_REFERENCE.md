@@ -8273,6 +8273,16 @@ Check the exit status before consuming the receipt.
 The reader has no live collection or VMI mode. Hardware support and
 collector identity remain unverified. [Controlled results](VALIDATION.md#offline-intel-pt-segments)
 
+For [indirect transfers and returns](TRACE_IMPORT.md#intel-pt-branch-targets)
+inspect `pt_target_ip` and the raw TIP packet range. Compressed returns
+use a TNT decision instead. The target can be the final disable point
+even though that IP has no following step.
+
+```powershell
+$receipt.report.pt_steps | Where-Object { $_.PSObject.Properties['pt_target_ip'] } |
+    Select-Object ip, kind, pt_target_ip, pt_tip_offset, pt_tip_bytes, pt_decision
+```
+
 #### Require a controller signature for Intel PT
 
 Use the same `$reader` and `$query` for the saved segment. Set

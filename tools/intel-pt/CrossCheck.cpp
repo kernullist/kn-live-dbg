@@ -3,6 +3,7 @@
 #include "Flow.h"
 #include <Zydis.h>
 #include <cstring>
+#include <deque>
 
 namespace intel_pt
 {
@@ -28,20 +29,27 @@ namespace intel_pt
                 return true;
             }
 
-            bool Fup(uint64_t previous, uint64_t expected, bool first)
+            uint32_t Offset() const { return static_cast<uint32_t>(Position); }
+            bool Tip() const { return Position < Data.size() && (Data[Position] & 0x1f) == 0x0d; }
+
+            // Only IP packets update this base. Direct branch destinations
+            // and compressed returns do not participate in IP decompression.
+            bool Address(uint8_t opcode, uint64_t& last, bool first = false)
             {
                 uint64_t value = 0;
-                if (Take(0xdd)) return Read(8, value) && value == expected;
-                if (Take(0x7d))
+                if (Take(opcode | 0xc0)) return Read(8, last);
+                if (Take(opcode | 0x60))
                 {
                     if (!Read(6, value)) return false;
                     if (value & (1ull << 47)) value |= 0xffff000000000000ull;
-                    return value == expected;
+                    last = value;
+                    return true;
                 }
                 if (first) return false;
-                const unsigned n = Take(0x3d) ? 2 : Take(0x5d) ? 4 : Take(0x9d) ? 6 : 0;
+                const unsigned n = Take(opcode | 0x20) ? 2 : Take(opcode | 0x40) ? 4 : Take(opcode | 0x80) ? 6 : 0;
                 if (!n || !Read(n, value)) return false;
-                return ((previous & (UINT64_MAX << (n * 8))) | value) == expected;
+                last = (last & (UINT64_MAX << (n * 8))) | value;
+                return true;
             }
 
             uint32_t Packets = 0;
@@ -59,13 +67,19 @@ namespace intel_pt
             size_t Position = 0;
         };
 
-        bool ReadSegment(Cursor& c, const Input& in, std::vector<uint8_t>& bits)
+        struct Branch
+        {
+            uint64_t Value; // A target address for TIP or one decision bit for TNT.
+            uint32_t Offset, Size;
+        };
+
+        bool ReadSegment(Cursor& c, const Input& in, std::vector<Branch>& branches)
         {
             for (int i = 0; i < 8; ++i)
                 if (!c.Take(0x02) || !c.Take(0x82)) return false;
             ++c.Packets;
             unsigned header = 0;
-            uint64_t value = 0;
+            uint64_t value = 0, last = 0;
             while (header != 15)
             {
                 if (!c.Next()) return false;
@@ -87,7 +101,7 @@ namespace intel_pt
                 }
                 else
                 {
-                    if ((header & 8) || !c.Fup(0, in.BeginIp, true)) return false;
+                    if ((header & 8) || !c.Address(0x1d, last, true) || last != in.BeginIp) return false;
                     header |= 8;
                 }
             }
@@ -96,6 +110,13 @@ namespace intel_pt
             {
                 if (!c.Next()) return false;
                 if (c.Take(0x19)) break;
+                if (c.Tip())
+                {
+                    const auto offset = c.Offset();
+                    if (branches.size() == MaxSteps || !c.Address(0x0d, last)) return false;
+                    branches.push_back({last, offset, c.Offset() - offset});
+                    continue;
+                }
                 if (c.Take(0x02))
                 {
                     if (!c.Take(0xa3) || !c.Read(6, value)) return false;
@@ -111,24 +132,24 @@ namespace intel_pt
                 while ((mask << 1) <= value) mask <<= 1;
                 while ((mask >>= 1) != 0)
                 {
-                    if (bits.size() == MaxSteps) return false;
-                    bits.push_back((value & mask) != 0);
+                    if (branches.size() == MaxSteps) return false;
+                    branches.push_back({(value & mask) != 0, 0, 0});
                 }
             }
             return c.Read(7, value) && value == in.EndTick && c.Next() &&
-                c.Fup(in.BeginIp, in.EndIp, false) && c.Next() && c.Take(0x01) &&
+                c.Address(0x1d, last) && last == in.EndIp && c.Next() && c.Take(0x01) &&
                 c.Next() && c.Take(0x02) && c.Take(0x83) && c.Finished();
         }
 
-        bool Walk(const Input& in, const uint8_t* code, const std::vector<uint8_t>& bits, std::vector<Step>& steps)
+        bool Walk(const Input& in, const uint8_t* code, const std::vector<Branch>& branches, std::vector<Step>& steps)
         {
             ZydisDecoder decoder{};
             if (!ZYAN_SUCCESS(ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) return false;
             auto ip = in.BeginIp;
             size_t used = 0;
+            std::deque<uint64_t> returns;
             // A loop may visit the disable IP before the last recorded branch.
-            // The terminal FUP follows every TNT packet in this profile.
-            while (ip != in.EndIp || used != bits.size())
+            while (ip != in.EndIp || used != branches.size())
             {
                 if (steps.size() == MaxSteps || ip < in.Base || ip - in.Base >= in.CodeSize) return false;
                 const size_t offset = ip - in.Base;
@@ -141,32 +162,75 @@ namespace intel_pt
                 step.Size = insn.length;
                 std::memcpy(step.Bytes, code + offset, step.Size);
                 const auto category = insn.meta.category;
+                const auto next = ip + step.Size;
+                const auto followTip = [&](Kind kind) {
+                    if (used == branches.size() || !branches[used].Size) return false;
+                    const auto& tip = branches[used++];
+                    step.Class = kind;
+                    step.TipOffset = tip.Offset;
+                    step.TipBytes = tip.Size;
+                    step.Target = tip.Value;
+                    ip = step.Target;
+                    return true;
+                };
                 if (category == ZYDIS_CATEGORY_COND_BR || category == ZYDIS_CATEGORY_UNCOND_BR ||
                     category == ZYDIS_CATEGORY_CALL)
                 {
-                    ZyanU64 target = 0;
-                    if (!insn.operand_count_visible || operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE ||
-                        !operands[0].imm.is_relative ||
-                        !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &operands[0], ip, &target))) return false;
-                    if (category == ZYDIS_CATEGORY_COND_BR)
+                    if (!insn.operand_count_visible) return false;
+                    const bool call = category == ZYDIS_CATEGORY_CALL;
+                    const auto& operand = operands[0];
+                    if (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                     {
-                        if (used == bits.size()) return false;
-                        step.Class = bits[used++] ? Kind::Taken : Kind::NotTaken;
+                        ZyanU64 target = 0;
+                        if (!operand.imm.is_relative ||
+                            !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &operand, ip, &target))) return false;
+                        if (category == ZYDIS_CATEGORY_COND_BR)
+                        {
+                            if (used == branches.size() || branches[used].Size) return false;
+                            step.Class = branches[used++].Value ? Kind::Taken : Kind::NotTaken;
+                        }
+                        else step.Class = call ? Kind::Call : Kind::Jump;
+                        ip = step.Class == Kind::NotTaken ? next : target;
                     }
-                    else step.Class = category == ZYDIS_CATEGORY_CALL ? Kind::Call : Kind::Jump;
-                    ip = step.Class == Kind::NotTaken ? ip + step.Size : target;
+                    else if (category == ZYDIS_CATEGORY_COND_BR || insn.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR ||
+                        (operand.type != ZYDIS_OPERAND_TYPE_REGISTER && operand.type != ZYDIS_OPERAND_TYPE_MEMORY) ||
+                        !followTip(call ? Kind::IndirectCall : Kind::IndirectJump)) return false;
+
+                    // A relative call to the following instruction does not
+                    // push the compression stack. An indirect call always does.
+                    if (call && (step.Class == Kind::IndirectCall || ip != next))
+                    {
+                        if (returns.size() == 64) returns.pop_front();
+                        returns.push_back(next);
+                    }
+                }
+                else if (category == ZYDIS_CATEGORY_RET)
+                {
+                    if (insn.mnemonic != ZYDIS_MNEMONIC_RET || insn.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR ||
+                        used == branches.size()) return false;
+                    if (branches[used].Size)
+                    {
+                        if (!followTip(Kind::ReturnTip)) return false;
+                    }
+                    else
+                    {
+                        if (!branches[used++].Value || returns.empty()) return false;
+                        step.Class = Kind::ReturnTnt;
+                        ip = step.Target = returns.back();
+                        returns.pop_back();
+                    }
                 }
                 else
                 {
-                    if (category == ZYDIS_CATEGORY_RET || category == ZYDIS_CATEGORY_INTERRUPT ||
-                        category == ZYDIS_CATEGORY_SYSCALL || category == ZYDIS_CATEGORY_SYSRET ||
+                    if (category == ZYDIS_CATEGORY_INTERRUPT || category == ZYDIS_CATEGORY_SYSCALL ||
+                        category == ZYDIS_CATEGORY_SYSRET ||
                         category == ZYDIS_CATEGORY_INVALID) return false;
                     step.Class = Kind::Other;
-                    ip += step.Size;
+                    ip = next;
                 }
                 steps.push_back(step);
             }
-            return !steps.empty() && used == bits.size();
+            return !steps.empty() && used == branches.size();
         }
     }
 
@@ -180,8 +244,8 @@ namespace intel_pt
         result.Version = Protocol;
         steps.clear();
         Cursor cursor(trace);
-        std::vector<uint8_t> decisions;
-        if (!ReadSegment(cursor, input, decisions) || !Walk(input, code, decisions, steps))
+        std::vector<Branch> branches;
+        if (!ReadSegment(cursor, input, branches) || !Walk(input, code, branches, steps))
         {
             steps.clear();
             result.Reason = Gap::Decode;
@@ -190,7 +254,7 @@ namespace intel_pt
         result.Offset = static_cast<uint32_t>(trace.size());
         result.Count = static_cast<uint32_t>(steps.size());
         result.Packets = cursor.Packets;
-        result.Decisions = static_cast<uint32_t>(decisions.size());
+        result.Outcomes = static_cast<uint32_t>(branches.size());
         return true;
     }
 }

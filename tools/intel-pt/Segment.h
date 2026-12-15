@@ -114,6 +114,7 @@ namespace intel_pt
         case Gap::Budget: return L"decoder_limit";
         case Gap::UnusedDecisions: return L"unused_branch_decisions";
         case Gap::Unsupported: return L"unsupported_flow";
+        case Gap::Target: return L"branch_target_unresolved";
         }
         return nullptr;
     }
@@ -125,7 +126,7 @@ namespace intel_pt
         if (!segment.Code || raw.size() < sizeof(result)) return false;
         std::memcpy(&result, raw.data(), sizeof(result));
         if (result.Version != Protocol || result.Count > MaxSteps || result.Packets > MaxPackets ||
-            result.Decisions > MaxSteps || result.Offset > length || result.Packets > result.Offset ||
+            result.Outcomes > MaxSteps || result.Offset > length || result.Packets > result.Offset ||
             raw.size() != sizeof(result) + sizeof(Step) * result.Count) return false;
         if (result.Reason != Gap::None) return GapName(result.Reason) && !result.Count;
         if (!result.Count || result.Offset != length || !result.Packets) return false;
@@ -135,19 +136,45 @@ namespace intel_pt
         steps.resize(result.Count);
         std::memcpy(steps.data(), raw.data() + sizeof(result), sizeof(Step) * result.Count);
         if (steps.front().Ip != in.BeginIp) return false;
-        uint32_t branches = 0;
+        // At minimum the header through PSBEND uses 43 bytes, and the
+        // closing TSC, FUP, TIP.PGD and STOP need another 14.
+        // There are ten mandatory packets outside the body. Between
+        // successive TIPs, one TNT packet holds at most 47 decisions,
+        // with at most six decisions per byte in either encoding.
+        uint32_t branches = 0, tnt = 0, minPackets = 10, earliestTip = 43;
         for (size_t i = 0; i < steps.size(); ++i)
         {
             const auto& step = steps[i];
-            if (!step.Size || step.Size > 15 || step.Class > Kind::NotTaken || step.Ip < in.Base ||
+            if (!step.Size || step.Size > 15 || step.Class > Kind::ReturnTnt || step.Ip < in.Base ||
                 step.Ip - in.Base >= bytes.size() || step.Size > bytes.size() - (step.Ip - in.Base) ||
                 std::memcmp(step.Bytes, bytes.data() + (step.Ip - in.Base), step.Size) != 0 ||
                 std::any_of(step.Bytes + step.Size, step.Bytes + sizeof(step.Bytes), [](uint8_t b) { return b != 0; }))
                 return false;
             const auto next = i + 1 == steps.size() ? in.EndIp : steps[i+1].Ip;
             if ((step.Class == Kind::Other || step.Class == Kind::NotTaken) && next - step.Ip != step.Size) return false;
-            if (step.Class == Kind::Taken || step.Class == Kind::NotTaken) ++branches;
+            if (UsesTip(step.Class))
+            {
+                if (step.TipOffset < earliestTip || step.TipOffset > length ||
+                    (step.TipBytes != 3 && step.TipBytes != 5 && step.TipBytes != 7 && step.TipBytes != 9) ||
+                    step.TipBytes + 14 > length - step.TipOffset) return false;
+                earliestTip = step.TipOffset + step.TipBytes;
+                ++minPackets;
+                tnt = 0;
+            }
+            else if (step.TipOffset || step.TipBytes) return false;
+            if (UsesTip(step.Class) || step.Class == Kind::ReturnTnt)
+            {
+                if (step.Target != next || next < in.Base || next - in.Base >= bytes.size()) return false;
+            }
+            else if (step.Target) return false;
+            if (UsesTnt(step.Class))
+            {
+                if (tnt % 47 == 0) ++minPackets;
+                if (tnt % 6 == 0) ++earliestTip;
+                ++tnt;
+            }
+            if (UsesTnt(step.Class) || UsesTip(step.Class)) ++branches;
         }
-        return branches == result.Decisions;
+        return branches == result.Outcomes && minPackets <= result.Packets && earliestTip + 14 <= length;
     }
 }

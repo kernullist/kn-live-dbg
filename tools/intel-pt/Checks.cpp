@@ -34,6 +34,91 @@ namespace
         raw.insert(raw.end(), {0xdd, 6, 0, 16, 0, 0, 0, 0, 0, 1, 2, 0x83});
         return raw;
     }
+
+    void TargetControls()
+    {
+        Segment segment;
+        TraceCodeVersion code;
+        // Call to +4, explicit return to +2, direct jump to the end.
+        code.Bytes = {0xff, 0xd0, 0xeb, 2, 0xc3, 0x90, 0x90};
+        segment.Code = &code;
+        segment.Request = {0x100000, 0x1000, 0x100000, 0x100006, 77, 99, Protocol, 6, 94, 3, 0, 7};
+        const auto& input = segment.Request;
+        auto raw = Recording();
+        raw.erase(raw.begin() + 45);
+        raw.insert(raw.begin() + 45, {0xcd, 4, 0, 16, 0, 0, 0, 0, 0, 0x2d, 2, 0});
+        Result first{}, second{};
+        std::vector<Step> steps, other;
+        Require(Decode(raw, input, code.Bytes.data(), first, steps));
+        Require(CrossCheck(raw, input, code.Bytes.data(), second, other));
+        Require(first.Reason == Gap::None && first.Outcomes == 2 && first.Packets == 12 && steps.size() == 3);
+        Require(Frame(first, steps) == Frame(second, other));
+        Require(steps[0].Class == Kind::IndirectCall && steps[0].Target == 0x100004 &&
+            steps[0].TipOffset == 45 && steps[0].TipBytes == 9);
+        Require(steps[1].Class == Kind::ReturnTip && steps[1].Target == 0x100002 &&
+            steps[1].TipOffset == 54 && steps[1].TipBytes == 3);
+        const auto accepts = [&](const Result& header, const std::vector<Step>& path) {
+            Result receipt{};
+            std::vector<Step> walk;
+            return Accept(Frame(header, path), segment, raw.size(), receipt, walk);
+        };
+        Require(accepts(first, steps));
+        for (const auto value : {0u, 42u, 45u, 53u, 61u, UINT32_MAX})
+        {
+            auto forged = steps;
+            forged[1].TipOffset = value;
+            Require(!accepts(first, forged));
+        }
+        for (const auto value : {0u, 1u, 2u, 4u, 6u, 8u, 10u, UINT32_MAX})
+        {
+            auto forged = steps;
+            forged[1].TipBytes = value;
+            Require(!accepts(first, forged));
+        }
+        for (size_t i = 0; i < steps.size(); ++i)
+        {
+            auto forged = steps;
+            forged[i].Target ^= 1;
+            Require(!accepts(first, forged));
+        }
+        auto wrong = first;
+        --wrong.Packets;
+        Require(!accepts(wrong, steps));
+        wrong = first;
+        --wrong.Outcomes;
+        Require(!accepts(wrong, steps));
+        auto forged = steps;
+        forged[1].Class = Kind::ReturnTnt;
+        Require(!accepts(first, forged));
+        forged = steps;
+        forged[0].Class = Kind::Call;
+        Require(!accepts(first, forged));
+        // A valid prefix must never become a complete path by guessing a target.
+        for (size_t n = 1; n < raw.size(); ++n)
+        {
+            std::vector<uint8_t> partial(raw.begin(), raw.begin() + n);
+            Require(Decode(partial, input, code.Bytes.data(), first, steps) && first.Reason != Gap::None && steps.empty());
+            Require(CrossCheck(partial, input, code.Bytes.data(), second, other) && second.Reason != Gap::None && other.empty());
+        }
+
+        // Two conditional outcomes separated by a TIP cannot occupy one TNT.
+        code.Bytes = {0x75, 0, 0xff, 0xe0, 0x75, 0, 0x90};
+        raw = Recording();
+        raw.insert(raw.begin() + 46, {0x2d, 4, 0, 4});
+        Require(Decode(raw, input, code.Bytes.data(), first, steps) && first.Reason == Gap::None);
+        Require(CrossCheck(raw, input, code.Bytes.data(), second, other) && second.Reason == Gap::None);
+        Require(steps.size() == 3 && first.Packets == 13 && first.Outcomes == 3 && steps[1].TipOffset == 46);
+        Require(Frame(first, steps) == Frame(second, other) && accepts(first, steps));
+        wrong = first;
+        --wrong.Packets;
+        Require(!accepts(wrong, steps));
+        for (const auto offset : {43u, 53u})
+        {
+            forged = steps;
+            forged[1].TipOffset = offset;
+            Require(!accepts(first, forged));
+        }
+    }
 }
 
 int main()
@@ -50,7 +135,7 @@ int main()
     std::vector<Step> steps, other;
     Require(Decode(raw, input, code.Bytes.data(), first, steps));
     Require(CrossCheck(raw, input, code.Bytes.data(), second, other));
-    Require(first.Reason == Gap::None && first.Count == 3 && first.Packets == 11 && first.Decisions == 1);
+    Require(first.Reason == Gap::None && first.Count == 3 && first.Packets == 11 && first.Outcomes == 1);
     const auto good = Frame(first, steps);
     Require(Frame(second, other) == good);
 
@@ -61,6 +146,9 @@ int main()
         return Accept(text, segment, raw.size(), result, walk);
     };
     Require(accepts(good));
+    auto shortLedger = first;
+    --shortLedger.Packets; // Mandatory header and trailer account for all ten.
+    Require(!accepts(Frame(shortLedger, steps)));
     Require(!accepts(good + 'x'));
     for (size_t n = 0; n < good.size(); ++n) Require(!accepts(good.substr(0, n)));
     // All node bytes including the zero tail, lengths, and unknown class tags.
@@ -89,5 +177,6 @@ int main()
         Require(Decode(partial, input, code.Bytes.data(), first, steps) && first.Reason != Gap::None && steps.empty());
         Require(CrossCheck(partial, input, code.Bytes.data(), second, other) && second.Reason != Gap::None && other.empty());
     }
+    TargetControls();
     std::printf("Intel PT controls passed %u\n", checked);
 }

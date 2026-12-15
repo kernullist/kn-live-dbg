@@ -5658,13 +5658,33 @@ The [libipt pass](../tools/intel-pt/Flow.cpp) checks the packet sequence
 from byte zero through STOP and decodes instructions with a callback
 limited to the retained bytes and expected address space. For a candidate
 path, the [second pass](../tools/intel-pt/CrossCheck.cpp) reads the packet
-bytes separately. It follows direct branch targets using the repository's
-Zydis decoder and consumes conditional outcomes in stream order. Reaching
-the disable IP while decisions remain does not end the walk.
+bytes separately. It uses Zydis to distinguish relative branches,
+register or memory targets and near returns. Both passes consume TNT
+bits and TIP packets in their original order. Reaching the disable IP
+while outcomes remain does not end the walk.
+
+For [indirect targets](TRACE_IMPORT.md#intel-pt-branch-targets), the first
+pass takes the successor from libipt's decoded execution sequence. The
+second reconstructs the address from the raw packet. Its starting IP
+comes from the initial FUP. Full and sign-extended packets replace that
+address. Updates replace the low 16, 32 or 48 bits of the most recent
+IP packet, including for the closing FUP. Ordinary control flow does
+not update this base. [Intel IP reconstruction](https://github.com/intel/libipt/blob/v2.2.1/libipt/src/pt_last_ip.c)
+
+The second pass tracks the last 64 return addresses within the segment.
+Near calls push their fall-through IP, except for direct calls to the
+following instruction. A compressed near return needs a taken TNT bit
+and pops one address. An explicit return uses its TIP. No stack state
+survives a replay. [Intel branch handling](https://github.com/intel/libipt/blob/v2.2.1/libipt/src/pt_block_decoder.c)
+and [stack capacity](https://github.com/intel/libipt/blob/v2.2.1/libipt/internal/include/pt_retstack.h)
+define the comparison.
 
 The parent checks both frames against the selected bytes, allowed lengths,
-fall-through addresses, packet and decision counts. It requires byte-for-byte
-agreement before it publishes any steps. The limits are 8,192 packets,
+fall-through addresses, packet counts and targets. Each TIP range must
+fit between the header and trailer and follow the previous TIP without
+overlap. The intervening TNT decisions must fit the available bytes and
+packet count. The parent requires byte-for-byte agreement before it
+publishes any steps. The limits are 8,192 packets,
 4,096 instructions and 15 seconds per child. [Input and trust limits](TRACE_IMPORT.md#single-segment-intel-pt-input)
 apply even when both decoders agree.
 

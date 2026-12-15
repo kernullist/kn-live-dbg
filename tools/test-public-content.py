@@ -1157,7 +1157,8 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-intel-pt", {r["rule"] for r in AUDIT.inspect("renamed.dat", raw)})
         fields = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
                   "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
-                  "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement")
+                  "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement",
+                  "pt_target_ip", "pt_tip_offset", "pt_tip_bytes")
         rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay", "statement")]
         rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("flow", "replay"))
         rows.extend({name: None} for name in fields)

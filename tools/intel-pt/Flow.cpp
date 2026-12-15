@@ -35,9 +35,16 @@ namespace intel_pt
             return static_cast<int>(count);
         }
 
+        // Preserve packet order. Each TIP occupies one slot between TNT outcomes.
+        struct Outcome
+        {
+            uint32_t TipOffset, TipBytes;
+            bool Taken;
+        };
+
         // Reject gaps and unsupported features even if libipt could synchronize
         // again later. Account for the whole stream, including trailing bytes.
-        Gap Packets(const pt_config& config, const Input& in, Result& result, std::vector<bool>& decisions)
+        Gap Packets(const pt_config& config, const Input& in, Result& result, std::vector<Outcome>& outcomes)
         {
             std::unique_ptr<pt_packet_decoder, decltype(&pt_pkt_free_decoder)>
                 decoder(pt_pkt_alloc_decoder(&config), pt_pkt_free_decoder);
@@ -101,9 +108,15 @@ namespace intel_pt
                         else if (packet.type == ppt_tnt_8 || packet.type == ppt_tnt_64)
                         {
                             if (!data.tnt.bit_size || data.tnt.bit_size > 47) { return Gap::Packet; }
-                            if (data.tnt.bit_size > MaxSteps - decisions.size()) { return Gap::Budget; }
+                            if (data.tnt.bit_size > MaxSteps - outcomes.size()) { return Gap::Budget; }
                             for (unsigned bit = data.tnt.bit_size; bit; --bit)
-                                decisions.push_back(((data.tnt.payload >> (bit - 1)) & 1) != 0);
+                                outcomes.push_back({0, 0, ((data.tnt.payload >> (bit - 1)) & 1) != 0});
+                        }
+                        else if (packet.type == ppt_tip)
+                        {
+                            if (data.ip.ipc == pt_ipc_suppressed) return Gap::Target;
+                            if (outcomes.size() == MaxSteps) return Gap::Budget;
+                            outcomes.push_back({result.Offset, packet.size, false});
                         }
                         else if (packet.type == ppt_pip) { return Gap::Paging; }
                         else if (packet.type == ppt_mode) { return Gap::Mode; }
@@ -127,11 +140,31 @@ namespace intel_pt
                 result.Offset += packet.size;
                 ++result.Packets;
             }
-            result.Decisions = static_cast<uint32_t>(decisions.size());
+            result.Outcomes = static_cast<uint32_t>(outcomes.size());
             return phase == Done ? Gap::None : Gap::Discontinuity;
         }
 
-        Gap Instructions(const pt_config& config, Image& image, const std::vector<bool>& decisions,
+        // libipt reports the same instruction class for near direct and
+        // indirect transfers. Only FF /2 and FF /4 consume a TIP here.
+        Gap NearBranch(const pt_insn& insn, Step& step)
+        {
+            const bool call = insn.iclass == ptic_call;
+            for (unsigned i = 0; i < insn.size; ++i)
+            {
+                const auto op = insn.raw[i];
+                if ((op >= 0x40 && op <= 0x4f) || (op >= 0x64 && op <= 0x67) ||
+                    op == 0x26 || op == 0x2e || op == 0x36 || op == 0x3e || op == 0xf2 || op == 0xf3) continue;
+                if (op == 0xff && i + 1 < insn.size && ((insn.raw[i + 1] >> 3) & 7) == (call ? 2 : 4))
+                    step.Class = call ? Kind::IndirectCall : Kind::IndirectJump;
+                else if (call ? op == 0xe8 : (op == 0xe9 || op == 0xeb))
+                    step.Class = call ? Kind::Call : Kind::Jump;
+                else return Gap::Unsupported;
+                return Gap::None;
+            }
+            return Gap::Decode;
+        }
+
+        Gap Instructions(const pt_config& config, Image& image, const std::vector<Outcome>& outcomes,
             std::vector<Step>& steps)
         {
             const auto& in = image.Request;
@@ -188,7 +221,13 @@ namespace intel_pt
                     if (!stopped || pt_insn_get_offset(decoder.get(), &end) < 0 ||
                         end != static_cast<uint64_t>(config.end - config.begin)) return Gap::Discontinuity;
                     if (image.Miss) return Gap::Code;
-                    return used == decisions.size() ? Gap::None : Gap::UnusedDecisions;
+                    if (used != outcomes.size()) return Gap::UnusedDecisions;
+                    // The instruction decoder followed the actual target. The
+                    // last transfer may land directly on the disable boundary.
+                    for (size_t i = 0; i < steps.size(); ++i)
+                        if (UsesTip(steps[i].Class) || steps[i].Class == Kind::ReturnTnt)
+                            steps[i].Target = i + 1 == steps.size() ? in.EndIp : steps[i + 1].Ip;
+                    return Gap::None;
                 }
                 if (!enabled || !paging || !mode || disabled) return Gap::Discontinuity;
                 if (steps.size() == MaxSteps) return Gap::Budget;
@@ -203,13 +242,30 @@ namespace intel_pt
                 switch (insn.iclass)
                 {
                 case ptic_other: step.Class = Kind::Other; break;
-                case ptic_call: step.Class = Kind::Call; break;
-                case ptic_jump: step.Class = Kind::Jump; break;
+                case ptic_call:
+                case ptic_jump:
+                    if (const auto error = NearBranch(insn, step); error != Gap::None) return error;
+                    break;
+                case ptic_return:
+                    if (used == outcomes.size()) return Gap::Target;
+                    if (outcomes[used].TipBytes) step.Class = Kind::ReturnTip;
+                    else
+                    {
+                        if (!outcomes[used++].Taken) return Gap::Target;
+                        step.Class = Kind::ReturnTnt;
+                    }
+                    break;
                 case ptic_cond_jump:
-                    if (used == decisions.size()) return Gap::Discontinuity;
-                    step.Class = decisions[used++] ? Kind::Taken : Kind::NotTaken;
+                    if (used == outcomes.size() || outcomes[used].TipBytes) return Gap::Discontinuity;
+                    step.Class = outcomes[used++].Taken ? Kind::Taken : Kind::NotTaken;
                     break;
                 default: return Gap::Unsupported;
+                }
+                if (UsesTip(step.Class))
+                {
+                    if (used == outcomes.size() || !outcomes[used].TipBytes) return Gap::Target;
+                    step.TipOffset = outcomes[used].TipOffset;
+                    step.TipBytes = outcomes[used++].TipBytes;
                 }
                 std::memcpy(step.Bytes, insn.raw, insn.size);
                 steps.push_back(step);
@@ -235,13 +291,13 @@ namespace intel_pt
         result = {};
         result.Version = Protocol;
         steps.clear();
-        std::vector<bool> decisions;
+        std::vector<Outcome> outcomes;
         result.Reason = pt_cpu_errata(&config.errata, &config.cpu) < 0 ?
-            Gap::Cpu : Packets(config, input, result, decisions);
+            Gap::Cpu : Packets(config, input, result, outcomes);
         if (result.Reason == Gap::None)
         {
             Image image{input, code};
-            result.Reason = Instructions(config, image, decisions, steps);
+            result.Reason = Instructions(config, image, outcomes, steps);
         }
         if (result.Reason != Gap::None) steps.clear();
         result.Count = static_cast<uint32_t>(steps.size());

@@ -28,6 +28,11 @@ def fup(offset):
     return b"\xdd" + struct.pack("<Q", 0x100000 + offset)
 
 
+def tip(offset, compression=6, base=0x100000):
+    width = {1: 2, 2: 4, 3: 6, 4: 6, 6: 8}[compression]
+    return bytes([0x0d | compression << 5]) + struct.pack("<Q", base + offset)[:width]
+
+
 def stream(tnt=b"\x06", end=6):
     return (b"\x02\x82"*8 + b"\x02\x43" + (0x100).to_bytes(6, "little") + tsc(77) +
             b"\x99\x01" + fup(0) + b"\x02\x23" + tnt + tsc(99) + fup(end) + b"\x01\x02\x83")
@@ -197,6 +202,133 @@ class Replay(ReplayInput):
         note["pt_vm_mode"] = "non_root"
         self.assertEqual(self.replay(guest, note)["pt_checked_packets"], "13")
         self.replay(raw, segment(raw), repeat=True)
+
+    def test_indirect_targets_and_packet_offsets(self):
+        for opcode, kind in ((b"\xff\xe0", "indirect_jump"), (b"\xff\x20", "indirect_jump"),
+                             (b"\x41\xff\xd0", "indirect_call"), (b"\xff\x10", "indirect_call")):
+            for compression in (1, 2, 3, 4, 6):
+                with self.subTest(kind=kind, opcode=opcode, compression=compression):
+                    packet = tip(4, compression)
+                    raw = stream(b"\0" + packet)
+                    report = self.replay(raw, segment(raw, opcode.ljust(7, b"\x90")))
+                    rows = report["pt_steps"]
+                    self.assertEqual([r["pt_code_offset"] for r in rows], ["0", "4", "5"])
+                    self.assertEqual(rows[0], dict(kind=kind, size=str(len(opcode)), ip=str(0x100000),
+                                                 pt_code_offset="0", pt_target_ip=str(0x100004), pt_decision=None,
+                                                 pt_tip_offset="46", pt_tip_bytes=str(len(packet))))
+                    self.assertNotIn("pt_target_ip", rows[1])
+
+    def test_return_target_and_compressed_return(self):
+        # A near call reaches a RET at offset 4. The return skips that RET via a direct jump.
+        code = b"\xff\xd0\xeb\x02\xc3\x90\x90"
+        for suffix, kind in ((tip(2, 1), "return_tip"), (b"\x06", "return_tnt")):
+            raw = stream(tip(4) + suffix)
+            rows = self.replay(raw, segment(raw, code), repeat=True)["pt_steps"]
+            self.assertEqual([(r["pt_code_offset"], r["kind"]) for r in rows],
+                             [("0", "indirect_call"), ("4", kind), ("2", "jump")])
+            ret = rows[1]
+            self.assertEqual(ret["pt_target_ip"], str(0x100002))
+            if kind == "return_tip":
+                self.assertEqual((ret["pt_tip_offset"], ret["pt_tip_bytes"], ret["pt_decision"]), ("54", "3", None))
+            else:
+                self.assertNotIn("pt_tip_offset", ret)
+                self.assertEqual(ret["pt_decision"], "0")
+
+    def test_target_history_across_address_boundaries(self):
+        # The first TIP crosses a 64 KiB boundary. The next TIP and the
+        # final FUP retain upper bits from the latest IP packet.
+        code = b"\xff\xe0\x90\x90\xff\xe0\x90\x90"
+        for base, domain in ((0x10fffc, "user"), (0xffff80000000fffc, "kernel"), (0x1fffffffc, "user")):
+            for compression in (2, 3, 4, 6):
+                with self.subTest(domain=domain, compression=compression):
+                    body = tip(4, compression, base) + tip(6, 1, base)
+                    start = b"\x7d" + struct.pack("<Q", base)[:6]
+                    raw = stream(body, 7).replace(fup(0), start).replace(fup(7), b"\x3d\x03\x00")
+                    note = segment(raw, code, 7)
+                    ctx = note["context"]
+                    ctx["address_spaces"][0]["domain"] = domain
+                    ctx["code_versions"][0]["base"] = str(base)
+                    for sample, delta in zip(ctx["samples"], (0, 7)):
+                        sample["ip"] = str(base + delta)
+                    if base == 0x1fffffffc and compression == 2:
+                        # A low-32-bit update cannot advance the high dword.
+                        self.replay(raw, note, "code_version_unresolved")
+                        continue
+                    rows = self.replay(raw, note)["pt_steps"]
+                    self.assertEqual([s.get("pt_target_ip") for s in rows], [str(base+4), str(base+6), None])
+                    self.assertEqual([s.get("pt_tip_offset") for s in rows],
+                                     ["43", str(43 + len(body) - 3), None])
+
+    def test_interleaved_tnt_and_tip_order(self):
+        code = bytes.fromhex("750190ffd07501eb037500c390")
+        raw = stream(b"\x06" + tip(9) + b"\x14", 12)
+        rows = self.replay(raw, segment(raw, code, 12))["pt_steps"]
+        self.assertEqual([(r["pt_code_offset"], r["kind"], r["pt_decision"]) for r in rows],
+                         [("0", "taken", "0"), ("3", "indirect_call", None), ("9", "not_taken", "1"),
+                          ("11", "return_tnt", "2"), ("5", "not_taken", "3"), ("7", "jump", None)])
+        self.assertEqual((rows[1]["pt_tip_offset"], rows[3]["pt_target_ip"]), ("46", str(0x100005)))
+        for shuffled in (tip(9) + b"\x06\x14", b"\x06\x14" + tip(9)):
+            raw = stream(shuffled, 12)
+            report = json.loads(self.execute(self.args(raw, segment(raw, code, 12)), 1))["report"]
+            self.assertEqual((report["status"], report["pt_steps"], report["pt_reported_level"]),
+                             ("partial", [], "unqualified"))
+
+    def test_target_gaps_never_supply_a_path(self):
+        jump = bytes.fromhex("ffe09090909090")
+        call = bytes.fromhex("ffd0eb02c39090")
+        for body, code, gap in (
+                (b"\x0d", jump, "branch_target_unresolved"), (b"\xad", jump, "invalid_packet"),
+                (b"", jump, "decode_failed"), (tip(-1), jump, "code_version_unresolved"),
+                (tip(7), jump, "code_version_unresolved"), (b"\x06", jump, "decode_failed"),
+                (tip(4) + b"\x04", call, "decode_failed"), (tip(4), call, "decode_failed"),
+                (tip(4) + tip(2) + tip(6), call, "code_version_unresolved"),
+                (b"\x06", bytes.fromhex("c3909090909090"), "decode_failed"),
+                (b"\x06", bytes.fromhex("e800000000c390"), "decode_failed"),
+                (tip(6), bytes.fromhex("ff289090909090"), "unsupported_flow")):
+            with self.subTest(body=body, code=code):
+                raw = stream(body)
+                self.replay(raw, segment(raw, code), gap)
+        for opcode, kind in ((b"\xff\xe0", "indirect_jump"), (b"\xc3", "return_tip")):
+            raw = stream(tip(6))
+            rows = self.replay(raw, segment(raw, opcode.ljust(7, b"\x90")))["pt_steps"]
+            self.assertEqual([(s["kind"], s["pt_target_ip"]) for s in rows], [(kind, str(0x100006))])
+
+    def test_nested_return_compression_limit(self):
+        for depth, pops in ((2, 2), (64, 64), (65, 64), (65, 65)):
+            # Each direct call skips over a RET and saves its address.
+            code = bytes.fromhex("e801000000c3") * depth + b"\xc3"
+            end = 6 * (depth - pops) + 5
+            taken = b"".join(b"\x02\xa3" + ((1 << (min(47, pops-i) + 1))-1).to_bytes(6, "little")
+                             for i in range(0, pops, 47))
+            raw = stream(taken, end)
+            gap = "decode_failed" if pops > 64 else None
+            rows = self.replay(raw, segment(raw, code, end), gap)["pt_steps"]
+            if gap is None:
+                self.assertEqual([r["kind"] for r in rows], ["call"] * depth + ["return_tnt"] * pops)
+                self.assertEqual([int(r["pt_target_ip"]) - 0x100000 for r in rows[depth:]],
+                                 [6*i+5 for i in range(depth-1, depth-pops-1, -1)])
+
+    def test_tip_limit_and_repeated_destinations(self):
+        for count in (4096, 4097):
+            raw = stream(tip(0, 1) * (count - 1) + tip(6, 1))
+            rows = self.replay(raw, segment(raw, b"\xff\xe0" + b"\x90"*5),
+                               None if count == 4096 else "decoder_limit")["pt_steps"]
+            if count == 4096:
+                self.assertEqual([int(r["pt_tip_offset"]) for r in rows], list(range(45, 45 + 3 * count, 3)))
+                self.assertEqual(rows[-1]["pt_target_ip"], str(0x100006))
+
+    def test_disable_ip_can_be_a_nonterminal_tip_destination(self):
+        raw = stream(tip(2) + tip(4) + tip(2), 2)
+        rows = self.replay(raw, segment(raw, b"\xff\xe0"*3, 2))["pt_steps"]
+        self.assertEqual([r["pt_code_offset"] for r in rows], ["0", "2", "4"])
+        self.assertEqual([int(r["pt_target_ip"]) - 0x100000 for r in rows], [2, 4, 2])
+
+    def test_call_to_next_does_not_hide_the_previous_return(self):
+        code = bytes.fromhex("e80100000090e800000000c20800")
+        raw = stream(b"\x06", 5)
+        rows = self.replay(raw, segment(raw, code, 5))["pt_steps"]
+        self.assertEqual([r["kind"] for r in rows], ["call", "call", "return_tnt"])
+        self.assertEqual(rows[-1]["pt_target_ip"], str(0x100005))
 
     def test_unavailable_identity_clock_and_losses(self):
         raw = stream()
@@ -483,6 +615,25 @@ class SignedReplay(ReplayInput):
                 self.reject()
             else:
                 self.verified()
+
+    def test_signed_target_cannot_move_to_another_valid_destination(self):
+        for target in (4, 5):
+            self.raw = stream(tip(target))
+            self.note = segment(self.raw, b"\xff\xe0" + b"\x90"*5)
+            self.base = self.args(self.raw, self.note)
+            if target == 5:
+                self.execute(self.base, 0)
+                self.reject()
+            self.sign()
+            result = self.verified()
+            self.assertEqual(result["report"]["pt_steps"][0]["pt_target_ip"], str(0x100000 + target))
+        self.raw = stream(b"\x0d")
+        self.note = segment(self.raw, b"\xff\xe0" + b"\x90"*5)
+        self.base = self.args(self.raw, self.note)
+        self.sign()
+        report = self.verified("branch_target_unresolved")["report"]
+        self.assertEqual(report["pt_steps"], [])
+        self.assertFalse(report["execution_observed"])
 
     def test_preserve_context_bytes_and_declared_loss(self):
         self.note["context"]["source"].update(records_lost="1", producer="시험")

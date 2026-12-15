@@ -10,7 +10,7 @@ namespace intel_pt
     constexpr uint32_t MaxCode = 4096;
     constexpr uint32_t MaxSteps = 4096;
     constexpr uint32_t MaxPackets = 8192;
-    constexpr uint32_t Protocol = 1;
+    constexpr uint32_t Protocol = 2;
 
     // A local protocol between two instances of the same pinned x64 executable.
     // The code follows Input on stdin. The raw recording has its own file lease.
@@ -23,16 +23,29 @@ namespace intel_pt
     enum class Gap : uint32_t
     {
         None, Cpu, Sync, Packet, Overflow, Discontinuity, Clock, Paging, Mode,
-        Boundary, Code, Decode, Budget, UnusedDecisions, Unsupported
+        Boundary, Code, Decode, Budget, UnusedDecisions, Unsupported, Target
     };
 
     struct Result
     {
-        uint32_t Version, Packets, Offset, Decisions, Count;
+        uint32_t Version, Packets, Offset, Outcomes, Count;
         Gap Reason;
     };
 
-    enum class Kind : uint32_t { Other, Call, Jump, Taken, NotTaken };
+    enum class Kind : uint32_t
+    {
+        Other, Call, Jump, Taken, NotTaken, IndirectCall, IndirectJump, ReturnTip, ReturnTnt
+    };
+
+    inline bool UsesTip(Kind kind)
+    {
+        return kind == Kind::IndirectCall || kind == Kind::IndirectJump || kind == Kind::ReturnTip;
+    }
+
+    inline bool UsesTnt(Kind kind)
+    {
+        return kind == Kind::Taken || kind == Kind::NotTaken || kind == Kind::ReturnTnt;
+    }
 
     struct Step
     {
@@ -40,9 +53,11 @@ namespace intel_pt
         uint32_t Size;
         Kind Class;
         uint8_t Bytes[16];
+        uint64_t Target;
+        uint32_t TipOffset, TipBytes;
     };
 
-    static_assert(sizeof(Input) == 72 && sizeof(Result) == 24 && sizeof(Step) == 32);
+    static_assert(sizeof(Input) == 72 && sizeof(Result) == 24 && sizeof(Step) == 48);
     constexpr size_t MaxReply = sizeof(Result) + MaxSteps * sizeof(Step);
 
     bool Decode(std::vector<uint8_t>& trace, const Input& input, const uint8_t* code,
