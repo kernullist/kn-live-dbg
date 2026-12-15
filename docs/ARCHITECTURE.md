@@ -5658,8 +5658,18 @@ bytes to another segment.
 Each segment starts with fresh decoder state. The parent records
 disagreements at each boundary separately from the two paths. A
 matching boundary establishes neither the execution between segments
-nor the completeness of the operator's selection. The controller
-signatures cover individual recordings only.
+nor the completeness of the operator's selection. Each member
+signature covers only its own recording.
+
+The optional [signed inventory](TRACE_IMPORT.md#signed-intel-pt-series-inventory)
+binds the index to the controller's ordered log. The parent checks a
+separately pinned signature with the same key and session as every
+member. It matches the statement files by digest and position before
+starting workers. All leases include the inventory through publication.
+The parent computes missing ranges from successive signed slot numbers
+in a single pass. Even a large jump in the counter costs one range.
+Missing slots and an interrupted stop each force a partial report,
+independently of the decoders and sample counters.
 
 [RunParserWorker](../user/ParserWorkerProcess.cpp) starts the pinned
 program in a separate AppContainer for each decoding pass. Each child

@@ -1,10 +1,11 @@
 #pragma once
 
 #include "Segment.h"
+#include "../../user/EtlCaptureStatement.h"
 
 namespace intel_pt
 {
-    constexpr size_t MaxSegments = 8;
+    constexpr size_t MaxSegments = etl_profile::MaxProcessorTraceSegments;
     constexpr size_t MaxSeriesIndex = 8192;
     constexpr uint32_t MaxSeriesBytes = MaxTrace * MaxSegments;
 
@@ -112,7 +113,29 @@ namespace intel_pt
         return nullptr;
     }
 
-    inline std::wstring Boundary(const Timeline& timeline, size_t right, bool missingPath, bool& partial)
+    // The controller may report a very large number of slots. Compute the
+    // complement in member order without enumerating slots or incrementing
+    // UINT64_MAX. Signature verification established 0 < ordinal <= count.
+    inline std::wstring MissingRanges(const etl_profile::ProcessorTraceInventory& inventory)
+    {
+        std::wstring ranges;
+        const auto add = [&](uint64_t first, uint64_t last) {
+            if (!ranges.empty()) ranges += L",";
+            ranges += L"{\"first\":\"" + std::to_wstring(first) + L"\",\"last\":\"" +
+                std::to_wstring(last) + L"\"}";
+        };
+        uint64_t previous = 0;
+        for (const auto ordinal : inventory.Ordinals)
+        {
+            if (ordinal - previous > 1) add(previous + 1, ordinal - 1);
+            previous = ordinal;
+        }
+        if (previous < inventory.SegmentCount) add(previous + 1, inventory.SegmentCount);
+        return L"[" + ranges + L"]";
+    }
+
+    inline std::wstring Boundary(const Timeline& timeline, size_t right, bool missingPath, bool& partial,
+        bool missingSegment = false)
     {
         using mcpjson::Quote;
         const auto number = [](uint64_t value) { return Quote(std::to_wstring(value)); };
@@ -127,6 +150,7 @@ namespace intel_pt
             partial = true;
         };
         if (missingPath) add(L"member_partial");
+        if (missingSegment) add(L"capture_segment_gap");
         const bool ordered = left.Context.ClockDomain == L"intel_pt_tsc" && a.Tick <= b.Tick && b.Tick < (1ull << 56);
         if (!ordered) add(L"clock_conflict");
         else

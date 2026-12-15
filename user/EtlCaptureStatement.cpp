@@ -273,6 +273,51 @@ namespace etl_profile
             trace_json::Number(f.at(L"pt_stream_bytes"), &streamBytes) && streamBytes == expected.StreamBytes;
     }
 
+    std::optional<ProcessorTraceInventory> VerifyProcessorTraceInventory(const std::vector<uint8_t>& file,
+        const StatementAuthority& key, const std::wstring& sessionId, const std::wstring& indexSha256,
+        const std::vector<std::wstring>& statementHashes)
+    {
+        std::optional<bool> verified;
+        std::vector<uint8_t> payload;
+        Object root;
+        std::wstring session;
+        ProcessorTraceInventory result;
+        std::vector<std::wstring> rows;
+        const auto matches = [](const std::wstring& raw, const std::wstring& expected) {
+            std::wstring hash;
+            return expected.size() == 64 && expected.find_first_not_of(L"0123456789abcdef") == std::wstring::npos &&
+                trace_json::Text(raw, &hash, 64) && hash == expected;
+        };
+        if (key.Role != L"capture_controller" || statementHashes.size() < 2 ||
+            statementHashes.size() > MaxProcessorTraceSegments ||
+            SignedPayload(file, key, L"kn.intel_pt_series_statement.v1+jws", MaxStatementBytes, 4096, verified, payload) ||
+            !JsonObject(payload, root) || !trace_json::HasFields(root, {L"schema", L"role", L"session_id",
+                L"pt_series_sha256", L"pt_capture_stop", L"pt_capture_segment_count", L"pt_capture_members"}) ||
+            !Label(root.at(L"schema"), L"kn.intel_pt_series_statement.v1") ||
+            !Label(root.at(L"role"), L"capture_controller") ||
+            !Id(root.at(L"session_id"), session) || session != Quote(sessionId) ||
+            !matches(root.at(L"pt_series_sha256"), indexSha256) ||
+            !trace_json::Number(root.at(L"pt_capture_segment_count"), &result.SegmentCount) ||
+            !trace_json::Array(root.at(L"pt_capture_members"), statementHashes.size(), &rows) ||
+            rows.size() != statementHashes.size()) return std::nullopt;
+
+        result.Completed = Label(root.at(L"pt_capture_stop"), L"completed");
+        if (!result.Completed && !Label(root.at(L"pt_capture_stop"), L"interrupted")) return std::nullopt;
+        uint64_t previous = 0;
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            Object entry;
+            uint64_t ordinal = 0;
+            if (!trace_json::Members(rows[i], {L"pt_capture_ordinal", L"statement_file_sha256"}, &entry) ||
+                !trace_json::Number(entry.at(L"pt_capture_ordinal"), &ordinal) ||
+                ordinal <= previous || ordinal > result.SegmentCount ||
+                !matches(entry.at(L"statement_file_sha256"), statementHashes[i])) return std::nullopt;
+            result.Ordinals.push_back(ordinal);
+            previous = ordinal;
+        }
+        return result;
+    }
+
     RotationInventory VerifyRotationInventory(const std::vector<uint8_t>& file, const StatementAuthority& key)
     {
         RotationInventory out;

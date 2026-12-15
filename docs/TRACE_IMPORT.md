@@ -2049,7 +2049,8 @@ tick frequency. Sample sequence numbers must use the same counter
 across the series. Signed mode requires every [controller statement](#signed-intel-pt-controller-statement)
 to match one external key and session UUID. A valid statement covers
 its own segment. The index pin protects the operator's selection and
-order. The controller has not attested that the series is complete.
+order. Only a separate [signed inventory](#signed-intel-pt-series-inventory)
+can establish the controller's declared order and slot count.
 
 The receipt `kn.intel_pt_series_replay.v1` hashes a
 `kn.intel_pt_series_flow.v1` report with the same exact UTF-8 rule as a
@@ -2070,6 +2071,56 @@ and number of missing samples are decimal strings or null when their
 order cannot be established. A boundary issue makes the series partial
 while retaining separately decoded paths. Even matching endpoints
 cannot establish execution between recordings.
+
+### Signed Intel PT series inventory
+
+The [controller inventory command](COMMAND_REFERENCE.md#verify-the-controllers-intel-pt-series-order)
+requires the original index pin, an independently pinned series statement
+and all individual statements. Use the same external P-256 controller
+point and expected session for all signatures. The series statement
+uses the [member statement encoding and limits](#signed-intel-pt-controller-statement)
+with protected type `kn.intel_pt_series_statement.v1+jws`. Its seven
+claims are mandatory. Digests cover exact file bytes including line
+endings. Use lowercase hexadecimal for SHA-256.
+
+| Claim | Value |
+| --- | --- |
+| `schema`, `role` | `kn.intel_pt_series_statement.v1` and `capture_controller` |
+| `session_id` | Same nonzero lowercase UUID as the member statements |
+| `pt_series_sha256` | Digest of the complete ordered index |
+| `pt_capture_stop` | `completed` or `interrupted` |
+| `pt_capture_segment_count` | Number of slots assigned by the controller, including ones without a retained stream |
+| `pt_capture_members` | One object per index entry in order, each containing only `pt_capture_ordinal` and `statement_file_sha256` |
+
+A slot is a one-based position assigned before collection. Its ordinal
+is independent of the two sample sequence numbers in a segment. Counts
+and ordinals are positive decimal strings up to 2^64 − 1 without leading
+zeros. Ordinals must increase strictly and fit the declared count.
+The corresponding digest binds each complete member statement. Thus
+replacing a valid statement with a new signature over the same claims
+requires a fresh controller inventory.
+
+A successful binding returns `kn.intel_pt_series_replay.v2` with a
+`kn.intel_pt_series_flow.v2` report. It sets
+`pt_series_order_authenticated` and records the series signature file,
+public key digests and session in `pt_series_statement`. The original
+`pt_capture_ordinal` appears beside each zero-based replay index.
+Member reports retain their own hashes.
+
+The report includes the controller's stop status and slot count.
+`pt_missing_segments` counts unrepresented slots. `pt_missing_ranges`
+lists their inclusive `first` and `last` ordinals as decimal strings,
+including leading and trailing omissions. A hole between retained
+members adds `capture_segment_gap` to that boundary, independently of
+`pt_missing_samples`. Any hole or interrupted stop makes the series
+partial. For an interruption, the count describes only slots already
+assigned. The number of later events is unknown.
+
+The signature identifies the controller's declaration. Even a completed
+inventory covering every declared slot cannot establish the running
+collector's identity, the absence of hardware loss or continuous
+execution. Independent checks of clocks, mappings and code versions
+still apply.
 
 ## Normalized execution trace import
 

@@ -1,5 +1,6 @@
 """Raw Intel PT controls built independently of either native decoder."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -687,10 +688,12 @@ class SeriesReplay(ReplayInput):
                                            for m, p in self.files])
         self.index.write_bytes(encode(self.inventory))
 
-    def command(self, packed=False, auth=None):
+    def command(self, packed=False, auth=None, inventory=None):
         args = ["--series", self.index, "--sha256", sha(self.index.read_bytes())]
         if auth:
             args += ["--controller", auth[0], "--session", auth[1]]
+        if inventory:
+            args += ["--series-statement", inventory, "--statement-sha256", sha(inventory.read_bytes())]
         if packed:
             args += ["--packed-pt", self.packed]
         for i, (meta, pt) in enumerate(self.files):
@@ -701,18 +704,19 @@ class SeriesReplay(ReplayInput):
                 args += ["--statement", auth[2][i]]
         return args
 
-    def result(self, rc, *, packed=False, auth=None, repeat=False):
-        args = self.command(packed, auth)
+    def result(self, rc, *, packed=False, auth=None, repeat=False, inventory=None):
+        args = self.command(packed, auth, inventory)
+        version = "v2" if inventory else "v1"
         data = self.execute(args, rc)
         self.assertNotIn(str(self.directory).encode(), data)
         self.assertNotIn(b"bytes_hex", data)
         receipt = json.loads(data)
-        self.assertEqual(receipt["schema"], "kn.intel_pt_series_replay.v1")
+        self.assertEqual(receipt["schema"], "kn.intel_pt_series_replay." + version)
         self.assertIsNone(receipt["matched"])
         body = data.partition(b',"report":')[2][:-2]
         self.assertEqual(sha(body), receipt["report_sha256"])
         report = receipt["report"]
-        self.assertEqual(report["schema"], "kn.intel_pt_series_flow.v1")
+        self.assertEqual(report["schema"], "kn.intel_pt_series_flow." + version)
         self.assertEqual(report["status"], "partial" if rc else "decoded")
         self.assertEqual(report["pt_series_sha256"], sha(self.index.read_bytes()))
         self.assertEqual(report["pt_stream_sha256"], self.inventory["pt_stream_sha256"])
@@ -720,8 +724,16 @@ class SeriesReplay(ReplayInput):
         self.assertEqual(report["pt_all_statements_authenticated"], bool(auth))
         self.assertEqual(report["verified_level"], "unqualified")
         for key in ("continuous_execution", "execution_observed", "collector_authenticated",
-                    "pt_series_order_authenticated", "runtime_mapping_verified", "write_observed", "actor_attributed"):
+                    "runtime_mapping_verified", "write_observed", "actor_attributed", "live_backend_opened"):
             self.assertIs(report[key], False, key)
+        self.assertIs(report["pt_series_order_authenticated"], bool(inventory))
+        if inventory:
+            self.assertEqual(report["pt_series_statement"],
+                             dict(capture_controller_statement_authenticated=True, session_id=auth[1],
+                                  statement_file_sha256=sha(inventory.read_bytes()),
+                                  trusted_key_sha256=sha(bytes.fromhex(auth[0]))))
+        else:
+            self.assertNotIn("pt_series_statement", report)
         self.assertNotIn("pt_steps", report)
         members = report["pt_segments"]
         self.assertEqual(len(members), len(self.files))
@@ -1013,13 +1025,274 @@ class SeriesReplay(ReplayInput):
             declarations.append(claims)
         return controller, [controller.point, session, statements], declarations
 
+    series_header = dict(alg="ES256", typ="kn.intel_pt_series_statement.v1+jws")
+
+    def declaration(self, auth, positions=None, count=None, stop="completed"):
+        positions = positions or range(1, len(self.files)+1)
+        return dict(schema="kn.intel_pt_series_statement.v1", role="capture_controller", session_id=auth[1],
+                    pt_series_sha256=sha(self.index.read_bytes()), pt_capture_stop=stop,
+                    pt_capture_segment_count=str(count if count is not None else len(self.files)),
+                    pt_capture_members=[dict(pt_capture_ordinal=str(n), statement_file_sha256=sha(path.read_bytes()))
+                                        for n, path in zip(positions, auth[2])])
+
+    def attest(self, controller, claims, header=None):
+        path = self.directory / "series controller.knptstatement"
+        path.write_bytes(controller.token(claims, header=header or self.series_header))
+        return path
+
+    def test_order_bound_to_original_controller_inventory(self):
+        self.assertIn(b"--series-statement", self.execute(["--help"], 0))
+        self.assertEqual(json.loads(self.execute(["--capabilities"], 0))["series_statement_format"],
+                         "kn.intel_pt_series_statement.v1")
+        self.arrange(self.pair())
+        controller, auth, _ = self.sign_members()
+        record = self.attest(controller, self.declaration(auth))
+        report = self.result(0, auth=auth, inventory=record, repeat=True)
+        self.assertEqual(self.result(0, packed=True, auth=auth, inventory=record), report)
+        previous = self.result(0, auth=auth)
+        self.assertEqual(previous["pt_boundaries"], report["pt_boundaries"])
+        for i, (member, old) in enumerate(zip(report["pt_segments"], previous["pt_segments"])):
+            self.assertEqual(member, dict(old, pt_capture_ordinal=str(i+1)))
+        self.assertEqual(report["pt_missing_ranges"], [])
+        self.assertEqual(report["pt_missing_segments"], "0")
+        self.assertEqual(report["pt_capture_segment_count"], "2")
+        self.assertEqual(report["pt_capture_stop"], "completed")
+        self.assertFalse(previous["pt_series_order_authenticated"])
+
+    def test_new_selection_cannot_drop_or_reorder_original_members(self):
+        parts = self.pair() + [self.part(2)]
+        self.arrange(parts)
+        controller, auth, _ = self.sign_members()
+        record = self.attest(controller, self.declaration(auth))
+        self.result(1, auth=auth, inventory=record)
+        for order in ((0, 1), (1, 0, 2), (0, 2), (1, 2)):
+            with self.subTest(order=order):
+                self.arrange([parts[i] for i in order])
+                selected = [*auth[:2], [auth[2][i] for i in order]]
+                result = self.result(0 if order == (0, 1) else 1, auth=selected)
+                self.assertTrue(result["pt_all_statements_authenticated"])
+                for packed in (False, True):
+                    self.execute(self.command(packed, selected, record), 2)
+        self.arrange(parts)
+        self.result(1, packed=True, auth=auth, inventory=record)
+
+    def test_capture_ordinal_gaps_and_interrupted_stop_never_disappear(self):
+        self.arrange(self.pair())
+        c, auth, _ = self.sign_members()
+        maximum = 2**64-1
+        cases = [([1, 2], 2, "interrupted", []),
+                 ([2, 3], 3, "completed", [(1, 1)]),
+                 ([1, 2], 4, "completed", [(3, 4)]),
+                 ([2, 5], 8, "interrupted", [(1, 1), (3, 4), (6, 8)]),
+                 ([1, maximum], maximum, "completed", [(2, maximum-1)]),
+                 ([maximum-2, maximum-1], maximum, "completed", [(1, maximum-3), (maximum, maximum)])]
+        for positions, count, stop, missing in cases:
+            with self.subTest(positions=positions, count=count, stop=stop):
+                record = self.attest(c, self.declaration(auth, positions, count, stop))
+                report = self.result(1, auth=auth, inventory=record, repeat=(stop == "interrupted"))
+                self.assertEqual(report["pt_decoded_count"], "2")
+                self.assertEqual(report["pt_capture_stop"], stop)
+                self.assertEqual(report["pt_capture_segment_count"], str(count))
+                self.assertEqual(report["pt_missing_segments"], str(count-2))
+                self.assertEqual(report["pt_missing_ranges"], [dict(first=str(a), last=str(b)) for a, b in missing])
+                self.assertEqual([m["pt_capture_ordinal"] for m in report["pt_segments"]], list(map(str, positions)))
+                issues = ["capture_segment_gap"] if positions[1]-positions[0] > 1 else []
+                self.assertEqual(report["pt_boundaries"][0]["pt_boundary_issues"], issues)
+                self.assertEqual(report["pt_boundaries"][0]["pt_missing_samples"], "0")
+
+    def test_approved_series_statement_file_is_mandatory_and_leased(self):
+        self.arrange(self.pair())
+        c, auth, _ = self.sign_members()
+        claims = self.declaration(auth)
+        record = self.attest(c, claims)
+        approved = self.command(False, auth, record)
+        at = approved.index("--series-statement")
+        member = approved.index("--statement")
+        for bad in (self.command(inventory=record), approved[:at+2]+approved[at+4:], approved[:at+3]+["0"*64]+approved[at+4:],
+                    approved[:at+3]+["bad"]+approved[at+4:], approved[:at]+approved[at:at+4]+approved[at:],
+                    approved[:member]+approved[member+2:], approved[:-2], approved[:at]+approved[at+4:]+approved[at:at+4]):
+            self.execute(bad, 2)
+        with record.open("r+b"):
+            self.execute(approved, 2)
+        success = self.execute(approved, 0)
+        original = record.read_bytes()
+        record.write_bytes(original+b"\r\n")
+        self.execute(approved, 2)
+        accepted = self.result(0, auth=auth, inventory=record)
+        self.assertNotEqual(accepted["pt_series_statement"], json.loads(success)["report"]["pt_series_statement"])
+        record.write_bytes(original)
+        self.assertEqual(success, self.execute(approved, 0))
+        # A valid alternative declaration for the same key, session and index cannot use the original pin.
+        self.attest(c, dict(claims, pt_capture_stop="interrupted"))
+        self.execute(approved, 2)
+        self.result(1, auth=auth, inventory=record)
+        record.unlink()
+        self.execute(approved, 2)
+
+    def test_member_and_index_bytes_bound_to_independently_signed_order(self):
+        self.arrange(self.pair())
+        c, auth, _ = self.sign_members()
+        record = self.attest(c, self.declaration(auth))
+        for path in [self.index, *auth[2]]:
+            with self.subTest(name=path.name):
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.result(0, auth=auth)
+                self.execute(self.command(False, auth, record), 2)
+                path.write_bytes(original)
+        # Even a matching statement hash cannot replace individual member verification.
+        auth[2][-1].write_bytes(auth[2][0].read_bytes())
+        record = self.attest(c, self.declaration(auth))
+        self.execute(self.command(True, auth, record), 2)
+
+    def test_complete_inventory_cannot_restore_a_lost_path(self):
+        parts = self.pair()
+        parts[1][1]["context"]["source"]["records_lost"] = "1"
+        self.arrange(parts)
+        controller, auth, _ = self.sign_members()
+        record = self.attest(controller, self.declaration(auth))
+        report = self.result(1, auth=auth, inventory=record, repeat=True)
+        self.assertEqual(report["pt_missing_segments"], "0")
+        self.assertEqual(report["pt_missing_ranges"], [])
+        self.assertEqual(report["pt_decoded_count"], "1")
+        self.assertEqual(report["pt_boundaries"][0]["pt_boundary_issues"], ["member_partial"])
+        self.assertEqual(report["pt_segments"][1]["report"]["gap"], "trace_loss")
+        self.assertEqual(report["pt_segments"][1]["report"]["pt_cross_check"], "not_run")
+
+    def test_unbound_inventory_claims_and_header_rejected(self):
+        self.arrange(self.pair())
+        c, auth, _ = self.sign_members()
+        claims = self.declaration(auth)
+        rows = claims["pt_capture_members"]
+        invalid = [dict(claims, **{key: value}) for key, value in (
+            ("schema", "kn.intel_pt_statement.v1"), ("role", "archive_witness"), ("extra", True),
+            ("session_id", "a"+auth[1][1:]), ("pt_series_sha256", "0"*64),
+            ("pt_capture_stop", "unknown"), ("pt_capture_segment_count", 2),
+            ("pt_capture_segment_count", "1"), ("pt_capture_segment_count", "02"),
+            ("pt_capture_segment_count", str(2**64)), ("pt_capture_members", rows[::-1]),
+            ("pt_capture_members", rows[:1]), ("pt_capture_members", rows+rows[:1]))]
+        for field, value in (("pt_capture_ordinal", "0"), ("pt_capture_ordinal", "1"), ("pt_capture_ordinal", "3"),
+                             ("pt_capture_ordinal", "02"), ("pt_capture_ordinal", 2), ("pt_capture_ordinal", str(2**64)),
+                             ("statement_file_sha256", "0"*64), ("extra", "1")):
+            invalid.append(dict(claims, pt_capture_members=[rows[0], dict(rows[1], **{field: value})]))
+        invalid += [{k: v for k, v in claims.items() if k != omit} for omit in claims]
+        invalid += [encode(dict(pt_capture_stop="completed"))[:-1] + b"," + encode(claims)[1:],
+                    encode(claims).ljust(4097), b"\xef\xbb\xbf" + encode(claims)]
+        for i, payload in enumerate(invalid):
+            with self.subTest(i=i):
+                self.execute(self.command(i % 2, auth, self.attest(c, payload)), 2)
+        for header in (SignedReplay.header, dict(self.series_header, kid="untrusted"),
+                       dict(self.series_header, alg="none"), encode(self.series_header).ljust(513)):
+            self.execute(self.command(True, auth, self.attest(c, claims, header)), 2)
+        signer = runpy.run_path(str(Path(__file__).with_name("test-etl-capture-statement.py")))["Signer"]
+        other = signer(OPENSSL, self.directory / "other")
+        self.execute(self.command(False, auth, self.attest(other, claims)), 2)
+        self.execute(self.command(False, auth, auth[2][0]), 2)
+        record = self.attest(c, encode(claims).ljust(4096), encode(self.series_header).ljust(512))
+        self.result(0, auth=auth, inventory=record)
+        original = record.read_bytes()
+        start = original.rfind(b".") + 1
+        for bad in (original[:start] + (b"B" if original[start:start+1] == b"A" else b"A") + original[start+1:],
+                    original[:-1], original + b"=", original.ljust(8193), original+b"\n\n"):
+            record.write_bytes(bad)
+            self.execute(self.command(True, auth, record), 2)
+
+    def test_controller_signer_interoperates_with_openssl_and_reader(self):
+        self.arrange([self.part(i) for i in range(8)])
+        controller, auth, _ = self.sign_members()
+        slots = [1, 3, 4, 5, 6, 7, 8, 2**64-1]
+        expected = self.declaration(auth, slots, slots[-1], "interrupted")
+        member_log = [dict(Ordinal=str(slot), StatementSha256=sha(path.read_bytes()))
+                      for slot, path in zip(slots, auth[2])]
+        script = self.directory / "exercise.ps1"
+        script.write_text(r"""
+param($Helper, $SessionId, $IndexPin)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$key = [Security.Cryptography.ECDsa]::Create()
+$wrong = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP384)
+try {
+    $key.ImportFromPem([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'keys/ephemeral.pem')))
+    $log = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'slots.json') -Raw | ConvertFrom-Json -AsHashtable
+    $request = @{
+        SigningKey = $key
+        SessionId = $SessionId
+        SeriesSha256 = $IndexPin
+        CaptureStop = 'interrupted'
+        CaptureSegmentCount = [UInt64]::MaxValue.ToString()
+        Members = $log
+    }
+    $item = & $Helper @request
+    [IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'issued.knptstatement'), $item.Statement)
+    $item.ControllerPoint
+    $item.StatementSha256
+    $badOrdinal = @{Ordinal = '03'; StatementSha256 = $log[1].StatementSha256}
+    $sameDigest = @{Ordinal = '3'; StatementSha256 = $log[0].StatementSha256}
+    $spoofed = @{Ordinal = '3'; StatementSha256 = $log[1].StatementSha256; Count = 2}
+    foreach ($change in @(@{SigningKey = $wrong}, @{CaptureStop = 'Completed'}, @{SessionId = [Guid]::Empty},
+                          @{SeriesSha256 = 'a'*63}, @{CaptureSegmentCount = '18446744073709551616'},
+                          @{CaptureSegmentCount = '8'}, @{Members = $log[0]}, @{Members = $log + $log},
+                          @{Members = @($log[0], $sameDigest)}, @{Members = @($log[0], $badOrdinal)},
+                          @{Members = @($log[0], $spoofed)}, @{Members = @($log[1], $log[0])})) {
+        $bad = $request.Clone()
+        foreach ($name in $change.Keys) { $bad[$name] = $change[$name] }
+        try { $null = & $Helper @bad }
+        catch { continue }
+        throw 'Controller accepted a bad declaration'
+    }
+}
+finally {
+    $key.Dispose()
+    $wrong.Dispose()
+}
+""", encoding="utf-8")
+        (self.directory / "slots.json").write_bytes(encode(member_log))
+        record = self.directory / "issued.knptstatement"
+        signer = Path(__file__).resolve().with_name("New-IntelPtSeriesStatement.ps1")
+        run = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", script, signer, auth[1],
+                              sha(self.index.read_bytes())], cwd=self.directory, capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr[:480])
+        self.assertEqual(run.stdout.decode("ascii").splitlines(), [controller.point, sha(record.read_bytes())])
+        header, payload, signature = record.read_bytes().split(b".")
+        def decode64(data):
+            return base64.urlsafe_b64decode(data + b"=" * (-len(data) % 4))
+        self.assertEqual(json.loads(decode64(header)), self.series_header)
+        self.assertEqual(json.loads(decode64(payload)), expected)
+        raw = decode64(signature)
+        self.assertEqual(len(raw), 64)
+        der = b""
+        for scalar in (raw[:32], raw[32:]):
+            value = scalar.lstrip(b"\0") or b"\0"
+            if value[0] & 128:
+                value = b"\0" + value
+            der += bytes((2, len(value))) + value
+        sig = self.directory / "issued.der"
+        sig.write_bytes(bytes((48, len(der))) + der)
+        verified = subprocess.run([OPENSSL, "dgst", "-sha256", "-verify", controller.public, "-signature", sig],
+                                  input=header + b"." + payload, capture_output=True, timeout=30)
+        self.assertEqual(verified.returncode, 0, verified.stderr[:240])
+        report = self.result(1, packed=True, auth=auth, inventory=record)
+        self.assertEqual(report["pt_capture_stop"], "interrupted")
+        self.assertEqual(report["pt_decoded_count"], "8")
+        self.assertEqual(report["pt_missing_segments"], str(slots[-1] - 8))
+        self.assertEqual(report["pt_missing_ranges"], [dict(first="2", last="2"), dict(first="9", last=str(slots[-1]-1))])
+
     def test_all_inputs_stay_leased_until_publication(self):
+        self.check_publication(False)
+
+    def test_inventory_stays_leased_until_publication(self):
+        self.check_publication(True)
+
+    def check_publication(self, require_order):
         loop = tip(0, 1) * 4095 + tip(6, 1)
         self.arrange([self.part(i, body=loop, code=b"\xff\xe0" + b"\x90"*5) for i in range(4)])
-        _, auth, _ = self.sign_members()
+        controller, auth, _ = self.sign_members()
+        inventory = self.attest(controller, self.declaration(auth)) if require_order else None
         receipts = []
         for packed in (False, True):
             paths = [self.index, *auth[2], *(meta for meta, _ in self.files)]
+            if inventory:
+                paths.append(inventory)
             paths += [self.packed] if packed else [pt for _, pt in self.files]
             before = [sha(path.read_bytes()) for path in paths]
             for path in paths:
@@ -1028,7 +1301,7 @@ class SeriesReplay(ReplayInput):
             # A receipt larger than the pipe keeps WriteFile pending. Observe
             # the first byte before challenging the original leases.
             with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
-                    [EXE, *self.command(packed, auth)], cwd=self.directory, bufsize=0,
+                    [EXE, *self.command(packed, auth, inventory)], cwd=self.directory, bufsize=0,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 try:
                     first = pool.submit(proc.stdout.read, 1).result(timeout=60)
@@ -1048,6 +1321,7 @@ class SeriesReplay(ReplayInput):
             receipt = json.loads(first + rest)
             self.assertEqual(receipt["report"]["pt_decoded_count"], "4")
             self.assertTrue(receipt["report"]["pt_all_statements_authenticated"])
+            self.assertIs(receipt["report"]["pt_series_order_authenticated"], require_order)
             self.assertEqual(receipt["report_sha256"], sha(rest.partition(b',"report":')[2][:-2]))
             receipts.append(receipt["report_sha256"])
             for path in paths:

@@ -225,7 +225,7 @@ V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-
 # Detect a complete protected header or payload even after a JWS is renamed or cut.
 CAPTURE_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,32768})(?![A-Za-z0-9_-])")
 CAPTURE_JWS_SCHEMAS = ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1",
-                       "kn.capture_clock_witness.v1", "kn.intel_pt_statement.v1")
+                       "kn.capture_clock_witness.v1", "kn.intel_pt_statement.v1", "kn.intel_pt_series_statement.v1")
 CAPTURE_JWS_TYPES = tuple(schema + "+jws" for schema in CAPTURE_JWS_SCHEMAS)
 
 
@@ -412,14 +412,17 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
 PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1",
               "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2",
-              "kn.intel_pt_series.v1", "kn.intel_pt_series_flow.v1", "kn.intel_pt_series_replay.v1")
+              "kn.intel_pt_series.v1", "kn.intel_pt_series_flow.v1", "kn.intel_pt_series_replay.v1",
+              "kn.intel_pt_series_statement.v1", "kn.intel_pt_series_flow.v2", "kn.intel_pt_series_replay.v2")
 PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
              "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
              "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement",
              "pt_target_ip", "pt_tip_offset", "pt_tip_bytes", "pt_series_sha256", "pt_segments",
              "pt_segment_count", "pt_decoded_count", "pt_all_statements_authenticated",
              "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
-             "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples")
+             "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples",
+             "pt_series_statement", "pt_capture_stop", "pt_capture_segment_count", "pt_capture_members",
+             "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'

@@ -8238,7 +8238,8 @@ Give the [build script](../tools/build-intel-pt.ps1) a local Git repository
 containing [Intel libipt v2.2.1](https://github.com/intel/libipt/releases/tag/v2.2.1).
 It exports the pinned commit and builds a static decoder. The `-Test`
 switch runs the native checks and the end-to-end CLI controls. Tests use
-OpenSSL for temporary signing keys. The test runner looks on PATH and
+OpenSSL for temporary signing keys and PowerShell 7.2 or later to run
+the controller signer. The test runner looks for OpenSSL on PATH and
 under Git for Windows. Use `-OpenSsl` with the executable path to select
 a specific copy. The reader itself uses Windows signature verification.
 
@@ -8367,6 +8368,79 @@ a digest mismatch. Inspect each member's `report.gap` and each boundary's
 `pt_boundary_issues`. Exit 2 rejects the request, including a wrong
 member order, failed signature or incompatible capture identity.
 No series claims continuous execution across recordings.
+
+### Verify the controller's Intel PT series order
+
+Use the [series replay inputs](#replay-an-ordered-intel-pt-series) and
+a separate [series statement](TRACE_IMPORT.md#signed-intel-pt-series-inventory).
+Only the capture controller should issue this statement. Replay
+requires the public key and the approved hashes. It never needs the
+private key.
+
+#### Issue the statement from the capture log
+
+From the repository root in PowerShell 7.2 or later, supply the
+controller's P-256 `ECDsa` object in `$controllerKey`, its nonzero
+session UUID in `$sessionId` and the original ordered index hash in
+`$indexPin`. Set `$stopStatus` to `completed` or `interrupted` and
+`$slotCount` to the final assigned slot number as a decimal string.
+Include failed or missing slots in this count.
+
+For each retained segment in original order, put a dictionary with
+the two string fields `Ordinal` and `StatementSha256` in `$captureLog`.
+Use the original one-based slot and the digest of the complete member
+statement. Obtain these values from the controller's own log. Generating
+them from replay files could certify a selection with missing members.
+Choose a new private `.knptstatement` path for `$seriesStatement`.
+
+```powershell
+$issue = @{
+    SigningKey = $controllerKey
+    SessionId = $sessionId
+    SeriesSha256 = $indexPin
+    CaptureStop = $stopStatus
+    CaptureSegmentCount = $slotCount
+    Members = $captureLog
+}
+$signed = & ./tools/New-IntelPtSeriesStatement.ps1 @issue
+$file = [IO.File]::Open($seriesStatement, 'CreateNew', 'Write', 'None')
+try { $file.Write($signed.Statement, 0, $signed.Statement.Length) }
+finally { $file.Dispose() }
+$signed | Select-Object ControllerPoint, StatementSha256
+```
+
+The [signer](../tools/New-IntelPtSeriesStatement.ps1) checks the log's
+shape and order. It receives only the controller's declarations and key.
+It does not open any recording. Keep the returned statement digest
+with the session and index digest in the authorized capture log.
+
+#### Check the original slots at replay
+
+For this two-member example use the approved series statement digest
+as `$statementPin`. Obtain it and the other pins independently of the
+submitted files. The same options also work with separate streams.
+
+```powershell
+$ordered = @('--series', $index, '--sha256', $indexPin,
+             '--controller', $controllerPoint, '--session', $sessionId,
+             '--series-statement', $seriesStatement, '--statement-sha256', $statementPin,
+             '--packed-pt', $combined, '--segment', $metaA, '--statement', $statementA,
+             '--segment', $metaB, '--statement', $statementB)
+$verified = & $reader @ordered | ConvertFrom-Json
+if ($LASTEXITCODE -notin 0,1 -or !$verified.report.pt_series_order_authenticated) {
+    throw 'PT controller inventory unavailable'
+}
+$verified.report | Select-Object status, pt_capture_stop, pt_capture_segment_count, pt_missing_segments
+$verified.report.pt_missing_ranges
+$verified.report.pt_segments | Select-Object index, pt_capture_ordinal, report_sha256
+& $reader @ordered --check-report $verified.report_sha256
+```
+
+Exit 2 rejects an invalid signature, a different statement file or a
+mismatch with the signed inventory before decoding. Exit 1 keeps any
+interrupted collection or missing slot partial, even when both paths
+decode and the report digest matches. If the capture log requires this
+check, never retry without the series statement.
 
 ### Inspect CPU samples from a saved ETL
 

@@ -68,4 +68,18 @@ namespace etl_profile
 
     bool VerifyProcessorTraceStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,
         const ProcessorTraceIdentity& expected);
+
+    // A series statement commits to the entire index and the ordered signed
+    // member files. Ordinals refer to slots in the controller's capture log.
+    inline constexpr size_t MaxProcessorTraceSegments = 8;
+    struct ProcessorTraceInventory
+    {
+        bool Completed = false;
+        uint64_t SegmentCount = 0;
+        std::vector<uint64_t> Ordinals;
+    };
+
+    std::optional<ProcessorTraceInventory> VerifyProcessorTraceInventory(const std::vector<uint8_t>& file,
+        const StatementAuthority& key, const std::wstring& sessionId, const std::wstring& indexSha256,
+        const std::vector<std::wstring>& statementHashes);
 }

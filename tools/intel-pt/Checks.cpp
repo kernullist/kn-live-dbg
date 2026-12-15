@@ -71,6 +71,16 @@ namespace
         right.Sequence = UINT64_MAX;
         bool partial = false;
         Require(!Boundary(parts, 1, false, partial).empty() && !partial);
+        const auto omitted = Boundary(parts, 1, false, partial, true);
+        Require(partial && omitted.find(L"[\"capture_segment_gap\"]") != omitted.npos);
+        partial = false;
+        Require(MissingRanges({true, 2, {1, 2}}) == L"[]");
+        Require(MissingRanges({false, 9, {2, 5, 6}}) ==
+            L"[{\"first\":\"1\",\"last\":\"1\"},{\"first\":\"3\",\"last\":\"4\"},{\"first\":\"7\",\"last\":\"9\"}]");
+        Require(MissingRanges({true, UINT64_MAX, {1, UINT64_MAX}}) ==
+            L"[{\"first\":\"2\",\"last\":\"18446744073709551614\"}]");
+        Require(MissingRanges({true, UINT64_MAX, {1, 2}}) ==
+            L"[{\"first\":\"3\",\"last\":\"18446744073709551615\"}]");
         left.Sequence = UINT64_MAX;
         right.Sequence = 1;
         const auto reversed = Boundary(parts, 1, false, partial);

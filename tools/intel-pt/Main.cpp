@@ -1,6 +1,5 @@
 // Standalone, offline Intel PT replay. Only the AppContainer child calls libipt.
 #include "Series.h"
-#include "../../user/EtlCaptureStatement.h"
 #include "../../user/ParserWorkerProcess.h"
 #include "../../user/ReferenceArtifact.h"
 #include "../../user/SchemaArtifact.h"
@@ -88,16 +87,23 @@ namespace
         etl_profile::StatementAuthority Key;
         std::wstring Session;
 
-        bool Verify(const wchar_t* path, const wchar_t* point, const wchar_t* session,
-            const SchemaArtifact& file, const StreamRange& stream, const ExecutionTrace& trace)
+        bool Read(const wchar_t* path, const wchar_t* point, const wchar_t* session, std::vector<uint8_t>& token)
         {
             if (!etl_profile::ParseStatementAuthority(L"capture_controller", point, Key) ||
                 !File.Open(path, etl_profile::MaxStatementBytes)) return false;
-            std::vector<uint8_t> token(static_cast<size_t>(File.Bytes()));
+            token.resize(static_cast<size_t>(File.Bytes()));
             DWORD received = 0;
             if (!approved_file::ReadAt(File.Handle(), 0, token.data(), static_cast<DWORD>(token.size()), &received) ||
                 received != token.size() || ContentHash::Bytes(token) != File.Sha256) return false;
             Session = session;
+            return true;
+        }
+
+        bool Verify(const wchar_t* path, const wchar_t* point, const wchar_t* session,
+            const SchemaArtifact& file, const StreamRange& stream, const ExecutionTrace& trace)
+        {
+            std::vector<uint8_t> token;
+            if (!Read(path, point, session, token)) return false;
             return etl_profile::VerifyProcessorTraceStatement(token, Key, {
                 Session, trace.SourceId, trace.Producer, trace.TargetId, trace.BootId, trace.VmId,
                 file.Sha256, stream.Sha256, trace.FileSha256, file.Bytes(), stream.Bytes});
@@ -267,6 +273,8 @@ namespace
     {
         SchemaArtifact Index, Packed;
         SeriesIndex Inventory;
+        ControllerBinding OrderStatement;
+        std::optional<etl_profile::ProcessorTraceInventory> Order;
         // Segment::Code and Timeline borrow from these fixed slots.
         std::array<Capture, MaxSegments> Members;
         Timeline Parts;
@@ -307,16 +315,28 @@ namespace
                 if (!Members[i].Gap) ++decoded;
                 if (!i) continue;
                 if (i != 1) boundaries += L",";
-                boundaries += Boundary(Parts, i, Members[i-1].Gap || Members[i].Gap, partial);
+                const bool skipped = Order && Order->Ordinals[i] - Order->Ordinals[i-1] > 1;
+                boundaries += Boundary(Parts, i, Members[i-1].Gap || Members[i].Gap, partial, skipped);
             }
-            if (decoded != Parts.size()) partial = true;
-            std::wstring head = L"{\"schema\":\"kn.intel_pt_series_flow.v1\",\"status\":";
+            if (decoded != Parts.size() || (Order && (!Order->Completed || Order->SegmentCount != Parts.size())))
+                partial = true;
+            std::wstring head = Order ? L"{\"schema\":\"kn.intel_pt_series_flow.v2\",\"status\":" :
+                L"{\"schema\":\"kn.intel_pt_series_flow.v1\",\"status\":";
             head += Quote(partial ? L"partial" : L"decoded") + L",\"pt_series_sha256\":" + Quote(Index.Sha256) +
                 L",\"pt_stream_sha256\":" + Quote(Inventory.StreamHash) + L",\"pt_stream_bytes\":" + Number(Inventory.Bytes) +
                 L",\"pt_decoder_sha256\":" + Quote(exe.Sha256) + L",\"pt_segment_count\":" + Number(Parts.size()) +
                 L",\"pt_decoded_count\":" + Number(decoded) + L",\"pt_all_statements_authenticated\":";
             head += Members[0].Binding ? L"true" : L"false";
-            head += L",\"pt_series_order_authenticated\":false,\"verified_level\":\"unqualified\""
+            head += Order ? L",\"pt_series_order_authenticated\":true" : L",\"pt_series_order_authenticated\":false";
+            if (Order)
+            {
+                head += L",\"pt_series_statement\":" + OrderStatement.Json() +
+                    L",\"pt_capture_stop\":" + Quote(Order->Completed ? L"completed" : L"interrupted") +
+                    L",\"pt_capture_segment_count\":" + Number(Order->SegmentCount) +
+                    L",\"pt_missing_segments\":" + Number(Order->SegmentCount - Parts.size()) +
+                    L",\"pt_missing_ranges\":" + MissingRanges(*Order);
+            }
+            head += L",\"verified_level\":\"unqualified\""
                 L",\"collector_authenticated\":false,\"runtime_mapping_verified\":false,\"execution_observed\":false"
                 L",\"control_flow_observed\":false,\"write_observed\":false,\"actor_attributed\":false"
                 L",\"continuous_execution\":false,\"live_backend_opened\":false,\"pt_boundaries\":[" +
@@ -325,8 +345,9 @@ namespace
             for (size_t i = 0; i < Parts.size(); ++i)
             {
                 if (i) text += ",";
-                text += "{\"index\":\"" + std::to_string(i) + "\",\"pt_stream_offset\":\"" +
-                    std::to_string(Inventory.Parts[i].Offset) + "\",\"report_sha256\":\"" +
+                text += "{\"index\":\"" + std::to_string(i) + "\"";
+                if (Order) text += ",\"pt_capture_ordinal\":\"" + std::to_string(Order->Ordinals[i]) + "\"";
+                text += ",\"pt_stream_offset\":\"" + std::to_string(Inventory.Parts[i].Offset) + "\",\"report_sha256\":\"" +
                     mcpjson::WideToUtf8(Members[i].ReportHash) + "\",\"report\":";
                 text += Members[i].Text;
                 text += "}";
@@ -344,6 +365,8 @@ namespace
             const auto flag = [&](const wchar_t* name) { return pos + 1 < end && std::wstring(argv[pos]) == name; };
             const wchar_t* key = nullptr;
             const wchar_t* session = nullptr;
+            const wchar_t* statement = nullptr;
+            const wchar_t* statementPin = nullptr;
             if (flag(L"--controller"))
             {
                 key = argv[pos + 1];
@@ -351,6 +374,14 @@ namespace
                 if (!flag(L"--session")) return Error(usage);
                 session = argv[pos + 1];
                 pos += 2;
+                if (flag(L"--series-statement"))
+                {
+                    statement = argv[pos + 1];
+                    pos += 2;
+                    if (!flag(L"--statement-sha256") || !Hash(argv[pos + 1])) return Error(usage);
+                    statementPin = argv[pos + 1];
+                    pos += 2;
+                }
             }
             const bool packed = flag(L"--packed-pt");
             if (packed)
@@ -389,6 +420,18 @@ namespace
             if (pos != end) return Error(usage);
             if (whole.Finish() != Inventory.StreamHash) return Error("PT stream digest mismatch.\n");
 
+            if (statement)
+            {
+                std::vector<uint8_t> token;
+                if (!OrderStatement.Read(statement, key, session, token) || OrderStatement.File.Sha256 != statementPin)
+                    return Error("Unavailable or different PT series statement.\n");
+                std::vector<std::wstring> hashes;
+                for (size_t i = 0; i < Parts.size(); ++i) hashes.push_back(Members[i].Binding->File.Sha256);
+                Order = etl_profile::VerifyProcessorTraceInventory(token, OrderStatement.Key,
+                    OrderStatement.Session, Index.Sha256, hashes);
+                if (!Order) return Error("Invalid or unbound PT series statement.\n");
+            }
+
             // No worker starts until all member leases, signatures and ranges agree.
             for (size_t i = 0; i < Parts.size(); ++i)
                 if (const auto failure = Replay(Members[i], exe, Parts)) return Error(failure);
@@ -396,10 +439,12 @@ namespace
             const auto text = ReportJson(exe, partial);
             const auto digest = Digest(text);
             if (text.empty() || !Hash(digest) || !Index.Unchanged() || (packed && !Packed.Unchanged()) ||
-                !exe.Unchanged() || !exe.PathNamesFile()) return Error("Inputs changed or series report unavailable.\n");
+                (Order && !OrderStatement.File.Unchanged()) || !exe.Unchanged() || !exe.PathNamesFile())
+                return Error("Inputs changed or series report unavailable.\n");
             for (size_t i = 0; i < Parts.size(); ++i)
                 if (!Members[i].Unchanged()) return Error("PT series member changed.\n");
-            return Publish(output, "kn.intel_pt_series_replay.v1", text, digest, check, partial);
+            return Publish(output, Order ? "kn.intel_pt_series_replay.v2" : "kn.intel_pt_series_replay.v1",
+                text, digest, check, partial);
         }
     };
 
@@ -411,7 +456,8 @@ namespace
             "KnPtReplay --segment FILE --sha256 HEX --pt STREAM "
             "[--statement FILE --controller POINT --session UUID] [--check-report HEX]\n"
             "KnPtReplay --prepare-series (--segment FILE --sha256 HEX --pt STREAM)...\n"
-            "KnPtReplay --series INDEX --sha256 HEX [--controller POINT --session UUID] [--packed-pt FILE] "
+            "KnPtReplay --series INDEX --sha256 HEX [--controller POINT --session UUID "
+            "[--series-statement FILE --statement-sha256 HEX]] [--packed-pt FILE] "
             "(--segment FILE [--pt STREAM] [--statement FILE])... [--check-report HEX]\n"
             "KnPtReplay --capabilities\n";
         if (argc == 2 && std::wstring(argv[1]) == L"--help") return Write(output, usage, sizeof(usage)-1) ? 0 : 2;
@@ -420,6 +466,7 @@ namespace
             constexpr char capabilities[] =
                 "{\"schema\":\"kn.intel_pt_capabilities.v1\",\"saved_segment\":\"compiled\","
                 "\"saved_series\":\"compiled\",\"series_format\":\"kn.intel_pt_series.v1\","
+                "\"series_statement_format\":\"kn.intel_pt_series_statement.v1\","
                 "\"max_segments\":8,\"max_series_stream_bytes\":524288,"
                 "\"source_cpu\":\"not_probed\",\"host_pt\":\"not_probed\",\"live_collection\":\"unsupported\","
                 "\"vmi\":\"unsupported\",\"format\":\"kn.intel_pt_segment.v1\",\"mode\":\"amd64\","

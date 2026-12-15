@@ -1161,10 +1161,13 @@ class PublicContentTests(unittest.TestCase):
                   "pt_target_ip", "pt_tip_offset", "pt_tip_bytes", "pt_series_sha256", "pt_segments",
                   "pt_segment_count", "pt_decoded_count", "pt_all_statements_authenticated",
                   "pt_series_order_authenticated", "pt_boundaries", "pt_boundary_issues", "pt_stream_offset",
-                  "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples")
+                  "pt_from_tick", "pt_to_tick", "pt_unobserved_ticks", "pt_missing_samples",
+                  "pt_series_statement", "pt_capture_stop", "pt_capture_segment_count", "pt_capture_members",
+                  "pt_capture_ordinal", "pt_missing_segments", "pt_missing_ranges")
         rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay", "statement")]
         rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("flow", "replay"))
-        rows.extend(dict(schema="kn.intel_pt_series" + part + ".v1") for part in ("", "_flow", "_replay"))
+        rows.extend(dict(schema="kn.intel_pt_series" + part + ".v1") for part in ("", "_flow", "_replay", "_statement"))
+        rows.extend(dict(schema="kn.intel_pt_series_" + part + ".v2") for part in ("flow", "replay"))
         rows.extend({name: None} for name in fields)
         for row in rows:
             for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
@@ -1178,13 +1181,14 @@ class PublicContentTests(unittest.TestCase):
         def encoded(obj):
             return base64.urlsafe_b64encode(json.dumps(obj, indent=2).encode()).decode().rstrip("=")
 
-        header = encoded(dict(alg="ES256", typ="kn.intel_pt_statement.v1+jws"))
-        claims = encoded(dict(role="capture_controller", schema="kn.intel_pt_statement.v1"))
-        for text in (header, claims, header + "." + claims + ".AAAA"):
-            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
-                with self.subTest(size=len(text), codec=codec):
-                    findings = AUDIT.inspect("copy.txt", ("copy\n" + text).encode(codec))
-                    self.assertIn("private-evidence-bundle", {r["rule"] for r in findings})
+        for schema in ("kn.intel_pt_statement.v1", "kn.intel_pt_series_statement.v1"):
+            header = encoded(dict(alg="ES256", typ=schema + "+jws"))
+            claims = encoded(dict(role="capture_controller", schema=schema))
+            for text in (header, claims, header + "." + claims + ".AAAA"):
+                for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                    with self.subTest(schema=schema, size=len(text), codec=codec):
+                        findings = AUDIT.inspect("copy.txt", ("copy\n" + text).encode(codec))
+                        self.assertIn("private-evidence-bundle", {r["rule"] for r in findings})
         self.assertFalse(AUDIT.inspect("guide.md", b"Use kn.intel_pt_statement.v1+jws for PT."))
 
     def test_pending_page_audit_evidence(self):

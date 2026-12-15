@@ -17466,6 +17466,54 @@ These checks used constructed streams. They establish no live capture,
 running collector identity, runtime mapping, continuous execution or
 VMI write evidence. The index preserves the order the caller selected.
 
+### Intel PT series inventory checks
+
+On 2026-12-15 KST all 55 [CLI tests](../tools/test-intel-pt.py) passed
+on Windows x64, including nine new tests for the
+[signed inventory](TRACE_IMPORT.md#signed-intel-pt-series-inventory).
+The native controls passed 1,018 assertions in Release and again under
+MSVC AddressSanitizer. The latter reported two Windows interception
+warnings.
+
+- On `814098b`, dropping the third recording and preparing a new index
+  let the two retained members decode. Both signatures were valid and
+  the order was unauthenticated. With the original controller inventory
+  required, dropping any one member or exchanging the first two failed
+  with exit 2 and no receipt in both storage modes. The unchanged
+  original still replayed.
+- Changing a single line ending in the index or either member statement
+  defeated the inventory binding even when the individual inputs still
+  verified. A second valid inventory for the same session failed against
+  the original statement pin. A busy statement could be reopened after
+  the writer closed. During publication of a four-member receipt,
+  all 14 split inputs or 11 packed inputs denied write access. All
+  reopened after exit with unchanged hashes.
+- An independent set comparison covered all 466 selections retaining at
+  least two of two to eight assigned slots. Every inclusive missing
+  range matched. The CLI also exercised the maximum unsigned 64-bit
+  ordinal. Missing slots, interrupted stops and reported trace loss
+  each kept a matching replay partial. No missing slot was added to
+  the sample loss counter.
+- OpenSSL and the reader verified the [PowerShell signer's](../tools/New-IntelPtSeriesStatement.ps1)
+  eight-member declaration. The signer initially accepted a third log
+  field named `Count` that hid the actual dictionary size. It now reads
+  the underlying count. This case and eleven other invalid requests
+  were rejected. All five PowerShell examples for index creation,
+  replay and inventory signing ran with temporary records.
+
+A comparison against `814098b` covered twelve older single and series
+receipts, with and without signatures and declared loss. Only the
+reader and report hashes changed. Invalid final signatures and malformed
+indexes gave identical errors. A separate user-mode build produced 37
+warnings outside these changes and passed the signed ETL tests using
+one private provider event in three records. All 144 public content
+tests passed after adding inventory coverage. The earlier rules missed
+52 new encoded or plain fragments.
+
+The Intel PT streams were constructed. The capture log was supplied
+by the test. No hardware trace, deployed collector, live mapping or
+VMI observation was verified.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:
