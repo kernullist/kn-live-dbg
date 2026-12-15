@@ -5354,6 +5354,49 @@ cannot be verified, all three counts remain null. Omit `--pipe-clock`
 for the v25 comparison using only the launch bounds.
 [Windows results](VALIDATION.md#pipe-reads-and-scheduler-markers)
 
+### Compare the pipe observer and reader waits
+
+Use a [scheduler recording](#record-the-pipe-control-and-scheduler-together)
+made with `--event-waits`. Keep the private files and the `$compare`
+arguments from the replay example above. Choose a new report name.
+
+```powershell
+$shared = Join-Path $folder 'observer-comparison.json'
+$raw = python @compare --pipe-observer --output $shared
+if ($LASTEXITCODE -gt 1) { throw 'Check the pipe recording and its pins' }
+$verified = $raw | ConvertFrom-Json
+$verified
+python @compare --pipe-observer --check-report $verified.report_sha256
+```
+
+The [comparison](../tools/scheduler_pipe_observer.py) reads up to two
+additional thread histories. V32 uses the recorded clock markers. V31
+omits `--pipe-clock` and relies on the launch bounds. Existing commands
+without `--pipe-observer` retain their report versions.
+
+| Receipt field | What it counts |
+| --- | --- |
+| `trace_watch_matched_waits` | Observer samples matched to a complete scheduler wait, out of four |
+| `trace_watch_compared_waits` | Matched samples with all required issuer waits |
+| `trace_watch_shared_waits` | Comparisons with a positive lower bound on time spent Waiting together |
+| `trace_watch_shared_total_ticks` | Sum of those lower bounds in ETL QPC ticks |
+
+All four fields are null without a common clock. The last two are null
+when no comparison was possible. Zero shared ticks means the records
+establish no positive lower bound. Exit 1 can indicate partial evidence
+even when `matched` is true. Exit 2 includes a v1 recording, duplicate
+option, invalid input or occupied output path.
+
+In `pipe_observer_comparison.trace_watch_rounds`, follow each
+`trace_watch_view` to the lifetime and switch pages in `trace_watch_views`.
+The first row of `trace_watch_matches` compares the observer with both
+readers. The second uses the surviving reader's later sample. For each
+row, `trace_watch_ready_delta_ticks` and `trace_watch_dispatch_delta_ticks`
+subtract the selected reader's Ready and dispatch timestamps from
+the observer's corresponding timestamps.
+A negative delta means the observer's timestamp was earlier.
+[How the intervals are checked](ARCHITECTURE.md#concurrent-pipe-waits) · [Validation](VALIDATION.md#replaying-concurrent-pipe-waits)
+
 ### Measure pipe scheduler collection cost
 
 Use [the cost tool](../tools/measure-pipe-scheduler-cost.py) on Windows

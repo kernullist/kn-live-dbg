@@ -77,7 +77,7 @@ def event_references(batch, interval, keys, ready_ticks, low, high):
     return compared
 
 
-def observer_samples(batch, lives, transitions, ready, switches, independent, low, high):
+def observer_samples(batch, lives, transitions, ready, switches, independent, low, high, *, selected=None):
     messages = batch["trace_pipe_observer"]
     thread = messages[0]["trace_worker_handle"]
     tid, pid = thread["thread_id"], thread["owner_pid"]
@@ -88,16 +88,90 @@ def observer_samples(batch, lives, transitions, ready, switches, independent, lo
         begin, end = msg["trace_sample_qpc"]
         first, last = step["trace_watch_call"]["trace_watch_qpc"]
         require(row["client_thread_id"] == tid and row["process_id"] == pid, "wrong observer")
-        candidates = [records for a, b, records in waits if row["thread_state"] == 5
+        candidates = [(a, b, records) for a, b, records in waits if row["thread_state"] == 5
                       and row["raw_wait_reason"] == switches[records[0]]["old_wait_reason"]
                       and a-1+high < begin <= end < b+1+low
                       and first <= a-1+low and int(switches[records[2]]["raw_timestamp"])+high <= last]
         require(len(candidates) <= 1, "ambiguous observer wait")
+        if selected is not None:
+            selected.append(candidates[0] if candidates else None)
         observed += bool(candidates)
     return observed
 
 
-def originals(exe, oracle, typed, etl, report, note, raw):
+def verify_joint_waits(batch, item, candidates, readers, boundaries, switches, process, low, high):
+    """Check the public command's links with TDH lifetimes and independent switch triples."""
+    first, second, last = batch["trace_pipe_observer"]
+    data = last["trace_watch_value"]
+    worker = data["trace_watch_worker"]
+    require(item["trace_watch_worker"] == worker, "different observer generation")
+    cuts = [first["trace_watch_exchange"][0], data["trace_watch_steps"][0]["trace_watch_cut"]["trace_event_cut_qpc"][0],
+            data["trace_watch_final"]["trace_event_cut_qpc"][1], last["trace_sample_qpc"][1]]
+    proc_start, proc_end = process
+    possible = []
+    for a, b in zip(boundaries, boundaries[1:]):
+        if not ((a["opcode"], b["opcode"]) == (1, 2) and a["payload_pid"] == b["payload_pid"] == worker["pid"]
+                and a["logger_id"] == b["logger_id"] == proc_start["logger_id"]
+                and proc_start["record_ordinal"] < a["record_ordinal"] < b["record_ordinal"] < proc_end["record_ordinal"]):
+            continue
+        x, y = int(a["raw_timestamp"]), int(b["raw_timestamp"])
+        if (int(proc_start["raw_timestamp"]) < x < y < int(proc_end["raw_timestamp"])
+                and low > max(cuts[0]-x, cuts[2]-y) and high < min(cuts[1]-x, cuts[3]-y)):
+            possible.append([a["record_ordinal"], b["record_ordinal"]])
+    generation = possible[0] if len(possible) == 1 else None
+    bound = item["trace_watch_binding"]
+    require((bound is None) == (generation is None) and (not bound or (
+        bound["thread_records"] == generation and bound["logger"] == proc_start["logger_id"]
+        and bound["process_records"] == [proc_start["record_ordinal"], proc_end["record_ordinal"]])),
+        "observer launch or retirement mismatch")
+    matched, overlaps = 0, []
+    cancelled = batch["trace_caller_cancel"]["slot"]
+    for j, (row, sample, expected) in enumerate(zip(item["trace_watch_matches"], (first, second), candidates, strict=True)):
+        episode = row["episode"]
+        selected = 5-cancelled if j else 2+cancelled
+        needed = [selected] if j else [2, 3]
+        require(row["trace_watch_issuer_samples"] == needed and row["trace_sample_qpc"] == sample["trace_sample_qpc"]
+                and row["trace_watch_step"] == j and row["trace_caller_slot"] == selected % 2, "wrong observer sample")
+        overlap = intersection = dispatch = ready = None
+        if generation and expected:
+            a, b, records = expected
+            require(generation[0] < records[0] < records[2] < generation[1] and episode
+                    and episode["scheduler_records"] == records and list(map(int, episode["waiting_qpc"])) == [a-1, b+1],
+                    "observer switch records")
+            matched += 1
+            if selected in readers:
+                ready = str(b+1-readers[selected][1])
+                dispatch = str(int(switches[records[2]]["raw_timestamp"])-readers[selected][2])
+            if all(k in readers for k in needed):
+                for index in needed:
+                    left, right, _ = readers[index]
+                    a, b = max(a, left+1), min(b, right-1)
+                if b > a:
+                    intersection = [str(a), str(b)]
+                overlaps.append(max(b-a, 0))
+                overlap = str(overlaps[-1])
+        else:
+            require(episode is None, "false observer match")
+        require(bool(row["gap"]) == (overlap is None) and row["trace_watch_shared_ticks"] == overlap
+                and row["trace_watch_shared_qpc"] == intersection and row["trace_watch_ready_delta_ticks"] == ready
+                and row["trace_watch_dispatch_delta_ticks"] == dispatch, "observer overlap or signed delta mismatch")
+    return matched, overlaps
+
+
+def observer_replay(args, output, original):
+    command = [*args, "--pipe-observer"]
+    receipt = invoke(MEASURE, [*command, "--output", output], (0, 1))
+    document = json.loads(output.read_bytes())
+    require(receipt["schema"] == "kn.scheduler_wait_receipt.v32" and document["schema"] == "kn.scheduler_wait_overlap.v32"
+            and pin(output) == receipt["report_sha256"] and document["status"] == receipt["status"]
+            and document["pipe_read_comparison"] == original["pipe_read_comparison"]
+            and not document["pipe_observer_comparison"]["wait_cause_established"], "observer report or issuer drift")
+    require(invoke(MEASURE, [*command, "--check-report", pin(output)], (0, 1)) == dict(receipt, matched=True),
+            "observer report changed on replay")
+    return document["pipe_observer_comparison"], receipt
+
+
+def originals(exe, oracle, typed, etl, report, note, raw, proof=None):
     join = report["pipe_read_comparison"]
     low, high = original_clock(oracle, etl, note, join)
     scheduler = runpy.run_path(str(HERE / "test-etl-fault-schedule.py"))["tdh"]
@@ -113,6 +187,7 @@ def originals(exe, oracle, typed, etl, report, note, raw):
     procs = [r for r in tdh_rows(oracle, etl, "--process-lifetimes") if r["payload_pid"] == pid]
     p = next(i for i, r in enumerate(procs) if r["record_ordinal"] == commands[0]["record_ordinal"])
     start, stop = procs[p:p+2]
+    process = start, stop
     independent = runpy.run_path(str(HERE / "test-scheduler-waits.py"))["independent"]
     eligible = []
     for slot, tid in enumerate(child["tids"]):
@@ -134,12 +209,13 @@ def originals(exe, oracle, typed, etl, report, note, raw):
     by_record = {r["record_ordinal"]: r for r in switches}
     matched, continuous = 0, []
     observed = aligned = 0
+    verified, overlaps = 0, []
     event_waits = raw["schema"] == "kn.pipe_read_control.v2"
     ready_ticks = {r["record_ordinal"]: int(r["raw_timestamp"]) for tid in child["tids"] for r in ready[tid]}
     for slot, (batch, interval) in enumerate(zip(raw["trace_pipe_rounds"], join["trace_pipe_intervals"], strict=True)):
         rows = {r["trace_sample_index"]: r for r in interval["trace_pipe_matches"]}
         require(len(rows) == 3 and sorted(rows) == [2, 3, 5-slot], "wrong selection")
-        keys = {}
+        keys, reader_times = {}, {}
         for index, row in rows.items():
             side = index % 2
             sample = batch["trace_wait_capture"]["trace_worker_samples"][index]
@@ -163,15 +239,32 @@ def originals(exe, oracle, typed, etl, report, note, raw):
                     "independent schedule mismatch")
             matched += 1
             keys[index] = candidates[0][0]
+            reader_times[index] = candidates[0][1]
         x, y = 3-slot, 5-slot
         same = keys[x] == keys[y] if x in keys and y in keys else None
         require(interval["trace_pipe_across_cancel"] is same, "different waiting intervals joined")
         continuous.append(same)
         if event_waits:
             aligned += event_references(batch, interval, keys, ready_ticks, lo, hi)
-            observed += observer_samples(batch, lives, transitions, ready, by_record, independent, lo, hi)
+            selected = []
+            observed += observer_samples(batch, lives, transitions, ready, by_record, independent, lo, hi, selected=selected)
+            tid = batch["trace_pipe_observer"][0]["trace_watch_worker"]["tid"]
+            item = proof[0]["trace_watch_rounds"][slot]
+            count, shared = verify_joint_waits(batch, item, selected, reader_times, lives[tid], by_record, process, lo, hi)
+            verified += count
+            overlaps.extend(shared)
     if event_waits:
         print("TDH verified issuer event comparisons", aligned, "of 4, observer Waiting episodes", observed, "of 4", flush=True)
+        audit, receipt = proof
+        require(len(audit["trace_watch_rounds"]) == 2 and receipt["trace_watch_matched_waits"] == verified
+                and receipt["trace_watch_compared_waits"] == len(overlaps)
+                and receipt["trace_watch_shared_waits"] == (sum(bool(v) for v in overlaps) if overlaps else None)
+                and receipt["trace_watch_shared_total_ticks"] == (str(sum(overlaps)) if overlaps else None)
+                and (audit["status"] == "evaluated") == (len(overlaps) == 4)
+                and (receipt["status"] == "evaluated") == (len(overlaps) == 4 and report["status"] == "evaluated"),
+                "observer receipt or evaluated status")
+        print("TDH verified observer waits", verified, "of 4, compared", len(overlaps),
+              "shared", sum(bool(v) for v in overlaps), "shared ticks", sum(overlaps) if overlaps else None, flush=True)
     return matched, continuous, hi-lo
 
 
@@ -225,7 +318,8 @@ def trial(base, exe, oracle, typed, *, event_waits=False):
                 for row in r["trace_pipe_wait_alignment"]), "event comparison count")
         require(before["offset_ticks"] == join["trace_pipe_clock"]["trace_pipe_launch_bounds"]
                 and before["process_bindings"] == join["process_bindings"], "launch evidence changed")
-        matched, continuous, width = originals(exe, oracle, typed, etl, report, note, raw)
+        proof = observer_replay(args, base / "observer.json", report) if event_waits else None
+        matched, continuous, width = originals(exe, oracle, typed, etl, report, note, raw, proof)
         require(matched == summary["trace_pipe_matched_samples"]
                 and (2-continuous.count(None)) == summary["trace_pipe_compared_waits"]
                 and (continuous.count(True) if any(x is not None for x in continuous) else None)

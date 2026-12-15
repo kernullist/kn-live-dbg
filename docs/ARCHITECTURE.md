@@ -3872,6 +3872,34 @@ offsets. A match establishes timing for that sampled episode. It cannot
 identify a particular IRP as the cause of a wake.
 [Local measurements](VALIDATION.md#independent-pipe-event-waits)
 
+### Concurrent pipe waits
+
+With [`--pipe-observer`](COMMAND_REFERENCE.md#compare-the-pipe-observer-and-reader-waits)
+the replay checks each observer against the same process boundaries,
+logger, clock and original ETL as both issuers. When a TID recurs, the
+two rounds reuse one set of pages and select their thread lifetimes
+separately. Exactly one adjacent start and end pair must fit inside
+the process. Across the whole offset range, with a tick of uncertainty
+at each end, the start must lie between the first command and the first
+event query. The end must lie between the last event query and the
+controller's check of the retained thread handle.
+
+For each verified event wait, the native Waiting sample must agree with
+the switch-out reason and lie strictly before Ready, after switch-out.
+The observer's call must enclose the entire sequence through dispatch.
+Missing pages, time conflicts or an unconfirmed generation withhold
+the affected matches. Optional SDK checks share the existing batch
+budget with the issuers.
+
+The first comparison intersects three Waiting intervals. For wait-all,
+the cancelled event is already set, so the second comparison intersects
+the observer's wait with the survivor's post-cancellation sample.
+The survivor can have entered a new wait. Both comparisons remove one
+tick at each edge and exclude time spent Ready. The observer calls
+are disjoint, so the two intersections cannot count the same time
+twice. The [report](VALIDATION.md#replaying-concurrent-pipe-waits)
+does not establish a wake cause, IRP identity or deadlock.
+
 ### Clock bounds for the pipe control
 
 The [collector](../tools/capture-pipe-read-scheduler.py) starts a QPC

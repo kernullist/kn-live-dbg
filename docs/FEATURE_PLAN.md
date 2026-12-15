@@ -207,6 +207,9 @@ now verifies which event satisfied a wait for either slot and whether
 both were set after the write. A retained thread handle and native
 samples distinguish successful event waits from observations of a
 blocked thread. [Validation](VALIDATION.md#independent-pipe-event-waits)
+The [scheduler replay](COMMAND_REFERENCE.md#compare-the-pipe-observer-and-reader-waits)
+also bounds the time both issuers and the observer spent Waiting
+together. Linking the wake to a specific kernel request remains open.
 
 For Gate 2, P13 now compares file and disk name keys in saved Windows
 traces and retains each matching name event with its time and original

@@ -11129,6 +11129,32 @@ Repeating the report check matched its digest and kept the partial status.
 The positive scheduler cases used constructed episodes. This run did
 not collect ETW, load a driver, identify a waking IRP or measure overhead.
 
+## Replaying concurrent pipe waits
+
+On 2026-12-15 KST the [observer comparison](COMMAND_REFERENCE.md#compare-the-pipe-observer-and-reader-waits)
+passed ten tests on Windows x64. Each of ten additional launches repeated
+all ten tests. The [suite](../tools/test-pipe-observer-schedule.py)
+recorded the real pipe control, then used controlled scheduler records,
+clock markers and sample timing for deterministic overlap checks.
+
+The tests separated a reused TID into two generations and rejected
+missing or mismatched boundaries. A switch outside the call, a different
+wait reason, an exhausted page budget and a missing clock each left a
+gap. The tests distinguished a known zero lower bound from an unavailable
+comparison. They also changed record numbers, signed deltas and the
+set of readers. The independent checker rejected each change.
+
+A real ETL from a different run produced a partial v31 report with
+four null counts. Replaying its hash preserved exit 1. A wrong hash
+returned a mismatch. The v25 and v29 reports and receipts on those
+inputs matched `cbeb8a9` byte for byte.
+
+The [READ suite](../tools/validate-pending-io-trace.ps1) ran the same
+184 tests in Release and MSVC AddressSanitizer builds. All passed.
+ASan continued after 220 Windows interception warnings, limiting its
+coverage. The public content suite passed 141 tests, including 80 new
+checks for private fragments in four encodings.
+
 ## Independent pipe event waits
 
 On 2026-12-15 KST, 25 local Windows x64 launches of the

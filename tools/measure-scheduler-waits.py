@@ -174,6 +174,8 @@ def main():
                    help="narrow --pipe-reads clock bounds with the recorded activity markers from this ETL")
     p.add_argument("--pipe-reads", action=Once, nargs=2, metavar=("CONTROL", "SHA256"),
                    help="compare a driver-free pipe READ control with this ETL, including --phases")
+    p.add_argument("--pipe-observer", action="count", default=0,
+                   help="compare the event observer and issuers in a --pipe-reads recording made with --event-waits")
     p.add_argument("--pending-reads", action=Once, nargs=2, metavar=("LAUNCH", "SHA256"),
                    help="select both issuers from a pending READ launch, including --phases and recorded completion events")
     p.add_argument("--read-run", action=Once, nargs=2, metavar=("RESULT", "SHA256"),
@@ -271,6 +273,8 @@ def main():
     check(not args.read_resumption or pending, "read resumption requires --pending-reads")
     check(not args.read_clock or args.pending_reads, "read clock requires --pending-reads")
     check(not args.pipe_clock or args.pipe_reads, "pipe clock requires --pipe-reads")
+    check(not args.pipe_observer or (args.pipe_observer == 1 and args.pipe_reads),
+          "use --pipe-observer once with --pipe-reads")
     if pending or args.pipe_reads:
         args.phases = True
     if args.fault_memory_ms is not None:
@@ -346,6 +350,8 @@ def main():
             path, pin = args.pipe_reads
             _, stream, length = lease(stack, files, path, pin, parents, pipe_read_control.LIMIT)
             control = pipe_read_control.load(stream.read(length), pin.lower())
+            check(not args.pipe_observer or control["launch"]["schema"] == "kn.pipe_read_control.v2",
+                  "--pipe-observer requires a recording made with --event-waits")
             roots = control["roots"]
             if args.pipe_clock:
                 import pipe_scheduler_clock
@@ -384,7 +390,7 @@ def main():
         )
         private = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         runtime = memory = disk = None
-        disk_source = {} if args.read_ready_stack or args.pipe_clock or args.read_clock else None
+        disk_source = {} if args.read_ready_stack or args.pipe_clock or args.pipe_observer or args.read_clock else None
         if args.network_io:
             net_pin = digest(args.network_io[1].lower())
             net_program, net_image, _ = lease(stack, files, args.network_io[0], net_pin, parents, MAX_ETL)
@@ -545,8 +551,25 @@ def main():
                 pipe_version = 26 if clock else 25
                 if control["launch"]["schema"] == "kn.pipe_read_control.v2":
                     pipe_version = 30 if clock else 29
-                report.update(schema=f"kn.scheduler_wait_overlap.v{pipe_version}", pipe_read_comparison=pipe)
+                report["pipe_read_comparison"] = pipe
                 partial |= pipe["status"] == "partial"
+                if args.pipe_observer:
+                    import scheduler_pipe_observer
+
+                    def observer_view(pair):
+                        return measure_thread(exe, image, etl, etl_pin, size, pair, files, private, args.page_size,
+                                              args.max_pages, phases=True, disk_source=disk_source)
+
+                    def observer_sdk(actors, queries, missing):
+                        remaining = (args.sdk_batches or 32) - len(result["sdk_queries"])
+                        scheduler_phases.corroborate(actors, etl_pin, size, runtime, etl, private, files,
+                                                     remaining, queries, missing)
+
+                    observer = scheduler_pipe_observer.measure(report, control, observer_view, observer_sdk if runtime else None)
+                    report["pipe_observer_comparison"] = observer
+                    partial |= observer["status"] == "partial"
+                    pipe_version = 32 if clock else 31
+                report["schema"] = f"kn.scheduler_wait_overlap.v{pipe_version}"
             if args.pending_reads:
                 clock = (witness, disk_source, (exe, image, etl, private, files)) if args.read_clock else None
                 observations = scheduler_pending_reads.measure(report, reads, clock=clock)
@@ -636,6 +659,8 @@ def main():
                 receipt.update(schema="kn.scheduler_wait_receipt.v18", **scheduler_disk_service.counts(service))
             if args.pipe_reads:
                 receipt.update(schema=f"kn.scheduler_wait_receipt.v{pipe_version}", **pipe_read_control.counts(pipe))
+                if args.pipe_observer:
+                    receipt.update(scheduler_pipe_observer.counts(observer))
                 if args.pipe_clock:
                     receipt["trace_pipe_clock_matched"] = pipe["offset_ticks"] is not None
             if args.pending_reads:

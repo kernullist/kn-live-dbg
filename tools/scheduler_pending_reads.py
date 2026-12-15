@@ -110,6 +110,12 @@ def episode_match(view, generation, delta, record, link, span):
     phase = link["trace_sample_api"]
     if phase not in ("read_file", "get_overlapped_result"):
         return None, "sample_outside_single_read_api"
+    call = record["trace_read_api"]["trace_submit_qpc" if phase == "read_file" else "trace_result_qpc"]
+    return match_call(view, generation, delta, span, link["trace_wait_reason"], call)
+
+
+def match_call(view, generation, delta, span, reason, call):
+    """Match a qualified Waiting sample and its enclosing API over the entire clock range."""
     lo, hi = delta
     start, stop = generation["process_records"]
     for index, episode in enumerate(view["episodes"]):
@@ -123,11 +129,9 @@ def episode_match(view, generation, delta, record, link, span):
             return None, "episode_generation_mismatch"
         if episode.get("sdk_status", "matched") != "matched":
             return None, "episode_sdk_unconfirmed"
-        if link["trace_wait_reason"] != out["old_wait_reason"]:
+        if reason != out["old_wait_reason"]:
             return None, "sample_reason_mismatch"
-        api = record["trace_read_api"]
-        call = api["trace_submit_qpc" if phase == "read_file" else "trace_result_qpc"]
-        # The issuer itself took these QPC marks. It cannot have returned to user code
+        # The caller itself took these QPC marks. It cannot have returned to user code
         # while still off CPU, even if a sample agrees with the middle of that episode.
         if not call[0] <= a + lo < c + hi <= call[1]:
             return None, "episode_outside_call_brackets"
