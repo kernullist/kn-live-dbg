@@ -5299,6 +5299,65 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Managed JIT version comparisons
+
+On 2026-12-16 KST the [version capture example](TRACE_IMPORT.md#compare-sampled-jit-versions)
+ran on a Windows x64 VM with .NET SDK 10.0.405, runtime 10.0.16,
+Python 3.12.10 and cryptography 50.0.2. The Release executable had
+SHA-256 prefix `f9f44ba5dba7`. The [test](../tools/test-managed-versions.py)
+generates a temporary Ed25519 key. It runs a single-body control and
+prints each ordinary attempt, requiring a positive comparison in at most
+four attempts. The control turns off tiered compilation in the test
+process environment only.
+
+```powershell
+& $supervisorPython -B tools/test-managed-versions.py --collector $exe
+```
+
+An initial three-interval experiment produced three partial comparisons.
+The region size changed at the last read in each. Adding a checkpoint
+before the final interval supplied another pair of reads. In six separate
+four-interval captures the method had five loads per process, two during
+preparation and three in the second work interval. All six yielded a
+sample pair with different code bytes. Of 8,122 thread samples across
+all threads, 156 had matching reads. Another 119 fell in intervals where
+the region size changed and 134 lacked a prior read. Neither group
+received offsets. The single-body control had 1,785 samples, 85 matched
+reads and a partial verdict. These counts depend on scheduling.
+
+After the clock check below was added, replay of the seven original
+captures preserved all earlier fields and added the witness or null.
+OpenSSL 3.5.9 accepted all seven signatures and rejected the older domain
+for each. A fresh live test after the fix reproduced both the single-body
+and distinct-body results after moving the files. The documented build
+and capture also produced an identical replay.
+
+A replay experiment shifted a load in one auxiliary stream and updated
+its decoder record, hashes, main marker and test signature. Initially
+the main clock alone decided the result. With the fix, a load one tick
+after the earlier sample still qualified. An equal tick or one tick
+before that sample gave `load_time_conflict` with no witness. The test
+also placed two versions at one address in both recordings and in the
+reads. This gave `mapping_ambiguous` with no offsets. Changes to code
+bytes or mapping protection and injected loss in each session also
+suppressed every offset. These faults used edited evidence.
+
+In diagnostic builds a one-byte error in a reported read address
+prevented signing, leaving only the two raw inputs. Early exit before
+the second checkpoint left no capture files. Neither output directory
+could be reused. Normal release, disconnect and wrong ticket tests
+closed all 18 duplicate handles in nine launches. Output disconnect
+released the three held inputs. The public-content tests rejected a
+renamed archive and transfer frame after their formats were added.
+
+The v1, v2 and v3 tests ran again. Replay of 24 v1, five v2 and six v3
+inputs returned the same bytes and exit codes as the previous reader,
+including one refusal and one partial result. In a fresh v3 run the
+code comparison reported a changed mapping and preserved the signature.
+The two JIT streams share the runtime and the test host. The trials
+observed coexisting native ranges. Continuous mapping identity, actual
+same-address remapping, production keys and CPU execution remain open.
+
 ## Supervised managed sample captures
 
 On 2026-12-16 KST an unprivileged Windows x64 VM with two AMD logical

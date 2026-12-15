@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace KnLiveDbg.ManagedSamples;
 
-// Only the short second session of our own blocked child supplies a range.
+// Only live JIT sessions of our own blocked child supply ranges.
 // No caller, saved recording or pipe command can supply an address to read.
 sealed class CodeWindow
 {
@@ -66,7 +66,7 @@ sealed class CodeWindow
             token, load_qpc = loaded, start_address = address, size = length };
     }
 
-    MemoryInfo Query()
+    static MemoryInfo Query(Process child, ulong address, int length)
     {
         nuint size = (nuint)Marshal.SizeOf<MemoryInfo>();
         if (VirtualQueryEx(child.SafeHandle, address, out var info, size) != size ||
@@ -78,19 +78,23 @@ sealed class CodeWindow
         return info;
     }
 
-    internal void Observe()
+    internal void Observe() => reads.Add(Read(child, address, length));
+
+    internal static object Read(Process child, ulong address, int length)
     {
+        if (length is < 1 or > 1024 || address < 65536 || address >= (1UL << 47) - (ulong)length)
+            throw new InvalidDataException();
         long begin = Stopwatch.GetTimestamp();
-        var info = Query();
+        var info = Query(child, address, length);
         var bytes = new byte[length];
         if (!ReadProcessMemory(child.SafeHandle, address, bytes, (nuint)length, out var copied) ||
-            copied != (nuint)length || !Query().Equals(info)) throw new IOException();
+            copied != (nuint)length || !Query(child, address, length).Equals(info)) throw new IOException();
         long end = Stopwatch.GetTimestamp();
-        reads.Add(new { begin_qpc = begin, end_qpc = end, allocation = info.Allocation,
+        return new { begin_qpc = begin, end_qpc = end, allocation = info.Allocation,
             initial_protect = info.InitialProtect, region = info.Base, region_size = info.Size,
             state = info.State, protect = info.Protect, type = info.Type,
             jit_code_hex = Convert.ToHexStringLower(bytes),
-            jit_code_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) });
+            jit_code_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
     }
 
     internal object Report(long challenge, long tid, long processCreated, long threadCreated) => new

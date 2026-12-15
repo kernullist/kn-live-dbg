@@ -40,6 +40,28 @@ static class Target
         return value;
     }
 
+    // Repeated calls let the runtime publish additional bodies on its own.
+    // A different load is never inferred from the number of calls.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static long ComputeVersion(int iterations)
+    {
+        long value = 17;
+        for (int i = 0; i < iterations; i++)
+            value = unchecked((value * 72313 + 39423) ^ (i + 123));
+        return value;
+    }
+
+    static long ExerciseVersions(int milliseconds)
+    {
+        long stop = Stopwatch.GetTimestamp() + Stopwatch.Frequency * milliseconds / 1000;
+        long value = 17;
+        do
+        {
+            for (int i = 0; i < 16; i++) value ^= ComputeVersion(8192 + i);
+        } while (Stopwatch.GetTimestamp() < stop);
+        return value;
+    }
+
     // A synchronized Console.In reader can block before ReadLineAsync returns
     // a task. Keep the main thread free to enforce the handshake deadline.
     static string? Command(int seconds) =>
@@ -51,20 +73,21 @@ static class Target
         using var thread = Native.SelfThread();
         Console.WriteLine($"{Environment.ProcessId} {Native.GetCurrentThreadId()} {thread.DangerousGetHandle().ToInt64()}");
         string? command = Command(20);
-        bool prepare = command == "prepare";
+        bool versions = command == "versions";
+        bool prepare = command == "prepare" || versions;
         if (prepare)
         {
             long begin = Stopwatch.GetTimestamp();
-            var method = typeof(Target).GetMethod(nameof(ComputeSample),
+            var method = typeof(Target).GetMethod(versions ? nameof(ComputeVersion) : nameof(ComputeSample),
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            GC.KeepAlive(ComputeSample(0));
+            GC.KeepAlive(versions ? ComputeVersion(131072) : ComputeSample(0));
             long ready = Stopwatch.GetTimestamp();
             Console.WriteLine($"{begin} {ready} {method.MethodHandle.Value.ToInt64()}");
             command = Command(30);
         }
         var request = command?.Split(' ');
         if (request is not { Length: 1 or 2 } || !long.TryParse(request[0], out long challenge) ||
-            challenge <= 0 || !marker.IsEnabled()) return 1;
+            challenge <= 0 || !marker.IsEnabled() || (versions && request.Length != 2)) return 1;
         if (request.Length == 2)
         {
             if (request[1].Length != 64 || !request[1].All(char.IsAsciiHexDigitLower)) return 1;
@@ -73,16 +96,16 @@ static class Target
         long start = Stopwatch.GetTimestamp();
         marker.Stamp(1, challenge, start);
         long started = Stopwatch.GetTimestamp();
-        long result = ComputeSample(prepare ? 250 : 750);
+        long result = versions ? ExerciseVersions(120) : ComputeSample(prepare ? 250 : 750);
         if (prepare)
         {
-            for (int part = 1; part <= 2; part++)
+            for (int part = 1; part <= (versions ? 3 : 2); part++)
             {
                 marker.Checkpoint(2 * part - 1, challenge, Stopwatch.GetTimestamp());
                 Console.WriteLine(part);
                 if (Command(15) != $"continue {part}") return 1;
                 marker.Checkpoint(2 * part, challenge, Stopwatch.GetTimestamp());
-                result ^= ComputeSample(250);
+                result ^= versions ? ExerciseVersions(part == 1 ? 1100 : 450) : ComputeSample(250);
             }
         }
         long end = Stopwatch.GetTimestamp();

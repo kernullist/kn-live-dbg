@@ -1037,6 +1037,10 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [실측과 오류 시험](VALIDATION.md#supervised-managed-sample-captures)에서는 종료 시각이 한 틱 다르면 서명을 거부했다. 실제 메모리 영역 크기가 변한 실행에서는 서명된 수명과 표본을 보존하고 코드 연결은 보류했다. 감독자의 서명 검증과 실행 등급은 독립적으로 판정한다. 검증 범위는 신뢰한 호스트에서 직접 실행한 자체 대상에 한정한다.
 
+[자체 메서드의 JIT 버전 대조](TRACE_IMPORT.md#compare-sampled-jit-versions)에서는 준비 및 네 작업 구간의 보조 원본을 연속 기록과 대조한다. 같은 메서드의 여러 코드가 함께 남을 수 있다. 각 표본의 스레드와 주소, 앞뒤 읽기에서 확인한 바이트와 매핑을 확인한다. 이전 표본과 이후 표본 사이에 새 코드의 두 로드 시각이 모두 들어오고, 두 코드의 주소 범위가 겹치지 않으며 바이트가 다른 경우에만 [관측된 표본의 변화](VALIDATION.md#managed-jit-version-comparisons)를 보고한다.
+
+조회한 메모리 영역의 크기만 달라지면 해당 읽기 쌍의 연결을 보류한다. 같은 주소의 재사용, 손실, 바이트 변경 등으로 연결이 모호해지면 전체 오프셋을 비운다. 이 대조로 두 읽기 사이의 변경이나 복원, 같은 주소의 실제 재매핑, 정확한 전환 시각과 CPU 실행을 입증할 수 없다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

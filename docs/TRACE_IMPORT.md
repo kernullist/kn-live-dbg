@@ -2459,6 +2459,53 @@ boundary. Use a trusted interpreter, modules and runtime. Keep the
 receipt, both traces and the JSON result private.
 [Validation and key limits](VALIDATION.md#supervised-managed-sample-captures)
 
+### Compare sampled JIT versions
+
+Use `--track-versions` to check whether samples of the same owned method
+fall in different native code bodies over time. This mode requires the
+[supervisor and key setup](#verify-a-signed-managed-collector-launch).
+Use the same trusted build, paths and public key pin. Choose this mode
+or `--verify-code` for a capture. Keep the returned file hashes, fresh
+challenge and approved pins separately.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$policy = @('--collector-sha256', $approved, '--supervisor-key-sha256', $keyPin, '--challenge', $challenge)
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = & $supervisorPython -B tools/managed-samples.py capture --track-versions --collector $exe `
+    --output $out --signing-key $keyFile @policy
+$exit = $LASTEXITCODE
+$run = $line | ConvertFrom-Json
+if ($run.supervisor_signature_verified -ne $true -or $exit -notin 0,1) { throw 'No verified receipt' }
+$trace = Join-Path $out 'capture.nettrace'
+$archive = Join-Path $out 'versions.knmanaged'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = & $supervisorPython -B tools/managed-samples.py replay @policy `
+    --trace $trace --sha256 $run.nettrace_sha256 --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256 `
+    --versions $archive --versions-sha256 $run.version_archive_sha256
+if ($LASTEXITCODE -ne $exit -or $line -cne $again) { throw 'Version replay disagrees' }
+$run | Select-Object status, version_status, version_witness, sample_relations
+```
+
+The child repeatedly calls `ComputeVersion` under its inherited runtime
+settings. [Tiered compilation](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation#tiered-compilation)
+can produce more than one native body. The number and timing vary.
+Inspect `jit_versions` and the five `version_rounds` for load records,
+read hashes, memory regions, gaps and the four work intervals.
+The private archive preserves all five original JIT sessions.
+The signed receipt contains code bytes. Keep all three files and the
+JSON result private.
+
+For a match, use the two sample ordinals in `version_witness` to look up
+rows in `samples`. The first precedes both recorded load times of the
+second body. The second follows both. Each row identifies the reported
+ReJIT ID, method offset and two reads enclosing its work interval.
+The ranges must be disjoint and the bytes must differ between bodies.
+A single body or too few qualifying samples gives `partial` and exit 1.
+Partial results can retain individual range matches without a witness.
+See [the comparison rules](ARCHITECTURE.md#sampled-jit-versions) and
+[the controls and limits](VALIDATION.md#managed-jit-version-comparisons).
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

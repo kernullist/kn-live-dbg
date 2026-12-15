@@ -8,17 +8,25 @@ using System.Text.Json;
 using Microsoft.Diagnostics.NETCore.Client;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
+using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 
 namespace KnLiveDbg.ManagedSamples;
 
-static class Program
+static partial class Program
 {
     const string Profiler = "Microsoft-DotNETCore-SampleProfiler";
     const string Markers = "KnLiveDbg-ManagedSample";
     const int MaxTrace = 4 << 20;
     static string phase = "startup";
-    static int Token => typeof(Target).GetMethod(nameof(Target.ComputeSample),
+    static int Token(string method) => typeof(Target).GetMethod(method,
         BindingFlags.NonPublic | BindingFlags.Static)!.MetadataToken;
+
+    sealed record JitLoad(long tick, int tid, long method_id, long module_id, int token,
+        ulong start_address, int size, long rejit_id, int instance);
+
+    static JitLoad Load(MethodLoadUnloadVerboseTraceData m) =>
+        new(Tick(m), m.ThreadID, m.MethodID, m.ModuleID, m.MethodToken, m.MethodStartAddress,
+            checked((int)m.MethodSize), m.ReJITID, m.ClrInstanceID);
 
     // Marker windows and process observations share the Windows QPC domain.
     // A relative millisecond conversion would lose the original coordinates.
@@ -26,7 +34,7 @@ static class Program
     internal static long Tick(TraceEvent e) => e.TimeStampQPC;
 #pragma warning restore CS0618
 
-    static object Decode(byte[] bytes, int pid, string? expectedWindow, string? supervisor)
+    static object Decode(byte[] bytes, int pid, string? expectedWindow, string? supervisor, string method)
     {
         using var input = new MemoryStream(bytes, false);
         using var source = new EventPipeEventSource(input);
@@ -34,19 +42,18 @@ static class Program
         var samples = new List<(long tick, int tid, int kind)>();
         var methods = new List<object>();
         int records = 0;
-        int token = Token;
+        int token = Token(method);
         bool seenWindow = false;
         bool seenSupervisor = false;
         int checkpoints = 0;
+        int expectedCheckpoints = method == nameof(Target.ComputeVersion) ? 6 : 4;
         source.Dynamic.All += _ => { }; // Register metadata for EventSource and the sampling provider.
         source.Clr.MethodLoadVerbose += m =>
         {
-            if (m.MethodNamespace == typeof(Target).FullName && m.MethodName == nameof(Target.ComputeSample))
+            if (m.MethodNamespace == typeof(Target).FullName && m.MethodName == method)
             {
                 if (m.MethodToken != token) throw new InvalidDataException();
-                methods.Add(new { tick = Tick(m), tid = m.ThreadID, method_id = m.MethodID, module_id = m.ModuleID,
-                    token, start_address = m.MethodStartAddress, size = m.MethodSize, rejit_id = m.ReJITID,
-                    instance = m.ClrInstanceID });
+                methods.Add(Load(m));
             }
         };
         source.AllEvents += e =>
@@ -69,7 +76,7 @@ static class Program
                 }
                 if ((int)e.ID == 3)
                 {
-                    if (expectedWindow == null || ++checkpoints > 4 || e.EventName != "Checkpoint" ||
+                    if (expectedWindow == null || ++checkpoints > expectedCheckpoints || e.EventName != "Checkpoint" ||
                         e.EventDataLength != 24 || (long)e.PayloadValue(0) != checkpoints)
                         throw new InvalidDataException();
                     return;
@@ -87,7 +94,7 @@ static class Program
             }
         };
         if (!source.Process() || source.PointerSize != 8 || seenWindow != (expectedWindow != null) ||
-            checkpoints != (seenWindow ? 4 : 0) || seenSupervisor != (supervisor != null))
+            checkpoints != (seenWindow ? expectedCheckpoints : 0) || seenSupervisor != (supervisor != null))
             throw new InvalidDataException();
         string stackDigest = ReadStacks(bytes, pid, samples);
         return new { records, events_lost = source.EventsLost, markers = stamps, methods,
@@ -185,8 +192,62 @@ static class Program
         return reply[32..];
     }
 
-    static int Capture(bool verifyCode, bool supervised = false)
+    static (long, long[], long, object?, byte[]?) TrackSingle(DiagnosticsClient client, EventPipeProvider provider,
+        Process child, Microsoft.Win32.SafeHandles.SafeWaitHandle thread,
+        (long Process, long Thread, long ThreadExit, long ProcessExit) before,
+        long tid, long challenge, string? supervisor, bool verifyCode, CancellationToken startup)
     {
+        long release, finished;
+        long[] limits;
+        object? codeWindow = null;
+        byte[]? jitTrace = null;
+        CodeWindow? window = null;
+        if (verifyCode)
+        {
+            phase = "jit_prepare";
+            using var prepare = client.StartEventPipeSessionAsync(provider, false, 8, startup)
+                                      .GetAwaiter().GetResult();
+            var calibration = Collect(prepare.EventStream);
+            child.StandardInput.WriteLine("prepare");
+            var ready = ReadReply(child, 3);
+            prepare.Stop();
+            jitTrace = calibration.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            phase = "jit_method";
+            window = new CodeWindow(child, checked((int)tid), jitTrace, ready, Token(nameof(Target.ComputeSample)));
+            phase = "code_begin";
+            window.Observe();
+        }
+        phase = "recording";
+        if (Native.Times(child, thread, false) != before) throw new IOException();
+        release = Stopwatch.GetTimestamp();
+        if (supervisor == null) child.StandardInput.WriteLine(challenge);
+        else child.StandardInput.WriteLine($"{challenge} {supervisor}");
+        if (window != null)
+        {
+            phase = "code_checkpoint";
+            for (int part = 1; part <= 2; part++)
+            {
+                if (ReadReply(child, 1)[0] != part || Native.Times(child, thread, false) != before)
+                    throw new InvalidDataException();
+                window.Observe();
+                child.StandardInput.WriteLine($"continue {part}");
+            }
+        }
+        limits = ReadReply(child, 4);
+        finished = Stopwatch.GetTimestamp();
+        if (window != null)
+        {
+            phase = "code_end";
+            if (Native.Times(child, thread, false) != before) throw new IOException();
+            window.Observe();
+            codeWindow = window.Report(challenge, tid, before.Process, before.Thread);
+        }
+        return (release, limits, finished, codeWindow, jitTrace);
+    }
+
+    static int Capture(bool verifyCode, bool supervised = false, bool versions = false)
+    {
+        string method = versions ? nameof(Target.ComputeVersion) : nameof(Target.ComputeSample);
         phase = "target_launch";
         long challenge = BitConverter.ToInt64(RandomNumberGenerator.GetBytes(8)) & long.MaxValue;
         if (challenge == 0) throw new InvalidOperationException();
@@ -228,46 +289,13 @@ static class Program
             string? commitment = null;
             try
             {
-                CodeWindow? window = null;
-                if (verifyCode)
+                (release, limits, finished, codeWindow, jitTrace) = versions
+                    ? TrackVersions(client, providers[1], child, thread, before, hello[1], challenge, supervisor!)
+                    : TrackSingle(client, providers[1], child, thread, before, hello[1], challenge, supervisor,
+                                  verifyCode, startup.Token);
+                if (codeWindow != null)
                 {
-                    phase = "jit_prepare";
-                    using var prepare = client.StartEventPipeSessionAsync(providers[1], false, 8, startup.Token)
-                                              .GetAwaiter().GetResult();
-                    var calibration = Collect(prepare.EventStream);
-                    child.StandardInput.WriteLine("prepare");
-                    var ready = ReadReply(child, 3);
-                    prepare.Stop();
-                    jitTrace = calibration.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
-                    phase = "jit_method";
-                    window = new CodeWindow(child, checked((int)hello[1]), jitTrace, ready, Token);
-                    phase = "code_begin";
-                    window.Observe();
-                }
-                phase = "recording";
-                if (Native.Times(child, thread, false) != before) throw new IOException();
-                release = Stopwatch.GetTimestamp();
-                if (supervisor == null) child.StandardInput.WriteLine(challenge);
-                else child.StandardInput.WriteLine($"{challenge} {supervisor}");
-                if (window != null)
-                {
-                    phase = "code_checkpoint";
-                    for (int part = 1; part <= 2; part++)
-                    {
-                        if (ReadReply(child, 1)[0] != part || Native.Times(child, thread, false) != before)
-                            throw new InvalidDataException();
-                        window.Observe();
-                        child.StandardInput.WriteLine($"continue {part}");
-                    }
-                }
-                limits = ReadReply(child, 4);
-                finished = Stopwatch.GetTimestamp();
-                if (window != null)
-                {
-                    phase = "code_end";
-                    if (Native.Times(child, thread, false) != before) throw new IOException();
-                    window.Observe();
-                    codeWindow = window.Report(challenge, hello[1], before.Process, before.Thread);
+                    phase = "code_commitment";
                     commitment = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(codeWindow)));
                     child.StandardInput.WriteLine(commitment);
                     if (ReadReply(child, 1)[0] != 1) throw new InvalidDataException();
@@ -289,9 +317,10 @@ static class Program
             long ended = Stopwatch.GetTimestamp();
 
             phase = "traceevent";
-            var decoded = Decode(bytes, child.Id, commitment, supervisor);
+            var decoded = Decode(bytes, child.Id, commitment, supervisor, method);
             var controller = JsonSerializer.SerializeToUtf8Bytes(new {
-                schema = verifyCode ? "kn.managed_controller.v2" : "kn.managed_controller.v1",
+                schema = versions ? "kn.managed_controller.v3" :
+                    verifyCode ? "kn.managed_controller.v2" : "kn.managed_controller.v1",
                 collector_pid = Environment.ProcessId, target_pid = child.Id,
                 target_tid = hello[1], process_created = before.Process, thread_created = before.Thread,
                 thread_exited = after.ThreadExit, process_exited = after.ProcessExit,
@@ -302,7 +331,7 @@ static class Program
             }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
             phase = "transfer";
             using var output = new BinaryWriter(Console.OpenStandardOutput());
-            output.Write(verifyCode ? "KNE2"u8 : "KNE1"u8);
+            output.Write(versions ? "KNE3"u8 : verifyCode ? "KNE2"u8 : "KNE1"u8);
             output.Write(bytes.Length);
             output.Write(bytes);
             if (jitTrace != null)
@@ -338,6 +367,7 @@ static class Program
         {
             return args[0] switch { "--collect" => Capture(false), "--collect-code" => Capture(true),
                 "--collect-supervised" => Capture(false, true), "--collect-code-supervised" => Capture(true, true),
+                "--collect-versions-supervised" => Capture(false, true, true),
                 "--workload" => Target.Execute(), _ => 2 };
         }
         catch (Exception)

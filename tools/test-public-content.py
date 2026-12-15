@@ -2570,11 +2570,16 @@ class PublicContentTests(unittest.TestCase):
         for name in ("run.NETTRACE", "tmp.Etlx", "controller.knmanaged", "run.knmanaged.pending-1"):
             self.assertEqual("private-container-or-capture", AUDIT.path_rule(name))
         for blob in (b"Nettrace", b"Nettrace\x14\0\0\0!FastSerialization.1", b"\x14\0\0\0!FastSerialization.1",
-                     b"KNE1\x80\0\0\0Nettrace", b"KNE2\x80\0\0\0Nettrace", b"KMS1" + bytes(40)):
+                     b"KNE1\x80\0\0\0Nettrace", b"KNE2\x80\0\0\0Nettrace", b"KMS1" + bytes(40),
+                     b"KNE3\x80\0\0\0Nettrace", b"KJV1", b"KJV1\x80\0\0\0Nettrace"):
             self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.bin", blob)})
         for row in (dict(schema="kn.managed_controller.v1"), dict(schema="kn.managed_sample_run.v1"),
                     dict(schema="kn.managed_controller.v2"), dict(schema="kn.managed_sample_run.v2"),
                     dict(schema="kn.managed_sample_run.v3"), dict(schema="kn.managed_sample_replay.v3"),
+                    dict(schema="kn.managed_sample_run.v4"), dict(schema="kn.managed_sample_replay.v4"),
+                    dict(schema="kn.managed_controller.v3"), dict(schema="kn.managed_version_run.v1"),
+                    dict(version_archive_sha256="e" * 64), dict(jit_versions=[]), dict(version_rejit_id=1),
+                    dict(version_rounds=[]), dict(version_witness={}),
                     dict(supervisor_target={}), dict(supervisor_marker_qpc=10), dict(supervisor_challenge="c" * 64),
                     dict(collector_launch_verified=True), dict(target_lifetime_verified=True),
                     dict(schema="kn.managed_sample_replay.v2"), dict(jit_code_hex="ab" * 8),

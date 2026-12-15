@@ -121,7 +121,7 @@ def register(table, payload):
     table[key] = provider, event, version
 
 
-def load_method(payload, version, tick, tid):
+def load_method(payload, version, tick, tid, expected):
     data = Cursor(payload)
     method, module, base, length, token, flags = data.values("QQQIII")
     names = data.wide(), data.wide(), data.wide()
@@ -129,12 +129,14 @@ def load_method(payload, version, tick, tid):
     rejit = data.values("Q")[0] if version == 2 else 0
     check(not data.remaining() and method and module and 0 < base < base + length < 1 << 63, "method range")
     # Retain no names of unrelated runtime methods.
-    return names == METHOD, flags, dict(tick=tick, tid=tid, method_id=method, module_id=module, token=token,
+    return names == expected, flags, dict(tick=tick, tid=tid, method_id=method, module_id=module, token=token,
                                         start_address=base, size=length, rejit_id=rejit, instance=instance)
 
 
 class Recording:
-    def __init__(self):
+    def __init__(self, method=METHOD, max_checkpoints=4):
+        self.method = method
+        self.max_checkpoints = max_checkpoints
         self.metadata = {}
         self.frames = {}
         self.sequences = {}
@@ -197,12 +199,13 @@ class Recording:
         elif provider == MARKERS:
             active = self.checkpoints if event == 3 else self.stamps
             check(tid == emitter and len(payload) == 24 and
-                  (len(active) < 4 and len(self.stamps) == 1 if event == 3 else len(active) < 2), "invalid marker")
+                  (len(active) < self.max_checkpoints and len(self.stamps) == 1 if event == 3 else len(active) < 2),
+                  "invalid marker")
             slot, nonce, issued = struct.unpack("<qqq", payload)
             active.append((slot, nonce, issued, tick, tid))
         elif provider == RUNTIME:
             if event == 143:
-                self.methods.append(load_method(payload, version, tick, tid))
+                self.methods.append(load_method(payload, version, tick, tid, self.method))
             elif event in (141, 142, 144):
                 self.other_transition = True
         # ProcessorNumber describes the physical recorder, never the sampled thread.
@@ -244,12 +247,14 @@ def positive(value, maximum=(1 << 63) - 1):
     return value
 
 
-def verify_controller(control, recorded, has_code):
+def verify_controller(control, recorded, has_code, *, versions=False):
     fields(control, "schema collector_pid target_pid target_tid process_created thread_created thread_exited process_exited "
            "challenge qpc_frequency launch_qpc session_start_qpc release_qpc marker_limits finished_qpc stopped_qpc "
            "exit_observed_qpc runtime traceevent nettrace_sha256" + (" code_window" if has_code else ""), "managed controller")
-    check(control["schema"] == ("kn.managed_controller.v2" if has_code else "kn.managed_controller.v1") and
-          (recorded.window is not None) == has_code and len(recorded.checkpoints) == (4 if has_code else 0) and
+    schema = "kn.managed_controller.v3" if versions else "kn.managed_controller.v2" if has_code else "kn.managed_controller.v1"
+    check(control["schema"] == schema and
+          (recorded.window is not None) == has_code and
+          len(recorded.checkpoints) == (6 if versions else 4 if has_code else 0) and
           isinstance(control["runtime"], str) and
           control["runtime"].startswith("10.0.") and control["runtime"][5:].isascii() and
           control["runtime"][5:].isdigit() and len(control["runtime"]) < 14, "runtime contract")
@@ -278,6 +283,8 @@ def verify_controller(control, recorded, has_code):
           all(type(n) is int for n in typed["markers"]) and uint(typed["sample_count"]) == len(keys) and
           typed["sample_stacks_sha256"] == sha(b"".join(struct.pack("<qiiQ", *key) for key in keys)),
           "sample or marker decoder disagreement")
+    if versions:
+        return typed["methods"], uint(typed["events_lost"], 0x7fffffff)
     methods = [method for match, flags, method in recorded.methods if match]
     check(len(methods) == 1 and typed["methods"] == methods and
           all(type(n) is int for n in typed["methods"][0].values()), "ambiguous or unmatched JIT method")
@@ -293,6 +300,37 @@ def verify_controller(control, recorded, has_code):
         if other["method_id"] == method["method_id"] or (addr < base + length and base < addr + other["size"]):
             recorded.other_transition = True
     return method, uint(typed["events_lost"], 0x7fffffff)
+
+
+def verify_read(read, base, size):
+    fields(read, "begin_qpc end_qpc allocation initial_protect region region_size state protect type "
+           "jit_code_hex jit_code_sha256", "code read")
+    mapping = tuple(positive(read[k]) for k in
+                    ("allocation", "initial_protect", "region", "region_size", "state", "protect", "type"))
+    allocation, initial, page, span, state, protect, kind = mapping
+    check(65536 <= allocation <= page <= base < base + size <= page + span <= 1 << 47 and
+          allocation % 65536 == page % 4096 == span % 4096 == 0 and initial <= 0xffffffff and
+          state == 0x1000 and protect in (0x20, 0x40, 0x80) and kind in (0x20000, 0x40000),
+          "unbound mapping")
+    text = read["jit_code_hex"]
+    check(type(text) is str and len(text) == 2 * size, "wrong code length")
+    code = bytes.fromhex(text)
+    check(code.hex() == text and sha(code) == read["jit_code_sha256"], "code digest mismatch")
+    return mapping, code
+
+
+def verify_supervision(control, data, challenge):
+    limits = control["marker_limits"]
+    supervision = {}
+    if challenge is None:
+        check(data.supervisor is None, "signed receipt required")
+    else:
+        check(data.supervisor is not None, "missing supervisor marker")
+        nonce, tick, tid = data.supervisor
+        check(nonce == challenge and tid == control["target_tid"] and
+              control["release_qpc"] <= tick <= limits[0], "wrong supervisor marker")
+        supervision["supervisor_marker_qpc"] = tick
+    return supervision
 
 
 def verify_code(control, data, method, lost, jit_trace):
@@ -326,19 +364,7 @@ def verify_code(control, data, method, lost, jit_trace):
     check(type(reads) is list and len(reads) == 4, "expected four reads")
     mappings, codes = set(), set()
     for read in reads:
-        fields(read, "begin_qpc end_qpc allocation initial_protect region region_size state protect type "
-               "jit_code_hex jit_code_sha256", "code read")
-        mapping = tuple(positive(read[k]) for k in
-                        ("allocation", "initial_protect", "region", "region_size", "state", "protect", "type"))
-        allocation, initial, page, span, state, protect, kind = mapping
-        check(65536 <= allocation <= page <= base < base + size <= page + span <= 1 << 47 and
-              allocation % 65536 == page % 4096 == span % 4096 == 0 and initial <= 0xffffffff and
-              state == 0x1000 and protect in (0x20, 0x40, 0x80) and kind in (0x20000, 0x40000),
-              "unbound mapping")
-        text = read["jit_code_hex"]
-        check(type(text) is str and len(text) == 2 * size, "wrong code length")
-        code = bytes.fromhex(text)
-        check(code.hex() == text and sha(code) == read["jit_code_sha256"], "code digest mismatch")
+        mapping, code = verify_read(read, base, size)
         mappings.add(mapping)
         codes.add(code)
 
@@ -389,15 +415,7 @@ def analyze(raw, control, jit_trace=None, challenge=None):
     method, lost = verify_controller(control, data, jit_trace is not None)
     window = verify_code(control, data, method, lost, jit_trace) if jit_trace is not None else {}
     limits = control["marker_limits"]
-    supervision = {}
-    if challenge is None:
-        check(data.supervisor is None, "signed receipt required")
-    else:
-        check(data.supervisor is not None, "missing supervisor marker")
-        nonce, tick, tid = data.supervisor
-        check(nonce == challenge and tid == control["target_tid"] and
-              control["release_qpc"] <= tick <= limits[0], "wrong supervisor marker")
-        supervision["supervisor_marker_qpc"] = tick
+    supervision = verify_supervision(control, data, challenge)
     rows = []
     for sample in data.samples:
         pc = sample["leaf_pc"]

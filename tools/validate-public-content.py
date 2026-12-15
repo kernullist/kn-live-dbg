@@ -1426,6 +1426,8 @@ RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archi
                     "kn.managed_controller.v1", "kn.managed_sample_run.v1", "kn.managed_sample_replay.v1",
                     "kn.managed_controller.v2", "kn.managed_sample_run.v2", "kn.managed_sample_replay.v2",
                     "kn.managed_sample_run.v3", "kn.managed_sample_replay.v3",
+                    "kn.managed_controller.v3", "kn.managed_version_run.v1",
+                    "kn.managed_sample_run.v4", "kn.managed_sample_replay.v4",
                     "kn.etl_canary_replay.v3", "kn.etl_canary_replay.v4",
                     "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
@@ -1490,6 +1492,7 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"nettrace_end_qpc"', '"capture_sequence"', '"leaf_pc"', '"target_thread_created"',
                     '"jit_code_hex"', '"jit_code_sha256"', '"jit_trace_sha256"', '"code_read_pair"',
                     '"code_window_sha256"', '"code_window_status"',
+                    '"version_archive_sha256"', '"version_rejit_id"', '"jit_versions"', '"version_rounds"', '"version_witness"',
                     '"thread_owner_pid"', '"thread_wait_before"', '"process_create_filetime_at_exit"', '"process_wait_after"', '"thread_wait_after"',
                     '"context_capture_begin_qpc"', '"context_capture_end_qpc"', '"canary_code_before"', '"canary_code_after"',
                     '"context_read_begin_qpc"', '"context_read_end_qpc"', '"controller_code_before"', '"controller_code_after"',
@@ -1642,6 +1645,7 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("nettrace_end_qpc",), ("capture_sequence", "stack_id", "leaf_pc"), ("target_thread_created", "target_thread_exited"),
     ("jit_code_hex",), ("jit_code_sha256",), ("jit_trace_sha256",), ("code_read_pair",),
     ("code_window_sha256",), ("code_window_status",),
+    ("version_archive_sha256",), ("version_rejit_id",), ("jit_versions",), ("version_rounds",), ("version_witness",),
     ("thread_owner_pid", "thread_wait_before"), ("process_create_filetime_at_exit",), ("process_wait_after", "thread_wait_after"),
     ("context_capture_begin_qpc",), ("context_capture_end_qpc",), ("canary_code_before",), ("canary_code_after",),
     ("context_read_begin_qpc",), ("context_read_end_qpc",), ("controller_code_before", "controller_code_after"),
@@ -1856,8 +1860,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         add(bad_path)
     # A partially written or renamed acquisition still contains private executable and process evidence.
     if (data.startswith(PRIVATE_ARCHIVE_HEADERS) or data.startswith(b"\x14\0\0\0!FastSerialization.1") or
-            (data.startswith((b"KNE1", b"KNE2")) and data[8:16] == b"Nettrace") or
-            data.startswith(b"KMS1")):
+            (data.startswith((b"KNE1", b"KNE2", b"KNE3")) and data[8:16] == b"Nettrace") or
+            data.startswith((b"KMS1", b"KJV1"))):
         add("private-evidence-bundle")
         return findings
     if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0", b"KNEVSUB1")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):

@@ -3071,6 +3071,51 @@ or the integrity of the host. `collector_authenticated`, `runtime_attested`
 and `execution_observed` stay false. The verified level stays
 `unqualified` even with matching samples.
 
+#### Sampled JIT versions
+
+In [version mode](TRACE_IMPORT.md#compare-sampled-jit-versions), one
+continuous EventPipe session records the owned thread and all JIT loads.
+The [collector](../tools/ManagedSamples/VersionWindow.cs) opens a separate
+JIT session before preparation and before each of four work intervals.
+It stops and drains each session while the child waits for a reply.
+Only these live sessions supply addresses. The collector reads up to
+eight bodies of `ComputeVersion`, each at most 1,024 bytes, through the
+original child handle. Each stop includes all previously seen bodies.
+The regular sample and single-body modes still use `ComputeSample`.
+
+The version archive starts with `KJV1`. Each of the five NetTrace streams
+has a little-endian 32-bit byte length and a 4 MiB limit. The reader
+requires all five and an exact end of file. The target commits to the
+observation record in the main stream. This includes each session hash,
+its load records, counts, all reads and the owner identifiers. The v4
+supervisor envelope uses the v3 field layout with the domain
+`kn.managed_supervision.v2`, a zero byte and the encoded body. Its inner
+run uses `kn.managed_version_run.v1` with a v3 controller. The signed
+mode, main stream and version archive must all agree before publication
+of the receipt and again during replay.
+
+The [second reader](../tools/managed_sample_versions.py) reconciles both
+sets of TraceEvent declarations with the raw records. It checks target
+identity, method, module, runtime instance, token, ReJIT ID, flags and
+address range across sessions. Worker threads may report loads in a
+different order. Each pair of timestamps must fall in the same session
+window. The preparation records must also fall within the preparation
+call. A new load does not retire a previous body.
+
+Only a leaf on the target thread strictly inside a work interval can
+receive a method offset. Its body must already have a read at the start
+and an identical read at the end. A change confined to the queried
+region size suppresses that pair and is reported separately. A change
+to other mapping fields or bytes, overlapping ranges, unresolved loads
+or reported loss suppresses all associations. Contradictions between
+decoders or a missing required input prevent verification.
+
+The two sample ordinals in a successful comparison refer to different
+byte sequences at disjoint ranges. Both load timestamps for the second
+body must fall strictly between those samples. This records a change in
+sampled ranges. It cannot exclude transient changes, identify the exact
+switch instant, prove a same-address remap or establish CPU execution.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

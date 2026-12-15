@@ -8309,7 +8309,7 @@ with an approved .NET 10 build and a private local directory.
 - `replay` takes `--trace`, `--sha256`, `--receipt` and
   `--receipt-sha256` from that run. Keep the pins separately.
 
-Only a reported JIT range match returns zero. Partial results and
+Only a match for the selected comparison returns zero. Partial results and
 unavailable runs return one. Usage and output errors return two.
 Keep both streams off regular files. The result describes thread samples
 and does not qualify CPU execution.
@@ -8328,6 +8328,15 @@ with or without the code comparison. Signed v3 replay still requires
 the original files and pins for the selected mode. Check
 `supervisor_signature_verified`, `collector_launch_verified` and
 `target_lifetime_verified` separately from the sample status.
+
+For [sampled JIT versions](TRACE_IMPORT.md#compare-sampled-jit-versions)
+use `--track-versions` with the signing key and all three policy arguments.
+The v4 replay requires `--versions` and `--versions-sha256` for the
+private archive plus the four ordinary replay arguments and the policy.
+The v2 JIT input options are incompatible with this mode. Check
+`version_status` and `version_witness`. A zero exit requires samples
+in two distinct code bodies with both load times between those samples.
+The comparison covers the launched workload only.
 
 ### Query a saved ETL profile page
 
