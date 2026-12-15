@@ -222,6 +222,13 @@ both intervals. In the SDK trace, two different file writes each enclosed
 the same disk write. A time match leaves request identity and the cause
 of a wake unresolved. [Measured pairs](VALIDATION.md#file-and-disk-request-lifetimes)
 
+The [activity wait query](COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)
+checks those lifetimes against switch-out, ReadyThread and switch-in.
+In four marked windows all six disk reads finished during Waiting and
+the enclosing file reads finished after redispatch. The report counts
+overlapping waiting time once and retains gaps in each pair's evidence.
+[Original records and durations](VALIDATION.md#file-and-disk-completions-around-a-wait)
+
 For all six reads, the target's ReadyThread now has a recorded storage DPC
 stack between disk completion and redispatch. Original loader records and
 independently matched public symbols identify the NTFS completion routine

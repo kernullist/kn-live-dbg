@@ -280,6 +280,21 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", partial)})
         self.assertFalse(AUDIT.inspect("guide.md", b"The name_utf16le field preserves the recorded spelling."))
 
+    def test_private_request_wait_comparisons(self):
+        rows = (dict(schema="kn.etl_activity_waits.v7"), dict(schema="kn.etl_activity_waits_receipt.v7"),
+                dict(file_disk_lifetimes={}), dict(file_disk_lifetimes_status="partial"), dict(request_wait_scope="sample"),
+                dict(request_wait_order="observed"), dict(request_wait_ticks={"observed":"55"}),
+                dict(disk_rows_without_wait_overlap=[3]), dict(disk_init_to_switch_out="7"), dict(switch_in_to_file_end="8"),
+                dict(request_wait_records=None), dict(file_start=1, disk_init=2, switch_out=3),
+                dict(disk_end=4, ready=5, switch_in=6, file_end=7))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(row=row, encoding=encoding):
+                    data = ("log\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", data)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"The request_wait_order field describes temporal ordering."))
+        self.assertFalse(AUDIT.inspect("ordinary.json", b'{"disk_init":3,"disk_end":5}'))
+
     def test_archived_windows_signature_assessment(self):
         for field in (dict(schema="kn.timeline_windows_signature.v1"), dict(signature_verified_stream_edge=None),
                       dict(signature_scope="authenticode_pe_image"), dict(trust_evaluated_at="replay")):

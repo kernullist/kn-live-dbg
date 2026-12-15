@@ -252,7 +252,7 @@ class DiskTimeline:
             lo = end
         self.cursor = hi
 
-    def account(self, window, waits):
+    def account(self, window, waits, *, episodes=None):
         off = iter(waits)
         for interval in window["intervals"]:
             lo, hi = tick(interval["overlap_start_raw"]), tick(interval["overlap_end_raw"])
@@ -273,7 +273,13 @@ class DiskTimeline:
                         if a < request["complete_record"] < r["record_ordinal"] < b:
                             request["following_ready_in_wait"] = dict(switch_out_record=a, ready_record=r["record_ordinal"],
                                 switch_in_record=b, gap_ticks=str(ready_at-tick(request["stop_qpc"])))
+                previous = len(self.overlaps)
                 self.piece(lo, pivot, state, a, b, r["record_ordinal"])
+                # Only retain dispatch witnesses attached to an actual waiting
+                # overlap. MAX_INTERSECTIONS bounds these across all pages.
+                if episodes is not None and state == "waiting_before_ready" and len(self.overlaps) > previous:
+                    episodes[a] = dict(interval_ordinal=wait["interval_ordinal"], switch_out=interval["start"],
+                                       ready_event=r, switch_in=interval["end"])
                 self.piece(pivot, hi, "ready_to_dispatch", a, b, r["record_ordinal"])
             else:
                 self.piece(lo, hi, "other_off_cpu", a, b, None)

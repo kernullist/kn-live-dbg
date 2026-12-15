@@ -24,13 +24,15 @@ def before(a, b):
     return a["record_ordinal"] < b["record_ordinal"] and tick(a["raw_timestamp"]) < tick(b["raw_timestamp"])
 
 
-def coverage(page, common):
+def coverage(page, common, *, file_disk=False):
     fields(page, "schema source_status source_sha256 expected_source_sha256 source_bytes win32_status requested_file_start "
            "file_provider_guid lifetime_passes lifetime_status selection_status file_start boundary_status matching_boundaries "
            "unplaced_boundaries unplaced_packet_records opaque_file_records boundary_records create_record cleanup_record "
-           "close_record cleanup_position open_completion io_completion open_path_status open_path_utf16le path_at_io wait_cause",
+           "close_record cleanup_position open_completion io_completion open_path_status open_path_utf16le path_at_io wait_cause" +
+           (" file_disk_lifetime" if file_disk else ""),
            "file lifetime")
-    check(page["schema"] == "kn.etl_file_lifetime.v1" and
+    schema = "kn.etl_file_disk_lifetime.v1" if file_disk else "kn.etl_file_lifetime.v1"
+    check(page["schema"] == schema and
           page["file_provider_guid"] == "90cbdc39-4a3e-11d1-84f4-0000f80464e3" and
           page["expected_source_sha256"] == page["source_sha256"] == common["source_sha256"] and
           uint(page["source_bytes"]) == common["source_bytes"] and page["path_at_io"] is page["wait_cause"] is None,
@@ -55,7 +57,7 @@ def coverage(page, common):
     return expected
 
 
-def validate_row(row, start, opcodes, count):
+def envelope(row, start, opcodes, count):
     fields(row, "record_ordinal raw_timestamp opcode version logger_id pointer_bytes payload_bytes payload_sha256 "
            "issuing_tid file_offset requested_bytes ntstatus transferred_bytes", "lifetime record")
     op = uint(row["opcode"])
@@ -64,6 +66,11 @@ def validate_row(row, start, opcodes, count):
           uint(row["payload_bytes"], 65535) > 0, "incompatible file lifetime record")
     tick(row["raw_timestamp"])
     digest(row["payload_sha256"])
+    return op
+
+
+def validate_row(row, start, opcodes, count):
+    op = envelope(row, start, opcodes, count)
     if op == 76:
         check(row["issuing_tid"] is None, "issuer on operation end")
     else:
@@ -168,9 +175,9 @@ def outcome(state, unplaced, open_end, start, end, cleanup, close):
     return "bracketed"
 
 
-def validate(query, common, start, end, operation_ordinals):
+def validate(query, common, start, end, operation_ordinals, *, file_disk=False):
     page = query["page"]
-    header = coverage(page, common)
+    header = coverage(page, common, file_disk=file_disk)
     count = common["records_seen"]
     source = page["file_start"]
     validate_row(source, start, (67, 68, 73), count)
@@ -201,6 +208,7 @@ def validate(query, common, start, end, operation_ordinals):
               "open completion overlaps another record")
     position = cleanup_position(cleanup, opened, close, start, io_end, unplaced)
     expected = outcome(state, unplaced, open_end, start, io_end, cleanup, close)
+    qualified = page["file_disk_lifetime"]["relation_status"] == "temporal_candidate" if file_disk else expected == "bracketed"
     check(page["lifetime_status"] == expected and page["cleanup_position"] == position and
-          query["reader"]["exit_code"] == int(expected != "bracketed"), "inconsistent lifetime qualification")
+          uint(query["reader"]["exit_code"]) == int(not qualified), "inconsistent lifetime qualification")
     return header

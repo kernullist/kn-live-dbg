@@ -194,6 +194,7 @@ ACTIVITY_WAITS_SCHEMAS = ("kn.etl_activity_waits.v1", "kn.etl_activity_waits_rec
                           "kn.etl_activity_waits_receipt.v2", "kn.etl_activity_waits.v3", "kn.etl_activity_waits_receipt.v3",
                           "kn.etl_activity_waits.v4", "kn.etl_activity_waits_receipt.v4", "kn.etl_activity_waits.v5", "kn.etl_activity_waits_receipt.v5",
                           "kn.etl_activity_waits.v6", "kn.etl_activity_waits_receipt.v6",
+                          "kn.etl_activity_waits.v7", "kn.etl_activity_waits_receipt.v7",
                           *FILE_OPERATION_SCHEMAS,
                           DISK_REQUEST_SCHEMA, "kn.traceprocessor_interrupt_window.v1", "kn.traceprocessor_ready_contexts.v1", "kn.etl_switches.v6",
                           "kn.etl_ready_stack.v1", "kn.traceevent_ready_stack.v1", "kn.traceevent_ready_stack_records.v1",
@@ -1131,6 +1132,9 @@ DISK_IO_MARKERS = (DISK_IO_SCHEMA, DISK_REQUEST_SCHEMA, *FILE_OPERATION_SCHEMAS,
                    '"disk_scope"', '"native_pages"', '"packet_label"', '"begin_matches"', '"disk_table_row"', '"file_start_record"',
                    '"disk_rows_without_file_context"', '"matched_links"', '"file_operations_status"', '"file_record_reader_sha256"',
                    '"file_names_status"', '"key_label"', '"name_records_seen"', '"name_record"', '"file_name_scope"', '"name_page"',
+                   '"file_disk_lifetimes"', '"file_disk_lifetimes_status"', '"request_wait_scope"', '"request_wait_order"',
+                   '"disk_init"', '"disk_end"',
+                   '"request_wait_ticks"', '"request_wait_records"', '"disk_rows_without_wait_overlap"', '"disk_init_to_switch_out"', '"switch_in_to_file_end"',
                    '"name_key_index"', '"name_spelling_sha256"',
                    '"open_path_utf16le"', '"open_path_sha256"', '"lifetime_witness"', '"packet_status"', '"matching_boundaries"',
                    '"pattern_utf16le"', '"pattern_sha256"', '"completion_header_tid"', '"issuer_dispatch"',
@@ -1218,6 +1222,9 @@ DISK_IO_FIELDS = tuple(frozenset(fields) for fields in (
     ("disk_rows_without_file_context", "contexts"), ("file_start_record", "disk_completion_record"),
     ("operation_ends", "matched_links"), ("file_operations_status", "report_sha256"),
     ("file_names_status",), ("key_label", "record_ordinal"), ("key_label", "name_status"),
+    ("file_disk_lifetimes",), ("file_disk_lifetimes_status",), ("request_wait_scope",), ("request_wait_order",),
+    ("request_wait_ticks",), ("request_wait_records",), ("disk_rows_without_wait_overlap",), ("disk_init_to_switch_out",), ("switch_in_to_file_end",),
+    ("file_start", "disk_init", "switch_out"), ("disk_end", "ready", "switch_in", "file_end"),
     ("name_records_seen", "unresolved_keys"), ("name_record", "matches_file_key"), ("file_name_scope", "path_at_io"),
     ("name_page", "key_relation"),
     ("name_key_index", "operand_index"), ("name_spelling_sha256",),
@@ -1896,7 +1903,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
         # Reports can be logged with a preamble, reordered by a JSON exporter or cut during a write.
         if ((not binary or view is not data) and ("kn.io_lifetime" in text or "kn.io_thread_wait" in text or "kn.pending_io_trace" in text or any(tag in text for tag in CRASH_SCHEMAS) or "kn.etl_profile" in text or "kn.etl_switches" in text or any(tag in text for tag in TRACE_QUERY_SCHEMAS)) and
                 not any(f["rule"] == "private-evidence-bundle" for f in findings)):
-            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[123456789]|callers\.v[123]|launch\.v1|graph(?:_check)?\.v[123])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[12345]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
+            marker = re.search(r'(?m)^[ \t]*\{\s*"schema"\s*:\s*"kn\.(?:io_lifetime(?:_assessment|_timing|_port(?:_assessment)?|_wait_all(?:_assessment|_timing)?)?\.v1|io_thread_wait(?:(?:s|_capture)(?:_receipt)?|_witness|_all_(?:capture|study))\.v1|pending_io_(?:trace\.v[123456789]|callers\.v[123]|launch\.v1|graph(?:_check)?\.v[123])|crash_diagnosis\.v[123]|(?:whea|reboot)_event_comparison\.v1|v8_profile_query\.v1|etl_profile\.v[12345678]|etl_switches\.v[123]|etl_disk_io\.v1|etl_hard_faults\.v[123]|etl_activity_markers\.v1|etl_activity_comparison(?:_receipt)?\.v[12]|traceprocessor_activity_(?:rows|markers)\.v1|etl_activity_waits(?:_receipt)?\.v[1234567]|etl_(?:operation|fault_file)_records\.v1|traceprocessor_(?:interrupt_window|disk_requests|file_operations)\.v1|owned_etl_handoff\.v[1234]|etl_handoff_markers\.v1|etl_handoff_(?:plan|study)(?:_receipt)?\.v[1234]|etl_handoff_study(?:_receipt)?\.v[56]|etl_handoff_capture(?:_receipt)?\.v1|execution_trace_query\.v2|etl_page_replay\.v[12]|etl_capture_statement\.v1|etl_rotation_(?:set|inventory)\.v1)"\s*(?:[,}]|$)', text)
             if marker:
                 add("private-evidence-bundle", text.count("\n", 0, marker.start()) + 1)
             else:

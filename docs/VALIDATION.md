@@ -8395,6 +8395,49 @@ AddressSanitizer run required the Windows interception continuation setting
 for two host interceptor failures. Release produced the same 20 C4744
 linker warnings as the preceding build. [Replay checks](../tools/test-etl-ready-stack.py) · [Boundary cases](../tools/test-etl-ready-stack.cpp)
 
+## File and disk completions around a wait
+
+On 2026-12-15 the [activity query](COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)
+used the x64 reader `329ecc907bd5` and disk package `ff3cdf037238` on
+the public TaskbarLatency ETL `8a59fa63479e`. The [regression test](../tools/test-etl-request-waits.py)
+used the separate Windows TDH reader `546c03f51a9f` to reconstruct the
+issuing thread's lifetime, file and disk endpoints, switch intervals
+and ReadyThread records. All six reads agreed in ordinal and QPC order.
+
+The first column lists file start, disk init, switch-out, disk completion,
+ReadyThread, switch-in and file completion in that order. The next six
+columns give the elapsed QPC ticks between adjacent events at 10 MHz.
+
+| Original ETL records | File to disk init | Init to switch-out | Waiting to disk end | Disk end to Ready | Ready to switch-in | Switch-in to file end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 373168 → 373169 → 373170 → 373206 → 373207 → 373210 → 373213 | 89 | 178 | 5,457 | 20 | 100 | 118 |
+| 373244 → 373246 → 373251 → 373269 → 373271 → 373277 → 373280 | 59 | 152 | 3,295 | 17 | 99 | 66 |
+| 397441 → 397446 → 397455 → 398296 → 398298 → 398305 → 398307 | 127 | 337 | 36,457 | 32 | 106 | 97 |
+| 398318 → 398322 → 398326 → 398368 → 398369 → 398372 → 398374 | 88 | 233 | 2,055 | 17 | 87 | 78 |
+| 418377 → 418378 → 418379 → 418382 → 418383 → 418386 → 418388 | 181 | 323 | 39,345 | 43 | 167 | 134 |
+| 452060 → 452067 → 452079 → 452126 → 452127 → 452132 → 452134 | 330 | 840 | 38,509 | 90 | 383 | 393 |
+
+Waiting and disk activity overlapped for 8,752 ticks in 339732–374019,
+38,512 in 397312–398477, 39,345 in 418372–418976 and 38,509 in
+451991–452304. These totals count each fragment once. The observed file
+completions postdate redispatch. This trace leaves the identity of the
+signaled object and the cause of the wake open. No new driver or tracing
+session was started.
+
+Window 87258–87264 had zero disk requests. Window 726753–731848 lacked a
+qualified measurement and returned no summary. Replaying the first
+window with the older reader `fd0556901880` left all 8,752 ticks
+unresolved. Its matching report digest preserved exit 1. Separate controls
+covered overlapping requests, one request across two waits, reversed
+or tied clocks, missing pages, altered boundaries, page and link limits,
+two-interval pagination and output collisions. Three [write pairs and a flush](#file-and-disk-request-lifetimes)
+exercised repeated endpoints without claiming a marked wait.
+
+For the first window, v1 and v3 through v6 reports and receipts matched
+the bytes produced by the scripts at `ed2bfd8` with the same inputs.
+The [two-thread lifetime suite](../tools/test-scheduler-file-lifetimes.py)
+passed ten tests. [Counting rules and limits](TRACE_IMPORT.md#file-and-disk-completions-around-a-wait)
+
 ## File and disk request lifetimes
 
 On 2026-12-15 the x64 Release [comparison command](COMMAND_REFERENCE.md#compare-file-and-disk-request-lifetimes)

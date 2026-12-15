@@ -8871,6 +8871,40 @@ the reason for incomplete evidence or a replay mismatch. Exit 2 covers an
 invalid package pin, a package missing the native helper or an occupied
 output path. [Fields and limits](TRACE_IMPORT.md#file-operations-enclosing-disk-requests)
 
+### Place file and disk completions around a wait
+
+Use `--file-disk-lifetimes` with the activity `$query` and disk adapter
+`$disk` above. It includes `--file-operations`. The reader must support
+[`--disk-init`](#compare-file-and-disk-request-lifetimes). Add
+`--file-names` or `--fault-io` to compare the same records in those
+queries. Keep the report private. An open record can contain a path.
+
+```powershell
+$requestReport = Join-Path $PWD 'private-activity-requests.json'
+$receipt = python -B tools\measure-etl-activity-waits.py @query @disk --file-disk-lifetimes --output $requestReport | ConvertFrom-Json
+$requests = (Get-Content -Raw -LiteralPath $requestReport | ConvertFrom-Json).result.file_disk_lifetimes
+$requests.summary.request_wait_ticks
+$requests.summary.comparisons | ForEach-Object {
+    $_.request_wait_records
+    $_.segment_ticks
+}
+python -B tools\measure-etl-activity-waits.py @query @disk --file-disk-lifetimes --check-report $receipt.report_sha256
+```
+
+In the TaskbarLatency window from 339732 to 374019, two requests
+overlapped 8,752 ticks of Waiting before Ready. The seven records for
+each comparison show where the disk and file operations ended. The
+elapsed times alone cannot identify the request that woke the thread.
+
+The v7 receipt reports `file_disk_lifetimes_status`. A completed
+comparison gives `compared`, including when the records show a different
+order. A measured zero gives `no_disk_requests`. Exit 1 covers incomplete
+comparisons or a report hash mismatch. An older reader can still return
+the scheduler and disk evidence. Inspect `gaps` and the original reader
+exit codes in `native_queries`. Exit 2 covers invalid arguments, incorrect
+input pins and occupied output paths.
+[Counting rules](TRACE_IMPORT.md#file-and-disk-completions-around-a-wait) · [Measured intervals](VALIDATION.md#file-and-disk-completions-around-a-wait)
+
 ### Look up recorded file names
 
 Use the activity wait query's `$query` and `$disk` arguments with the

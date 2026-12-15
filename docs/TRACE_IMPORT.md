@@ -1490,6 +1490,46 @@ measured zero in the selected window. The file query leaves the original
 disk and scheduler results available when its own evidence is incomplete.
 [Command and replay](COMMAND_REFERENCE.md#compare-enclosing-file-operations) · [Measured coverage](VALIDATION.md#file-operations-enclosing-disk-requests-on-2026-11-23)
 
+### File and disk completions around a wait
+
+The [v7 activity query](COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)
+checks each enclosing file operation against the [native packet histories](#file-and-disk-request-lifetimes).
+It compares source digest, coverage on all three passes, issuer lifetime,
+four endpoints, transfer fields and the adjacent uses of the disk packet
+value. When the name comparison succeeds it also checks the FileKey
+comparison. An unobserved Create or Close stays visible in the native
+page. It does not erase an observed I/O completion.
+
+For each overlap between a disk request and Waiting before Ready, the
+reader tests this order in both original record numbers and QPC ticks.
+
+1. The file operation and then the disk request start before switch-out.
+2. The disk request completes after switch-out and before ReadyThread.
+3. The thread returns to a CPU before the file operation ends.
+
+`request_wait_records` identifies all seven events. A strict match gives
+`observed` and six durations in `segment_ticks`. A different strict order
+gives `other_order`. Ties, conflicting clocks or missing lifetime evidence
+leave the order `unresolved`. A full match cannot prove IRP identity,
+the waited object, the cause of a wake or time attributable to a device.
+
+`waiting_fragments` points into the disk overlaps and the list of
+comparisons using zero-based indices. `interval_ordinal` is one-based
+across all schedule pages. A comparison can cover several fragments.
+Count each fragment once in `request_wait_ticks`. A single matching pair
+places the fragment in `observed`. Otherwise an unresolved or missing
+pair takes precedence over `other_order`. The three totals add up to
+`disk_requests.summary.waiting_before_ready_ticks` within the activity.
+The six durations describe whole intervals, which can extend beyond the
+markers or overlap other comparisons. Do not sum them across pairs.
+
+The query allows 128 file and disk pairs, 16 MiB of native lifetime
+output and 8,192 pair references across waiting fragments. A limit or
+contradiction leaves the new summary unavailable. A missing native
+answer keeps that pair unresolved and permits the remaining pairs to
+be checked. A matching report digest preserves that partial result.
+[Measurements and controls](VALIDATION.md#file-and-disk-completions-around-a-wait)
+
 ### Recorded file names during a thread activity
 
 `--file-names` starts with the file operations that enclose the marked

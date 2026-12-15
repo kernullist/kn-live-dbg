@@ -1190,6 +1190,8 @@ CPU 사용량만으로 지연 원인을 결정하지 않는다. ready time, bloc
 
 디스크 완료와 ReadyThread가 같은 DPC에서 관측됐는지 확인할 때는 인터럽트 원본 순번과 Microsoft 활동 표의 행을 함께 대조한다. 중간에 ISR이 실행되면 같은 DPC의 두 구간으로 나누고, 경계와 같은 시각에 찍힌 이벤트는 귀속을 유보한다. ReadyThread부터 재실행까지는 실제로 스레드가 배정된 CPU에서 인터럽트와 스레드 배정 시간을 겹치지 않게 센다. 다른 CPU에서 계속된 DPC는 동시 관측값으로 남긴다. 두 발행 스레드의 준비 시간이 겹치면 경과 시간에는 한 번만 반영한다. [CPU 배정 경로](COMMAND_REFERENCE.md#follow-the-issuer-from-readythread-to-dispatch) · [독립 대조](VALIDATION.md#cpu-activity-between-readythread-and-dispatch)
 
+마커로 구분한 단일 스레드 활동에서는 [파일·디스크 수명 대조](COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)를 선택할 수 있다. 하나의 ETL에서 발행 스레드의 수명, 파일과 디스크의 각 패킷 세대, 대기 진입·Ready·재실행을 대조한다. 원본 순번과 QPC에서 일곱 사건의 순서가 모두 맞을 때만 여섯 구간의 시간을 제시한다. 여러 요청과 겹치는 대기 시간은 한 번만 합산하고, 누락과 순서 충돌은 따로 기록한다. [공개 ETL의 읽기 6건](VALIDATION.md#file-and-disk-completions-around-a-wait)에서는 디스크 완료가 Ready보다 앞섰고 파일 완료는 재실행 뒤에 관측됐다. 어느 요청이 대기를 해제했는지는 추가 근거가 필요하다.
+
 같은 대기 구간에서 요청을 낸 스레드의 수명과 대기 회차를 기준으로 디스크 요청을 묶는다. 요청 시작, CPU 이탈, 디스크 완료, ReadyThread, CPU 재배정, 파일 작업 종료의 순서를 원본 순번과 QPC로 대조한다. 한 회차 안에 여러 완료 후보가 있거나 경계가 불명확하면 임의의 완료에 대기 시간을 배분하지 않는다. 두 스레드의 관측 구간이 겹치는 시간과 스레드별 전체 대기 시간은 분리한다. DPC가 실행된 CPU의 스택으로 대기를 해제한 스레드나 원인 요청을 확정할 수 없다. [완료 및 재실행 비교](COMMAND_REFERENCE.md#compare-disk-completion-with-readythread-and-dispatch) · [원본과 대조군](VALIDATION.md#disk-completion-and-resumption)
 
 같은 대기 구간에서 디스크 요청을 감싸는 파일 작업마다 열기 완료와 닫기 사이에 작업 시작과 완료가 들어가는지 원본 순번과 QPC로 확인한다. 같은 객체 값이 여러 번 쓰여도 닫기 경계를 넘어 연결하지 않는다. 두 스레드의 파일 키와 파일 객체 값은 따로 비교한다. 읽은 뒤에 기록된 이름만으로 당시의 경로나 열기 수명을 확정할 수 없다. 두 스레드 모두 디스크 요청이 진행 중인 시간은 같은 열기가 확인된 구간, 서로 다른 열기가 확인된 구간, 판단을 유보한 구간으로 나눈다. [파일 수명 비교](COMMAND_REFERENCE.md#compare-file-lifetimes-in-shared-waits) · [원본과 대조군](VALIDATION.md#file-lifetimes-in-shared-waits)
