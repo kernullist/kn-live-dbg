@@ -3167,6 +3167,54 @@ leaf addresses when available. A match remains an unqualified thread
 sample comparison. Neither uninterrupted mapping identity nor execution
 of particular instruction bytes is established.
 
+#### Dynamic method lifetimes
+
+[Individual method tracking](TRACE_IMPORT.md#check-individual-dynamic-method-unloads)
+keeps a delegate alive in the same dynamic module through four compile,
+work and retirement cycles. The [workload](../tools/ManagedSamples/UnloadTarget.cs)
+uses [compiled expressions](https://learn.microsoft.com/en-us/dotnet/api/system.linq.expressions.expression-1.compile?view=net-10.0).
+[DynamicMethod.MethodHandle](https://learn.microsoft.com/en-us/dotnet/api/system.reflection.emit.dynamicmethod.methodhandle?view=net-10.0)
+is unsupported. Each expression name carries the collector challenge
+and an index. Before the first read, the [collector](../tools/ManagedSamples/UnloadWindow.cs)
+checks the arithmetic result and the runtime's JIT start and verbose
+load for that name, thread, method ID, module ID and CLR instance.
+
+The collector reads only the observed body of its waiting child before
+and after each work interval. It then requests release. The child
+returns from the frame holding the delegate and waits for collection,
+checking a long weak reference to its method. A later query records
+the state of the former range without reading its contents. A committed
+page is compatible with a method unload. The event and the page query
+answer separate questions.
+
+The signed v6 envelope uses `kn.managed_supervision.v4`, one zero byte
+and the encoded body. It contains `kn.managed_unload_run.v1` with a v5
+controller. `KNE5` carries the continuous trace, the `KJU1` archive
+and the controller. The archive has eight length-prefixed NetTrace
+streams in entry and retirement order, with the same size limits as
+the [collectible module archive](#collectible-module-generations).
+
+The [reader](../tools/managed_sample_unload.py) checks the module link
+of the retained delegate and compares the typed events against the raw
+payloads. In the [runtime manifest](https://github.com/dotnet/runtime/blob/v10.0.16/src/coreclr/vm/ClrEtwAll.man),
+145 records JIT start, 143 records verbose method load and 144 records
+verbose method unload. Both streams must place each event strictly
+inside the matching checkpoints. The load and unload payload digests
+must agree. Both unload records must identify the same writer, distinct
+from the workload thread. Each physical writer's clock must follow its
+own sequence, even when events from other writers interleave.
+
+An overlapping helper retirement can be set aside only if both
+recordings corroborate it within an earlier retirement interval, with
+distinct method and module IDs. An unresolved overlap, a missing
+unload, loss, a reversed writer clock or a read discrepancy suppresses
+all associations. For a pair the reader requires reuse of the same
+numeric identity and address, different observed bytes in the overlap,
+and a sample in that overlap from each work interval. A witness points
+to the two samples and the intervening unload and reload. These are
+thread samples. The observations cannot establish continuous mapping
+identity, exact sample-time bytes or actual CPU execution.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

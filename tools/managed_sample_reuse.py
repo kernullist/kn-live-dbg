@@ -148,23 +148,51 @@ def release_state(query, base, size):
     return {0x1000: "committed", 0x2000: "reserved", 0x10000: "free"}[state]
 
 
-def verify_generations(control, main, typed, lost, archive):
+def generation_window(control, main, extra=""):
     w = control["code_window"]
-    fields(w, "challenge collector_pid target_pid target_tid process_created thread_created bodies_sha256 generations",
-           "reuse window")
+    fields(w, "challenge collector_pid target_pid target_tid process_created thread_created generations " + extra,
+           "generation window")
     commitment, committed, tid = main.window
     check(tid == control["target_tid"] and commitment == sha(encoded(w)[:-1]), "reuse marker mismatch")
     for name in ("challenge", "collector_pid", "target_pid", "target_tid", "process_created", "thread_created"):
         check(positive(w[name]) == control[name], "wrong reuse owner")
-    digest(w["bodies_sha256"])
-    check(type(w["generations"]) is list and len(w["generations"]) == COUNT and len(main.bodies) == COUNT and
-          encoded(typed) == encoded([m for _, _, m in main.bodies]), "collectible method disagreement")
-    loader = main.loaders(control["traceevent"]["loader"])
-    check(len(loader) == COUNT * 5, "unexpected number of loader records")
+    check(type(w["generations"]) is list and len(w["generations"]) == COUNT, "generation count")
     for number, (index, nonce, issued, tick, writer) in enumerate(main.checkpoints, 1):
         check((index, nonce, writer) == (number, control["challenge"], tid) and issued <= tick,
               "reuse checkpoint identity")
+    return w, tid, committed
 
+
+def generation_reads(row, body, marks, entry, exit_session, clocks, previous, issues):
+    base, size = body["start_address"], positive(body["size"], 1024)
+    check(65536 <= base < base + size < 1 << 47, "wrong reuse range")
+    first, last, retired = row["initial"], row["final"], row["retired"]
+    before, old = verify_read(first, base, size)
+    after, new = verify_read(last, base, size)
+    if before != after:
+        issues.add("mapping_changed")
+    if old != new:
+        issues.add("code_changed")
+    state = release_state(retired, base, size)
+
+    load, ready, run, done, retiring, released = marks
+    clocks.extend((entry.start, load[2], load[3], ready[2], ready[3], entry.end,
+                   first["begin_qpc"], first["end_qpc"], exit_session.start, run[2], run[3],
+                   done[2], done[3], last["begin_qpc"], last["end_qpc"], retiring[2], retiring[3],
+                   released[2], released[3], exit_session.end, retired["begin_qpc"], retired["end_qpc"]))
+    check(run[3] < done[2] and released[3] < retired["begin_qpc"] and
+          (previous is None or previous["retired"]["end_qpc"] < load[2]),
+          "uncertain generation boundary")
+    return first, last, retired, state
+
+
+def verify_generations(control, main, typed, lost, archive):
+    w, tid, committed = generation_window(control, main, "bodies_sha256")
+    digest(w["bodies_sha256"])
+    check(len(main.bodies) == COUNT and encoded(typed) == encoded([m for _, _, m in main.bodies]),
+          "collectible method disagreement")
+    loader = main.loaders(control["traceevent"]["loader"])
+    check(len(loader) == COUNT * 5, "unexpected number of loader records")
     frames = Cursor(archive)
     check(frames.take(4) == b"KJR1", "reuse archive")
     clocks = [main.start, control["release_qpc"], control["marker_limits"][1]]
@@ -191,27 +219,11 @@ def verify_generations(control, main, typed, lost, archive):
         if conflicting((main, entry, exit_session), body, records, marks[0][2]):
             issues.add("ambiguous_mapping")
 
-        base, size = body["start_address"], positive(body["size"], 1024)
-        check(65536 <= base < base + size < 1 << 47, "wrong reuse range")
-        first, last, retired = row["initial"], row["final"], row["retired"]
-        before, old = verify_read(first, base, size)
-        after, new = verify_read(last, base, size)
-        if before != after:
-            issues.add("mapping_changed")
-        if old != new:
-            issues.add("code_changed")
-        state = release_state(retired, base, size)
+        first, last, retired, state = generation_reads(row, body, marks, entry, exit_session, clocks,
+                                                        generations[-1] if i else None, issues)
         if state not in ("free", "reserved"):
             issues.add("release_unconfirmed")
-
-        load, ready, run, done, retiring, released = marks
-        clocks.extend((entry.start, load[2], load[3], ready[2], ready[3], entry.end,
-                       first["begin_qpc"], first["end_qpc"], exit_session.start, run[2], run[3],
-                       done[2], done[3], last["begin_qpc"], last["end_qpc"], retiring[2], retiring[3],
-                       released[2], released[3], exit_session.end, retired["begin_qpc"], retired["end_qpc"]))
-        check(run[3] < done[2] and released[3] < retired["begin_qpc"] and
-              (i == 0 or generations[-1]["retired"]["end_qpc"] < load[2]),
-              "uncertain generation boundary")
+        run, done = marks[2:4]
         generations.append(dict(index=i, name=name, method=body, flags=flags, loader=records,
                                 entry_trace_sha256=row["entry"]["trace_sha256"],
                                 exit_trace_sha256=row["exit"]["trace_sha256"], entry_load_qpc=duplicate["tick"],
@@ -224,13 +236,15 @@ def verify_generations(control, main, typed, lost, archive):
     return generations, sorted(issues)
 
 
-def witness(generations, hits, observations):
+def witness(generations, hits, observations, *, same_identity=False):
     # Require different bytes inside the actual overlap, with a sample
     # from each lifetime falling in that overlap.
     fallback, status = None, "no_adjacent_reuse"
     for i in range(COUNT - 1):
         left, right = (generations[j]["method"] for j in (i, i + 1))
         if left["start_address"] != right["start_address"]:
+            continue
+        if same_identity and any(left[k] != right[k] for k in ("method_id", "module_id", "instance")):
             continue
         if status == "no_adjacent_reuse":
             status = "same_overlap_bytes"
@@ -256,12 +270,7 @@ def witness(generations, hits, observations):
     return ("sampled_reuse", fallback) if fallback else (status, None)
 
 
-def analyze_reuse(raw, control, archive, challenge):
-    check(type(control) is dict and control.get("nettrace_sha256") == sha(raw), "wrong reuse recording")
-    main = ReuseRecording().parse(raw)
-    typed, lost = verify_controller(control, main, True, reuse=True)
-    supervision = verify_supervision(control, main, challenge)
-    generations, issues = verify_generations(control, main, typed, lost, archive)
+def associate_samples(control, main, generations, issues):
     rows, hits = [], [[] for _ in generations]
     for sample in main.samples:
         pc, tick = sample["leaf_pc"], sample["tick"]
@@ -286,6 +295,16 @@ def analyze_reuse(raw, control, archive, challenge):
         rows.append(row)
         if generation is not None:
             hits[generation].append(row)
+    return rows, hits
+
+
+def analyze_reuse(raw, control, archive, challenge):
+    check(type(control) is dict and control.get("nettrace_sha256") == sha(raw), "wrong reuse recording")
+    main = ReuseRecording().parse(raw)
+    typed, lost = verify_controller(control, main, True, reuse=True)
+    supervision = verify_supervision(control, main, challenge)
+    generations, issues = verify_generations(control, main, typed, lost, archive)
+    rows, hits = associate_samples(control, main, generations, issues)
     window = control["code_window"]
     status, pair = ("unresolved_lifetime", None) if issues else witness(generations, hits, window["generations"])
     return dict(status="matched" if pair else "partial", reuse_status=status, reuse_witness=pair, reuse_issues=issues,

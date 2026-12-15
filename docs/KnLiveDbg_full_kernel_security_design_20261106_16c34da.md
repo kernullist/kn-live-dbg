@@ -1045,6 +1045,10 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [실측과 오류 시험](VALIDATION.md#managed-module-unload-and-address-reuse)에서는 해제 뒤 비어 있던 주소에 다른 바이트가 관측됐다. 두 세대가 공유하는 주소 범위에 각각 표본이 있을 때 원본 순번을 표시한다. 메서드별 해제 이벤트는 확인되지 않아 모듈 수명과 관측한 시점의 메모리 상태를 근거로 삼는다. 이 결과는 임의 대상의 연속적인 주소 공간 관측과 실제 CPU 실행을 보증하지 않는다.
 
+[동적 메서드별 해제 대조](TRACE_IMPORT.md#check-individual-dynamic-method-unloads)는 같은 모듈에서 메서드가 해제돼도 메모리 페이지가 남을 수 있는 경우를 다룬다. 자체 산술식을 컴파일하는 동안 별도의 대리자를 유지한다. 연속 기록과 보조 기록에서 각 메서드의 JIT 시작·적재·해제 시각, 식별자와 원본을 대조한다. 두 해제 기록이 같은 스레드를 가리키고 각 시각이 해제 요청과 완료 사이에 있어야 한다. 해제 뒤의 페이지 상태는 별도로 기록한다.
+
+[실측 결과](VALIDATION.md#individual-dynamic-method-unloads)에서 서로 다른 코드가 같은 메서드 ID와 주소를 썼다. 표본은 해당 세대의 작업 구간과 코드 범위 안에서만 연결한다. 한쪽 해제 기록이 없거나 손실·매핑 충돌이 있으면 연결을 보류한다. 같은 기록 스레드의 순번을 따라 시각이 역행해도 전체 연결을 보류한다. 이 대조로 표본 순간의 바이트나 실제 CPU 실행을 입증할 수 없다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

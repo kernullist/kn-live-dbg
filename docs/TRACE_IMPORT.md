@@ -2553,6 +2553,55 @@ individual matches and returns `partial`. An unresolved lifetime clears
 all associations. See [the evidence checks](ARCHITECTURE.md#collectible-module-generations)
 and [live results](VALIDATION.md#managed-module-unload-and-address-reuse).
 
+### Check individual dynamic method unloads
+
+Use `--track-unload` when a code page can stay committed across a method
+unload. The [fixed workload](../tools/ManagedSamples/UnloadTarget.cs)
+compiles four arithmetic expressions while keeping a fifth delegate
+alive in their module. Follow the [signed launch setup](#verify-a-signed-managed-collector-launch)
+for the executable, interpreter, key and private directory. Generate a
+fresh challenge for each run.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$policy = @('--collector-sha256', $approved, '--supervisor-key-sha256', $keyPin, '--challenge', $challenge)
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = & $supervisorPython -B tools/managed-samples.py capture --track-unload --collector $exe `
+    --output $out --signing-key $keyFile @policy
+$exit = $LASTEXITCODE
+$run = $line | ConvertFrom-Json
+if ($run.supervisor_signature_verified -ne $true -or $exit -notin 0,1) { throw 'No verified receipt' }
+$trace = Join-Path $out 'capture.nettrace'
+$archive = Join-Path $out 'unload.knmanaged'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = & $supervisorPython -B tools/managed-samples.py replay @policy `
+    --trace $trace --sha256 $run.nettrace_sha256 --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256 `
+    --unload $archive --unload-sha256 $run.unload_archive_sha256
+if ($LASTEXITCODE -ne $exit -or $line -cne $again) { throw 'Dynamic method replay disagrees' }
+$run | Select-Object status, unload_status, unload_issues, unload_witness
+```
+
+Keep the three files and the JSON private. Save the policy and the
+three SHA-256 values separately. The signed v6 receipt includes code
+bytes and live process observations.
+
+For a match, look up the two sample ordinals in `unload_witness`.
+Adjacent generations share a method ID, module ID, CLR instance and
+start address. The observed bytes differ within the overlap. Each
+generation has a sample there. Check `same_leaf` to see whether the
+sampled addresses are identical. In `method_generations`, `unload`
+identifies the continuous recording's method unload. `auxiliary_unload`
+identifies the same event in a separate recording. Each ordinal is
+local to its stream. `release_state` describes the later page query.
+
+No particular allocation or sample is guaranteed. Without a pair,
+`partial` can still include individual offsets. A missing unload, lost
+records, conflicting mappings or a writer clock reversal clears **all**
+offsets. A signature failure or contradictory event identity returns
+`unavailable`. Both outcomes return exit code 1. See the
+[matching rules](ARCHITECTURE.md#dynamic-method-lifetimes) and
+[recorded checks](VALIDATION.md#individual-dynamic-method-unloads).
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

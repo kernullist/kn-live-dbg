@@ -18,6 +18,7 @@ SIGNATURES = {
     None: (SCHEMA, DOMAIN),
     "versions": (VERSION_SCHEMA, VERSION_DOMAIN),
     "reuse": ("kn.managed_sample_run.v5", b"kn.managed_supervision.v3\0"),
+    "unload": ("kn.managed_sample_run.v6", b"kn.managed_supervision.v4\0"),
 }
 GATE = struct.Struct("<4sIIQQ16s")
 

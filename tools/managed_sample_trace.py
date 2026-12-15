@@ -93,7 +93,7 @@ def compressed(block):
         yield meta, seq, emitter, cpu, tid, stack, tick, block.take(size)
 
 
-def register(table, payload, allow_loader=False):
+def register(table, payload, allow_loader=False, strict_jit=False):
     meta = Cursor(payload)
     key, provider, event, name = meta.u32(), meta.wide(), meta.u32(), meta.wide()
     keywords, version, level = meta.values("QII")
@@ -116,6 +116,8 @@ def register(table, payload, allow_loader=False):
     elif provider == RUNTIME:
         check(event in (141, 142, 143, 144, 145, 146) and version in (0, 1, 2) and
               keywords & 16 and meta.u32() == 0, "unexpected runtime definition")
+        if strict_jit and event in (143, 144, 145):
+            check(not name and (keywords, level) == ((16, 5) if event == 145 else (48, 4)), "JIT definition")
     else:
         check(provider == "Microsoft-DotNETCore-EventPipe" and event == 1 and name == "ProcessInfo", "other provider")
         # ProcessInfo contains command line and OS text. Never return it.
@@ -137,6 +139,7 @@ def method_record(payload, version, tick, tid):
 
 class Recording:
     allow_loader = False
+    strict_jit = False
 
     def __init__(self, method=METHOD, max_checkpoints=4):
         self.method = method
@@ -240,7 +243,7 @@ class Recording:
                 for item in compressed(block):
                     if tag == b"MetadataBlock":
                         check(item[0] == 0, "metadata reference")
-                        register(self.metadata, item[-1], self.allow_loader)
+                        register(self.metadata, item[-1], self.allow_loader, self.strict_jit)
                     else:
                         self.event(item)
             else:
@@ -255,13 +258,15 @@ def positive(value, maximum=(1 << 63) - 1):
     return value
 
 
-def verify_controller(control, recorded, has_code, *, versions=False, reuse=False):
+def verify_controller(control, recorded, has_code, *, versions=False, reuse=False, unload=False):
     fields(control, "schema collector_pid target_pid target_tid process_created thread_created thread_exited process_exited "
            "challenge qpc_frequency launch_qpc session_start_qpc release_qpc marker_limits finished_qpc stopped_qpc "
            "exit_observed_qpc runtime traceevent nettrace_sha256" + (" code_window" if has_code else ""), "managed controller")
     schema = "kn.managed_controller.v3" if versions else "kn.managed_controller.v2" if has_code else "kn.managed_controller.v1"
     if reuse:
         schema = "kn.managed_controller.v4"
+    if unload:
+        schema = "kn.managed_controller.v5"
     check(control["schema"] == schema and
           (recorded.window is not None) == has_code and
           len(recorded.checkpoints) == (recorded.max_checkpoints if has_code else 0) and
@@ -288,13 +293,13 @@ def verify_controller(control, recorded, has_code, *, versions=False, reuse=Fals
 
     typed = control["traceevent"]
     fields(typed, "records events_lost markers methods sample_count sample_stacks_sha256" +
-           (" loader" if reuse else ""), "TraceEvent comparison")
+           (" loader" if reuse or unload else ""), "TraceEvent comparison")
     keys = sorted((s["tick"], s["tid"], s["sample_type"], s["leaf_pc"] or 0) for s in recorded.samples)
     check(uint(typed["records"]) == recorded.records and typed["markers"] == ticks and
           all(type(n) is int for n in typed["markers"]) and uint(typed["sample_count"]) == len(keys) and
           typed["sample_stacks_sha256"] == sha(b"".join(struct.pack("<qiiQ", *key) for key in keys)),
           "sample or marker decoder disagreement")
-    if versions or reuse:
+    if versions or reuse or unload:
         return typed["methods"], uint(typed["events_lost"], 0x7fffffff)
     methods = [method for match, flags, method in recorded.methods if match]
     check(len(methods) == 1 and typed["methods"] == methods and

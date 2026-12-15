@@ -5299,6 +5299,75 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Individual dynamic method unloads
+
+On 2026-12-16 KST the [signed example](TRACE_IMPORT.md#check-individual-dynamic-method-unloads)
+ran on a Windows x64 VM with SDK 10.0.405, .NET 10.0.16, Python 3.12.10
+and cryptography 50.0.2. The Release executable had SHA-256 prefix
+`1e5ff6a2aff8`. The documented publish produced an identical executable.
+
+```powershell
+& $supervisorPython -B tools/test-managed-unload.py --collector $exe
+```
+
+The [test](../tools/test-managed-unload.py) uses a disposable key. It
+reports each attempt and requires a pair in at most four attempts.
+A preliminary workload released its code pages and used different
+addresses. Keeping a sibling delegate in the dynamic module yielded
+both direct unloads and repeated addresses on this host.
+
+| Signed run | Thread samples | Associated with a generation | Adjacent pairs reusing ID and address |
+| --- | ---: | ---: | ---: |
+| 1 | 3,021 | 187 | 2 |
+| 2 | 2,725 | 208 | 2 |
+| 3 | 1,294 | 93 | 2 |
+| 4 | 3,111 | 213 | 2 |
+| 5 | 2,990 | 222 | 2 |
+| 6 | 2,765 | 194 | 2 |
+| Total | 15,906 | 1,117 | 12 |
+
+The denominator includes other threads and time outside the work
+intervals. Each run had four JIT starts, loads and unloads for the
+measured methods in both the continuous trace and the corresponding
+short sessions. In all 24 later queries the range was still committed.
+All 12 pairs had different observed code bytes and a common sampled
+leaf address. The reader matched the same output bytes on replay.
+A separate check located the original event ordinals and compared
+writer sequence, time, payload digest, IDs and code ranges. OpenSSL
+3.5.9 verified all six signatures and rejected the previous domain.
+
+Two preliminary captures were initially classified as ambiguous. A
+framework helper had occupied the same address. The reader now requires
+corroboration of that earlier unload in two recordings before excluding
+the conflict. The test covers a missing counterpart, changed digest,
+shared identity, wrong writer and boundary ties.
+
+A second test exchanged the sequence positions of two unloads on the
+same writer while preserving their times and payloads. Before the fix
+all six changed traces still matched. A re-signed CLI case reproduced
+the error. The final reader returned `partial` with
+`writer_clock_reversal` and cleared every association. The original
+54 streams had no reversals across 21,613 records. Separate tests
+introduced sequence gaps in each short stream and reported losses in
+all nine sessions, one at a time. The test also checks missing unloads,
+swapped recordings, changed IDs, code, mapping and signature failures.
+
+Four modified collectors tested a wrong arithmetic result, interrupted
+work, a retained method reference and a changed observation. None
+published a signed receipt. Only the last left two private recordings.
+All four retries rejected the occupied directory. Nine launch trials
+covering release, disconnect and wrong tickets closed all 18 duplicated
+handles. A first test harness still expected the earlier transport
+header. After correction it checked `KNE5`. A disconnected replay
+released all three input files. The public content test first missed a
+renamed recording and now detects the new formats.
+
+The previous and current readers agreed on output bytes and exit codes
+for 24 v1, five v2, six v3, seven v4 and six v5 inputs. These checks
+cover the owned process and this runtime build. They cannot exclude
+changes between the two code reads, establish sample-time bytes or
+verify CPU execution.
+
 ## Managed module unload and address reuse
 
 On 2026-12-16 KST a Windows x64 VM ran the

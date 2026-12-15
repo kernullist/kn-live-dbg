@@ -14,6 +14,7 @@ from typing import Callable, NamedTuple
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
 import managed_sample_supervision as supervision
 import managed_sample_reuse as reuse
+import managed_sample_unload as unload
 import managed_sample_versions as versions
 from managed_sample_trace import MAX_TRACE, analyze, positive
 from owned_module_benchmark import check, encoded, fields, publish_new, sha
@@ -39,6 +40,7 @@ class Track(NamedTuple):
 TRACKS = {
     "versions": Track(b"KNE3", versions.MAX_BUNDLE, versions.RUN, versions.RESULT, versions.analyze_versions),
     "reuse": Track(b"KNE4", reuse.MAX_BUNDLE, reuse.RUN, reuse.RESULT, reuse.analyze_reuse),
+    "unload": Track(b"KNE5", unload.MAX_BUNDLE, unload.RUN, unload.RESULT, unload.analyze_unload),
 }
 
 
@@ -86,7 +88,8 @@ def capture(files, image, exe, folder, pin, failure, verify_code, trust, track):
                                          b"version_session", b"version_work", b"version_drain", b"version_loads",
                                          b"version_reads", b"code_commitment", b"reuse_start", b"reuse_session",
                                          b"reuse_load", b"reuse_read", b"reuse_run", b"reuse_unload", b"reuse_drain",
-                                         b"reuse_query"):
+                                         b"reuse_query", b"unload_start", b"unload_session", b"unload_load",
+                                         b"unload_read", b"unload_run", b"unload_unload", b"unload_drain", b"unload_query"):
                         failure["stage"] = error.strip().decode("ascii")
                     raise ValueError("collector failed")
                 final = files.final_process_times(child)
@@ -261,6 +264,7 @@ def main():
     code_mode.add_argument("--verify-code", action="store_true", help="Compare the owned method across three work intervals")
     code_mode.add_argument("--track-versions", action="store_true", help="Compare signed JIT versions of the owned method")
     code_mode.add_argument("--track-reuse", action="store_true", help="Verify signed collectible module lifetimes and address reuse")
+    code_mode.add_argument("--track-unload", action="store_true", help="Compare sampled methods across individual dynamic method unloads")
     record.add_argument("--signing-key", help="Local Ed25519 private PEM for a supervised launch")
     saved = modes.add_parser("replay", allow_abbrev=False)
     for flag in ("--trace", "--sha256", "--receipt", "--receipt-sha256"):
@@ -271,6 +275,8 @@ def main():
     saved.add_argument("--versions-sha256")
     saved.add_argument("--reuse", help="Eight load and retirement sessions for a signed address reuse comparison")
     saved.add_argument("--reuse-sha256")
+    saved.add_argument("--unload", help="Eight JIT and unload sessions for a signed dynamic method comparison")
+    saved.add_argument("--unload-sha256")
     saved.add_argument("--collector-sha256", help="Preapproved collector pin for supervised replay")
     for mode in (record, saved):
         mode.add_argument("--supervisor-key-sha256", help="SHA-256 of the approved raw Ed25519 public key")

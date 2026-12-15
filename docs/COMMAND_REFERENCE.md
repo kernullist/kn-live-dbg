@@ -8347,6 +8347,14 @@ samples in overlapping code ranges from two consecutive generations
 separated by unload records and a check of the former range. Inspect
 `reuse_witness`, `reuse_status` and `reuse_issues` before using it.
 
+For [individual dynamic method unloads](TRACE_IMPORT.md#check-individual-dynamic-method-unloads),
+use `--track-unload` with the signing key and policy. Replay with
+`--unload` and `--unload-sha256` alongside the policy, trace, receipt
+and their hashes. Use only one tracking mode per run. Inspect
+`unload_witness` for a pair that reused a method ID and address.
+A page can still be committed after the runtime records a method
+unload. `unload_issues` explains why a lifetime remains uncertain.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

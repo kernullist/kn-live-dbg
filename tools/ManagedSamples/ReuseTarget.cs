@@ -44,13 +44,16 @@ static partial class Target
         return weak;
     }
 
-    static long ExerciseReuse(Marker marker, long challenge)
+    static long ExerciseGenerations(Marker marker, long challenge, bool unload)
     {
+        // Keep a sibling in the same dynamic module alive. The JIT can then
+        // recycle a method slot without releasing the backing page.
+        var sibling = unload ? CompileWork(challenge, Generations) : null;
         Console.WriteLine(Generations);
         for (int i = 0; i < Generations; i++)
         {
             Expect($"load {i}");
-            var weak = RunGeneration(marker, challenge, i);
+            var weak = unload ? RunExpression(marker, challenge, i) : RunGeneration(marker, challenge, i);
             int collections = 0;
             do
             {
@@ -63,6 +66,7 @@ static partial class Target
             Console.WriteLine($"{i} {collections}");
         }
         Expect("finish");
+        GC.KeepAlive(sibling);
         return Generations;
     }
 }
