@@ -2566,6 +2566,18 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"etwHeader":{},"processorIndex":0}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
+    def test_etw_supervisor_writer_lifetime(self):
+        schema = "kn.etl_canary_supervision.v2"
+        for row in (dict(alg="ES256", typ=schema + "+jws"), dict(schema=schema, role="canary_supervisor")):
+            part = base64.urlsafe_b64encode(json.dumps(row).encode()).rstrip(b"=")
+            self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("part.txt", part)})
+        for row in (dict(schema=schema), dict(schema="kn.etl_canary_replay.v4"),
+                    dict(schema="kn.etl_canary_observation.v3"), dict(supervisor_writer_ready_qpc="1"),
+                    dict(supervisor_writer_exit_observed_qpc="2"), dict(writer_lifetime_source="supervisor_held_handles")):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                sample = json.dumps({"row": row})[:-2].encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("part.txt", sample)})
+
     def test_etw_supervision_records(self):
         schema = "kn.etl_canary_supervision.v1"
         header = base64.urlsafe_b64encode(json.dumps(dict(alg="ES256", typ=schema + "+jws")).encode()).rstrip(b"=")

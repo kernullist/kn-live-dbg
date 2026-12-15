@@ -20,6 +20,7 @@ from saved_etl_comparison import digest, local_path, outputs_safe, write_result
 
 
 HELLO = struct.Struct("<4sIIIQ16s")
+SUPERVISOR = struct.Struct("<4sIIIQQ16s")
 REPORT_LIMIT = 512 << 10
 CAPTURE_SCHEMA = "kn.etl_canary_observation.v1"
 
@@ -96,6 +97,24 @@ class Observer:
         row["witness_ready_qpc"] = str(self.tick())
         return thread, session
 
+    def supervisor_gate(self, child, thread, session, row):
+        # These are values in this observer's handle table. Only the
+        # launching supervisor may query them, while both objects are live.
+        frame = SUPERVISOR.pack(b"KNL1", child.pid, row["writer_tid"], 0, int(child._handle), thread.value, session)
+        check(sys.stderr.buffer.write(frame) == len(frame), "incomplete writer gate")
+        sys.stderr.buffer.flush()
+        pipe = msvcrt.get_osfhandle(sys.stdin.fileno())
+        size = w.DWORD()
+        deadline = time.monotonic() + 8
+        while self.peek(pipe, None, 0, None, ctypes.byref(size), None):
+            if size.value:
+                check(size.value == 16 and sys.stdin.buffer.read(16) == session, "wrong supervisor session")
+                return
+            if child.poll() is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(.005)
+        raise ValueError("supervisor release unavailable")
+
     def finish(self, files, child, thread, row):
         process = int(child._handle)
         row.update(process_wait_after=self.wait(process, 0), thread_wait_after=self.wait(thread, 0))
@@ -115,7 +134,7 @@ class Observer:
         check(times == sorted(times), "unordered lifetime")
 
 
-def observe(files, pinned, command, result):
+def observe(files, pinned, command, result, supervisor_gate=False):
     api = Observer()
     created, _ = api.times(files.process_times, api.current())
     row = dict(schema="kn.etl_canary_writer_witness.v1", status="observed", observer_pid=os.getpid(),
@@ -126,6 +145,9 @@ def observe(files, pinned, command, result):
         try:
             result["stage"] = "writer_gate"
             thread, session = api.bind(stack, files, pinned, child, row)
+            if supervisor_gate:
+                result["stage"] = "supervisor_gate"
+                api.supervisor_gate(child, thread, session, row)
             result["stage"] = "writer_exit"
             raw, errors = child.communicate(input=session, timeout=60)
             api.finish(files, child, thread, row)
@@ -187,7 +209,7 @@ def acquire(args, result):
         for cpu in args.cpu:
             command.extend(("--cpu", cpu))
         result["stage"] = "launch"
-        raw, row = observe(files, image, command, result)
+        raw, row = observe(files, image, command, result, args.supervisor_writer_gate)
         result["stage"] = "writer_comparison"
         name = compare(raw, row, pin)
         etl, receipt, witness = folder / name, folder / "writer.json", folder / "writer-witness.json"
@@ -264,8 +286,15 @@ def main():
     parser.add_argument("--cpu", action="append", default=[], metavar="0:N")
     parser.add_argument("--probe-loss", action="store_true")
     parser.add_argument("--supervisor-challenge", help="Exchange a live launch receipt with the signing supervisor")
+    parser.add_argument("--supervisor-writer-gate", action="store_true",
+                        help="Wait for the supervisor to hold both live writer handles before releasing the writer")
     args = parser.parse_args()
     schema = "kn.etl_canary_observation.v2" if args.supervisor_challenge is not None else CAPTURE_SCHEMA
+    if args.supervisor_writer_gate:
+        if args.supervisor_challenge is None or not all(
+                s is not None and stat.S_ISFIFO(os.fstat(s.fileno()).st_mode) for s in (sys.stdin, sys.stderr)):
+            return 2
+        schema = "kn.etl_canary_observation.v3"
     result = dict(schema=schema, status="unavailable", stage="inputs")
     try:
         acquire(args, result)

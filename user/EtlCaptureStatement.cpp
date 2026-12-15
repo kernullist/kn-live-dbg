@@ -242,19 +242,56 @@ namespace etl_profile
         return ParsePoint(L"canary_supervisor", hex, result);
     }
 
+    static bool MatchesWriterLifetime(const std::wstring& raw, const CanaryObservation& expected,
+        CanarySupervision& result)
+    {
+        Object row;
+        if (!trace_json::Members(raw, {
+            L"source", L"writer_pid", L"writer_tid", L"thread_owner_pid", L"image_identity_matched",
+            L"process_create_filetime", L"thread_create_filetime", L"thread_exit_filetime", L"process_exit_filetime",
+            L"process_wait_before", L"thread_wait_before", L"process_wait_after", L"thread_wait_after",
+            L"process_exit_code", L"thread_exit_code", L"supervisor_writer_ready_qpc", L"supervisor_writer_exit_observed_qpc"
+        }, &row)) { return false; }
+        const auto& writer = *expected.Writer;
+        const auto pid = std::to_wstring(writer.Pid);
+        return Label(row.at(L"source"), L"supervisor_held_handles") &&
+            writer.Pid && writer.Pid != expected.ObserverPid && writer.Tid &&
+            row.at(L"writer_pid") == pid && row.at(L"thread_owner_pid") == pid &&
+            row.at(L"writer_tid") == std::to_wstring(writer.Tid) && row.at(L"image_identity_matched") == L"true" &&
+            writer.ProcessCreated >= expected.ObserverCreated && writer.ThreadCreated >= writer.ProcessCreated &&
+            writer.ThreadExited >= writer.ThreadCreated && expected.WriterExited >= writer.ThreadExited &&
+            row.at(L"process_create_filetime") == Quote(std::to_wstring(writer.ProcessCreated)) &&
+            row.at(L"thread_create_filetime") == Quote(std::to_wstring(writer.ThreadCreated)) &&
+            row.at(L"thread_exit_filetime") == Quote(std::to_wstring(writer.ThreadExited)) &&
+            row.at(L"process_exit_filetime") == Quote(std::to_wstring(expected.WriterExited)) &&
+            row.at(L"process_wait_before") == L"258" && row.at(L"thread_wait_before") == L"258" &&
+            row.at(L"process_wait_after") == L"0" && row.at(L"thread_wait_after") == L"0" &&
+            row.at(L"process_exit_code") == L"0" && row.at(L"thread_exit_code") == L"0" &&
+            trace_json::Number(row.at(L"supervisor_writer_ready_qpc"), &result.WriterReady) &&
+            trace_json::Number(row.at(L"supervisor_writer_exit_observed_qpc"), &result.WriterExitObserved) &&
+            expected.WitnessBegin <= writer.WitnessReady && writer.WitnessReady <= writer.Release &&
+            writer.Release <= writer.ExitObserved && writer.ExitObserved <= expected.WitnessEnd &&
+            static_cast<uint64_t>(writer.WitnessReady) <= result.WriterReady &&
+            result.WriterReady <= static_cast<uint64_t>(writer.Release) &&
+            static_cast<uint64_t>(expected.WitnessEnd) <= result.WriterExitObserved && result.WriterExitObserved <= result.End;
+    }
+
     std::optional<CanarySupervision> VerifyCanarySupervision(const std::vector<uint8_t>& file,
         const StatementAuthority& key, const CanaryObservation& expected)
     {
         std::optional<bool> verified;
         std::vector<uint8_t> payload;
         Object fields;
+        const bool lifetime = expected.Writer.has_value();
+        const auto type = lifetime ? L"kn.etl_canary_supervision.v2+jws" : L"kn.etl_canary_supervision.v1+jws";
         if (key.Role != L"canary_supervisor" ||
-            SignedPayload(file, key, L"kn.etl_canary_supervision.v1+jws", MaxStatementBytes, 4096, verified, payload) ||
+            SignedPayload(file, key, type, MaxStatementBytes, 4096, verified, payload) ||
             !JsonObject(payload, fields) || !trace_json::HasFields(fields, {
                 L"schema", L"role", L"observer_challenge", L"observer_python_sha256", L"observer_package_sha256",
                 L"session_id", L"provider_id", L"etl_sha256", L"exe_sha256", L"canary_report_sha256",
                 L"writer_witness_sha256", L"observer_pid", L"observer_create_filetime", L"observer_exit_filetime",
-                L"observer_exit_code", L"qpc_frequency", L"supervisor_begin_qpc", L"supervisor_end_qpc"}))
+                L"observer_exit_code", L"qpc_frequency", L"supervisor_begin_qpc", L"supervisor_end_qpc"}, {L"writer_lifetime"}) ||
+            (fields.count(L"writer_lifetime") != 0) != lifetime)
         { return std::nullopt; }
 
         const auto digest = [&](const wchar_t* field, const std::wstring& value) {
@@ -262,7 +299,7 @@ namespace etl_profile
                 fields.at(field) == Quote(value);
         };
         CanarySupervision result;
-        if (!Label(fields.at(L"schema"), L"kn.etl_canary_supervision.v1") ||
+        if (!Label(fields.at(L"schema"), lifetime ? L"kn.etl_canary_supervision.v2" : L"kn.etl_canary_supervision.v1") ||
             !Label(fields.at(L"role"), L"canary_supervisor") ||
             !digest(L"observer_challenge", expected.Challenge) || expected.Challenge.find_first_not_of(L'0') == std::wstring::npos ||
             !digest(L"observer_python_sha256", expected.PythonSha256) || !digest(L"observer_package_sha256", expected.PackageSha256) ||
@@ -279,7 +316,8 @@ namespace etl_profile
             !trace_json::Number(fields.at(L"supervisor_begin_qpc"), &result.Begin) ||
             !trace_json::Number(fields.at(L"supervisor_end_qpc"), &result.End) || !result.Begin ||
             result.Begin > static_cast<uint64_t>(expected.WitnessBegin) ||
-            result.End < static_cast<uint64_t>(expected.WitnessEnd) || result.End > INT64_MAX)
+            result.End < static_cast<uint64_t>(expected.WitnessEnd) || result.End > INT64_MAX ||
+            (lifetime && !MatchesWriterLifetime(fields.at(L"writer_lifetime"), expected, result)))
         { return std::nullopt; }
         return result;
     }

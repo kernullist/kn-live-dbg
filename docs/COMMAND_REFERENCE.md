@@ -8286,6 +8286,18 @@ Missing material or a mismatched signature returns 1 and no marker rows.
 A matching signed launch leaves the execution grade unqualified.
 [Build the observer, sign a live launch and replay it](TRACE_IMPORT.md#verify-a-signed-observer-launch)
 
+### Require an independent writer lifetime
+
+Use `-VerifyWriterLifetime` with the PowerShell supervisor at capture
+time. Append `--require-writer-lifetime` after the last digest of
+`--observer-statement` during replay. The v4 reader requires the
+supervisor's signed measurements from the live process and thread
+handles. A matching result sets `writer_lifetime_independently_verified`
+to true and `writer_witness.writer_lifetime_source` to
+`supervisor_held_handles`. The reader rejects mismatched statement
+versions and leaves CPU execution unqualified.
+[Capture and replay](TRACE_IMPORT.md#verify-the-etw-writer-lifetime-at-the-supervisor)
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

@@ -1196,7 +1196,7 @@ namespace
     };
 
     std::wstring ReplayResult(const Run& r, const std::wstring& reportHash, const std::wstring& witness,
-        const std::wstring& schema)
+        const std::wstring& schema, bool lifetimeVerified)
     {
         std::wstring delivered = L"[";
         unsigned count = 0;
@@ -1221,7 +1221,7 @@ namespace
         return L"{\"schema\":" + schema + L",\"status\":\"matched\",\"stage\":null"
             L",\"source\":\"writer_context\",\"reported_level\":\"X1\",\"verified_level\":\"unqualified\""
             L",\"collector_authenticated\":false,\"continuous_mapping_verified\":false,\"execution_observed\":false"
-            L",\"cpu_sample\":false,\"writer_lifetime_independently_verified\":false" + witness +
+            L",\"cpu_sample\":false,\"writer_lifetime_independently_verified\":" + Boolean(lifetimeVerified) + witness +
             L",\"etl_sha256\":" + mcpjson::Quote(r.Digest) + L",\"canary_report_sha256\":" + mcpjson::Quote(reportHash) +
             L",\"exe_sha256\":" + mcpjson::Quote(site.Digest) +
             L",\"session_id\":" + mcpjson::Quote(GuidText(r.SessionId)) +
@@ -1245,10 +1245,12 @@ namespace
         std::wstring EtlPin, ReportPin, ExePin, WitnessPin, WitnessResult, StatementPin;
         etl_profile::StatementAuthority Supervisor;
         etl_profile::CanaryObservation Observation;
+        bool RequireLifetime = false, LifetimeVerified = false;
         Run Saved;
 
         std::wstring Schema() const
         {
+            if (RequireLifetime) { return L"\"kn.etl_canary_replay.v4\""; }
             if (!StatementPin.empty()) { return L"\"kn.etl_canary_replay.v3\""; }
             return WitnessPin.empty() ? L"\"kn.etl_canary_replay.v1\"" : L"\"kn.etl_canary_replay.v2\"";
         }
@@ -1256,10 +1258,11 @@ namespace
         bool ParseArgs(const std::vector<std::wstring>& args)
         {
             const auto path = [](const std::wstring& value) { return !value.empty() && value.rfind(L"--", 0) != 0; };
-            if (args.size() != 9 && args.size() != 12 && args.size() != 19) { return false; }
+            RequireLifetime = args.size() == 20 && args[19] == L"--require-writer-lifetime";
+            if (args.size() != 9 && args.size() != 12 && args.size() != 19 && !RequireLifetime) { return false; }
             if (args.size() > 9 && (args[9] != L"--writer-witness" || !path(args[10]) ||
                 !etl_profile::NormalizeDigest(args[11], WitnessPin))) { return false; }
-            if (args.size() == 19 && (args[12] != L"--observer-statement" || !path(args[13]) ||
+            if (args.size() >= 19 && (args[12] != L"--observer-statement" || !path(args[13]) ||
                 !etl_profile::NormalizeDigest(args[14], StatementPin) || !etl_profile::ParseCanarySupervisor(args[15], Supervisor) ||
                 !etl_profile::NormalizeDigest(args[16], Observation.Challenge) ||
                 Observation.Challenge.find_first_not_of(L'0') == std::wstring::npos ||
@@ -1293,6 +1296,12 @@ namespace
                 Observation.Frequency = Saved.Frequency;
                 Observation.WitnessBegin = witness.Begin;
                 Observation.WitnessEnd = witness.End;
+                if (RequireLifetime)
+                {
+                    Observation.Writer = etl_profile::CanaryWriterObservation{
+                        Saved.WriterPid, Saved.WriterTid, Saved.ProcessCreated, Saved.ThreadCreated, Saved.Lifetime.Exited,
+                        witness.Ready, Saved.Lifetime.Release, Saved.Lifetime.ExitObserved};
+                }
                 if (!Statement.ReadStatement(bytes, etl_profile::MaxStatementBytes)) { return L"supervisor_input"; }
                 const auto signedRun = etl_profile::VerifyCanarySupervision(bytes, Supervisor, Observation);
                 if (!signedRun) { return L"supervisor_mismatch"; }
@@ -1304,6 +1313,14 @@ namespace
                     L",\"observer_exit_filetime\":" + Coordinate(signedRun->ObserverExited) +
                     L",\"supervisor_begin_qpc\":" + Coordinate(signedRun->Begin) +
                     L",\"supervisor_end_qpc\":" + Coordinate(signedRun->End);
+                if (RequireLifetime)
+                {
+                    if (!signedRun->WriterReady || !signedRun->WriterExitObserved) { return L"supervisor_mismatch"; }
+                    result += L",\"writer_lifetime_source\":\"supervisor_held_handles\""
+                        L",\"supervisor_writer_ready_qpc\":" + Coordinate(signedRun->WriterReady) +
+                        L",\"supervisor_writer_exit_observed_qpc\":" + Coordinate(signedRun->WriterExitObserved);
+                    LifetimeVerified = true;
+                }
             }
             WitnessResult = witness.Result(Saved, WitnessPin, result);
             return nullptr;
@@ -1602,7 +1619,7 @@ int RunEtlCanaryReplay(const std::vector<std::wstring>& args)
         // Malformed arguments can put any of the three names anywhere in argv.
         if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_DISK)
         {
-            std::wcerr << L"Usage: --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256> [--writer-witness <json> <sha256> [--observer-statement <jws> <sha256> <trusted-p256-point> <challenge> <python-sha256> <package-sha256>]]\n";
+            std::wcerr << L"Usage: --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256> [--writer-witness <json> <sha256> [--observer-statement <jws> <sha256> <trusted-p256-point> <challenge> <python-sha256> <package-sha256> [--require-writer-lifetime]]]\n";
         }
         return 2;
     }
@@ -1618,7 +1635,8 @@ int RunEtlCanaryReplay(const std::vector<std::wstring>& args)
             return WriteCapabilityJson(L"{\"schema\":" + replay.Schema() + L",\"status\":\"unavailable\",\"stage\":" +
                 mcpjson::Quote(failure) + L"}") ? 1 : 3;
         }
-        return WriteCapabilityJson(ReplayResult(replay.Saved, replay.ReportPin, replay.WitnessResult, replay.Schema())) ? 0 : 3;
+        return WriteCapabilityJson(ReplayResult(replay.Saved, replay.ReportPin, replay.WitnessResult,
+            replay.Schema(), replay.LifetimeVerified)) ? 0 : 3;
     });
 }
 

@@ -1023,6 +1023,8 @@ Microsoft TTD는 사용자 모드 trace에 대한 경로로 한정한다. 이를
 
 [관측기 실행 서명](TRACE_IMPORT.md#verify-a-signed-observer-launch)은 자체 ETW 표식의 X1 경로에 적용한다. 감독자는 별도로 승인한 인터프리터와 관측 패키지를 직접 실행하고, 관측기 프로세스의 식별자·생성 시각·종료 상태와 QPC 범위를 확인한다. 실행별 확인값과 원본 네 파일의 해시를 함께 서명한다. 재생 시 독립적으로 보관한 공개키, 확인값, 승인 해시로 검증한 경우에만 감독자가 확인한 실행으로 표시한다. [대조 시험](VALIDATION.md#signed-etw-observer-launches)에서는 제어기와 부모 기록을 함께 수정하고 해시를 다시 계산해도 원래 서명과 불일치했다. 런타임 전체의 무결성, 외부 수집기, 실제 CPU 실행과 코드 매핑은 이 서명으로 검증할 수 없다.
 
+[감독자의 기록 스레드 수명 검증](TRACE_IMPORT.md#verify-the-etw-writer-lifetime-at-the-supervisor)은 자체 ETW 기록을 시작하기 전에 프로세스와 스레드의 조회·동기화용 핸들을 확보한다. 감독자가 실행 파일과 소유 관계, 생성 시각을 대조한 뒤에만 기록을 허용한다. 종료 후에도 같은 핸들에서 생성·종료 시각과 종료 코드를 읽는다. 감독자가 최종 파일을 다시 재생하고 서명한 수명과 두 보고서의 관측값이 모두 일치해야 v4 재생에서 수명 검증을 인정한다. [대조 시험](VALIDATION.md#supervisor-observation-of-live-etw-writer-handles)에서는 서명 전에 두 보고서의 종료 시각을 함께 수정해도 감독자가 이를 거부했다. 검증 범위는 신뢰한 호스트에서 직접 관측한 자체 기록 스레드로 한정한다. 다른 대상의 수명, 당시 코드 매핑과 실제 CPU 실행은 미검증으로 남는다.
+
 실제 producer가 연결됐다고 즉시 trusted로 표시하지 않는다. 소유 코드의 알려진 instruction/address sequence, thread migration, module unload/remap, code 변경, buffer overflow, clock skew, VM restart를 포함한 검증이 필요하다. 외부 수집기 인증, 수집 범위의 설명, raw evidence 보존과 독립 decode가 함께 있어야 한다.
 
 <a id="s17"></a>

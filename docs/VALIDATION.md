@@ -5299,6 +5299,66 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Supervisor observation of live ETW writer handles
+
+On 2026-12-15 KST the [supervisor](../tools/Invoke-EtlCanaryObservation.ps1)
+and [handle queries](../tools/EtlCanaryWriterLifetime.cs) ran without
+elevation on an AMD Windows VM with two logical CPUs. The x64 Release
+CLI had SHA-256 prefix `aa5e77a44aa4`. The previous CLI had prefix
+`55860c6597ad`. Use the same three paths as in the
+[signed launch test](#signed-etw-observer-launches).
+
+```powershell
+python tools/test-etl-canary-lifetime.py --exe $exe --openssl $openssl --trace-event $reader
+```
+
+The [test](../tools/test-etl-canary-lifetime.py) applied faults inside
+approved disposable copies of the observer. It kept the supervisor,
+signing keys and native writer outside these changes.
+
+- An observer changed both reports by one FILETIME tick and refreshed
+  their digests before signing. The launch-only supervisor signed the
+  files and v3 matched with the lifetime flag false. The live check
+  refused to sign. Changing the writer TID or gate session produced
+  zero writes, no signature and two stopped sessions. Both post-stop
+  queries returned 4201.
+- Initially the supervisor could sign a changed creation time at exit
+  or a changed verdict on the write interval. It now compares the
+  creation time again and replays the final files before signing.
+  Both attempts then left no statement.
+- A launch failed when the module list was unavailable. In 48 fresh
+  interpreter launches the first module lookup missed twice. Direct
+  queries with the process handle matched the approved image 48 times.
+  A shell that had loaded the previous helper initially lacked the
+  new method. Versioning the helper allowed the same upgrade to pass.
+- OpenSSL 3.5.9 verified both live signatures. TraceEvent and `tracerpt`
+  checked ten delivered markers in the normal run and seven in the
+  loss run, which rejected three writes. Release and an MSVC
+  AddressSanitizer reader rejected independent OpenSSL signatures on
+  changes to each of the 17 lifetime fields, malformed records, clock
+  conflicts and mixed statement versions. Updating the signed hashes
+  of both edited reports still failed against the original handle times.
+- A concurrent run failed the write-access precondition before the
+  sanitizer reader started. Holding the shared executable reproduced
+  this failure with Windows error 32. The test now uses an independent
+  copy with the original digest. It passed while the original was
+  deliberately held open. Both readers blocked writes to all five
+  files while publishing and released them on completion and disconnect.
+
+Sixteen v1/v2 and sixteen signed v3 comparisons on both writer builds
+preserved output bytes and exit status. The console suite passed 581
+checks and the public content suite passed 147 tests after adding
+detection for detached v2 supervision records. Release also checked
+restricted modes, output aliases, trace CPU contracts, the support
+matrix and the older signed ETL controller.
+
+The Release build reported one C4456 and 20 C4744 warnings. The
+sanitizer harness covered native replay only and continued after two
+Windows interception warnings. This trial used temporary signing keys
+and a private writer on the supervisor's host. It did not establish
+runtime integrity, production key custody, external target lifetimes,
+live code mapping or observed CPU execution.
+
 ## Signed ETW observer launches
 
 On 2026-12-15 KST the [supervisor](../tools/Invoke-EtlCanaryObservation.ps1)

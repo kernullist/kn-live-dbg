@@ -396,6 +396,59 @@ signed result repeatedly. Keep track of issued challenges externally
 when each new collection must answer a different request.
 [Signed launch controls](VALIDATION.md#signed-etw-observer-launches)
 
+### Verify the ETW writer lifetime at the supervisor
+
+Use this check when the supervisor must independently confirm the
+writer's process and thread lifetimes. The observer waits for the
+supervisor before releasing the writer. A different session, closed
+pipe or timeout cancels the gate. The supervisor holds the two Windows
+objects through exit and compares its measurements with the final
+reports. It also replays the retained files before signing.
+
+Run the [signed launch example](#verify-a-signed-observer-launch) first
+with a package built from this checkout. Keep the [Windows helper](../tools/EtlCanaryWriterLifetime.cs)
+beside the trusted PowerShell script. This second run uses the same
+approved files and another temporary key. Supply the verifier's own
+challenge and trusted key in deployment.
+
+```powershell
+$live = $config.Clone()
+$live.OutputDirectory = Join-Path $work 'observed-lifetime'
+$live.Challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+try {
+    $q = $key.ExportParameters($false).Q
+    $livePoint = '04' + [Convert]::ToHexString($q.X) + [Convert]::ToHexString($q.Y)
+    $capture = & ./tools/Invoke-EtlCanaryObservation.ps1 @live -SigningKey $key -VerifyWriterLifetime
+} finally {
+    $key.Dispose()
+}
+$folder = $live.OutputDirectory
+$run = $capture.Receipt
+$file = Join-Path $folder $run.etl_name
+$json = & $exe --etl-canary-replay $file --sha256 $run.etl_sha256 `
+    --report "$folder\writer.json" $run.canary_report_sha256 --reference-image $live.WriterExe $live.WriterSha256 `
+    --writer-witness "$folder\writer-witness.json" $run.writer_witness_sha256 `
+    --observer-statement "$folder\observer.jws" $capture.StatementSha256 $livePoint $live.Challenge `
+    $live.PythonSha256 $live.PackageSha256 --require-writer-lifetime
+if ($LASTEXITCODE) { throw 'Writer lifetime replay failed' }
+$result = $json | ConvertFrom-Json
+if ($result.schema -cne 'kn.etl_canary_replay.v4' -or $result.status -cne 'matched' -or
+    !$result.writer_lifetime_independently_verified) { throw 'Writer lifetime unavailable' }
+$result.writer_witness | Format-List writer_lifetime_source, supervisor_writer_ready_qpc, supervisor_writer_exit_observed_qpc
+```
+
+Keep `$live`, `$livePoint` and `$capture` separately from the private
+recording. The signing key stays with the supervisor. The new
+`--require-writer-lifetime` option requires a v2 supervisor statement.
+A launch-only v1 statement fails this request. Omitting the option
+also rejects a v2 statement. Neither mismatch returns marker rows.
+
+A match identifies the held writer process and thread on this host.
+It does not authenticate an external collector or prove the code
+mapping and CPU execution at each event. The grade remains
+`unqualified`. [Lifetime checks and limits](VALIDATION.md#supervisor-observation-of-live-etw-writer-handles)
+
 ## Native loader intervals for image captures
 
 Start a sequential, QPC-clocked file session before launching the target and

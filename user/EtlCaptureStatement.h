@@ -60,6 +60,13 @@ namespace etl_profile
     // become an accepted role for a generic ETL or processor trace statement.
     bool ParseCanarySupervisor(const std::wstring& hex, StatementAuthority& result);
 
+    struct CanaryWriterObservation
+    {
+        uint32_t Pid = 0, Tid = 0;
+        uint64_t ProcessCreated = 0, ThreadCreated = 0, ThreadExited = 0;
+        int64_t WitnessReady = 0, Release = 0, ExitObserved = 0;
+    };
+
     struct CanaryObservation
     {
         std::wstring Challenge, PythonSha256, PackageSha256;
@@ -67,11 +74,13 @@ namespace etl_profile
         uint32_t ObserverPid = 0;
         uint64_t ObserverCreated = 0, WriterExited = 0;
         int64_t Frequency = 0, WitnessBegin = 0, WitnessEnd = 0;
+        std::optional<CanaryWriterObservation> Writer;
     };
 
     struct CanarySupervision
     {
         uint64_t ObserverExited = 0, Begin = 0, End = 0;
+        uint64_t WriterReady = 0, WriterExitObserved = 0;
     };
 
     std::optional<CanarySupervision> VerifyCanarySupervision(const std::vector<uint8_t>& file,

@@ -23,7 +23,7 @@ HEADER = dict(alg="ES256", typ=SCHEMA + "+jws")
 
 # Keep the live private key in this PowerShell process. Only public material
 # and receipts travel back to the independent test reader.
-LAUNCH = r"""
+SETUP = r"""
 $ErrorActionPreference='Stop'
 $root=$env:KN_CANARY_WORK
 $key=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
@@ -41,6 +41,8 @@ try {
         SigningKey=$key
         OutputDirectory=(Join-Path $root 'unused')
     }
+"""
+LAUNCH = SETUP + r"""
     foreach ($field in 'PythonSha256','PackageSha256','WriterSha256','Challenge') {
         $bad=$config.Clone()
         $bad[$field]='0'*64
@@ -146,7 +148,7 @@ def der_integer(raw):
     return bytes([2, len(value)]) + value
 
 
-def verify_supervisor(openssl, root, args):
+def verify_supervisor(openssl, root, args, schema=SCHEMA):
     # Convert the fixed-width JWS signature for a separate DER verifier.
     spki = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200" + args[16])
     public = root / "point.der"
@@ -154,7 +156,7 @@ def verify_supervisor(openssl, root, args):
     token = args[14].read_bytes()
     h, p, s = token.split(b".")
     header, payload, raw = [base64.urlsafe_b64decode(b + b"=" * (-len(b) % 4)) for b in (h, p, s)]
-    assert json.loads(header) == HEADER and len(raw) == 64
+    assert json.loads(header) == dict(alg="ES256", typ=schema + "+jws") and len(raw) == 64
     sig = der_integer(raw[:32]) + der_integer(raw[32:])
     signature = root / "proof.der"
     signature.write_bytes(bytes([48, len(sig)]) + sig)
@@ -164,7 +166,7 @@ def verify_supervisor(openssl, root, args):
                                      "-signature", signature, message).stdout
     body = json.loads(payload)
     observer = json.loads(args[11].read_bytes())
-    assert body["schema"] == SCHEMA and body["role"] == "canary_supervisor"
+    assert body["schema"] == schema and body["role"] == "canary_supervisor"
     assert body["observer_pid"] == observer["observer_pid"]
     assert body["observer_create_filetime"] == observer["observer_create_filetime"]
     assert int(body["observer_exit_filetime"]) >= int(observer["process_exit_filetime"])

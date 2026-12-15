@@ -6231,6 +6231,32 @@ The observer's runtime, the collector and the sampled address space
 remain outside the signature's scope. Other ETL statement roles retain
 their own checks.
 
+For [independent writer lifetimes](TRACE_IMPORT.md#verify-the-etw-writer-lifetime-at-the-supervisor)
+the supervisor receives one 48-byte frame on the observer's private
+error pipe. It carries the session, PID, TID and two handle values
+local to that observer. The supervisor [duplicates the handles](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle)
+with limited query and synchronize rights. It checks the thread owner,
+[process image](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew)
+and file ID, creation times and both unsignaled states. Only then does
+it return this session's 16 bytes. The observer releases the writer
+through the existing gate. The supervisor never opens an object by ID.
+
+After observer exit, the supervisor checks both signaled states,
+[process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes),
+[thread times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes)
+and exit codes through the retained handles. It checks the sealed
+reports and reruns the four-input reader with the approved executable.
+The v2 statement binds these independent readings to the launch and
+digests. The v4 reader requires the supervisor's ready tick between
+the observer's ready tick and writer release. The final observation
+must follow the observer's end tick and fall within the supervisor's
+interval. Equal clock ticks are allowed at the boundaries.
+
+This verifies the lifetime of the observed writer under a trusted
+supervisor and host. The same Windows kernel supplies all handle
+queries. A claim about a different target, continuous runtime integrity
+or CPU execution requires other evidence.
+
 The worker checks every requested CPU against its inherited affinity before
 the first pin. This keeps the first pin from deciding which later requests
 are eligible. Within a group the worker uses
