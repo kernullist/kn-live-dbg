@@ -71,6 +71,11 @@ def validate(query, common, actor, episode):
     coverage(query, common)
     page = query["page"]
     dispatch(page, actor, episode)
+    return inline_stack(page, common)
+
+
+def inline_stack(page, common):
+    """Check the stack after the caller has bound the trigger and target dispatch."""
     ready, stack = page["selected_ready"], page["ready_stack"]
     check(uint(stack["trigger_record"]) == ready["record_ordinal"]
           and stack["symbol_lookup"] is stack["kernel_wait_object"] is stack["causing_irp"] is None,

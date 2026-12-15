@@ -229,6 +229,13 @@ the enclosing file reads finished after redispatch. The report counts
 overlapping waiting time once and retains gaps in each pair's evidence.
 [Original records and durations](VALIDATION.md#file-and-disk-completions-around-a-wait)
 
+The [DPC comparison](COMMAND_REFERENCE.md#compare-disk-completions-in-the-readythread-dpc)
+checks all recorded disk completions on the ReadyThread processor,
+including other issuers. Each of the six waits had one completion in
+that DPC. A separate dispatch in the same trace had two. The query
+retains both candidates and leaves the cause open.
+[Original events and counting limits](VALIDATION.md#disk-completions-in-the-readythread-dpc)
+
 For all six reads, the target's ReadyThread now has a recorded storage DPC
 stack between disk completion and redispatch. Original loader records and
 independently matched public symbols identify the NTFS completion routine

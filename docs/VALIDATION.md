@@ -8395,6 +8395,59 @@ AddressSanitizer run required the Windows interception continuation setting
 for two host interceptor failures. Release produced the same 20 C4744
 linker warnings as the preceding build. [Replay checks](../tools/test-etl-ready-stack.py) · [Boundary cases](../tools/test-etl-ready-stack.cpp)
 
+## Disk completions in the ReadyThread DPC
+
+On 2026-12-15 the [v8 query](COMMAND_REFERENCE.md#compare-disk-completions-in-the-readythread-dpc)
+replayed the four marked windows in TaskbarLatency ETL `8a59fa63479e`.
+The native reader `329ecc907bd5`, CPU package `34a40ef0c22a` and disk
+package `ff3cdf037238` used the same saved trace. The [test](../tools/test-etl-wake-completions.py)
+checked the [seven-event comparisons](#file-and-disk-completions-around-a-wait)
+and reconstructed interrupt membership with a separate TDH reader
+`546c03f51a9f`. TraceEvent `476a5b1520ce` matched all six inline
+StackWalk payload hashes and all 22 frames per stack.
+
+Each row had one observed disk completion between switch-out and
+ReadyThread inside the same DPC. The first four columns are original
+ETL record numbers. The last column measures disk completion to
+ReadyThread at 10 MHz.
+
+| Disk end | ReadyThread | StackWalk | PerfInfo DPC end | CPU | Ticks |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 373206 | 373207 | 373208 | 373209 | 5 | 20 |
+| 373269 | 373271 | 373273 | 373275 | 6 | 17 |
+| 398296 | 398298 | 398302 | 398304 | 0 | 32 |
+| 398368 | 398369 | 398370 | 398371 | 6 | 17 |
+| 418382 | 418383 | 418384 | 418385 | 5 | 43 |
+| 452126 | 452127 | 452130 | 452131 | 5 | 90 |
+
+Across the trace, four pages covered 4,284 DPCs and 2,411 ISRs with
+6,804 exclusive fragments. The adapter counted 72 threaded DPCs
+separately. Of 120 disk completions, 112 fell inside an exclusive DPC
+fragment and eight fell outside. These totals cover all issuers.
+
+A separate dispatch on CPU 6 had **two** write completions. In the
+DPC ending at record 87754, records 87750 and 87751 preceded ReadyThread
+87752 by 189 and 13 ticks. This thread had no enclosing activity markers.
+The test passed the original wait, disk and interrupt records directly to
+the grouping function. It kept both writes. None of these observations
+identify a signaling IRP or prove which request ended a wait.
+
+The test also exercised nested ISRs, competing issuers, ties, changed
+origins, reused stack ordinals, evidence limits and a two-interval page
+size. The older CPU package `04550e4c13d2` lacked interrupt rows.
+Both first-window stacks survived, both DPC memberships stayed unresolved
+and a matching digest still returned exit 1. The 87258–87264 window
+returned `no_dpc_ready`. The unavailable 726753–731848 window returned
+exit 1 without a wake summary.
+
+The [PowerShell example](COMMAND_REFERENCE.md#compare-disk-completions-in-the-readythread-dpc)
+replayed digest `4a20def8f8b9`. One earlier publication attempt returned
+Windows sharing error 32. Its cause remains unknown. Holding the temporary
+file open during rename reproduced exit 2 with no receipt or leftover
+file. The existing v2 and v7 queries on 339732–374019 produced identical
+report and receipt bytes on this change and `f2f35b2`, including v7 with
+interrupt overlap, file names and fault I/O enabled.
+
 ## File and disk completions around a wait
 
 On 2026-12-15 the [activity query](COMMAND_REFERENCE.md#place-file-and-disk-completions-around-a-wait)

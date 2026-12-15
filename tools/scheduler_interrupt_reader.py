@@ -119,12 +119,17 @@ def collect(report, result, runtime, etl, folder, files, limit):
     if not phases["windows"]:
         raise Unavailable("no_guarded_phase_window")
     logger = report["actors"][0]["episodes"][0]["switch_in"]["logger_id"]
+    return collect_pages(report, result, runtime, etl, folder, files, limit, logger)
+
+
+def collect_pages(report, result, runtime, etl, folder, files, limit, logger, *, timeout=60000):
+    """Read and reconcile complete interrupt histories for one trace and logger."""
     result["adapter"] = dict(runtime[2], tables=[PERFINFO, *TABLES])
     pages = []
     for i in range(limit):
         after = i*PAGE
         args = [str(etl), "--interrupt-rows", report["etl_sha256"], str(after)]
-        query = sdk.read_query(args, None, runtime, folder, 60000, files, decode,
+        query = sdk.read_query(args, None, runtime, folder, timeout, files, decode,
                                lambda doc: validate(doc, report, after))
         result["queries"].append(query)
         if query["reader"]["stderr_bytes"] or query["status"] not in ("read", "partial"):

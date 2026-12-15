@@ -293,6 +293,22 @@ class PublicContentTests(unittest.TestCase):
                     data = ("log\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
                     self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", data)})
         self.assertFalse(AUDIT.inspect("guide.md", b"The request_wait_order field describes temporal ordering."))
+
+    def test_private_wake_completions(self):
+        rows = (dict(schema="kn.etl_activity_waits.v8"), dict(schema="kn.etl_activity_waits_receipt.v8"),
+                dict(wake_completions={}), dict(wake_completions_status="partial"), dict(wake_completion_scope="sample"),
+                dict(dpc_completions=[]), dict(waiting_completions=[3]), dict(completion_count_status="one_observed"),
+                dict(ordered_file_pairs=[]), dict(ordered_pair_indices=[0]), dict(uncertain_marker_order=1),
+                dict(dpc_relation="same_dpc", completion_record=42), dict(reported_tid_matches=False),
+                dict(completion_counts={}, matched_stacks=1), dict(dpc_boundary=0, dpc_interior=2),
+                dict(completion_to_ready_ticks="3"), dict(several_observed=2, one_observed=1))
+        for row in rows:
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(row=row, encoding=encoding):
+                    data = ("log\n" + json.dumps({"rows": [row]})[:-2]).encode(encoding)
+                    self.assertIn("private-evidence-bundle", {item["rule"] for item in AUDIT.inspect("renamed.txt", data)})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Read wake_completions to compare disk completions."))
+        self.assertFalse(AUDIT.inspect("summary.json", b'{"completion_counts": 3}'))
         self.assertFalse(AUDIT.inspect("ordinary.json", b'{"disk_init":3,"disk_end":5}'))
 
     def test_archived_windows_signature_assessment(self):

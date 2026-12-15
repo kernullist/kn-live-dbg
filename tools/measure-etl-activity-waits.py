@@ -16,6 +16,8 @@ import etl_file_disk_lifetimes
 import etl_file_names
 import etl_file_operations
 import etl_interrupt_overlap
+import etl_wake_completions
+import scheduler_interrupt_reader
 from etl_ready_correspondence import TableBindings, correlate, key
 from etl_reader_process import WindowsFiles, file_hash, reader_receipt, run_reader
 import etl_traceprocessor
@@ -132,6 +134,7 @@ def analyze(args, path, pin, size, reader, sdk, disk, directory, files, emit):
     disk_result = dict(status="native_window_unavailable", sdk_query=None, native_pages=[], summary=None)
     disk_timeline = None
     episodes = {} if args.file_disk_lifetimes else None
+    wakes = etl_wake_completions.Selection() if args.wake_completions else None
     reason = None
     while True:
         schedule = native(["--schedule-activity", str(args.start), str(args.stop), "--after", str(after), "--limit", str(args.page_size)])
@@ -170,6 +173,8 @@ def analyze(args, path, pin, size, reader, sdk, disk, directory, files, emit):
                         origins = origin_rows(batch, selectors, common, window)
                 if reason is None:
                     part["waits"] = aggregate.account(window, origins)
+                    if wakes is not None:
+                        wakes.account(window, part["waits"], origins)
                     if disk_timeline is not None:
                         try:
                             disk_timeline.account(window, part["waits"], episodes=episodes)
@@ -244,6 +249,15 @@ def analyze(args, path, pin, size, reader, sdk, disk, directory, files, emit):
 
                 result["file_disk_lifetimes"] = etl_file_disk_lifetimes.measure(
                     pair, metadata, aggregate.header if aggregate else None, result, episodes)
+    if wakes is not None:
+        def interrupts(out):
+            source = dict(etl_sha256=pin, etl_bytes=size, qpc_hz=metadata["clock"]["header_perf_frequency"])
+            return scheduler_interrupt_reader.collect_pages(
+                source, out, sdk, path, directory, files, etl_wake_completions.INTERRUPT_PAGES,
+                aggregate.header["start"]["logger_id"], timeout=args.timeout_ms)
+
+        result["wake_completions"] = etl_wake_completions.measure(
+            wakes, metadata, aggregate.header if aggregate else None, result, native, interrupts)
     if args.interrupt_overlap:
         overlap = dict(status="native_window_unavailable", query=None, summary=None)
         if summary is not None:
@@ -262,6 +276,9 @@ def execute(args):
     if args.file_names:
         check(args.disk_requests, "--file-names requires --disk-requests")
         args.file_operations = True
+    if args.wake_completions:
+        check(args.traceprocessor and args.disk_requests, "--wake-completions requires --traceprocessor and --disk-requests")
+        args.file_disk_lifetimes = True
     if args.file_disk_lifetimes:
         check(args.disk_requests, "--file-disk-lifetimes requires --disk-requests")
         args.file_operations = True
@@ -314,6 +331,9 @@ def execute(args):
         if args.file_disk_lifetimes:
             header["schema"] = "kn.etl_activity_waits.v7"
             header["qualification"]["request_wait_scope"] = "file_and_disk_start_before_wait_disk_end_in_wait_file_end_after_dispatch"
+        if args.wake_completions:
+            header["schema"] = "kn.etl_activity_waits.v8"
+            header["qualification"]["wake_completion_scope"] = "same_logger_disk_completions_during_the_ready_dpc"
         outcome = {}
 
         def render(emit):
@@ -343,13 +363,16 @@ def execute(args):
         receipt.update(schema="kn.etl_activity_waits_receipt.v6", file_names_status=outcome["file_names"]["status"])
     if args.file_disk_lifetimes:
         receipt.update(schema="kn.etl_activity_waits_receipt.v7", file_disk_lifetimes_status=outcome["file_disk_lifetimes"]["status"])
+    if args.wake_completions:
+        receipt.update(schema="kn.etl_activity_waits_receipt.v8", wake_completions_status=outcome["wake_completions"]["status"])
     return receipt, int(result == "mismatch" or outcome["status"] != "accounted" or outcome["traceprocessor_status"] == "unconfirmed" or
                         (args.interrupt_overlap and receipt["interrupt_overlap_status"] != "measured") or
                         (args.disk_requests is not None and receipt["disk_requests_status"] != "measured") or
                         (args.file_operations and receipt["file_operations_status"] not in ("compared", "no_disk_requests")) or
                         (args.fault_io and receipt["fault_io_status"] != "compared") or
                         (args.file_names and receipt["file_names_status"] not in ("compared", "no_disk_requests")) or
-                        (args.file_disk_lifetimes and receipt["file_disk_lifetimes_status"] not in ("compared", "no_disk_requests")))
+                        (args.file_disk_lifetimes and receipt["file_disk_lifetimes_status"] not in ("compared", "no_disk_requests")) or
+                        (args.wake_completions and receipt["wake_completions_status"] not in ("compared", "no_dpc_ready")))
 
 
 def main():
@@ -365,6 +388,8 @@ def main():
     p.add_argument("--file-operations", action="store_true", help="compare enclosing file operations with original FileIo and DiskIo records")
     p.add_argument("--file-disk-lifetimes", action="store_true",
                    help="verify file and disk generations and place completions around the issuing thread's waits")
+    p.add_argument("--wake-completions", action="store_true",
+                   help="check ReadyThread stacks and competing disk completions in the same DPC using both adapters")
     p.add_argument("--file-names", action="store_true", help="locate recorded names for the file key and disk completion object in the saved trace")
     p.add_argument("--fault-io", action="store_true", help="compare hard faults with disk and file reads and measure their overlap during scheduler waits")
     p.add_argument("--page-size", type=int, default=128)

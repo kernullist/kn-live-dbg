@@ -1530,6 +1530,50 @@ answer keeps that pair unresolved and permits the remaining pairs to
 be checked. A matching report digest preserves that partial result.
 [Measurements and controls](VALIDATION.md#file-and-disk-completions-around-a-wait)
 
+### Disk completions in the ReadyThread DPC
+
+The [v8 activity query](COMMAND_REFERENCE.md#compare-disk-completions-in-the-readythread-dpc)
+asks which recorded disk completions shared the DPC that ran when the
+thread became ready. It starts with waiting dispatches whose ReadyThread
+falls strictly between the activity markers in both QPC and ETL order.
+`selection` separates ordinary ReadyThread events, DPC events, events
+outside the window and uncertain marker order.
+
+The reader compares original PerfInfo records with TraceProcessor
+activities on the same logger and processor index. It reconstructs
+exclusive DPC and ISR intervals from their nesting. A disk completion
+before an intervening ISR and a ReadyThread after it can belong to the
+same DPC. An event inside the ISR belongs to neither DPC fragment.
+Threaded DPC records (opcode 66) have a separate count and are outside
+this comparison.
+
+For each selected ReadyThread, inspect the episode in `wake_completions`.
+
+- `ready_dpc` identifies a one-based interrupt record in the filtered
+  PerfInfo table, an SDK activity row and an exclusive fragment. The
+  interrupt record number differs from the original ETL record number.
+- `dpc_completions` covers every issuer. Each entry points to a zero-based
+  disk page and event index, including completions before switch-out
+  and after ReadyThread. `reported_tid_matches` compares numeric IDs only.
+- `waiting_completions` lists original ETL ordinals strictly between
+  switch-out and ReadyThread. A tie, conflicting order or ambiguous DPC
+  boundary leaves the count unresolved and the list null. An empty list
+  means no such completion was observed. Counts describe one dispatch
+  at a time. Multiple dispatches can share a DPC.
+- `ordered_file_pairs` identifies v7 comparisons with observed order by
+  zero-based index. Each link reports `same_dpc`, `outside_dpc` or
+  `unresolved`. The reader retains all alternatives.
+- `stack_query` indexes the native ReadyThread stack replay. The selected
+  event, source CPU context, target dispatch and trace coverage must agree.
+  A missing stack and a missing interrupt table have independent gap
+  fields. Neither a matching stack nor a unique completion establishes
+  the wait object, signaling IRP or cause of a wake.
+
+Limits are 128 DPC wake events, 16 MiB of stack output, eight interrupt
+pages of 2,048 rows and 8,192 disk links. A missing interrupt page
+leaves DPC membership unresolved. Exceeding the wake, stack or link
+budget withholds the summary. [Measurements and controls](VALIDATION.md#disk-completions-in-the-readythread-dpc)
+
 ### Recorded file names during a thread activity
 
 `--file-names` starts with the file operations that enclose the marked

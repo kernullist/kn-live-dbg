@@ -8905,6 +8905,38 @@ exit codes in `native_queries`. Exit 2 covers invalid arguments, incorrect
 input pins and occupied output paths.
 [Counting rules](TRACE_IMPORT.md#file-and-disk-completions-around-a-wait) · [Measured intervals](VALIDATION.md#file-and-disk-completions-around-a-wait)
 
+### Compare disk completions in the ReadyThread DPC
+
+Use the activity `$query`, disk adapter `$disk` and CPU adapter `$sdk`
+above. The CPU package must support `--interrupt-rows`. Rebuild it from
+the current checkout if needed and refresh its SHA-256. The native reader
+must support `--ready-stack` and `--disk-init`. This option includes
+`--file-disk-lifetimes`. Keep the report and receipt private.
+
+```powershell
+$wakeReport = Join-Path $PWD '.build\private-activity-wakes.json'
+$receipt = python -B tools\measure-etl-activity-waits.py @query @disk @sdk --wake-completions --output $wakeReport | ConvertFrom-Json
+if ($null -eq $receipt -or $LASTEXITCODE -eq 2) { throw 'No report was published. Check the reader error.' }
+$receipt.wake_completions_status
+$wake = (Get-Content -Raw -LiteralPath $wakeReport | ConvertFrom-Json).result.wake_completions
+$wake.gaps
+$wake.episodes | Select-Object ready_record, stack_record, completion_count_status, waiting_completions
+python -B tools\measure-etl-activity-waits.py @query @disk @sdk --wake-completions --check-report $receipt.report_sha256
+```
+
+For 339732–374019, the two ReadyThread events 373207 and 373271
+each have one earlier disk completion in the same DPC during the wait.
+Inspect `dpc_completions` on each episode for other issuers and
+`ordered_file_pairs` for links to the seven-event comparisons.
+A single completion cannot identify the request that woke the thread.
+
+The v8 receipt reports `compared` or `no_dpc_ready` on success. A
+missing stack or interrupt table gives `partial` with the available
+evidence. Exit 1 covers incomplete results or a digest mismatch. Check
+the exit code even when replay returns `matched`. Exit 2 covers invalid
+arguments, incorrect input pins, occupied paths and write errors.
+[Counting rules](TRACE_IMPORT.md#disk-completions-in-the-readythread-dpc) · [Six reads and two writes](VALIDATION.md#disk-completions-in-the-readythread-dpc)
+
 ### Look up recorded file names
 
 Use the activity wait query's `$query` and `$disk` arguments with the
