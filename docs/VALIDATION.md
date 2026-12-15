@@ -11172,6 +11172,33 @@ the same 174 tests in x64 Release and MSVC AddressSanitizer builds.
 ASan continued past Windows interception failures, so coverage was
 incomplete. The 141 public content tests passed separately.
 
+### Pipe event waits in a live scheduler trace
+
+On 2026-12-15 KST a [Windows Server 2025 job](https://github.com/kernullist/kn-live-dbg/actions/runs/49484721822)
+ran the [pipe comparison](../tools/test-live-pipe-scheduler.py) at
+`3385507`. Each launch used a new trace, two cancellation rounds and
+16 clock markers. The launch bounds alone yielded zero matches in all
+four launches. With the markers, all 24 issuer samples matched. The
+remaining clock intervals were 21, 20, 20 and 20 QPC ticks wide in
+launch order.
+
+| Observer | Launches | Issuer samples matched | Other read stayed in the same wait across cancellation |
+| --- | ---: | ---: | ---: |
+| Off | 2 | 12 of 12 | 4 of 4 |
+| On | 2 | 12 of 12 | 4 of 4 |
+
+In the two launches with the observer, the test used the original TDH
+records and event probes to recompute all eight pairs of time ranges.
+Each pair compared the issuer's Ready time with the action and the
+event signal. The test also matched all eight native observer samples
+to scheduler waits inside the corresponding calls. These eight samples
+are separate from the 100 local observations above.
+
+All four sessions reported zero lost events and file buffers. Each
+final query returned Win32 `4201` after logger shutdown. This pipe
+control did not load the test filter or identify the kernel request
+that woke a thread.
+
 ## Paired pipe collection cost
 
 On 2026-12-14 KST a [Windows Server 2025 job](https://github.com/kernullist/kn-live-dbg/actions/runs/49235107218)

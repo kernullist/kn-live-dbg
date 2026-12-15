@@ -9,6 +9,7 @@
 - [두 완료 이벤트 관찰](docs/COMMAND_REFERENCE.md#observe-both-pipe-completion-events)에 `--event-waits`를 추가했다. 한 슬롯의 취소와 다른 슬롯의 데이터 수신을 각각 확인한다. 관찰자와 발행 작업자의 스레드 세대를 대조하고 다음 회차가 시작되기 전에 관찰자 종료를 확인한다.
 - [로컬 실측](docs/VALIDATION.md#independent-pipe-event-waits) 25회에서 이벤트 대기 100건을 검증했다. 이 중 대기 함수 안에서 실제 Waiting 상태를 확인한 표본은 81건이었다. 준비 응답만으로 대기 진입을 확정하지 않는다.
 - 같은 실행의 ETL을 비교할 때는 발행 스레드의 Ready 시각과 취소·쓰기 및 신호 변화 시각의 차이를 범위로 표시한다. 다른 실행의 ETL에서는 비교를 보류했다. Release와 ASan에서 각각 174개 시험이 통과했다. ASan은 일부 Windows 함수를 가로채지 못했다.
+- [Windows Server 2025에서 수집한 스케줄러 기록](docs/VALIDATION.md#pipe-event-waits-in-a-live-scheduler-trace)으로 별도 4회 실행을 대조했다. 시계 표식을 적용한 뒤 발행 스레드 표본 24건이 모두 일치했다. 관찰자를 켠 두 실행에서는 관찰자의 대기 8건을 모두 확인했고, 원본 기록으로 발행 스레드의 Ready 시각과 동작·신호 사이의 시간 범위 8쌍을 재검증했다.
 
 실제 필터가 관여한 실행에서 대기 객체와 그 객체에 신호를 보낸 요청의 관계를 확인해야 한다. 아래의 필터 동시 수집·종료 검증·비용 비교도 남아 있다.
 
