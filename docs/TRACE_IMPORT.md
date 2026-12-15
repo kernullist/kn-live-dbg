@@ -833,6 +833,51 @@ to [reproduce the page](#query-and-reproduce-a-saved-etl-profile-page).
 Keep the ETL, page and extracted windows private.
 [Validation results](VALIDATION.md#cpu-samples-between-context-switches)
 
+### Check whether a sampled thread changed CPUs
+
+Use `--etl-profile --sample-migration` to compare a sampled thread's
+previous switch-out with the switch-in that began its current run. The
+v10 report includes the v9 scheduling check and the thread, process,
+image and CLR evidence. It looks for the thread across CPUs and scans
+the whole pinned ETL, including records outside the selected page.
+
+```powershell
+$etl = Get-Item -LiteralPath .\capture.etl
+$pin = (Get-FileHash -LiteralPath $etl.FullName -Algorithm SHA256).Hash
+$page = .\KnLiveDbg.exe --etl-profile $etl.FullName --sha256 $pin --sample-migration --limit 128 | ConvertFrom-Json
+$page.samples | Group-Object { $_.sample_migration.relation } | Select-Object Count, Name
+```
+
+| `sample_migration.relation` | What the recording supports |
+| --- | --- |
+| `different_cpu` | The thread left one CPU and resumed on a different CPU. |
+| `same_cpu` | The thread left and resumed on the same CPU. |
+| `no_previous_switch_out` | The current run qualifies but has no usable earlier departure inside the same thread bracket. |
+| `thread_sample_conflict` | A sample of this TID falls in the gap or appears on another CPU during this run. Check `conflicting_sample_record`. |
+| `sample_schedule_unqualified` | Check `sample_schedule.relation` for the missing or contradictory evidence. |
+
+Only the first two results supply `off_cpu_ticks`. This is the raw QPC
+difference from the previous switch-out to the current switch-in. It
+includes time waiting to run. A gap does not identify a wait object or
+a cause. The comparison uses scheduler records, so two adjacent samples
+on different CPUs are insufficient.
+
+For a measured interval, `process_start_record` locates the reported
+process generation, if available. Check `image_load_phase` and
+`clr_load_phase` separately. Each compares a load covering the sampled
+address with the two switches, using both record order and raw ticks.
+`before_departure`, `while_off_cpu` and `after_arrival` locate the
+load relative to the gap. A tie or disagreement gives `clock_unqualified`.
+Image rundown gives `rundown_bracket` because it cannot date the load.
+`no_lifetime` means the reader could not bind a qualifying lifetime.
+Without a measured interval both phases are `unqualified`.
+
+Keep both the report and its source private. Repeat the original options
+with `--check-page` to [reproduce the saved page](#query-and-reproduce-a-saved-etl-profile-page).
+Neither a matching digest nor a load record identifies the exact bytes
+executed at the sample.
+[Validation results](VALIDATION.md#cpu-changes-before-a-sample)
+
 ### Locate image records for a sampled IP
 
 Add `--image-evidence` to request `kn.etl_profile.v3`. This includes the
@@ -2970,7 +3015,7 @@ identity or the bytes in memory when the sample was taken. See the
 ### Query and reproduce a saved ETL profile page
 
 The trace query accepts the JSON produced by `--etl-profile`, from
-`kn.etl_profile.v1` through `v9`, within the same 2 MiB input limit.
+`kn.etl_profile.v1` through `v10`, within the same 2 MiB input limit.
 The output schema is `kn.execution_trace_query.v2`. Each normalized sample
 retains its sampled TID, instruction pointer, CPU field, signed raw tick,
 descriptor, stack-extension count, header PID/TID and both original
@@ -2990,12 +3035,18 @@ boundaries, method identity, extent and offset before exposing a reported
 method. Replaying the page against the pinned ETL checks its actual source
 records.
 
-For v9, `reported_sample_schedule` carries the relation, switch record
+For v9 and v10, `reported_sample_schedule` carries the relation, switch record
 numbers and any conflict record. A measured row also retains its thread
 boundary ordinals, reported PID, bracket type and both durations. The
 query checks the supporting fields and page-local contradictions. It
 cannot inspect records absent from the report. Use exact ETL replay to
 check the source behind the page.
+
+For v10, [`reported_sample_migration`](#check-whether-a-sampled-thread-changed-cpus)
+adds the previous CPU and switch-out record, conflict record, off-CPU
+ticks, process start and both load phases. The query checks all visible
+rows before applying a cursor or output limit. Samples sharing an arrival
+must agree on the departure and any conflicting sample.
 
 `reported_level=X2` describes the CPU sample type reported by the source.
 `qualified_reported_level` and `verified_level` remain `unqualified`.

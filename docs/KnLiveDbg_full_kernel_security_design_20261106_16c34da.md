@@ -969,6 +969,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 저장한 ETL에서는 [CPU 표본과 문맥 전환](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)을 함께 판독한다. 표본 앞뒤의 같은 CPU 전환에서 실행된 스레드 ID가 표본과 일치하고 두 전환이 모두 한 스레드 수명 기록 안에 들어와야 경과 시간을 표시한다. 수집 시점의 스레드 목록을 사용한 경우와 생성·종료를 관측한 경우를 구분한다. 같은 구간의 다른 표본과 충돌하면 조회 페이지 밖의 원본 기록 번호도 남긴다. [오프라인 검증](VALIDATION.md#cpu-samples-between-context-switches)은 파일 안의 기록을 대조한다. 수집기 인증, 실행 당시 주소 공간과 코드 버전은 추가 근거가 필요하므로 실행 등급은 계속 `unqualified`다.
 
+저장한 ETL의 [CPU 이동 대조](TRACE_IMPORT.md#check-whether-a-sampled-thread-changed-cpus)는 같은 스레드가 직전에 어느 CPU에서 실행을 멈췄는지 찾는다. 현재 실행 구간과 직전 전환이 같은 스레드 수명 안에 있고 원본 전체에서 모순이 없을 때만 두 CPU와 경과 틱을 보고한다. 프로세스 시작 기록을 확인한 경우 이미지와 CLR 메서드의 적재 시점을 각각 비교한다. 적재 기록의 순번과 시각이 일치하지 않거나 전환 시각과 같으면 선후 관계를 보류한다. [공개 ETL에서 확인한 범위](VALIDATION.md#cpu-changes-before-a-sample)는 스케줄러와 적재 기록의 관계까지다. 표본 순간의 코드 바이트와 실제 명령 실행에는 독립 근거가 필요하다.
+
 저장한 CPU 표본의 [프로세스와 이미지 연결](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)에는 ETL 해시, 페이로드 PID와 프로세스 시작 기록 번호를 함께 쓴다. 스레드와 이미지의 양쪽 기록이 프로세스 시작과 종료 사이에 있고, 각각 표본을 둘러싸는지 원본 순서와 시각으로 확인한다. 프로세스 목록만 관측한 경우에는 세대를 비워 둔다. 스레드나 이미지 목록을 근거로 쓴 경우에는 그 사실을 구분해 표시한다. 같은 페이지의 다른 표본이 같은 기록을 다르게 인용하면 조회를 거부한다. [검증한 범위](VALIDATION.md#process-and-image-records-for-saved-cpu-samples)는 보고서 안의 관계와 상대 주소까지다. 실행 당시 바이트와 주소 공간은 미확인으로 남긴다.
 
 자체 기록 스레드의 [문맥과 코드 바이트 대조](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)는 X1 범위다. 제어기는 지정한 실행 파일 해시를 먼저 대조하고 프로그램 내부의 고정된 지점에서 파일과 메모리를 읽는다. 기록 스레드는 자기 문맥을 얻기 직전과 직후에 같은 지점의 32바이트를 읽는다. 프로그램 카운터, 매핑 기준 주소, 파일 해시, 바이트와 원시 QPC 구간을 표식에 보존한다. 제어기의 종료 시점 재검사, 스레드의 문맥 대조 수, 실제 ETW 전달 수를 각각 판정한다. [실측과 오류 시험](VALIDATION.md#etw-writer-context-and-code-bytes)은 자체 프로세스에 한정한다. 두 관측 사이의 순간적인 변경이나 복원, 외부 수집기의 정체, 커널 CPU 표본의 실행 바이트는 여전히 독립 근거가 필요하다.

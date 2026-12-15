@@ -1971,6 +1971,10 @@ class PublicContentTests(unittest.TestCase):
         process_source = dict(generation_scope="source_sha256_and_start_record", defunct_events=1, decoded_events=4)
         for record in (dict(schema="kn.execution_trace_query.v2", samples=[]), dict(status="matched", schema="kn.etl_page_replay.v1"),
                        dict(schema="kn.etl_profile.v9", samples=[]), dict(sample_switch_source={}),
+                       dict(schema="kn.etl_profile.v10", samples=[]), dict(sample_migration={}),
+                       dict(reported_sample_migration={}), dict(previous_switch_out={}),
+                       dict(previous_switch_out_record=4), dict(image_load_phase="before_departure"),
+                       dict(clr_load_phase="while_off_cpu"), dict(previous_cpu=2), dict(off_cpu_ticks="45"),
                        dict(sample_schedule={}), dict(reported_sample_schedule={}), dict(conflicting_sample_record=9),
                        dict(reported_process_generation=None), dict(reported_image_mapping={}),
                        dict(reported_mapping_relation="image_pair_unavailable"), dict(reported_process_relation="one_boundary"),

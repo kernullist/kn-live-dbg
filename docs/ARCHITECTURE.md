@@ -5871,6 +5871,17 @@ enclosing thread records, matching logger and CPU fields, strict record
 and QPC order, and complete coverage. The query preserves source ordinals
 and keeps the execution level unqualified.
 
+[`--sample-migration`](TRACE_IMPORT.md#check-whether-a-sampled-thread-changed-cpus)
+keeps one previous departure and the first conflicting sample per selected
+TID during the second scan. A switch-out closes the run for every waiting
+sample before the thread's next gap starts. A self-switch supplies no
+earlier departure. Only a qualified run with an earlier switch-out inside
+its thread bracket can supply off-CPU ticks. The reader compares the
+record and QPC order of process-bound image and CLR loads with those two
+edges. The offline reader checks the visible switch ordinals and clocks
+across the whole v10 page, including samples outside the output limit.
+Only replay against the ETL can check omitted events.
+
 The [saved sample reader](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)
 checks each cited process start/end pair against both thread endpoints,
 the sample and the source counters. CLR and image checks use the same

@@ -5250,6 +5250,57 @@ These checks cover consistency within a saved page and reproduction
 from a pinned ETL. They do not authenticate the original collector,
 identify an OS address space or show which bytes ran at the sample tick.
 
+## CPU changes before a sample
+
+On 2026-12-16 KST the x64 Release reader (SHA-256 prefix
+`490d91177c99`) ran [`--sample-migration`](TRACE_IMPORT.md#check-whether-a-sampled-thread-changed-cpus)
+on the public TaskbarLatency ETL (`8a59fa63479e`). The
+[comparison](../tools/test-etl-sample-migration.py) indexed the Windows
+`tracerpt` XML by TID and CPU. It compared all 37 native pages and their
+offline queries with that independent reading of the same recording.
+The stream contained 1,093,447 records and 62,025 switches.
+
+| Result | Samples | With a reported process generation for the interval |
+| --- | ---: | ---: |
+| Different CPU | 1,625 | 65 |
+| Same CPU | 2,554 | 20 |
+| No qualifying earlier departure | 60 | 0 |
+| Conflicting sample of this TID | 2 | 0 |
+| No qualified current run | 435 | 0 |
+| Total | 4,676 | 85 |
+
+Eight changes of CPU also had a process-bound image load before departure.
+The recording contained no CLR methods. A synthetic saved page placed a
+CLR load inside a gap. Five other controls moved an image load before,
+inside and after a gap or tied it to either switch. The two ties withheld
+the phase. All six controls kept `code_version` null.
+
+Six one-row pages matched exact replay, including a conflict outside
+the selected row. The query rejected 42 edited pages and a separate
+multi-row clock reversal. In the latter, the previous switch-out for
+sample 147 had been moved earlier than sample 146 with its duration
+adjusted to match. The reader now rejects that contradiction even with
+`/limit 1`.
+
+A copy missing its final byte produced a partial v10 page. All 128
+rows after ordinal 128 withheld timing and load phases. Replay preserved
+that status. Ten combinations spanning v1 through v9 produced identical
+native pages and named offline query bytes before and after this change
+on the two rows after ordinal 237. The v10 reader also reproduced pages
+with explicit scheduling, capture settings, build and reference options.
+
+The x64 Release and AddressSanitizer standalone readers each passed 93
+execution trace controls, the ETL and cancellation checks and the V8
+suite. Each accepted four original pages and rejected all 43 edits
+through the named offline command. The ASan runs continued after Windows interception warnings, so
+coverage of the affected functions is uncertain. The Release CLI passed
+581 console and 3,111 command checks.
+
+The independent read checks record order, timestamps, CPU and payload
+fields from one recording. It cannot independently authenticate logger
+identity, prove complete capture or determine the exact executable bytes
+at a sample. No live driver or hardware tracing was used.
+
 ## CPU samples between context switches
 
 On 2026-12-15 KST the x64 Release reader (executable SHA-256 prefix

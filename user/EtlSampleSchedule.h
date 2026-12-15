@@ -1,9 +1,40 @@
 #pragma once
 
 #include "EtlScheduleIntervals.h"
+#include <map>
 
 namespace etl_profile
 {
+    // A resume is a thread transition. Its earlier switch-out can be on
+    // any CPU, including one with no samples in the selected page.
+    struct SampleResume
+    {
+        ScheduleEdge departure{};
+        uint32_t conflict = 0;
+    };
+
+    struct ResumeCode
+    {
+        uint32_t processStart = 0;
+        struct Load
+        {
+            uint32_t record = 0;
+            int64_t tick = 0;
+            bool rundown = false;
+
+            const wchar_t* Phase(uint32_t out, int64_t left, uint32_t in, int64_t right) const
+            {
+                if (!record) { return L"no_lifetime"; }
+                if (rundown) { return L"rundown_bracket"; }
+                if (record < out && tick < left) { return L"before_departure"; }
+                if (out < record && record < in && left < tick && tick < right) { return L"while_off_cpu"; }
+                if (record > in && tick > right) { return L"after_arrival"; }
+                return L"clock_unqualified";
+            }
+        };
+        Load image, method;
+    };
+
     // Index only selected samples. Several samples can fall between the
     // same consecutive switches. The last switch-in survives an open end.
     struct SampleWindow
@@ -11,6 +42,7 @@ namespace etl_profile
         ScheduleEdge in{};
         ScheduleSlice span{};
         uint32_t conflictingRecord = 0;
+        SampleResume resume{};
         size_t next = 0;
 
         ReportedSpan Assess(const Sample& s, const ScheduleHistory& history, const ThreadPair& thread,
@@ -45,8 +77,10 @@ namespace etl_profile
         std::vector<size_t> pending;
         struct Conflict { uint32_t record = 0; int64_t tick = 0; };
         std::vector<Conflict> conflicts;
+        // Keys are restricted to the TIDs selected on the first pass.
+        std::map<uint32_t, SampleResume> resumes;
 
-        void Prepare(ScheduleHistory& history, uint32_t processors, const Sample* page, size_t used)
+        void Prepare(ScheduleHistory& history, uint32_t processors, const Sample* page, size_t used, bool migration = false)
         {
             history.PrepareProcessors(processors);
             pending.resize(history.cpus.size());
@@ -59,6 +93,10 @@ namespace etl_profile
                 if (page[i].tid && page[i].tid != UINT32_MAX) { tids.push_back(page[i].tid); }
             }
             history.WatchThreads(tids);
+            if (migration)
+            {
+                for (const auto tid : tids) { resumes.try_emplace(tid); }
+            }
         }
 
         static bool SameSample(const Sample& a, const Sample& b)
@@ -73,6 +111,13 @@ namespace etl_profile
 
         void ObserveSample(const ScheduleHistory& history, const Sample& s, size_t index)
         {
+            const auto resume = resumes.find(s.tid);
+            if (resume != resumes.end() && !resume->second.conflict)
+            {
+                const auto& last = history.Find(s.tid)->last;
+                if (last.kind == EdgeKind::Out || (last.kind == EdgeKind::In && last.at.cpu != s.cpu))
+                { resume->second.conflict = s.record; }
+            }
             if (s.cpu >= pending.size()) { return; }
             // Check the complete run even when the contradicting sample
             // precedes or follows the requested page.
@@ -90,8 +135,19 @@ namespace etl_profile
         void Observe(ScheduleHistory& history, const SwitchEvent& e)
         {
             const auto first = e.cpu < pending.size() ? pending[e.cpu] : 0;
+            const auto leaving = resumes.find(e.fields.oldTid);
+            const auto arriving = resumes.find(e.fields.newTid);
+            const auto finished = leaving == resumes.end() ? SampleResume{} : leaving->second;
             IntervalWitnesses witnesses{};
-            history.Observe(e, first ? &witnesses : nullptr);
+            history.Observe(e, first || arriving != resumes.end() ? &witnesses : nullptr);
+            if (leaving != resumes.end()) { leaving->second = {}; }
+            if (arriving != resumes.end())
+            {
+                const auto& prior = witnesses.previousIncomingThread;
+                if (prior.kind == EdgeKind::Out && prior.at.record != e.record)
+                { arriving->second.departure = prior; }
+                else { arriving->second = {}; }
+            }
             if (e.cpu >= pending.size()) { return; }
             const auto conflict = conflicts[e.cpu];
             conflicts[e.cpu] = {};
@@ -99,6 +155,7 @@ namespace etl_profile
             for (size_t id = first; id; id = windows[id - 1].next)
             {
                 windows[id - 1].span = {e, witnesses, true, witnesses.previousCpu.at.tick, e.timestamp};
+                windows[id - 1].resume = finished;
                 if (conflict.tick < e.timestamp) { windows[id - 1].conflictingRecord = conflict.record; }
             }
         }

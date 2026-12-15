@@ -599,6 +599,62 @@ static bool IsSpan(etl_profile::ReportedSpan span, const wchar_t* name, bool mea
     return span.measured == measured && std::wstring(span.relation) == name;
 }
 
+static bool CheckSampleMigration()
+{
+    using namespace etl_profile;
+    Sample s{};
+    s.tid = 42;
+    s.ordinal = 1;
+    s.cpu = 1;
+    s.record = 6;
+    s.timestamp = 60;
+    s.loggerId = 7;
+    s.flags = EVENT_HEADER_FLAG_PROCESSOR_INDEX;
+    ThreadEvent start{1, 81, 42, 10, 1}, stop{10, 81, 42, 100, 2};
+    start.logger = stop.logger = 7;
+    const ThreadPair pair{&start, &stop, L"start_end", true};
+    for (const auto position : {0, 3, 5, 7})
+    {
+        ScheduleHistory h;
+        SampleSchedule schedule;
+        schedule.Prepare(h, 2, &s, 1, true);
+        auto contrary = s;
+        contrary.cpu = 0;
+        contrary.record = position;
+        contrary.timestamp = 10 * position;
+        schedule.Observe(h, SwitchAt(2, 20, 0, 42, 30));
+        if (position == 3) { schedule.ObserveSample(h, contrary, 1); }
+        schedule.Observe(h, SwitchAt(4, 40, 1, 5, 42));
+        if (position == 5) { schedule.ObserveSample(h, contrary, 1); }
+        schedule.ObserveSample(h, s, 0);
+        if (position == 7) { schedule.ObserveSample(h, contrary, 1); }
+        schedule.Observe(h, SwitchAt(8, 80, 1, 42, 10));
+        const auto& w = schedule.windows[0];
+        if (!IsSpan(w.Assess(s, h, pair, true, false), L"running_on_cpu", true) ||
+            w.resume.departure.at.record != 2 || w.resume.departure.at.cpu != 0 ||
+            w.resume.conflict != static_cast<uint32_t>(position)) { return false; }
+        h.reversedClock = true;
+        if (w.Assess(s, h, pair, true, false).measured) { return false; }
+    }
+
+    // A thread lifetime boundary between two switches cuts the chain.
+    ScheduleHistory h;
+    SampleSchedule schedule;
+    schedule.Prepare(h, 2, &s, 1, true);
+    schedule.Observe(h, SwitchAt(2, 20, 0, 42, 30));
+    h.Watch(42)->Transition({{30, 3, 0, 7, true}, EdgeKind::Boundary, 42});
+    schedule.Observe(h, SwitchAt(4, 40, 1, 5, 42));
+    schedule.ObserveSample(h, s, 0);
+    schedule.Observe(h, SwitchAt(8, 80, 1, 42, 10));
+    if (schedule.windows[0].resume.departure.at.record) { return false; }
+    const auto phase = [](uint32_t record, int64_t tick) {
+        return std::wstring(ResumeCode::Load{record, tick}.Phase(2, 20, 4, 40));
+    };
+    return phase(1, 10) == L"before_departure" && phase(3, 30) == L"while_off_cpu" &&
+        phase(5, 50) == L"after_arrival" && phase(1, 20) == L"clock_unqualified" &&
+        phase(3, 40) == L"clock_unqualified" && phase(3, 50) == L"clock_unqualified";
+}
+
 static bool CheckSampleSchedule()
 {
     using namespace etl_profile;
@@ -1142,7 +1198,8 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--etl-record-check")
     {
         return CheckProfileRecord() && CheckThreadEvidence() && CheckImageLayout() && CheckImageEvidence() &&
-            CheckSwitchRecord() && etl_disk_test::Check() && CheckHardFaultRecord() && CheckReadyLayout() && CheckSampleSchedule() && CheckSchedulingIntervals() && CheckSchedulerScopes() && CheckReadyOrigin() && CheckSharedReadySwitches() && CheckActivitySchedule() && CheckFaultSchedule() && etl_activity_test::Check() &&
+            CheckSwitchRecord() && etl_disk_test::Check() && CheckHardFaultRecord() && CheckReadyLayout() && CheckSampleSchedule() &&
+            CheckSampleMigration() && CheckSchedulingIntervals() && CheckSchedulerScopes() && CheckReadyOrigin() && CheckSharedReadySwitches() && CheckActivitySchedule() && CheckFaultSchedule() && etl_activity_test::Check() &&
             etl_settings_test::Layout(4) && etl_settings_test::Layout(8) && etl_settings_test::Brackets() && etl_settings_test::Budgets() &&
             etl_build_test::CheckDecoder(4) && etl_build_test::CheckDecoder(8) && etl_build_test::CheckJoin() && etl_build_test::CheckBudget() &&
             etl_clr_test::Check() && etl_process_test::Check() && etl_reference_test::Check() && etl_reference_test::CheckOwnedFile(argv[0]) ? 0 : 1;

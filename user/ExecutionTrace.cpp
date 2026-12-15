@@ -170,11 +170,13 @@ bool ParseExecutionTrace(const std::wstring& json, ExecutionTrace* trace, std::w
     ExecutionTrace parsed;
     if (!ReadObject(json, &root) || !Text(root[L"schema"], &schema)) { return false; }
     const std::wstring profile = L"kn.etl_profile.v";
-    if (schema.size() == profile.size() + 1 && schema.compare(0, profile.size(), profile) == 0 &&
-        schema.back() >= L'1' && schema.back() <= L'9')
+    if (schema == L"kn.etl_profile.v10" ||
+        (schema.size() == profile.size() + 1 && schema.compare(0, profile.size(), profile) == 0 &&
+         schema.back() >= L'1' && schema.back() <= L'9'))
     {
         parsed.Etl.emplace();
-        const bool ok = ParseEtlTracePage(root, schema.back() - L'0', *parsed.Etl, cancellation);
+        const unsigned version = schema.size() == profile.size() + 2 ? 10u : schema.back() - L'0';
+        const bool ok = ParseEtlTracePage(root, version, *parsed.Etl, cancellation);
         if (cancelled() || !ok) { return false; }
         *trace = std::move(parsed);
         if (error) { error->clear(); }
