@@ -2959,6 +2959,44 @@ original method record ordinals and the sample's offset. The normalized
 query carries this reported method separately from verified code identity.
 [Saved CLR method evidence](TRACE_IMPORT.md#match-a-cpu-sample-to-a-clr-method)
 
+### Managed thread sampling
+
+In the [managed sample experiment](TRACE_IMPORT.md#managed-thread-samples-from-a-separate-process),
+Python holds the approved collector image, checks the file identity of the
+running process and records its lifetime. The [collector](../tools/ManagedSamples/Program.cs)
+keeps the [target](../tools/ManagedSamples/Target.cs) process and main
+thread handles from before session start through exit. It checks the image
+path, thread owner, creation times, wait states and exit codes. A random
+challenge binds two marker payloads to the command sent after startup.
+The target waits for the collector to stop and drain the session before
+exiting. QPC orders observations and events. Windows creation and exit
+times constrain lifetimes separately.
+
+TraceEvent reads the live session bytes in memory. It checks the method
+token against the build and uses a temporary ETLX index to resolve stack
+leaves. The collector hashes sorted tuples of QPC, sampled thread ID,
+sample type and leaf address, including duplicates. The tuple uses little
+endian fields of 8, 4, 4 and 8 bytes. A missing leaf contributes zero.
+Only newly captured data takes this path. Python publishes the NetTrace
+and the receipt into a new directory and reopens both for comparison.
+
+The [Python reader](../tools/managed_sample_trace.py) handles a restricted
+[NetTrace format](https://github.com/microsoft/perfview/blob/main/src/TraceEvent/EventPipe/NetTraceFormat_v5.md)
+with a v4 header, x64 stacks, compressed events and one final sequence
+point. Limits include 4 MiB, 32,768 events and 4,096 samples. The reader
+compares counts, marker ticks, method fields and the stack digest.
+It counts gaps per recording thread, separately from the thread sampled.
+A gap, reported loss, overlapping load or unresolved method transition
+withholds offsets throughout the recording. A positive association needs
+a sample on the target thread strictly between the marker calls and after
+the sole matching JIT load. The method's upper address bound is exclusive.
+
+Both decoders use the same session. They give no independent observation
+of the code bytes or mapping at the sampling instant. The recorder CPU
+cannot establish the sampled thread's CPU. CPU, VTL, address space and
+code version remain unverified. The result stays outside the normalized
+execution claims.
+
 ### V8 code records in saved profiles
 
 The offline trace query accepts the Windows V8 text profiler and its x64

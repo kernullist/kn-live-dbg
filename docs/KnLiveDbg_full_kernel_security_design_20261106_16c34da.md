@@ -977,6 +977,10 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 [부모 프로세스의 별도 관측](TRACE_IMPORT.md#observe-the-writer-from-its-parent)은 자체 기록 스레드의 종료 시각을 대조하는 경로다. 부모가 직접 시작한 자식의 실행 파일과 프로세스 핸들을 확인한다. 첫 쓰기 전에 기록 스레드의 조회·동기화용 핸들을 복제하고 종료 뒤에도 같은 핸들에서 생성·종료 시각과 종료 코드를 읽는다. 재생할 때 부모 기록의 해시를 따로 지정하면 제어기 보고서에서만 바뀐 종료 시각을 거부한다. [시험 범위](VALIDATION.md#etw-writer-observations-from-the-parent-process)는 이 부모와 자식 사이의 기록 일치까지다. 관측자 인증과 외부 수집 대상의 주소 공간, 실행 당시 코드는 추가 근거가 필요하다.
 
+[별도 프로세스의 .NET 스레드 표본](TRACE_IMPORT.md#managed-thread-samples-from-a-separate-process)은 수집기와 자체 대상의 수명, 표식 시각과 JIT 메서드 범위를 대조한다. Python이 수집기의 실행 파일과 프로세스를 확인하고, 수집기는 직접 실행한 대상 프로세스와 주 스레드의 핸들을 종료 후까지 유지한다. TraceEvent와 별도 판독기가 같은 EventPipe 원본에서 얻은 표본 시각, 대상 스레드, 표본 종류와 스택 맨 위 주소를 대조한다. 표식 사이에 지정한 메서드가 한 번만 적재되고 그 이후 표본 주소가 범위 안에 있을 때만 상대 주소를 기록한다. 순번 누락이나 손실, 겹치는 적재 기록이 있으면 연결을 보류한다.
+
+[검증 범위](VALIDATION.md#managed-thread-samples-from-an-owned-process)는 자체 대상의 스레드 표본과 런타임이 보고한 주소 범위까지다. 기록자의 CPU 번호로 대상 CPU를 추정하지 않는다. 이 경로는 서명되지 않았으며 실행 당시의 주소 공간·코드 바이트와 버전, 수집기 인증은 미검증이다. 정규화한 실행 근거와 분리해 보관한다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

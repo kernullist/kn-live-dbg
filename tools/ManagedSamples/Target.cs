@@ -1,0 +1,120 @@
+using Microsoft.Win32.SafeHandles;
+using System.Diagnostics;
+using System.Diagnostics.Tracing;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace KnLiveDbg.ManagedSamples;
+
+[EventSource(Name = "KnLiveDbg-ManagedSample")]
+sealed class Marker : EventSource
+{
+    internal static readonly Marker Log = new();
+
+    // The manifest and the selected WriteEvent overload both use three Int64s.
+    [Event(1, Level = EventLevel.Informational)]
+    public void Stamp(long slot, long challenge, long tick) => WriteEvent(1, slot, challenge, tick);
+}
+
+static class Target
+{
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
+    internal static long ComputeSample(int milliseconds)
+    {
+        long stop = Stopwatch.GetTimestamp() + Stopwatch.Frequency * milliseconds / 1000;
+        long value = 17;
+        do
+        {
+            for (int i = 0; i < 300000; i++)
+                value = unchecked((value * 72313 + 39423) ^ (i + 123));
+        } while (Stopwatch.GetTimestamp() < stop);
+        return value;
+    }
+
+    // A synchronized Console.In reader can block before ReadLineAsync returns
+    // a task. Keep the main thread free to enforce the handshake deadline.
+    static string? Command(int seconds) =>
+        Task.Run(Console.ReadLine).WaitAsync(TimeSpan.FromSeconds(seconds)).GetAwaiter().GetResult();
+
+    internal static int Execute()
+    {
+        var marker = Marker.Log;
+        using var thread = Native.SelfThread();
+        Console.WriteLine($"{Environment.ProcessId} {Native.GetCurrentThreadId()} {thread.DangerousGetHandle().ToInt64()}");
+        string? command = Command(20);
+        if (!long.TryParse(command, out long challenge) || challenge <= 0 || !marker.IsEnabled()) return 1;
+        long start = Stopwatch.GetTimestamp();
+        marker.Stamp(1, challenge, start);
+        long started = Stopwatch.GetTimestamp();
+        long result = ComputeSample(750);
+        long end = Stopwatch.GetTimestamp();
+        marker.Stamp(2, challenge, end);
+        long finished = Stopwatch.GetTimestamp();
+        GC.KeepAlive(result);
+        Console.WriteLine($"{start} {started} {end} {finished}");
+        return Command(30) == "stop" ? 0 : 1;
+    }
+}
+
+static class Native
+{
+    const uint QueryAndWait = 0x100800;
+
+    [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool DuplicateHandle(IntPtr source, IntPtr value, IntPtr dest,
+        out SafeWaitHandle handle, uint access, bool inherit, uint options);
+    [DllImport("kernel32.dll")] static extern uint GetProcessIdOfThread(SafeWaitHandle thread);
+    [DllImport("kernel32.dll")] static extern uint GetThreadId(SafeWaitHandle thread);
+    [DllImport("kernel32.dll")] static extern bool GetThreadTimes(SafeWaitHandle thread, out long created,
+        out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(SafeProcessHandle process, out long created,
+        out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(SafeHandle handle, uint timeout);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeThread(SafeWaitHandle thread, out uint code);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, System.Text.StringBuilder path, ref uint size);
+    [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int id);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+
+    internal static bool PrivatePipes() => GetFileType(GetStdHandle(-10)) == 3 &&
+        GetFileType(GetStdHandle(-11)) == 3 && GetFileType(GetStdHandle(-12)) == 3;
+
+    internal static SafeWaitHandle SelfThread()
+    {
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), out var h, QueryAndWait, false, 0))
+            throw new IOException();
+        return h;
+    }
+
+    // The process handle is retained by the launching Process through exit.
+    internal static SafeWaitHandle Bind(Process target, long[] hello)
+    {
+        var path = new System.Text.StringBuilder(32768);
+        uint size = (uint)path.Capacity;
+        if (hello[0] != target.Id || hello[1] <= 0 || hello[2] <= 0 ||
+            !QueryFullProcessImageNameW(target.SafeHandle, 0, path, ref size) ||
+            !string.Equals(path.ToString(), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) ||
+            !DuplicateHandle(target.SafeHandle.DangerousGetHandle(), (IntPtr)hello[2], GetCurrentProcess(),
+                out var thread, QueryAndWait, false, 0)) throw new IOException();
+        if (GetThreadId(thread) == hello[1] && GetProcessIdOfThread(thread) == target.Id) return thread;
+        thread.Dispose();
+        throw new IOException();
+    }
+
+    internal static (long Process, long Thread, long ThreadExit, long ProcessExit) Times(
+        Process target, SafeWaitHandle thread, bool ended)
+    {
+        uint wait = ended ? 0u : 258u;
+        // The process can signal before the main thread handle does. Observe
+        // both before reading exit times. The pre-release checks stay nonblocking.
+        if (WaitForSingleObject(target.SafeHandle, 0) != wait ||
+            WaitForSingleObject(thread, ended ? 5000u : 0u) != wait ||
+            !GetProcessTimes(target.SafeHandle, out long pc, out long pe, out _, out _) ||
+            !GetThreadTimes(thread, out long tc, out long te, out _, out _) || pc <= 0 || tc < pc ||
+            (ended && (target.ExitCode != 0 || !GetExitCodeThread(thread, out uint code) || code != 0 || te < tc || pe < te)))
+            throw new IOException();
+        return (pc, tc, ended ? te : 0, ended ? pe : 0);
+    }
+}

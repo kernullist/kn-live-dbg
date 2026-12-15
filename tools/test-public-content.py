@@ -2566,6 +2566,21 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("example.json", b'{"etwHeader":{},"processorIndex":0}'))
         self.assertFalse(AUDIT.inspect("example.json", b'{"byProcessor":[],"outsideHistory":"0"}'))
 
+    def test_managed_sample_evidence(self):
+        for name in ("run.NETTRACE", "tmp.Etlx", "controller.knmanaged", "run.knmanaged.pending-1"):
+            self.assertEqual("private-container-or-capture", AUDIT.path_rule(name))
+        for blob in (b"Nettrace", b"Nettrace\x14\0\0\0!FastSerialization.1", b"\x14\0\0\0!FastSerialization.1",
+                     b"KNE1\x80\0\0\0Nettrace"):
+            self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.bin", blob)})
+        for row in (dict(schema="kn.managed_controller.v1"), dict(schema="kn.managed_sample_run.v1"),
+                    dict(schema="kn.managed_sample_replay.v1"), dict(nettrace_sha256="a" * 64),
+                    dict(managed_receipt_sha256="b" * 64), dict(sample_stacks_sha256="c" * 64),
+                    dict(capture_sequence=3, stack_id=2, leaf_pc=1), dict(nettrace_begin_qpc=1),
+                    dict(nettrace_end_qpc=2), dict(target_thread_created=4, target_thread_exited=5)):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                sample = ("row\n" + json.dumps({"nested": [row]})[:-2]).encode(encoding)
+                self.assertIn("private-evidence-bundle", {f["rule"] for f in AUDIT.inspect("part.txt", sample)})
+
     def test_etw_supervisor_writer_lifetime(self):
         schema = "kn.etl_canary_supervision.v2"
         for row in (dict(alg="ES256", typ=schema + "+jws"), dict(schema=schema, role="canary_supervisor")):

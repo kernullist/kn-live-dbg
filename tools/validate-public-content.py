@@ -19,6 +19,8 @@ from pathlib import Path
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3", b"KNCASEP4")
 PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knpipecontrol", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
 PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport", ".knptstatement", ".knptseries"})
+PRIVATE_EXTENSIONS.update({".nettrace", ".etlx", ".knmanaged"})
+PRIVATE_ARCHIVE_HEADERS += (b"Nettrace",)
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -1421,6 +1423,7 @@ ETL_ROTATION_FIELDS = tuple(frozenset(fields) for fields in (
 RETAINED_SCHEMAS = ("kn.process_primary_image_file.v1", "kn.timeline_image_archive.v1", "kn.timeline_image_backing.v1", "kn.timeline_image_backing_replay.v1", "kn.evidence_publication.v1", "kn.capture_clock_sample.v1", "kn.capture_clock_witness.v1", "kn.etl_canary.v1", "kn.etl_canary.v2", "kn.etl_canary.v3", "kn.etl_canary_replay.v1", "kn.etl_canary_replay.v2",
                     "kn.etl_canary_writer_witness.v1", "kn.etl_canary_observation.v1", "kn.etl_canary_observation.v2",
                     "kn.etl_canary_observation.v3", "kn.etl_canary_supervision.v1", "kn.etl_canary_supervision.v2",
+                    "kn.managed_controller.v1", "kn.managed_sample_run.v1", "kn.managed_sample_replay.v1",
                     "kn.etl_canary_replay.v3", "kn.etl_canary_replay.v4",
                     "kn.benchmark_retention.v1", "kn.benchmark_retained_report.v1", "kn.benchmark_original_recovery.v1",
                     "kn.process_image_source.v1", "kn.image_source_replay.v1", "kn.image_source_collection.v1", "kn.image_source_session.v1",
@@ -1479,6 +1482,8 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"supervisor_key_sha256"', '"observer_authentication"', '"supervisor_begin_qpc"', '"supervisor_end_qpc"',
                     '"observer_exit_filetime"', '"supervisor_signature_verified"', '"observer_runtime_attested"',
                     '"writer_lifetime_source"', '"supervisor_writer_ready_qpc"', '"supervisor_writer_exit_observed_qpc"',
+                    '"nettrace_sha256"', '"managed_receipt_sha256"', '"sample_stacks_sha256"', '"nettrace_begin_qpc"',
+                    '"nettrace_end_qpc"', '"capture_sequence"', '"leaf_pc"', '"target_thread_created"',
                     '"thread_owner_pid"', '"thread_wait_before"', '"process_create_filetime_at_exit"', '"process_wait_after"', '"thread_wait_after"',
                     '"context_capture_begin_qpc"', '"context_capture_end_qpc"', '"canary_code_before"', '"canary_code_after"',
                     '"context_read_begin_qpc"', '"context_read_end_qpc"', '"controller_code_before"', '"controller_code_after"',
@@ -1625,6 +1630,8 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("supervisor_key_sha256",), ("observer_authentication",), ("supervisor_begin_qpc",), ("supervisor_end_qpc",),
     ("observer_exit_filetime",), ("supervisor_signature_verified", "observer_runtime_attested"),
     ("writer_lifetime_source",), ("supervisor_writer_ready_qpc",), ("supervisor_writer_exit_observed_qpc",),
+    ("nettrace_sha256",), ("managed_receipt_sha256",), ("sample_stacks_sha256",), ("nettrace_begin_qpc",),
+    ("nettrace_end_qpc",), ("capture_sequence", "stack_id", "leaf_pc"), ("target_thread_created", "target_thread_exited"),
     ("thread_owner_pid", "thread_wait_before"), ("process_create_filetime_at_exit",), ("process_wait_after", "thread_wait_after"),
     ("context_capture_begin_qpc",), ("context_capture_end_qpc",), ("canary_code_before",), ("canary_code_after",),
     ("context_read_begin_qpc",), ("context_read_end_qpc",), ("controller_code_before", "controller_code_after"),
@@ -1838,7 +1845,8 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if bad_path:
         add(bad_path)
     # A partially written or renamed acquisition still contains private executable and process evidence.
-    if data.startswith(PRIVATE_ARCHIVE_HEADERS):
+    if (data.startswith(PRIVATE_ARCHIVE_HEADERS) or data.startswith(b"\x14\0\0\0!FastSerialization.1") or
+            (data.startswith(b"KNE1") and data[8:16] == b"Nettrace")):
         add("private-evidence-bundle")
         return findings
     if data.startswith((b"KNETLBC1", b"KNETLBB1", b"KNCORP1\0", b"KNEVSUB1")) or (data.startswith(b"PK\x03\x04") and data.startswith((b"owned-module-manifest.json", b"handoff-plan.json"), 30)):

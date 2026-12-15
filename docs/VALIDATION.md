@@ -5299,6 +5299,71 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Managed thread samples from an owned process
+
+On 2026-12-16 KST an unprivileged x64 Windows VM with two AMD logical
+processors ran the [managed sample example](TRACE_IMPORT.md#managed-thread-samples-from-a-separate-process).
+The framework-dependent Release build used .NET SDK 10.0.405, runtime
+10.0.16, DiagnosticsClient 0.2.510501 and TraceEvent 3.2.6. Python 3.12.10
+captured and replayed the recordings. With `$exe` from that example, run
+
+```powershell
+python -B tools/test-managed-samples.py --collector $exe
+```
+
+The [test](../tools/test-managed-samples.py) changed a sample leaf to
+another address inside the same method. Updating the recording hash and
+both pins originally preserved a match. The collector now obtains leaf
+addresses through TraceEvent's ETLX index. The Python decoder reconstructs
+them from stack blocks. A disagreement with the saved tuple digest now
+prevents a result. The test rejected 21 receipt changes and 10 recording
+changes with refreshed pins. A sequence gap, a positive decoder loss
+count and a second load at the same address each preserved the sample
+rows with no method offsets and returned `partial`.
+
+With the command pipe open and silent the target originally outlived a
+24-second check. Moving the read off its main thread let the target exit
+at its 20-second deadline. A separate test with .NET diagnostics disabled
+returned `unavailable` at session start. Terminating the Python launcher
+while both descendants were running ended both. An empty worker directory
+remained in that trial. An abrupt stop during conversion could also leave
+private files.
+
+A live capture failed during target exit. A diagnostic build with a
+20 ms workload isolated the timing issue. In 9 of 80 runs the process
+had signaled while the main thread handle still returned a timeout.
+The collector now allows up to five seconds for the same thread handle
+to signal before checking its exit status and lifetime. In another 80
+diagnostic runs a zero-time probe observed nine late signals. All 80
+captures completed. The diagnostic build exercised termination and
+transfer only. It did not require a sample in the short workload.
+
+Four ordinary 750 ms runs with Release executable SHA-256 prefix
+`84f60af4b39e` produced the following counts. Each saved pair reproduced
+the exact output bytes and exit code of its capture. No gaps or decoder
+loss were reported.
+
+| Run | All samples | Other thread | Outside markers | Before load | Outside method | Reported JIT range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 440 | 352 | 1 | 0 | 12 | 75 |
+| 2 | 140 | 112 | 1 | 0 | 4 | 23 |
+| 3 | 520 | 416 | 2 | 0 | 22 | 80 |
+| 4 | 300 | 240 | 7 | 1 | 10 | 42 |
+| Total | 1,400 | 1,120 | 11 | 1 | 48 | 220 |
+
+Replaying from new paths after target exit gave identical output.
+Incorrect pins, input files held for writing, junctions, regular file
+output and a reused capture directory all failed without changing the
+saved pair. A small output pipe held the reader after its first byte.
+Both input files denied write access until the reader finished or the
+pipe disconnected. The public content check rejected renamed recordings,
+receipts and results.
+
+The 220 associations describe one runtime's reported JIT interval in
+four runs. Both readers use the same source. These counts do not establish
+coverage, execution on a particular CPU, code bytes at sample time or the
+authenticity of the unsigned collection.
+
 ## Supervisor observation of live ETW writer handles
 
 On 2026-12-15 KST the [supervisor](../tools/Invoke-EtlCanaryObservation.ps1)

@@ -56,6 +56,10 @@
 *.knschema.pending-*
 *.etl
 *.etl.zip
+*.nettrace
+*.etlx
+*.knmanaged
+*.knmanaged.pending-*
 *.knetlstatement
 *.knetlset
 *.knetlowner

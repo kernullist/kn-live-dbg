@@ -1,0 +1,164 @@
+"""Capture a private managed workload or replay its NetTrace and observer receipt."""
+import argparse
+from contextlib import ExitStack
+import ctypes
+import json
+import os
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
+from managed_sample_trace import MAX_TRACE, analyze, positive
+from owned_module_benchmark import check, encoded, fields, publish_new, sha
+from saved_etl_comparison import digest, local_path, outputs_safe, write_result
+
+
+MAX_REPORT = 128 << 10
+SCHEMA = "kn.managed_sample_run.v1"
+RESULT = "kn.managed_sample_replay.v1"
+FRAME = struct.Struct("<4sI")
+
+
+def parse(data):
+    def unique(pairs):
+        obj = dict(pairs)
+        check(len(obj) == len(pairs), "duplicate field")
+        return obj
+
+    check(0 < len(data) <= MAX_REPORT, "receipt size")
+    return json.loads(data.decode("ascii"), object_pairs_hook=unique)
+
+
+def capture(files, image, exe, folder, pin, failure):
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    tick = clock_reader(api, "QueryPerformanceCounter", True)
+    frequency = clock_reader(api, "QueryPerformanceFrequency", True)()
+    own_reader_lifetime()
+    failure["stage"] = "collector_start"
+    begin = tick()
+    with tempfile.TemporaryDirectory(prefix="worker-", dir=folder) as work:
+        with subprocess.Popen([exe, "--collect"], executable=exe, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            failure["stage"] = "collector_identity"
+            try:
+                check_running_image(files, child, image)
+                original = files.process_identity(child.pid, process_handle=int(child._handle))
+                check(original is not None, "collector identity unavailable")
+                failure["stage"] = "collector_exit"
+                data, error = child.communicate(timeout=90)
+                if child.returncode or error:
+                    if error.strip() in (b"target_launch", b"target_identity", b"session_start", b"recording",
+                                         b"session_drain", b"target_exit", b"traceevent", b"transfer"):
+                        failure["stage"] = error.strip().decode("ascii")
+                    raise ValueError("collector failed")
+                final = files.final_process_times(child)
+                end = tick()
+                check(final["win32"] == 0 and final["created_100ns"] == original["process_created"] and
+                      file_hash(image) == pin, "collector changed")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=10)
+    failure["stage"] = "transfer"
+    magic, size = FRAME.unpack_from(data)
+    check(magic == b"KNE1" and 0 < size <= MAX_TRACE and len(data) > FRAME.size + size, "collector frame")
+    raw = data[FRAME.size:FRAME.size + size]
+    controller = parse(data[FRAME.size + size:])
+    receipt = dict(schema=SCHEMA, collector_sha256=pin, collector_pid=child.pid,
+                   collector_created=int(final["created_100ns"]), collector_exited=int(final["exited_100ns"]),
+                   collector_begin_qpc=begin, collector_end_qpc=end, qpc_frequency=frequency, controller=controller)
+    return raw, encoded(receipt)
+
+
+def replay(raw, report):
+    receipt = parse(report)
+    fields(receipt, "schema collector_sha256 collector_pid collector_created collector_exited collector_begin_qpc "
+           "collector_end_qpc qpc_frequency controller", "collector receipt")
+    check(receipt["schema"] == SCHEMA and encoded(receipt) == report, "invalid collector receipt")
+    control = receipt["controller"]
+    evidence = analyze(raw, control)
+    check(positive(receipt["collector_pid"]) == control["collector_pid"] and
+          positive(receipt["qpc_frequency"]) == control["qpc_frequency"] and
+          positive(receipt["collector_created"]) <= control["process_created"] <= control["process_exited"] <=
+          positive(receipt["collector_exited"]) and
+          positive(receipt["collector_begin_qpc"]) <= control["launch_qpc"] <= control["exit_observed_qpc"] <=
+          positive(receipt["collector_end_qpc"]), "collector bounds")
+    return dict(schema=RESULT, nettrace_sha256=sha(raw), managed_receipt_sha256=sha(report),
+                collector_sha256=digest(receipt["collector_sha256"]), collector_pid=control["collector_pid"],
+                collector_created=receipt["collector_created"], collector_exited=receipt["collector_exited"],
+                target_pid=control["target_pid"], target_tid=control["target_tid"], qpc_frequency=control["qpc_frequency"],
+                target_process_created=control["process_created"], target_process_exited=control["process_exited"],
+                target_thread_created=control["thread_created"], target_thread_exited=control["thread_exited"],
+                marker_limits=control["marker_limits"], **evidence)
+
+
+def read_held(stack, files, path, limit, pin):
+    stream = stack.enter_context(files.hold(path))
+    check(outputs_safe([], stream) and 0 < os.fstat(stream.fileno()).st_size <= limit, "invalid file")
+    raw = stream.read(limit + 1)
+    check(0 < len(raw) <= limit and sha(raw) == pin, "pin mismatch")
+    return stream, raw
+
+
+def execute(args, failure):
+    files = WindowsFiles()
+    held = set()
+    with ExitStack() as stack:
+        if args.mode == "capture":
+            exe, folder = local_path(args.collector), local_path(args.output)
+            pin = digest(args.collector_sha256.lower())
+            check(exe.name.lower() == "managedsamples.exe", "unexpected collector")
+            files.parents(stack, exe.parent, held)
+            image = stack.enter_context(files.hold(exe))
+            check(0 < os.fstat(image.fileno()).st_size <= 64 << 20 and file_hash(image) == pin, "collector mismatch")
+            failure["stage"] = "output_directory"
+            files.parents(stack, folder.parent, held)
+            folder.mkdir()
+            files.parents(stack, folder, held)
+            raw, report = capture(files, image, exe, folder, pin, failure)
+            failure["stage"] = "publication"
+            trace, receipt = folder / "capture.nettrace", folder / "controller.knmanaged"
+            trace_pin = publish_new(trace, lambda stream: stream.write(raw))
+            check(trace_pin == sha(raw), "trace publication")
+        else:
+            trace, receipt = local_path(args.trace), local_path(args.receipt)
+            trace_pin, report_pin = digest(args.sha256.lower()), digest(args.receipt_sha256.lower())
+            for path in (trace, receipt):
+                files.parents(stack, path.parent, held)
+        source, raw = read_held(stack, files, trace, MAX_TRACE, trace_pin)
+        if args.mode == "capture":
+            report_pin = publish_new(receipt, lambda stream: stream.write(report))
+            check(report_pin == sha(report), "receipt publication")
+        observed, report = read_held(stack, files, receipt, MAX_REPORT, report_pin)
+        failure["stage"] = "comparison"
+        result = replay(raw, report)
+        check(file_hash(source) == trace_pin and file_hash(observed) == report_pin, "input changed")
+        return write_result(encoded(result)) or (0 if result["status"] == "matched" else 1)
+
+
+def main():
+    # Never append even a usage error to a capture retained on a prior attempt.
+    if any(s is not None and stat.S_ISREG(os.fstat(s.fileno()).st_mode) for s in (sys.stdout, sys.stderr)):
+        return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    record = modes.add_parser("capture", allow_abbrev=False)
+    record.add_argument("--collector", required=True)
+    record.add_argument("--collector-sha256", required=True)
+    record.add_argument("--output", required=True, help="New directory under an existing private directory")
+    saved = modes.add_parser("replay", allow_abbrev=False)
+    for flag in ("--trace", "--sha256", "--receipt", "--receipt-sha256"):
+        saved.add_argument(flag, required=True)
+    args = parser.parse_args()
+    failure = dict(schema=RESULT, status="unavailable", stage="inputs")
+    try:
+        return execute(args, failure)
+    except (OSError, ValueError, OverflowError, TypeError, KeyError, RecursionError, struct.error, subprocess.SubprocessError):
+        return write_result(encoded(failure)) or 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

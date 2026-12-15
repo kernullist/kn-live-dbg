@@ -8298,6 +8298,22 @@ to true and `writer_witness.writer_lifetime_source` to
 versions and leaves CPU execution unqualified.
 [Capture and replay](TRACE_IMPORT.md#verify-the-etw-writer-lifetime-at-the-supervisor)
 
+### Collect and replay managed thread samples
+
+The Windows x64 [managed sample CLI](../tools/managed-samples.py) offers
+two commands on current `main`. Use the [build and replay example](TRACE_IMPORT.md#managed-thread-samples-from-a-separate-process)
+with an approved .NET 10 build and a private local directory.
+
+- `capture` requires `--collector`, `--collector-sha256` and a new
+  `--output` directory. The collector starts its own workload.
+- `replay` takes `--trace`, `--sha256`, `--receipt` and
+  `--receipt-sha256` from that run. Keep the pins separately.
+
+Only a reported JIT range match returns zero. Partial results and
+unavailable runs return one. Usage and output errors return two.
+Keep both streams off regular files. The result describes thread samples
+and does not qualify CPU execution.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

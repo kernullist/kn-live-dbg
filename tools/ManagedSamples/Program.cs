@@ -1,0 +1,242 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Diagnostics.Tracing;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Diagnostics.NETCore.Client;
+using Microsoft.Diagnostics.Tracing;
+using Microsoft.Diagnostics.Tracing.Etlx;
+
+namespace KnLiveDbg.ManagedSamples;
+
+static class Program
+{
+    const string Profiler = "Microsoft-DotNETCore-SampleProfiler";
+    const string Markers = "KnLiveDbg-ManagedSample";
+    const int MaxTrace = 4 << 20;
+    static string phase = "startup";
+
+    // Marker windows and process observations share the Windows QPC domain.
+    // A relative millisecond conversion would lose the original coordinates.
+#pragma warning disable CS0618
+    static long Tick(TraceEvent e) => e.TimeStampQPC;
+#pragma warning restore CS0618
+
+    static object Decode(byte[] bytes, int pid)
+    {
+        using var input = new MemoryStream(bytes, false);
+        using var source = new EventPipeEventSource(input);
+        var stamps = new List<long>();
+        var samples = new List<(long tick, int tid, int kind)>();
+        var methods = new List<object>();
+        int records = 0;
+        int token = typeof(Target).GetMethod(nameof(Target.ComputeSample), BindingFlags.NonPublic | BindingFlags.Static)!.MetadataToken;
+        source.Dynamic.All += _ => { }; // Register metadata for EventSource and the sampling provider.
+        source.Clr.MethodLoadVerbose += m =>
+        {
+            if (m.MethodNamespace == typeof(Target).FullName && m.MethodName == nameof(Target.ComputeSample))
+            {
+                if (m.MethodToken != token) throw new InvalidDataException();
+                methods.Add(new { tick = Tick(m), tid = m.ThreadID, method_id = m.MethodID, module_id = m.ModuleID,
+                    token, start_address = m.MethodStartAddress, size = m.MethodSize, rejit_id = m.ReJITID,
+                    instance = m.ClrInstanceID });
+            }
+        };
+        source.AllEvents += e =>
+        {
+            if (++records > 32768 || e.ProcessID != pid) throw new InvalidDataException();
+            if (e.ProviderName == Profiler)
+            {
+                if ((int)e.ID != 0 || e.EventDataLength != 4) throw new InvalidDataException();
+                samples.Add((Tick(e), e.ThreadID, BinaryPrimitives.ReadInt32LittleEndian(e.EventData())));
+            }
+            if (e.ProviderName == Markers)
+            {
+                if ((int)e.ID != 1 || e.EventDataLength != 24 || e.EventName != "Stamp") throw new InvalidDataException();
+                stamps.Add(Tick(e));
+            }
+        };
+        if (!source.Process() || source.PointerSize != 8) throw new InvalidDataException();
+        string stackDigest = ReadStacks(bytes, pid, samples);
+        return new { records, events_lost = source.EventsLost, markers = stamps, methods,
+            sample_count = samples.Count, sample_stacks_sha256 = stackDigest };
+    }
+
+    // TraceEvent resolves stack references through its ETLX index. Only
+    // the just-recorded private session reaches this conversion. Replay
+    // consumes the original NetTrace directly with a separate decoder.
+    static string ReadStacks(byte[] bytes, int pid, List<(long tick, int tid, int kind)> samples)
+    {
+        string path = Path.Combine(Environment.CurrentDirectory, Guid.NewGuid().ToString("N") + ".nettrace");
+        string index = Path.ChangeExtension(path, ".etlx");
+        using var input = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            input.Write(bytes);
+            input.Dispose();
+            TraceLog.CreateFromEventPipeDataFile(path, index, new TraceLogOptions { KeepAllEvents = true });
+            using var log = new TraceLog(index);
+            var stacks = new List<(long Tick, int Tid, int Kind, ulong Leaf)>();
+            foreach (TraceEvent e in log.Events)
+            {
+                if (e.ProviderName != Profiler) continue;
+                if (e.ProcessID != pid || e.EventDataLength != 4) throw new InvalidDataException();
+                var top = e.CallStack();
+                stacks.Add((Tick(e), e.ThreadID, BinaryPrimitives.ReadInt32LittleEndian(e.EventData()),
+                    top == null ? 0 : top.CodeAddress.Address));
+            }
+            stacks.Sort();
+            samples.Sort();
+            if (stacks.Count != samples.Count) throw new InvalidDataException();
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> row = stackalloc byte[24];
+            for (int i = 0; i < stacks.Count; ++i)
+            {
+                var (tick, tid, kind, leaf) = stacks[i];
+                if ((tick, tid, kind) != samples[i]) throw new InvalidDataException();
+                BinaryPrimitives.WriteInt64LittleEndian(row, tick);
+                BinaryPrimitives.WriteInt32LittleEndian(row[8..], tid);
+                BinaryPrimitives.WriteInt32LittleEndian(row[12..], kind);
+                BinaryPrimitives.WriteUInt64LittleEndian(row[16..], leaf);
+                hash.AppendData(row);
+            }
+            return Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+        finally
+        {
+            input.Dispose();
+            File.Delete(path);
+            File.Delete(index);
+        }
+    }
+
+    static async Task<byte[]> Collect(Stream source)
+    {
+        using var stream = new MemoryStream();
+        byte[] buffer = new byte[65536];
+        int size;
+        while ((size = await source.ReadAsync(buffer)) != 0)
+        {
+            if (stream.Length + size > MaxTrace) throw new InvalidDataException();
+            stream.Write(buffer, 0, size);
+        }
+        return stream.ToArray();
+    }
+
+    static long[] ReadReply(Process target, int count)
+    {
+        var line = target.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+        if (line is null || line.Length > 256) throw new IOException();
+        var values = line.Split(' ').Select(long.Parse).ToArray();
+        if (values.Length != count) throw new InvalidDataException();
+        return values;
+    }
+
+    static int Capture()
+    {
+        phase = "target_launch";
+        long challenge = BitConverter.ToInt64(RandomNumberGenerator.GetBytes(8)) & long.MaxValue;
+        if (challenge == 0) throw new InvalidOperationException();
+        var info = new ProcessStartInfo(Environment.ProcessPath!, "--workload") {
+            RedirectStandardError = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            CreateNoWindow = true, UseShellExecute = false
+        };
+        long begin = Stopwatch.GetTimestamp();
+        using var child = Process.Start(info) ?? throw new IOException();
+        try
+        {
+            phase = "target_identity";
+            var errors = child.StandardError.ReadToEndAsync();
+            var hello = ReadReply(child, 3);
+            using var thread = Native.Bind(child, hello);
+            var before = Native.Times(child, thread, false);
+            var providers = new EventPipeProvider[] {
+                new(Profiler, EventLevel.Informational, 0),
+                new("Microsoft-Windows-DotNETRuntime", EventLevel.Verbose, 0x10),
+                new(Markers, EventLevel.Informational)
+            };
+            phase = "session_start";
+            var client = new DiagnosticsClient(child.Id);
+            long start = Stopwatch.GetTimestamp();
+            using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            using var session = client.StartEventPipeSessionAsync(providers, false, 8, startup.Token).GetAwaiter().GetResult();
+            var copy = Collect(session.EventStream);
+            long release, finished, stopped;
+            long[] limits;
+            try
+            {
+                phase = "recording";
+                if (Native.Times(child, thread, false) != before) throw new IOException();
+                release = Stopwatch.GetTimestamp();
+                child.StandardInput.WriteLine(challenge);
+                limits = ReadReply(child, 4);
+                finished = Stopwatch.GetTimestamp();
+            }
+            finally
+            {
+                session.Stop();
+            }
+            phase = "session_drain";
+            var bytes = copy.WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+            stopped = Stopwatch.GetTimestamp();
+            phase = "target_exit";
+            child.StandardInput.WriteLine("stop");
+            child.StandardInput.Close();
+            if (!child.WaitForExit(10000) || !errors.Wait(5000) || errors.Result.Length != 0) throw new IOException();
+            var after = Native.Times(child, thread, true);
+            if (before.Process != after.Process || before.Thread != after.Thread) throw new IOException();
+            long ended = Stopwatch.GetTimestamp();
+
+            phase = "traceevent";
+            var decoded = Decode(bytes, child.Id);
+            var controller = JsonSerializer.SerializeToUtf8Bytes(new {
+                schema = "kn.managed_controller.v1", collector_pid = Environment.ProcessId, target_pid = child.Id,
+                target_tid = hello[1], process_created = before.Process, thread_created = before.Thread,
+                thread_exited = after.ThreadExit, process_exited = after.ProcessExit,
+                challenge, qpc_frequency = Stopwatch.Frequency, launch_qpc = begin, session_start_qpc = start,
+                release_qpc = release, marker_limits = limits, finished_qpc = finished, stopped_qpc = stopped,
+                exit_observed_qpc = ended, runtime = Environment.Version.ToString(), traceevent = decoded,
+                nettrace_sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes))
+            });
+            phase = "transfer";
+            using var output = new BinaryWriter(Console.OpenStandardOutput());
+            output.Write("KNE1"u8);
+            output.Write(bytes.Length);
+            output.Write(bytes);
+            output.Write(controller);
+            return 0;
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                try { child.StandardInput.Close(); }
+                finally
+                {
+                    if (!child.WaitForExit(5000))
+                    {
+                        child.Kill();
+                        if (!child.WaitForExit(10000)) throw new IOException();
+                    }
+                }
+            }
+        }
+    }
+
+    static int Main(string[] args)
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+            args.Length != 1 || !Native.PrivatePipes()) return 2;
+        try
+        {
+            return args[0] switch { "--collect" => Capture(), "--workload" => Target.Execute(), _ => 2 };
+        }
+        catch (Exception)
+        {
+            Console.Error.WriteLine(phase);
+            return 1;
+        }
+    }
+}

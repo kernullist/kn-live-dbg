@@ -2297,6 +2297,64 @@ disk-only comparison once. Each TDH batch selects up to 128 distinct
 source records. A measured zero still requires complete native coverage.
 [Command and replay](COMMAND_REFERENCE.md#compare-hard-faults-with-disk-and-file-reads) · [Measured coverage](VALIDATION.md#hard-faults-and-reads-during-marked-waits-on-2026-11-23)
 
+## Managed thread samples from a separate process
+
+On current `main`, [managed-samples.py](../tools/managed-samples.py)
+starts a pinned collector. The collector launches a second copy of its own
+executable for a fixed workload. It uses the [.NET diagnostics client](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/diagnostics-client-library)
+to record [EventPipe](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/eventpipe)
+thread samples, method loads and two markers for that child only. There is
+no option to select an existing process. This experiment needs no kernel
+session or change to machine permissions.
+
+Use x64 Windows, PowerShell 7, Python 3.12 and the x64 .NET 10 SDK and
+runtime. The [project](../tools/ManagedSamples/ManagedSamples.csproj) uses
+a locked restore. See the [tested versions](VALIDATION.md#managed-thread-samples-from-an-owned-process).
+Use a trusted runtime, environment, dependencies and build directory.
+The example takes the executable pin from your own reviewed build.
+Set `$private` to an existing private directory on a fixed local volume.
+Use paths without junctions or symbolic links. Run at the repository root.
+
+```powershell
+$publish = Join-Path $PWD '.build/managed-samples/publish'
+dotnet publish tools/ManagedSamples/ManagedSamples.csproj -c Release -o $publish --disable-build-servers
+if ($LASTEXITCODE) { throw 'Publish failed' }
+$exe = Join-Path $publish 'ManagedSamples.exe'
+$approved = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = python -B tools/managed-samples.py capture --collector $exe --collector-sha256 $approved --output $out
+if ($LASTEXITCODE) { throw 'Check capture status' }
+$run = $line | ConvertFrom-Json
+$trace = Join-Path $out 'capture.nettrace'
+$receipt = Join-Path $out 'controller.knmanaged'
+$again = python -B tools/managed-samples.py replay --trace $trace --sha256 $run.nettrace_sha256 `
+    --receipt $receipt --receipt-sha256 $run.managed_receipt_sha256
+if ($LASTEXITCODE -or $line -cne $again) { throw 'Check replay status' }
+$run.sample_relations
+```
+
+The result and both files are private. They can reveal command lines,
+process identities, timestamps, addresses and stacks. Keep the two SHA-256
+values separately for later replay. Replay needs Python, the original bytes
+and the two pins. The files may move. Keep stdout and stderr on a console
+or pipes. The CLI refuses regular file redirects, including for help.
+A failed run can leave a directory or incomplete evidence. Use a fresh
+destination and secure any existing files before retrying.
+
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| 0 | `matched` | At least one eligible leaf falls inside the one reported JIT range. |
+| 1 | `partial` | No eligible match. Inspect the counts, loss and unresolved transitions. |
+| 1 | `unavailable` | Input, launch, publication or comparison failed. The only diagnostic is the stage. |
+| 2 | No usable result | Check invocation, redirection and output delivery. |
+
+For `partial`, the example stops before replay. Inspect `$line` privately.
+The same replay options accept both pins from that result. A match says
+nothing about the other rows. Inspect `sample_relations` for the counts and
+`samples` for individual reasons. The recording is unsigned. Replacing
+both the files and their trusted pins can change what is reported.
+[How the two decoders compare samples](ARCHITECTURE.md#managed-thread-sampling)
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js
