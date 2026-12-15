@@ -975,6 +975,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 기록 프로세스가 종료된 뒤에는 [ETL·v3 보고서·실행 파일 재생](TRACE_IMPORT.md#replay-a-saved-writer-context)으로 전달된 표식을 다시 확인한다. 세 파일의 해시를 수집 시점에 따로 보관한다. 표식의 코드 32바이트와 실행 파일의 해당 구간, 원본 CPU·시각·기록 번호를 대조해 보고서를 재구성한다. 거부된 쓰기는 재생 건수에서 제외한다. [재생 시험](VALIDATION.md#replay-of-saved-etw-writer-contexts)에서 원래 보고서 해시를 교체하면 순서가 맞는 다른 스레드 종료 시각도 일치할 수 있었다. 따라서 수집기 인증과 수명에 대한 독립 검증은 계속 미확인으로 둔다.
 
+[부모 프로세스의 별도 관측](TRACE_IMPORT.md#observe-the-writer-from-its-parent)은 자체 기록 스레드의 종료 시각을 대조하는 경로다. 부모가 직접 시작한 자식의 실행 파일과 프로세스 핸들을 확인한다. 첫 쓰기 전에 기록 스레드의 조회·동기화용 핸들을 복제하고 종료 뒤에도 같은 핸들에서 생성·종료 시각과 종료 코드를 읽는다. 재생할 때 부모 기록의 해시를 따로 지정하면 제어기 보고서에서만 바뀐 종료 시각을 거부한다. [시험 범위](VALIDATION.md#etw-writer-observations-from-the-parent-process)는 이 부모와 자식 사이의 기록 일치까지다. 관측자 인증과 외부 수집 대상의 주소 공간, 실행 당시 코드는 추가 근거가 필요하다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

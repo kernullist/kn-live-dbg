@@ -6188,6 +6188,26 @@ any observations. Only delivered markers contribute to the replay count.
 The controller's thread exit observation and live page checks depend on
 the independently retained report digest.
 
+[Parent observation](TRACE_IMPORT.md#observe-the-writer-from-its-parent)
+adds a second process to the private canary. The child holds the start
+mutex and sends a 40-byte frame on its dedicated stderr pipe. The frame
+contains `KNW1`, the child PID, worker TID, a reserved zero, the 64-bit
+value of the child's limited thread handle and the 16-byte session GUID.
+The parent checks the pinned running image and duplicates the handle from
+its own child with query and synchronization rights. Both handles must
+still be live. The parent records QPC before returning that session GUID
+on stdin. The child allows ten seconds for the response. An incorrect
+reply or a closed input cancels the writer and proceeds to session cleanup.
+
+The child performs its own start check after this exchange. The parent
+keeps the original process handle and its copy of the thread handle through
+termination. It records creation times again, exit times and exit codes.
+The resulting `kn.etl_canary_writer_witness.v1` links the observation
+to three file hashes. A reader that requires this witness also checks
+that the parent's QPC readings enclose the child's release and exit
+observations. A match describes agreement between retained records.
+Independent observer authentication still requires a trusted source.
+
 The worker checks every requested CPU against its inherited affinity before
 the first pin. This keeps the first pin from deciding which later requests
 are eligible. Within a group the worker uses

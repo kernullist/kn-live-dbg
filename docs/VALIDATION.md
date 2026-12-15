@@ -5299,6 +5299,57 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## ETW writer observations from the parent process
+
+On 2026-12-15 KST the [Windows parent recorder](../tools/record-etl-canary.py)
+and x64 Release CLI (SHA-256 prefix `59c673d6fec3`) ran without elevation
+on an AMD VM with two logical CPUs. The [CLI test](../tools/test-etl-canary-witness.py)
+used its handle to the parent to check the observer's PID and time bounds.
+It compared the retained files with the PE section table, Windows
+`tracerpt` and the x64 [TraceEvent reader](../tools/TraceEventSwitchTest/TraceEventSwitchTest.csproj).
+Normal recording delivered ten markers. Reversed CPU order with the loss
+probe delivered seven and rejected three.
+
+```powershell
+python tools/test-etl-canary-witness.py --exe $exe --trace-event $reader
+```
+
+- Both Release and a separate MSVC AddressSanitizer replay harness
+  refused edits to each of the 29 witness fields with recomputed hashes.
+  An increase of one FILETIME tick to the controller's thread exit time
+  still passed [three-file replay](#replay-of-saved-etw-writer-contexts)
+  with an updated report pin. Four-file replay refused it even after
+  updating the report hash in the witness. The original parent exit
+  observation still disagreed.
+- Both readers held all four input leases during blocked output and
+  released them on completion and on disconnect. Mixed sessions, busy
+  and missing inputs, malformed records and oversized witnesses were
+  refused. Release also checked restricted modes and output aliases.
+- An early gate accepted a prewritten byte. A failed retry could write
+  a diagnostic through a hard link to the old report. After the fixes,
+  a single byte, a stale session ID, EOF and a ten-second timeout
+  produced zero writer contexts. All four sessions stopped and the
+  post-stop query returned 4201. Redirected retries preserved prior bytes.
+- A separate fault test ran six cycles of parent failure immediately after
+  binding, a wrong session reply and a successful capture. The parent
+  released all 18 duplicated handles. All 18 post-stop queries returned
+  4201 and the parent's handle count was 154 after each attempt.
+
+The console suite passed 581 checks and the public content suite passed
+145 tests. The new fields were added after a detached record escaped
+detection. Eight three-file replay comparisons produced identical bytes
+and exit codes on the previous and new readers. The capture regression,
+trace CPU, capability catalog and support matrix checks passed. The
+[example](TRACE_IMPORT.md#observe-the-writer-from-its-parent) ran in
+PowerShell 7 and Windows PowerShell 5.1. The Release link emitted 20
+C4744 warnings. The sanitizer harness allowed two Windows interception
+warnings, limiting coverage. It exercised the reader with a Release
+writer and omitted the launch and gate controls.
+
+The parent independently queried a local child. Replaying the reported
+times cannot establish the parent's authenticity, execution on a CPU
+or the validity of a separate collector's address space.
+
 ## Replay of saved ETW writer contexts
 
 On 2026-12-15 KST, a non-elevated x64 Release reader (SHA-256 prefix

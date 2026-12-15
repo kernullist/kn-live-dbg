@@ -8259,6 +8259,20 @@ refused. Exit 1 means replay is unavailable, 2 indicates invalid arguments
 or withheld output and 3 indicates an output failure. Restricted launch
 modes do not expose this native ETL reader.
 
+### Compare a separate observation of the ETW writer
+
+`python -B tools/record-etl-canary.py --exe <trusted.exe> --exe-sha256 <digest> --output <new-directory> [--cpu 0:N]... [--probe-loss]`
+starts one pinned writer, observes its thread and checks the completed
+capture. Save the returned JSON line separately. Exit 0 means the
+comparison matched, 1 means the capture or comparison failed, and 2
+covers usage and output errors. The recorder manages the writer's
+`--witness-writer` pipe exchange.
+
+Append `--writer-witness <writer-witness.json> <witness-sha256>` to
+`--etl-canary-replay` for the four-file v2 comparison. Retain the original
+`--report` and `--reference-image` arguments. A failed witness check
+returns no delivered rows. [Parent observation and replay](TRACE_IMPORT.md#observe-the-writer-from-its-parent)
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

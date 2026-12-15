@@ -240,6 +240,70 @@ have a 64 KiB aligned base and fit below 2⁴⁷. The reader locates the
   incomplete runs and reformatted JSON cannot produce a match.
   [Validation and limits](VALIDATION.md#replay-of-saved-etw-writer-contexts)
 
+### Observe the writer from its parent
+
+Use [the Windows recorder](../tools/record-etl-canary.py) to check a new
+v3 capture from a second process. Run from the repository root with
+Python 3.11 or later and an approved x64 build. Set `$exe` to the build's
+path and use a new private directory on a fixed local drive. The example
+assumes a trusted local copy of the executable. For a supplied binary,
+use the expected SHA-256 from your trusted build record.
+
+```powershell
+$exe = (Resolve-Path .\KnLiveDbg.exe).Path
+$pin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$dir = Join-Path (Get-Location).Path 'observed'
+$line = python -B tools/record-etl-canary.py --exe $exe --exe-sha256 $pin --output $dir
+if ($LASTEXITCODE) { throw 'Writer observation failed' }
+$receipt = $line | ConvertFrom-Json
+$receipt | Select-Object status, contexts_replayed, rejected_writes_reported
+```
+
+The parent pins the image and checks the running child's image name and
+file identity. It obtains a limited handle to the worker before the first
+write. It then checks both handles again after exit. The directory holds
+the ETL, the child's original `writer.json` and the parent's
+`writer-witness.json`. The parent requests native replay of all four
+inputs before returning `matched`. Save the complete `$line` separately
+so the four original digests remain available. Keep the exact executable
+as well as the capture.
+
+Add `--probe-loss` to exercise deliberate write rejections. Each optional
+`--cpu 0:N` selects a different CPU in group zero. On failure, inspect
+`stage` and preserve any partial files. Use a new directory for a retry.
+A redirected stream can suppress diagnostics on a rejected request to
+protect an earlier capture.
+
+For a later check, restore `$receipt` from the separately saved JSON line
+and set `$dir` to the capture directory. If you upgraded the reader, use
+the original writer executable for `--reference-image`.
+
+```powershell
+$etl = Join-Path $dir $receipt.etl_name
+$report = Join-Path $dir 'writer.json'
+$witness = Join-Path $dir 'writer-witness.json'
+$proof = & $exe --etl-canary-replay $etl --sha256 $receipt.etl_sha256 `
+    --report $report $receipt.canary_report_sha256 --reference-image $exe $receipt.exe_sha256 `
+    --writer-witness $witness $receipt.writer_witness_sha256
+if ($LASTEXITCODE) { throw 'Witness comparison failed' }
+($proof | ConvertFrom-Json).writer_witness | Select-Object status, observer_authenticated
+```
+
+With `--writer-witness`, require `kn.etl_canary_replay.v2` and
+`writer_witness.status` equal to `matched`. The witness file is limited
+to 8 KiB. It must identify the exact ETL, report, session, provider and
+writer binary. Replay checks the owner PID, thread ID, both creation
+times, termination, exit codes and the parent clock interval. A missing
+or inconsistent witness makes this request unavailable. Omitting the
+option selects the earlier three-file v1 comparison.
+
+The witness preserves the parent's separate observation of the thread
+exit time. A hash alone cannot authenticate the observer. Replay keeps
+`observer_authenticated` and `writer_lifetime_independently_verified`
+false. The original memory checks, continuous code mapping and actual
+CPU execution remain outside this observation.
+[Controls and limitations](VALIDATION.md#etw-writer-observations-from-the-parent-process)
+
 ## Native loader intervals for image captures
 
 Start a sequential, QPC-clocked file session before launching the target and

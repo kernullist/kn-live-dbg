@@ -350,10 +350,44 @@ namespace
         }
     };
 
+    // The optional parent already holds the child's process handle. It
+    // duplicates this limited thread handle while the worker waits on the
+    // start mutex. Neither side opens another process or thread by number.
+    DWORD WaitForWriterWitness(HANDLE thread, const GUID& session)
+    {
+        const auto input = GetStdHandle(STD_INPUT_HANDLE);
+        const auto channel = GetStdHandle(STD_ERROR_HANDLE);
+        const auto tid = GetThreadId(thread);
+        if (!tid) { return GetLastError(); }
+        struct Greeting
+        {
+            ULONG Magic, Pid, Tid, Reserved;
+            uint64_t Thread;
+            GUID Session;
+        };
+        static_assert(sizeof(Greeting) == 40);
+        const Greeting hello{0x31574e4b, GetCurrentProcessId(), tid, 0, reinterpret_cast<uint64_t>(thread), session};
+        DWORD count = 0;
+        if (!WriteFile(channel, &hello, sizeof(hello), &count, nullptr)) { return GetLastError(); }
+        if (count != sizeof(hello)) { return ERROR_WRITE_FAULT; }
+        const auto start = GetTickCount64();
+        while (GetTickCount64() - start < 10000)
+        {
+            if (!PeekNamedPipe(input, nullptr, 0, nullptr, &count, nullptr)) { return GetLastError(); }
+            if (!count) { Sleep(5); continue; }
+            // Requiring this session prevents a stale or prewritten release.
+            GUID release{};
+            if (count != sizeof(release)) { return ERROR_INVALID_DATA; }
+            if (!ReadFile(input, &release, sizeof(release), &count, nullptr)) { return GetLastError(); }
+            return count == sizeof(release) && IsEqualGUID(release, session) ? ERROR_SUCCESS : ERROR_CANCELLED;
+        }
+        return ERROR_TIMEOUT;
+    }
+
     struct Run
     {
         GUID SessionId{}, ProviderId{};
-        bool ProbeLoss = false, Replayed = false, VerifyPlacement = false;
+        bool ProbeLoss = false, Replayed = false, VerifyPlacement = false, WitnessWriter = false;
         std::optional<CodeSite> Site;
         DWORD WriterPid = GetCurrentProcessId(), WriterTid = 0;
         WriterLifetime Lifetime;
@@ -642,7 +676,9 @@ namespace
                 else
                 {
                     observed.reset(handle);
-                    Lifetime.StartQuery = Lifetime.ObserveStart(handle);
+                    const auto gateError = WitnessWriter ? WaitForWriterWitness(handle, SessionId) : ERROR_SUCCESS;
+                    if (gateError) { Fail(L"writer_witness_gate", gateError); }
+                    Lifetime.StartQuery = gateError ? gateError : Lifetime.ObserveStart(handle);
                 }
                 if (*Lifetime.StartQuery) { Fail(L"writer_lifetime_start", Lifetime.StartQuery); }
             }
@@ -1104,7 +1140,66 @@ namespace
         return RecordedLanes(report, r);
     }
 
-    std::wstring ReplayResult(const Run& r, const std::wstring& reportHash)
+    // These values come from the parent of the recorded process. The pin
+    // authenticates the selected bytes only. It does not identify the parent.
+    struct WriterWitness
+    {
+        DWORD Observer = 0;
+        ULONGLONG Created = 0, ProcessExit = 0;
+        LONGLONG Begin = 0, Ready = 0, End = 0;
+
+        bool Matches(const std::wstring& json, const Run& r, const std::wstring& reportPin)
+        {
+            Object o;
+            if (!trace_json::Members(json, {
+                L"schema", L"status", L"observer_pid", L"observer_create_filetime", L"witness_begin_qpc",
+                L"witness_ready_qpc", L"witness_end_qpc", L"qpc_frequency", L"writer_pid", L"writer_tid",
+                L"thread_owner_pid", L"process_create_filetime", L"process_create_filetime_at_exit", L"process_exit_filetime",
+                L"thread_create_filetime", L"thread_create_filetime_at_exit", L"thread_exit_filetime",
+                L"process_exit_code", L"thread_exit_code", L"image_identity_matched", L"process_wait_before",
+                L"thread_wait_before", L"process_wait_after", L"thread_wait_after", L"exe_sha256",
+                L"canary_report_sha256", L"etl_sha256", L"session_id", L"provider_id"}, &o)) { return false; }
+
+            const auto pid = std::to_wstring(r.WriterPid);
+            const auto process = Coordinate(r.ProcessCreated), thread = Coordinate(r.ThreadCreated);
+            return o[L"schema"] == L"\"kn.etl_canary_writer_witness.v1\"" && o[L"status"] == L"\"observed\"" &&
+                o[L"canary_report_sha256"] == mcpjson::Quote(reportPin) && o[L"etl_sha256"] == mcpjson::Quote(r.Digest) &&
+                o[L"exe_sha256"] == mcpjson::Quote(r.Site->Digest) && o[L"session_id"] == mcpjson::Quote(GuidText(r.SessionId)) &&
+                o[L"provider_id"] == mcpjson::Quote(GuidText(r.ProviderId)) && o[L"image_identity_matched"] == L"true" &&
+                RecordedId(o[L"observer_pid"], Observer) && Observer != r.WriterPid &&
+                trace_json::Number(o[L"observer_create_filetime"], &Created) && Created && Created <= r.ProcessCreated &&
+                o[L"writer_pid"] == pid && o[L"thread_owner_pid"] == pid && o[L"writer_tid"] == std::to_wstring(r.WriterTid) &&
+                o[L"process_create_filetime"] == process && o[L"process_create_filetime_at_exit"] == process &&
+                o[L"thread_create_filetime"] == thread && o[L"thread_create_filetime_at_exit"] == thread &&
+                o[L"thread_exit_filetime"] == Coordinate(r.Lifetime.Exited) &&
+                trace_json::Number(o[L"process_exit_filetime"], &ProcessExit) && ProcessExit >= r.Lifetime.Exited &&
+                o[L"thread_exit_code"] == L"0" && o[L"process_exit_code"] == L"0" &&
+                o[L"process_wait_before"] == L"258" && o[L"thread_wait_before"] == L"258" &&
+                o[L"process_wait_after"] == L"0" && o[L"thread_wait_after"] == L"0" &&
+                o[L"qpc_frequency"] == Coordinate(r.Frequency) && RecordedTick(o[L"witness_begin_qpc"], Begin) &&
+                RecordedTick(o[L"witness_ready_qpc"], Ready) && RecordedTick(o[L"witness_end_qpc"], End) &&
+                Begin <= Ready && Ready <= r.Lifetime.Release && r.Lifetime.ExitObserved <= End;
+        }
+
+        std::wstring Result(const Run& r, const std::wstring& pin) const
+        {
+            return L",\"writer_witness\":{\"status\":\"matched\",\"writer_witness_sha256\":" + mcpjson::Quote(pin) +
+                L",\"observer_authenticated\":false,\"observer_pid\":" + std::to_wstring(Observer) +
+                L",\"observer_create_filetime\":" + Coordinate(Created) +
+                L",\"thread_exit_filetime\":" + Coordinate(r.Lifetime.Exited) +
+                L",\"process_exit_filetime\":" + Coordinate(ProcessExit) +
+                L",\"witness_begin_qpc\":" + Coordinate(Begin) +
+                L",\"witness_ready_qpc\":" + Coordinate(Ready) +
+                L",\"witness_end_qpc\":" + Coordinate(End) + L"}";
+        }
+    };
+
+    std::wstring ReplaySchema(bool witnessed)
+    {
+        return witnessed ? L"\"kn.etl_canary_replay.v2\"" : L"\"kn.etl_canary_replay.v1\"";
+    }
+
+    std::wstring ReplayResult(const Run& r, const std::wstring& reportHash, const std::wstring& witness)
     {
         std::wstring delivered = L"[";
         unsigned count = 0;
@@ -1126,10 +1221,10 @@ namespace
             }
         }
         const auto& site = *r.Site;
-        return L"{\"schema\":\"kn.etl_canary_replay.v1\",\"status\":\"matched\",\"stage\":null"
+        return L"{\"schema\":" + ReplaySchema(!witness.empty()) + L",\"status\":\"matched\",\"stage\":null"
             L",\"source\":\"writer_context\",\"reported_level\":\"X1\",\"verified_level\":\"unqualified\""
             L",\"collector_authenticated\":false,\"continuous_mapping_verified\":false,\"execution_observed\":false"
-            L",\"cpu_sample\":false,\"writer_lifetime_independently_verified\":false"
+            L",\"cpu_sample\":false,\"writer_lifetime_independently_verified\":false" + witness +
             L",\"etl_sha256\":" + mcpjson::Quote(r.Digest) + L",\"canary_report_sha256\":" + mcpjson::Quote(reportHash) +
             L",\"exe_sha256\":" + mcpjson::Quote(site.Digest) +
             L",\"session_id\":" + mcpjson::Quote(GuidText(r.SessionId)) +
@@ -1149,14 +1244,16 @@ namespace
     struct CanaryReplay
     {
         static constexpr uint32_t MaxReportBytes = 512u << 10;
-        etl_profile::SavedEtlInput Etl, Receipt, Image;
-        std::wstring EtlPin, ReportPin, ExePin;
+        etl_profile::SavedEtlInput Etl, Receipt, Image, Witness;
+        std::wstring EtlPin, ReportPin, ExePin, WitnessPin, WitnessResult;
         Run Saved;
 
         bool ParseArgs(const std::vector<std::wstring>& args)
         {
             const auto path = [](const std::wstring& value) { return !value.empty() && value.rfind(L"--", 0) != 0; };
-            return args.size() == 9 && path(args[0]) && args[1] == L"--sha256" &&
+            return (args.size() == 9 || (args.size() == 12 && args[9] == L"--writer-witness" &&
+                path(args[10]) && etl_profile::NormalizeDigest(args[11], WitnessPin))) &&
+                path(args[0]) && args[1] == L"--sha256" &&
                 etl_profile::NormalizeDigest(args[2], EtlPin) && args[3] == L"--report" && path(args[4]) &&
                 etl_profile::NormalizeDigest(args[5], ReportPin) && args[6] == L"--reference-image" &&
                 path(args[7]) && etl_profile::NormalizeDigest(args[8], ExePin);
@@ -1167,6 +1264,8 @@ namespace
             if (!Etl.Open(args[0], 4ull << 20) || Etl.File.Sha256 != EtlPin) { return L"etl_input"; }
             if (!Receipt.OpenForHandleReads(args[4], MaxReportBytes) || Receipt.File.Sha256 != ReportPin) { return L"report_input"; }
             if (!Image.OpenForHandleReads(args[7], ReferenceArtifactMaxBytes) || Image.File.Sha256 != ExePin) { return L"exe_input"; }
+            if (!WitnessPin.empty() && (!Witness.OpenForHandleReads(args[10], 8192) ||
+                Witness.File.Sha256 != WitnessPin)) { return L"witness_input"; }
 
             std::vector<uint8_t> bytes;
             if (!executable_image::ReadFileBytesAt(Receipt.File.Handle(), 0, static_cast<uint32_t>(Receipt.File.Bytes()), &bytes) ||
@@ -1182,7 +1281,16 @@ namespace
             if (!Saved.Replayed || Saved.Failure) { return L"etl_decode"; }
             bool matched = false;
             if (Report(Saved, matched) != json || !matched) { return L"report_mismatch"; }
-            if (!Etl.Revalidated() || !Receipt.Revalidated() || !Image.Revalidated()) { return L"input_changed"; }
+            if (!WitnessPin.empty())
+            {
+                WriterWitness witness;
+                if (!Witness.ReadStatement(bytes, 8192) ||
+                    std::any_of(bytes.begin(), bytes.end(), [](uint8_t c) { return c > 126; }) ||
+                    !witness.Matches(std::wstring(bytes.begin(), bytes.end()), Saved, ReportPin)) { return L"witness_mismatch"; }
+                WitnessResult = witness.Result(Saved, WitnessPin);
+            }
+            if (!Etl.Revalidated() || !Receipt.Revalidated() || !Image.Revalidated() ||
+                (!WitnessPin.empty() && !Witness.Revalidated())) { return L"input_changed"; }
             return nullptr;
         }
     };
@@ -1365,6 +1473,7 @@ namespace
         for (size_t i = 1; i < args.size(); ++i)
         {
             if (args[i] == L"--probe-loss" && !run.ProbeLoss) { run.ProbeLoss = true; continue; }
+            if (args[i] == L"--witness-writer" && !run.WitnessWriter) { run.WitnessWriter = true; continue; }
             if (args[i] == L"--verify-placement" && !run.VerifyPlacement) { run.VerifyPlacement = true; continue; }
             if (args[i] == L"--verify-code" && !run.Site)
             {
@@ -1384,7 +1493,8 @@ namespace
             run.Lanes.push_back({cpu});
         }
         if (run.Site) { run.VerifyPlacement = true; }
-        return true;
+        return !run.WitnessWriter || (run.Site && GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE &&
+            GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_PIPE && GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_PIPE);
     }
 }
 
@@ -1394,7 +1504,7 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
     if (!Parse(args, run))
     {
         return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args[0], [] {
-            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement] [--verify-code <exe-sha256>]\n";
+            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement] [--verify-code <exe-sha256> [--witness-writer]]\n";
             return 2;
         }, true);
     }
@@ -1437,20 +1547,22 @@ int RunEtlCanaryReplay(const std::vector<std::wstring>& args)
         // Malformed arguments can put any of the three names anywhere in argv.
         if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_DISK)
         {
-            std::wcerr << L"Usage: --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256>\n";
+            std::wcerr << L"Usage: --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256> [--writer-witness <json> <sha256>]\n";
         }
         return 2;
     }
-    return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, {args[0], args[4], args[7]}, [&] {
+    std::vector<std::wstring> inputs{args[0], args[4], args[7]};
+    if (!replay.WitnessPin.empty()) { inputs.push_back(args[10]); }
+    return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, inputs, [&] {
         const wchar_t* failure = nullptr;
         try { failure = replay.Check(args); }
         catch (...) { failure = L"replay"; }
         if (failure)
         {
-            return WriteCapabilityJson(L"{\"schema\":\"kn.etl_canary_replay.v1\",\"status\":\"unavailable\",\"stage\":" +
+            return WriteCapabilityJson(L"{\"schema\":" + ReplaySchema(!replay.WitnessPin.empty()) + L",\"status\":\"unavailable\",\"stage\":" +
                 mcpjson::Quote(failure) + L"}") ? 1 : 3;
         }
-        return WriteCapabilityJson(ReplayResult(replay.Saved, replay.ReportPin)) ? 0 : 3;
+        return WriteCapabilityJson(ReplayResult(replay.Saved, replay.ReportPin, replay.WitnessResult)) ? 0 : 3;
     });
 }
 
