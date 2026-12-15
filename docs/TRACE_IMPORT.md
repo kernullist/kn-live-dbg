@@ -177,6 +177,69 @@ cannot exclude a change and restoration between them. This test supplies
 no kernel CPU sample, proof of continuous mapping, external authentication
 or control-flow trace. [Results and fault cases](VALIDATION.md#etw-writer-context-and-code-bytes)
 
+### Replay a saved writer context
+
+Use `--etl-canary-replay` to compare a closed ETL with the original
+`kn.etl_canary.v3` report and the executable that wrote it. The writer
+can exit and all three files can move. Keep the files private and record
+the three SHA-256 values separately at capture time. Anyone who can
+replace both the files and the expected hashes can change the evidence.
+
+Start in a fresh private local directory containing your approved x64
+`KnLiveDbg.exe`. Save the original line without parsing and serializing it
+again. The native report uses ASCII with LF. One CRLF is also accepted
+with its own file hash.
+
+```powershell
+$dir = (Get-Location).Path
+$report = Join-Path $dir 'writer.json'
+if (Test-Path -LiteralPath $report) { throw 'Choose a fresh directory' }
+$exePin = (Get-FileHash -LiteralPath .\KnLiveDbg.exe -Algorithm SHA256).Hash
+$line = & .\KnLiveDbg.exe --etl-canary $dir --verify-code $exePin
+if ($LASTEXITCODE) { throw 'Capture did not match' }
+[IO.File]::WriteAllText($report, $line + "`n", [Text.UTF8Encoding]::new($false))
+$reportPin = (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash
+$run = $line | ConvertFrom-Json
+$etl = Join-Path $dir $run.etl_name
+$etlPin = $run.etl_sha256
+```
+
+For a later replay, restore the three pins from the trusted record.
+Set `$etl` and `$report` to the retained files. If the reader has been
+upgraded, pass the saved writer binary to `--reference-image`.
+
+```powershell
+$result = & .\KnLiveDbg.exe --etl-canary-replay $etl --sha256 $etlPin `
+    --report $report $reportPin --reference-image .\KnLiveDbg.exe $exePin
+if ($LASTEXITCODE) { throw 'Replay did not match' }
+$result | ConvertFrom-Json | Select-Object status, contexts_replayed, events_lost, verified_level
+```
+
+The reader accepts a matched v3 report up to 512 KiB, an ETL up to 4 MiB
+and a reference image up to 64 MiB. It requires a single dense processor
+group, 4 KiB buffers, zero initial losses and no lost buffers. It checks
+the ETL records against the original CPU order and expected writes,
+including the oversized writes in a loss probe. The reported image must
+have a 64 KiB aligned base and fit below 2⁴⁷. The reader locates the
+32-byte window in the executable and checks each delivered marker.
+
+- In `kn.etl_canary_replay.v1`, `matched` means the reconstructed report
+  matches the saved line. `contexts_replayed` counts the rows in
+  `delivered_markers`. Each row links the event ID to its ETL record
+  ordinal, logger, CPU, capture interval and raw timestamp.
+- `rejected_writes_reported` counts expected rejections from the original
+  report. The file header supplies the aggregate `events_lost`. A rejected
+  write has no marker to reread. A loss probe can match with fewer
+  replayed contexts than the live `contexts_checked`.
+- The original controller supplies the thread exit time, bounds around
+  each write and results of the live memory checks. Replay cannot
+  independently verify those observations. The writer context remains
+  X1 with `verified_level` set to `unqualified`.
+- `unavailable` includes a failure stage and omits all delivered rows.
+  Keep the original capture even when replay fails. Older reports,
+  incomplete runs and reformatted JSON cannot produce a match.
+  [Validation and limits](VALIDATION.md#replay-of-saved-etw-writer-contexts)
+
 ## Native loader intervals for image captures
 
 Start a sequential, QPC-clocked file session before launching the target and

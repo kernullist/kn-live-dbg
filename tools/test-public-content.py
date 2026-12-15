@@ -2569,6 +2569,9 @@ class PublicContentTests(unittest.TestCase):
     def test_etw_canary_receipts(self):
         for fragment in (dict(schema="kn.etl_canary.v1"), dict(schema="kn.etl_canary.v2"),
                          dict(schema="kn.etl_canary.v3"), dict(canary_code={}), dict(canary_context={}),
+                         dict(schema="kn.etl_canary_replay.v1"), dict(canary_report_sha256="a" * 64),
+                         dict(delivered_markers=[]), dict(contexts_replayed=7), dict(rejected_writes_reported=3),
+                         dict(writer_lifetime_independently_verified=False),
                          dict(canary_site_pc="345"), dict(canary_window_sha256="a" * 64),
                          dict(context_capture_begin_qpc="12"), dict(context_capture_end_qpc="14"),
                          dict(canary_code_before=True), dict(canary_code_after=False),

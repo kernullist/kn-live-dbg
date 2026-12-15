@@ -45,7 +45,7 @@ def check_lifetime(data):
     return life
 
 
-def capture(exe, folder, *args, expected=0):
+def capture(exe, folder, *args, expected=0, receipt=None):
     before = counter()
     with subprocess.Popen([exe, "--etl-canary", folder, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
@@ -75,6 +75,8 @@ def capture(exe, folder, *args, expected=0):
                 assert placement["writer_lifetime"] is None
         else:
             assert data["schema"] == "kn.etl_canary.v1" and "canary_placement" not in data
+        if receipt is not None:
+            receipt.write_bytes(out)
         return data
 
 

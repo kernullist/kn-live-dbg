@@ -5299,6 +5299,58 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Replay of saved ETW writer contexts
+
+On 2026-12-15 KST, a non-elevated x64 Release reader (SHA-256 prefix
+`2805c9ed1718`) replayed private recordings from the prior v3 writer
+(`2c4c90447b27`) and the new build on a two-CPU AMD VM. The
+[replay test](../tools/test-etl-canary-replay.py) compared the PID,
+process creation time and time bounds using the parent process. It used
+the [canary checks](../tools/test-etl-canary.py) to compare PE sections,
+Windows `tracerpt` payloads and TraceEvent timestamps and hashes. The
+reader then opened relocated copies after the writer exited and the
+original directory was removed. Both LF and CRLF reports matched.
+
+| Run | Writer checks | Replayed contexts | Reported rejections | Header events lost |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 10 | 10 | 0 | 0 |
+| Reversed CPU order and loss probe | 10 | 7 | 3 | 3 |
+
+```powershell
+python tools/test-etl-canary-replay.py --exe $exe --producer $previous --trace-event $reader
+python tools/test-etl-canary-replay.py --exe $exe --trace-event $reader
+```
+
+Here `$previous` is the preceding v3 CLI and `$reader` is the x64
+[TraceEvent test reader](../tools/TraceEventSwitchTest/TraceEventSwitchTest.csproj).
+The [PowerShell example](TRACE_IMPORT.md#replay-a-saved-writer-context)
+returned 10 contexts in both PowerShell 7 and Windows PowerShell 5.1.
+The first nested 5.1 shell could not find `Get-FileHash`. Both examples
+ran with the child shells' default module paths.
+
+- Each Release pass and a separate MSVC AddressSanitizer reader using the
+  older writer refused 47 changed reports and 17 payload edits with fresh
+  pins. Mixing sessions, truncating the file, editing the PE window and
+  updating its hashes, or using an invalid PE also failed. Earlier v1
+  and v2 reports and a failed v3 run produced no matched rows.
+- During blocked output, attempts to open each input for writing returned
+  sharing violation 32. All three reopened after success and after a pipe
+  disconnect (exit 3). Release rejected junctions, hard-linked output
+  destinations and restricted launches. The sanitizer harness used the
+  replay entry point and omitted launch and output alias tests.
+- Moving the controller's thread exit time forward one FILETIME tick
+  failed with the original report pin. Supplying the new digest allowed
+  the internally consistent report to match. The result still marked
+  independent writer lifetime verification false. The ETL supplies no
+  independent proof of that time, the live memory checks or rejected
+  payloads. The writer context remains X1 with no verified execution.
+- The console suite passed 581 checks. All 145 public content tests passed
+  after adding coverage for detached replay fields. The trace CPU, source
+  capability, generated support matrix and v1 to v3 capture checks passed.
+  Release emitted one C4456 warning in `EtlProfile.cpp` and 20 C4744 link
+  warnings. The sanitizer control run allowed two Windows interception
+  warnings, limiting coverage.
+
 ## ETW writer context and code bytes
 
 On 2026-12-15 KST, a non-elevated x64 Release run (executable SHA-256

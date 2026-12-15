@@ -7,6 +7,7 @@
 #include "RuntimeCapabilities.h"
 #include "SavedEtlInput.h"
 #include "TraceCpuProbe.h"
+#include "TraceJsonFields.h"
 
 #include <evntrace.h>
 #include <evntcons.h>
@@ -123,6 +124,16 @@ namespace
             if (Digest != Pin) { return L"executable_digest_mismatch"; }
             Base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
             Pc = CaptureSite();
+            if (const auto failure = LoadWindow(input)) { return failure; }
+            CodeBytes bytes{};
+            Before = Observe(bytes);
+            return *Before ? nullptr : L"controller_code_before";
+        }
+
+        // File-only path shared with replay. Recorded addresses are coordinates
+        // in the saved image and must never reach Observe or CaptureSite.
+        const wchar_t* LoadWindow(const etl_profile::SavedEtlInput& input)
+        {
             if (!Base || Pc <= Base || Pc - Base > UINT32_MAX) { return L"context_site_unavailable"; }
             const auto rva = static_cast<uint32_t>(Pc - Base);
             executable_image::DiskPeMetadata pe;
@@ -138,10 +149,7 @@ namespace
             Size = pe.SizeOfImage;
             std::copy(fileBytes.begin(), fileBytes.end(), Window.begin());
             WindowHash = ContentHash::Bytes(fileBytes);
-            if (WindowHash.empty()) { return L"context_window_hash"; }
-            CodeBytes bytes{};
-            Before = Observe(bytes);
-            return *Before ? nullptr : L"controller_code_before";
+            return WindowHash.empty() ? L"context_window_hash" : nullptr;
         }
 
         static bool Clock(LONGLONG& value)
@@ -329,9 +337,9 @@ namespace
             return ERROR_SUCCESS;
         }
 
-        bool SameWriter(DWORD tid, ULONGLONG process, ULONGLONG thread) const
+        bool SameWriter(DWORD pid, DWORD tid, ULONGLONG process, ULONGLONG thread) const
         {
-            return StartQuery == 0u && Owner == GetCurrentProcessId() && Tid && Tid == tid &&
+            return StartQuery == 0u && Owner && Owner == pid && Tid && Tid == tid &&
                 ProcessCreated && ProcessCreated == process && Created >= ProcessCreated && Created == thread;
         }
 
@@ -347,7 +355,7 @@ namespace
         GUID SessionId{}, ProviderId{};
         bool ProbeLoss = false, Replayed = false, VerifyPlacement = false;
         std::optional<CodeSite> Site;
-        DWORD WriterTid = 0;
+        DWORD WriterPid = GetCurrentProcessId(), WriterTid = 0;
         WriterLifetime Lifetime;
         ULONGLONG ProcessCreated = 0, ThreadCreated = 0;
         LONGLONG Frequency = 0;
@@ -386,7 +394,7 @@ namespace
             ThreadCreated = FileTicks(thread);
             Frequency = frequency.QuadPart;
             if (!ProcessCreated || !ThreadCreated || Frequency <= 0) { Fail(L"writer_identity"); return false; }
-            if (!Lifetime.SameWriter(WriterTid, ProcessCreated, ThreadCreated)) { Fail(L"writer_generation"); return false; }
+            if (!Lifetime.SameWriter(GetCurrentProcessId(), WriterTid, ProcessCreated, ThreadCreated)) { Fail(L"writer_generation"); return false; }
             const auto error = trace_cpu::Topology(Before);
             if (error) { Fail(L"writer_topology", error); return false; }
             return true;
@@ -543,7 +551,7 @@ namespace
             if (!a.Code || e->UserDataLength != a.Bytes || !IsEqualGUID(m.Session, r.SessionId) || m.Id != d.Id ||
                 m.Group != lane.Cpu.Group || m.Number != lane.Cpu.Number || m.Version != r.Version() ||
                 (h.Flags & (EVENT_HEADER_FLAG_CLASSIC_HEADER | EVENT_HEADER_FLAG_TRACE_MESSAGE | EVENT_HEADER_FLAG_STRING_ONLY)) ||
-                h.ProcessId != GetCurrentProcessId() || h.ThreadId != r.WriterTid || d.Version != m.Version || d.Channel ||
+                h.ProcessId != r.WriterPid || h.ThreadId != r.WriterTid || d.Version != m.Version || d.Channel ||
                 d.Level != TRACE_LEVEL_INFORMATION || d.Opcode || d.Task || d.Keyword != 1)
                 { ++r.Invalid; return; }
             if (++a.Deliveries == 1)
@@ -567,6 +575,11 @@ namespace
                 !GetFileInformationByHandleEx(input.File.Handle(), FileIdInfo, &opened, sizeof(opened)))
                 { Fail(L"recording_identity", GetLastError()); return; }
             if (std::memcmp(&original, &opened, sizeof(original))) { Fail(L"recording_replaced"); return; }
+            Decode(input);
+        }
+
+        void Decode(etl_profile::SavedEtlInput& input)
+        {
             auto pinned = input.PinnedVolumePath();
             EVENT_TRACE_LOGFILEW log{};
             log.LogFileName = pinned.data();
@@ -752,7 +765,7 @@ namespace
         const auto& life = r.Lifetime;
         if (!life.StartQuery) { matched = false; return L"null"; }
         const bool observed = life.StartQuery == 0u && life.ExitQuery == 0u && r.WriterTid && r.ProcessCreated && r.ThreadCreated;
-        const bool same = observed && life.SameWriter(r.WriterTid, r.ProcessCreated, r.ThreadCreated) && life.Complete();
+        const bool same = observed && life.SameWriter(r.WriterPid, r.WriterTid, r.ProcessCreated, r.ThreadCreated) && life.Complete();
         bool attempted = false, enclosed = true;
         for (const auto& lane : r.Lanes)
         {
@@ -780,7 +793,7 @@ namespace
     {
         const auto ticks = [](auto value) { return value ? mcpjson::Quote(std::to_wstring(value)) : L"null"; };
         std::wstring info = L",\"canary_placement\":{\"writer_pid\":" +
-            (r.WriterTid ? std::to_wstring(GetCurrentProcessId()) : L"null") +
+            (r.WriterTid ? std::to_wstring(r.WriterPid) : L"null") +
             L",\"process_create_filetime\":" + ticks(r.ProcessCreated) + L",\"thread_create_filetime\":" + ticks(r.ThreadCreated) +
             L",\"qpc_frequency\":" + ticks(r.Frequency) +
             L",\"cpu_masks_before\":" + MasksJson(r.Before) + L",\"cpu_masks_after\":" + MasksJson(r.After) +
@@ -952,6 +965,227 @@ namespace
             L",\"invalid_canary_records\":" + (r.Replayed ? std::to_wstring(r.Invalid) : L"null") +
             L",\"processors\":" + processors + L"]}";
     }
+
+    // Only accept the native matched v3 report. Decode the controller-only
+    // inputs below, then require the entire report reconstructed from the
+    // Windows callbacks and PE bytes to equal the original, including all
+    // derived fields. Controller assertions remain assertions on replay.
+    using trace_json::Object;
+
+    bool RecordedGuid(const std::wstring& raw, GUID& id)
+    {
+        std::wstring text;
+        return trace_json::Text(raw, &text, 36) && text.size() == 36 &&
+            text.find_first_not_of(L"0123456789ABCDEF-") == text.npos &&
+            SUCCEEDED(IIDFromString((L"{" + text + L"}").c_str(), &id)) &&
+            !IsEqualGUID(id, GUID_NULL) && text == GuidText(id);
+    }
+
+    bool RecordedId(const std::wstring& raw, DWORD& value)
+    {
+        uint64_t number = 0;
+        if (!trace_json::Decimal(raw, &number) || !number || number > MAXDWORD) { return false; }
+        value = static_cast<DWORD>(number);
+        return true;
+    }
+
+    bool RecordedTick(const std::wstring& raw, LONGLONG& tick)
+    {
+        uint64_t value = 0;
+        if (!trace_json::Number(raw, &value) || !value || value > INT64_MAX) { return false; }
+        tick = static_cast<LONGLONG>(value);
+        return true;
+    }
+
+    bool RecordedWriter(Object& report, Run& r)
+    {
+        Object placement, lifetime;
+        std::vector<std::wstring> masks;
+        KAFFINITY mask = 0;
+        auto& life = r.Lifetime;
+        if (!RecordedGuid(report[L"session_id"], r.SessionId) || !RecordedGuid(report[L"provider_id"], r.ProviderId) ||
+            IsEqualGUID(r.SessionId, r.ProviderId) || !RecordedId(report[L"writer_tid"], r.WriterTid) ||
+            !trace_json::ReadObject(report[L"canary_placement"], &placement) ||
+            !RecordedId(placement[L"writer_pid"], r.WriterPid) ||
+            !trace_json::Number(placement[L"process_create_filetime"], &r.ProcessCreated) ||
+            !trace_json::Number(placement[L"thread_create_filetime"], &r.ThreadCreated) ||
+            !RecordedTick(placement[L"qpc_frequency"], r.Frequency) ||
+            !trace_json::Array(placement[L"cpu_masks_before"], 1, &masks) || masks.empty() ||
+            !trace_json::Number(masks.front(), &mask) || !mask ||
+            !trace_json::ReadObject(placement[L"writer_lifetime"], &lifetime) ||
+            !trace_json::Number(lifetime[L"thread_exit_filetime"], &life.Exited) ||
+            !RecordedTick(lifetime[L"writer_release_qpc"], life.Release) ||
+            !RecordedTick(lifetime[L"writer_exit_observed_qpc"], life.ExitObserved)) { return false; }
+
+        r.Before = r.After = {mask};
+        r.FileName = L"kn-etw-canary-" + GuidText(r.SessionId) + L".etl";
+        life.Owner = r.WriterPid;
+        life.Tid = r.WriterTid;
+        life.ProcessCreated = r.ProcessCreated;
+        life.Created = life.CreatedAtExit = r.ThreadCreated;
+        life.StartQuery = life.ExitQuery = life.ExitCode = ERROR_SUCCESS;
+        return life.SameWriter(r.WriterPid, r.WriterTid, r.ProcessCreated, r.ThreadCreated) && life.Complete();
+    }
+
+    bool RecordedWrite(const std::wstring& raw, Attempt& a, const CodeSite& site, PROCESSOR_NUMBER cpu, bool rejected)
+    {
+        Object write, context;
+        auto& check = a.Context.emplace();
+        auto& m = check.Marker;
+        if (!trace_json::ReadObject(raw, &write) || !trace_json::ReadObject(write[L"canary_context"], &context) ||
+            !RecordedTick(write[L"canary_begin_qpc"], a.Begin) || !RecordedTick(write[L"canary_end_qpc"], a.End) ||
+            !RecordedTick(context[L"context_read_begin_qpc"], m.ReadBegin) ||
+            !RecordedTick(context[L"context_capture_begin_qpc"], m.CaptureBegin) ||
+            !RecordedTick(context[L"context_capture_end_qpc"], m.CaptureEnd) ||
+            !RecordedTick(context[L"context_read_end_qpc"], m.ReadEnd)) { return false; }
+        a.Before = a.After = cpu;
+        a.Code = rejected ? ERROR_MORE_DATA : ERROR_SUCCESS;
+        a.Bytes = sizeof(CodeMarker) + (rejected ? static_cast<ULONG>(Padding.size()) : 0u);
+        check.Before = check.After = true;
+        m.ImageBase = site.Base;
+        m.Pc = site.Pc;
+        m.Bytes = site.Window;
+        std::transform(site.Pin.begin(), site.Pin.end(), m.FileSha256.begin(), [](wchar_t c) { return static_cast<char>(c); });
+        return true;
+    }
+
+    bool RecordedLanes(Object& report, Run& r)
+    {
+        std::vector<std::wstring> lanes;
+        if (!trace_json::Array(report[L"processors"], MaxCpus, &lanes) || lanes.empty()) { return false; }
+        KAFFINITY seen = 0;
+        EVENT_TRACE_PROPERTIES counts{};
+        counts.BufferSize = 4;
+        r.Initial.emplace(counts);
+        for (size_t i = 0; i < lanes.size(); ++i)
+        {
+            Object row, cpu;
+            uint64_t number = 0;
+            std::vector<std::wstring> writes;
+            if (!trace_json::ReadObject(lanes[i], &row) || !trace_json::ReadObject(row[L"requested_cpu"], &cpu) ||
+                cpu[L"group"] != L"0" || !trace_json::Decimal(cpu[L"number"], &number) || number >= MaxCpus ||
+                !trace_json::Array(row[L"writes"], WritesPerCpu, &writes) || writes.size() != WritesPerCpu) { return false; }
+            const auto bit = KAFFINITY{1} << number;
+            if ((seen & bit) || !(r.Before.front() & bit)) { return false; }
+            seen |= bit;
+            auto& lane = r.Lanes.emplace_back();
+            lane.Cpu.Number = static_cast<BYTE>(number);
+            lane.Pin = ERROR_SUCCESS;
+            lane.Placement = L"permitted";
+            for (unsigned slot = 0; slot < WritesPerCpu; ++slot)
+            {
+                const bool rejected = Oversized(r.ProbeLoss, i, slot);
+                if (!RecordedWrite(writes[slot], lane.Writes[slot], *r.Site, lane.Cpu, rejected)) { return false; }
+                if (rejected) { ++counts.EventsLost; }
+            }
+        }
+        r.Final.emplace(counts);
+        return true;
+    }
+
+    bool RecordedRun(const std::wstring& json, const etl_profile::SavedEtlInput& image, const SchemaArtifact& etl, Run& r)
+    {
+        Object report, code;
+        auto& site = r.Site.emplace();
+        site.Pin = site.Digest = image.File.Sha256;
+        constexpr uint64_t addressLimit = 1ull << 47;
+        if (!trace_json::ReadObject(json, &report) || report[L"schema"] != L"\"kn.etl_canary.v3\"" ||
+            report[L"status"] != L"\"matched\"" || report[L"etl_sha256"] != mcpjson::Quote(etl.Sha256) ||
+            !RecordedWriter(report, r) || !trace_json::ReadObject(report[L"canary_code"], &code) ||
+            code[L"exe_sha256"] != mcpjson::Quote(site.Pin) || site.Pin.size() != ContextMarker{}.FileSha256.size() ||
+            !trace_json::Number(code[L"image_base"], &site.Base) || !trace_json::Number(code[L"canary_site_pc"], &site.Pc) ||
+            site.Base >= addressLimit || site.Base % 65536 || site.LoadWindow(image) ||
+            site.Size > addressLimit - site.Base) { return false; }
+        site.Before = site.After = site.Revalidated = true;
+        r.VerifyPlacement = true;
+        r.ProbeLoss = report[L"probe_loss"] == L"true";
+        r.Start = r.Enable = r.Stop = r.Unregister = ERROR_SUCCESS;
+        r.Cleanup = ERROR_WMI_INSTANCE_NOT_FOUND;
+        return RecordedLanes(report, r);
+    }
+
+    std::wstring ReplayResult(const Run& r, const std::wstring& reportHash)
+    {
+        std::wstring delivered = L"[";
+        unsigned count = 0;
+        for (size_t i = 0; i < r.Lanes.size(); ++i)
+        {
+            for (unsigned slot = 0; slot < WritesPerCpu; ++slot)
+            {
+                const auto& a = r.Lanes[i].Writes[slot];
+                if (!a.Deliveries) { continue; }
+                const auto& m = a.Context->Marker;
+                if (count++) { delivered += L","; }
+                delivered += L"{\"event_id\":" + std::to_wstring(i * WritesPerCpu + slot + 1) +
+                    L",\"record_ordinal\":" + std::to_wstring(a.Record) +
+                    L",\"logger_id\":" + std::to_wstring(a.Logger) +
+                    (a.Indexed ? L",\"processor_index\":" : L",\"processor_number\":") + std::to_wstring(a.HeaderCpu) +
+                    L",\"context_capture_begin_qpc\":" + Coordinate(m.CaptureBegin) +
+                    L",\"context_capture_end_qpc\":" + Coordinate(m.CaptureEnd) +
+                    L",\"canary_raw_timestamp\":" + Coordinate(a.Recorded) + L"}";
+            }
+        }
+        const auto& site = *r.Site;
+        return L"{\"schema\":\"kn.etl_canary_replay.v1\",\"status\":\"matched\",\"stage\":null"
+            L",\"source\":\"writer_context\",\"reported_level\":\"X1\",\"verified_level\":\"unqualified\""
+            L",\"collector_authenticated\":false,\"continuous_mapping_verified\":false,\"execution_observed\":false"
+            L",\"cpu_sample\":false,\"writer_lifetime_independently_verified\":false"
+            L",\"etl_sha256\":" + mcpjson::Quote(r.Digest) + L",\"canary_report_sha256\":" + mcpjson::Quote(reportHash) +
+            L",\"exe_sha256\":" + mcpjson::Quote(site.Digest) +
+            L",\"session_id\":" + mcpjson::Quote(GuidText(r.SessionId)) +
+            L",\"provider_id\":" + mcpjson::Quote(GuidText(r.ProviderId)) +
+            L",\"writer_pid\":" + std::to_wstring(r.WriterPid) + L",\"writer_tid\":" + std::to_wstring(r.WriterTid) +
+            L",\"process_create_filetime\":" + Coordinate(r.ProcessCreated) +
+            L",\"thread_create_filetime\":" + Coordinate(r.ThreadCreated) +
+            L",\"qpc_frequency\":" + Coordinate(r.Frequency) +
+            L",\"site_rva\":" + Coordinate(site.Pc - site.Base) + L",\"file_offset\":" + Coordinate(site.Offset) +
+            L",\"window_bytes\":" + std::to_wstring(site.Window.size()) +
+            L",\"canary_window_sha256\":" + mcpjson::Quote(site.WindowHash) +
+            L",\"events_lost\":" + std::to_wstring(r.Header->EventsLost) +
+            L",\"rejected_writes_reported\":" + std::to_wstring(r.Lanes.size() * WritesPerCpu - count) +
+            L",\"contexts_replayed\":" + std::to_wstring(count) + L",\"delivered_markers\":" + delivered + L"]}";
+    }
+
+    struct CanaryReplay
+    {
+        static constexpr uint32_t MaxReportBytes = 512u << 10;
+        etl_profile::SavedEtlInput Etl, Receipt, Image;
+        std::wstring EtlPin, ReportPin, ExePin;
+        Run Saved;
+
+        bool ParseArgs(const std::vector<std::wstring>& args)
+        {
+            const auto path = [](const std::wstring& value) { return !value.empty() && value.rfind(L"--", 0) != 0; };
+            return args.size() == 9 && path(args[0]) && args[1] == L"--sha256" &&
+                etl_profile::NormalizeDigest(args[2], EtlPin) && args[3] == L"--report" && path(args[4]) &&
+                etl_profile::NormalizeDigest(args[5], ReportPin) && args[6] == L"--reference-image" &&
+                path(args[7]) && etl_profile::NormalizeDigest(args[8], ExePin);
+        }
+
+        const wchar_t* Check(const std::vector<std::wstring>& args)
+        {
+            if (!Etl.Open(args[0], 4ull << 20) || Etl.File.Sha256 != EtlPin) { return L"etl_input"; }
+            if (!Receipt.OpenForHandleReads(args[4], MaxReportBytes) || Receipt.File.Sha256 != ReportPin) { return L"report_input"; }
+            if (!Image.OpenForHandleReads(args[7], ReferenceArtifactMaxBytes) || Image.File.Sha256 != ExePin) { return L"exe_input"; }
+
+            std::vector<uint8_t> bytes;
+            if (!executable_image::ReadFileBytesAt(Receipt.File.Handle(), 0, static_cast<uint32_t>(Receipt.File.Bytes()), &bytes) ||
+                bytes.size() != Receipt.File.Bytes() || ContentHash::Bytes(bytes) != ReportPin) { return L"report_read"; }
+            if (bytes.empty() || bytes.back() != '\n') { return L"report_format"; }
+            bytes.pop_back();
+            if (!bytes.empty() && bytes.back() == '\r') { bytes.pop_back(); }
+            if (std::any_of(bytes.begin(), bytes.end(), [](uint8_t c) { return c < 32 || c > 126; })) { return L"report_format"; }
+            const std::wstring json(bytes.begin(), bytes.end());
+            if (!RecordedRun(json, Image, Etl.File, Saved)) { return L"report_inputs"; }
+
+            Saved.Decode(Etl);
+            if (!Saved.Replayed || Saved.Failure) { return L"etl_decode"; }
+            bool matched = false;
+            if (Report(Saved, matched) != json || !matched) { return L"report_mismatch"; }
+            if (!Etl.Revalidated() || !Receipt.Revalidated() || !Image.Revalidated()) { return L"input_changed"; }
+            return nullptr;
+        }
+    };
 
     bool PlacementSelfTest()
     {
@@ -1193,6 +1427,31 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
         if (!WriteCapabilityJson(Report(run, matched))) { return 3; }
         return matched ? 0 : 1;
     }, true);
+}
+
+int RunEtlCanaryReplay(const std::vector<std::wstring>& args)
+{
+    CanaryReplay replay;
+    if (!replay.ParseArgs(args))
+    {
+        // Malformed arguments can put any of the three names anywhere in argv.
+        if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) != FILE_TYPE_DISK)
+        {
+            std::wcerr << L"Usage: --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256>\n";
+        }
+        return 2;
+    }
+    return WriteWithDistinctInputs(STD_OUTPUT_HANDLE, {args[0], args[4], args[7]}, [&] {
+        const wchar_t* failure = nullptr;
+        try { failure = replay.Check(args); }
+        catch (...) { failure = L"replay"; }
+        if (failure)
+        {
+            return WriteCapabilityJson(L"{\"schema\":\"kn.etl_canary_replay.v1\",\"status\":\"unavailable\",\"stage\":" +
+                mcpjson::Quote(failure) + L"}") ? 1 : 3;
+        }
+        return WriteCapabilityJson(ReplayResult(replay.Saved, replay.ReportPin)) ? 0 : 3;
+    });
 }
 
 bool EtlCanaryReceiptSelfTest()

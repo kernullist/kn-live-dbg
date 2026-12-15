@@ -973,6 +973,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 자체 기록 스레드의 [문맥과 코드 바이트 대조](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)는 X1 범위다. 제어기는 지정한 실행 파일 해시를 먼저 대조하고 프로그램 내부의 고정된 지점에서 파일과 메모리를 읽는다. 기록 스레드는 자기 문맥을 얻기 직전과 직후에 같은 지점의 32바이트를 읽는다. 프로그램 카운터, 매핑 기준 주소, 파일 해시, 바이트와 원시 QPC 구간을 표식에 보존한다. 제어기의 종료 시점 재검사, 스레드의 문맥 대조 수, 실제 ETW 전달 수를 각각 판정한다. [실측과 오류 시험](VALIDATION.md#etw-writer-context-and-code-bytes)은 자체 프로세스에 한정한다. 두 관측 사이의 순간적인 변경이나 복원, 외부 수집기의 정체, 커널 CPU 표본의 실행 바이트는 여전히 독립 근거가 필요하다.
 
+기록 프로세스가 종료된 뒤에는 [ETL·v3 보고서·실행 파일 재생](TRACE_IMPORT.md#replay-a-saved-writer-context)으로 전달된 표식을 다시 확인한다. 세 파일의 해시를 수집 시점에 따로 보관한다. 표식의 코드 32바이트와 실행 파일의 해당 구간, 원본 CPU·시각·기록 번호를 대조해 보고서를 재구성한다. 거부된 쓰기는 재생 건수에서 제외한다. [재생 시험](VALIDATION.md#replay-of-saved-etw-writer-contexts)에서 원래 보고서 해시를 교체하면 순서가 맞는 다른 스레드 종료 시각도 일치할 수 있었다. 따라서 수집기 인증과 수명에 대한 독립 검증은 계속 미확인으로 둔다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

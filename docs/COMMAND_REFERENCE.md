@@ -8246,6 +8246,19 @@ captured PC with the pinned executable. The v3 marker retains the bytes and addr
 Keep the recording and report private. Check `contexts_checked` and
 deliveries separately when using `--probe-loss`.
 
+### Replay an ETW writer report
+
+`KnLiveDbg.exe --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256>`
+checks three local files after the writer exits. Supply separately saved
+digests and the original matched v3 report. No driver or live session is
+started. The reference executable is read as data. [Capture and replay example](TRACE_IMPORT.md#replay-a-saved-writer-context)
+
+Exit 0 means the files agree. Check `contexts_replayed` for delivered
+records and `rejected_writes_reported` for attempted writes that ETW
+refused. Exit 1 means replay is unavailable, 2 indicates invalid arguments
+or withheld output and 3 indicates an output failure. Restricted launch
+modes do not expose this native ETL reader.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

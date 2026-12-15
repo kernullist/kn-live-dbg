@@ -54604,6 +54604,7 @@ int wmain(int argc, wchar_t** argv)
         std::wcout << L"    inspect saved evidence without elevation, a driver, or symbols\n";
         std::wcout << L"  KnLiveDbg.exe --capture-clock-sample <request-id>   read this boot's clock for a capture witness\n";
         std::wcout << L"  KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement] [--verify-code <exe-sha256>]   compare private ETW writes, CPU, QPC and optional writer code\n";
+        std::wcout << L"  KnLiveDbg.exe --etl-canary-replay <local.etl> --sha256 <digest> --report <v3.json> <report-sha256> --reference-image <local.exe> <exe-sha256>   recheck delivered ETW markers against a saved report and executable\n";
         std::wcout << L"  KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit N] [--thread-evidence] [--sample-schedule] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved CPU samples\n";
         std::wcout << L"  KnLiveDbg.exe --etl-rotation-set <inventory.jws> --sha256 <digest> --authority <capture_controller|archive_witness> <trusted-p256-point> [--member <ordinal> <local.etl>]...   verify ordered ETL files\n";
         std::wcout << L"  KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit N] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]   read saved disk I/O timings\n";
@@ -54724,6 +54725,10 @@ int wmain(int argc, wchar_t** argv)
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-canary")
     {
         return RunEtlCanary(std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (argc >= 2 && ToLower(argv[1]) == L"--etl-canary-replay")
+    {
+        return RunEtlCanaryReplay(std::vector<std::wstring>(argv + 2, argv + argc));
     }
     if (argc >= 2 && ToLower(argv[1]) == L"--etl-profile")
     {

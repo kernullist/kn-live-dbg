@@ -6177,6 +6177,17 @@ lifetime, image base, PC, executable digest and observed bytes. The
 controller and writer share an address space. The result is local X1
 evidence and leaves the execution grade unverified.
 
+[Saved writer replay](TRACE_IMPORT.md#replay-a-saved-writer-context)
+holds all three source files through output. It reuses the raw Windows
+ETL callbacks and the PE section reader. Recorded PCs only select file
+offsets. The command never opens the recorded process or maps the
+reference image for execution. It reconstructs a successful v3 report from
+the saved controller inputs, a fixed write schedule, the file header and
+callback records. It compares the complete native line before returning
+any observations. Only delivered markers contribute to the replay count.
+The controller's thread exit observation and live page checks depend on
+the independently retained report digest.
+
 The worker checks every requested CPU against its inherited affinity before
 the first pin. This keeps the first pin from deciding which later requests
 are eligible. Within a group the worker uses
