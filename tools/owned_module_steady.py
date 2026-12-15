@@ -7,19 +7,30 @@ from owned_module_study import Study, uncertain_slots
 
 
 class Sustained(Study):
-    def __init__(self, events, name, schedule):
+    def __init__(self, events, name, schedule, *, prepared=0):
         self.warmup = schedule["warmup_rounds"]
         super().__init__(events, name, schedule["startup"], schedule["cadence_ms"],
-                         self.warmup + schedule["steady_rounds"])
+                         self.warmup + schedule["steady_rounds"], prepared=prepared)
         self.cursors = [0, 0, 0]
         self.pacing = []
         self.events = events
         self.changes = set()
         self.births, self.departures = Counter(), Counter()
-        expected = []
         if name == "changing":
             self.births[0, "exit_before_census"] = 1
             self.departures[0, "before_first_census"] = 1
+        expected = self.schedule_events(name, schedule)
+        actual = []
+        for event in events[self.first:]:
+            kind = event.get("kind")
+            if kind == "finish":
+                break
+            if kind != "dispatch":
+                actual.append(event.get("role") if kind == "ready" else kind)
+        check(actual == expected, "workload departs from registered steady schedule")
+
+    def schedule_events(self, name, schedule):
+        expected = []
         width = schedule.get("phase_rounds", 0)
         for completed in range(1, self.rounds):
             offset = completed-self.warmup
@@ -45,14 +56,7 @@ class Sustained(Study):
                 self.births[completed, "replacement"] = schedule["replace_count"]
                 self.departures[completed, "scheduled_replacement"] = schedule["replace_count"]
             expected.extend(("pace", "inventory"))
-        actual = []
-        for event in events[self.first:]:
-            kind = event.get("kind")
-            if kind == "finish":
-                break
-            if kind != "dispatch":
-                actual.append(event.get("role") if kind == "ready" else kind)
-        check(actual == expected, "workload departs from registered steady schedule")
+        return expected
 
     def expected_changes(self, births, departures):
         births.update(self.births)

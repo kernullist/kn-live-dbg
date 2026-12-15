@@ -8,11 +8,12 @@ from owned_module_study import uncertain_slots
 TIERS = ("watched", "priority", "background")
 
 
-def check_membership(event, previous, population, live):
+def check_membership(event, previous, population, live, *, retired_role=None):
     fields(event, "kind start at samples", "recovered membership")
     bracket(event, previous, "start", "at")
     expected = {k[0] for k in live if population[k]["member"]}
-    retired = {k[0] for k, r in population.items() if r["exit_boundary"] == "pressure_removed"}
+    retired = {k[0] for k, r in population.items() if r["exit_boundary"] == "pressure_removed"
+               and (retired_role is None or r["role"] == retired_role)}
     allowed = expected | retired
     check(len(expected) == 12 and expected.isdisjoint(retired), "unexpected population after drain")
     samples = event["samples"]
@@ -165,25 +166,31 @@ def changes(workload):
 
 
 def recovery_campaign(plan, rows):
+    return phase_campaign(plan, rows, changes, "replace_every", lambda setting: setting["replace_every"])
+
+
+def phase_campaign(plan, rows, compare, group_name, group_value):
+    # Check overlap before splitting by setting. Even a run in another
+    # group can interfere with a comparison on the same host.
     uncertain = uncertain_slots(rows)
     groups, comparisons = {}, []
     for row in rows:
         setting = row["condition"]
-        groups.setdefault((setting["burst"], setting["replace_every"]), []).append(row)
+        groups.setdefault((setting["burst"], group_value(setting)), []).append(row)
         item = dict(slot=row["slot"], withheld=None, by_workload=None)
         if row["workloads"] is None:
             item["withheld"] = "no_verified_package"
         elif row["slot"] in uncertain:
             item["withheld"] = "order_or_overlap"
         else:
-            item["by_workload"] = {w["workload"]: changes(w) for w in row["workloads"]}
+            item["by_workload"] = {w["workload"]: compare(w) for w in row["workloads"]}
         comparisons.append(item)
     conditions = []
-    for (burst, every), slots in groups.items():
+    for (burst, value), slots in groups.items():
         counts = dict(planned=len(slots), passed=sum(r["passed"] for r in slots))
         windows = campaign_intervals(dict(attempts=slots, counts=counts), plan["max_gap_ms"])
         windows["initial_max_gap_deltas"] = [d for d in windows["initial_max_gap_deltas"] if d["slot"] not in uncertain]
-        conditions.append(dict(burst=burst, replace_every=every, slots=[r["slot"] for r in slots],
+        conditions.append(dict(burst=burst, **{group_name: value}, slots=[r["slot"] for r in slots],
                                verified=windows["verified_slots"], **counts, observation_intervals=windows))
     for row in rows:
         if row["workloads"] is not None:

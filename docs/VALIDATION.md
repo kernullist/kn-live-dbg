@@ -14025,6 +14025,73 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Serial and prepared arrivals on 2026-12-16
+
+The [arrival study](BENCHMARK_CORPUS.md#compare-serial-and-prepared-arrivals)
+ran eight registered slots over 341,766 ms on Windows build 28000,
+AMD64, Python 3.12.10 and the x64 Release core with SHA-256 prefix
+`8f582814d8f6`. Each slot paired a changing job with a fixed control.
+The same 12 original children in each job remained through 16 warmup
+censuses and five phases of 32 censuses. The minimum spacing was
+100 ms. Both arrival orders ran twice for each group size, reversing
+job order on the second pass. All eight packages replayed, with zero
+active members at termination and no forced cleanup.
+
+**Original children.** In the changing jobs, all 96 original children
+had a longer interval across the serial arrival than across the prepared
+arrival. The median of the 96 paired differences was 517 ms. In fixed
+controls the difference was positive for 17 of 96 and the median was
+zero. The peak gap within the pressure phase was longer for serial
+starts in 94 of 96 changing cases and 15 of 96 controls.
+
+The table shows milliseconds in the changing jobs. Admission runs from
+the pressure marker to the next native census. Crossing is the largest
+interval from an original child's last baseline success to its first
+pressure success. Peak is the longest gap among originals clipped at
+the pressure boundaries. Each maximum can belong to a different child.
+
+| Slot | Added per arrival | First | Serial admission | Serial crossing | Serial peak | Prepared admission | Prepared crossing | Prepared peak |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6 | Serial | 484 | 813 | 812 | 110 | 328 | 344 |
+| 2 | 12 | Prepared | 1,125 | 1,562 | 1,562 | 109 | 656 | 657 |
+| 3 | 6 | Prepared | 516 | 844 | 844 | 109 | 437 | 500 |
+| 4 | 12 | Serial | 1,016 | 1,344 | 1,344 | 109 | 453 | 562 |
+| 5 | 12 | Serial | 1,015 | 1,453 | 1,453 | 110 | 547 | 578 |
+| 6 | 6 | Prepared | 500 | 719 | 719 | 110 | 328 | 375 |
+| 7 | 12 | Prepared | 985 | 1,532 | 1,532 | 110 | 766 | 953 |
+| 8 | 6 | Serial | 469 | 797 | 797 | 109 | 547 | 547 |
+
+**Incoming children.** Moving launch work ahead of warmup left an
+intentional wait outside the measurement job. Of 72 prepared children,
+all 72 waited over 1,000 ms from readiness to admission, with a median
+of 6,875 ms and maximum of 14,938 ms. Of 72 serial children, one waited
+over 1,000 ms, with a group median of 344 ms and maximum of 1,047 ms.
+Admission to first success had a median of 109 ms in both groups.
+The respective maxima were 546 and 438 ms. No assignment bracket
+advanced the millisecond clock in these trials. Its cost is unresolved
+at this clock resolution.
+
+**Whole lifetimes.** The registered 1,000 ms limit was exceeded by
+47 of 96 originals, 72 of 72 prepared arrivals and 4 of 72 serial
+arrivals in the changing jobs. Eight pre-census exit controls remained
+in the denominator, for 123 of 248 in total. In the fixed jobs, 3 of
+96 exceeded the limit. The original children, added children and
+controls in each job share one schedule. The newcomer tier counts
+differed between the two modes in every changing job. These results
+cover one host and cannot isolate a scheduler effect or establish a
+production latency objective.
+
+**Checks.** A separate reader reconstructed membership, entry order,
+tier counts, selections, admission waits and paired gaps from the journals
+and native transcripts. All 11,088 fixed and 11,264 changing dispatches
+succeeded. The 16 changing removals needed seven additional membership
+queries in total. Tests simulated a lost acknowledgement after assignment
+and rejected inconsistent handles, early membership, reordered arrivals,
+stale membership from the previous group and altered clocks. All 25
+earlier packages reproduced their stored reports. A separate 32-slot
+synthetic replay reused the eight measured inputs with overlapping
+times. It withheld all 32 comparisons.
+
 ## Module coverage after load removal on 2026-12-16
 
 The [recovery study](BENCHMARK_CORPUS.md#compare-the-same-children-before-and-after-churn)

@@ -8,10 +8,11 @@ from owned_module_intervals import campaign_intervals, distribution
 class Study:
     """Controller chronology is serial. The children's readiness clocks may overlap."""
 
-    def __init__(self, events, name, mode, cadence, rounds=16):
+    def __init__(self, events, name, mode, cadence, rounds=16, *, prepared=0):
         prefix = ["out_of_scope"]
         if name == "changing":
             prefix += ["exit_before_census", "exit"]
+            prefix += ["prepared"] * prepared
         prefix += (["spawn", "initial"] * 12 if mode == "serial" else ["spawn"] * 12 + ["initial"] * 12)
         prefix += ["inventory"]
         self.first = len(prefix)

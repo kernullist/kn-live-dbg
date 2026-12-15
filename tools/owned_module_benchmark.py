@@ -20,6 +20,7 @@ PAIRED_SCHEMA = "kn.owned_module_benchmark.v2"
 STUDY_SCHEMA = "kn.owned_module_benchmark.v3"
 STEADY_SCHEMA = "kn.owned_module_benchmark.v4"
 RECOVERY_SCHEMA = "kn.owned_module_benchmark.v5"
+ENTRY_SCHEMA = "kn.owned_module_benchmark.v6"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -218,7 +219,31 @@ def validate_recovery(schedule):
     return expected["warmup_rounds"] + expected["steady_rounds"]
 
 
+def entry_schedule(rounds, cadence, burst, first_entry, first_workload):
+    check(16 <= uint(rounds, 112) and rounds % 16 == 0,
+          "entry phases require a multiple of 16 from 16 to 112")
+    check(25 <= uint(cadence, 1000) and uint(burst) in (6, 12) and
+          first_entry in ("serial", "prepared") and first_workload in WORLDS, "invalid entry condition")
+    order = ["serial", "prepared"] if first_entry == "serial" else ["prepared", "serial"]
+    return dict(startup="batch", cadence_ms=cadence, warmup_rounds=16, steady_rounds=5*rounds,
+                entry_rounds=rounds, burst=burst, entry_order=order, first_workload=first_workload)
+
+
+def validate_entry(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds entry_rounds burst entry_order first_workload",
+           "entry schedule")
+    order = schedule["entry_order"]
+    check(type(order) is list and len(order) == 2, "missing entry order")
+    expected = entry_schedule(schedule["entry_rounds"], schedule["cadence_ms"], schedule["burst"],
+                              order[0], schedule["first_workload"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized entry schedule")
+    return expected["warmup_rounds"] + expected["steady_rounds"]
+
+
 def study_condition(manifest):
+    if manifest["schema"] == ENTRY_SCHEMA:
+        return manifest["entry_schedule"]
     if manifest["schema"] == RECOVERY_SCHEMA:
         return manifest["recovery_schedule"]
     if manifest["schema"] == STEADY_SCHEMA:
@@ -257,20 +282,24 @@ def read_bundle(path, expected, decode):
     study = type(manifest) is dict and manifest.get("schema") == STUDY_SCHEMA
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
+    entry = type(manifest) is dict and manifest.get("schema") == ENTRY_SCHEMA
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
-           (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else ""), "manifest")
+           (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else "") +
+           (" entry_schedule" if entry else ""), "manifest")
     if study:
         check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
               "invalid startup design")
     if paired:
         check(decimal(manifest["qpc_hz"]) > 0, "invalid supervisor performance frequency")
     rounds, cadences = 16, (25, 100) if study else (25,)
-    if steady or recovery:
+    if steady or recovery or entry:
         schedule = study_condition(manifest)
-        rounds = validate_recovery(schedule) if recovery else validate_steady(schedule)
+        validate = validate_entry if entry else validate_recovery if recovery else validate_steady
+        rounds = validate(schedule)
         cadences = (schedule["cadence_ms"],)
-    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA) and
+    check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA,
+                                 RECOVERY_SCHEMA, ENTRY_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -507,12 +536,16 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     fields(replies.take("ready"), "kind", "ready acknowledgement")
     events = truth["events"]
-    recovery = manifest.get("recovery_schedule")
+    entry = manifest.get("entry_schedule")
+    recovery = entry or manifest.get("recovery_schedule")
     steady = recovery or manifest.get("steady_schedule")
     event_limit = 256 + 10*manifest["rounds"] if steady else 256
     check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if recovery:
+    if entry:
+        from owned_module_entry import Entry
+        study = Entry(events, name, entry)
+    elif recovery:
         from owned_module_recovery import Recovery
         study = Recovery(events, name, recovery)
     elif steady:
@@ -543,7 +576,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 previous = bracket(event, previous, "start", "end")
                 data = replies.take(kind)
                 source_reply = replies.index
-        if recovery and kind in ("pressure", "drain", "recovered"):
+        if entry and kind == "attach":
+            check(not selected, "assignment with pending dispatches")
+            previous = study.attach(event, previous, index, rounds, population, live)
+        elif recovery and kind in ("pressure", "drain", "recovered"):
             check(not selected, "phase change with pending dispatches")
             previous = study.transition(event, previous, index, rounds, replies.index, population, live)
         elif steady and kind == "steady":
@@ -561,8 +597,9 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                   key[0] not in {v[0] for v in live} and event["image_file_id"] == manifest["target_file_id"],
                   "child image, handle or generation mismatch")
             role = event["role"]
-            check(type(role) is str and role in {"initial", "growth", "replacement", "exit_before_census", "out_of_scope"} and
-                  type(event["member"]) is bool and event["member"] == (role != "out_of_scope") and
+            deferred = bool(entry) and role in ("serial", "prepared")
+            check(type(role) is str and (deferred or role in {"initial", "growth", "replacement", "exit_before_census", "out_of_scope"}) and
+                  type(event["member"]) is bool and event["member"] == (role != "out_of_scope" and not deferred) and
                   not selected, "invalid workload admission")
             births[rounds, role] += 1
             if role == "replacement" and not steady:
@@ -738,8 +775,10 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    recovery = manifest.get("recovery_schedule")
-    version = 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else 3 if study else 2 if paired else 1
+    entry = manifest.get("entry_schedule")
+    recovery = entry or manifest.get("recovery_schedule")
+    version = (6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
+               3 if study else 2 if paired else 1)
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")
     seen = verify_owner_loss(truth["owner_loss"], manifest)

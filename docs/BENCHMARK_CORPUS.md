@@ -1130,6 +1130,8 @@ include the intervals in v3 evaluation automatically. [Sustained campaigns](#mea
 use v4 evaluation and include both whole lifetimes and separate phases.
 [Recovery studies](#compare-the-same-children-before-and-after-churn)
 use v5 evaluation and follow each original generation across three phases.
+[Arrival studies](#compare-serial-and-prepared-arrivals) use v6 evaluation
+to separate child startup from admission in two successive bursts.
 
 ```powershell
 python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
@@ -1369,6 +1371,77 @@ $result.recovery_campaign.comparisons | Select-Object slot,withheld
 
 See the [replay checks](ARCHITECTURE.md#module-coverage-after-load-removal)
 and [observed results](VALIDATION.md#module-coverage-after-load-removal-on-2026-12-16).
+
+## Compare serial and prepared arrivals
+
+Use `--entry-rounds` to check the effect of child creation during a
+burst. The same 12 original generations and the same collector see
+both arrivals in one job. The changing job admits one group started
+serially at its pressure marker and another group prepared before the
+original 12 start. Both groups join the job in launch order, after
+all their members are ready and before the next census. Neither group
+is replaced during its pressure phase. A fixed job runs the same
+markers without admitting new members.
+
+After 16 warmup censuses the job runs five equal phases. The first
+baseline precedes the first arrival. Removing that group and verifying
+the 12 originals starts the second baseline. The second arrival and
+removal lead to a final recovery phase. Choose 16 to 112 censuses per
+phase in multiples of 16. The minimum spacing can range from 25 to
+1,000 ms and defaults to 100 ms.
+
+Register 4 to 32 slots in multiples of four. Each block covers 6 and 12
+arrivals with each mode first. The next block reverses those settings
+and swaps the job order per setting. Keep the job pairs sequential on
+one host and save the registration and snapshot hashes separately.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-entry-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --entry-rounds 32 --cadence-ms 100 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.entry_campaign.conditions | Format-Table burst,first_entry,planned,verified
+$result.entry_campaign.comparisons | Format-Table slot,withheld
+if ($result.attempts[0].workloads) {
+    $changing = $result.attempts[0].workloads[1]
+    $changing.phase_measurements.entries.prepared.entry_timings
+    $changing.phase_measurements.entries.serial.entry_timings
+}
+```
+
+- Check `counts`, slot outcomes and `withheld` before comparing settings.
+  An absent package or overlapping slot leaves its comparison empty.
+  Read `phase_measurements.initial_tiers` and each entry's `added_tiers`,
+  `previous_selection` and `first_selection`. The selection arrays refer
+  to child readiness events, in dispatch order.
+- For each original, `initial_crossings` reports the last success in
+  the preceding baseline and first success in the pressure phase.
+  A missing endpoint leaves `crossing_ms` null. The pressure maximum
+  clips the gap at the marker. It can also come from a later revisit.
+- For each newcomer, `entry_waits` splits readiness to assignment
+  start, the assignment call and checks, assignment end to census
+  admission, and admission to first success. `entry_timings` aggregates
+  each interval and counts missing successes. The whole-lifetime limit
+  includes the deliberate delay before assignment.
+- `comparisons[].by_workload` subtracts prepared from serial for each
+  original. `pressure_increase_ms` first subtracts that mode's own
+  baseline peak from its pressure peak. A positive difference means the
+  increase was larger with serial starts. The two newcomer groups have
+  different identities and can differ in tier composition.
+
+See the [membership and timing checks](ARCHITECTURE.md#staged-admission-of-owned-children)
+and [Windows measurements](VALIDATION.md#serial-and-prepared-arrivals-on-2026-12-16).
 
 ## Measure paired collector costs
 

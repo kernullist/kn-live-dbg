@@ -2115,7 +2115,8 @@ class PublicContentTests(unittest.TestCase):
                     b'\0journal page{"schema":"kn.owned_module_plan.v3",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v4",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v5",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v6",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v6",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v7",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
@@ -2123,7 +2124,8 @@ class PublicContentTests(unittest.TestCase):
         for kind in ("benchmark.v2", "truth.v2", "plan.v2", "evaluation.v2", "campaign_evaluation.v2", "plan.v3",
                      "benchmark.v3", "truth.v3", "evaluation.v3", "campaign_evaluation.v3", "plan.v4",
                      "benchmark.v4", "truth.v4", "evaluation.v4", "campaign_evaluation.v4", "plan.v5",
-                     "benchmark.v5", "truth.v5", "evaluation.v5", "campaign_evaluation.v5", "plan.v6"):
+                     "benchmark.v5", "truth.v5", "evaluation.v5", "campaign_evaluation.v5", "plan.v6",
+                     "benchmark.v6", "truth.v6", "evaluation.v6", "campaign_evaluation.v6", "plan.v7"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2636,6 +2638,11 @@ class PublicContentTests(unittest.TestCase):
                     dict(original_gap_deltas_ms={}), dict(selection_by_tier={}), dict(removal_gap={}),
                     dict(at=17, assigned=2, pids=[101, 102]),
                     dict(kind="recovered", samples=[dict(at=17, assigned=1, pids=[105])]),
+                    dict(entry_schedule=[]), dict(entry_campaign={}), dict(entry_order=["serial", "prepared"]),
+                    dict(entry_waits=[]), dict(initial_crossings=[]), dict(original_deltas=[]),
+                    dict(attach_event=2), dict(marker_to_admission_ms=7), dict(pressure_increase_ms=9),
+                    dict(kind="attach", key=[101, "1"], parent=[101, "1"], start=2, end=3),
+                    dict(kind="ready", child=[101, "1"], parent=[101, "1"], image_file_id="example"),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),
                     dict(arithmetic_etl_sha256="a"*64), dict(arithmetic_archive_sha256="b"*64),

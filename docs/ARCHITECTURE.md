@@ -8191,6 +8191,38 @@ changes the registered lifetime limit. Within a job the tiers of the
 original children are constant. Tier composition can differ across jobs,
 and a workload pair alone cannot establish causality.
 
+### Staged admission of owned children
+
+The [arrival study](BENCHMARK_CORPUS.md#compare-serial-and-prepared-arrivals)
+uses plan v7 and package v6. The supervisor owns the worker and its
+descendants throughout the attempt. Only the nested measurement job is
+visible to the collector. The worker starts prepared children outside
+that job before warmup and holds them on their existing pipes. Serial
+children start outside it at the assigned pressure marker. In both
+cases the worker checks the original handle's PID, creation time,
+liveness and absence from the measurement job before assignment.
+It checks membership and liveness again before recording success.
+An interrupted assignment fails the run. The worker still closes its
+original handles and the supervisor accounts for descendants.
+
+The [reader](../tools/owned_module_entry.py) requires both entry groups
+in their registered order. Each assignment must match the next ready
+generation of the specified group. The first native census after the
+marker must include the entire group. Earlier censuses must exclude
+it. The collector's tier cursors and reservation sequence persist
+across both arrivals and both removals. The controller retires only the
+current group, in order. During a roster recheck only members just
+removed in that phase may linger. A return to the exact original set
+is required before the next phase.
+
+The assignment timestamps bound a call and its checks. The following
+census provides the admission time. Native reply order identifies
+which side of a boundary a success belongs to even on equal clock
+ticks. The two pressure phases have separate baselines and shared
+original generations. Full-lifetime coverage includes the deliberate
+hold, drain intervals and any missed observations. The controls retain
+their own process identities and tier counts.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

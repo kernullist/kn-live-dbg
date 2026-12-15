@@ -306,6 +306,195 @@ class CampaignTests(unittest.TestCase):
                         r = subprocess.run(command(*argv), stdout=output, stderr=output, timeout=30)
                     self.assertEqual((r.returncode, source.read_bytes()), (2, b"preserve this file"))
 
+    def test_entry_crossing_requires_adjacent_successes(self):
+        from owned_module_entry import entry_gap, entry_stats, entry_wait
+        base, pressure = (5, 6, 10, 15), (6, 8, 15, 17)
+        row = dict(hits=[(10, 5), (15, 6), (16, 6), (18, 8)])
+        self.assertEqual(entry_gap(row, base, pressure), dict(
+            before_reply=15, after_reply=16, previous_to_marker_ms=0, marker_to_first_ms=0, crossing_ms=0))
+        for reply in (15, 16):
+            sparse = dict(hits=[(n, t) for n, t in row["hits"] if n != reply])
+            self.assertIsNone(entry_gap(sparse, base, pressure)["crossing_ms"])
+        deferred = dict(ready=2, attach_start=17, attach_end=20, admission=21, first_success=None,
+                        truth_event=3, attach_event=20, admission_reply=12, first_qualified_reply=None)
+        wait = entry_wait(deferred, dict(launch=1))
+        self.assertEqual((wait["ready_to_assignment_start_ms"], wait["assignment_ms"],
+                          wait["assignment_end_to_admission_ms"], wait["ready_to_admission_ms"]), (15, 3, 1, 19))
+        self.assertIsNone(wait["ready_to_first_ms"])
+        self.assertEqual(entry_stats([wait])["admission_to_first_ms"]["n"], 0)
+        with self.assertRaises(ValueError):
+            entry_wait(dict(deferred, attach_end=22), dict(launch=1))
+
+    def test_deferred_child_failure_keeps_original_handle(self):
+        records = []
+
+        class Recorder:
+            def event(self, kind, **values):
+                records.append((kind, values))
+
+        with WIN["owned_job"]() as job:
+            with ExitStack() as stack:
+                population = WIN["Population"](stack, job)
+                key = population.start("prepared", member=False)
+                outside = population.start("out_of_scope", member=False)
+                population.capture = Recorder()
+                self.assertFalse(population.live())
+                with self.assertRaisesRegex(AssertionError, "unexpected deferred"):
+                    population.attach(outside)
+                attach = population.attach
+                with patch.dict(attach.__globals__, creation=lambda handle: int(key[1])+1):
+                    with self.assertRaisesRegex(AssertionError, "already assigned or inactive"):
+                        attach(key)
+                self.assertFalse(records)
+                self.assertEqual(WIN["job_usage"](job, confirmed_exit=False).basic.total, 0)
+                # Simulate a lost acknowledgement after the OS assignment.
+                results = iter([258, 0])
+                with patch.dict(attach.__globals__, wait=lambda handle, timeout: next(results)):
+                    with self.assertRaisesRegex(AssertionError, "lost child"):
+                        attach(key)
+                with self.assertRaisesRegex(AssertionError, "already assigned or inactive"):
+                    attach(key)
+                self.assertFalse(records)
+                self.assertFalse(population.live())
+            final = WIN["job_usage"](job, confirmed_exit=True).basic
+            self.assertEqual((final.total, final.active), (1, 0))
+
+    def test_registered_entry_campaign(self):
+        with tempfile.TemporaryDirectory(prefix="kn-entry-") as tmp:
+            root = Path(tmp)
+            d = root / "series"
+            create = [TOOLS / "owned_module_campaign.py", "create", "--directory", d, "--core-exe", self.core,
+                      "--entry-rounds", 16, "--cadence-ms", 25, "--attempts"]
+            for flags in ([3], [4, "--startup-study"], [4, "--steady-rounds", 32], [4, "--recovery-rounds", 32],
+                          [4, "--paired-costs"], [4, "--entry-rounds=32"], [4, "--entry-r=16"]):
+                cli([*create, *flags], 2)
+                self.assertFalse(d.exists())
+            for width in (0, 17, 128, True):
+                with self.assertRaises(ValueError):
+                    campaign.entry_block(4, width, 100)
+            self.assertEqual(package.validate_entry(campaign.entry_block(32, 112, 1000)[-1]), 576)
+            pin = json.loads(cli([*create, 8, "--max-gap-ms", 1000]))["plan_sha256"]
+            empty, empty_pin = freeze(d, pin, "before")
+            plan = json.loads(empty.read_bytes())["plan"]
+            self.assertEqual(plan["timeout_ms"], 180000+2*95*25)
+            schedule = plan["entry_schedule"]
+            self.assertEqual([(v["burst"], v["entry_order"][0], v["first_workload"]) for v in schedule],
+                             [(6, "serial", "fixed"), (12, "prepared", "fixed"), (6, "prepared", "changing"),
+                              (12, "serial", "changing"), (12, "serial", "fixed"), (6, "prepared", "fixed"),
+                              (12, "prepared", "changing"), (6, "serial", "changing")])
+            blank = json.loads(replay(empty, empty_pin, pin))["entry_campaign"]
+            self.assertTrue(all(c["withheld"] == "no_verified_package" for c in blank["comparisons"]))
+            for key, value in (("entry_order", ["prepared", "serial"]), ("steady_rounds", 80.0),
+                               ("first_workload", "changing"), ("burst", 12), ("cadence_ms", 30)):
+                altered = copy.deepcopy(plan)
+                altered["entry_schedule"][0][key] = value
+                with self.assertRaises(ValueError):
+                    campaign.validate_plan(altered, campaign.content_pin(altered))
+
+            runner = [RUNNER, "--campaign", d, "--core-exe", self.core, "--plan-sha256", pin]
+            cli([*runner, "--slot", 2, "--study-entry", 16, 6, "serial", "fixed"], 2)
+            for slot in (2, 4):
+                end = json.loads(cli([*runner, "--slot", slot]))["ended"]
+                self.assertEqual(end["job"]["active"], 0)
+                self.assertFalse(end["forced_cleanup"])
+            path, snap = freeze(d, pin, "measured")
+            report = json.loads(replay(path, snap, pin))
+            self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v6")
+            self.assertEqual(report["counts"]["verified_packages"], 2)
+            study = report["entry_campaign"]
+            self.assertEqual(study["direction"], "serial_minus_prepared")
+            self.assertEqual(len(study["conditions"]), 4)
+            for i in (1, 3):
+                row = report["attempts"][i]
+                raw = campaign.package_path(d, row["ticket"])
+                digest = row["ended"]["package_sha256"]
+                run = json.loads(cli([EVALUATE, "--owned-module-run", raw, "--sha256", digest]))
+                self.assertEqual(run["schema"], "kn.owned_module_evaluation.v6")
+                self.assertEqual(run["entry_schedule"], schedule[i])
+                self.assertEqual([s["workload"] for s in run["scopes"]], ["fixed", "changing"])
+                for j, scope in enumerate(run["scopes"]):
+                    phases = scope["phase_measurements"]
+                    self.assertEqual(phases, row["workloads"][j]["phase_measurements"])
+                    self.assertEqual(sum(phases["initial_tiers"].values()), 12)
+                    cases = {c["truth_event"]: c["observation_window"] for c in scope["cases"]}
+                    original = {n for n, w in cases.items() if w["role"] == "initial"}
+                    for num, mode in enumerate(schedule[i]["entry_order"], 1):
+                        arm = phases["entries"][mode]
+                        self.assertEqual(arm["ordinal"], num)
+                        self.assertEqual({r["truth_event"] for r in arm["initial_crossings"]}, original)
+                        self.assertEqual(sum(arm["added_tiers"].values()), 12*j)
+                        self.assertEqual(len(arm["entry_waits"]), 12*j)
+                        self.assertTrue(set(arm["previous_selection"]) <= original)
+                        self.assertTrue(set(arm["first_selection"]) <= original |
+                                        {w["truth_event"] for w in arm["entry_waits"]})
+                        for wait in arm["entry_waits"]:
+                            w = cases[wait["truth_event"]]
+                            self.assertEqual(w["role"], mode)
+                            self.assertEqual(w["admission_reply"], arm["first_census_reply"])
+                            self.assertEqual(wait["ready_to_assignment_start_ms"] + wait["assignment_ms"] +
+                                             wait["assignment_end_to_admission_ms"], w["ready_to_admission_ms"])
+                            self.assertEqual(wait["ready_to_first_ms"], w["ready_to_first_ms"])
+                    by_mode = phases["entries"]
+                    diff = study["comparisons"][i]["by_workload"][scope["workload"]]
+                    self.assertEqual(diff["marker_to_admission_ms"], by_mode["serial"]["marker_to_admission_ms"] -
+                                     by_mode["prepared"]["marker_to_admission_ms"])
+                    self.assertEqual({d["truth_event"] for d in diff["original_deltas"]}, original)
+            self.check_entry_changes(root, raw, digest)
+            snapshot = json.loads(path.read_bytes())
+            snapshot["attempts"][1]["ended"]["tick_ms"] = snapshot["attempts"][3]["admitted"]["tick_ms"]
+            other = path.parent / "tie.knruns"
+            other.write_bytes(package.encoded(snapshot))
+            overlap = json.loads(replay(other, package.sha(other.read_bytes()), pin))["entry_campaign"]
+            for i in (1, 3):
+                self.assertEqual(overlap["comparisons"][i]["withheld"], "order_or_overlap")
+                self.assertFalse(overlap["conditions"][i]["observation_intervals"]["initial_max_gap_deltas"])
+            raw.unlink()
+            missing = json.loads(replay(path, snap, pin))["entry_campaign"]
+            self.assertEqual(missing["comparisons"][3]["withheld"], "no_verified_package")
+            self.assertEqual(missing["conditions"][3]["verified"], 0)
+
+    def check_entry_changes(self, root, raw, digest):
+        manifest, blobs = package.read_bundle(raw, digest, json.loads)
+        truth = json.loads(blobs["truth.json"])
+        self.assertEqual(truth["worlds"][0]["name"], "changing")
+        events = truth["worlds"][0]["events"]
+        attach = [i for i, e in enumerate(events) if e["kind"] == "attach"]
+        serial, prepared = attach[0], attach[12]
+        earlier = events[serial]["key"]
+        pending = next(i for i, e in enumerate(events) if e.get("role") == "prepared")
+        outside = events[0]["child"]
+        pressure = next(i for i, e in enumerate(events) if e["kind"] == "pressure")
+        last_check = max(i for i, e in enumerate(events) if e["kind"] == "recovered")
+
+        def stale(e):
+            at = e[last_check]["start"]
+            pids = e[last_check]["samples"][-1]["pids"]
+            e[last_check]["samples"].insert(0, dict(at=at, assigned=13, pids=sorted([*pids, earlier[0]])))
+
+        def reject(parts, meta=manifest):
+            target = root / "changed.knbench"
+            pin = package.write_bundle(target, meta, parts)
+            cli([EVALUATE, "--owned-module-run", target, "--sha256", pin], 2)
+            target.unlink()
+
+        for change in (lambda e: e[pending].update(member=True), lambda e: e[prepared].update(parent=earlier),
+                       lambda e: e[prepared].update(key=outside, parent=outside), lambda e: e.pop(serial),
+                       lambda e: e[pressure].update(mode="prepared"), lambda e: e[prepared].update(end=e[prepared]["start"]-1),
+                       lambda e: e[serial].update(key=e[serial+1]["key"], parent=e[serial+1]["parent"]),
+                       lambda e: e[last_check-1].update(key=earlier), stale):
+            changed = copy.deepcopy(truth)
+            change(changed["worlds"][0]["events"])
+            reject({**blobs, "truth.json": package.encoded(changed)})
+        # Native membership must exclude the held child even if the controller agrees with itself.
+        lines = blobs["changing.jsonl"].splitlines(keepends=True)
+        frame = json.loads(lines[1])
+        frame["payload"]["members"].append(events[pending]["child"])
+        lines[1] = package.encoded(frame)
+        reject({**blobs, "changing.jsonl": b"".join(lines)})
+        for key, value in (("entry_order", ["prepared", "serial"]), ("first_workload", "fixed"),
+                           ("entry_rounds", 32), ("burst", 6)):
+            reject(blobs, dict(manifest, entry_schedule={**manifest["entry_schedule"], key: value}))
+
     def test_recovery_waits_for_exact_private_membership(self):
         from owned_module_recovery import check_membership
         confirm = WIN["confirm_recovery"]

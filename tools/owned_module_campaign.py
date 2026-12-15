@@ -9,7 +9,7 @@ import sys
 import uuid
 
 from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
-from owned_module_benchmark import recovery_schedule, steady_schedule, validate_recovery, validate_steady
+from owned_module_benchmark import entry_schedule, recovery_schedule, steady_schedule, validate_entry, validate_recovery, validate_steady
 
 
 DATABASE = "attempts.kncampaign"
@@ -54,7 +54,22 @@ def recovery_block(count, rounds, cadence):
     return result
 
 
+def entry_block(count, rounds, cadence):
+    check(1 <= uint(count, MAX_SLOTS) and count % 4 == 0, "entry study requires complete four-slot blocks")
+    cells = [(6, "serial"), (12, "prepared"), (6, "prepared"), (12, "serial")]
+    result = []
+    for i in range(count):
+        reverse = i % 8 >= 4
+        index = 3-i%4 if reverse else i%4
+        burst, first = cells[index]
+        workload = "changing" if (index >= 2) ^ reverse else "fixed"
+        result.append(entry_schedule(rounds, cadence, burst, first, workload))
+    return result
+
+
 def condition(plan, slot):
+    if "entry_schedule" in plan:
+        return plan["entry_schedule"][slot-1]
     if "recovery_schedule" in plan:
         return plan["recovery_schedule"][slot-1]
     return plan["startup_schedule"][slot-1] if "startup_schedule" in plan else plan.get("steady_schedule")
@@ -66,6 +81,7 @@ def validate_plan(plan, pin):
     study = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v4"
     steady = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v5"
     recovery = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v6"
+    entry = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v7"
     extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
     if study:
         extra += " startup_schedule"
@@ -73,9 +89,11 @@ def validate_plan(plan, pin):
         extra = " steady_schedule max_gap_ms"
     if recovery:
         extra = " recovery_schedule max_gap_ms"
+    if entry:
+        extra = " entry_schedule max_gap_ms"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if steady or recovery:
+    if steady or recovery or entry:
         if steady:
             validate_steady(plan["steady_schedule"])
         check(plan["max_gap_ms"] is None or uint(plan["max_gap_ms"]) > 0, "invalid steady observation limit")
@@ -88,12 +106,14 @@ def validate_plan(plan, pin):
         check(plan["schema"] == "kn.owned_module_plan.v1", "unknown campaign design")
     tickets = plan["tickets"]
     check(type(tickets) is list and 1 <= len(tickets) <= MAX_SLOTS, "invalid planned denominator")
-    if recovery:
-        settings = plan["recovery_schedule"]
-        check(type(settings) is list and len(settings) == len(tickets), "incomplete recovery assignment")
-        validate_recovery(settings[0])
-        expected = recovery_block(len(tickets), settings[0]["phase_rounds"], settings[0]["cadence_ms"])
-        check(content_pin(settings) == content_pin(expected), "recovery conditions differ from registered design")
+    if recovery or entry:
+        settings = plan["entry_schedule" if entry else "recovery_schedule"]
+        check(type(settings) is list and len(settings) == len(tickets), "incomplete phase assignment")
+        validate, block, width = ((validate_entry, entry_block, "entry_rounds") if entry else
+                                  (validate_recovery, recovery_block, "phase_rounds"))
+        validate(settings[0])
+        expected = block(len(tickets), settings[0][width], settings[0]["cadence_ms"])
+        check(content_pin(settings) == content_pin(expected), "phase conditions differ from registered design")
     if study:
         check(content_pin(plan["startup_schedule"]) == content_pin(startup_schedule(len(tickets))),
               "invalid startup schedule")
@@ -137,8 +157,14 @@ def database(directory, mode):
 
 
 def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False,
-           steady_rounds=None, cadence_ms=None, recovery_rounds=None):
-    check(steady_rounds is not None or recovery_rounds is not None or cadence_ms is None, "cadence requires a timed workload")
+           steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None):
+    timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds))
+    check(timed or cadence_ms is None, "cadence requires a timed workload")
+    check(timed <= 1, "register one timed workload")
+    entry = None
+    if entry_rounds is not None:
+        check(not paired_costs and not startup_study, "use entry rounds as a separate campaign")
+        entry = entry_block(count, entry_rounds, 100 if cadence_ms is None else cadence_ms)
     recovery = None
     if recovery_rounds is not None:
         check(steady_rounds is None and not paired_costs and not startup_study, "use recovery rounds as a separate campaign")
@@ -149,6 +175,8 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
         steady = steady_schedule(steady_rounds, 100 if cadence_ms is None else cadence_ms)
     if timeout is None:
         timeout = 180000
+        if entry:
+            timeout += 2 * (validate_entry(entry[0])-1) * entry[0]["cadence_ms"]
         if recovery:
             timeout += 2 * (validate_recovery(recovery[0])-1) * recovery[0]["cadence_ms"]
         if steady:
@@ -162,7 +190,9 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if recovery:
+    if entry:
+        plan.update(schema="kn.owned_module_plan.v7", entry_schedule=entry, max_gap_ms=max_gap_ms)
+    elif recovery:
         plan.update(schema="kn.owned_module_plan.v6", recovery_schedule=recovery, max_gap_ms=max_gap_ms)
     elif steady:
         plan.update(schema="kn.owned_module_plan.v5", steady_schedule=steady, max_gap_ms=max_gap_ms)
@@ -387,7 +417,8 @@ def main():
     init.add_argument("--startup-study", action="store_true", help="register serial/batch starts at 25/100 ms in four-slot blocks")
     init.add_argument("--steady-rounds", type=int, help="register 32..640 post-warmup censuses in multiples of 16")
     init.add_argument("--recovery-rounds", type=int, help="register 32..208 censuses per phase in four-slot blocks")
-    init.add_argument("--cadence-ms", type=int, help="minimum spacing in steady or recovery runs (25..1000, default 100)")
+    init.add_argument("--entry-rounds", type=int, help="compare serial and prepared arrivals over 16..112 censuses per phase")
+    init.add_argument("--cadence-ms", type=int, help="minimum spacing in timed runs (25..1000, default 100)")
     init.add_argument("--timeout-ms", type=int, help="worker deadline (default 180000 plus registered steady pacing)")
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
@@ -397,16 +428,18 @@ def main():
     args = parser.parse_args()
     try:
         if args.op == "create":
-            if args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None or args.recovery_rounds is not None:
+            if (args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None or
+                    args.recovery_rounds is not None or args.entry_rounds is not None):
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
                 allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
-                           "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms", "--recovery-rounds"}
+                           "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms", "--recovery-rounds",
+                           "--entry-rounds"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
                                              args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study,
                                              steady_rounds=args.steady_rounds, cadence_ms=args.cadence_ms,
-                                             recovery_rounds=args.recovery_rounds)}
+                                             recovery_rounds=args.recovery_rounds, entry_rounds=args.entry_rounds)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

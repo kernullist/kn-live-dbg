@@ -39,6 +39,7 @@ create_job = api('CreateJobObjectW', w.HANDLE, c.c_void_p, w.LPCWSTR)
 set_job = api('SetInformationJobObject', w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
 query_job = api('QueryInformationJobObject', w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p)
 assign_job = api('AssignProcessToJobObject', w.BOOL, w.HANDLE, w.HANDLE)
+in_job = api('IsProcessInJob', w.BOOL, w.HANDLE, w.HANDLE, c.POINTER(w.BOOL))
 terminate_job = api('TerminateJobObject', w.BOOL, w.HANDLE, w.UINT)
 close_handle = api('CloseHandle', w.BOOL, w.HANDLE)
 duplicate = api('DuplicateHandle', w.BOOL, w.HANDLE, w.HANDLE, w.HANDLE, c.POINTER(w.HANDLE), w.DWORD, w.BOOL, w.DWORD)
@@ -232,10 +233,11 @@ class BenchmarkCapture:
 
     def publish(self, destination):
         from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
-        from owned_module_benchmark import encoded, validate_steady, validate_recovery, write_bundle
+        from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = 5 if "phase_rounds" in self.study else 4 if "steady_rounds" in self.study else 3
+            version = (6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
+                       4 if "steady_rounds" in self.study else 3)
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
         machine = platform.machine().lower()
@@ -244,7 +246,10 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version == 5:
+        if version == 6:
+            manifest.update(schema=ENTRY_SCHEMA, entry_schedule=self.study, rounds=validate_entry(self.study),
+                            cadence_ms=self.study["cadence_ms"])
+        elif version == 5:
             manifest.update(schema=RECOVERY_SCHEMA, recovery_schedule=self.study, rounds=validate_recovery(self.study),
                             cadence_ms=self.study["cadence_ms"])
         elif version == 4:
@@ -412,6 +417,24 @@ class Population:
         self.rows[key], self.children[key] = row, peer
         return key
 
+    def attach(self, key):
+        # Use the original process handle. The supervisor still owns these
+        # children while they are outside the collector's nested job.
+        peer, row = self.children[key], self.rows[key]
+        require(row['role'] in ('serial', 'prepared') and not row['member'] and row['exit'] is None,
+                'unexpected deferred child')
+        handle = int(peer.proc._handle)
+        start = tick()
+        parent = native(peer_pid(handle)), str(creation(handle))
+        present = w.BOOL()
+        native(in_job(handle, self.job, c.byref(present)))
+        require(key == parent and not present.value and wait(handle, 0) == 258, 'child already assigned or inactive')
+        native(assign_job(self.job, handle))
+        native(in_job(handle, self.job, c.byref(present)))
+        require(present.value and wait(handle, 0) == 258, 'lost child during assignment')
+        self.capture.event('attach', key=key, parent=parent, start=start, end=tick())
+        row['member'] = True
+
     def live(self):
         return {key for key, row in self.rows.items() if row['member'] and row['exit'] is None}
 
@@ -543,6 +566,33 @@ def summarize(population, frames, ledger, cutoff):
                 longest_unobserved_per_generation_ms=exact(longest))
 
 
+def entry_boundary(population, schedule, changing, prepared, rotating, offset):
+    width = schedule['entry_rounds']
+    if offset < 0 or offset % width:
+        return
+    capture = population.capture
+    phase = offset // width
+    if phase == 0:
+        capture.event('steady', at=tick())
+    elif phase in (1, 3):
+        mode = schedule['entry_order'][phase//2]
+        capture.event('pressure', mode=mode, at=tick())
+        if changing:
+            # Both arms assign a complete, ready batch between two censuses.
+            if mode == 'serial':
+                rotating.extend(population.start('serial', member=False) for _ in range(schedule['burst']))
+            else:
+                rotating.extend(prepared)
+            for key in rotating:
+                population.attach(key)
+    else:
+        capture.event('drain', at=tick())
+        for key in rotating:
+            population.stop(key)
+        capture.event('recovered', **confirm_recovery(population.job, population.live(), rotating))
+        rotating.clear()
+
+
 def world(exe, changing, trace, capture=None):
     with owned_job() as job, ExitStack() as stack:
         name = 'changing' if changing else 'fixed'
@@ -559,6 +609,10 @@ def world(exe, changing, trace, capture=None):
         steady = study if study and 'steady_rounds' in study else None
         width = steady.get('phase_rounds', 0) if steady else 0
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
+        entry = steady and 'entry_rounds' in steady
+        prepared = []
+        if entry and changing:
+            prepared = [population.start('prepared', member=False) for _ in range(steady['burst'])]
         if study and study['startup'] == 'batch':
             pending = [population.launch('initial') for _ in range(12)]
             for child_process in pending:
@@ -568,7 +622,9 @@ def world(exe, changing, trace, capture=None):
                 population.start('initial')
         frames, rotating = [], []
         for i in range(rounds):
-            if steady:
+            if entry:
+                entry_boundary(population, steady, changing, prepared, rotating, i-steady['warmup_rounds'])
+            elif steady:
                 offset = i - steady['warmup_rounds']
                 if offset == 0:
                     capture.event('steady', at=tick())
@@ -629,7 +685,10 @@ def world(exe, changing, trace, capture=None):
         summary = summarize(population, frames, ledger, cutoff)
         expected_misses = ['exit_after_selection', 'exit_before_census'] if changing else []
         expected_ready = 22 if changing else 12
-        if changing and steady:
+        if changing and entry:
+            expected_ready = 13 + 2*steady['burst']
+            expected_misses = ['exit_before_census']
+        elif changing and steady:
             cycles = ((width or steady['steady_rounds'])-1) // steady['replace_every']
             expected_ready = 13 + steady['burst'] + cycles*steady['replace_count']
             expected_misses = ['exit_before_census']
@@ -776,7 +835,10 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if "phase_rounds" in condition:
+                    if "entry_rounds" in condition:
+                        argv.extend(["--study-entry", str(condition["entry_rounds"]), str(condition["burst"]),
+                                     condition["entry_order"][0], condition["first_workload"]])
+                    elif "phase_rounds" in condition:
                         argv.extend(["--study-recovery", str(condition["phase_rounds"]), str(condition["burst"]),
                                      str(condition["replace_every"]), condition["first_workload"]])
                     elif "steady_rounds" in condition:
@@ -877,7 +939,11 @@ def run_workload(args, ticket):
         exe = args.core_exe.resolve()
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
-            if args.study_recovery:
+            if args.study_entry:
+                from owned_module_benchmark import entry_schedule
+                width, burst, first_entry, first_workload = args.study_entry
+                study = entry_schedule(int(width), args.study_cadence_ms, int(burst), first_entry, first_workload)
+            elif args.study_recovery:
                 from owned_module_benchmark import recovery_schedule
                 width, burst, every, first = args.study_recovery
                 study = recovery_schedule(int(width), args.study_cadence_ms, int(burst), int(every), first)
@@ -940,14 +1006,16 @@ if __name__ == '__main__':
     parser.add_argument('--study-cadence-ms', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--study-steady-rounds', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--interrupt-controller', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
-    if args.study_steady_rounds is not None or args.study_recovery:
-        if args.study_startup != 'batch' or args.paired_costs or (args.study_steady_rounds is not None and args.study_recovery):
+    timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry))
+    if timed:
+        if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')
     elif args.study_cadence_ms is not None and args.study_cadence_ms not in (25, 100):
         parser.error('invalid startup cadence')
