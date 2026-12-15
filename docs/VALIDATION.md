@@ -5198,6 +5198,55 @@ also passed with a new in-process recording. Starting a new rotating ETW
 session returned Win32 error 5 on this host. The rotation inventory reader
 passed its signature and membership checks on three retained files.
 
+## CPU samples between context switches
+
+On 2026-12-15 KST the x64 Release reader (executable SHA-256 prefix
+`fea5fb3117fc`) ran [`--sample-schedule`](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)
+on the public TaskbarLatency recording (`8a59fa63479e`). The
+[comparison](../tools/test-etl-sample-schedule.py) ran Windows `tracerpt`
+with raw timestamps. It indexed switches by CPU and record order and
+checked every sample on all 37 pages against the XML. The independent
+read found 1,093,447 records, including 62,025 switches, 5,086 thread
+records and 4,676 CPU samples.
+
+| Sample result | Count |
+| --- | ---: |
+| Both switches and thread bracket agree | 4,241 |
+| Unusable TID | 208 |
+| No qualifying thread bracket | 128 |
+| Missing switch-in | 49 |
+| Sample and switch TIDs disagree | 36 |
+| Switch outside the thread bracket | 13 |
+| Another sample conflicts with this CPU run | 1 |
+
+The 435 rows without a qualified interval had null elapsed fields.
+One-row queries and exact replay checked each result type. With
+`--after 1485 --limit 1`, the later conflicting sample remained visible
+by record number even though it was outside the page. Deleting that
+pointer and supplying plausible durations on a page containing both
+samples failed the offline import.
+
+- The offline query reproduced the source coordinates and reported
+  interval results on all 37 pages. The Release and AddressSanitizer
+  (ASan) standalone readers each accepted four pages and rejected 25
+  edits. Both builds passed the native ETL and cancellation controls,
+  93 execution trace controls and the V8 suite. ASan continued with
+  Windows interception warnings. The application build reported one
+  existing C4456 and 20 C4744 warnings.
+- Without the option, selected v1 through v8 pages matched the prior
+  build at `a68b493` byte for byte. The existing normalized import test
+  compared 260 distinct samples and reproduced 14 option sets. All 145
+  public content tests passed, including incomplete and detached rows.
+- Separate files with 5,496 samples and no switches, or 135,802 switches
+  and no samples, produced no measured intervals. A copy of TaskbarLatency
+  missing the final byte returned `partial` and `fewer_than_declared`.
+  All 128 rows after sample 1,000 withheld elapsed ticks. Exact replay
+  matched the partial report and kept exit 1.
+
+This comparison covers scheduling within one saved QPC recording. It does
+not authenticate a live collector, resolve a code version or measure
+instruction execution time.
+
 ## ETW writer lifetime checks
 
 On 2026-12-15 KST, [the v2 placement test](TRACE_IMPORT.md#check-the-writer-lifetime)

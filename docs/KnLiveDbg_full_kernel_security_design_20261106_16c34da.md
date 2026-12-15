@@ -967,6 +967,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 현재 구현에서는 [자체 ETW 공급자의 기록 위치와 시간](TRACE_IMPORT.md#verify-etw-marker-placement)을 먼저 확인한다. 기록 스레드는 상속한 CPU 범위를 지키며, 각 호출 전후의 CPU와 성능 카운터(QPC)를 남긴다. 제어기는 [같은 스레드 핸들](TRACE_IMPORT.md#check-the-writer-lifetime)로 기록을 허용하기 전과 종료를 확인한 뒤의 생성 시각을 대조한다. 소유 프로세스나 스레드의 식별자·생성 시각이 기록자의 조회와 다르면 쓰기를 시작하지 않는다. 거부된 쓰기도 제어기가 측정한 시간 안에 들어와야 한다. 세션을 종료한 뒤 ETL에서 프로세스·스레드 생성 시각을 담은 표식과 원본 시각, CPU, 손실 수를 대조한다. CPU 번호가 연속된 단일 그룹에서만 위치를 판정한다. [검증 범위](VALIDATION.md#private-etw-marker-placement)는 자체 표식의 전달까지다. 타깃 코드의 실행, 외부 공급자의 손실과 메모리 쓰기 주체는 별도 근거가 필요하다.
 
+저장한 ETL에서는 [CPU 표본과 문맥 전환](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)을 함께 판독한다. 표본 앞뒤의 같은 CPU 전환에서 실행된 스레드 ID가 표본과 일치하고 두 전환이 모두 한 스레드 수명 기록 안에 들어와야 경과 시간을 표시한다. 수집 시점의 스레드 목록을 사용한 경우와 생성·종료를 관측한 경우를 구분한다. 같은 구간의 다른 표본과 충돌하면 조회 페이지 밖의 원본 기록 번호도 남긴다. [오프라인 검증](VALIDATION.md#cpu-samples-between-context-switches)은 파일 안의 기록을 대조한다. 수집기 인증, 실행 당시 주소 공간과 코드 버전은 추가 근거가 필요하므로 실행 등급은 계속 `unqualified`다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

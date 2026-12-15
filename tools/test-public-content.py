@@ -1970,6 +1970,9 @@ class PublicContentTests(unittest.TestCase):
         process_image = dict(relation="inside_process_generation", process_start_record=6, reported_rva="0x10")
         process_source = dict(generation_scope="source_sha256_and_start_record", defunct_events=1, decoded_events=4)
         for record in (dict(schema="kn.execution_trace_query.v2", samples=[]), dict(status="matched", schema="kn.etl_page_replay.v1"),
+                       dict(schema="kn.etl_profile.v9", samples=[]), dict(sample_switch_source={}),
+                       dict(sample_schedule={}), dict(reported_sample_schedule={}), dict(conflicting_sample_record=9),
+                       dict(ticks_since_switch_in="4", ticks_to_switch_out="5"),
                        dict(schema="kn.v8_profile_query.v1", samples=[]), dict(profile_sha256="a" * 64, code_log_sha256=None),
                        dict(logger_time_us="8", sampled_pc="0x1"), dict(creation_record=3, mapped_start="0x1"),
                        dict(binary_record=9, body_sha256="b" * 64), dict(byte_relation="matched_code_record", code_record_bytes=None),

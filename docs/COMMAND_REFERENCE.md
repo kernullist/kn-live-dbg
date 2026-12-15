@@ -13,7 +13,7 @@ Use `--mode <mode> --help` for that mode's operation list. All four accept
 `--capabilities` for the compiled inventory across all launch paths.
 
 The offline and observe modes can query one saved `kn.execution_trace.v1` file or a native
-`kn.etl_profile.v1` through `v8` CPU profile page. Redirect a
+`kn.etl_profile.v1` through `v9` CPU profile page. Redirect a
 readable regular file on a fixed local volume to standard input. For example,
 in **cmd.exe**, using a saved trace named `saved trace.kntrace` in the working
 directory, run
@@ -8242,6 +8242,13 @@ outside the writer's allowed mask and return 1 if any placement fails.
 Keep the recording and report private.
 
 ### Query a saved ETL profile page
+
+Add [`--sample-schedule`](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)
+to `--etl-profile` to compare each sampled thread with the surrounding
+context switches on its CPU. Include the same option when continuing
+the page or checking its digest. The offline query reports the result in
+`reported_sample_schedule`. A missing duration means that the evidence
+did not qualify for timing.
 
 In a working directory containing `capture.etl`, choose a fresh output name.
 The native file redirection below preserves the report's UTF-8 bytes on

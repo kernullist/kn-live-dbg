@@ -14,6 +14,7 @@
 #include "EtlDirectoryDispatch.h"
 #include "EtlFaultSchedule.h"
 #include "EtlActivitySchedule.h"
+#include "EtlSampleSchedule.h"
 #include "EtlWaitLifetimes.h"
 #include "EtlReadyBatch.h"
 #include "EtlReadyStack.h"
@@ -56,7 +57,7 @@ namespace
         {L"hard_fault", L",\"provider_guid\":\"3d6fa8d3-fe05-11d0-9dda-00c04fd7ba7c\",\"event_id\":0,\"opcode\":32,\"version\":2",
             L",\"decoded_hard_faults\":", L",\"unsupported_hard_fault_records\":"}
     };
-    constexpr size_t MaxArguments = 22;
+    constexpr size_t MaxArguments = 23;
     constexpr FamilyFields MarkerFields{L"activity_marker", L",\"opcodes\":[1,2],\"header_scope\":\"keyed_nonclassic_start_stop\"",
         L",\"decoded_activity_markers\":", L",\"excluded_start_stop_records\":"};
 
@@ -67,7 +68,7 @@ namespace
         std::wstring digest, referencePath, referenceDigest, expectedPage, statementPath;
         etl_profile::StatementAuthority statementAuthority;
         Family family = Family::Profile;
-        bool threads = false, images = false, processes = false;
+        bool threads = false, images = false, processes = false, sampleSchedule = false;
         bool intervals = false, haveTid = false, builds = false, settings = false, clr = false;
         uint32_t tid = 0, waitPid = 0;
         uint32_t scheduleOf = 0;
@@ -82,7 +83,7 @@ namespace
         bool HardFaults() const { return family == Family::HardFaults; }
         const FamilyFields& Fields() const { return activityMarkers ? MarkerFields : EventFamilies[static_cast<size_t>(family)]; }
         bool WithIntervals() const { return Switches() && (intervals || haveTid); }
-        bool WithThreads() const { return threads || images || processes; }
+        bool WithThreads() const { return threads || images || processes || sampleSchedule; }
         bool NeedsThreadIndex() const { return WithThreads() || scheduleOf || activityStart || ReadyQuery(); }
         std::wstring ActivitySelectorJson() const
         {
@@ -117,6 +118,7 @@ namespace
             if (SchedulingActivity()) { return L"{\"schema\":\"kn.etl_switches.v4\",\"status\":"; }
             if (activityStart) { return L"{\"schema\":\"kn.etl_hard_faults.v3\",\"status\":"; }
             if (HardFaults()) { return scheduleOf ? L"{\"schema\":\"kn.etl_hard_faults.v2\",\"status\":" : L"{\"schema\":\"kn.etl_hard_faults.v1\",\"status\":"; }
+            if (sampleSchedule) { return L"{\"schema\":\"kn.etl_profile.v9\",\"status\":"; }
             if (clr) { return L"{\"schema\":\"kn.etl_profile.v8\",\"status\":"; }
             if (settings) { return Switches() ? L"{\"schema\":\"kn.etl_switches.v3\",\"status\":" : L"{\"schema\":\"kn.etl_profile.v7\",\"status\":"; }
             if (WithIntervals()) { return L"{\"schema\":\"kn.etl_switches.v2\",\"status\":"; }
@@ -169,6 +171,8 @@ namespace
         for (size_t i = 3; i < args.size(); ++i)
         {
             if (args[i] == L"--clr-evidence" && options.family == Family::Profile && !options.clr) { options.clr = true; continue; }
+            if (args[i] == L"--sample-schedule" && options.family == Family::Profile && !options.sampleSchedule)
+            { options.sampleSchedule = true; continue; }
             if (args[i] == L"--capture-settings" && (options.family == Family::Profile || options.Switches()) && !options.settings)
             { options.settings = true; continue; }
             if (args[i] == L"--thread-evidence" && options.family == Family::Profile && !options.threads) { options.threads = true; continue; }
@@ -351,6 +355,8 @@ namespace
         etl_profile::ProcessIndex processIndex;
         etl_profile::ClrIndex clrIndex;
         etl_profile::ScheduleHistory history;
+        etl_profile::SampleSchedule sampleSchedule;
+        uint32_t firstSwitches = 0, firstUnsupportedSwitches = 0;
         etl_profile::WaitLifetimes waitLifetimes;
         std::array<etl_profile::DiskTotals, 3> diskTotals{};
         std::array<etl_profile::DiskEvent, MaxPage> diskPage{};
@@ -403,6 +409,24 @@ namespace
 
     void ReplayRecord(const EVENT_RECORD& event, Scan& scan)
     {
+        if (scan.options.sampleSchedule && IsEqualGUID(event.EventHeader.ProviderId, etl_profile::PerfInfo))
+        {
+            Sample sample{};
+            const auto match = etl_profile::Decode(event, &sample);
+            if (match == etl_profile::Match::Unsupported) { ++scan.unsupported; }
+            if (match != etl_profile::Match::Decoded) { return; }
+            sample.record = scan.records;
+            sample.ordinal = ++scan.decoded;
+            scan.history.ObserveClock(sample.timestamp);
+            size_t index = scan.used;
+            if (scan.replayedRows < scan.used && scan.page[scan.replayedRows].ordinal == sample.ordinal)
+            {
+                scan.replayMismatch |= !etl_profile::SampleSchedule::SameSample(scan.page[scan.replayedRows], sample);
+                index = scan.replayedRows++;
+            }
+            scan.sampleSchedule.ObserveSample(scan.history, sample, index);
+            return;
+        }
         if (scan.options.activityStart)
         {
             ReplayActivityMarker(event, scan);
@@ -444,10 +468,18 @@ namespace
         etl_profile::SwitchEvent point{};
         if (etl_profile::DecodeSwitch(event, &point) != etl_profile::Match::Decoded)
         {
-            if (faultQuery) { ++scan.faultSchedule.unsupportedSwitches; } else { ++scan.unsupported; }
+            if (faultQuery) { ++scan.faultSchedule.unsupportedSwitches; }
+            else if (scan.options.sampleSchedule) { ++scan.sampleSchedule.unsupported; }
+            else { ++scan.unsupported; }
             return;
         }
         point.record = scan.records;
+        if (scan.options.sampleSchedule)
+        {
+            point.ordinal = ++scan.sampleSchedule.switches;
+            scan.sampleSchedule.Observe(scan.history, point);
+            return;
+        }
         if (faultQuery)
         {
             point.ordinal = ++scan.faultSchedule.switches;
@@ -515,6 +547,12 @@ namespace
             return;
         }
         if (scan.options.NeedsThreadIndex()) { scan.threadIndex.Observe(*event, scan.records); }
+        if (scan.options.sampleSchedule)
+        {
+            const auto m = etl_profile::DecodeSwitch(*event, nullptr);
+            if (m == etl_profile::Match::Decoded) { ++scan.firstSwitches; }
+            if (m == etl_profile::Match::Unsupported) { ++scan.firstUnsupportedSwitches; }
+        }
         if (scan.options.ReadyQuery())
         {
             if (scan.options.readyStack)
@@ -1086,6 +1124,23 @@ namespace
         return measured ? Quote(std::to_wstring(etl_profile::TickDistance(begin, end))) : L"null";
     }
 
+    std::wstring SampleScheduleJson(const etl_profile::SampleWindow& window, const Sample& s,
+        const etl_profile::ScheduleHistory& history, const etl_profile::ThreadPair& thread, bool qpc, bool gap)
+    {
+        const auto point = [](const etl_profile::ScheduleEdge& edge) -> std::wstring {
+            if (!edge.at.record) { return L"null"; }
+            return L"{" + ScheduleRefJson(edge.at) + L",\"switch_ordinal\":" + std::to_wstring(edge.switchOrdinal) +
+                L",\"version\":" + std::to_wstring(edge.version) + L",\"payload_tid\":" + std::to_wstring(edge.tid) + L"}";
+        };
+        const auto result = window.Assess(s, history, thread, qpc, gap);
+        const auto out = window.span.End();
+        return L",\"sample_schedule\":{\"relation\":" + Quote(result.relation) +
+            L",\"switch_in\":" + point(window.in) + L",\"switch_out\":" + point(out) +
+            L",\"conflicting_sample_record\":" + (window.conflictingRecord ? std::to_wstring(window.conflictingRecord) : L"null") +
+            L",\"ticks_since_switch_in\":" + Elapsed(result.measured, window.in.at.tick, s.timestamp) +
+            L",\"ticks_to_switch_out\":" + Elapsed(result.measured, s.timestamp, out.at.tick) + L"}";
+    }
+
     std::wstring ReadyOriginFields(const Scan& scan, const etl_profile::ReadyOrigin& o, bool qpc, bool gap)
     {
         const auto& r = o.ready;
@@ -1248,6 +1303,8 @@ namespace
 
     bool Partial(const Scan& scan, BufferAccounting accounting, const TRACE_LOGFILE_HEADER& h)
     {
+        if (scan.options.sampleSchedule && (CaptureGap(scan, accounting, h) || scan.unsupported ||
+            scan.firstUnsupportedSwitches || scan.threadIndex.unsupported)) { return true; }
         if (scan.options.ReadyQuery() && (scan.unsupportedReady || scan.unassignedReady || scan.threadIndex.unsupported)) { return true; }
         if (scan.options.SchedulingActivity() || scan.options.ReadyQuery())
         {
@@ -1570,6 +1627,18 @@ namespace
             }
             return result + L"]}";
         }
+        if (scan.options.sampleSchedule)
+        {
+            const auto& history = scan.history;
+            result += L",\"sample_switch_source\":{\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"opcode\":36"
+                L",\"decoded_switches\":" + std::to_wstring(scan.sampleSchedule.switches) +
+                L",\"unsupported_switch_records\":" + std::to_wstring(scan.sampleSchedule.unsupported) +
+                L",\"processor_scope_ambiguous\":" + (history.ambiguousScope ? L"true" : L"false") +
+                L",\"unknown_switch_tid\":" + (history.unknownSwitchTid ? L"true" : L"false") +
+                L",\"scheduler_clock_reversed\":" + (history.reversedClock ? L"true" : L"false") +
+                L",\"cpus_with_tid_conflict\":" + std::to_wstring(history.cpuConflicts) +
+                L",\"cpus_with_clock_conflict\":" + std::to_wstring(history.cpuClockConflicts) + L"}";
+        }
         if (scan.options.WithThreads())
         {
             result += L",\"thread_source\":{\"provider_guid\":\"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c\",\"version\":3,"
@@ -1681,7 +1750,12 @@ namespace
                     }
                 }
                 evidence += SettingsEvidenceJson(scan, scan.page[i], comparableClock, captureGap);
-                result += SampleJson(scan.page[i], &pair, evidence, scan.options.processes);
+                if (scan.options.sampleSchedule)
+                {
+                    evidence += SampleScheduleJson(scan.sampleSchedule.windows[i], scan.page[i], scan.history, pair,
+                        h.ReservedFlags == 1 && h.PerfFreq.QuadPart > 0, partial);
+                }
+                result += SampleJson(scan.page[i], &pair, evidence, scan.options.processes || scan.options.sampleSchedule);
             }
             else { result += SampleJson(scan.page[i], nullptr, SettingsEvidenceJson(scan, scan.page[i], comparableClock, captureGap)); }
         }
@@ -1731,7 +1805,9 @@ namespace
         if (scan.replayMismatch || scan.replayedRows != expectedRows || scan.budgetExceeded ||
             (scan.options.ReadyQuery() && (scan.decodedReady != scan.history.readyCount || scan.unsupportedReady != scan.history.unsupportedReady ||
                 scan.unassignedReady != scan.history.unassignedReady)) ||
-            ((scan.options.scheduleOf || scan.options.SchedulingActivity() || scan.options.ReadyQuery()) && (scan.threadIndex.decoded != scan.history.boundaries ||
+            (scan.options.sampleSchedule && (scan.firstSwitches != scan.sampleSchedule.switches ||
+                scan.firstUnsupportedSwitches != scan.sampleSchedule.unsupported)) ||
+            ((scan.options.scheduleOf || scan.options.SchedulingActivity() || scan.options.ReadyQuery() || scan.options.sampleSchedule) && (scan.threadIndex.decoded != scan.history.boundaries ||
                 scan.threadIndex.unsupported != scan.history.unsupportedBoundaries)) ||
             scan.records != first.records || scan.decoded != first.decoded || scan.unsupported != first.unsupported ||
             scan.processedBuffers != first.processedBuffers || scan.lossMarkers != first.lossMarkers ||
@@ -1864,7 +1940,7 @@ static int ReadValidatedEtl(const std::vector<std::wstring>& args, Scan& scan)
         return WriteCapabilityJson(diagnostic) ? 1 : 2;
     }
     if (!scan.options.SchedulingActivity() && !partial && scan.options.after > scan.matched) { return Failure(scan.options, L"cursor_out_of_range", source.Sha256); }
-    if (scan.options.WithIntervals() || scan.options.scheduleOf || scan.options.activityStart || scan.options.ReadyQuery())
+    if (scan.options.WithIntervals() || scan.options.scheduleOf || scan.options.activityStart || scan.options.ReadyQuery() || scan.options.sampleSchedule)
     {
         try
         {
@@ -1887,6 +1963,10 @@ static int ReadValidatedEtl(const std::vector<std::wstring>& args, Scan& scan)
             {
                 scan.history.Prepare(log.LogfileHeader.NumberOfProcessors, scan.faultPage[0].faultingTid);
                 scan.faultSchedule.Prepare(qpc);
+            }
+            else if (scan.options.sampleSchedule)
+            {
+                scan.sampleSchedule.Prepare(scan.history, log.LogfileHeader.NumberOfProcessors, scan.page.data(), scan.used);
             }
             else { scan.history.Prepare(log.LogfileHeader.NumberOfProcessors, scan.switchPage.data(), scan.used); }
         }
@@ -1957,7 +2037,7 @@ static int ReadSavedEtl(const std::vector<std::wstring>& args, Family family)
         L"usage: KnLiveDbg.exe --etl-hard-faults <local.etl> --sha256 <digest> [[--activity-markers|--handoff-markers [--thread-id TID]] [--after N] [--limit 1..128] | --schedule-of <fault-ordinal> | --activity-window <start-record> <stop-record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.DiskIo() ?
         L"usage: KnLiveDbg.exe --etl-disk-io <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" : scan.options.Switches() ?
         L"usage: KnLiveDbg.exe --etl-switches <local.etl> --sha256 <digest> [[--after N] [--limit 1..128] [--intervals] [--thread-id N] [--capture-settings] | --thread-id N --wait-process PID | --schedule-activity <start-record> <stop-record> | --ready-origin <record> | --ready-origins <records> | --ready-stack <record>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n" :
-        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
+        L"usage: KnLiveDbg.exe --etl-profile <local.etl> --sha256 <digest> [--after N] [--limit 1..128] [--thread-evidence] [--sample-schedule] [--image-evidence] [--process-evidence] [--clr-evidence] [--build-evidence] [--capture-settings] [--reference-image <local.pe> <pe-sha256>] [--check-page <page-sha256> [--capture-statement <file.jws> <capture_controller|archive_witness> <trusted-p256-point>]]\n");
     return 2;
 }
 

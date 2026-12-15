@@ -5597,6 +5597,24 @@ timestamps, consistent thread transitions and an intact bounded index.
 Rundown records describe membership at collection time. The association
 stays local to the pinned ETL.
 
+[`--sample-schedule`](TRACE_IMPORT.md#check-the-scheduled-thread-at-a-cpu-sample)
+selects a sample page and builds the thread index in the first pass. A
+second pass checks the same sample fields, file header, buffer and record
+counts, switch totals and thread boundary counts. The reader rechecks
+the file identity and digest after each pass. It tracks every reported
+CPU and the nonidle TIDs on the selected page. Samples waiting for their
+next switch share a list per CPU. A separate per-CPU entry retains the
+first contradictory sample strictly inside a run, including outside the
+page. Those structures are allocated before replay and bounded by 65,536
+CPUs and 128 selected rows.
+
+The last switch-in at the sample and the first following switch-out must
+describe the same thread. The [scheduler checks](TRACE_IMPORT.md#reconstruct-scheduler-intervals)
+also run on transitions after the selected page. A measured interval needs
+enclosing thread records, matching logger and CPU fields, strict record
+and QPC order, and complete coverage. The query preserves source ordinals
+and keeps the execution level unqualified.
+
 `--image-evidence` extends the thread report with classic Image v2/v3 load,
 unload and rundown records. The index groups each payload PID and image base
 by original event ordinal. A paired thread PID narrows the search to recorded

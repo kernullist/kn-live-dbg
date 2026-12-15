@@ -756,6 +756,9 @@
     <ClInclude Include="EtlScheduleIntervals.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="EtlSampleSchedule.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WheaRecord.h">
       <Filter>Header Files</Filter>
     </ClInclude>

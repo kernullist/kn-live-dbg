@@ -467,6 +467,51 @@ decoded sample rows and disables lookups across the incomplete index.
 Thread creation FILETIME, authenticated process ownership and code version
 remain unknown.
 
+### Check the scheduled thread at a CPU sample
+
+`--etl-profile --sample-schedule` selects `kn.etl_profile.v9` and includes
+thread evidence. Use a local recording containing both sampled profiles
+and context switches. The reader scans the same pinned ETL twice.
+
+```powershell
+$etl = Get-Item -LiteralPath .\capture.etl
+$pin = (Get-FileHash -LiteralPath $etl.FullName -Algorithm SHA256).Hash
+$page = .\KnLiveDbg.exe --etl-profile $etl.FullName --sha256 $pin --sample-schedule --limit 128 | ConvertFrom-Json
+$page.sample_switch_source
+$page.samples | Group-Object { $_.sample_schedule.relation } | Select-Object Count, Name
+```
+
+`sample_switch_source` counts supported and unsupported context switches
+across the file. Each `sample_schedule` retains the nearest switch on each
+side of the sample on that CPU. The incoming TID at the first switch and
+the outgoing TID at the second must both equal the sampled payload TID.
+The ETW header TID remains a separate observation.
+
+`running_on_cpu` requires both switches to fall strictly inside one
+[thread bracket](#match-a-cpu-sample-to-thread-records). The thread records
+can include rundown snapshots. Check `thread_evidence.relation` to tell
+them apart from actual start and end records. The logger, CPU numbering,
+switch history, QPC order and coverage must also agree. Only then are
+`ticks_since_switch_in` and `ticks_to_switch_out` available. They measure
+parts of a scheduling interval in raw QPC ticks. They cannot establish
+how long a particular instruction ran.
+
+| Example result | Interpretation |
+| --- | --- |
+| `no_switch_in` or `no_switch_out` | At least one CPU endpoint is missing. |
+| `sample_tid_conflict` | The sampled TID disagrees with a switch endpoint. |
+| `sample_history_conflict` | A different TID was sampled strictly inside the same CPU run. `conflicting_sample_record` points to the first such record, even outside this page. |
+| `switch_outside_bracket` | The thread records enclose the sample but fail to enclose both switches. |
+| `coverage_unqualified` | Check loss, incomplete indexes, unsupported records and unknown switch TIDs. |
+
+Both tick fields are null when timing is withheld. A complete read can
+still contain gaps or conflicts. Reported loss, unsupported sample,
+switch or thread records, or incomplete buffer accounting produce a
+partial v9 page and exit 1. Repeat the original options with `--check-page`
+to [reproduce the page](#query-and-reproduce-a-saved-etl-profile-page).
+Keep the ETL, page and extracted windows private.
+[Validation results](VALIDATION.md#cpu-samples-between-context-switches)
+
 ### Locate image records for a sampled IP
 
 Add `--image-evidence` to request `kn.etl_profile.v3`. This includes the
@@ -2269,7 +2314,7 @@ A continuation uses the same file and limit with `/cursor <next_cursor>`.
 ### Query and reproduce a saved ETL profile page
 
 The trace query accepts the JSON produced by `--etl-profile`, from
-`kn.etl_profile.v1` through `v8`, within the same 2 MiB input limit.
+`kn.etl_profile.v1` through `v9`, within the same 2 MiB input limit.
 The output schema is `kn.execution_trace_query.v2`. Each normalized sample
 retains its sampled TID, instruction pointer, CPU field, signed raw tick,
 descriptor, stack-extension count, header PID/TID and both original
@@ -2284,10 +2329,17 @@ report. The query checks the profile event type, envelope layout, record and
 sample ordinals, buffer comparison and pagination. Optional evidence tables
 remain in the saved report. Its hash and the sample ordinal locate the
 original witnesses for thread, process, image, build and capture settings.
-For v8, the query also checks the CLR record references, process and thread
+For pages with CLR evidence, the query checks the CLR record references, process and thread
 boundaries, method identity, extent and offset before exposing a reported
 method. Replaying the page against the pinned ETL checks its actual source
 records.
+
+For v9, `reported_sample_schedule` carries the relation, switch record
+numbers and any conflict record. A measured row also retains its thread
+boundary ordinals, reported PID, bracket type and both durations. The
+query checks the supporting fields and page-local contradictions. It
+cannot inspect records absent from the report. Use exact ETL replay to
+check the source behind the page.
 
 `reported_level=X2` describes the CPU sample type reported by the source.
 `qualified_reported_level` and `verified_level` remain `unqualified`.

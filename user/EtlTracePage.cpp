@@ -59,12 +59,13 @@ namespace
 
     struct EvidenceTables
     {
-        bool thread, image, process, reference, build, settings, clr;
+        bool thread, image, process, reference, build, settings, clr, schedule;
 
         bool Valid(const Object& root, unsigned version) const
         {
-            const unsigned schema = clr ? 8 : settings ? 7 : build ? 6 : reference ? 5 : process ? 4 : image ? 3 : thread ? 2 : 1;
-            return version == schema && (!clr || process) && (!(image || process) || thread) && (!(build || reference) || (image && process)) &&
+            const unsigned schema = schedule ? 9 : clr ? 8 : settings ? 7 : build ? 6 : reference ? 5 : process ? 4 : image ? 3 : thread ? 2 : 1;
+            return version == schema && (!clr || process) && (!(image || process || schedule) || thread) && (!(build || reference) || (image && process)) &&
+                OptionalField(root, L"sample_switch_source", schedule) &&
                 OptionalField(root, L"thread_source", thread) && OptionalField(root, L"image_source", image) &&
                 OptionalField(root, L"process_source", process) && OptionalField(root, L"reference_image", reference) &&
                 OptionalField(root, L"build_source", build) && OptionalField(root, L"capture_settings", settings) &&
@@ -79,7 +80,8 @@ namespace
             return OptionalField(row, L"thread_evidence", thread) && OptionalField(row, L"image_evidence", image) &&
                 OptionalField(row, L"process_evidence", process) && OptionalField(row, L"image_process_evidence", image && process) &&
                 OptionalField(row, L"reference_evidence", reference) && OptionalField(row, L"build_evidence", build) &&
-                OptionalField(row, L"capture_setting_evidence", settings) && OptionalField(row, L"clr_evidence", clr);
+                OptionalField(row, L"capture_setting_evidence", settings) && OptionalField(row, L"clr_evidence", clr) &&
+                OptionalField(row, L"sample_schedule", schedule);
         }
     };
 
@@ -363,13 +365,192 @@ namespace
         }
     };
 
+    struct SchedulePage
+    {
+        struct Point
+        {
+            uint32_t record = 0, ordinal = 0, cpu = 0, tid = 0;
+            int64_t tick = 0;
+            uint16_t logger = 0;
+            uint8_t version = 0;
+            bool indexed = false;
+        };
+        struct Claim
+        {
+            uint32_t begin, end, tid, cpu;
+        };
+        uint32_t count = 0, cpus = 0, total = 0, boundaries = 0;
+        bool comparable = false;
+        std::map<uint32_t, Point> incoming, outgoing;
+        std::map<uint32_t, PageBoundary> threadEvents;
+        std::vector<Claim> claims;
+
+        bool Read(const Object& root, const EtlTracePage& page, bool coverage)
+        {
+            total = page.RecordsSeen;
+            Object header, source, threads;
+            uint32_t unsupported = 0, badCpu = 0, badClock = 0, retained = 0, skipped = 0;
+            const auto boolean = [](const std::wstring& v) { return v == L"true" || v == L"false"; };
+            if (!trace_json::ReadObject(page.LogHeaderJson, &header) || !UInt(header[L"processors"], cpus) ||
+                !trace_json::Members(root.at(L"sample_switch_source"), {L"provider_guid", L"opcode", L"decoded_switches",
+                    L"unsupported_switch_records", L"processor_scope_ambiguous", L"unknown_switch_tid",
+                    L"scheduler_clock_reversed", L"cpus_with_tid_conflict", L"cpus_with_clock_conflict"}, &source) ||
+                !Label(source[L"provider_guid"], L"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c") || source[L"opcode"] != L"36" ||
+                !UInt(source[L"decoded_switches"], count) || !UInt(source[L"unsupported_switch_records"], unsupported) ||
+                !UInt(source[L"cpus_with_tid_conflict"], badCpu) || badCpu > cpus ||
+                !UInt(source[L"cpus_with_clock_conflict"], badClock) || badClock > cpus ||
+                !boolean(source[L"processor_scope_ambiguous"]) || !boolean(source[L"unknown_switch_tid"]) ||
+                !boolean(source[L"scheduler_clock_reversed"]) ||
+                !trace_json::Members(root.at(L"thread_source"), {L"provider_guid", L"version", L"decoded_events",
+                    L"retained_events", L"unsupported_events"}, &threads) ||
+                !Label(threads[L"provider_guid"], L"3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c") || threads[L"version"] != L"3" ||
+                !UInt(threads[L"decoded_events"], boundaries) || !UInt(threads[L"unsupported_events"], skipped) ||
+                !UInt(threads[L"retained_events"], retained) || retained != (std::min)(boundaries, uint32_t{etl_profile::MaxThreadEvents}) ||
+                uint64_t{count} + unsupported + boundaries + skipped + page.Decoded + page.Unsupported + page.LossMarkers > total ||
+                (!page.Partial && (unsupported || skipped || page.Unsupported || page.LossMarkers ||
+                    retained != boundaries || page.BufferComparison != L"matched" || header[L"events_lost"] != L"0" ||
+                    header[L"buffers_lost"] != L"0"))) { return false; }
+            comparable = coverage && !page.Partial && page.ClockKind == L"qpc" && cpus && cpus <= 65536 &&
+                !badCpu && !badClock && source[L"processor_scope_ambiguous"] == L"false" &&
+                source[L"unknown_switch_tid"] == L"false" && source[L"scheduler_clock_reversed"] == L"false";
+            return true;
+        }
+
+        bool Switch(const std::wstring& raw, const EtlTraceSample& sample, bool before, Point& p)
+        {
+            if (raw == L"null") { return true; }
+            Object f;
+            if (!trace_json::Members(raw, {L"record_ordinal", L"raw_timestamp", L"cpu", L"cpu_field", L"logger_id",
+                L"switch_ordinal", L"version", L"payload_tid"}, &f) ||
+                !UInt(f[L"record_ordinal"], p.record) || !UInt(f[L"switch_ordinal"], p.ordinal) || !p.ordinal ||
+                p.ordinal > count || p.record < p.ordinal || p.record > total - (count - p.ordinal) ||
+                (before ? p.record >= sample.record : p.record <= sample.record) ||
+                !SignedString(f[L"raw_timestamp"], p.tick) || !UInt(f[L"cpu"], p.cpu) || p.cpu != sample.cpu ||
+                !UInt(f[L"payload_tid"], p.tid) || !UInt(f[L"logger_id"], p.logger) ||
+                !UInt(f[L"version"], p.version) || p.version < 2 || p.version > 5) { return false; }
+            p.indexed = Label(f[L"cpu_field"], L"processor_index");
+            if ((!p.indexed && !Label(f[L"cpu_field"], L"processor_number")) ||
+                p.cpu > (p.indexed ? uint32_t{UINT16_MAX} : uint32_t{UINT8_MAX})) { return false; }
+            // One switch can be the end of one run and the start of another.
+            for (const auto* seen : {&incoming, &outgoing})
+            {
+                const auto it = seen->find(p.record);
+                if (it == seen->end()) { continue; }
+                const auto& old = it->second;
+                if (old.tick != p.tick || old.ordinal != p.ordinal || old.cpu != p.cpu || old.indexed != p.indexed ||
+                    old.logger != p.logger || old.version != p.version || ((seen == &incoming) == before && old.tid != p.tid))
+                { return false; }
+            }
+            (before ? incoming : outgoing).emplace(p.record, p);
+            return true;
+        }
+
+        bool ThreadPoint(const std::wstring& raw, PageBoundary& b, const EtlTraceSample& s)
+        {
+            if (!Boundary(raw, true, b) || b.record > total || b.tid != s.tid || b.logger != s.loggerId) { return false; }
+            const auto& old = threadEvents.emplace(b.record, b).first->second;
+            return old.pid == b.pid && old.tid == b.tid && old.tick == b.tick && old.opcode == b.opcode && old.logger == b.logger;
+        }
+
+        bool Sample(const Object& fields, EtlTraceSample& s)
+        {
+            Object f;
+            std::wstring relation;
+            Point a, b;
+            if (!trace_json::Members(fields.at(L"sample_schedule"), {L"relation", L"switch_in", L"switch_out", L"conflicting_sample_record",
+                L"ticks_since_switch_in", L"ticks_to_switch_out"}, &f) ||
+                !trace_json::Text(f[L"relation"], &relation, 48) ||
+                !Switch(f[L"switch_in"], s, true, a) || !Switch(f[L"switch_out"], s, false, b) ||
+                (a.record && b.record && a.ordinal >= b.ordinal)) { return false; }
+            const auto ref = [](uint32_t n) { return n ? std::to_wstring(n) : L"null"; };
+            uint32_t conflict = 0;
+            if (f[L"conflicting_sample_record"] != L"null" && (!UInt(f[L"conflicting_sample_record"], conflict) ||
+                !a.record || !b.record || conflict <= a.record || conflict >= b.record)) { return false; }
+            auto& text = s.ReportedScheduleFields;
+            text = L",\"reported_sample_schedule\":{\"relation\":" + Quote(relation) +
+                L",\"conflicting_sample_record\":" + ref(conflict) +
+                L",\"switch_in_record\":" + ref(a.record) + L",\"switch_out_record\":" + ref(b.record);
+            if (relation != L"running_on_cpu")
+            {
+                static const std::set<std::wstring> gaps{L"unusable_tid", L"coverage_unqualified", L"clock_unqualified",
+                    L"processor_scope_unqualified", L"no_switch_in", L"no_switch_out", L"logger_conflict",
+                    L"cpu_history_conflict", L"sample_tid_conflict", L"thread_bracket_unqualified",
+                    L"switch_outside_bracket", L"thread_boundary", L"thread_transition_conflict", L"sample_history_conflict"};
+                if (!gaps.count(relation) || (relation == L"sample_history_conflict" && !conflict) ||
+                    f[L"ticks_since_switch_in"] != L"null" || f[L"ticks_to_switch_out"] != L"null")
+                { return false; }
+                text += L",\"ticks_since_switch_in\":null,\"ticks_to_switch_out\":null}";
+                return true;
+            }
+
+            const bool indexed = (s.flags & EVENT_HEADER_FLAG_PROCESSOR_INDEX) != 0;
+            if (!comparable || conflict || !a.record || !b.record || !s.tid || s.tid == UINT32_MAX || s.cpu >= cpus ||
+                (!indexed && cpus > 64) || a.indexed != indexed || b.indexed != indexed ||
+                a.logger != s.loggerId || b.logger != s.loggerId || a.tid != s.tid || b.tid != s.tid ||
+                a.tick <= 0 || a.tick >= s.timestamp || s.timestamp >= b.tick) { return false; }
+            const auto left = Quote(std::to_wstring(s.timestamp - a.tick));
+            const auto right = Quote(std::to_wstring(b.tick - s.timestamp));
+            if (f[L"ticks_since_switch_in"] != left || f[L"ticks_to_switch_out"] != right) { return false; }
+            Object thread;
+            uint32_t pid = 0;
+            PageBoundary first, last;
+            if (!trace_json::Members(fields.at(L"thread_evidence"), {L"relation", L"paired_record_pid", L"before", L"after"}, &thread) ||
+                !UInt(thread[L"paired_record_pid"], pid) || !pid || pid == UINT32_MAX ||
+                !ThreadPoint(thread[L"before"], first, s) || !ThreadPoint(thread[L"after"], last, s) ||
+                first.pid != pid || last.pid != pid || (first.opcode != 1 && first.opcode != 3) ||
+                (last.opcode != 2 && last.opcode != 4) || first.record >= a.record || last.record <= b.record ||
+                first.tick >= a.tick || last.tick <= b.tick) { return false; }
+            const auto kind = first.opcode == 1 && last.opcode == 2 ? L"start_end" : L"rundown_bracket";
+            if (!Label(thread[L"relation"], kind)) { return false; }
+            claims.push_back({a.record, b.record, s.tid, s.cpu});
+            text += L",\"thread_relation\":" + Quote(kind) + L",\"thread_before_record\":" + ref(first.record) +
+                L",\"thread_after_record\":" + ref(last.record) + L",\"paired_record_pid\":" + ref(pid) +
+                L",\"ticks_since_switch_in\":" + left + L",\"ticks_to_switch_out\":" + right + L"}";
+            return true;
+        }
+
+        bool Consistent(const EtlTracePage& page) const
+        {
+            if (threadEvents.size() > boundaries || (!claims.empty() && page.ReversedTicks)) { return false; }
+            std::map<uint32_t, uint32_t> ordinals;
+            for (const auto* events : {&incoming, &outgoing})
+            {
+                for (const auto& [record, e] : *events)
+                {
+                    if (threadEvents.count(record)) { return false; }
+                    ordinals.emplace(record, e.ordinal);
+                    for (const auto& c : claims)
+                    {
+                        if (c.begin < record && record < c.end && (e.cpu == c.cpu || e.tid == c.tid)) { return false; }
+                    }
+                }
+            }
+            uint32_t previous = 0;
+            for (const auto& entry : ordinals)
+            {
+                if (entry.second <= previous) { return false; }
+                previous = entry.second;
+            }
+            for (const auto& row : page.Rows)
+            {
+                if (ordinals.count(row.record) || threadEvents.count(row.record)) { return false; }
+                for (const auto& c : claims)
+                {
+                    if (c.begin < row.record && row.record < c.end && row.cpu == c.cpu && row.tid != c.tid &&
+                        incoming.at(c.begin).tick < row.timestamp && row.timestamp < outgoing.at(c.end).tick) { return false; }
+                }
+            }
+            return true;
+        }
+    };
+
     bool SampleRow(const std::wstring& raw, const EvidenceTables& evidence, etl_profile::Sample& s, Object& r)
     {
         if (!trace_json::ReadObject(raw, &r) || !trace_json::HasFields(r, {L"sample_ordinal", L"record_ordinal", L"raw_timestamp",
             L"cpu", L"cpu_field", L"instruction_pointer", L"sampled_thread_id", L"count_field", L"reserved_field", L"pointer_bytes",
             L"header_thread_id", L"header_process_id", L"header_flags", L"logger_id", L"event_keyword", L"event_level",
             L"event_channel", L"event_task", L"extended_data_items", L"stack_extension_items"}, {L"thread_evidence", L"image_evidence",
-            L"process_evidence", L"image_process_evidence", L"reference_evidence", L"build_evidence", L"capture_setting_evidence", L"clr_evidence"}) ||
+            L"process_evidence", L"image_process_evidence", L"reference_evidence", L"build_evidence", L"capture_setting_evidence", L"clr_evidence", L"sample_schedule"}) ||
             !evidence.Row(r) || !UInt(r.at(L"sample_ordinal"), s.ordinal) || !UInt(r.at(L"record_ordinal"), s.record) ||
             !SignedString(r.at(L"raw_timestamp"), s.timestamp) || !UInt(r.at(L"cpu"), s.cpu) ||
             !HexString(r.at(L"instruction_pointer"), s.ip) || !UInt(r.at(L"sampled_thread_id"), s.tid) ||
@@ -398,10 +579,11 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         L"event_id", L"opcode", L"version", L"clock", L"log_header", L"qualification", L"records_seen", L"decoded_samples",
         L"buffers_processed", L"buffer_comparison", L"loss_marker_records", L"unsupported_profile_records", L"after",
         L"next_after", L"samples"}, {L"thread_source", L"image_source", L"process_source", L"reference_image", L"build_source",
-        L"capture_settings", L"reference_build", L"image_records", L"process_records", L"build_records", L"clr_source", L"clr_records"})) { return false; }
+        L"capture_settings", L"reference_build", L"image_records", L"process_records", L"build_records", L"clr_source", L"clr_records",
+        L"sample_switch_source"})) { return false; }
     const EvidenceTables tables{root.count(L"thread_source") != 0, root.count(L"image_source") != 0,
         root.count(L"process_source") != 0, root.count(L"reference_image") != 0, root.count(L"build_source") != 0,
-        root.count(L"capture_settings") != 0, root.count(L"clr_source") != 0};
+        root.count(L"capture_settings") != 0, root.count(L"clr_source") != 0, root.count(L"sample_switch_source") != 0};
     p.Schema = L"kn.etl_profile.v" + std::to_wstring(version);
     p.Partial = Label(root.at(L"status"), L"partial");
     bool comparableCoverage = false;
@@ -419,6 +601,8 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         !DeclaredScope(root.at(L"qualification"))) { return false; }
     ClrPage clr;
     if (tables.clr && !clr.Read(root, p.RecordsSeen, comparableCoverage, p.Partial)) { return false; }
+    SchedulePage schedule;
+    if (tables.schedule && !schedule.Read(root, p, comparableCoverage)) { return false; }
     std::vector<std::wstring> rows;
     if (!trace_json::Array(root.at(L"samples"), etl_profile::MaxPageRows, &rows)) { return false; }
     for (const auto& raw : rows)
@@ -429,6 +613,7 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         if (!SampleRow(raw, tables, s, fields) || s.ordinal != p.After + p.Rows.size() + 1 || s.ordinal > p.Decoded ||
             s.record < s.ordinal || s.record > p.RecordsSeen - (p.Decoded - s.ordinal)) { return false; }
         if (tables.clr && !clr.Sample(fields, s)) { return false; }
+        if (tables.schedule && !schedule.Sample(fields, s)) { return false; }
         if (!p.Rows.empty())
         {
             if (p.Rows.back().record >= s.record) { return false; }
@@ -437,6 +622,7 @@ bool ParseEtlTracePage(const Object& root, unsigned version, EtlTracePage& p, co
         p.Rows.push_back(s);
     }
     if (clr.used.size() != clr.methods.size() || (p.ReversedTicks && !clr.claims.empty())) { return false; }
+    if (tables.schedule && !schedule.Consistent(p)) { return false; }
     const auto end = p.After + static_cast<uint32_t>(p.Rows.size());
     if (end < p.Decoded)
     {
@@ -482,7 +668,7 @@ std::wstring EtlTraceQueryFields(const EtlTracePage& p, size_t offset, size_t en
             L",\"header_process_id\":" + std::to_wstring(s.headerPid) + L",\"event_keyword_decimal\":" + N(s.keyword) +
             L",\"event_level\":" + std::to_wstring(s.level) + L",\"event_channel\":" + std::to_wstring(s.channel) +
             L",\"event_task\":" + std::to_wstring(s.task) + L",\"extended_data_items\":" + std::to_wstring(s.extendedItems) +
-            L",\"stack_extension_items\":" + std::to_wstring(s.stackItems) + s.ReportedClrFields +
+            L",\"stack_extension_items\":" + std::to_wstring(s.stackItems) + s.ReportedClrFields + s.ReportedScheduleFields +
             L",\"reported_level\":\"X2\",\"qualified_reported_level\":\"unqualified\",\"verified_level\":\"unqualified\","
             L"\"qualification\":\"reported_sample_without_authenticated_context\",\"loss_interval_overlap\":null}";
     }

@@ -592,6 +592,7 @@
     <ClInclude Include="EtlDirectoryDispatch.h" />
     <ClInclude Include="EtlDirectoryDriver.h" />
     <ClInclude Include="EtlScheduleIntervals.h" />
+    <ClInclude Include="EtlSampleSchedule.h" />
     <ClInclude Include="WheaRecord.h" />
     <ClInclude Include="WheaEvent.h" />
     <ClInclude Include="IoLifecycleCapture.h" />

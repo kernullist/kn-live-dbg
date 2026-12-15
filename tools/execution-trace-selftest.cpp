@@ -2,6 +2,7 @@
 #include "../user/EtlThreadEvidence.h"
 #include "../user/EtlImageEvidence.h"
 #include "../user/EtlScheduleIntervals.h"
+#include "../user/EtlSampleSchedule.h"
 #include "etl-process-evidence-selftest.h"
 #include "etl-reference-image-selftest.h"
 #include "etl-build-evidence-selftest.h"
@@ -598,6 +599,78 @@ static bool IsSpan(etl_profile::ReportedSpan span, const wchar_t* name, bool mea
     return span.measured == measured && std::wstring(span.relation) == name;
 }
 
+static bool CheckSampleSchedule()
+{
+    using namespace etl_profile;
+    Sample s{};
+    s.tid = 42;
+    s.ordinal = 1;
+    s.record = 4;
+    s.timestamp = 40;
+    s.loggerId = 7;
+    s.flags = EVENT_HEADER_FLAG_PROCESSOR_INDEX;
+    ThreadEvent start{1, 81, 42, 10, 1}, stop{9, 81, 42, 90, 2};
+    start.logger = stop.logger = 7;
+    const ThreadPair thread{&start, &stop, L"start_end", true};
+    ScheduleHistory h;
+    SampleSchedule schedule;
+    schedule.Prepare(h, 2, &s, 1);
+    schedule.Observe(h, SwitchAt(2, 20, 0, 1, 42));
+    const auto before = schedule;
+    schedule.ObserveSample(h, s, 0);
+    const auto& w = schedule.windows.front();
+    if (!IsSpan(w.Assess(s, h, thread, true, false), L"no_switch_out")) { return false; }
+    const auto end = SwitchAt(7, 70, 0, 42, 9);
+    // A contradictory sample just outside either edge of the page still
+    // belongs to this CPU run. Equal switch ticks have no strict order.
+    for (const auto tick : {20, 30, 60, 70})
+    {
+        auto copy = before;
+        auto history = h;
+        auto other = s;
+        other.tid = 99;
+        other.timestamp = tick;
+        other.record = tick < 40 ? 3 : 6;
+        if (tick > 40) { copy.ObserveSample(history, s, 0); }
+        copy.ObserveSample(history, other, 1);
+        if (tick < 40) { copy.ObserveSample(history, s, 0); }
+        copy.Observe(history, end);
+        const auto& window = copy.windows.front();
+        const bool conflict = tick == 30 || tick == 60;
+        if (window.conflictingRecord != (conflict ? other.record : 0) ||
+            !IsSpan(window.Assess(s, history, thread, true, false),
+                conflict ? L"sample_history_conflict" : L"running_on_cpu", !conflict)) { return false; }
+    }
+    schedule.Observe(h, end);
+    if (!IsSpan(w.Assess(s, h, thread, true, false), L"running_on_cpu", true) ||
+        !IsSpan(w.Assess(s, h, thread, true, true), L"coverage_unqualified") ||
+        !IsSpan(w.Assess(s, h, thread, false, false), L"clock_unqualified") ||
+        !IsSpan(w.Assess(s, h, {}, true, false), L"thread_bracket_unqualified")) { return false; }
+    auto changed = s;
+    changed.tid = 83;
+    if (SampleSchedule::SameSample(s, changed) || !IsSpan(w.Assess(changed, h, thread, true, false), L"sample_tid_conflict")) { return false; }
+    changed = s;
+    changed.loggerId = 42;
+    if (!IsSpan(w.Assess(changed, h, thread, true, false), L"logger_conflict")) { return false; }
+    changed = s;
+    changed.flags = 0;
+    if (!IsSpan(w.Assess(changed, h, thread, true, false), L"processor_scope_unqualified")) { return false; }
+    changed = s;
+    changed.timestamp = end.timestamp;
+    if (!IsSpan(w.Assess(changed, h, thread, true, false), L"clock_unqualified")) { return false; }
+    start.record = 3;
+    if (!IsSpan(w.Assess(s, h, thread, true, false), L"switch_outside_bracket")) { return false; }
+    start.record = 1;
+    start.mixedLoggers = true;
+    if (!IsSpan(w.Assess(s, h, thread, true, false), L"logger_conflict")) { return false; }
+    start.mixedLoggers = false;
+    auto late = h;
+    late.ObserveClock(50);
+    if (!IsSpan(w.Assess(s, late, thread, true, false), L"clock_unqualified")) { return false; }
+    h.Observe(SwitchAt(8, 80, 0, 77, 88), nullptr);
+    return IsSpan(w.Assess(s, h, thread, true, false), L"cpu_history_conflict");
+}
+
 static bool CheckSchedulingIntervals()
 {
     using namespace etl_profile;
@@ -1069,7 +1142,7 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 2 && std::wstring(argv[1]) == L"--etl-record-check")
     {
         return CheckProfileRecord() && CheckThreadEvidence() && CheckImageLayout() && CheckImageEvidence() &&
-            CheckSwitchRecord() && etl_disk_test::Check() && CheckHardFaultRecord() && CheckReadyLayout() && CheckSchedulingIntervals() && CheckSchedulerScopes() && CheckReadyOrigin() && CheckSharedReadySwitches() && CheckActivitySchedule() && CheckFaultSchedule() && etl_activity_test::Check() &&
+            CheckSwitchRecord() && etl_disk_test::Check() && CheckHardFaultRecord() && CheckReadyLayout() && CheckSampleSchedule() && CheckSchedulingIntervals() && CheckSchedulerScopes() && CheckReadyOrigin() && CheckSharedReadySwitches() && CheckActivitySchedule() && CheckFaultSchedule() && etl_activity_test::Check() &&
             etl_settings_test::Layout(4) && etl_settings_test::Layout(8) && etl_settings_test::Brackets() && etl_settings_test::Budgets() &&
             etl_build_test::CheckDecoder(4) && etl_build_test::CheckDecoder(8) && etl_build_test::CheckJoin() && etl_build_test::CheckBudget() &&
             etl_clr_test::Check() && etl_process_test::Check() && etl_reference_test::Check() && etl_reference_test::CheckOwnedFile(argv[0]) ? 0 : 1;

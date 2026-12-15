@@ -31,7 +31,8 @@ def run(exe, etl, digest, *args, rc=0, switches=False):
         family = "kn.etl_switches"
     else:
         versions = {"--thread-evidence": 2, "--image-evidence": 3, "--process-evidence": 4,
-                    "--reference-image": 5, "--build-evidence": 6, "--capture-settings": 7, "--clr-evidence": 8}
+                    "--reference-image": 5, "--build-evidence": 6, "--capture-settings": 7, "--clr-evidence": 8,
+                    "--sample-schedule": 9}
         family = "kn.etl_profile"
     version = max((v for flag, v in versions.items() if flag in args), default=1)
     assert value["schema"] == f"{family}.v{version}"
