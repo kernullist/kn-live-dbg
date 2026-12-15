@@ -4,15 +4,18 @@ from contextlib import ExitStack
 import ctypes
 import json
 import os
+from pathlib import Path
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from typing import Callable, NamedTuple
 
 from etl_reader_process import WindowsFiles, check_running_image, clock_reader, file_hash, own_reader_lifetime
 import managed_sample_supervision as supervision
+import managed_sample_arithmetic as arithmetic
 import managed_sample_reuse as reuse
 import managed_sample_unload as unload
 import managed_sample_versions as versions
@@ -41,6 +44,7 @@ TRACKS = {
     "versions": Track(b"KNE3", versions.MAX_BUNDLE, versions.RUN, versions.RESULT, versions.analyze_versions),
     "reuse": Track(b"KNE4", reuse.MAX_BUNDLE, reuse.RUN, reuse.RESULT, reuse.analyze_reuse),
     "unload": Track(b"KNE5", unload.MAX_BUNDLE, unload.RUN, unload.RESULT, unload.analyze_unload),
+    "arithmetic": Track(b"KNE6", arithmetic.MAX_BUNDLE, arithmetic.RUN, arithmetic.RESULT, arithmetic.analyze_arithmetic),
 }
 
 
@@ -62,6 +66,7 @@ def capture(files, image, exe, folder, pin, failure, verify_code, trust, track):
     failure["stage"] = "collector_start"
     begin = tick()
     live = None
+    etl = None
     with tempfile.TemporaryDirectory(prefix="worker-", dir=folder) as work:
         command = f"--collect-{track}" if track else "--collect-code" if verify_code else "--collect"
         if trust:
@@ -89,7 +94,10 @@ def capture(files, image, exe, folder, pin, failure, verify_code, trust, track):
                                          b"version_reads", b"code_commitment", b"reuse_start", b"reuse_session",
                                          b"reuse_load", b"reuse_read", b"reuse_run", b"reuse_unload", b"reuse_drain",
                                          b"reuse_query", b"unload_start", b"unload_session", b"unload_load",
-                                         b"unload_read", b"unload_run", b"unload_unload", b"unload_drain", b"unload_query"):
+                                         b"unload_read", b"unload_run", b"unload_unload", b"unload_drain", b"unload_query",
+                                         b"arithmetic_start", b"arithmetic_session", b"arithmetic_load", b"arithmetic_read",
+                                         b"arithmetic_run", b"arithmetic_unload", b"arithmetic_drain", b"arithmetic_query",
+                                         b"arithmetic_etl"):
                         failure["stage"] = error.strip().decode("ascii")
                     raise ValueError("collector failed")
                 final = files.final_process_times(child)
@@ -99,6 +107,11 @@ def capture(files, image, exe, folder, pin, failure, verify_code, trust, track):
                 if trust:
                     failure["stage"] = "supervisor_exit"
                     live = observer.finish()
+                if track == "arithmetic":
+                    failure["stage"] = "arithmetic_etl"
+                    with files.hold(Path(work) / "arithmetic.etl") as stream:
+                        etl = stream.read(arithmetic.MAX_ETL + 1)
+                        check(0 < len(etl) <= arithmetic.MAX_ETL, "arithmetic ETL size")
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -119,10 +132,10 @@ def capture(files, image, exe, folder, pin, failure, verify_code, trust, track):
                    collector_sha256=pin, collector_pid=child.pid,
                    collector_created=int(final["created_100ns"]), collector_exited=int(final["exited_100ns"]),
                    collector_begin_qpc=begin, collector_end_qpc=end, qpc_frequency=frequency, controller=controller)
-    return raw, receipt, jit_trace, live
+    return raw, receipt, jit_trace, live, etl
 
 
-def compare(raw, receipt, jit_trace, trust, track):
+def compare(raw, receipt, jit_trace, trust, track, reader=None):
     fields(receipt, "schema collector_sha256 collector_pid collector_created collector_exited collector_begin_qpc "
            "collector_end_qpc qpc_frequency controller", "collector receipt")
     expected = TRACKS[track].run if track else CODE_SCHEMA if jit_trace is not None else SCHEMA
@@ -130,7 +143,8 @@ def compare(raw, receipt, jit_trace, trust, track):
     control = receipt["controller"]
     if track:
         check(trust and jit_trace, "signed archive required")
-        evidence = TRACKS[track].analyze(raw, control, jit_trace, trust["supervisor_challenge"])
+        extra = (reader,) if track == "arithmetic" else ()
+        evidence = TRACKS[track].analyze(raw, control, jit_trace, trust["supervisor_challenge"], *extra)
     else:
         evidence = analyze(raw, control, jit_trace, trust["supervisor_challenge"] if trust else None)
     check(positive(receipt["collector_pid"]) == control["collector_pid"] and
@@ -142,14 +156,14 @@ def compare(raw, receipt, jit_trace, trust, track):
     return evidence
 
 
-def replay(raw, report, jit_trace=None, trust=None, track=None):
+def replay(raw, report, jit_trace=None, trust=None, track=None, reader=None):
     receipt = parse(report)
     check(encoded(receipt) == report, "noncanonical receipt")
     schema = CODE_RESULT if jit_trace is not None else RESULT
     if trust:
         receipt, live = supervision.open_signed(receipt, trust, track)
         schema = TRACKS[track].result if track else supervision.RESULT
-    evidence = compare(raw, receipt, jit_trace, trust, track)
+    evidence = compare(raw, receipt, jit_trace, trust, track, reader)
     if trust:
         supervision.check_lifetime(receipt, live)
         evidence.update(supervisor_signature_verified=True, collector_launch_verified=True,
@@ -179,6 +193,10 @@ def read_held(stack, files, path, limit, pin):
 def execute(args, failure, track):
     files = WindowsFiles()
     held = set()
+    reader = None
+    with_etl = track == "arithmetic"
+    extra = (args.exe, args.exe_sha256) + ((args.etl, args.etl_sha256) if args.mode == "replay" else ())
+    check(all(extra) if with_etl else all(value is None for value in extra), "wrong arithmetic ETL inputs")
     verify_code = bool(track) or (args.verify_code if args.mode == "capture" else
                                   args.jit_trace is not None or args.jit_sha256 is not None)
     trust = None
@@ -186,6 +204,13 @@ def execute(args, failure, track):
         trust = supervision.policy(args.collector_sha256, args.supervisor_key_sha256, args.challenge)
     jit_trace = None
     with ExitStack() as stack:
+        if with_etl:
+            # Refuse an unapproved reader before starting the managed process.
+            native = local_path(args.exe)
+            files.parents(stack, native.parent, held)
+            image_reader = stack.enter_context(files.hold(native))
+            check(0 < os.fstat(image_reader.fileno()).st_size <= 256 << 20 and
+                  file_hash(image_reader) == digest(args.exe_sha256.lower()), "ETL reader mismatch")
         if args.mode == "capture":
             exe, folder = local_path(args.collector), local_path(args.output)
             pin = digest(args.collector_sha256.lower())
@@ -204,7 +229,7 @@ def execute(args, failure, track):
             files.parents(stack, folder.parent, held)
             folder.mkdir()
             files.parents(stack, folder, held)
-            raw, run, jit_trace, live = capture(files, image, exe, folder, pin, failure, verify_code, trust, track)
+            raw, run, jit_trace, live, etl = capture(files, image, exe, folder, pin, failure, verify_code, trust, track)
             failure["stage"] = "publication"
             trace, receipt = folder / "capture.nettrace", folder / "controller.knmanaged"
             trace_pin = publish_new(trace, lambda stream: stream.write(raw))
@@ -213,6 +238,10 @@ def execute(args, failure, track):
                 jit = folder / (f"{track}.knmanaged" if track else "jit.nettrace")
                 jit_pin = publish_new(jit, lambda stream: stream.write(jit_trace))
                 check(jit_pin == sha(jit_trace), "preparation publication")
+            if with_etl:
+                source_etl = folder / "arithmetic.etl"
+                etl_pin = publish_new(source_etl, lambda stream: stream.write(etl))
+                check(etl_pin == sha(etl), "ETL publication")
         else:
             trace, receipt = local_path(args.trace), local_path(args.receipt)
             trace_pin, report_pin = digest(args.sha256.lower()), digest(args.receipt_sha256.lower())
@@ -228,13 +257,20 @@ def execute(args, failure, track):
                     check(args.jit_trace and args.jit_sha256, "missing preparation input")
                     jit, jit_pin = local_path(args.jit_trace), digest(args.jit_sha256.lower())
                 files.parents(stack, jit.parent, held)
+            if with_etl:
+                source_etl, etl_pin = local_path(args.etl), digest(args.etl_sha256.lower())
+                files.parents(stack, source_etl.parent, held)
+        if with_etl:
+            failure["stage"] = "arithmetic_etl"
+            etl_stream, _ = read_held(stack, files, source_etl, arithmetic.MAX_ETL, etl_pin)
+            reader = arithmetic.read_private(source_etl, etl_pin, str(native), args.exe_sha256)
         source, raw = read_held(stack, files, trace, MAX_TRACE, trace_pin)
         if verify_code:
             preparation, jit_trace = read_held(stack, files, jit, TRACKS[track].limit if track else MAX_TRACE, jit_pin)
         if args.mode == "capture":
             if trust:
                 failure["stage"] = "supervisor_comparison"
-                compare(raw, run, jit_trace, trust, track)
+                compare(raw, run, jit_trace, trust, track, reader)
                 report = supervision.seal(run, live, trust, key, track)
                 failure["stage"] = "publication"
             else:
@@ -243,7 +279,9 @@ def execute(args, failure, track):
             check(report_pin == sha(report), "receipt publication")
         observed, report = read_held(stack, files, receipt, MAX_REPORT, report_pin)
         failure["stage"] = "comparison"
-        result = replay(raw, report, jit_trace, trust, track)
+        result = replay(raw, report, jit_trace, trust, track, reader)
+        if with_etl:
+            check(file_hash(etl_stream) == etl_pin, "arithmetic ETL changed")
         if verify_code:
             check(file_hash(preparation) == jit_pin, "preparation changed")
         check(file_hash(source) == trace_pin and file_hash(observed) == report_pin, "input changed")
@@ -265,6 +303,7 @@ def main():
     code_mode.add_argument("--track-versions", action="store_true", help="Compare signed JIT versions of the owned method")
     code_mode.add_argument("--track-reuse", action="store_true", help="Verify signed collectible module lifetimes and address reuse")
     code_mode.add_argument("--track-unload", action="store_true", help="Compare sampled methods across individual dynamic method unloads")
+    code_mode.add_argument("--track-arithmetic", action="store_true", help="Cross-check six calculations in EventPipe and ETW")
     record.add_argument("--signing-key", help="Local Ed25519 private PEM for a supervised launch")
     saved = modes.add_parser("replay", allow_abbrev=False)
     for flag in ("--trace", "--sha256", "--receipt", "--receipt-sha256"):
@@ -277,8 +316,14 @@ def main():
     saved.add_argument("--reuse-sha256")
     saved.add_argument("--unload", help="Eight JIT and unload sessions for a signed dynamic method comparison")
     saved.add_argument("--unload-sha256")
+    saved.add_argument("--arithmetic", help="Twelve JIT and unload sessions for the six arithmetic methods")
+    saved.add_argument("--arithmetic-sha256")
+    saved.add_argument("--etl", help="Private arithmetic ETL from this signed run")
+    saved.add_argument("--etl-sha256")
     saved.add_argument("--collector-sha256", help="Preapproved collector pin for supervised replay")
     for mode in (record, saved):
+        mode.add_argument("--exe", help="Native ETL reader for arithmetic mode")
+        mode.add_argument("--exe-sha256")
         mode.add_argument("--supervisor-key-sha256", help="SHA-256 of the approved raw Ed25519 public key")
         mode.add_argument("--challenge", help="Nonzero 32-byte supervisor challenge in hexadecimal")
     args = parser.parse_args()
@@ -287,14 +332,19 @@ def main():
                 args.supervisor_key_sha256, args.challenge)
     tracks = [name for name in TRACKS if (getattr(args, "track_" + name) if args.mode == "capture" else
               getattr(args, name) is not None or getattr(args, name + "_sha256") is not None)]
-    track = tracks[0] if tracks else None
+    # Conflicting inputs still have a versioned failure response.
+    track = "arithmetic" if "arithmetic" in tracks else tracks[0] if tracks else None
     schema = TRACKS[track].result if track else supervision.RESULT if any(v is not None for v in required) else (
         CODE_RESULT if code else RESULT)
     failure = dict(schema=schema, status="unavailable", stage="inputs")
     try:
         check(len(tracks) <= 1, "conflicting archive inputs")
+        if track == "arithmetic":
+            flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
+            check(len(set(flags)) == len(flags), "repeated option")
         return execute(args, failure, track)
-    except (OSError, ValueError, OverflowError, TypeError, KeyError, RecursionError, ImportError, struct.error,
+    except (OSError, ValueError, OverflowError, TypeError, KeyError, AttributeError, IndexError, ET.ParseError,
+            RecursionError, ImportError, struct.error,
             subprocess.SubprocessError):
         return write_result(encoded(failure)) or 1
 

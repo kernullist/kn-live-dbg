@@ -36,8 +36,14 @@ def jit_start(payload, version, tick, tid):
 class UnloadRecording(ReuseRecording):
     strict_jit = True
 
-    def __init__(self):
+    def __init__(self, run_id=None):
         super().__init__()
+        self.run_id = run_id
+        self.count = 6 if run_id else COUNT
+        if run_id:
+            self.max_checkpoints = self.count * 6
+            self.max_samples = 16384
+            self.max_points = 32
         self.expressions = []
         self.starts = []
         self.last_tick = {}
@@ -59,14 +65,16 @@ class UnloadRecording(ReuseRecording):
         parse = jit_start if event == 145 else method_record
         names, info, row = parse(payload, version, tick, tid)
         namespace, name, signature = names
-        if not name.startswith("KnSample_"):
+        arithmetic = self.run_id and name.startswith("KnArithmetic_")
+        if not arithmetic and not name.startswith("KnSample_"):
             if event == 145:
                 self.starts.append(row)
             else:
                 self.others.append((event, info, row, sha(payload)))
             return
+        argument = "int64" if arithmetic else "int32"
         check(tid == emitter and version == 1 and namespace == "dynamicClass" and len(self.expressions) < 32 and
-              re.fullmatch(r"int64  \(pMT: [0-9A-F]{16},int32\)", signature) and
+              re.fullmatch(r"int64  \(pMT: [0-9A-F]{16}," + argument + r"\)", signature) and
               row["token"] == row["rejit_id"] == 0 and row["instance"] and
               (info == 0 if event == 145 else info & 9 == 9), "invalid dynamic event")
         typed = dict(event_id=event, name=name, method=row, payload_sha256=sha(payload))
@@ -80,12 +88,17 @@ class UnloadRecording(ReuseRecording):
     def select(self, name):
         return sorted((e for e in self.expressions if e[0]["name"] == name), key=lambda e: e[0]["method"]["tick"])
 
+    def name(self, challenge, index):
+        if self.run_id and index < self.count:
+            return f"KnArithmetic_{self.run_id}_{index+1}"
+        return expression_name(challenge, index)
+
 
 def auxiliary(frames, row, main):
     fields(row, "trace_sha256 records events_lost loader methods", "dynamic method recording")
     raw = frames.take(positive(frames.u32(), MAX_TRACE))
     check(sha(raw) == row["trace_sha256"], "wrong dynamic recording")
-    session = UnloadRecording().parse(raw)
+    session = UnloadRecording(main.run_id).parse(raw)
     check((session.pid, session.frequency, session.records) == (main.pid, main.frequency, positive(row["records"])) and
           not (session.stamps or session.supervisor or session.samples or session.window), "wrong auxiliary session")
     session.compare(row["methods"], row["loader"])
@@ -121,9 +134,9 @@ def match_unload(events, load, lo, hi, issues):
 
 
 def verify_sibling(main, challenge, tid, limits):
-    allowed = {expression_name(challenge, i) for i in range(COUNT + 1)}
+    allowed = {main.name(challenge, i) for i in range(main.count + 1)}
     check({e[0]["name"] for e in main.expressions} == allowed, "expression census")
-    rows = main.select(expression_name(challenge, COUNT))
+    rows = main.select(main.name(challenge, main.count))
     body = start_and_load(rows, tid, limits[1], main.checkpoints[0][2])
     link = sorted((r for r in main.loader if r["module_id"] == body["module_id"]), key=lambda r: r["tick"])
     check([r["event_id"] for r in link] == [152, 151] and
@@ -182,12 +195,13 @@ def conflict(sessions, generation, sibling, assembly, previous):
 
 
 def verify_lifetimes(control, main, lost, archive):
-    w, tid, committed = generation_window(control, main)
+    extra = "run_id arithmetic_etl_sha256" if main.run_id else ""
+    w, tid, committed = generation_window(control, main, extra, count=main.count)
     challenge = w["challenge"]
     limits = control["marker_limits"]
     sibling, loader = verify_sibling(main, challenge, tid, limits)
     frames = Cursor(archive)
-    check(frames.take(4) == b"KJU1", "expected dynamic method archive")
+    check(frames.take(4) == (b"KJA1" if main.run_id else b"KJU1"), "expected dynamic method archive")
     clocks = [main.start, control["release_qpc"], limits[1], sibling["tick"]]
     generations, issues = [], set()
     sessions = [main]
@@ -195,14 +209,15 @@ def verify_lifetimes(control, main, lost, archive):
         issues.add("recording_loss")
     for i, row in enumerate(w["generations"]):
         fields(row, "index warmup entry initial final exit collections retired", "dynamic method window")
-        check(uint(row["index"]) == i and type(row["warmup"]) is int and row["warmup"] == warmup(i) and
+        expected = (7*(i+1)+9)*1_000_000 if main.run_id else warmup(i)
+        check(uint(row["index"]) == i and type(row["warmup"]) is int and row["warmup"] == expected and
               3 <= uint(row["collections"]) <= 12, "wrong arithmetic result or collection count")
         entry, pre_loss = auxiliary(frames, row["entry"], main)
         exit_session, post_loss = auxiliary(frames, row["exit"], main)
         sessions.extend((entry, exit_session))
         if pre_loss or post_loss:
             issues.add("recording_loss")
-        name = expression_name(challenge, i)
+        name = main.name(challenge, i)
         check(all(e[0]["name"] == name for s in (entry, exit_session) for e in s.expressions), "wrong generation")
         marks = main.checkpoints[6*i:6*i+6]
         load, ready, run, done, retiring, released = marks
@@ -249,6 +264,10 @@ def analyze_unload(raw, control, archive, challenge):
     main.compare(typed, control["traceevent"]["loader"])
     supervision = verify_supervision(control, main, challenge)
     generations, issues, sibling, loader = verify_lifetimes(control, main, lost, archive)
+    return summarize(control, main, archive, lost, supervision, generations, issues, sibling, loader)
+
+
+def summarize(control, main, archive, lost, supervision, generations, issues, sibling, loader):
     rows, hits = associate_samples(control, main, generations, issues)
     if issues:
         status, pair = "unresolved_lifetime", None

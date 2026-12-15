@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
@@ -36,7 +37,7 @@ internal sealed class ArithmeticCode : EventListener
     protected override void OnEventWritten(EventWrittenEventArgs e)
     {
         if (e.EventSource != runtime || e.EventId != 143 || e.PayloadNames == null || e.Payload == null) return;
-        object Field(string name)
+        object? Field(string name)
         {
             int i = e.PayloadNames.IndexOf(name);
             return i < 0 || i >= e.Payload.Count ? null : e.Payload[i];

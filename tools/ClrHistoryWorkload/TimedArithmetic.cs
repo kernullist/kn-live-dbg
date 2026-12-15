@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Diagnostics;
 using System.Linq.Expressions;
@@ -8,11 +9,14 @@ using System.Runtime.InteropServices;
 // workload enables CLR events and window markers in its own process.
 internal static class TimedArithmetic
 {
+    internal delegate int Workload(string prefix, ArithmeticMarkers windows, ArithmeticCode? code);
+
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static long Calculate(string name, int serial, ArithmeticMarkers windows, ArithmeticCode code)
+    internal static long Calculate(string name, int serial, ArithmeticMarkers windows, ArithmeticCode? code,
+        Action<WeakReference, long>? ready = null, Action? finished = null)
     {
         const int iterations = 1_000_000;
         var x = Expression.Parameter(typeof(long), "x");
@@ -30,7 +34,9 @@ internal static class TimedArithmetic
         var method = Expression.Lambda<Func<long, long>>(body, name, false, new[] { x }).Compile();
         long input = 2L * serial + 3;
         long expected = (7L * serial + 9) * iterations;
-        if (method(input) != expected) return -1;
+        long warmup = method(input);
+        if (warmup != expected) return -1;
+        ready?.Invoke(new WeakReference(method.Method, trackResurrection: true), warmup);
         uint tid = GetCurrentThreadId();
         code?.Observe(windows, serial, tid, 1);
         long start = Stopwatch.GetTimestamp();
@@ -46,8 +52,9 @@ internal static class TimedArithmetic
         if (GetCurrentThreadId() != tid) return -1;
         windows.Write(serial, tid, start, stop, calls, result);
         code?.Observe(windows, serial, tid, 2);
-        Console.WriteLine(FormattableString.Invariant(
-            $"window {serial} {Environment.ProcessId} {tid} {start} {stop} {Stopwatch.Frequency} {calls} {result}"));
+        if (finished != null) finished();
+        else Console.WriteLine(FormattableString.Invariant(
+                $"window {serial} {Environment.ProcessId} {tid} {start} {stop} {Stopwatch.Frequency} {calls} {result}"));
         GC.KeepAlive(method);
         return result / iterations;
     }

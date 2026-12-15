@@ -148,7 +148,7 @@ def release_state(query, base, size):
     return {0x1000: "committed", 0x2000: "reserved", 0x10000: "free"}[state]
 
 
-def generation_window(control, main, extra=""):
+def generation_window(control, main, extra="", *, count=COUNT):
     w = control["code_window"]
     fields(w, "challenge collector_pid target_pid target_tid process_created thread_created generations " + extra,
            "generation window")
@@ -156,7 +156,7 @@ def generation_window(control, main, extra=""):
     check(tid == control["target_tid"] and commitment == sha(encoded(w)[:-1]), "reuse marker mismatch")
     for name in ("challenge", "collector_pid", "target_pid", "target_tid", "process_created", "thread_created"):
         check(positive(w[name]) == control[name], "wrong reuse owner")
-    check(type(w["generations"]) is list and len(w["generations"]) == COUNT, "generation count")
+    check(type(w["generations"]) is list and len(w["generations"]) == count, "generation count")
     for number, (index, nonce, issued, tick, writer) in enumerate(main.checkpoints, 1):
         check((index, nonce, writer) == (number, control["challenge"], tid) and issued <= tick,
               "reuse checkpoint identity")
@@ -240,7 +240,7 @@ def witness(generations, hits, observations, *, same_identity=False):
     # Require different bytes inside the actual overlap, with a sample
     # from each lifetime falling in that overlap.
     fallback, status = None, "no_adjacent_reuse"
-    for i in range(COUNT - 1):
+    for i in range(len(generations) - 1):
         left, right = (generations[j]["method"] for j in (i, i + 1))
         if left["start_address"] != right["start_address"]:
             continue

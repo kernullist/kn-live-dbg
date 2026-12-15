@@ -8355,6 +8355,14 @@ and their hashes. Use only one tracking mode per run. Inspect
 A page can still be committed after the runtime records a method
 unload. `unload_issues` explains why a lifetime remains uncertain.
 
+For [arithmetic observations in ETW and EventPipe](TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw),
+use `--track-arithmetic` with the signed launch policy. Supply `--exe`
+and `--exe-sha256` for the native ETL reader on capture and replay.
+Replay needs the trace and receipt, plus `--arithmetic` and `--etl`
+with their respective SHA-256 values. Check `matching_observer_reads`,
+`thread_reuse_pairs` and the nested `arithmetic_etl` report separately.
+A matched managed run remains a thread sample comparison.
+
 ### Query a saved ETL profile page
 
 For a [process and image lookup](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample),

@@ -140,6 +140,8 @@ def method_record(payload, version, tick, tid):
 class Recording:
     allow_loader = False
     strict_jit = False
+    max_samples = 4096
+    max_points = 1
 
     def __init__(self, method=METHOD, max_checkpoints=4):
         self.method = method
@@ -147,6 +149,9 @@ class Recording:
         self.metadata = {}
         self.frames = {}
         self.sequences = {}
+        self.points = []
+        self.writers = set()
+        self.high_tick = 0
         self.gaps = self.records = self.end = 0
         self.stamps = []
         self.checkpoints = []
@@ -166,7 +171,11 @@ class Recording:
             self.frames[index] = (struct.unpack_from("<Q", stack)[0] if size else None, size // 8)
 
     def finish(self, block):
-        self.end, count = block.values("QI")
+        stamp, count = block.values("QI")
+        check(len(self.points) < self.max_points, "too many sequence points")
+        if self.max_points > 1:
+            check(stamp > (self.end or self.start) and stamp >= self.high_tick, "sequence point clock conflict")
+        self.end = stamp
         check(0 < count <= 4096, "bad final sequence count")
         seen = set()
         for _ in range(count):
@@ -175,7 +184,14 @@ class Recording:
             check(0 < emitter <= 0xffffffff and emitter not in seen and previous <= seq, "invalid sequence point")
             self.gaps += seq - previous
             seen.add(emitter)
-        check(self.sequences.keys() <= seen, "incomplete sequence point")
+            # Sequence bounds account for abandoned records. Advance the
+            # cursor so the next event does not count the same gap again.
+            if self.max_points > 1:
+                self.sequences[emitter] = seq
+        check(self.writers <= seen, "incomplete sequence point")
+        self.points.append(stamp)
+        self.writers.clear()
+        self.frames.clear()
 
     def event(self, item):
         meta, seq, emitter, cpu, tid, stack, tick, payload = item
@@ -186,14 +202,20 @@ class Recording:
         check(seq > previous, "repeated or restarted writer sequence")
         self.gaps += seq - previous - 1
         self.sequences[emitter] = seq
+        self.writers.add(emitter)
+        if self.max_points > 1:
+            check(tick >= (self.end or self.start), "event before its sequence interval")
+            self.high_tick = max(self.high_tick, tick)
         provider, event, version = self.metadata[meta]
         if provider == PROFILER:
-            check(len(payload) == 4 and len(self.samples) < 4096, "sample size or count")
+            check(len(payload) == 4 and len(self.samples) < self.max_samples, "sample size or count")
             kind, = struct.unpack("<I", payload)
             check(kind in (1, 2), "unknown profiler sample")
             pc, depth = self.frames.get(stack, (None, 0))
             self.samples.append(dict(ordinal=self.records, tick=tick, tid=tid, capture_tid=emitter,
                                      capture_sequence=seq, stack_id=stack, depth=depth, leaf_pc=pc, sample_type=kind))
+            if self.max_points > 1:
+                self.samples[-1]["stack_interval"] = len(self.points)+1
         elif provider == MARKERS and event in (2, 4):
             check(tid == emitter and len(payload) == 130 and payload[-2:] == b"\0\0", "string marker payload")
             row = (payload[:-2].decode("utf-16le"), tick, tid)
@@ -228,8 +250,9 @@ class Recording:
         stream.take(16)  # UTC sync fields are not used to join clocks.
         self.start, self.frequency, width, self.pid, cpus, _ = stream.values("QQIIII")
         check(width == 8 and cpus > 0 and stream.take(1) == b"\6", "unexpected trace header")
+        tag = None
         while stream.remaining() > 1:
-            check(not self.end, "records after final sequence point")
+            check(len(self.points) < self.max_points, "records after final sequence point")
             tag = object_type(stream)
             size = stream.u32()
             padding = -stream.pos % 4
@@ -249,7 +272,7 @@ class Recording:
             else:
                 raise ValueError("unsupported trace block")
             check(not block.remaining() and stream.take(1) == b"\6", "invalid end of block")
-        check(self.end > self.start and stream.take(1) == b"\1", "missing final sequence point")
+        check(tag == b"SPBlock" and self.end > self.start and stream.take(1) == b"\1", "missing final sequence point")
         return self
 
 
@@ -258,7 +281,7 @@ def positive(value, maximum=(1 << 63) - 1):
     return value
 
 
-def verify_controller(control, recorded, has_code, *, versions=False, reuse=False, unload=False):
+def verify_controller(control, recorded, has_code, *, versions=False, reuse=False, unload=False, arithmetic=False):
     fields(control, "schema collector_pid target_pid target_tid process_created thread_created thread_exited process_exited "
            "challenge qpc_frequency launch_qpc session_start_qpc release_qpc marker_limits finished_qpc stopped_qpc "
            "exit_observed_qpc runtime traceevent nettrace_sha256" + (" code_window" if has_code else ""), "managed controller")
@@ -266,7 +289,7 @@ def verify_controller(control, recorded, has_code, *, versions=False, reuse=Fals
     if reuse:
         schema = "kn.managed_controller.v4"
     if unload:
-        schema = "kn.managed_controller.v5"
+        schema = "kn.managed_controller.v6" if arithmetic else "kn.managed_controller.v5"
     check(control["schema"] == schema and
           (recorded.window is not None) == has_code and
           len(recorded.checkpoints) == (recorded.max_checkpoints if has_code else 0) and

@@ -2982,8 +2982,11 @@ and the receipt into a new directory and reopens both for comparison.
 
 The [Python reader](../tools/managed_sample_trace.py) handles a restricted
 [NetTrace format](https://github.com/microsoft/perfview/blob/main/src/TraceEvent/EventPipe/NetTraceFormat_v5.md)
-with a v4 header, x64 stacks, compressed events and one final sequence
-point. Limits include 4 MiB, 32,768 events and 4,096 samples. The reader
+with a v4 header, x64 stacks, compressed events and a final sequence
+point. Limits include 4 MiB and 32,768 events. The v1 through v6
+comparisons accept one sequence point and up to 4,096 samples. The
+[arithmetic comparison](#arithmetic-observations-in-two-processes)
+also handles intermediate sequence points. The reader
 compares counts, marker ticks, method fields and the stack digest.
 It counts gaps per recording thread, separately from the thread sampled.
 A gap, reported loss, overlapping load or unresolved method transition
@@ -3214,6 +3217,51 @@ and a sample in that overlap from each work interval. A witness points
 to the two samples and the intervening unload and reload. These are
 thread samples. The observations cannot establish continuous mapping
 identity, exact sample-time bytes or actual CPU execution.
+
+#### Arithmetic observations in two processes
+
+The [signed arithmetic comparison](TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw)
+runs six calculations in a supervised child. It derives a run GUID
+from the first 16 bytes of SHA-256 over the supervisor challenge and
+the collector challenge, concatenated as 64 and 16 lowercase hexadecimal
+characters. The GUID uses Windows byte order. Each method name includes
+that GUID and the one-based serial. A sibling remains live in the same
+dynamic module throughout the run.
+
+The [child](../tools/ManagedSamples/ArithmeticTarget.cs) uses the
+[private ETW session](../tools/HuntClrWorkload.cs). The collector uses
+one continuous EventPipe session and two short sessions per method.
+Its read address comes from the short session's named CLR load.
+It reads the child before releasing it to calculate and after the child
+reports completion. The child reads its own code immediately around the
+calculation. The collector hashes the closed ETL before committing its
+observations to the continuous NetTrace. The supervisor checks the four
+files, process and thread lifetimes and both decoders before signing.
+
+The signed v7 receipt uses the domain `kn.managed_supervision.v5` followed
+by one zero byte and the encoded body. A `kn.managed_arithmetic_run.v1`
+contains a v6 controller. `KNE6` transfers the main trace, the `KJA1`
+archive of twelve length-prefixed sessions and the controller. The private
+ETL is a separate file capped at 8 MiB. Its digest and the twelve session
+hashes are part of the code window commitment.
+
+The [reader](../tools/managed_sample_arithmetic.py) checks all JIT starts
+before all loads within the same preparation checkpoints. It compares the
+method identity, address, length, flags, retirement writer, read order,
+digests and region fields. Thread offsets use the strict inner calculation
+interval and the matching method range. Contradictory identities prevent
+replay. Missing unloads, losses or observer disagreement suppress offsets.
+The nested ETL report retains its separate CPU coverage and source pins.
+
+Arithmetic mode supports up to 16,384 samples and 32 sequence points per
+NetTrace. The [NetTrace sequence point rules](https://github.com/microsoft/perfview/blob/main/src/TraceEvent/EventPipe/NetTraceFormat_v5.md)
+bound each interval's event times and stack references. The decoder
+resets stack IDs at each boundary and records the interval on each sample.
+It carries forward each writer's sequence bound to avoid counting a
+reported gap again at the next event. Restarts, counter wraps and stale
+stack references are rejected. Both processes rely on the same host and
+runtime. The comparison cannot establish exact sample-time code or
+independent CPU execution.
 
 ### V8 code records in saved profiles
 

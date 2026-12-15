@@ -88,7 +88,8 @@ static partial class Target
         var request = command?.Split(' ');
         bool reuse = !prepare && request is [_, _, "reuse"];
         bool unload = !prepare && request is [_, _, "unload"];
-        if (request is null || (!reuse && !unload && request.Length is not (1 or 2)) ||
+        bool arithmetic = !prepare && request is [_, _, "arithmetic"];
+        if (request is null || (!reuse && !unload && !arithmetic && request.Length is not (1 or 2)) ||
             !long.TryParse(request[0], out long challenge) ||
             challenge <= 0 || !marker.IsEnabled() || (versions && request.Length != 2)) return 1;
         if (request.Length >= 2)
@@ -99,7 +100,8 @@ static partial class Target
         long start = Stopwatch.GetTimestamp();
         marker.Stamp(1, challenge, start);
         long started = Stopwatch.GetTimestamp();
-        long result = reuse || unload ? ExerciseGenerations(marker, challenge, unload) :
+        long result = arithmetic ? ExerciseArithmetic(marker, challenge, request[1]) :
+            reuse || unload ? ExerciseGenerations(marker, challenge, unload) :
             versions ? ExerciseVersions(120) : ComputeSample(prepare ? 250 : 750);
         if (prepare)
         {
@@ -117,7 +119,7 @@ static partial class Target
         long finished = Stopwatch.GetTimestamp();
         GC.KeepAlive(result);
         Console.WriteLine($"{start} {started} {end} {finished}");
-        if (prepare || reuse || unload)
+        if (prepare || reuse || unload || arithmetic)
         {
             string? digest = Command(20);
             if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower)) return 1;

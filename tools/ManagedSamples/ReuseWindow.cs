@@ -38,12 +38,14 @@ static partial class Program
     // The first supplies the only live address. The second spans retirement.
     static (long, long[], long, object, byte[]) TrackGenerations(DiagnosticsClient client, EventPipeProvider provider,
         Process child, SafeWaitHandle thread, (long Process, long Thread, long ThreadExit, long ProcessExit) before,
-        long tid, long challenge, string supervisor, bool unload)
+        long tid, long challenge, string supervisor, bool unload, bool arithmetic)
     {
-        string mode = unload ? "unload" : "reuse";
+        string mode = arithmetic ? "arithmetic" : unload ? "unload" : "reuse";
+        int count = arithmetic ? Target.ArithmeticCount : Target.Generations;
+        var run = arithmetic ? Target.RunId(challenge, supervisor) : Guid.Empty;
         using var bundle = new MemoryStream();
         using var writer = new BinaryWriter(bundle);
-        writer.Write(unload ? "KJU1"u8 : "KJR1"u8);
+        writer.Write(arithmetic ? "KJA1"u8 : unload ? "KJU1"u8 : "KJR1"u8);
         var generations = new List<object>();
 
         void CheckLive()
@@ -74,7 +76,7 @@ static partial class Program
             using var input = new MemoryStream(raw, false);
             using var source = new EventPipeEventSource(input);
             var loader = ObserveLoader(source);
-            var methods = unload ? ObserveExpressions(source) : null;
+            var methods = unload ? ObserveExpressions(source, arithmetic) : null;
             int records = 0;
             JitLoad? body = null;
             source.Dynamic.All += _ => { };
@@ -91,7 +93,11 @@ static partial class Program
                 if (++records > 32768 || e.ProcessID != child.Id) throw new InvalidDataException();
             };
             if (!source.Process() || source.PointerSize != 8) throw new InvalidDataException();
-            if (methods != null && loading) body = ExpressionLoad(methods, challenge, index, tid);
+            if (methods != null && loading)
+            {
+                string name = arithmetic ? $"KnArithmetic_{run:N}_{index + 1}" : Target.ExpressionName(challenge, index);
+                body = ExpressionLoad(methods, name, tid);
+            }
             if (loading != (body != null)) throw new InvalidDataException();
             CheckLive();
             if (methods != null)
@@ -105,8 +111,8 @@ static partial class Program
         CheckLive();
         long release = Stopwatch.GetTimestamp();
         child.StandardInput.WriteLine($"{challenge} {supervisor} {mode}");
-        if (ReadReply(child, 1)[0] != Target.Generations) throw new InvalidDataException();
-        for (int i = 0; i < Target.Generations; i++)
+        if (ReadReply(child, 1)[0] != count) throw new InvalidDataException();
+        for (int i = 0; i < count; i++)
         {
             long[] ready = [];
             var entry = Record(i, true, () =>
@@ -117,7 +123,8 @@ static partial class Program
             });
             phase = mode + "_read";
             var method = entry.body!;
-            if (ready[0] != i || (unload ? ready[1] != ExpectedWarmup(i) :
+            if (ready[0] != i || (arithmetic ? ready[1] != (7L * (i + 1) + 9) * 1_000_000 :
+                unload ? ready[1] != ExpectedWarmup(i) :
                 ready[1] != method.method_id || ready[2] != method.token || method.token != 0x06000001 + i % 2))
                 throw new InvalidDataException();
             object Read() => CodeWindow.Read(child, method.start_address, method.size);
@@ -150,6 +157,16 @@ static partial class Program
         var limits = ReadReply(child, 4);
         long finished = Stopwatch.GetTimestamp();
         CheckLive();
+        if (arithmetic)
+        {
+            phase = "arithmetic_etl";
+            using var source = File.OpenRead(Target.ArithmeticTrace);
+            if (source.Length is < 1 or > (8 << 20)) throw new InvalidDataException();
+            string etlHash = Convert.ToHexStringLower(SHA256.HashData(source));
+            return (release, limits, finished, new { challenge, collector_pid = Environment.ProcessId,
+                target_pid = child.Id, target_tid = tid, process_created = before.Process, thread_created = before.Thread,
+                generations, run_id = run.ToString("N"), arithmetic_etl_sha256 = etlHash }, bundle.ToArray());
+        }
         if (unload)
             return (release, limits, finished, new { challenge, collector_pid = Environment.ProcessId,
                 target_pid = child.Id, target_tid = tid, process_created = before.Process, thread_created = before.Thread,

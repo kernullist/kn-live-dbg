@@ -50,7 +50,7 @@ internal static class HuntClrWorkload
     private static extern uint EnableTraceEx2(ulong handle, ref Guid provider, uint control, byte level,
         ulong anyKeyword, ulong allKeywords, uint timeout, IntPtr parameters);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint ControlTraceW(ulong handle, string name, [In, Out] Properties props, uint control);
+    private static extern uint ControlTraceW(ulong handle, IntPtr name, [In, Out] Properties props, uint control);
     [DllImport("ntdll.dll")]
     private static extern int NtQuerySystemInformation(int info, [Out] byte[] data, int length, out int returned);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -99,6 +99,45 @@ internal static class HuntClrWorkload
         return 0;
     }
 
+    private static int Record(string path, Guid session, bool enable, bool standalone, Func<ulong, Guid, int> run)
+    {
+        var clr = new Guid("e13c0d23-ccbc-4e12-931b-d9cc2eee27e4");
+        ulong handle;
+        Check(StartTraceW(out handle, SessionName(session), new Properties(session, path)));
+        try
+        {
+            if (enable) Check(EnableTraceEx2(handle, ref clr, 1, 5, 0x10, 0, 5000, IntPtr.Zero));
+            return run(handle, clr);
+        }
+        finally
+        {
+            var final = new Properties(session, "");
+            Check(ControlTraceW(handle, IntPtr.Zero, final, 1));
+            if (standalone)
+                Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "stopped {0} {1} {2}",
+                    final.EventsLost, final.LogBuffersLost, final.RealTimeBuffersLost));
+            else if ((final.EventsLost | final.LogBuffersLost | final.RealTimeBuffersLost) != 0)
+                throw new IOException("Private CLR session loss");
+        }
+    }
+
+#if NET10_0_OR_GREATER
+    internal static int RecordTimed(string path, Guid session, bool withCode, bool standalone,
+        TimedArithmetic.Workload run)
+    {
+        if (session == Guid.Empty || path.Length >= 1000 || File.Exists(path)) throw new IOException();
+        string prefix = "KnArithmetic_" + session.ToString("N") + "_";
+        return Record(path, session, true, standalone, (handle, clr) =>
+        {
+            using var windows = new ArithmeticMarkers(session, withCode);
+            using var code = withCode ? new ArithmeticCode(prefix, clr) : null;
+            var markers = ArithmeticMarkers.Provider;
+            Check(EnableTraceEx2(handle, ref markers, 1, 4, 0, 0, 5000, IntPtr.Zero));
+            return run(prefix, windows, code);
+        });
+    }
+#endif
+
     private static int Main(string[] args)
     {
         Guid session;
@@ -111,46 +150,28 @@ internal static class HuntClrWorkload
         string path = Path.GetFullPath(args[0]);
         if (path.Length >= 1000 || File.Exists(path)) return 2;
         string prefix = "KnArithmetic_" + session.ToString("N") + "_";
-        var clr = new Guid("e13c0d23-ccbc-4e12-931b-d9cc2eee27e4");
         try
         {
-            ulong handle;
-            Check(StartTraceW(out handle, SessionName(session), new Properties(session, path)));
-            try
-            {
-                if (args[2] != "no-provider") Check(EnableTraceEx2(handle, ref clr, 1, 5, 0x10, 0, 5000, IntPtr.Zero));
-                if (args[2] == "reuse") return Reuse(prefix, Calculate);
 #if NET10_0_OR_GREATER
-                if (args[2] == "sample-reuse" || args[2] == "sample-reuse-code")
-                {
-                    using (var windows = new ArithmeticMarkers(session, args[2] == "sample-reuse-code"))
-                    using (var code = windows.WithCode ? new ArithmeticCode(prefix, clr) : null)
-                    {
-                        var markers = ArithmeticMarkers.Provider;
-                        Check(EnableTraceEx2(handle, ref markers, 1, 4, 0, 0, 5000, IntPtr.Zero));
-                        return Reuse(prefix, (name, serial) => TimedArithmetic.Calculate(name, serial, windows, code));
-                    }
-                }
+            if (args[2] == "sample-reuse" || args[2] == "sample-reuse-code")
+                return RecordTimed(path, session, args[2] == "sample-reuse-code", true,
+                    (names, windows, code) => Reuse(names, (name, serial) => TimedArithmetic.Calculate(name, serial, windows, code)));
 #endif
+            return Record(path, session, args[2] != "no-provider", true, (handle, clr) =>
+            {
+                if (args[2] == "reuse") return Reuse(prefix, Calculate);
                 Console.WriteLine("ready");
                 long sum = 0;
                 for (int serial = 1; serial <= 257; ++serial)
                 {
-                    string command = Console.ReadLine();
+                    var command = Console.ReadLine();
                     if (command == "stop") return 0;
                     if (command != "next" || serial > 256) return 2;
                     sum += Calculate(prefix + serial.ToString(CultureInfo.InvariantCulture), serial);
                     Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "{0} {1}", serial, sum));
                 }
                 return 2;
-            }
-            finally
-            {
-                var final = new Properties(session, "");
-                Check(ControlTraceW(handle, null, final, 1));
-                Console.WriteLine(String.Format(CultureInfo.InvariantCulture, "stopped {0} {1} {2}",
-                    final.EventsLost, final.LogBuffersLost, final.RealTimeBuffersLost));
-            }
+            });
         }
         catch (Win32Exception error)
         {

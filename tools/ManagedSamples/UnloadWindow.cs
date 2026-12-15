@@ -11,8 +11,10 @@ static partial class Program
 
     // DynamicMethod doesn't expose a public MethodHandle. Use the name
     // observed at JIT start and load, including the per-launch challenge.
-    static List<MethodEvent> ObserveExpressions(EventPipeEventSource source)
+    static List<MethodEvent> ObserveExpressions(EventPipeEventSource source, bool arithmetic)
     {
+        bool Named(string name) => name.StartsWith("KnSample_", StringComparison.Ordinal) ||
+            (arithmetic && name.StartsWith("KnArithmetic_", StringComparison.Ordinal));
         var events = new List<MethodEvent>();
         void Add(TraceEvent e, string name, JitLoad method)
         {
@@ -23,13 +25,13 @@ static partial class Program
 
         source.Clr.MethodJittingStarted += m =>
         {
-            if (!m.MethodName.StartsWith("KnSample_", StringComparison.Ordinal)) return;
+            if (!Named(m.MethodName)) return;
             if (m.MethodNamespace != "dynamicClass" || m.MethodILSize != 0) throw new InvalidDataException();
             Add(m, m.MethodName, new(Tick(m), m.ThreadID, m.MethodID, m.ModuleID, m.MethodToken, 0, 0, 0, m.ClrInstanceID));
         };
         void Observe(MethodLoadUnloadVerboseTraceData m)
         {
-            if (!m.MethodName.StartsWith("KnSample_", StringComparison.Ordinal)) return;
+            if (!Named(m.MethodName)) return;
             if (m.MethodNamespace != "dynamicClass" ||
                 (BinaryPrimitives.ReadUInt32LittleEndian(m.EventData().AsSpan(32)) & 9) != 9)
                 throw new InvalidDataException();
@@ -40,10 +42,10 @@ static partial class Program
         return events;
     }
 
-    static JitLoad ExpressionLoad(List<MethodEvent> events, long challenge, int index, long tid)
+    static JitLoad ExpressionLoad(List<MethodEvent> events, string name, long tid)
     {
         if (events is not [{ event_id: 145 } start, { event_id: 143 } load] ||
-            start.name != Target.ExpressionName(challenge, index) || load.name != start.name ||
+            start.name != name || load.name != start.name ||
             start.method.tid != tid || load.method.tid != tid || start.method.tick >= load.method.tick ||
             start.method.method_id != load.method.method_id || start.method.module_id != load.method.module_id ||
             start.method.instance != load.method.instance) throw new InvalidDataException();

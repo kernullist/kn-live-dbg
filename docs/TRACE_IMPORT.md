@@ -2861,6 +2861,60 @@ offsets. A signature failure or contradictory event identity returns
 [matching rules](ARCHITECTURE.md#dynamic-method-lifetimes) and
 [recorded checks](VALIDATION.md#individual-dynamic-method-unloads).
 
+### Cross-check arithmetic thread samples with ETW
+
+Use `--track-arithmetic` for two observations of the same six JIT bodies.
+The Python supervisor verifies the collector and follows its child through
+exit. The child records its own [code markers](#compare-code-at-a-reused-arithmetic-address)
+in a private ETL. The collector gets the method ranges independently
+from EventPipe and reads the child while it waits at each checkpoint.
+The profiler samples managed threads. This command starts no kernel session.
+
+Follow the [signed launch setup](#verify-a-signed-managed-collector-launch)
+for the managed collector, key and private directory. Set `$native` to the
+approved x64 KnLiveDbg CLI and `$nativePin` to its SHA-256. Use a fresh
+challenge and retain the original policy, reader pin and output pins
+separately. Run at the repository root.
+
+```powershell
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$policy = @('--collector-sha256', $approved, '--supervisor-key-sha256', $keyPin, '--challenge', $challenge)
+$reader = @('--exe', $native, '--exe-sha256', $nativePin)
+$out = Join-Path $private ([guid]::NewGuid().ToString('N'))
+$line = & $supervisorPython -B tools/managed-samples.py capture --track-arithmetic --collector $exe `
+    --output $out --signing-key $keyFile @policy @reader
+$exit = $LASTEXITCODE
+$run = $line | ConvertFrom-Json
+if ($run.supervisor_signature_verified -ne $true -or $exit -notin 0,1) { throw 'No verified receipt' }
+$again = & $supervisorPython -B tools/managed-samples.py replay @policy @reader `
+    --trace "$out\capture.nettrace" --sha256 $run.nettrace_sha256 `
+    --receipt "$out\controller.knmanaged" --receipt-sha256 $run.managed_receipt_sha256 `
+    --arithmetic "$out\arithmetic.knmanaged" --arithmetic-sha256 $run.arithmetic_archive_sha256 `
+    --etl "$out\arithmetic.etl" --etl-sha256 $run.arithmetic_etl.etl_sha256
+if ($LASTEXITCODE -ne $exit -or $line -cne $again) { throw 'Arithmetic replay disagrees' }
+$run | Select-Object status, matching_observer_reads, sample_count, unload_issues
+$run.thread_reuse_pairs
+```
+
+Keep all four files and the output private. The signed receipt includes
+the collector's observations of native code bytes. The ETL contains the
+child's digests. `matching_observer_reads` counts agreements on both the
+digest and the region fields, with twelve possible agreements.
+
+A match requires an [adjacent reuse witness](#check-individual-dynamic-method-unloads)
+inside the timed calculation windows. Inspect `thread_reuse_pairs` for
+coverage of each repeated start. The two EventPipe ordinals refer to the
+last in-range thread sample in one calculation and the first in the next
+at that address. A witness can exist even if other pairs lack samples.
+The ETL has no kernel CPU samples. Its nested `arithmetic_etl.status`
+therefore remains `partial` even when the thread comparison matches.
+
+Missing observations, divergent reads or loss withhold offsets for the
+run. A contradiction in the recorded identities or a signature failure
+returns `unavailable`. Both partial and unavailable reports exit 1.
+See the [cross-check rules](ARCHITECTURE.md#arithmetic-observations-in-two-processes)
+and [measured results](VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe).
+
 ## Saved V8 CPU profiles
 
 The trace query reads the Windows V8 profiler log emitted by Node.js

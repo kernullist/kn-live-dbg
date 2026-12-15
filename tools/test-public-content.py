@@ -2597,7 +2597,8 @@ class PublicContentTests(unittest.TestCase):
                      b"KNE1\x80\0\0\0Nettrace", b"KNE2\x80\0\0\0Nettrace", b"KMS1" + bytes(40),
                      b"KNE3\x80\0\0\0Nettrace", b"KJV1", b"KJV1\x80\0\0\0Nettrace",
                      b"KNE4\x80\0\0\0Nettrace", b"KJR1", b"KJR1\x80\0\0\0Nettrace",
-                     b"KNE5\x80\0\0\0Nettrace", b"KJU1", b"KJU1\x80\0\0\0Nettrace"):
+                     b"KNE5\x80\0\0\0Nettrace", b"KJU1", b"KJU1\x80\0\0\0Nettrace",
+                     b"KNE6\x80\0\0\0Nettrace", b"KJA1", b"KJA1\x80\0\0\0Nettrace"):
             self.assertIn("private-evidence-bundle", {r["rule"] for r in AUDIT.inspect("renamed.bin", blob)})
         for row in (dict(schema="kn.managed_controller.v1"), dict(schema="kn.managed_sample_run.v1"),
                     dict(schema="kn.managed_controller.v2"), dict(schema="kn.managed_sample_run.v2"),
@@ -2608,6 +2609,14 @@ class PublicContentTests(unittest.TestCase):
                     dict(schema="kn.managed_sample_run.v5"), dict(schema="kn.managed_sample_replay.v5"),
                     dict(schema="kn.managed_controller.v5"), dict(schema="kn.managed_unload_run.v1"),
                     dict(schema="kn.managed_sample_run.v6"), dict(schema="kn.managed_sample_replay.v6"),
+                    dict(schema="kn.managed_controller.v6"), dict(schema="kn.managed_arithmetic_run.v1"),
+                    dict(schema="kn.managed_sample_run.v7"), dict(schema="kn.managed_sample_replay.v7"),
+                    dict(arithmetic_etl_sha256="a"*64), dict(arithmetic_archive_sha256="b"*64),
+                    dict(arithmetic_etl={}), dict(matching_observer_reads=12), dict(arithmetic_jit_record=3),
+                    dict(arithmetic_load_record=4), dict(arithmetic_unload_record=7), dict(child_code_record=5),
+                    dict(child_hash_agrees=True), dict(child_region_agrees=False), dict(thread_reuse_pairs=[]),
+                    dict(first_eventpipe_ordinal=None), dict(second_eventpipe_ordinal=8), dict(arithmetic_thread_samples=0),
+                    dict(sequence_point_ticks=[4]), dict(stack_interval=1), dict(sampled_digest_change=True),
                     dict(unload_archive_sha256="e" * 64), dict(unload_witness={}), dict(unload_issues=[]),
                     dict(reuse_archive_sha256="c" * 64), dict(method_generations=[]), dict(reuse_witness={}),
                     dict(bodies_sha256="d" * 64), dict(method_generation=1),

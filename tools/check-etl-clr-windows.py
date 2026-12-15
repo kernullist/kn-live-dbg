@@ -106,7 +106,7 @@ class Readers:
         return page, pin
 
 
-def inspect(args):
+def read_windows(args):
     events = Events(args.run_id.lower())
     files = WindowsFiles()
     with ExitStack() as stack:
@@ -119,12 +119,16 @@ def inspect(args):
         check(file_hash(reader.trace) == reader.source and file_hash(reader.program) == reader.binary,
               "input changed during comparison")
         schema = CODE_SCHEMA if "window_code_observations" in result else SCHEMA
-        return dict(schema=schema, status="partial" if result["gaps"] else "matched", etl_sha256=reader.source,
+        return events, dict(schema=schema, status="partial" if result["gaps"] else "matched", etl_sha256=reader.source,
                     run_id=events.run.hex, reader_sha256=reader.binary, tracerpt_sha256=file_hash(reader.decoder),
                     profile_page_sha256=sha(raw), source_status=source["status"], records_seen=events.records,
                     source_clock=source["clock"], events_lost=source["log_header"]["events_lost"],
                     buffers_lost=source["log_header"]["buffers_lost"], loss_marker_records=source["loss_marker_records"],
                     producer_authenticated=False, **result)
+
+
+def inspect(args):
+    return read_windows(args)[1]
 
 
 def main():

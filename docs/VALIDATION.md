@@ -5577,6 +5577,72 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## Signed arithmetic observations in ETW and EventPipe
+
+On 2026-12-16 KST the [supervised arithmetic test](../tools/test-managed-arithmetic.py)
+ran twice on Windows x64 with SDK 10.0.405, Python 3.12.10 and
+cryptography 50.0.2. The managed collector SHA-256 began with
+`4425b9eb6b81`. The native ETL reader was the x64 Release CLI from
+`9d1d90d`. Follow the [signed example](TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw)
+for the interpreter and two programs. The test creates a temporary key.
+
+```powershell
+& $supervisorPython -B tools/test-managed-arithmetic.py --collector $exe --exe $native
+```
+
+| Run | Main sequence points | EventPipe thread samples | In the named method during calculation | Reused starts with a different digest and samples on both sides |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2 | 1,701 | 47 | 4 of 4 |
+| 2 | 1 | 1,972 | 81 | 4 of 4 |
+| 3 | 1 | 1,652 | 71 | 4 of 4 |
+| 4 | 2 | 1,736 | 63 | 4 of 4 |
+| 5 | 1 | 2,583 | 116 | 4 of 4 |
+| 6 | 1 | 1,790 | 44 | 4 of 4 |
+| Total | 8 | 11,434 | 422 | 24 of 24 |
+
+All six receipts verified and replayed byte for byte after moving the
+files. The test checked the signed hashes of all twelve auxiliary
+recordings per run. It decoded stack slots by interval and compared
+the private ETL fields at fixed offsets against the observer's read
+bytes, region fields, QPC limits and method declarations. All 72 pairs
+of reads agreed. Neither a separate public ETL nor a CPU profile was
+used to fill the missing kernel samples. The nested CPU comparison was
+partial in all six reports.
+
+An early capture exceeded 4,096 samples. Two of six further attempts
+failed when the reader treated an intermediate sequence point as the
+end. The new mode accepts up to 16,384 samples and 32 points. Controlled
+cases covered stale stack references, timestamps crossing a boundary,
+counter regression and a two-record gap followed by a contiguous event.
+The latter counted exactly two missing events.
+
+With fresh signatures and an updated NetTrace commitment, a different
+run's ETL and overlapping observer times failed comparison. Changing
+both child digests or both region sizes consistently still disagreed
+with the collector. The result withheld every offset, as it did for a
+lost event or a missing child read. Tests rejected the old signature
+domain, foreign archives and changed pins. Conflicting archive options
+initially returned a v6 error when arithmetic mode was present. They
+now return a v7 input error.
+
+In separate failure tests the supervisor stopped replying or a file
+already occupied the ETL name. Both attempts exited with error, left
+existing data intact and signaled the original child process handle.
+A fresh attempt in the same directory succeeded. The guide's private
+example also replayed exactly.
+
+The older reader at `c7e1fae` and the new reader produced identical
+output and exit codes for 77 saved v1–v6 inputs, including partial and
+unavailable cases. The previous unload test, the standalone ETW window
+test, five .NET Framework controls and 148 publication tests passed.
+The Framework compiler initially rejected a nullable directive in shared
+source. The shared call now uses an explicit null pointer for the
+optional session name and the .NET 10 code owns the nullable delegate.
+
+Both observers share one trusted host. A managed thread sample has no
+independent CPU attribution. The test cannot prove continuous mapping,
+unchanged bytes between reads or the instruction executed at a sample.
+
 ## Individual dynamic method unloads
 
 On 2026-12-16 KST the [signed example](TRACE_IMPORT.md#check-individual-dynamic-method-unloads)
