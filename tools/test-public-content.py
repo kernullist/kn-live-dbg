@@ -2117,7 +2117,8 @@ class PublicContentTests(unittest.TestCase):
                     b'\0journal page{"schema":"kn.owned_module_plan.v5",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v6",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v7",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v8",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v8",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v9",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
@@ -2127,7 +2128,8 @@ class PublicContentTests(unittest.TestCase):
                      "benchmark.v4", "truth.v4", "evaluation.v4", "campaign_evaluation.v4", "plan.v5",
                      "benchmark.v5", "truth.v5", "evaluation.v5", "campaign_evaluation.v5", "plan.v6",
                      "benchmark.v6", "truth.v6", "evaluation.v6", "campaign_evaluation.v6", "plan.v7",
-                     "benchmark.v7", "truth.v7", "evaluation.v7", "campaign_evaluation.v7", "plan.v8"):
+                     "benchmark.v7", "truth.v7", "evaluation.v7", "campaign_evaluation.v7", "plan.v8",
+                     "benchmark.v8", "truth.v8", "evaluation.v8", "campaign_evaluation.v8", "plan.v9"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2648,7 +2650,9 @@ class PublicContentTests(unittest.TestCase):
                     dict(image_schedule=[]), dict(image_campaign={}), dict(sweep_fixture_sha256="test"),
                     dict(sweep_file_id="example"), dict(sweep_slices=[]), dict(sweep_passes=1),
                     dict(image_begin_event=1), dict(observed_stop_qpc=22), dict(slice_completions=2),
-                    dict(stop_crossing_ms=1),
+                    dict(stop_crossing_ms=1), dict(burst_schedule=[]), dict(burst_campaign={}),
+                    dict(burst_rounds=16), dict(burst_overlap={}), dict(burst_verified=False),
+                    dict(drain_crossing_ms={}), dict(resident_peak_ms=1),
                     dict(kind="image_begin", begin_qpc=5, end_qpc=9, start=2, end=3),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),

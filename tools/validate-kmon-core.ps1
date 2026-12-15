@@ -101,6 +101,11 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "image workload validation failed: $LASTEXITCODE"
 }
+& python (Join-Path $PSScriptRoot 'test-owned-module-burst.py') --core-exe $exe
+if ($LASTEXITCODE -ne 0)
+{
+    throw "burst workload validation failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-discovery-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

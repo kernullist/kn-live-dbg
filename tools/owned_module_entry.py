@@ -11,12 +11,12 @@ def tiers(keys):
 
 class Entry(Sustained):
     def __init__(self, events, name, schedule):
-        self.width = schedule["entry_rounds"]
+        self.width = schedule.get("entry_rounds", schedule.get("burst_rounds"))
         self.order = schedule["entry_order"]
         self.size = schedule["burst"] if name == "changing" else 0
         self.markers = []
         self.censuses = []
-        super().__init__(events, name, schedule, prepared=self.size)
+        super().__init__(events, name, schedule, prepared=self.size if "prepared" in self.order else 0)
 
     def schedule_events(self, name, schedule):
         expected = ["pace", "inventory"] * (self.warmup-1)
@@ -133,7 +133,7 @@ class Entry(Sustained):
                 entry_timings=entry_stats(waits), initial_crossings=initial,
                 crossing_ms=distribution(r["crossing_ms"] for r in initial if r["crossing_ms"] is not None))
             left = recovered[:2]
-        final = 1 + sum(1+len(picked) for _, picked, _ in self.censuses)
+        final = self.steps[-1]["admission_reply"] + len(self.censuses[-1][1])
         last = self.phase(left[0], cutoff, self.width)
         last["initial"] = self.cohort(original, True, bounds=(left[0], cutoff, left[1], final))
         result["recovery"] = last
@@ -174,13 +174,13 @@ def entry_gap(row, base, pressure):
                 crossing_ms=first[1]-prev[1] if prev and first else None)
 
 
-def compare_entries(workload):
+def compare_entries(workload, first="serial", second="prepared"):
     entries = workload["phase_measurements"]["entries"]
-    a, b = entries["serial"], entries["prepared"]
-    serial = {r["truth_event"]: r for r in a["initial_crossings"]}
+    a, b = entries[first], entries[second]
+    prior_rows = {r["truth_event"]: r for r in a["initial_crossings"]}
     paired = []
     for y in b["initial_crossings"]:
-        x = serial[y["truth_event"]]
+        x = prior_rows[y["truth_event"]]
         pressure = x["pressure"]["longest_unobserved_ms"] - y["pressure"]["longest_unobserved_ms"]
         prior = x["baseline"]["longest_unobserved_ms"] - y["baseline"]["longest_unobserved_ms"]
         paired.append(dict(truth_event=y["truth_event"], pressure_peak_ms=pressure, baseline_peak_ms=prior,

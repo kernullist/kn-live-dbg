@@ -1513,6 +1513,75 @@ if ($result.attempts[0].workloads) {
 See the [clock and coverage checks](ARCHITECTURE.md#concurrent-image-sweeps-on-an-owned-cohort)
 and [measurements](VALIDATION.md#module-coverage-during-image-sweeps-on-2026-12-16).
 
+## Measure arrivals during image sweeps
+
+Use `--burst-rounds` to test whether an existing cohort loses coverage
+while new processes arrive during [image work](#measure-module-coverage-during-image-sweeps).
+The input is a local synthetic file. Every observed process belongs to the
+test. Use the x64 Release core from [the Windows checks](../tools/validate-kmon-core.ps1).
+Run slots sequentially. Keep the private directory and both SHA-256 pins.
+
+Choose 8, 16, 24 or 32 slots. Each eight-slot block crosses 12 and 24
+arrivals with 4 and 32 MiB images. Each combination runs twice. Both the
+order of the two jobs and which wave uses image work change on the
+second visit. The next block switches the job order for each slot.
+Use 16, 32, 48 or 64 censuses per phase and 25 to 125 ms minimum spacing
+(default 100 ms). The example registers a 1,000 ms observation limit.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-burst-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --burst-rounds 32 --cadence-ms 50 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.burst_campaign.conditions | Format-Table image_mib,burst,planned,verified
+$result.burst_campaign.comparisons | Format-Table slot,withheld
+if ($result.attempts[0].workloads) {
+    $phases = $result.attempts[0].workloads[1].phase_measurements
+    $phases.image_work.burst_overlap
+    $phases.entries.with_image.entry_timings
+    $phases.entries.without_image.entry_timings
+    $phases.entries.with_image.resident.initial.longest_unobserved_ms
+}
+```
+
+Each job keeps its own 12 originals. Both jobs run one wave with image
+comparisons and one without, separated by recovery. Only the changing
+job starts and admits new children at each wave. Check these fields in
+the registered campaign report.
+
+- Start with `counts`, each terminal receipt and
+  `burst_campaign.comparisons[].withheld`. Missing evidence, ambiguous
+  slot order, workload failure and insufficient overlap prevent a
+  comparison. A passed acquisition can still exceed the gap limit.
+- `image_work.burst_overlap` gives counts and elapsed counter ticks
+  separately for launches, assignments, original and incoming module
+  calls and first successful visits to newcomers. First successes are
+  a subset of incoming visits. See the [overlap criteria](ARCHITECTURE.md#arrivals-during-image-comparisons).
+- Within each job compare `entries.with_image` to
+  `entries.without_image`. Pressure starts before the first launch.
+  The resident interval starts at the census admitting the whole group.
+  Read `entry_timings` to separate the two waits on either side of
+  admission. Inspect `added_tiers` before interpreting differences.
+- `initial_crossings` keeps the original generation through baseline,
+  pressure, residence and recovery. Check `drain_crossing_ms` for gaps
+  spanning removal. The campaign subtracts the wave without image work
+  from the wave with it for each original. The two jobs have different
+  children. The newcomer groups also have different generations.
+
+See the [Windows measurements](VALIDATION.md#module-arrivals-during-image-sweeps-on-2026-12-16)
+for the observed limits, including time spent launching the group.
+
 ## Measure paired collector costs
 
 Add `--paired-costs` when creating a campaign to require the measurement for

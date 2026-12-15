@@ -289,7 +289,10 @@ def evaluate_owned(path, pin, *, intervals=False, bounds=None):
     schema = "kn.owned_module_evaluation.v2" if intervals else "kn.owned_module_evaluation.v1"
     condition = study_condition(manifest)
     settings = {}
-    if "image_schedule" in manifest:
+    if "burst_schedule" in manifest:
+        schema = "kn.owned_module_evaluation.v8"
+        settings.update(burst_schedule=condition, sweep_fixture_sha256=manifest["sweep_fixture_sha256"])
+    elif "image_schedule" in manifest:
         schema = "kn.owned_module_evaluation.v7"
         settings.update(image_schedule=condition, sweep_fixture_sha256=manifest["sweep_fixture_sha256"])
     elif "entry_schedule" in manifest:
@@ -327,7 +330,8 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
     recovery = "recovery_schedule" in plan
     entry = "entry_schedule" in plan
     image = "image_schedule" in plan
-    steady = image or entry or recovery or "steady_schedule" in plan
+    burst = "burst_schedule" in plan
+    steady = burst or image or entry or recovery or "steady_schedule" in plan
     intervals = intervals or "max_gap_ms" in plan
     states, evidence = Counter(), Counter()
     admitted = assigned = reported = verified = passed = accounted = 0
@@ -362,7 +366,8 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
                     "replayed acquisition differs from registered inputs or ticket")
             require(("paired_costs" in run["scopes"][0]) == plan.get("paired_costs", False),
                     "paired measurement differs from the registered design")
-            condition = run.get("image_schedule", run.get("entry_schedule", run.get("recovery_schedule", run.get("steady_schedule"))))
+            condition = next((run[key] for key in ("burst_schedule", "image_schedule", "entry_schedule",
+                                                    "recovery_schedule", "steady_schedule") if key in run), None)
             if "startup" in run:
                 condition = dict(startup=run["startup"], cadence_ms=run["cadence_ms"])
             require(condition == result.get("condition"), "startup measurement differs from the registered design")
@@ -407,6 +412,9 @@ def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
     if study:
         from owned_module_study import campaign_study
         report.update(schema="kn.owned_module_campaign_evaluation.v3", startup_study=campaign_study(rows, plan["max_gap_ms"]))
+    elif burst:
+        from owned_module_burst import burst_campaign
+        report.update(schema="kn.owned_module_campaign_evaluation.v8", burst_campaign=burst_campaign(plan, rows))
     elif image:
         from owned_module_image import image_campaign
         report.update(schema="kn.owned_module_campaign_evaluation.v7", image_campaign=image_campaign(plan, rows))

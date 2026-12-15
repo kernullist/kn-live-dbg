@@ -80,34 +80,18 @@ def sweep_report(active, mib, hz, opening, closing, requests):
                 overlap_verified=progress > 0 and any(v["overlapping_ticks"] for v in calls.values()))
 
 
-class ImageStudy(Sustained):
-    def __init__(self, events, name, manifest, collector, ready):
-        settings = manifest["image_schedule"]
+class ImageRequests:
+    """One collector clock covers marker replies and all ordinary module requests."""
+
+    def bind_image(self, manifest, collector, ready):
         fields(ready, "kind sweep_fixture_sha256 sweep_file_id", "image readiness")
         file_id = manifest["sweep_file_id"]
         volume = int.from_bytes(bytes.fromhex(file_id[:16]), "little")
         check(ready["sweep_file_id"] == f"{volume}:{file_id[16:]}" and
               ready["sweep_fixture_sha256"] == manifest["sweep_fixture_sha256"], "different leased fixture")
-        self.active = name == "changing"
         self.collector, self.hz = collector, decimal(manifest["qpc_hz"])
-        self.mib, self.width = settings["image_mib"], settings["image_rounds"]
-        self.early = settings["position"] == "early"
-        self.start = settings["warmup_rounds"] + (0 if self.early else self.width)
-        self.marks = {}
         self.first_qpc = self.last_qpc = 0
         self.requests = []
-        self.choices = []
-        super().__init__(events, name, settings)
-
-    def schedule_events(self, name, schedule):
-        result = ["pace", "inventory"] * (self.warmup-1)
-        period = ["pace", "inventory"] * self.width
-        pressure = ["image_begin", *period, "image_end"]
-        return result + ["steady"] + (pressure+period if self.early else period+pressure) + ["cooldown"] + period
-
-    def selection(self, population, members, picked, loan, admission, number):
-        super().selection(population, members, picked, loan, admission, number)
-        self.choices.append((set(picked), loan))
 
     def request(self, event, replies, previous, index):
         fields(event, "kind start end begin_qpc end_qpc", "image controller request")
@@ -124,6 +108,29 @@ class ImageStudy(Sustained):
         self.last_qpc = b
         self.requests.append((event["kind"], (x, y)))
         return payload, replies.index, previous
+
+
+class ImageStudy(ImageRequests, Sustained):
+    def __init__(self, events, name, manifest, collector, ready):
+        settings = manifest["image_schedule"]
+        self.bind_image(manifest, collector, ready)
+        self.active = name == "changing"
+        self.mib, self.width = settings["image_mib"], settings["image_rounds"]
+        self.early = settings["position"] == "early"
+        self.start = settings["warmup_rounds"] + (0 if self.early else self.width)
+        self.marks = {}
+        self.choices = []
+        super().__init__(events, name, settings)
+
+    def schedule_events(self, name, schedule):
+        result = ["pace", "inventory"] * (self.warmup-1)
+        period = ["pace", "inventory"] * self.width
+        pressure = ["image_begin", *period, "image_end"]
+        return result + ["steady"] + (pressure+period if self.early else period+pressure) + ["cooldown"] + period
+
+    def selection(self, population, members, picked, loan, admission, number):
+        super().selection(population, members, picked, loan, admission, number)
+        self.choices.append((set(picked), loan))
 
     def marker(self, event, replies, previous, index, rounds):
         kind = event["kind"]

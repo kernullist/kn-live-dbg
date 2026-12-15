@@ -10,7 +10,7 @@ import uuid
 
 from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
 from owned_module_benchmark import entry_schedule, recovery_schedule, steady_schedule, validate_entry, validate_recovery, validate_steady
-from owned_module_benchmark import image_schedule, validate_image
+from owned_module_benchmark import burst_schedule, image_schedule, validate_burst, validate_image
 
 
 DATABASE = "attempts.kncampaign"
@@ -81,7 +81,25 @@ def image_block(count, rounds, cadence):
     return result
 
 
+def burst_block(count, rounds, cadence):
+    check(1 <= uint(count, MAX_SLOTS) and count % 8 == 0, "burst study requires complete eight-slot blocks")
+    # Cross both sizes with both populations. Reverse pressure and job
+    # order on the second visit to each cell, then swap the job pairing.
+    cells = [(12, 4), (24, 32), (12, 32), (24, 4)]
+    result = []
+    for i in range(count):
+        reverse = i % 8 >= 4
+        index = 3-i%4 if reverse else i%4
+        burst, mib = cells[index]
+        mode = "with_image" if (index % 2 == 0) ^ reverse else "without_image"
+        first = "changing" if (index >= 2) ^ reverse ^ (i % 16 >= 8) else "fixed"
+        result.append(burst_schedule(rounds, cadence, burst, mib, mode, first))
+    return result
+
+
 def condition(plan, slot):
+    if "burst_schedule" in plan:
+        return plan["burst_schedule"][slot-1]
     if "image_schedule" in plan:
         return plan["image_schedule"][slot-1]
     if "entry_schedule" in plan:
@@ -99,6 +117,7 @@ def validate_plan(plan, pin):
     recovery = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v6"
     entry = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v7"
     image = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v8"
+    burst = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v9"
     extra = " paired_costs max_gap_ms" if budget or study else " paired_costs" if paired else ""
     if study:
         extra += " startup_schedule"
@@ -110,9 +129,11 @@ def validate_plan(plan, pin):
         extra = " entry_schedule max_gap_ms"
     if image:
         extra = " image_schedule max_gap_ms"
+    if burst:
+        extra = " burst_schedule max_gap_ms"
     fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if steady or recovery or entry or image:
+    if steady or recovery or entry or image or burst:
         if steady:
             validate_steady(plan["steady_schedule"])
         check(plan["max_gap_ms"] is None or uint(plan["max_gap_ms"]) > 0, "invalid steady observation limit")
@@ -125,11 +146,13 @@ def validate_plan(plan, pin):
         check(plan["schema"] == "kn.owned_module_plan.v1", "unknown campaign design")
     tickets = plan["tickets"]
     check(type(tickets) is list and 1 <= len(tickets) <= MAX_SLOTS, "invalid planned denominator")
-    if image:
-        settings = plan["image_schedule"]
+    if image or burst:
+        settings = plan["burst_schedule" if burst else "image_schedule"]
         check(type(settings) is list and len(settings) == len(tickets), "incomplete image assignment")
-        validate_image(settings[0])
-        expected = image_block(len(tickets), settings[0]["image_rounds"], settings[0]["cadence_ms"])
+        validate, block, width = ((validate_burst, burst_block, "burst_rounds") if burst else
+                                  (validate_image, image_block, "image_rounds"))
+        validate(settings[0])
+        expected = block(len(tickets), settings[0][width], settings[0]["cadence_ms"])
         check(content_pin(settings) == content_pin(expected), "image conditions differ from registered design")
     if recovery or entry:
         settings = plan["entry_schedule" if entry else "recovery_schedule"]
@@ -182,10 +205,14 @@ def database(directory, mode):
 
 
 def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None, startup_study=False,
-           steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None, image_rounds=None):
-    timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds, image_rounds))
+           steady_rounds=None, cadence_ms=None, recovery_rounds=None, entry_rounds=None, image_rounds=None, burst_rounds=None):
+    timed = sum(value is not None for value in (steady_rounds, recovery_rounds, entry_rounds, image_rounds, burst_rounds))
     check(timed or cadence_ms is None, "cadence requires a timed workload")
     check(timed <= 1, "register one timed workload")
+    burst = None
+    if burst_rounds is not None:
+        check(not paired_costs and not startup_study, "use burst rounds as a separate campaign")
+        burst = burst_block(count, burst_rounds, 100 if cadence_ms is None else cadence_ms)
     image = None
     if image_rounds is not None:
         check(not paired_costs and not startup_study, "use image rounds as a separate campaign")
@@ -204,6 +231,8 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
         steady = steady_schedule(steady_rounds, 100 if cadence_ms is None else cadence_ms)
     if timeout is None:
         timeout = 180000
+        if burst:
+            timeout += 2 * (validate_burst(burst[0])-1) * burst[0]["cadence_ms"]
         if image:
             timeout += 2 * (validate_image(image[0])-1) * image[0]["cadence_ms"]
         if entry:
@@ -221,7 +250,9 @@ def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=Non
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
-    if image:
+    if burst:
+        plan.update(schema="kn.owned_module_plan.v9", burst_schedule=burst, max_gap_ms=max_gap_ms)
+    elif image:
         plan.update(schema="kn.owned_module_plan.v8", image_schedule=image, max_gap_ms=max_gap_ms)
     elif entry:
         plan.update(schema="kn.owned_module_plan.v7", entry_schedule=entry, max_gap_ms=max_gap_ms)
@@ -452,7 +483,8 @@ def main():
     init.add_argument("--recovery-rounds", type=int, help="register 32..208 censuses per phase in four-slot blocks")
     init.add_argument("--entry-rounds", type=int, help="compare serial and prepared arrivals over 16..112 censuses per phase")
     init.add_argument("--image-rounds", type=int, help="compare 4/32 MiB sweeps over 16..64 censuses per phase")
-    init.add_argument("--cadence-ms", type=int, help="minimum spacing (25..125 for images, 25..1000 otherwise, default 100)")
+    init.add_argument("--burst-rounds", type=int, help="cross 12/24 arrivals with 4/32 MiB sweeps in eight-slot blocks, 16..64 censuses per phase")
+    init.add_argument("--cadence-ms", type=int, help="minimum spacing (25..125 for images and bursts, 25..1000 otherwise, default 100)")
     init.add_argument("--timeout-ms", type=int, help="worker deadline (default 180000 plus registered steady pacing)")
     init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
@@ -463,18 +495,19 @@ def main():
     try:
         if args.op == "create":
             if (args.max_gap_ms is not None or args.startup_study or args.steady_rounds is not None or
-                    args.recovery_rounds is not None or args.entry_rounds is not None or args.image_rounds is not None):
+                    args.recovery_rounds is not None or args.entry_rounds is not None or
+                    args.image_rounds is not None or args.burst_rounds is not None):
                 flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
                 allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms",
                            "--max-gap-ms", "--startup-study", "--steady-rounds", "--cadence-ms", "--recovery-rounds",
-                           "--entry-rounds", "--image-rounds"}
+                           "--entry-rounds", "--image-rounds", "--burst-rounds"}
                 check(len(flags) == len(set(flags)) and set(flags) <= allowed,
                       "use each full plan option once")
             result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
                                              args.paired_costs, max_gap_ms=args.max_gap_ms, startup_study=args.startup_study,
                                              steady_rounds=args.steady_rounds, cadence_ms=args.cadence_ms,
                                              recovery_rounds=args.recovery_rounds, entry_rounds=args.entry_rounds,
-                                             image_rounds=args.image_rounds)}
+                                             image_rounds=args.image_rounds, burst_rounds=args.burst_rounds)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

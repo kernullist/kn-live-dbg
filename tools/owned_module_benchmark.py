@@ -22,6 +22,7 @@ STEADY_SCHEMA = "kn.owned_module_benchmark.v4"
 RECOVERY_SCHEMA = "kn.owned_module_benchmark.v5"
 ENTRY_SCHEMA = "kn.owned_module_benchmark.v6"
 IMAGE_SCHEMA = "kn.owned_module_benchmark.v7"
+BURST_SCHEMA = "kn.owned_module_benchmark.v8"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -279,7 +280,32 @@ def validate_entry(schedule):
     return expected["warmup_rounds"] + expected["steady_rounds"]
 
 
+def burst_schedule(rounds, cadence, burst, mib, first_entry, first_workload):
+    check(16 <= uint(rounds, 64) and rounds % 16 == 0, "burst phases require 16..64 censuses in multiples of 16")
+    check(25 <= uint(cadence, 125) and uint(burst) in (12, 24) and uint(mib) in (4, 32) and
+          first_entry in ("with_image", "without_image") and first_workload in WORLDS, "invalid burst condition")
+    order = ["with_image", "without_image"]
+    if first_entry != order[0]:
+        order.reverse()
+    return dict(startup="batch", cadence_ms=cadence, warmup_rounds=16, steady_rounds=5*rounds,
+                burst_rounds=rounds, burst=burst, image_mib=mib, entry_order=order, first_workload=first_workload)
+
+
+def validate_burst(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds burst_rounds burst image_mib entry_order first_workload",
+           "burst schedule")
+    order = schedule["entry_order"]
+    check(type(order) is list and len(order) == 2, "missing burst order")
+    expected = burst_schedule(schedule["burst_rounds"], schedule["cadence_ms"], schedule["burst"],
+                              schedule["image_mib"], order[0], schedule["first_workload"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized burst schedule")
+    return expected["warmup_rounds"] + expected["steady_rounds"]
+
+
 def study_condition(manifest):
+    if manifest["schema"] == BURST_SCHEMA:
+        return manifest["burst_schedule"]
     if manifest["schema"] == IMAGE_SCHEMA:
         return manifest["image_schedule"]
     if manifest["schema"] == ENTRY_SCHEMA:
@@ -323,12 +349,14 @@ def read_bundle(path, expected, decode):
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
     entry = type(manifest) is dict and manifest.get("schema") == ENTRY_SCHEMA
-    image = type(manifest) is dict and manifest.get("schema") == IMAGE_SCHEMA
+    burst = type(manifest) is dict and manifest.get("schema") == BURST_SCHEMA
+    image = burst or (type(manifest) is dict and manifest.get("schema") == IMAGE_SCHEMA)
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
            (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else "") +
            (" entry_schedule" if entry else "") +
-           (" image_schedule qpc_hz sweep_fixture_sha256 sweep_file_id" if image else ""), "manifest")
+           (" burst_schedule" if burst else " image_schedule" if image else "") +
+           (" qpc_hz sweep_fixture_sha256 sweep_file_id" if image else ""), "manifest")
     if study:
         check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
               "invalid startup design")
@@ -336,8 +364,9 @@ def read_bundle(path, expected, decode):
         check(decimal(manifest["qpc_hz"]) > 0, "invalid supervisor performance frequency")
     rounds, cadences = 16, (25, 100) if study else (25,)
     if image:
-        schedule = manifest["image_schedule"]
-        rounds, cadences = validate_image(schedule), (schedule["cadence_ms"],)
+        schedule = study_condition(manifest)
+        rounds = validate_burst(schedule) if burst else validate_image(schedule)
+        cadences = (schedule["cadence_ms"],)
         check(sha(image_fixture(schedule["image_mib"])) == manifest["sweep_fixture_sha256"],
               "different image fixture")
         file_id = manifest["sweep_file_id"]
@@ -349,7 +378,7 @@ def read_bundle(path, expected, decode):
         rounds = validate(schedule)
         cadences = (schedule["cadence_ms"],)
     check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA,
-                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA) and
+                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -585,17 +614,21 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     if name == "fixed" and is_paired(manifest):
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     ready = replies.take("ready")
-    image = manifest.get("image_schedule")
+    burst = manifest.get("burst_schedule")
+    image = burst or manifest.get("image_schedule")
     if not image:
         fields(ready, "kind", "ready acknowledgement")
     events = truth["events"]
-    entry = manifest.get("entry_schedule")
+    entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
     steady = image or recovery or manifest.get("steady_schedule")
     event_limit = 256 + 10*manifest["rounds"] if steady else 256
     check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if image:
+    if burst:
+        from owned_module_burst import Burst
+        study = Burst(events, name, manifest, collector, ready)
+    elif image:
         from owned_module_image import ImageStudy
         study = ImageStudy(events, name, manifest, collector, ready)
     elif entry:
@@ -634,6 +667,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 previous = bracket(event, previous, "start", "end")
                 data = replies.take(kind)
                 source_reply = replies.index
+        if burst and (kind == "attach" or (kind == "ready" and event.get("role") in burst["entry_order"])):
+            event = study.arrival(event)
         if image and kind in ("image_begin", "image_end", "cooldown"):
             check(not selected, "image transition with pending dispatches")
             previous = study.marker(event, replies, previous, index, rounds)
@@ -658,7 +693,7 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                   key[0] not in {v[0] for v in live} and event["image_file_id"] == manifest["target_file_id"],
                   "child image, handle or generation mismatch")
             role = event["role"]
-            deferred = bool(entry) and role in ("serial", "prepared")
+            deferred = bool(entry) and role in entry["entry_order"]
             check(type(role) is str and (deferred or role in {"initial", "growth", "replacement", "exit_before_census", "out_of_scope"}) and
                   type(event["member"]) is bool and event["member"] == (role != "out_of_scope" and not deferred) and
                   not selected, "invalid workload admission")
@@ -836,10 +871,11 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    image = manifest.get("image_schedule")
-    entry = manifest.get("entry_schedule")
+    burst = manifest.get("burst_schedule")
+    image = burst or manifest.get("image_schedule")
+    entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
-    version = (7 if image else 6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
+    version = (8 if burst else 7 if image else 6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
                3 if study else 2 if paired else 1)
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")

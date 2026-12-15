@@ -217,6 +217,12 @@ class BenchmarkCapture:
     def event(self, kind, **values):
         self.worlds[-1]['events'].append(dict(kind=kind, **values))
 
+    def stamp_arrival(self, kind, before):
+        after = performance_value(performance_counter)
+        event = self.worlds[-1]['events'][-1]
+        require(event['kind'] == kind and 'begin_qpc' not in event, 'missing arrival witness')
+        event.update(begin_qpc=before, end_qpc=after)
+
     def request(self, peer, kind, *, command=None):
         from owned_module_benchmark import arm_order
         arms = []
@@ -248,10 +254,11 @@ class BenchmarkCapture:
     def publish(self, destination):
         from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
         from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
-        from owned_module_benchmark import IMAGE_SCHEMA, validate_image
+        from owned_module_benchmark import BURST_SCHEMA, IMAGE_SCHEMA, validate_burst, validate_image
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = (7 if self.fixture else 6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
+            version = (8 if "burst_rounds" in self.study else 7 if self.fixture else
+                       6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
                        4 if "steady_rounds" in self.study else 3)
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
                                                 worlds=self.worlds, owner_loss=self.owner_loss))
@@ -261,9 +268,12 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version == 7:
-            manifest.update(schema=IMAGE_SCHEMA, image_schedule=self.study, rounds=validate_image(self.study),
-                            cadence_ms=self.study["cadence_ms"], qpc_hz=str(self.qpc_hz),
+        if version in (7, 8):
+            if version == 8:
+                manifest.update(schema=BURST_SCHEMA, burst_schedule=self.study, rounds=validate_burst(self.study))
+            else:
+                manifest.update(schema=IMAGE_SCHEMA, image_schedule=self.study, rounds=validate_image(self.study))
+            manifest.update(cadence_ms=self.study["cadence_ms"], qpc_hz=str(self.qpc_hz),
                             sweep_fixture_sha256=self.fixture_sha, sweep_file_id=self.fixture_id)
         elif version == 6:
             manifest.update(schema=ENTRY_SCHEMA, entry_schedule=self.study, rounds=validate_entry(self.study),
@@ -454,7 +464,7 @@ class Population:
         # Use the original process handle. The supervisor still owns these
         # children while they are outside the collector's nested job.
         peer, row = self.children[key], self.rows[key]
-        require(row['role'] in ('serial', 'prepared') and not row['member'] and row['exit'] is None,
+        require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image') and not row['member'] and row['exit'] is None,
                 'unexpected deferred child')
         handle = int(peer.proc._handle)
         start = tick()
@@ -626,6 +636,45 @@ def entry_boundary(population, schedule, changing, prepared, rotating, offset):
         rotating.clear()
 
 
+def burst_boundary(population, peer, schedule, changing, rotating, offset):
+    width = schedule['burst_rounds']
+    if offset < 0 or offset % width:
+        return
+    capture = population.capture
+    phase = offset // width
+    if phase == 0:
+        capture.event('steady', at=tick())
+        return
+    mode = schedule['entry_order'][(phase-1)//2]
+    if phase in (1, 3):
+        if mode == 'with_image':
+            reply = capture.request(peer, 'image_begin', command='image_on')
+            require(reply['active'] is True, 'expected a concurrent image sweep')
+        else:
+            capture.event('pressure', mode=mode, at=tick())
+        if changing:
+            # Launch separately, then admit the whole group between censuses.
+            for _ in range(schedule['burst']):
+                before = performance_value(performance_counter)
+                rotating.append(population.start(mode, member=False))
+                capture.stamp_arrival('ready', before)
+            for key in rotating:
+                before = performance_value(performance_counter)
+                population.attach(key)
+                capture.stamp_arrival('attach', before)
+    else:
+        if mode == 'with_image':
+            reply = capture.request(peer, 'image_end')
+            require(reply['sweep_passes'] > 0 and
+                    len(reply['sweep_slices'])*2 == reply['sweep_passes']*schedule['image_mib'], 'incomplete burst sweep')
+        else:
+            capture.event('drain', at=tick())
+        for key in rotating:
+            population.stop(key)
+        capture.event('recovered', **confirm_recovery(population.job, population.live(), rotating))
+        rotating.clear()
+
+
 def image_boundary(capture, peer, changing, schedule, offset):
     width = schedule['image_rounds']
     start = 0 if schedule['position'] == 'early' else width
@@ -660,6 +709,7 @@ def world(exe, changing, trace, capture=None):
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         entry = steady and 'entry_rounds' in steady
         image = steady and 'image_rounds' in steady
+        burst = steady and 'burst_rounds' in steady
         prepared = []
         if entry and changing:
             prepared = [population.start('prepared', member=False) for _ in range(steady['burst'])]
@@ -672,7 +722,9 @@ def world(exe, changing, trace, capture=None):
                 population.start('initial')
         frames, rotating = [], []
         for i in range(rounds):
-            if image:
+            if burst:
+                burst_boundary(population, peer, steady, changing, rotating, i-steady['warmup_rounds'])
+            elif image:
                 image_boundary(capture, peer, changing, steady, i-steady['warmup_rounds'])
             elif entry:
                 entry_boundary(population, steady, changing, prepared, rotating, i-steady['warmup_rounds'])
@@ -740,7 +792,7 @@ def world(exe, changing, trace, capture=None):
         if changing and image:
             expected_ready = 13
             expected_misses = ['exit_before_census']
-        elif changing and entry:
+        elif changing and (entry or burst):
             expected_ready = 13 + 2*steady['burst']
             expected_misses = ['exit_before_census']
         elif changing and steady:
@@ -904,7 +956,7 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if "image_rounds" in condition:
+                    if "image_rounds" in condition or "burst_rounds" in condition:
                         from owned_module_benchmark import image_fixture
                         folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kn-sweep-"))
                         fixture = Path(folder) / "fixture.dat"
@@ -912,8 +964,13 @@ def supervised_attempt(args):
                             stream.write(image_fixture(condition["image_mib"]))
                         stack.callback(remove_sweep_fixture, fixture)
                         stack.enter_context(leased_file(fixture))
-                        argv.extend(["--study-image", str(condition["image_rounds"]), str(condition["image_mib"]),
-                                     condition["position"], condition["first_workload"], str(fixture)])
+                        if "burst_rounds" in condition:
+                            argv.extend(["--study-burst", str(condition["burst_rounds"]), str(condition["burst"]),
+                                         str(condition["image_mib"]), condition["entry_order"][0],
+                                         condition["first_workload"], str(fixture)])
+                        else:
+                            argv.extend(["--study-image", str(condition["image_rounds"]), str(condition["image_mib"]),
+                                         condition["position"], condition["first_workload"], str(fixture)])
                     elif "entry_rounds" in condition:
                         argv.extend(["--study-entry", str(condition["entry_rounds"]), str(condition["burst"]),
                                      condition["entry_order"][0], condition["first_workload"]])
@@ -1019,7 +1076,11 @@ def run_workload(args, ticket):
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
             fixture = None
-            if args.study_image:
+            if args.study_burst:
+                from owned_module_benchmark import burst_schedule
+                width, count, mib, mode, first_workload, fixture = args.study_burst
+                study = burst_schedule(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
+            elif args.study_image:
                 from owned_module_benchmark import image_schedule
                 width, mib, position, first_workload, fixture = args.study_image
                 study = image_schedule(int(width), args.study_cadence_ms, int(mib), position, first_workload)
@@ -1092,6 +1153,7 @@ if __name__ == '__main__':
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-image', nargs=5, help=argparse.SUPPRESS)
+    parser.add_argument('--study-burst', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--owner-loss-child', dest='child', action='store_const', const='owner_loss',
                         help=argparse.SUPPRESS)
@@ -1100,7 +1162,8 @@ if __name__ == '__main__':
     if (args.study_startup is not None or args.study_cadence_ms is not None) and not (
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
-    timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry, args.study_image))
+    timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry,
+                                         args.study_image, args.study_burst))
     if timed:
         if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')

@@ -8274,6 +8274,50 @@ The full lifetime and per-child stop crossings retain this interval.
 The same child can have a shorter pressure peak and a longer gap across
 the stop. Quiet phases after an early load can include residual effects.
 
+### Arrivals during image comparisons
+
+The [burst study](BENCHMARK_CORPUS.md#measure-arrivals-during-image-sweeps)
+combines the series of job admissions with the same image worker. Plan
+v9 fixes both wave orders, the number of arrivals, the image size, the
+phase width and the spacing before the first slot. Package v8 retains
+the two original jobs and the controller journal. The controller opens
+one leased reference and both collectors verify it. Both jobs start with
+16 warmup censuses of their own 12 original children.
+
+A baseline precedes the first wave. The fixed job compares idle and
+image work. The changing job adds one new batch per wave, with image
+work active for exactly one of the two. Each newcomer starts in the
+supervisor job, outside the measured job. The controller waits for each
+child to confirm readiness, then assigns the complete group before the
+next census. It records bounds on the performance counter around each
+launch and confirmation, including image identity checks, and each
+assignment with its membership checks. These are controller intervals.
+The native service intervals come from the collector itself.
+
+The [replay reader](../tools/owned_module_burst.py) orders both sets
+of receipts on the same performance counter. A controller interval
+cannot be shorter than the enclosed millisecond observations by more
+than the reader's 32 ms allowance for clock granularity. In addition to
+the [image requirements](#concurrent-image-sweeps-on-an-owned-cohort),
+both jobs must show a comparison overlapping an original child's
+module dispatch. The changing job must also show a slice completion
+during launch, positive launch overlap and overlap during a newcomer's
+first successful dispatch. Assignment overlap is reported separately.
+The reader checks every group against the census, every dispatch
+against its selection and each child's observed generation. Overlap
+measures elapsed time and gives no proof of simultaneous CPU use.
+
+Pressure includes image startup when active, the serial launches and
+the registered censuses. The resident window starts at the first
+admission and ends when removal starts. The drain includes the join,
+child exits and checks for exactly the original 12 remaining members.
+Only then does recovery begin. The first recovery also supplies the
+second baseline. Per-child comparisons use the same original generation
+across both waves. Separate crossings retain gaps spanning launch or
+drain with successes on both sides. A missing endpoint leaves the
+crossing unknown. Lifetime totals still include censored gaps, failed
+visits and deliberately unobserved controls.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

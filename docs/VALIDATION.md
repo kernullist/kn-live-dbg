@@ -14025,6 +14025,102 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module arrivals during image sweeps on 2026-12-16
+
+The [burst study](BENCHMARK_CORPUS.md#measure-arrivals-during-image-sweeps)
+ran on one AMD64 host with Windows build 28000, Python 3.12.10 and
+the x64 Release validation core with SHA-256 prefix `ea4a4e1d7cd7`.
+The first campaign registered eight slots, 32 censuses per phase,
+50 ms minimum spacing and a 1,000 ms maximum unobserved interval.
+It took 237,265 ms from the first admission to the last receipt.
+All eight packages passed replay and overlap checks. In the changing
+jobs **96 of 96 original children exceeded 1,000 ms** at least once.
+In the fixed jobs none of 96 exceeded the limit. Passing the acquisition
+checks does not imply that the limit held.
+
+**Observation gaps.** Each job used the same 12 original generations
+for two waves. In the changing jobs the peak gap was longer with
+image work in 71 of 96 pairs. The median paired increase was 405 ms.
+Starting the comparison at census admission instead of the wave
+boundary left 64 of 96 pairs with an increase, with a median difference
+of 16 ms. In recovery the difference was positive for 2 of 96 and
+the median was zero. In fixed jobs the pressure difference was positive
+for 84 of 96 with a median of 16 ms. Medians use nearest ranks.
+
+The table lists changing jobs. Each wave adds a fresh group. On means
+one image sweep thread ran while the controller launched the group and
+the collector revisited the expanded population. Off means the same
+image was prepared without starting the thread. First gives the wave
+order. Admission is the time from the pressure marker to the first
+census that included the newcomers. Peak, resident and recovery are
+maximum gaps among originals during the entire wave, after admission
+and after confirmed removal, respectively. All times are milliseconds.
+
+| Slot | Added | MiB | First | Off admission | Off peak | Off resident | Off recovery | On admission | On peak | On resident | On recovery |
+| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 12 | 4 | on | 1421 | 1781 | 407 | 156 | 1547 | 1782 | 438 | 125 |
+| 2 | 24 | 32 | off | 2141 | 2516 | 438 | 219 | 3985 | 4485 | 625 | 188 |
+| 3 | 12 | 32 | on | 1406 | 1656 | 360 | 235 | 1703 | 2016 | 391 | 203 |
+| 4 | 24 | 4 | off | 2079 | 2579 | 563 | 250 | 2984 | 3390 | 453 | 250 |
+| 5 | 24 | 4 | on | 2172 | 2547 | 438 | 188 | 3359 | 3953 | 657 | 188 |
+| 6 | 12 | 32 | off | 1032 | 1219 | 265 | 141 | 1984 | 2234 | 359 | 140 |
+| 7 | 24 | 32 | on | 3266 | 3641 | 469 | 140 | 2860 | 3297 | 500 | 125 |
+| 8 | 12 | 4 | off | 1813 | 2063 | 329 | 188 | 1625 | 1891 | 329 | 188 |
+
+In slot 2, 3,953 ms of the 4,485 ms peak coincided with launching
+and confirming children, 500 ms with pacing and 32 ms with other work.
+Across 3,072 original selection opportunities in each mode, 2,197
+were skipped with image work and 2,226 without. The longest skip
+streak was eight censuses in each mode. All 10,928 changing and
+11,264 fixed module dispatches succeeded. Each changing job retained
+the intentional pre-census exit in its denominator.
+
+**Newcomers.** From ready to admission, 83 of 144 children waited
+over the limit with image work and 65 of 144 without. The respective
+medians were 1,203 and 938 ms. Admission to first success had medians
+of 63 and 62 ms and P99s of 531 and 375 ms. The two newcomer cohorts
+differed in tier counts in every changing job.
+
+**Observed overlap.** In the changing jobs, 2,999 passes verified
+20,368 MiB. The fixed jobs completed 1,838 passes over 12,028 MiB.
+In the changing jobs image comparison intervals intersected all 144
+launches, 124 of 144 assignment operations, 848 of 875 original
+dispatches and 1,138 of 1,173 incoming dispatches. Among the latter,
+136 of 144 first successes intersected a comparison. Elapsed overlap
+includes waits. These observations do not establish simultaneous CPU
+execution or isolate the cost of image comparison from host activity.
+
+**Separate short campaign.** A second registration used 16 slots,
+16 censuses per phase and 25 ms minimum spacing. Both workload orders
+ran for each wave order and condition. All 16 slots replayed and
+qualified for comparison. In changing jobs 192 of 192 originals
+exceeded 1,000 ms. No original in the fixed jobs exceeded it.
+The median paired change in pressure peak was 577 ms across the
+192 originals in changing jobs and 15 ms after admission. The largest
+peak was 5,891 ms. None of the 16 jobs with arrivals had matching tier
+counts across both waves. Width and spacing changed together, so these
+results are separate from the first campaign. All 24 measured slots
+ended with no active members and no forced cleanup.
+
+A synthetic 32-slot capacity check reused the short campaign twice.
+All packages replayed and all comparisons were withheld because their
+times overlapped. The report occupied 8,763,789 bytes. Repeating the
+first eight settings alone was rejected because the next eight slots
+require the job order to switch.
+
+**Checks.** A separate reader recomputed the selections, observed
+lifetimes, clock intersections, per-generation gaps and differences
+from the archived transcripts and controller records. Replaying 42
+earlier packages reproduced their stored reports. Tests rejected
+changed wave orders, altered counters, premature membership, cross-wave
+assignments and incomplete recovery. Removing sweep progress during
+launch withheld the comparison even with the two native handshakes.
+A separate 6,500 ms deadline test ended with 28 assigned processes,
+zero active, no remaining fixture and no credited package. Both the
+measured and synthetic workloads are development controls. These
+results do not establish long-term service levels, production storage
+latency or results on an independent cohort.
+
 ## Module coverage during image sweeps on 2026-12-16
 
 The [image study](BENCHMARK_CORPUS.md#measure-module-coverage-during-image-sweeps)
