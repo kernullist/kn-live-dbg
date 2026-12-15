@@ -246,6 +246,33 @@ namespace etl_profile
         return out;
     }
 
+    bool VerifyProcessorTraceStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,
+        const ProcessorTraceIdentity& expected)
+    {
+        std::optional<bool> verified;
+        std::vector<uint8_t> payload;
+        Object f;
+        std::wstring session;
+        uint64_t segmentBytes = 0, streamBytes = 0;
+        if (key.Role != L"capture_controller" ||
+            SignedPayload(file, key, L"kn.intel_pt_statement.v1+jws", MaxStatementBytes, 4096, verified, payload) ||
+            !JsonObject(payload, f) || !trace_json::HasFields(f, {L"schema", L"role", L"session_id",
+                L"source_id", L"producer", L"target_id", L"boot_id", L"vm_id", L"segment_sha256",
+                L"segment_bytes", L"pt_stream_sha256", L"pt_stream_bytes", L"context_sha256"})) { return false; }
+        const auto matches = [&](const wchar_t* name, const std::wstring& value) {
+            std::wstring text;
+            return trace_json::Text(f.at(name), &text) && text == value;
+        };
+        return Label(f.at(L"schema"), L"kn.intel_pt_statement.v1") && Label(f.at(L"role"), L"capture_controller") &&
+            Id(f.at(L"session_id"), session) && session == Quote(expected.SessionId) &&
+            matches(L"source_id", expected.SourceId) && matches(L"producer", expected.Producer) &&
+            matches(L"target_id", expected.TargetId) && matches(L"boot_id", expected.BootId) &&
+            matches(L"vm_id", expected.VmId) && matches(L"segment_sha256", expected.SegmentSha256) &&
+            matches(L"pt_stream_sha256", expected.StreamSha256) && matches(L"context_sha256", expected.ContextSha256) &&
+            trace_json::Number(f.at(L"segment_bytes"), &segmentBytes) && segmentBytes == expected.SegmentBytes &&
+            trace_json::Number(f.at(L"pt_stream_bytes"), &streamBytes) && streamBytes == expected.StreamBytes;
+    }
+
     RotationInventory VerifyRotationInventory(const std::vector<uint8_t>& file, const StatementAuthority& key)
     {
         RotationInventory out;

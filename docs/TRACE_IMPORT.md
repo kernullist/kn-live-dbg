@@ -1952,6 +1952,47 @@ readers cannot authenticate those inputs. `verified_level` stays
 A partial result keeps its gap and emits no steps. Keep reports in
 private storage such as a `.knptreport` file.
 
+### Signed Intel PT controller statement
+
+An operator can [require a signed statement](COMMAND_REFERENCE.md#require-a-controller-signature-for-intel-pt)
+for a specific recording. Obtain the authorized controller's public point,
+expected session UUID and manifest digest independently of the supplied
+files. The reader has no key enrollment, expiry or revocation service.
+Replaying the same session is intentional. The caller must check freshness
+and key authorization against the capture log.
+
+Keep the compact JWS in a private `.knptstatement` file. Use the
+[ES256 encoding and public point format](#verify-a-signed-capture-statement)
+with exactly two protected header fields, `alg` set to `ES256` and
+`typ` set to `kn.intel_pt_statement.v1+jws`. Use unpadded base64url.
+The file limit is 8 KiB including an optional final LF or CRLF. The
+decoded header and payload are UTF-8 objects starting with an opening
+brace, limited to 512 and 4,096 bytes respectively. The signature is
+64 bytes. Duplicate or extra keys invalidate the statement.
+
+The controller signs all 13 fields as strings.
+
+| Fields | Required values |
+| --- | --- |
+| `schema`, `role` | `kn.intel_pt_statement.v1` and `capture_controller` |
+| `session_id` | The expected nonzero, lowercase, hyphenated UUID |
+| `source_id`, `producer`, `target_id`, `boot_id`, `vm_id` | Exact values from the embedded context's `source` object. Use its `id` for `source_id`. |
+| `segment_sha256`, `pt_stream_sha256` | Lowercase SHA-256 of the complete manifest and raw stream, respectively |
+| `segment_bytes`, `pt_stream_bytes` | Exact file lengths in decimal without leading zeros |
+| `context_sha256` | Lowercase SHA-256 of the embedded context from its opening brace through its closing brace, preserving all internal whitespace and escapes |
+
+The signed mode returns `kn.intel_pt_replay.v2` with a
+`kn.intel_pt_flow.v2` report. Its `pt_statement` records the expected
+session, SHA-256 of the full statement file, SHA-256 of the 65 public
+point bytes and `capture_controller_statement_authenticated`. The report
+digest covers these fields. Changing only the final newline changes the
+statement file hash. Preserve the original bytes for replay.
+
+The signature binds the controller's declaration to these inputs.
+It cannot establish which binary ran, the hardware state, uninterrupted
+capture or the actual mapping at execution time. The reader keeps
+`collector_authenticated` and `runtime_mapping_verified` false.
+
 ## Normalized execution trace import
 
 The trace query reads a local normalized trace or a saved CPU profile page.

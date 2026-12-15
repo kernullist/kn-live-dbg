@@ -18,7 +18,7 @@ from pathlib import Path
 
 PRIVATE_ARCHIVE_HEADERS = (b"KNAPARC1", b"KNMDIAT1", b"KNTLIMG1", b"KNKQARC1", b"KNKQARC2", b"KNKQARC3", b"KNKQWRK1", b"KNPUBHS1", b"KNREADW1", b"KNCASEP1", b"KNCASEP2", b"KNCASEP3", b"KNCASEP4")
 PRIVATE_EXTENSIONS = {".knlab", ".pfx", ".p12", ".pem", ".key", ".dmp", ".dump", ".etl", ".evtx", ".log", ".kncase", ".kncasepack", ".kncasepart", ".kncaseplan", ".knpubtime", ".knarrival", ".knmapping", ".knallocation", ".knimagemap", ".knstreamref", ".kntimeline", ".kneventtime", ".knetwdelivery", ".knledger", ".knindex", ".knchunk", ".knirp", ".knirpledger", ".knclaims", ".knschema", ".knsymidx", ".knblob", ".knchange", ".knapproval", ".knapprovalcase", ".knapprovalarchive", ".knpubhistory", ".kniatarchive", ".knqueryarchive", ".knquerywork", ".knscopeapproval", ".knscopeledger", ".knscopeblob", ".knapprovalledger", ".knverify", ".kncapture", ".kncaptureledger", ".knsource", ".knsourceledger", ".kntrace", ".knetlstatement", ".knetlset", ".knetlowner", ".kniotrace", ".kniocaller", ".knioschedule", ".knpipecontrol", ".knreads", ".knreadledger", ".knslice", ".knsweep", ".knsession", ".knjseg", ".knjindex", ".knjlock", ".knstorelock", ".kngc", ".kngcintent", ".kngcreceipt", ".knretirement", ".knprivacy", ".knstorecheckpoint", ".knstoreplan", ".knstorepart", ".knshare", ".knredact", ".knsend", ".knsendresult", ".knbench", ".knmanifest"}
-PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport"})
+PRIVATE_EXTENSIONS.update({".knpt", ".knptmeta", ".knptreport", ".knptstatement"})
 PRIVATE_NAMES = {"auth.json", "credentials.json", "mcp-endpoint.json", "id_rsa", "id_ed25519"}
 PRIVATE_DIRECTORIES = {".git", ".build", ".vs", ".codex", ".kn-live-dbg",
                        "logs", "knlivedbg-logs", "dump-bin", "symbols", "mcp-clients"}
@@ -223,18 +223,21 @@ V8_RAW_RECORD = re.compile(r"(?m)^(?:v8-version,\d+,\d+,\d+,\d+,[^\r\n]*\r?\nv8-
                            r"tick,0x[0-9a-fA-F]+,\d+,[01],0x|code-creation,[A-Za-z]+,-?\d+,\d+,0x|"
                            r"code-(?:move|delete|source-info|disassemble),0x[0-9a-fA-F]+(?:,|$))")
 # Detect a complete protected header or payload even after a JWS is renamed or cut.
-ETL_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,32768})(?![A-Za-z0-9_-])")
+CAPTURE_JWS_OBJECT = re.compile(r"(?<![A-Za-z0-9_-])(e[wy][A-Za-z0-9_-]{18,32768})(?![A-Za-z0-9_-])")
+CAPTURE_JWS_SCHEMAS = ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1",
+                       "kn.capture_clock_witness.v1", "kn.intel_pt_statement.v1")
+CAPTURE_JWS_TYPES = tuple(schema + "+jws" for schema in CAPTURE_JWS_SCHEMAS)
 
 
 def capture_jws_offset(text: str) -> int | None:
-    for match in ETL_JWS_OBJECT.finditer(text):
+    for match in CAPTURE_JWS_OBJECT.finditer(text):
         part = match.group(1)
         try:
             fields = json.loads(base64.b64decode(part + "=" * (-len(part) % 4), altchars=b"-_", validate=True).decode("utf-8"))
         except (binascii.Error, ValueError, UnicodeError, RecursionError):
             continue
-        if isinstance(fields, dict) and (fields.get("typ") in ("kn.etl_capture_statement.v1+jws", "kn.etl_rotation_inventory.v1+jws", "kn.capture_clock_witness.v1+jws") or
-                                         fields.get("schema") in ("kn.etl_capture_statement.v1", "kn.etl_rotation_inventory.v1", "kn.capture_clock_witness.v1")):
+        if isinstance(fields, dict) and (fields.get("typ") in CAPTURE_JWS_TYPES or
+                                         fields.get("schema") in CAPTURE_JWS_SCHEMAS):
             return match.start()
     return None
 
@@ -407,10 +410,11 @@ PENDING_TRACE_SCHEMAS = ("kn.pending_io_trace.v1", "kn.pending_io_trace.v2",
                          "kn.pending_read_cost_report.v1", "kn.pending_read_cost_receipt.v1",
                          "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
                          "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
-PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1")
+PT_SCHEMAS = ("kn.intel_pt_segment.v1", "kn.intel_pt_flow.v1", "kn.intel_pt_replay.v1",
+              "kn.intel_pt_statement.v1", "kn.intel_pt_flow.v2", "kn.intel_pt_replay.v2")
 PT_FIELDS = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
              "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
-             "pt_cross_check", "pt_cross_decoder", "pt_decision")
+             "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement")
 PENDING_TRACE_MARKERS = (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS, *(f'"{key}"' for key in PT_FIELDS),
                          *(f'"{key}"' for key in PENDING_TRACE_FIELDS))
 PENDING_TRACE_RECORD = re.compile(r'"schema"\s*:\s*"(?:' + '|'.join(map(re.escape, (*PENDING_TRACE_SCHEMAS, *PT_SCHEMAS))) + r')"'

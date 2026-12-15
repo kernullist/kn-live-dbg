@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Libipt,
     [string]$CMake = 'cmake.exe',
+    [string]$OpenSsl,
     [switch]$Test
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ if ($LASTEXITCODE) { throw 'Could not configure libipt' }
 if ($LASTEXITCODE) { throw 'Could not compile libipt' }
 
 $sources = @('tools\intel-pt\Main.cpp', 'tools\intel-pt\Flow.cpp', 'tools\intel-pt\CrossCheck.cpp',
-    'user\ParserWorkerProcess.cpp', 'user\ExecutionTrace.cpp', 'user\EtlTracePage.cpp',
+    'user\ParserWorkerProcess.cpp', 'user\ExecutionTrace.cpp', 'user\EtlTracePage.cpp', 'user\EtlCaptureStatement.cpp',
     'user\V8Profile.cpp', 'user\ReferenceArtifact.cpp', 'user\ExecutableImage.cpp') |
     ForEach-Object { '"' + (Join-Path $repo $_) + '"' }
 $batch = Join-Path $root 'build.cmd'
@@ -64,7 +65,11 @@ exit /b %errorlevel%
     if ($LASTEXITCODE) { throw 'Could not compile Intel PT controls' }
     & (Join-Path $obj 'Checks.exe')
     if ($LASTEXITCODE) { throw 'Intel PT protocol checks failed' }
-    & python -I -B (Join-Path $PSScriptRoot 'test-intel-pt.py') --exe $exe
+    $signerArgs = @()
+    if ($OpenSsl) {
+        $signerArgs = @('--openssl', (Get-Command -Name $OpenSsl -CommandType Application -ErrorAction Stop).Source)
+    }
+    & python -I -B (Join-Path $PSScriptRoot 'test-intel-pt.py') --exe $exe @signerArgs
     if ($LASTEXITCODE) { throw 'Intel PT replay controls failed' }
 }
 Write-Output "KnPtReplay=$exe"

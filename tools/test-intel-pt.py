@@ -2,6 +2,8 @@
 import argparse
 import hashlib
 import json
+import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -47,7 +49,7 @@ def segment(raw, code=b"\x75\x02" + b"\x90"*5, end=6):
                 pt_cpu=dict(vendor="GenuineIntel", family="6", model="94", stepping="3"), context=context)
 
 
-class Replay(unittest.TestCase):
+class ReplayInput(unittest.TestCase):
     def setUp(self):
         owned = tempfile.TemporaryDirectory(prefix="PT replay ")
         self.addCleanup(owned.cleanup)
@@ -72,6 +74,8 @@ class Replay(unittest.TestCase):
         self.meta.write_bytes(doc)
         return ["--segment", self.meta, "--sha256", sha(doc), "--pt", self.trace]
 
+
+class Replay(ReplayInput):
     def replay(self, raw, note, gap=None, *, repeat=False):
         args = self.args(raw, note)
         rc = int(gap is not None)
@@ -321,10 +325,198 @@ class Replay(unittest.TestCase):
             self.execute(self.args(raw, data), 2)
 
 
+class SignedReplay(ReplayInput):
+    session = "925774f8-5004-4e79-b360-b4682fa7312f"
+    header = dict(alg="ES256", typ="kn.intel_pt_statement.v1+jws")
+
+    @classmethod
+    def setUpClass(cls):
+        signer = runpy.run_path(str(Path(__file__).with_name("test-etl-capture-statement.py")))["Signer"]
+        owned = tempfile.TemporaryDirectory(prefix="PT statement keys ")
+        cls.addClassCleanup(owned.cleanup)
+        cls.controller = signer(OPENSSL, Path(owned.name) / "controller")
+        cls.other = signer(OPENSSL, Path(owned.name) / "other")
+
+    def setUp(self):
+        super().setUp()
+        self.statement = self.directory / "capture controller.knptstatement"
+        self.raw = stream()
+        self.note = segment(self.raw)
+        self.base = self.args(self.raw, self.note)
+        self.auth = ["--statement", self.statement, "--controller", self.controller.point,
+                     "--session", self.session]
+
+    def claims(self, context=None):
+        source = self.note["context"]["source"]
+        data = self.meta.read_bytes()
+        return dict(schema="kn.intel_pt_statement.v1", role="capture_controller", session_id=self.session,
+                    source_id=source["id"], producer=source["producer"], target_id=source["target_id"],
+                    boot_id=source["boot_id"], vm_id=source["vm_id"], segment_sha256=sha(data),
+                    segment_bytes=str(len(data)), pt_stream_sha256=sha(self.raw), pt_stream_bytes=str(len(self.raw)),
+                    context_sha256=sha(context if context is not None else encode(self.note["context"])))
+
+    def sign(self, claims=None, header=None):
+        token = self.controller.token(self.claims() if claims is None else claims,
+                                      self.header if header is None else header)
+        self.statement.write_bytes(token)
+        return token
+
+    def reject(self, auth=None):
+        self.execute(self.base + (self.auth if auth is None else auth), 2)
+
+    def verified(self, gap=None):
+        token = self.statement.read_bytes()
+        args = self.base + self.auth
+        rc = int(gap is not None)
+        data = self.execute(args, rc)
+        self.assertNotIn(token.strip(), data)
+        self.assertNotIn(self.controller.point.encode(), data.lower())
+        receipt = json.loads(data)
+        self.assertEqual(receipt["schema"], "kn.intel_pt_replay.v2")
+        body = data.partition(b',"report":')[2][:-2]
+        self.assertEqual(sha(body), receipt["report_sha256"])
+        report = receipt["report"]
+        self.assertEqual(report["schema"], "kn.intel_pt_flow.v2")
+        self.assertEqual(report["pt_statement"], dict(capture_controller_statement_authenticated=True,
+                         statement_file_sha256=sha(token), session_id=self.session,
+                         trusted_key_sha256=sha(bytes.fromhex(self.controller.point))))
+        self.assertEqual(report["gap"], gap)
+        self.assertEqual(report["verified_level"], "unqualified")
+        self.assertFalse(report["sideband"]["collector_authenticated"])
+        for field in ("collector_authenticated", "runtime_mapping_verified", "execution_observed",
+                      "write_observed", "control_flow_observed", "actor_attributed", "live_backend_opened"):
+            self.assertIs(report[field], False, field)
+        self.assertEqual(json.loads(self.execute(args + ["--check-report", sha(body)], rc)),
+                         dict(receipt, matched=True))
+        self.assertEqual(self.statement.read_bytes(), token)
+        return receipt
+
+    def test_signed_and_unsigned_results_remain_distinct(self):
+        self.assertIn(b"--controller", self.execute(["--help"], 0))
+        token = self.sign()
+        signed = self.verified()
+        self.assertEqual([s["pt_code_offset"] for s in signed["report"]["pt_steps"]], ["0", "4", "5"])
+        unsigned = json.loads(self.execute(self.base, 0))
+        report = signed["report"].copy()
+        del report["pt_statement"]
+        self.assertEqual(dict(report, schema="kn.intel_pt_flow.v1"), unsigned["report"])
+        for args, current, other in ((self.base, unsigned, signed), (self.base + self.auth, signed, unsigned)):
+            mismatched = self.execute(args + ["--check-report", other["report_sha256"]], 1)
+            self.assertEqual(json.loads(mismatched), dict(current, matched=False))
+        self.auth[3] = self.controller.point.upper()
+        self.assertEqual(self.verified(), signed)
+        self.statement.write_bytes(token + b"\r\n")
+        self.assertNotEqual(self.verified()["report_sha256"], signed["report_sha256"])
+
+    def test_valid_signatures_with_different_claims(self):
+        claims = self.claims()
+        for field in claims:
+            with self.subTest(field=field):
+                wrong = dict(claims)
+                if field.endswith("_sha256"):
+                    wrong[field] = "0"*64
+                elif field.endswith("_bytes"):
+                    wrong[field] = str(int(claims[field]) + 1)
+                elif field == "role":
+                    wrong[field] = "archive_witness"
+                elif field == "session_id":
+                    wrong[field] = "a" + self.session[1:]
+                else:
+                    wrong[field] += "x"
+                self.sign(wrong)
+                self.reject()
+        missing = dict(claims)
+        del missing["producer"]
+        for doc in (missing, dict(claims, key=self.other.point), dict(claims, segment_bytes=len(self.meta.read_bytes())),
+                    dict(claims, pt_stream_bytes="0" + claims["pt_stream_bytes"]),
+                    b'{"role":"capture_controller",' + encode(claims)[1:],
+                    b'{"\\u0072ole":"capture_controller",' + encode(claims)[1:]):
+            self.sign(doc)
+            self.reject()
+        for value in (self.session.upper(), self.session.replace("-", ""), "00000000-0000-0000-0000-000000000000"):
+            self.sign(dict(claims, session_id=value))
+            self.reject(self.auth[:-1] + [value])
+
+    def test_external_authority_session_and_required_options(self):
+        self.sign()
+        for options in (self.auth[:-1] + ["b" + self.session[1:]], self.auth[:3] + [self.other.point] + self.auth[4:],
+                        self.auth[:3] + ["04" + "00"*64] + self.auth[4:], self.auth[:3] + ["ff"] + self.auth[4:],
+                        self.auth[:2], self.auth[:4], self.auth[2:], self.auth + self.auth,
+                        self.auth[:2] + self.auth[4:] + self.auth[2:4], self.auth + ["--check-report", "x"]):
+            self.reject(options)
+        with self.statement.open("r+b"):
+            self.reject()
+        self.verified()
+        self.statement.unlink()
+        self.reject()
+
+    def test_bad_jws_and_cross_protocol_substitution(self):
+        for header in (dict(self.header, alg="none"), dict(self.header, typ="kn.etl_capture_statement.v1+jws"),
+                       dict(self.header, jwk=self.controller.point), b'{"alg":"ES256",' + encode(self.header)[1:]):
+            self.sign(header=header)
+            self.reject()
+        token = self.sign()
+        prefix, signature = token.rsplit(b".", 1)
+        for data in (b"", token[:-1], token + b"=", token + b"\n\n", token + b"\r", token + b".",
+                     b" " + token, prefix + b"." + (b"A" if signature[:1] != b"A" else b"B") + signature[1:],
+                     token[:-1] + b"B", token.ljust(8193, b" ")):
+            self.statement.write_bytes(data)
+            self.reject()
+        self.statement.write_bytes(token + b"\n")
+        self.verified()
+
+    def test_original_statement_cannot_follow_repinned_evidence(self):
+        self.sign()
+        for raw, note in ((self.raw, segment(self.raw, code=b"\x75\x02\x91" + b"\x90"*4)),
+                          (stream(b"\x04"), segment(stream(b"\x04"))), (self.raw, encode(self.note) + b"\n")):
+            self.base = self.args(raw, note)
+            self.execute(self.base, 0)
+            self.reject()
+
+    def test_decoded_statement_size_limits(self):
+        def sized(doc, size):
+            return encode(doc)[:-1].ljust(size - 1) + b"}"
+
+        for header_bytes, claim_bytes in ((513, 4096), (512, 4097), (512, 4096)):
+            self.sign(sized(self.claims(), claim_bytes), sized(self.header, header_bytes))
+            if header_bytes > 512 or claim_bytes > 4096:
+                self.reject()
+            else:
+                self.verified()
+
+    def test_preserve_context_bytes_and_declared_loss(self):
+        self.note["context"]["source"].update(records_lost="1", producer="시험")
+        original = encode(self.note["context"])
+        pretty = json.dumps(self.note["context"], ensure_ascii=False, indent=1).encode()
+        self.base = self.args(self.raw, encode(self.note).replace(original, pretty))
+        self.sign()
+        self.reject()
+        self.sign(self.claims(pretty))
+        report = self.verified("trace_loss")["report"]
+        self.assertEqual(report["pt_steps"], [])
+        self.assertEqual(report["pt_reported_level"], "unqualified")
+        self.assertFalse(report["decoder_isolated"])
+        self.assertEqual(report["sideband"]["file_sha256"], sha(pretty))
+
+
+def openssl_path():
+    exe = shutil.which("openssl.exe")
+    if exe:
+        return Path(exe)
+    git = shutil.which("git.exe")
+    if git:
+        bundled = Path(git).resolve().parents[1] / "usr" / "bin" / "openssl.exe"
+        if bundled.is_file():
+            return bundled
+    raise FileNotFoundError("Specify the OpenSSL executable with --openssl")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--openssl", type=Path)
     args, rest = parser.parse_known_args()
     EXE = args.exe.resolve(strict=True)
     EXE_PIN = sha(EXE.read_bytes())
+    OPENSSL = (args.openssl or openssl_path()).resolve(strict=True)
     unittest.main(argv=[sys.argv[0], *rest], verbosity=2)

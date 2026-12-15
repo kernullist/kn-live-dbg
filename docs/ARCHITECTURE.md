@@ -5635,6 +5635,17 @@ manifest to the raw stream before starting a decoder. It uses
 against the capture clock, epoch, loss and code versions. It holds the
 inputs and its own executable open through report generation.
 
+With a [controller statement](TRACE_IMPORT.md#signed-intel-pt-controller-statement),
+the parent checks a separate read lease and the operator's public point
+and session before it evaluates gaps or starts a child. The
+[shared signature verifier](../user/EtlCaptureStatement.cpp) requires
+the PT-specific protected header and the controller role. It compares
+every signed identity with the exact inputs, including the embedded
+context bytes. Failed authentication ends the request. Neither worker
+receives the statement or key. The parent rechecks all leased file
+digests before emitting the receipt. A valid signature leaves every
+decoder and evidence requirement in force.
+
 [RunParserWorker](../user/ParserWorkerProcess.cpp) starts the pinned
 program in a separate AppContainer for each decoding pass. Each child
 receives a read-only handle to the stream, verifies the stream digest

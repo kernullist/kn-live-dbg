@@ -17330,6 +17330,55 @@ No test authenticated the producer, verified the original runtime bytes,
 measured hardware loss or established an actual write. Real PT capture,
 other flow types and live VMI validation remain open.
 
+### Intel PT controller signature checks
+
+On 2026-12-15 KST the [signed replay controls](../tools/test-intel-pt.py)
+used temporary P-256 keys and the [independent OpenSSL signer](../tools/test-etl-capture-statement.py).
+OpenSSL verified each generated signature before the test converted the
+two integers for the compact JWS. The reader checked the signature and
+the [expected session and inputs](TRACE_IMPORT.md#signed-intel-pt-controller-statement).
+
+The fresh x64 Release build passed all 360 native checks and 20 CLI
+tests, including seven signed cases. A 512-byte header and 4,096-byte
+payload passed together. Adding one byte to either failed. The
+[PowerShell example](COMMAND_REFERENCE.md#require-a-controller-signature-for-intel-pt)
+also passed with a temporary .NET P-256 key. The replay matched the
+independently computed key, statement and embedded context hashes.
+
+Changing each of the 13 claims in turn and signing it with the authorized
+key still caused rejection. Replacing the code, stream or manifest bytes
+and updating the input digests allowed unsigned replay but failed with
+the old statement. Other rejected cases included an ETL type, an archive
+witness, an embedded key, a second public point, duplicate keys, an
+unavailable file and an active writer. Once the writer closed, the same
+statement passed. Failed requests returned exit 2 and empty stdout.
+
+A signed loss case used a UTF-8 producer name and an indented context.
+Hashing a compact reserialization of that context failed. The original
+bytes yielded an authenticated controller statement with `trace_loss`,
+an empty path and exit 1 even when the report digest matched. A v1
+receipt digest failed against v2 and vice versa. Changing only the
+statement's final newline preserved the signature and changed the
+receipt digest.
+
+For the unsigned branch and declared loss controls, the v1 reports
+matched build `381ec18` apart from the reader image digest and the
+resulting report hash. Capabilities and the malformed manifest response
+matched byte for byte. Before the publication rules changed, 30 checks
+missed private filenames or fragments. All 144 public content tests
+passed after the update.
+
+The separately rebuilt x64 Release user program passed the
+[ETL statement regression](../tools/test-etl-capture-statement.py) with
+one private provider event among three records. It exercised both valid
+and invalid statements. This run omitted the optional public ETL and
+short-tail cases. The user project build emitted 17 conversion, comparison
+or name hiding warnings and 20 C4744 alignment warnings outside the
+changed verifier.
+
+The fixtures establish what the controller signed. Live PT acquisition,
+the identity of the running collector and the runtime mapping remain open.
+
 ## Normalized trace import checkpoint: 2026-10-30
 
 Release x64 EXE SHA-256:

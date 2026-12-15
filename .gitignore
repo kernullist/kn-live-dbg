@@ -65,6 +65,8 @@
 *.knptmeta.pending-*
 *.knptreport
 *.knptreport.pending-*
+*.knptstatement
+*.knptstatement.pending-*
 *.kniotrace
 *.kniotrace.pending-*
 *.kniocaller

@@ -8237,7 +8237,10 @@ repository root with Visual Studio 2022 C++ tools, CMake, Git and Python.
 Give the [build script](../tools/build-intel-pt.ps1) a local Git repository
 containing [Intel libipt v2.2.1](https://github.com/intel/libipt/releases/tag/v2.2.1).
 It exports the pinned commit and builds a static decoder. The `-Test`
-switch runs the native checks and the end-to-end CLI controls.
+switch runs the native checks and the end-to-end CLI controls. Tests use
+OpenSSL for temporary signing keys. The test runner looks on PATH and
+under Git for Windows. Use `-OpenSsl` with the executable path to select
+a specific copy. The reader itself uses Windows signature verification.
 
 ```powershell
 git clone --depth 1 --branch v2.2.1 https://github.com/intel/libipt.git .build/libipt
@@ -8269,6 +8272,29 @@ Check the exit status before consuming the receipt.
 
 The reader has no live collection or VMI mode. Hardware support and
 collector identity remain unverified. [Controlled results](VALIDATION.md#offline-intel-pt-segments)
+
+#### Require a controller signature for Intel PT
+
+Use the same `$reader` and `$query` for the saved segment. Set
+`$statement` to the private [controller statement](TRACE_IMPORT.md#signed-intel-pt-controller-statement)
+file. Supply `$controllerPoint` as 130 hexadecimal digits and `$sessionId`
+as a lowercase UUID from the trusted capture log. Use the three options
+together in the order shown.
+
+```powershell
+$signedQuery = $query + @('--statement', $statement, '--controller', $controllerPoint, '--session', $sessionId)
+$bound = & $reader @signedQuery | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1 -or $null -eq $bound) { throw 'PT controller verification failed' }
+if ($bound.schema -ne 'kn.intel_pt_replay.v2' -or
+    $bound.report.pt_statement.capture_controller_statement_authenticated -ne $true) { throw 'Missing PT signature evidence' }
+$bound.report | Select-Object status, gap, pt_statement, verified_level
+& $reader @signedQuery --check-report $bound.report_sha256
+```
+
+A signature, identity or input mismatch stops replay with exit 2 and no
+receipt. A valid signature can accompany a partial path with exit 1.
+The signature covers the capture declaration. Execution and the running
+collector remain unverified. The unsigned command still emits v1.
 
 ### Inspect CPU samples from a saved ETL
 

@@ -57,4 +57,15 @@ namespace etl_profile
     bool ParseStatementAuthority(const std::wstring& role, const std::wstring& hex, StatementAuthority& result);
     CaptureStatement VerifyCaptureStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,
         const std::wstring& etlSha256, uint64_t etlBytes);
+
+    // Expected identity comes from the operator and the leased replay inputs.
+    struct ProcessorTraceIdentity
+    {
+        std::wstring SessionId, SourceId, Producer, TargetId, BootId, VmId;
+        std::wstring SegmentSha256, StreamSha256, ContextSha256;
+        uint64_t SegmentBytes, StreamBytes;
+    };
+
+    bool VerifyProcessorTraceStatement(const std::vector<uint8_t>& file, const StatementAuthority& key,
+        const ProcessorTraceIdentity& expected);
 }

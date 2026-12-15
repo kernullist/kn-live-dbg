@@ -1147,7 +1147,7 @@ class PublicContentTests(unittest.TestCase):
         self.assertFalse(AUDIT.inspect("guide.md", b"Use --signal-timing for kn.pending_io_trace.v9."))
 
     def test_intel_pt_private_records(self):
-        for ext in ("knpt", "knptmeta", "knptreport"):
+        for ext in ("knpt", "knptmeta", "knptreport", "knptstatement"):
             for suffix in ("", ".pending-1"):
                 with self.subTest(ext=ext, suffix=suffix):
                     self.assertEqual(AUDIT.path_rule("run." + ext.upper() + suffix), "private-container-or-capture")
@@ -1157,8 +1157,9 @@ class PublicContentTests(unittest.TestCase):
                 self.assertIn("private-intel-pt", {r["rule"] for r in AUDIT.inspect("renamed.dat", raw)})
         fields = ("pt_stream_sha256", "pt_decoder_sha256", "pt_cpu", "pt_vm_mode", "pt_stream_bytes",
                   "pt_reported_level", "pt_steps", "pt_checked_packets", "pt_checked_bytes", "pt_code_offset",
-                  "pt_cross_check", "pt_cross_decoder", "pt_decision")
-        rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay")]
+                  "pt_cross_check", "pt_cross_decoder", "pt_decision", "pt_statement")
+        rows = [dict(schema="kn.intel_pt_" + part + ".v1") for part in ("segment", "flow", "replay", "statement")]
+        rows.extend(dict(schema="kn.intel_pt_" + part + ".v2") for part in ("flow", "replay"))
         rows.extend({name: None} for name in fields)
         for row in rows:
             for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
@@ -1167,6 +1168,19 @@ class PublicContentTests(unittest.TestCase):
                     self.assertIn("private-evidence-bundle",
                                   {r["rule"] for r in AUDIT.inspect("renamed.dat", fragment)})
         self.assertFalse(AUDIT.inspect("guide.md", b"Keep kn.intel_pt_segment.v1 private."))
+
+    def test_signed_intel_pt_material(self):
+        def encoded(obj):
+            return base64.urlsafe_b64encode(json.dumps(obj, indent=2).encode()).decode().rstrip("=")
+
+        header = encoded(dict(alg="ES256", typ="kn.intel_pt_statement.v1+jws"))
+        claims = encoded(dict(role="capture_controller", schema="kn.intel_pt_statement.v1"))
+        for text in (header, claims, header + "." + claims + ".AAAA"):
+            for codec in ("utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"):
+                with self.subTest(size=len(text), codec=codec):
+                    findings = AUDIT.inspect("copy.txt", ("copy\n" + text).encode(codec))
+                    self.assertIn("private-evidence-bundle", {r["rule"] for r in findings})
+        self.assertFalse(AUDIT.inspect("guide.md", b"Use kn.intel_pt_statement.v1+jws for PT."))
 
     def test_pending_page_audit_evidence(self):
         for raw in (b"KNPA", b"KNPA\x01", b"KNPA"+bytes.fromhex("01000000202c000080000000")+bytes(11280)):
