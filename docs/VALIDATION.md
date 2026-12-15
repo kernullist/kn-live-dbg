@@ -14025,6 +14025,111 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module coverage during child startup on 2026-12-16
+
+The [pipeline study](BENCHMARK_CORPUS.md#keep-observing-during-child-startup)
+ran on one AMD64 host with Windows build 28000, Python 3.12.10 and the
+x64 Release validation core with SHA-256 prefix `ea4a4e1d7cd7`. In each
+job the same 12 originals experienced both waves under continuous
+image work. One wave blocked observations during child startup. The
+other kept observing until the launcher finished. Only changing jobs
+added children. Each changing wave added a fresh group.
+
+**All 96 originals in the eight changing jobs had a smaller peak gap
+during the concurrent wave.** The registered limit was 1,000 ms. During
+the blocking wave all 96 exceeded it. During concurrent preparation
+and residence none did. Each child's full lifetime still includes
+the blocking wave, so all 96 exceeded the lifetime limit. None of
+the 96 originals in the fixed jobs did.
+
+Each phase had 32 censuses spaced at least 50 ms apart. The eight
+slots took 250,687 ms from first admission to last receipt. The table
+shows the order of the waves and extra censuses during concurrent
+startup in each changing job. Admission measures the time from pressure
+onset to the first census including the group. Peak, resident and
+recovery give the largest gaps among originals during the whole wave,
+from admission until removal begins, and after confirmed removal.
+Times are in milliseconds.
+
+| Slot | Added | MiB | First | Extra | Blocking admission | Peak | Resident | Recovery | Concurrent admission | Peak | Resident | Recovery |
+| ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 12 | 4 | concurrent | 24 | 1625 | 1812 | 297 | 437 | 2172 | 375 | 328 | 157 |
+| 2 | 24 | 32 | blocking | 51 | 3032 | 3485 | 547 | 250 | 3984 | 859 | 859 | 204 |
+| 3 | 12 | 32 | concurrent | 26 | 1375 | 1687 | 406 | 187 | 2469 | 391 | 375 | 141 |
+| 4 | 24 | 4 | blocking | 43 | 2937 | 3437 | 578 | 281 | 3407 | 594 | 594 | 266 |
+| 5 | 24 | 4 | concurrent | 43 | 2797 | 3250 | 656 | 203 | 3359 | 469 | 469 | 235 |
+| 6 | 12 | 32 | blocking | 23 | 1265 | 1578 | 391 | 203 | 1687 | 391 | 391 | 219 |
+| 7 | 24 | 32 | concurrent | 42 | 3219 | 3875 | 750 | 234 | 3454 | 812 | 812 | 296 |
+| 8 | 12 | 4 | blocking | 22 | 1641 | 1828 | 266 | 156 | 1875 | 406 | 406 | 141 |
+
+The median paired change in peak gap was −2,298 ms for the changing
+jobs and 0 ms for the fixed jobs. These are nearest ranks over individual
+differences, concurrent minus blocking. Across admission the gap between
+successes fell by a median of 2,531 ms. During residence the peak gap
+rose for 56 of 96 originals and the median change was +16 ms. The
+originals went unselected on 2,182 of 3,072 resident opportunities
+with concurrent preparation and 2,192 of 3,072 with blocking. The
+longest runs of missed selections were eight and ten censuses.
+The maximum gap spanning removal was 1,031 ms after the concurrent
+wave and 1,437 ms after the blocking wave.
+
+**Waiting cost for newcomers.** Among 144 newcomers per mode, the
+median wait from readiness to admission rose from 1,063 to 1,359 ms.
+The counts above 1,000 ms were 76 and 90 respectively. The median
+from admission to first success rose from 78 to 125 ms. No such
+interval exceeded 1,000 ms. Only one of eight pairs of incoming groups
+had equal tier counts. The original cohorts were identical within
+each job, but tier mix, extra service and phase duration varied.
+
+The changing jobs performed 274 extra censuses and 2,107 successful
+module visits during preparation. Of 2,101 intersections between
+successful dispatches and launch intervals, 1,993 also overlapped
+image comparisons. These are [interval counts](ARCHITECTURE.md#module-censuses-during-child-startup).
+Both jobs together recorded 22,282 image passes covering 149,244 MiB.
+Across warmup and all phases, every one of 11,264 fixed and 13,147
+changing module dispatches succeeded.
+
+**Second campaign.** A separate 16 slots used 16 censuses per phase
+and a 25 ms minimum interval. The second block reversed the job order.
+During blocking preparation and residence 192 of 192 originals in the
+changing jobs exceeded 1,000 ms. During the concurrent wave none did.
+There were 955 extra censuses. The paired median change in peak gap
+was −2,610 ms over the whole wave and +1 ms after admission. Median
+newcomer waits to admission were 1,125 ms blocking and 1,313 ms concurrent.
+In the fixed jobs one of 192 originals exceeded the lifetime limit.
+Its first observation came 1,094 ms after readiness in slot 2, during
+warmup. These results use a separate denominator.
+
+**Replay and failure checks.** All 24 slots passed replay with verified
+overlap, zero active processes at exit and no forced cleanup. An
+independent calculation from the raw records checked group membership,
+selections, successful revisits, intervals without observations, launch
+and sweep overlap and the reported differences. Replaying 66 earlier
+slots produced byte-identical campaign reports. A synthetic 32-slot
+replay reused the shorter campaign's records with overlapping lifetimes.
+All 32 packages verified and all 32 comparisons were withheld.
+
+The [tests](../tools/test-owned-module-pipeline.py) change handoff
+counts, order, identity and clocks. A separate control moves a slice
+out of the successful dispatch while preserving image progress during
+launch. The comparison loses its overlap witness. A 6.5 second deadline
+ended one additional attempt with forced cleanup, 28 processes accounted
+for, zero active and no published package.
+
+A fault after two confirmations exposed an incorrect test assumption.
+The supervisor reported forced cleanup on one failed run with zero
+active processes at the final query. A failed worker has no grace
+period for job accounting. That receipt alone cannot distinguish
+delayed accounting from a remaining process. The revised fault test
+checks that both children exited normally and both pipe readers stopped
+before the worker reports the failure. It also checks the final job
+count, the recorded cleanup disposition and the missing package.
+The failed attempt remains in the planned denominator.
+
+These controlled jobs exercise startup scheduling. Long runs, end-to-end
+read and storage costs, other hosts and independent workloads remain
+open. The 1,000 ms limit belongs to these trials.
+
 ## Module arrivals during image sweeps on 2026-12-16
 
 The [burst study](BENCHMARK_CORPUS.md#measure-arrivals-during-image-sweeps)

@@ -23,6 +23,7 @@ RECOVERY_SCHEMA = "kn.owned_module_benchmark.v5"
 ENTRY_SCHEMA = "kn.owned_module_benchmark.v6"
 IMAGE_SCHEMA = "kn.owned_module_benchmark.v7"
 BURST_SCHEMA = "kn.owned_module_benchmark.v8"
+PIPELINE_SCHEMA = "kn.owned_module_benchmark.v9"
 IO_FIELDS = ("read_operations", "write_operations", "other_operations", "read_bytes", "written_bytes", "other_bytes")
 COST_COUNTERS = ("user_100ns", "kernel_100ns", *IO_FIELDS)
 COST_METRICS = ("roundtrip_ns", "native_service_ns", *COST_COUNTERS, "working_set_change_bytes")
@@ -303,7 +304,37 @@ def validate_burst(schedule):
     return expected["warmup_rounds"] + expected["steady_rounds"]
 
 
+def pipeline_schedule(rounds, cadence, burst, mib, first_entry, first_workload):
+    check(16 <= uint(rounds, 48) and rounds % 16 == 0, "pipeline phases require 16, 32 or 48 censuses")
+    check(25 <= uint(cadence, 125) and uint(burst) in (12, 24) and uint(mib) in (4, 32) and
+          first_entry in ("blocking", "concurrent") and first_workload in WORLDS, "invalid pipeline condition")
+    order = ["blocking", "concurrent"]
+    if first_entry != order[0]:
+        order.reverse()
+    return dict(startup="batch", cadence_ms=cadence, warmup_rounds=16, steady_rounds=5*rounds,
+                pipeline_rounds=rounds, burst=burst, image_mib=mib, entry_order=order, first_workload=first_workload,
+                max_preparation_censuses=256)
+
+
+def validate_pipeline(schedule):
+    fields(schedule, "startup cadence_ms warmup_rounds steady_rounds pipeline_rounds burst image_mib "
+           "entry_order first_workload max_preparation_censuses", "pipeline schedule")
+    order = schedule["entry_order"]
+    check(type(order) is list and len(order) == 2, "missing pipeline order")
+    expected = pipeline_schedule(schedule["pipeline_rounds"], schedule["cadence_ms"], schedule["burst"],
+                                 schedule["image_mib"], order[0], schedule["first_workload"])
+    check(all(type(schedule[k]) is type(v) and schedule[k] == v for k, v in expected.items()),
+          "unrecognized pipeline schedule")
+    return expected["warmup_rounds"] + expected["steady_rounds"]
+
+
+def world_rounds(manifest, name):
+    return manifest["rounds"] + (manifest.get("preparation_censuses", 0) if name == "changing" else 0)
+
+
 def study_condition(manifest):
+    if manifest["schema"] == PIPELINE_SCHEMA:
+        return manifest["pipeline_schedule"]
     if manifest["schema"] == BURST_SCHEMA:
         return manifest["burst_schedule"]
     if manifest["schema"] == IMAGE_SCHEMA:
@@ -349,13 +380,15 @@ def read_bundle(path, expected, decode):
     steady = type(manifest) is dict and manifest.get("schema") == STEADY_SCHEMA
     recovery = type(manifest) is dict and manifest.get("schema") == RECOVERY_SCHEMA
     entry = type(manifest) is dict and manifest.get("schema") == ENTRY_SCHEMA
-    burst = type(manifest) is dict and manifest.get("schema") == BURST_SCHEMA
+    pipeline = type(manifest) is dict and manifest.get("schema") == PIPELINE_SCHEMA
+    burst = pipeline or (type(manifest) is dict and manifest.get("schema") == BURST_SCHEMA)
     image = burst or (type(manifest) is dict and manifest.get("schema") == IMAGE_SCHEMA)
     fields(manifest, "schema run_id clock rounds cadence_ms environment collector_file_id target_file_id artifacts" +
            (" qpc_hz" if paired else "") + (" startup paired_costs" if study else "") +
            (" steady_schedule" if steady else "") + (" recovery_schedule" if recovery else "") +
            (" entry_schedule" if entry else "") +
-           (" burst_schedule" if burst else " image_schedule" if image else "") +
+           (" pipeline_schedule preparation_censuses" if pipeline else
+            " burst_schedule" if burst else " image_schedule" if image else "") +
            (" qpc_hz sweep_fixture_sha256 sweep_file_id" if image else ""), "manifest")
     if study:
         check(manifest["startup"] in ("serial", "batch") and type(manifest["paired_costs"]) is bool,
@@ -365,7 +398,11 @@ def read_bundle(path, expected, decode):
     rounds, cadences = 16, (25, 100) if study else (25,)
     if image:
         schedule = study_condition(manifest)
-        rounds = validate_burst(schedule) if burst else validate_image(schedule)
+        if pipeline:
+            rounds = validate_pipeline(schedule)
+            uint(manifest["preparation_censuses"], schedule["max_preparation_censuses"])
+        else:
+            rounds = validate_burst(schedule) if burst else validate_image(schedule)
         cadences = (schedule["cadence_ms"],)
         check(sha(image_fixture(schedule["image_mib"])) == manifest["sweep_fixture_sha256"],
               "different image fixture")
@@ -378,7 +415,7 @@ def read_bundle(path, expected, decode):
         rounds = validate(schedule)
         cadences = (schedule["cadence_ms"],)
     check(manifest["schema"] in ("kn.owned_module_benchmark.v1", PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA,
-                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA) and
+                                 RECOVERY_SCHEMA, ENTRY_SCHEMA, IMAGE_SCHEMA, BURST_SCHEMA, PIPELINE_SCHEMA) and
           manifest["clock"] == "GetTickCount64_ms" and uint(manifest["rounds"]) == rounds and
           uint(manifest["cadence_ms"]) in cadences, "unknown acquisition contract")
     check(isinstance(manifest["run_id"], str) and re.fullmatch("[0-9a-f]{32}", manifest["run_id"]), "invalid run identity")
@@ -614,7 +651,8 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     if name == "fixed" and is_paired(manifest):
         costs = PairedCosts(manifest["run_id"], collector, decimal(manifest["qpc_hz"]))
     ready = replies.take("ready")
-    burst = manifest.get("burst_schedule")
+    pipeline = manifest.get("pipeline_schedule")
+    burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     if not image:
         fields(ready, "kind", "ready acknowledgement")
@@ -622,10 +660,14 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
     entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
     steady = image or recovery or manifest.get("steady_schedule")
-    event_limit = 256 + 10*manifest["rounds"] if steady else 256
+    expected_rounds = world_rounds(manifest, name)
+    event_limit = 256 + 10*expected_rounds if steady else 256
     check(type(events) is list and 1 <= len(events) <= event_limit, "invalid controller journal size")
     study = None
-    if burst:
+    if pipeline:
+        from owned_module_pipeline import Pipeline
+        study = Pipeline(events, name, manifest, collector, ready)
+    elif burst:
         from owned_module_burst import Burst
         study = Burst(events, name, manifest, collector, ready)
     elif image:
@@ -669,7 +711,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 source_reply = replies.index
         if burst and (kind == "attach" or (kind == "ready" and event.get("role") in burst["entry_order"])):
             event = study.arrival(event)
-        if image and kind in ("image_begin", "image_end", "cooldown"):
+        if pipeline and kind == "handoff":
+            check(not selected, "handoff with pending dispatches")
+            previous = study.handoff(event, previous, index, rounds, replies.index)
+        elif image and kind in ("image_begin", "image_end", "cooldown"):
             check(not selected, "image transition with pending dispatches")
             previous = study.marker(event, replies, previous, index, rounds)
         elif entry and kind == "attach":
@@ -702,6 +747,10 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
                 check(departures[rounds, "observed_then_replaced"] == 1, "replacement preceded the controlled exit")
             if study and role == "initial":
                 previous = study.confirm(event, previous, index, key)
+            elif pipeline and deferred:
+                # Buffered readiness uses the launcher's timeline inside
+                # the handoff. Do not rewind the foreground controller.
+                study.check_ready(event)
             else:
                 previous = bracket(event, previous, "launch", "ready", "confirmed")
             base = uint(event["base"], 0x00007ffffffeffff)
@@ -789,7 +838,7 @@ def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=Fa
         elif kind == "finish":
             fields(event, "kind start end cutoff code", "finish request")
             previous = bracket(event, previous, "start", "end", "cutoff")
-            check(not selected and rounds == manifest["rounds"] and uint(event["code"]) == 0, "unfinished observer run")
+            check(not selected and rounds == expected_rounds and uint(event["code"]) == 0, "unfinished observer run")
             response = replies.take(kind)
             fields(response, "kind ledger", "finish reply")
             ledger = response["ledger"]
@@ -871,11 +920,12 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
     paired = is_paired(manifest)
     study = study_condition(manifest) is not None
-    burst = manifest.get("burst_schedule")
+    pipeline = manifest.get("pipeline_schedule")
+    burst = pipeline or manifest.get("burst_schedule")
     image = burst or manifest.get("image_schedule")
     entry = burst or manifest.get("entry_schedule")
     recovery = entry or manifest.get("recovery_schedule")
-    version = (8 if burst else 7 if image else 6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
+    version = (9 if pipeline else 8 if burst else 7 if image else 6 if entry else 5 if recovery else 4 if manifest["schema"] == STEADY_SCHEMA else
                3 if study else 2 if paired else 1)
     check(truth["schema"] == f"kn.owned_module_truth.v{version}" and truth["run_id"] == manifest["run_id"] and
           type(truth["worlds"]) is list and len(truth["worlds"]) == 2, "truth belongs to a different or incomplete run")
@@ -886,7 +936,7 @@ def verified_run(path, pin, decode, *, intervals=False, bounds=None):
     reverse = ordered and ordered["first_workload"] == "changing"
     for name, world in zip(WORLDS[::-1] if reverse else WORLDS, truth["worlds"]):
         replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed",
-                          rounds=manifest["rounds"], image=bool(image))
+                          rounds=world_rounds(manifest, name), image=bool(image))
         scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals or study)
         if image and worlds:
             check(worlds[0]["phase_measurements"]["last_qpc"] <= scope["phase_measurements"]["first_qpc"],

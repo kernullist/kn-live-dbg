@@ -8318,6 +8318,53 @@ drain with successes on both sides. A missing endpoint leaves the
 crossing unknown. Lifetime totals still include censored gaps, failed
 visits and deliberately unobserved controls.
 
+### Module censuses during child startup
+
+The [pipeline study](BENCHMARK_CORPUS.md#keep-observing-during-child-startup)
+holds the image workload active from the end of the 16 warmup censuses
+through the second recovery. Plan v10 fixes the wave order, job order,
+group size, image size, spacing and phase width. The fixed and changing
+jobs each retain their own 12 original children. With arrivals, both
+waves start and confirm the new children one at a time outside the
+measured job. The supervisor job owns the whole process tree.
+
+In the concurrent wave a launcher has its own population, event list
+and cleanup stack. Only the foreground issues collector requests.
+A completion signal can interrupt pacing. A census already begun
+finishes all dispatches before the handoff. The foreground joins the
+launcher, adopts the cleanup stack, appends the buffered receipts
+and assigns each child before resuming the census. The blocking wave
+runs the same launch loop on the foreground thread. Cancellation stops
+further launches and joins the launcher. Errors before transfer unwind
+the launcher's stack. Later failures unwind the controller's stack.
+
+Package v9 records the extra census count separately from the fixed
+phase widths. Only the changing job's concurrent preparation can add
+rounds. The controller fails the attempt if it needs more than 256
+extra rounds. The existing image, transcript and supervisor limits
+still apply. The [reader](../tools/owned_module_pipeline.py) checks the
+launcher's millisecond and performance counter receipts within the
+pressure and handoff bounds independently of the intervening foreground
+requests. The background launch time can overlap pacing and observation,
+so the elapsed breakdown excludes it from serial roster changes.
+
+Each wave must show image work during successful service to an original
+after admission. Each incoming group also needs launch overlap with
+a slice completion and overlap during a newcomer's first success.
+Concurrent preparation additionally requires a positive intersection
+of a launch, a successful native dispatch to an original and a verified
+image comparison. The reader clips each dispatch to each launch before
+applying the one-tick margins. It counts interval intersections, so
+one dispatch can contribute more than once. Elapsed overlap alone
+cannot establish parallel CPU execution.
+
+The reader checks admission against the first census after the handoff.
+It measures crossings using the nearest successful observations on
+each side within the adjacent windows. The admission crossing may use
+a visit during preparation. Resident service starts at admission,
+recovery starts after removal and the last recovery ends before the
+image stop request. Whole lifetimes include shutdown through cutoff.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join

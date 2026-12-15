@@ -10,13 +10,17 @@ def tiers(keys):
 
 
 class Entry(Sustained):
-    def __init__(self, events, name, schedule):
+    def __init__(self, events, name, schedule, *, preparation=0):
         self.width = schedule.get("entry_rounds", schedule.get("burst_rounds"))
         self.order = schedule["entry_order"]
+        self.extra = [preparation if mode == "concurrent" else 0 for mode in self.order]
         self.size = schedule["burst"] if name == "changing" else 0
         self.markers = []
         self.censuses = []
         super().__init__(events, name, schedule, prepared=self.size if "prepared" in self.order else 0)
+
+    def wave_start(self, i):
+        return self.warmup + (1+2*i)*self.width + sum(self.extra[:i])
 
     def schedule_events(self, name, schedule):
         expected = ["pace", "inventory"] * (self.warmup-1)
@@ -25,7 +29,7 @@ class Entry(Sustained):
         if self.size:
             self.births[0, "prepared"] = self.size
         for i, mode in enumerate(self.order):
-            start = self.warmup + (1+2*i)*self.width
+            start = self.wave_start(i)
             expected.append("pressure")
             if mode == "serial" and self.size:
                 expected += ["serial"] * self.size
@@ -40,8 +44,9 @@ class Entry(Sustained):
         step = len(self.markers)
         wave, stage = divmod(step, 3)
         kind = event["kind"]
-        target = self.warmup + (2*wave + (1 if stage == 0 else 2))*self.width
-        check(wave < 2 and kind == ("pressure", "drain", "recovered")[stage] and rounds == target,
+        check(wave < 2, "extra entry marker")
+        target = self.wave_start(wave) + (self.width+self.extra[wave] if stage else 0)
+        check(kind == ("pressure", "drain", "recovered")[stage] and rounds == target,
               "misplaced entry marker")
         mode = self.order[wave]
         if kind == "recovered":
@@ -103,23 +108,25 @@ class Entry(Sustained):
         left = self.cut, self.last_warmup_reply
         for n, mode in enumerate(self.order):
             pressure, drain, recovered = self.markers[3*n:3*n+3]
-            i = self.warmup + (1+2*n)*self.width
+            begin = self.wave_start(n)
+            i = begin + self.extra[n]
+            first_reply = self.steps[i-1]["admission_reply"]
             base = (left[0], pressure[0], left[1], pressure[1])
             span = (pressure[0], drain[0], pressure[1], drain[1])
             baseline = self.phase(*base[:2], self.width)
             baseline["initial"] = self.cohort(original, True, bounds=base)
-            load = self.phase(*span[:2], self.width)
+            load = self.phase(*span[:2], self.width+self.extra[n])
             load["initial"] = self.cohort(original, True, bounds=span)
             removal = self.phase(drain[0], recovered[0], 0)
             removal["membership_rechecks"] = len(self.events[recovered[2]-1]["samples"])-1
             admission = self.censuses[i][0]
             extras = [r for r in members if r["role"] == mode]
             check(len(extras) == self.size and all(r["exit_boundary"] == "pressure_removed" and
-                  r.get("admission_reply") == pressure[1]+1 and r["admission"] == admission for r in extras),
+                  r.get("admission_reply") == first_reply and r["admission"] == admission for r in extras),
                   "entry not observed in the first census")
             waits = [entry_wait(r, self.events[r["truth_event"]-1]) for r in extras]
             initial = []
-            choices = [(set(picked), loan) for _, picked, loan in self.censuses[i-self.width:i+self.width]]
+            choices = [(set(picked), loan) for _, picked, loan in self.censuses[begin-self.width:i+self.width]]
             for row in original:
                 before = original_window(row, key(row), choices[:self.width], base)
                 during = original_window(row, key(row), choices[self.width:], span)
@@ -128,7 +135,7 @@ class Entry(Sustained):
             result["entries"][mode] = dict(
                 ordinal=n+1, pressure_event=pressure[2], drain_event=drain[2], recovered_event=recovered[2],
                 baseline=baseline, pressure=load, removal=removal, added_tiers=tiers([key(r) for r in extras]),
-                previous_selection=selection(i-1), first_selection=selection(i), first_census_reply=pressure[1]+1,
+                previous_selection=selection(i-1), first_selection=selection(i), first_census_reply=first_reply,
                 marker_to_admission_ms=admission-pressure[0], entry_waits=waits,
                 entry_timings=entry_stats(waits), initial_crossings=initial,
                 crossing_ms=distribution(r["crossing_ms"] for r in initial if r["crossing_ms"] is not None))

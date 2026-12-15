@@ -2118,7 +2118,8 @@ class PublicContentTests(unittest.TestCase):
                     b'\0journal page{"schema":"kn.owned_module_plan.v6",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v7",',
                     b'\0journal page{"schema":"kn.owned_module_plan.v8",',
-                    b'\0journal page{"schema":"kn.owned_module_plan.v9",'):
+                    b'\0journal page{"schema":"kn.owned_module_plan.v9",',
+                    b'\0journal page{"schema":"kn.owned_module_plan.v10",'):
             self.assertIn("private-benchmark-campaign", {f["rule"] for f in AUDIT.inspect("renamed.db", raw)})
         self.assertFalse(AUDIT.inspect("ordinary.db", head + bytes(4)))
 
@@ -2129,7 +2130,8 @@ class PublicContentTests(unittest.TestCase):
                      "benchmark.v5", "truth.v5", "evaluation.v5", "campaign_evaluation.v5", "plan.v6",
                      "benchmark.v6", "truth.v6", "evaluation.v6", "campaign_evaluation.v6", "plan.v7",
                      "benchmark.v7", "truth.v7", "evaluation.v7", "campaign_evaluation.v7", "plan.v8",
-                     "benchmark.v8", "truth.v8", "evaluation.v8", "campaign_evaluation.v8", "plan.v9"):
+                     "benchmark.v8", "truth.v8", "evaluation.v8", "campaign_evaluation.v8", "plan.v9",
+                     "benchmark.v9", "truth.v9", "evaluation.v9", "campaign_evaluation.v9", "plan.v10"):
             schema = f"kn.owned_module_{kind}"
             complete = json.dumps({"run_id": "synthetic", "schema": schema})
             cut = "worker output\n" + json.dumps({"schema": schema, "record": ["sample"]}, indent=2)[:-6]
@@ -2653,6 +2655,10 @@ class PublicContentTests(unittest.TestCase):
                     dict(stop_crossing_ms=1), dict(burst_schedule=[]), dict(burst_campaign={}),
                     dict(burst_rounds=16), dict(burst_overlap={}), dict(burst_verified=False),
                     dict(drain_crossing_ms={}), dict(resident_peak_ms=1),
+                    dict(pipeline_schedule=1), dict(pipeline_campaign=1), dict(pipeline_rounds=1),
+                    dict(max_preparation_censuses=1), dict(preparation_censuses=1), dict(handoff_to_admission_ms=1),
+                    dict(pipeline_overlap=1), dict(pipeline_verified=1), dict(launch_dispatch_intersections=1),
+                    dict(admission_crossing_ms=1),
                     dict(kind="image_begin", begin_qpc=5, end_qpc=9, start=2, end=3),
                     dict(cpu_sample_qpc=6), dict(cpu_method_offset=7), dict(eventpipe_ordinal=9),
                     dict(eventpipe_qpc=10), dict(eventpipe_method_offset=2),

@@ -1582,6 +1582,70 @@ the registered campaign report.
 See the [Windows measurements](VALIDATION.md#module-arrivals-during-image-sweeps-on-2026-12-16)
 for the observed limits, including time spent launching the group.
 
+## Keep observing during child startup
+
+Use `--pipeline-rounds` to compare two ways of preparing the same number
+of arrivals while a collector compares an [owned image](#measure-module-coverage-during-image-sweeps).
+In the blocking wave, the controller waits for all the children. In the
+concurrent wave, it keeps observing the original children until a
+launcher hands over the group. Both waves admit the entire group at once.
+The fixed job runs both boundaries without adding any children.
+
+Use the x64 Release [validation core](../tools/validate-kmon-core.ps1).
+Choose 8, 16, 24 or 32 slots. Each block of eight covers both launch
+orders for each combination of 12 or 24 arrivals and a 4 or 32 MiB image.
+The next block reverses which job runs first. Register 16, 32 or 48
+censuses per phase and 25 to 125 ms minimum spacing (default 100 ms).
+Run one slot at a time and retain the directory and both pins privately.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-pipeline-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 8 --pipeline-rounds 32 --cadence-ms 50 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..8) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts | Format-List
+$result.pipeline_campaign.conditions | Format-Table image_mib,burst,planned,verified
+$result.pipeline_campaign.comparisons | Format-Table slot,withheld
+if ($result.attempts[0].workloads) {
+    $phases = $result.attempts[0].workloads[1].phase_measurements
+    $phases.image_work.pipeline_overlap
+    $phases.entries.concurrent.entry_timings
+    $phases.entries.blocking.entry_timings
+    $phases.entries.concurrent.admission_crossing_ms
+    $phases.entries.blocking.admission_crossing_ms
+}
+```
+
+Read the [measurements](VALIDATION.md#module-coverage-during-child-startup-on-2026-12-16)
+with these boundaries in mind.
+
+- `counts` includes every planned slot, including interrupted attempts.
+  Check `pipeline_campaign.comparisons[].withheld` before using a difference.
+  Missing evidence, uncertain order, failed workloads and insufficient
+  [overlap](ARCHITECTURE.md#module-censuses-during-child-startup) prevent comparisons.
+- Check `preparation_censuses` for the extra rounds. Each wave still gets
+  the registered number after admission. Compare `resident_selection_by_tier`
+  over these equal counts. The complete pressure windows have different
+  numbers of opportunities. Time while the launcher runs overlaps service.
+- For each original child, compare gaps across the start of preparation
+  (`crossing_ms`), admission (`admission_crossing_ms`) and removal
+  (`drain_crossing_ms`). Campaign differences subtract blocking from
+  concurrent within a job. Check the full lifetime against `--max-gap-ms`
+  separately. Both waves contribute to that lifetime.
+- For newcomers compare `ready_to_admission_ms` and `admission_to_first_ms`
+  in `entry_timings`. Inspect `added_tiers` because each wave uses fresh
+  generations. An improvement for originals can cost newcomers more time.
+
 ## Measure paired collector costs
 
 Add `--paired-costs` when creating a campaign to require the measurement for

@@ -184,6 +184,7 @@ class BenchmarkCapture:
         self.run_id = ticket or uuid.uuid4().hex
         self.parts, self.file_ids, self.worlds = {}, {}, []
         self.owner_loss = None
+        self.preparation_censuses = 0
         self.paired_costs = paired_costs
         self.study = study
         self.qpc_hz = performance_value(performance_frequency) if paired_costs or fixture else None
@@ -254,10 +255,11 @@ class BenchmarkCapture:
     def publish(self, destination):
         from owned_module_benchmark import PAIRED_SCHEMA, STUDY_SCHEMA, STEADY_SCHEMA, RECOVERY_SCHEMA
         from owned_module_benchmark import ENTRY_SCHEMA, encoded, validate_entry, validate_steady, validate_recovery, write_bundle
+        from owned_module_benchmark import PIPELINE_SCHEMA, validate_pipeline
         from owned_module_benchmark import BURST_SCHEMA, IMAGE_SCHEMA, validate_burst, validate_image
         version = 2 if self.paired_costs else 1
         if self.study:
-            version = (8 if "burst_rounds" in self.study else 7 if self.fixture else
+            version = (9 if "pipeline_rounds" in self.study else 8 if "burst_rounds" in self.study else 7 if self.fixture else
                        6 if "entry_rounds" in self.study else 5 if "phase_rounds" in self.study else
                        4 if "steady_rounds" in self.study else 3)
         self.parts['truth.json'] = encoded(dict(schema=f'kn.owned_module_truth.v{version}', run_id=self.run_id,
@@ -268,8 +270,11 @@ class BenchmarkCapture:
                         rounds=ROUNDS, cadence_ms=CADENCE_MS, collector_file_id=self.file_ids['collector.bin'],
                         target_file_id=self.file_ids['target.bin'],
                         environment=dict(os_build=str(sys.getwindowsversion().build), architecture=arch))
-        if version in (7, 8):
-            if version == 8:
+        if version in (7, 8, 9):
+            if version == 9:
+                manifest.update(schema=PIPELINE_SCHEMA, pipeline_schedule=self.study, rounds=validate_pipeline(self.study),
+                                preparation_censuses=self.preparation_censuses)
+            elif version == 8:
                 manifest.update(schema=BURST_SCHEMA, burst_schedule=self.study, rounds=validate_burst(self.study))
             else:
                 manifest.update(schema=IMAGE_SCHEMA, image_schedule=self.study, rounds=validate_image(self.study))
@@ -464,7 +469,7 @@ class Population:
         # Use the original process handle. The supervisor still owns these
         # children while they are outside the collector's nested job.
         peer, row = self.children[key], self.rows[key]
-        require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image') and not row['member'] and row['exit'] is None,
+        require(row['role'] in ('serial', 'prepared', 'with_image', 'without_image', 'blocking', 'concurrent') and not row['member'] and row['exit'] is None,
                 'unexpected deferred child')
         handle = int(peer.proc._handle)
         start = tick()
@@ -691,6 +696,119 @@ def image_boundary(capture, peer, changing, schedule, offset):
         capture.event('cooldown', at=tick())
 
 
+def prepare_group(population, mode, count, limit, observe):
+    # The launcher owns its peers, cleanup stack and journal until join.
+    # The foreground alone issues collector requests and assigns the job.
+    from copy import copy
+    capture = population.capture
+    journal = copy(capture)
+    journal.worlds = [dict(events=[])]
+    cancel, done = threading.Event(), threading.Event()
+    errors = []
+    extra = 0
+    with ExitStack() as stack:
+        pending = Population(stack, population.job, journal)
+
+        def launch():
+            try:
+                for _ in range(count):
+                    if cancel.is_set():
+                        return
+                    before = performance_value(performance_counter)
+                    pending.start(mode, member=False)
+                    journal.stamp_arrival('ready', before)
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        capture.event('pressure', mode=mode, at=tick(), begin_qpc=performance_value(performance_counter))
+        if mode == 'concurrent' and count:
+            worker = threading.Thread(target=launch)
+            worker.start()
+            try:
+                while not done.is_set():
+                    require(extra < limit, 'preparation census limit reached')
+                    if not observe(done):
+                        break
+                    extra += 1
+            finally:
+                cancel.set()
+                worker.join()
+        else:
+            launch()
+        if errors:
+            raise errors[0]
+        require(len(pending.rows) == count and not population.rows.keys() & pending.rows.keys(),
+                'incomplete or repeated incoming generation')
+        capture.event('handoff', mode=mode, at=tick(), end_qpc=performance_value(performance_counter),
+                      preparation_censuses=extra)
+        capture.preparation_censuses += extra
+        population.stack.enter_context(stack.pop_all())
+        capture.worlds[-1]['events'].extend(journal.worlds[-1]['events'])
+        population.rows.update(pending.rows)
+        population.children.update(pending.children)
+        for key in pending.rows:
+            before = performance_value(performance_counter)
+            population.attach(key)
+            capture.stamp_arrival('attach', before)
+        return list(pending.rows)
+
+
+def pipeline_boundary(population, peer, schedule, changing, rotating, offset, observe):
+    width = schedule['pipeline_rounds']
+    if offset < 0 or offset % width:
+        return
+    capture = population.capture
+    phase = offset // width
+    if phase == 0:
+        reply = capture.request(peer, 'image_begin', command='image_on')
+        require(reply['active'] is True, 'expected continuous image work')
+        capture.event('steady', at=tick())
+    elif phase in (1, 3):
+        mode = schedule['entry_order'][(phase-1)//2]
+        rotating.extend(prepare_group(population, mode, schedule['burst'] if changing else 0,
+                                      schedule['max_preparation_censuses'], observe))
+    else:
+        capture.event('drain', at=tick())
+        for key in rotating:
+            population.stop(key)
+        capture.event('recovered', **confirm_recovery(population.job, population.live(), rotating))
+        rotating.clear()
+
+
+def observe_round(frames, population, peer, capture, study, cadence, changing, steady, completed=None):
+    i = len(frames)
+    if frames:
+        due = frames[-1]['admission'] + cadence
+        if study:
+            before = tick()
+        while (remaining := due - tick()) > 0:
+            if completed is None:
+                time.sleep(remaining / 1000)
+            elif completed.wait(remaining / 1000):
+                return False
+        if completed is not None and completed.is_set():
+            return False
+        if study:
+            capture.event('pace', before=before, due=due, released=tick())
+    expected_members = sorted(population.live())
+    frame = capture.request(peer, 'inventory') if capture else peer.request('inventory')
+    frame['controller_members'] = expected_members
+    selected = verify_inventory(frame, population, i + 1)
+    if frames:
+        require(frame['start'] >= frames[-1]['admission'] + cadence, 'measured census pacing')
+    frames.append(frame)
+    if changing and not steady and i == 0:
+        victim = selected[0]
+        population.rows[victim]['role'] = 'exit_after_selection'
+        population.stop(victim)
+    for key in selected:
+        visit = capture.request(peer, 'dispatch') if capture else peer.request('dispatch')
+        verify_visit(visit, key, population)
+    return True
+
+
 def world(exe, changing, trace, capture=None):
     with owned_job() as job, ExitStack() as stack:
         name = 'changing' if changing else 'fixed'
@@ -709,6 +827,7 @@ def world(exe, changing, trace, capture=None):
         rounds = steady['warmup_rounds']+steady['steady_rounds'] if steady else ROUNDS
         entry = steady and 'entry_rounds' in steady
         image = steady and 'image_rounds' in steady
+        pipeline = steady and 'pipeline_rounds' in steady
         burst = steady and 'burst_rounds' in steady
         prepared = []
         if entry and changing:
@@ -721,8 +840,14 @@ def world(exe, changing, trace, capture=None):
             for _ in range(12):
                 population.start('initial')
         frames, rotating = [], []
+
+        def observe(completed=None):
+            return observe_round(frames, population, peer, capture, study, cadence, changing, steady, completed)
+
         for i in range(rounds):
-            if burst:
+            if pipeline:
+                pipeline_boundary(population, peer, steady, changing, rotating, i-steady['warmup_rounds'], observe)
+            elif burst:
                 burst_boundary(population, peer, steady, changing, rotating, i-steady['warmup_rounds'])
             elif image:
                 image_boundary(capture, peer, changing, steady, i-steady['warmup_rounds'])
@@ -757,28 +882,11 @@ def world(exe, changing, trace, capture=None):
                 require(seen, 'positive source observation before controlled removal')
                 population.stop(min(seen, key=lambda key: (population.rows[key]['ready'], key)))
                 population.start('replacement')
-            if frames:
-                due = frames[-1]['admission'] + cadence
-                if study:
-                    before = tick()
-                while (remaining := due - tick()) > 0:
-                    time.sleep(remaining / 1000)
-                if study:
-                    capture.event('pace', before=before, due=due, released=tick())
-            expected_members = sorted(population.live())
-            frame = capture.request(peer, 'inventory') if capture else peer.request('inventory')
-            frame['controller_members'] = expected_members
-            selected = verify_inventory(frame, population, i + 1)
-            if frames:
-                require(frame['start'] >= frames[-1]['admission'] + cadence, 'measured census pacing')
-            frames.append(frame)
-            if changing and not steady and i == 0:
-                victim = selected[0]
-                population.rows[victim]['role'] = 'exit_after_selection'
-                population.stop(victim)
-            for key in selected:
-                visit = capture.request(peer, 'dispatch') if capture else peer.request('dispatch')
-                verify_visit(visit, key, population)
+            observe()
+        if pipeline:
+            reply = capture.request(peer, 'image_end')
+            require(reply['sweep_passes'] > 0 and
+                    len(reply['sweep_slices'])*2 == reply['sweep_passes']*steady['image_mib'], 'incomplete pipeline sweep')
         finish = peer.request('finish')
         ledger = finish['ledger']
         cutoff = tick()
@@ -792,7 +900,7 @@ def world(exe, changing, trace, capture=None):
         if changing and image:
             expected_ready = 13
             expected_misses = ['exit_before_census']
-        elif changing and (entry or burst):
+        elif changing and (entry or burst or pipeline):
             expected_ready = 13 + 2*steady['burst']
             expected_misses = ['exit_before_census']
         elif changing and steady:
@@ -809,7 +917,7 @@ def world(exe, changing, trace, capture=None):
         require(accounting.active == 0 and accounting.total == summary['ready'], 'final job accounting versus every launched member')
         if capture is not None:
             capture.worlds[-1].update(job_total=accounting.total, job_active_after_cleanup=accounting.active)
-        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=rounds, cadence_ms=cadence,
+        result = dict(name='changing' if changing else 'fixed', passed=passed, inventories=len(frames), cadence_ms=cadence,
                       summary=summary, job_total=accounting.total, job_active_after_cleanup=accounting.active)
         if trace:
             result.update(generations=list(population.rows.values()), inventories_raw=frames, ledger=ledger, cutoff=cutoff)
@@ -956,7 +1064,7 @@ def supervised_attempt(args):
                 condition = campaign.condition(plan, args.slot)
                 if condition:
                     argv.extend(["--study-startup", condition["startup"], "--study-cadence-ms", str(condition["cadence_ms"])])
-                    if "image_rounds" in condition or "burst_rounds" in condition:
+                    if any(key in condition for key in ("image_rounds", "burst_rounds", "pipeline_rounds")):
                         from owned_module_benchmark import image_fixture
                         folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kn-sweep-"))
                         fixture = Path(folder) / "fixture.dat"
@@ -964,8 +1072,9 @@ def supervised_attempt(args):
                             stream.write(image_fixture(condition["image_mib"]))
                         stack.callback(remove_sweep_fixture, fixture)
                         stack.enter_context(leased_file(fixture))
-                        if "burst_rounds" in condition:
-                            argv.extend(["--study-burst", str(condition["burst_rounds"]), str(condition["burst"]),
+                        if "burst_rounds" in condition or "pipeline_rounds" in condition:
+                            flag = "pipeline" if "pipeline_rounds" in condition else "burst"
+                            argv.extend(["--study-"+flag, str(condition[flag+"_rounds"]), str(condition["burst"]),
                                          str(condition["image_mib"]), condition["entry_order"][0],
                                          condition["first_workload"], str(fixture)])
                         else:
@@ -1076,7 +1185,11 @@ def run_workload(args, ticket):
         with ExitStack() as stack:
             study = dict(startup=args.study_startup, cadence_ms=args.study_cadence_ms) if args.study_startup else None
             fixture = None
-            if args.study_burst:
+            if args.study_pipeline:
+                from owned_module_benchmark import pipeline_schedule
+                width, count, mib, mode, first_workload, fixture = args.study_pipeline
+                study = pipeline_schedule(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
+            elif args.study_burst:
                 from owned_module_benchmark import burst_schedule
                 width, count, mib, mode, first_workload, fixture = args.study_burst
                 study = burst_schedule(int(width), args.study_cadence_ms, int(count), int(mib), mode, first_workload)
@@ -1153,6 +1266,7 @@ if __name__ == '__main__':
     parser.add_argument('--study-recovery', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-entry', nargs=4, help=argparse.SUPPRESS)
     parser.add_argument('--study-image', nargs=5, help=argparse.SUPPRESS)
+    parser.add_argument('--study-pipeline', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--study-burst', nargs=6, help=argparse.SUPPRESS)
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--owner-loss-child', dest='child', action='store_const', const='owner_loss',
@@ -1163,7 +1277,7 @@ if __name__ == '__main__':
             args.campaign_worker and args.study_startup and args.study_cadence_ms):
         parser.error('startup conditions require a registered study worker')
     timed = sum(v is not None for v in (args.study_steady_rounds, args.study_recovery, args.study_entry,
-                                         args.study_image, args.study_burst))
+                                         args.study_image, args.study_burst, args.study_pipeline))
     if timed:
         if args.study_startup != 'batch' or args.paired_costs or timed > 1:
             parser.error('steady runs require an unpaired batch worker')

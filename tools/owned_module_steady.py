@@ -119,6 +119,9 @@ class Sustained(Study):
         for event in self.events[self.cut_event:]:
             if event["kind"] == "finish":
                 break
+            # Overlapping background launches are measured separately.
+            if event["kind"] == "ready" and event["role"] == "concurrent":
+                continue
             if event["kind"] in ("ready", "exit"):
                 begin = event["launch"] if event["kind"] == "ready" else event["request"]
                 changes.append((begin, event["confirmed"]))
