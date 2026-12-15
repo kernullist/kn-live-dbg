@@ -6165,6 +6165,18 @@ The run and provider GUIDs, writer identity, marker ordinal and retained
 file digest bind the observations to the canary. Its results have no
 cross-provider coverage. [ETW canary](TRACE_IMPORT.md#measure-delivery-from-an-owned-etw-provider)
 
+[Writer code checks](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)
+use a fixed x64 context capture site inside the main image. The controller
+holds a read lease on the executable from digest comparison through ETL
+replay. It locates a file-backed window at the captured RVA and rechecks
+the site after the run. Each writer observation compares the mapped bytes
+on both sides of the context capture. The reader also checks the containing
+[page region](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualquery)
+on both sides of each read. The marker binds the two intervals to a writer
+lifetime, image base, PC, executable digest and observed bytes. The
+controller and writer share an address space. The result is local X1
+evidence and leaves the execution grade unverified.
+
 The worker checks every requested CPU against its inherited affinity before
 the first pin. This keeps the first pin from deciding which later requests
 are eligible. Within a group the worker uses

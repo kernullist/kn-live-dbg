@@ -8226,7 +8226,7 @@ unavailable result or a partial native page. Invalid arguments return exit 2.
 
 ### Check a private ETW collection path
 
-`KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement]`
+`KnLiveDbg.exe --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement] [--verify-code <exe-sha256>]`
 creates a new ETL and writes a JSON report to stdout before driver initialization.
 Run it once with the default small events to check delivery. Add `--probe-loss`
 to compare rejected writes with the private controller's loss counters and
@@ -8237,9 +8237,14 @@ discrepancy, 2 an invalid request or withheld output and 3 an output failure.
 Use [`--verify-placement`](TRACE_IMPORT.md#verify-etw-marker-placement) to check
 the ETL processor and raw timestamp against each write. Report v2 includes
 the [controller's observations of the writer](TRACE_IMPORT.md#check-the-writer-lifetime)
-and requires a stable, densely numbered group 0. Both versions skip CPUs
+and requires a stable, densely numbered group 0. All versions skip CPUs
 outside the writer's allowed mask and return 1 if any placement fails.
-Keep the recording and report private.
+
+On x64, [`--verify-code`](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)
+includes those checks and compares 32 bytes starting at the writer's
+captured PC with the pinned executable. The v3 marker retains the bytes and addresses.
+Keep the recording and report private. Check `contexts_checked` and
+deliveries separately when using `--probe-loss`.
 
 ### Query a saved ETL profile page
 

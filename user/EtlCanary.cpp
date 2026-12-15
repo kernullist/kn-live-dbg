@@ -1,6 +1,9 @@
 #include "EtlProfile.h"
 #include "ArtifactOutput.h"
 #include "CommandInput.h"
+#include "ContentHash.h"
+#include "ExecutableImage.h"
+#include "ReferenceArtifact.h"
 #include "RuntimeCapabilities.h"
 #include "SavedEtlInput.h"
 #include "TraceCpuProbe.h"
@@ -40,6 +43,152 @@ namespace
     };
     static_assert(sizeof(TimedMarker) == 48);
 
+    // This site is fixed by the controller. No input supplies a PID or memory address.
+    __declspec(noinline) uint64_t CaptureSite()
+    {
+#if defined(_M_X64) && !defined(_M_ARM64EC)
+        CONTEXT context{};
+        RtlCaptureContext(&context);
+        if ((context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL) { return context.Rip; }
+#endif
+        return 0;
+    }
+
+    using CodeBytes = std::array<BYTE, 32>;
+
+    struct ContextMarker
+    {
+        LONGLONG ReadBegin = 0, CaptureBegin = 0, CaptureEnd = 0, ReadEnd = 0;
+        uint64_t ImageBase = 0, Pc = 0;
+        CodeBytes Bytes{};
+        std::array<char, 64> FileSha256{};
+    };
+
+    struct CodeMarker
+    {
+        TimedMarker Timed;
+        ContextMarker Context;
+    };
+    static_assert(sizeof(ContextMarker) == 144 && offsetof(CodeMarker, Context) == 48 && sizeof(CodeMarker) == 192);
+
+    struct ContextCheck
+    {
+        ContextMarker Marker;
+        std::optional<bool> Before, After;
+
+        bool Ordered(LONGLONG previous, LONGLONG issued) const
+        {
+            const auto& m = Marker;
+            return m.ReadBegin > 0 && previous <= m.ReadBegin && m.ReadBegin <= m.CaptureBegin &&
+                m.CaptureBegin <= m.CaptureEnd && m.CaptureEnd <= m.ReadEnd && m.ReadEnd <= issued;
+        }
+    };
+
+    struct CodeSite
+    {
+        std::wstring Pin, Digest, WindowHash;
+        uint64_t Base = 0, Pc = 0, Offset = 0;
+        uint32_t Size = 0;
+        CodeBytes Window{};
+        std::optional<bool> Before, After, Revalidated;
+
+        bool PageMatches(const MEMORY_BASIC_INFORMATION& page) const
+        {
+            const auto start = reinterpret_cast<uint64_t>(page.BaseAddress);
+            return Base && reinterpret_cast<uint64_t>(page.AllocationBase) == Base && start >= Base && Pc >= start &&
+                Pc - start < page.RegionSize && Window.size() <= page.RegionSize - (Pc - start) &&
+                page.State == MEM_COMMIT && page.Type == MEM_IMAGE && page.Protect == PAGE_EXECUTE_READ;
+        }
+
+        bool Observe(CodeBytes& bytes) const
+        {
+            const auto p = reinterpret_cast<const void*>(Pc);
+            MEMORY_BASIC_INFORMATION first{}, last{};
+            SIZE_T read = 0;
+            return Base == reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr)) &&
+                VirtualQuery(p, &first, sizeof(first)) == sizeof(first) && PageMatches(first) &&
+                ReadProcessMemory(GetCurrentProcess(), p, bytes.data(), bytes.size(), &read) && read == bytes.size() &&
+                VirtualQuery(p, &last, sizeof(last)) == sizeof(last) && PageMatches(last) &&
+                first.BaseAddress == last.BaseAddress && first.RegionSize == last.RegionSize && bytes == Window;
+        }
+
+        const wchar_t* Prepare(etl_profile::SavedEtlInput& input)
+        {
+            std::wstring name(32768, L'\0');
+            const auto length = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+            if (!length || length >= name.size()) { return L"executable_path"; }
+            name.resize(length);
+            if (!input.OpenForHandleReads(name, ReferenceArtifactMaxBytes)) { return L"executable_unavailable"; }
+            Digest = input.File.Sha256;
+            if (Digest != Pin) { return L"executable_digest_mismatch"; }
+            Base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
+            Pc = CaptureSite();
+            if (!Base || Pc <= Base || Pc - Base > UINT32_MAX) { return L"context_site_unavailable"; }
+            const auto rva = static_cast<uint32_t>(Pc - Base);
+            executable_image::DiskPeMetadata pe;
+            if (!executable_image::ReadDiskPeIdentityHandle(input.File.Handle(), &pe, nullptr) ||
+                pe.Machine != IMAGE_FILE_MACHINE_AMD64 || pe.OptionalMagic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+                !executable_image::FileBackedRvaRange(pe, rva, static_cast<uint32_t>(Window.size()), Offset))
+            { return L"context_image_layout"; }
+            const auto* section = executable_image::FindDiskSectionForRva(pe, rva);
+            std::vector<uint8_t> fileBytes;
+            if (!section || !section->Executable || section->Writable || rva < pe.SizeOfHeaders ||
+                !executable_image::ReadFileBytesAt(input.File.Handle(), Offset, static_cast<uint32_t>(Window.size()), &fileBytes) ||
+                fileBytes.size() != Window.size()) { return L"context_file_window"; }
+            Size = pe.SizeOfImage;
+            std::copy(fileBytes.begin(), fileBytes.end(), Window.begin());
+            WindowHash = ContentHash::Bytes(fileBytes);
+            if (WindowHash.empty()) { return L"context_window_hash"; }
+            CodeBytes bytes{};
+            Before = Observe(bytes);
+            return *Before ? nullptr : L"controller_code_before";
+        }
+
+        static bool Clock(LONGLONG& value)
+        {
+            LARGE_INTEGER qpc{};
+            if (!QueryPerformanceCounter(&qpc) || qpc.QuadPart <= 0) { return false; }
+            value = qpc.QuadPart;
+            return true;
+        }
+
+        const wchar_t* Capture(ContextCheck& sample) const
+        {
+            auto& m = sample.Marker;
+            if (!Clock(m.ReadBegin)) { return L"context_clock"; }
+            sample.Before = Observe(m.Bytes);
+            if (!*sample.Before) { return L"writer_code_before"; }
+            if (!Clock(m.CaptureBegin)) { return L"context_clock"; }
+            m.Pc = CaptureSite();
+            if (!Clock(m.CaptureEnd)) { return L"context_clock"; }
+            CodeBytes after{};
+            sample.After = Observe(after);
+            if (!Clock(m.ReadEnd)) { return L"context_clock"; }
+            if (!*sample.After) { return L"writer_code_after"; }
+            if (m.Pc != Pc) { return L"writer_context_site"; }
+            m.ImageBase = Base;
+            // Pin is canonical lowercase ASCII after NormalizeDigest.
+            if (Pin.size() != m.FileSha256.size()) { return L"executable_digest_mismatch"; }
+            std::transform(Pin.begin(), Pin.end(), m.FileSha256.begin(), [](wchar_t c) { return static_cast<char>(c); });
+            return nullptr;
+        }
+
+        bool Matches(const ContextCheck& sample) const
+        {
+            const auto& m = sample.Marker;
+            return sample.Before == true && sample.After == true && Pc > Base && Base && m.Pc == Pc &&
+                m.ImageBase == Base && m.Bytes == Window && Pin.size() == m.FileSha256.size() &&
+                std::equal(Pin.begin(), Pin.end(), m.FileSha256.begin());
+        }
+
+        void Finish(etl_profile::SavedEtlInput& input)
+        {
+            CodeBytes bytes{};
+            After = CaptureSite() == Pc && Observe(bytes);
+            Revalidated = input.Revalidated();
+        }
+    };
+
     ULONGLONG FileTicks(FILETIME value)
     {
         return (static_cast<ULONGLONG>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
@@ -47,6 +196,7 @@ namespace
 
     struct Attempt
     {
+        std::optional<ContextCheck> Context;
         std::optional<ULONG> Code;
         ULONG Bytes = 0, Deliveries = 0;
         std::optional<PROCESSOR_NUMBER> Before, After;
@@ -196,6 +346,7 @@ namespace
     {
         GUID SessionId{}, ProviderId{};
         bool ProbeLoss = false, Replayed = false, VerifyPlacement = false;
+        std::optional<CodeSite> Site;
         DWORD WriterTid = 0;
         WriterLifetime Lifetime;
         ULONGLONG ProcessCreated = 0, ThreadCreated = 0;
@@ -217,7 +368,8 @@ namespace
             if (!Failure) { Failure = stage; Error = error; }
         }
 
-        ULONG MarkerBytes() const { return VerifyPlacement ? sizeof(TimedMarker) : sizeof(Marker); }
+        BYTE Version() const { return Site ? 3 : VerifyPlacement ? 2 : 1; }
+        ULONG MarkerBytes() const { return Site ? sizeof(CodeMarker) : VerifyPlacement ? sizeof(TimedMarker) : sizeof(Marker); }
 
         bool IdentifyWriter()
         {
@@ -325,19 +477,24 @@ namespace
                     auto& a = lane.Writes[slot];
                     const auto id = static_cast<USHORT>(i * WritesPerCpu + slot + 1);
                     const bool large = Oversized(ProbeLoss, i, slot);
-                    const BYTE version = VerifyPlacement ? 2 : 1;
-                    TimedMarker marker{{SessionId, id, lane.Cpu.Group, lane.Cpu.Number, version}, ProcessCreated, ThreadCreated, 0};
+                    const BYTE version = Version();
+                    CodeMarker marker{{{SessionId, id, lane.Cpu.Group, lane.Cpu.Number, version}, ProcessCreated, ThreadCreated, 0}, {}};
                     EVENT_DESCRIPTOR descriptor{id, version, 0, TRACE_LEVEL_INFORMATION, 0, 0, 1};
                     EVENT_DATA_DESCRIPTOR data[2]{};
                     EventDataDescCreate(&data[0], &marker, MarkerBytes());
                     EventDataDescCreate(&data[1], Padding.data(), static_cast<ULONG>(Padding.size()));
                     GetCurrentProcessorNumberEx(&a.Before.emplace());
                     if (!SameCpu(*a.Before, lane.Cpu)) { Fail(L"writer_affinity"); break; }
+                    if (Site)
+                    {
+                        if (const auto error = Site->Capture(a.Context.emplace())) { Fail(error); return; }
+                        marker.Context = a.Context->Marker;
+                    }
                     LARGE_INTEGER tick{};
                     if (VerifyPlacement)
                     {
                         if (!QueryPerformanceCounter(&tick)) { Fail(L"clock_before", GetLastError()); break; }
-                        marker.IssuedQpc = a.Begin = tick.QuadPart;
+                        marker.Timed.IssuedQpc = a.Begin = tick.QuadPart;
                     }
                     const ULONG code = EventWrite(registration, &descriptor, large ? 2 : 1, data);
                     if (VerifyPlacement)
@@ -375,13 +532,16 @@ namespace
                 { ++r.Invalid; return; }
             auto& lane = r.Lanes[(d.Id - 1) / WritesPerCpu];
             auto& a = lane.Writes[(d.Id - 1) % WritesPerCpu];
-            TimedMarker timed{};
-            std::memcpy(&timed, e->UserData, r.MarkerBytes());
+            CodeMarker marker{};
+            std::memcpy(&marker, e->UserData, r.MarkerBytes());
+            if (r.Site && (!a.Context || !r.Site->Matches(*a.Context) ||
+                std::memcmp(&marker.Context, &a.Context->Marker, sizeof(ContextMarker)))) { ++r.Invalid; return; }
+            const auto& timed = marker.Timed;
             const auto& m = timed.Prefix;
             if (r.VerifyPlacement && (timed.ProcessCreated != r.ProcessCreated || timed.ThreadCreated != r.ThreadCreated ||
                 timed.IssuedQpc != a.Begin)) { ++r.Invalid; return; }
             if (!a.Code || e->UserDataLength != a.Bytes || !IsEqualGUID(m.Session, r.SessionId) || m.Id != d.Id ||
-                m.Group != lane.Cpu.Group || m.Number != lane.Cpu.Number || m.Version != (r.VerifyPlacement ? 2 : 1) ||
+                m.Group != lane.Cpu.Group || m.Number != lane.Cpu.Number || m.Version != r.Version() ||
                 (h.Flags & (EVENT_HEADER_FLAG_CLASSIC_HEADER | EVENT_HEADER_FLAG_TRACE_MESSAGE | EVENT_HEADER_FLAG_STRING_ONLY)) ||
                 h.ProcessId != GetCurrentProcessId() || h.ThreadId != r.WriterTid || d.Version != m.Version || d.Channel ||
                 d.Level != TRACE_LEVEL_INFORMATION || d.Opcode || d.Task || d.Keyword != 1)
@@ -638,12 +798,63 @@ namespace
             L",\"file_counts_matched\":" + (r.Final ? Boolean(r.FileMatches()) : L"null") + L"}}";
     }
 
+    std::wstring OptionalCheck(const std::optional<bool>& value)
+    {
+        return value ? Boolean(*value) : L"null";
+    }
+
+    std::wstring Coordinate(uint64_t value)
+    {
+        return value ? mcpjson::Quote(std::to_wstring(value)) : L"null";
+    }
+
+    std::wstring CodeJson(const CodeSite& site, unsigned contexts)
+    {
+        const auto text = [](const std::wstring& s) { return s.empty() ? L"null" : mcpjson::Quote(s); };
+        return L",\"canary_code\":{\"source\":\"writer_context\",\"contexts_checked\":" + std::to_wstring(contexts) +
+            L",\"reported_level\":" + (contexts ? L"\"X1\"" : L"null") + L",\"verified_level\":\"unqualified\""
+            L",\"collector_authenticated\":false,\"continuous_mapping_verified\":false,\"cpu_sample\":false"
+            L",\"expected_exe_sha256\":" + text(site.Pin) + L",\"exe_sha256\":" + text(site.Digest) +
+            L",\"image_base\":" + Coordinate(site.Base) + L",\"image_size\":" + Coordinate(site.Size) +
+            L",\"canary_site_pc\":" + Coordinate(site.Pc) + L",\"site_rva\":" +
+            (site.Pc > site.Base && site.Size ? Coordinate(site.Pc - site.Base) : L"null") +
+            L",\"file_offset\":" + (site.WindowHash.empty() ? L"null" : Coordinate(site.Offset)) +
+            L",\"window_bytes\":" + (site.WindowHash.empty() ? L"null" : std::to_wstring(site.Window.size())) +
+            L",\"canary_window_sha256\":" + text(site.WindowHash) +
+            L",\"controller_code_before\":" + OptionalCheck(site.Before) + L",\"controller_code_after\":" + OptionalCheck(site.After) +
+            L",\"exe_rechecked\":" + OptionalCheck(site.Revalidated) + L"}";
+    }
+
+    std::wstring ContextJson(const Run& run, const Attempt& a, LONGLONG previous, unsigned& contexts, bool& matched)
+    {
+        if (!a.Context) { matched = false; return L",\"canary_context\":null"; }
+        const auto& check = *a.Context;
+        const auto& m = check.Marker;
+        const bool ordered = a.Code && check.Ordered((std::max)(previous, run.Lifetime.Release), a.Begin);
+        if (ordered && run.Site->Matches(check)) { ++contexts; }
+        else { matched = false; }
+        return L",\"canary_context\":{\"canary_site_pc\":" + Coordinate(m.Pc) +
+            L",\"context_read_begin_qpc\":" + Coordinate(m.ReadBegin) +
+            L",\"context_capture_begin_qpc\":" + Coordinate(m.CaptureBegin) +
+            L",\"context_capture_end_qpc\":" + Coordinate(m.CaptureEnd) +
+            L",\"context_read_end_qpc\":" + Coordinate(m.ReadEnd) +
+            L",\"canary_code_before\":" + OptionalCheck(check.Before) + L",\"canary_code_after\":" + OptionalCheck(check.After) +
+            L",\"ordered_context\":" + (a.Code ? std::wstring(Boolean(ordered)) : L"null") + L"}";
+    }
+
     std::wstring Report(const Run& r, bool& matched)
     {
         std::wstring processors = L"[";
-        unsigned totalRejected = 0;
+        unsigned totalRejected = 0, contexts = 0;
         const bool available = !r.Failure && r.Replayed && r.Initial && r.Final && !r.Lanes.empty();
         matched = available && !r.Invalid;
+        if (r.Site)
+        {
+            const auto& site = *r.Site;
+            matched &= r.VerifyPlacement && site.Pin == site.Digest && site.WindowHash.size() == 64 &&
+                site.Before == true && site.After == true && site.Revalidated == true && site.Pc > site.Base &&
+                site.Pc - site.Base < site.Size && site.Window.size() <= site.Size - (site.Pc - site.Base);
+        }
         std::wstring lifetime;
         if (r.VerifyPlacement)
         {
@@ -676,6 +887,7 @@ namespace
                     L",\"payload_bytes\":" + (a.Code ? std::to_wstring(a.Bytes) : L"null") +
                     L",\"write_win32\":" + Number(a.Code) + L",\"cpu_before\":" + (a.Before ? CpuJson(*a.Before) : L"null") +
                     L",\"cpu_after\":" + (a.After ? CpuJson(*a.After) : L"null");
+                if (r.Site) { writes += ContextJson(r, a, previous, contexts, matched); }
                 if (r.VerifyPlacement)
                 {
                     const bool bracket = a.Code && a.Begin > 0 && a.Begin >= previous && a.End >= a.Begin;
@@ -719,7 +931,7 @@ namespace
             r.Initial->LogBuffers == r.Final->LogBuffers && r.Initial->RealtimeBuffers == r.Final->RealtimeBuffers;
         const wchar_t* status = !available ? L"unavailable" : matched ? L"matched" : L"discrepancy";
         const auto guid = [](const GUID& id) { return IsEqualGUID(id, GUID_NULL) ? L"null" : mcpjson::Quote(GuidText(id)); };
-        return std::wstring(r.VerifyPlacement ? L"{\"schema\":\"kn.etl_canary.v2\"" : L"{\"schema\":\"kn.etl_canary.v1\"") +
+        return L"{\"schema\":\"kn.etl_canary.v" + std::to_wstring(r.Version()) + L"\"" +
             L",\"status\":" + mcpjson::Quote(status) +
             L",\"stage\":" + (r.Failure ? mcpjson::Quote(r.Failure) : L"null") +
             L",\"win32\":" + Number(r.Error) +
@@ -731,6 +943,7 @@ namespace
             L",\"replay_complete\":" + (r.Replayed ? L"true" : L"false") +
             L",\"writer_tid\":" + (r.WriterTid ? std::to_wstring(r.WriterTid) : L"null") +
             (r.VerifyPlacement ? PlacementJson(r, lifetime) : L"") +
+            (r.Site ? CodeJson(*r.Site, contexts) : L"") +
             L",\"initial_loss\":" + LossJson(r.Initial) + L",\"final_loss\":" + LossJson(r.Final) +
             L",\"start_win32\":" + Number(r.Start) + L",\"enable_win32\":" + Number(r.Enable) +
             L",\"stop_win32\":" + Number(r.Stop) + L",\"cleanup_query_win32\":" + Number(r.Cleanup) +
@@ -845,7 +1058,71 @@ namespace
         row.UserDataLength = sizeof(marker);
         if (!accepted()) { return false; }
         Run::Read(&row);
-        return last.Deliveries == 2 && !accepted();
+        if (last.Deliveries != 2 || accepted()) { return false; }
+
+        auto& site = r.Site.emplace();
+        site.Pin = site.Digest = site.WindowHash = std::wstring(64, L'a');
+        site.Base = 0x10000;
+        site.Pc = 0x11000;
+        site.Size = 0x2000;
+        site.Offset = 512;
+        site.Before = site.After = site.Revalidated = true;
+        MEMORY_BASIC_INFORMATION page{};
+        page.AllocationBase = reinterpret_cast<void*>(site.Base);
+        page.BaseAddress = reinterpret_cast<void*>(site.Pc);
+        page.RegionSize = site.Window.size();
+        page.State = MEM_COMMIT;
+        page.Type = MEM_IMAGE;
+        page.Protect = PAGE_EXECUTE_READ;
+        if (!site.PageMatches(page)) { return false; }
+        page.Protect = PAGE_EXECUTE_READWRITE;
+        if (site.PageMatches(page)) { return false; }
+        page.Protect = PAGE_EXECUTE_READ;
+        --page.RegionSize;
+        if (site.PageMatches(page)) { return false; }
+        ++page.RegionSize;
+        page.Type = MEM_PRIVATE;
+        if (site.PageMatches(page)) { return false; }
+
+        CodeMarker coded{marker, {}};
+        row.UserData = &coded;
+        row.UserDataLength = sizeof(coded);
+        event.EventDescriptor.Version = coded.Timed.Prefix.Version = 3;
+        for (USHORT i = 1; i <= WritesPerCpu; ++i)
+        {
+            auto& a = lane.Writes[i - 1];
+            a.Bytes = sizeof(coded);
+            a.Deliveries = 0;
+            auto& check = a.Context.emplace();
+            check.Before = check.After = true;
+            const auto start = i == 1 ? life.Release : a.Begin - 5;
+            check.Marker = {start, start, a.Begin, a.Begin, site.Base, site.Pc, site.Window, {}};
+            check.Marker.FileSha256.fill('a');
+            coded.Context = check.Marker;
+            coded.Timed.IssuedQpc = a.Begin;
+            coded.Timed.Prefix.Id = event.EventDescriptor.Id = i;
+            event.TimeStamp.QuadPart = a.Begin + 5;
+            Run::Read(&row);
+        }
+        auto& check = *last.Context;
+        if (!accepted() || !refuses(site.Before, false) || !refuses(site.After, std::nullopt) ||
+            !refuses(site.Revalidated, false) || !refuses(site.Size, 0x101f) ||
+            !refuses(check.Before, false) || !refuses(check.After, false) ||
+            !refuses(check.Marker.ReadBegin, lane.Writes[3].End - 1) ||
+            !refuses(check.Marker.CaptureBegin, last.Begin + 1) || !refuses(check.Marker.CaptureEnd, last.Begin - 6) ||
+            !refuses(check.Marker.ReadEnd, last.Begin + 1) || !refuses(check.Marker.Pc, site.Pc + 1) ||
+            !refuses(check.Marker.ImageBase, site.Base + 1) || !refuses(check.Marker.Bytes.front(), 1) ||
+            !refuses(check.Marker.FileSha256.back(), 'b')) { return false; }
+        // Replay must check every byte of the additional marker payload.
+        auto* data = reinterpret_cast<BYTE*>(&coded.Context);
+        for (size_t i = 0; i < sizeof(coded.Context); ++i)
+        {
+            data[i] ^= 1;
+            if (!rejectsEvent()) { return false; }
+            data[i] ^= 1;
+        }
+        row.UserDataLength = sizeof(coded) - 1;
+        return rejectsEvent() && accepted();
     }
 
     bool Parse(const std::vector<std::wstring>& args, Run& run)
@@ -855,6 +1132,11 @@ namespace
         {
             if (args[i] == L"--probe-loss" && !run.ProbeLoss) { run.ProbeLoss = true; continue; }
             if (args[i] == L"--verify-placement" && !run.VerifyPlacement) { run.VerifyPlacement = true; continue; }
+            if (args[i] == L"--verify-code" && !run.Site)
+            {
+                if (++i == args.size() || !etl_profile::NormalizeDigest(args[i], run.Site.emplace().Pin)) { return false; }
+                continue;
+            }
             if (args[i] != L"--cpu" || ++i == args.size() || run.Lanes.size() >= MaxCpus) { return false; }
             const auto& value = args[i];
             const auto colon = value.find(L':');
@@ -867,6 +1149,7 @@ namespace
                 { return false; }
             run.Lanes.push_back({cpu});
         }
+        if (run.Site) { run.VerifyPlacement = true; }
         return true;
     }
 }
@@ -877,7 +1160,7 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
     if (!Parse(args, run))
     {
         return WriteWithDistinctInput(STD_ERROR_HANDLE, args.empty() ? L"" : args[0], [] {
-            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement]\n";
+            std::wcerr << L"Usage: --etl-canary <local-directory> [--cpu <group:number>]... [--probe-loss] [--verify-placement] [--verify-code <exe-sha256>]\n";
             return 2;
         }, true);
     }
@@ -886,7 +1169,25 @@ int RunEtlCanary(const std::vector<std::wstring>& args)
         if (!symbol_artifacts::LocalRoot(args[0], &dir)) { run.Fail(L"local_directory"); }
         else
         {
-            try { run.Capture(dir); } catch (...) { run.Fail(L"capture"); }
+            try
+            {
+                etl_profile::SavedEtlInput image;
+                if (run.Site)
+                {
+                    if (const auto error = run.Site->Prepare(image)) { run.Fail(error); }
+                }
+                if (!run.Failure)
+                {
+                    run.Capture(dir);
+                    if (run.Site)
+                    {
+                        run.Site->Finish(image);
+                        if (!*run.Site->After) { run.Fail(L"controller_code_after"); }
+                        if (!*run.Site->Revalidated) { run.Fail(L"executable_changed"); }
+                    }
+                }
+            }
+            catch (...) { run.Fail(L"capture"); }
         }
         bool matched = false;
         if (!WriteCapabilityJson(Report(run, matched))) { return 3; }

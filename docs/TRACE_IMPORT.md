@@ -7,8 +7,8 @@ provider. A dedicated writer pins itself to one logical processor at a time,
 samples its group and number around each `EventWrite`, and issues five markers
 per processor. By default it selects up to two processors from its primary
 group within the inherited thread, process and system masks. Repeat
-`--cpu <group:number>` to select up to 64 distinct processors. Both report
-versions check the requests before pinning. For a CPU outside the allowed
+`--cpu <group:number>` to select up to 64 distinct processors. The writer
+checks the requests before pinning. For a CPU outside the allowed
 mask the writer skips all five calls. The report preserves any completed
 requests and returns `unavailable` at `pin_writer`. With
 `pin_policy: outside_affinity`, error 5 in `pin_win32` records the local
@@ -100,7 +100,7 @@ which target instructions ran or who wrote to memory.
 
 ### Check the writer lifetime
 
-Current v2 reports include `canary_placement.writer_lifetime`. Older v2
+Current v2 and v3 reports include `canary_placement.writer_lifetime`. Older v2
 reports lack this field. Their ETL payload alone cannot reconstruct the
 controller's observations. A null object means no observation was attempted.
 
@@ -127,6 +127,55 @@ before reading the [exit time](https://learn.microsoft.com/en-us/windows/win32/a
 
 The controller and writer share a process. This check cannot authenticate
 an external producer. [Lifetime tests](VALIDATION.md#etw-writer-lifetime-checks)
+
+### Check the writer context against the executable
+
+Use `--verify-code <exe-sha256>` on an x64 build. Supply the SHA-256 of
+the executable you intend to run. The option includes placement and
+writer lifetime checks and selects `kn.etl_canary.v3`. The recording
+contains process addresses and 32 bytes of executable code. Use an
+existing private local directory and keep both the ETL and report private.
+
+```powershell
+$exePin = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+$run = & $exe --etl-canary $canaryDir --verify-code $exePin | ConvertFrom-Json
+$run | Select-Object status, stage, replay_complete
+$run.canary_code | Select-Object contexts_checked, reported_level, verified_level, exe_rechecked
+$run.processors.writes.canary_context | Select-Object ordered_context, canary_code_before, canary_code_after
+```
+
+1. The controller leases its local executable (up to 64 MiB) and compares
+   the digest before session creation. A mismatch returns `unavailable`
+   at `executable_digest_mismatch`. No session starts in that case.
+2. The controller uses a fixed call site in its own image. It maps the
+   captured program counter to an RVA and checks that all 32 bytes are
+   backed by a single executable, nonwritable PE section. The memory
+   must belong to the main image and have execute/read protection.
+3. Before each write, the writer reads the site, captures its own
+   [caller context](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlcapturecontext)
+   and reads the site again. The PC must match the controller's site.
+   Both reads must equal the raw file window. Four QPC readings bound the
+   reads and the capture inside them. These bounds precede the existing
+   `EventWrite` interval. Equal adjacent ticks are allowed.
+4. The controller checks the site again after collection and rechecks
+   the leased file. Inspect the run status as well as individual rows.
+   For example, a failed final read leaves earlier observations available.
+
+The 192-byte marker starts with the v2 fields and carries version 3. At
+offset 48 it appends four signed 64-bit QPC readings in the order read
+start, capture start, capture end, read end. Next come two unsigned
+64-bit values for image base and PC, the 32 observed bytes and the 64
+lowercase ASCII digits of the executable SHA-256. Integers use little
+endian order. Replay compares the full extension to the writer's record.
+The loss probe adds the same 16 KiB as in the earlier formats.
+
+`contexts_checked` counts local checks before attempted writes, including
+writes rejected by ETW. Delivery is counted separately. Without a checked
+context, `reported_level` is null. Otherwise the report describes a saved
+writer context at X1. `verified_level` stays `unqualified`. Matching reads
+cannot exclude a change and restoration between them. This test supplies
+no kernel CPU sample, proof of continuous mapping, external authentication
+or control-flow trace. [Results and fault cases](VALIDATION.md#etw-writer-context-and-code-bytes)
 
 ## Native loader intervals for image captures
 

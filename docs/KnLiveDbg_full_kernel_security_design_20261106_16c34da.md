@@ -971,6 +971,8 @@ ESET의 GentleKiller 원본 분석처럼 보안 기능 무력화는 한 driver �
 
 저장한 CPU 표본의 [프로세스와 이미지 연결](TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)에는 ETL 해시, 페이로드 PID와 프로세스 시작 기록 번호를 함께 쓴다. 스레드와 이미지의 양쪽 기록이 프로세스 시작과 종료 사이에 있고, 각각 표본을 둘러싸는지 원본 순서와 시각으로 확인한다. 프로세스 목록만 관측한 경우에는 세대를 비워 둔다. 스레드나 이미지 목록을 근거로 쓴 경우에는 그 사실을 구분해 표시한다. 같은 페이지의 다른 표본이 같은 기록을 다르게 인용하면 조회를 거부한다. [검증한 범위](VALIDATION.md#process-and-image-records-for-saved-cpu-samples)는 보고서 안의 관계와 상대 주소까지다. 실행 당시 바이트와 주소 공간은 미확인으로 남긴다.
 
+자체 기록 스레드의 [문맥과 코드 바이트 대조](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)는 X1 범위다. 제어기는 지정한 실행 파일 해시를 먼저 대조하고 프로그램 내부의 고정된 지점에서 파일과 메모리를 읽는다. 기록 스레드는 자기 문맥을 얻기 직전과 직후에 같은 지점의 32바이트를 읽는다. 프로그램 카운터, 매핑 기준 주소, 파일 해시, 바이트와 원시 QPC 구간을 표식에 보존한다. 제어기의 종료 시점 재검사, 스레드의 문맥 대조 수, 실제 ETW 전달 수를 각각 판정한다. [실측과 오류 시험](VALIDATION.md#etw-writer-context-and-code-bytes)은 자체 프로세스에 한정한다. 두 관측 사이의 순간적인 변경이나 복원, 외부 수집기의 정체, 커널 CPU 표본의 실행 바이트는 여전히 독립 근거가 필요하다.
+
 ### 16.4. Intel PT adapter
 
 Intel의 libipt는 PT decode를 위한 원본 프로젝트이므로 구현 참고점으로 적절하다. KnLiveDbg에서는 raw stream, decoder version, CPU 정보, ASID/CR3 관련 sideband, image load/unload·code version, loss/discontinuity를 하나의 trace package로 저장하도록 설계한다. [E14]

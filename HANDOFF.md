@@ -2,9 +2,16 @@
 
 2026-12-15 KST · `main` · Gate 3 / VS4 · P11, P16
 
-**저장한 CPU 표본에서 같은 프로세스 수명에 속한 이미지 기록과 상대 주소를 확인한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**자체 ETW 기록 스레드의 문맥과 코드 바이트를 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [`--etl-canary --verify-code`](docs/TRACE_IMPORT.md#check-the-writer-context-against-the-executable)가 실행 파일의 SHA-256을 확인하고, 자체 스레드의 문맥을 얻기 전후로 같은 지점의 32바이트를 대조한다. 저장된 v3 표식에는 주소, 시각, 실행 파일 해시와 코드 바이트가 들어간다. 기록과 보고서는 비공개로 보관한다.
+- [일반·손실 시험](docs/VALIDATION.md#etw-writer-context-and-code-bytes)에서 각각 문맥 10건을 확인했다. ETW는 일반 시험에서 10건, 손실 시험에서 7건을 전달했다. 실행 파일 해시가 다르면 세션을 시작하지 않는다. 대조한 문맥이 없으면 보고 등급도 비운다.
+- 별도 오류 시험에서 총 24개 세션의 종료를 확인했다. 첫 실행 이후 핸들 수는 일정했다. 기존 링커 경고와 ASan의 Windows 함수 가로채기 경고는 남아 있다.
+- 이번 검증은 자체 프로세스의 X1 문맥에 한정한다. 다음에는 외부 수집기와 대상의 수명, 실제 CPU 표본의 시각과 주소 공간, 실행 중 코드 변경과 재매핑을 독립적으로 확인해야 한다.
+
+## 앞서 완료한 CPU 표본과 프로세스·이미지 기록 대조
 
 - [저장 페이지 조회](docs/TRACE_IMPORT.md#read-process-and-image-records-for-a-saved-sample)가 프로세스와 스레드의 기록 순서, 시각, 로거와 수명을 대조한다. 프로세스 시작·종료가 확인된 경우에만 `reported_process_generation`을 채운다. CLR 메서드 조회도 같은 검사를 거친다.
 - 이미지 양쪽 기록의 주소 범위와 메타데이터가 일치해야 `reported_image_mapping`에 기록 번호와 상대 주소를 표시한다. 같은 페이지의 다른 표본이 키 비교 결과나 수명에 관해 모순된 근거를 제시하면 조회를 거부한다.
@@ -152,7 +159,7 @@
 | Gate 0 · P01, P04, P14, P16 | 후보 재방문 스케줄러, [257·1,025개 후보 대조](docs/VALIDATION.md#hidden-process-scheduling-checkpoint-2026-11-06), 실행 시 기능 확인 | 장시간 부하에서 미관측 구간과 실패 분모 측정, 소스·권한·플랫폼별 검증 확대 |
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
-| Gate 3 · VS4 · P11, P12 | [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
+| Gate 3 · VS4 · P11, P12 | [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
 | Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

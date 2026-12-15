@@ -57,8 +57,10 @@ def capture(exe, folder, *args, expected=0):
         after = counter()
         assert proc.returncode == expected and not err, (args, proc.returncode, err[:100])
         data = json.loads(out)
-        if "--verify-placement" in args:
-            assert data["schema"] == "kn.etl_canary.v2"
+        if "--verify-placement" in args or "--verify-code" in args:
+            code = "--verify-code" in args
+            assert data["schema"] == ("kn.etl_canary.v3" if code else "kn.etl_canary.v2")
+            assert ("canary_code" in data) == code
             placement = data["canary_placement"]
             assert placement["execution_observed"] is False
             if data["writer_tid"]:
@@ -76,6 +78,52 @@ def capture(exe, folder, *args, expected=0):
         return data
 
 
+def file_window(exe, report):
+    # Read section headers directly, independently of the native PE reader.
+    raw = Path(exe).read_bytes()
+    code = report["canary_code"]
+    attempted = sum(w["write_win32"] is not None for p in report["processors"] for w in p["writes"])
+    assert code["contexts_checked"] == attempted
+    assert code["source"] == "writer_context" and code["reported_level"] == ("X1" if attempted else None)
+    assert code["verified_level"] == "unqualified"
+    assert code["collector_authenticated"] is code["continuous_mapping_verified"] is code["cpu_sample"] is False
+    assert code["controller_code_before"] is code["controller_code_after"] is code["exe_rechecked"] is True
+    assert code["expected_exe_sha256"] == code["exe_sha256"] == hashlib.sha256(raw).hexdigest()
+    base, pc = int(code["image_base"]), int(code["canary_site_pc"])
+    length = code["window_bytes"]
+    assert base and length == 32 and pc - base == int(code["site_rva"])
+    header, = struct.unpack_from("<I", raw, 60)
+    signature, machine, count = struct.unpack_from("<4sHH", raw, header)
+    assert signature == b"PE\0\0" and machine == 0x8664
+    size, = struct.unpack_from("<H", raw, header + 20)
+    image_size, = struct.unpack_from("<I", raw, header + 24 + 56)
+    assert image_size == int(code["image_size"]) and 0 < pc - base <= image_size - length
+    offsets = []
+    for index in range(count):
+        start = header + 24 + size + 40 * index
+        virtual, rva, stored, offset = struct.unpack_from("<IIII", raw, start + 8)
+        flags, = struct.unpack_from("<I", raw, start + 36)
+        relative = pc - base - rva
+        if 0 <= relative <= min(virtual, stored) - length:
+            assert flags & 0x20000000 and not flags & 0x80000000
+            offsets.append(offset + relative)
+    position, = offsets
+    assert position == int(code["file_offset"])
+    window = raw[position:position + length]
+    assert len(window) == length and hashlib.sha256(window).hexdigest() == code["canary_window_sha256"]
+    return window
+
+
+def context_ticks(report, row, previous):
+    check = row["canary_context"]
+    assert check["canary_site_pc"] == report["canary_code"]["canary_site_pc"]
+    assert check["canary_code_before"] is check["canary_code_after"] is check["ordered_context"] is True
+    ticks = tuple(int(check[key]) for key in ("context_read_begin_qpc", "context_capture_begin_qpc",
+                                             "context_capture_end_qpc", "context_read_end_qpc"))
+    assert int(report["canary_placement"]["writer_lifetime"]["writer_release_qpc"]) <= ticks[0]
+    assert 0 < ticks[0] and previous <= ticks[0] <= ticks[1] <= ticks[2] <= ticks[3] <= int(row["canary_begin_qpc"])
+    return ticks
+
 def check_file(exe, folder, report, trace_event=None):
     session = uuid.UUID(report["session_id"])
     provider = uuid.UUID(report["provider_id"])
@@ -89,7 +137,9 @@ def check_file(exe, folder, report, trace_event=None):
     assert saved["log_header"]["events_lost"] == report["final_loss"]["events_lost"]
     details = report.get("canary_placement")
     timed = details is not None
-    version = 2 if timed else 1
+    version = 3 if report["schema"] == "kn.etl_canary.v3" else 2 if timed else 1
+    if version == 3:
+        window = file_window(exe, report)
     if timed:
         check_lifetime(report)
         audit = details["etl_accounting"]
@@ -122,7 +172,7 @@ def check_file(exe, folder, report, trace_event=None):
         if timed:
             pid = int(execution.get("ProcessID"))
             assert pid == details["writer_pid"]
-            born, created, begin = struct.unpack("<QQq", binary[24:])
+            born, created, begin = struct.unpack("<QQq", binary[24:48])
             assert born == int(details["process_create_filetime"]) and created == int(details["thread_create_filetime"])
             lane, slot = divmod(ordinal - 1, 5)
             write = report["processors"][lane]["writes"][slot]
@@ -130,6 +180,14 @@ def check_file(exe, folder, report, trace_event=None):
             assert int(write["canary_begin_qpc"]) == begin and header["record_ordinal"] == record
             assert begin <= int(header["canary_raw_timestamp"]) <= int(write["canary_end_qpc"])
             assert header["etl_cpu_matched"] and header["etl_time_enclosed"]
+            if version == 3:
+                code = report["canary_code"]
+                values = struct.unpack("<qqqqQQ32s64s", binary[48:])
+                assert values[:4] == context_ticks(report, write, 0)
+                assert values[4:6] == (int(code["image_base"]), int(code["canary_site_pc"]))
+                assert values[6] == window and values[7] == code["exe_sha256"].encode("ascii")
+            else:
+                assert len(binary) == 48
             assert group == 0 and int(execution.get("ProcessorID")) == number
             independently_read.append(dict(event_id=ordinal, pid=pid, tid=report["writer_tid"], cpu=number,
                                             canary_raw_timestamp=header["canary_raw_timestamp"],
@@ -145,7 +203,8 @@ def check_file(exe, folder, report, trace_event=None):
 
 
 def check_run(exe, folder, report, trace_event=None):
-    timed = report["schema"] == "kn.etl_canary.v2"
+    code = report["schema"] == "kn.etl_canary.v3"
+    timed = code or report["schema"] == "kn.etl_canary.v2"
     assert (timed or report["schema"] == "kn.etl_canary.v1") and report["status"] == "matched"
     assert report["stage"] is None and report["win32"] is None
     assert all(report[field] == 0 for field in ("start_win32", "enable_win32", "stop_win32", "unregister_win32"))
@@ -163,7 +222,11 @@ def check_run(exe, folder, report, trace_event=None):
             ordinal = i * 5 + j + 1
             assert row["event_id"] == ordinal and row["cpu_before"] == row["cpu_after"] == target
             oversized = report["probe_loss"] and (j == 1 or (i % 2 and j == 2))
-            assert row["payload_bytes"] == (48 if timed else 24) + (16384 if oversized else 0)
+            assert row["payload_bytes"] == (192 if code else 48 if timed else 24) + (16384 if oversized else 0)
+            if code:
+                context_ticks(report, row, previous)
+            else:
+                assert "canary_context" not in row
             if timed:
                 assert lane["pin_policy"] == "permitted" and row["ordered_bracket"] is True
                 assert 0 < int(row["canary_begin_qpc"]) <= int(row["canary_end_qpc"])
@@ -211,7 +274,8 @@ def inherited_mask(exe, trace_event):
     assert k.SetProcessAffinityMask(process, bit) and allowed() == bit
     with tempfile.TemporaryDirectory(prefix="kn-etw-inherited-") as temp:
         folder = Path(temp).resolve()
-        for mode in ([], ["--verify-placement"]):
+        pin = hashlib.sha256(Path(exe).read_bytes()).hexdigest()
+        for mode in ([], ["--verify-placement"], ["--verify-code", pin]):
             for sequence in ((denied, good), (good, denied), (denied,)):
                 targets = [arg for number in sequence for arg in ("--cpu", f"0:{number}")]
                 report = capture(exe, folder, *mode, *targets, expected=1)
@@ -229,6 +293,7 @@ def inherited_mask(exe, trace_event):
                         for write in lane["writes"]:
                             assert write["write_win32"] is write["cpu_before"] is write["cpu_after"] is None
                             assert write["deliveries"] == 0 and write["etl_header"] is None
+                            assert write.get("canary_context") is None
                             assert write.get("canary_begin_qpc") is write.get("canary_end_qpc") is None
                     else:
                         assert lane["pin_win32"] == 0 and lane["write_success"] == 5
@@ -238,7 +303,7 @@ def inherited_mask(exe, trace_event):
             default = capture(exe, folder, *mode)
             assert len(default["processors"]) == 1 and default["processors"][0]["requested_cpu"]["number"] == good
             assert check_run(exe, folder, default, trace_event) == (5, 0)
-    print("Six mixed or denied requests and two default requests preserved inherited CPU limits")
+    print("Nine mixed or denied requests and three default requests preserved inherited CPU limits")
 
 
 def main():
@@ -250,6 +315,7 @@ def main():
     reader = options.trace_event.resolve(strict=True) if options.trace_event else None
     with tempfile.TemporaryDirectory(prefix="kn-etw-canary-") as temp:
         folder = Path(temp).resolve()
+        pin = hashlib.sha256(exe.read_bytes()).hexdigest()
         control = capture(exe, folder)
         cpus = [f"{p['requested_cpu']['group']}:{p['requested_cpu']['number']}" for p in control["processors"]]
         assert 1 <= len(cpus) <= 2 and len(set(cpus)) == len(cpus)
@@ -290,15 +356,33 @@ def main():
                 assert not command(reader, folder / control["etl_name"], "--canary", control["provider_id"], expected=1).stdout
             print("Verified v2 marker clocks, identities and closed-file totals:", verified, "TraceEvent:", bool(reader))
             print("Verified controller thread receipts and write bounds inside the child process lifetime")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                normal = pool.submit(capture, exe, folder, "--verify-code", pin.upper())
+                loss = pool.submit(capture, exe, folder, "--verify-code", pin, "--verify-placement", "--probe-loss", *targets)
+                contexts = [normal.result(), loss.result()]
+            assert len({r["session_id"] for r in contexts + placed}) == 4
+            assert len({r["provider_id"] for r in contexts + placed}) == 4
+            checked = [check_run(exe, folder, r, reader) for r in contexts]
+            assert checked == runs[:2]
+            for field in ("site_rva", "file_offset", "canary_window_sha256"):
+                assert contexts[0]["canary_code"][field] == contexts[1]["canary_code"][field]
+            print("Verified v3 writer contexts, image windows and ETL markers:", checked, "TraceEvent:", bool(reader))
         else:
             mapped = capture(exe, folder, "--verify-placement", expected=1)
             assert mapped["stage"] == "processor_mapping" and mapped["status"] == "unavailable"
             assert not mapped["canary_placement"]["etl_accounting"]["processor_map_matched"]
 
         before = set(folder.iterdir())
+        wrong = capture(exe, folder, "--verify-code", "0" * 64, expected=1)
+        assert wrong["status"] == "unavailable" and wrong["stage"] == "executable_digest_mismatch"
+        assert wrong["canary_code"]["exe_sha256"] == pin and wrong["canary_code"]["expected_exe_sha256"] == "0" * 64
+        assert wrong["canary_code"]["reported_level"] is wrong["canary_code"]["canary_window_sha256"] is None
+        assert wrong["canary_code"]["contexts_checked"] == 0 and wrong["canary_code"]["window_bytes"] is None
+        assert wrong["session_id"] is wrong["start_win32"] is wrong["etl_name"] is None
         for args in (("--cpu", cpus[0], "--cpu", cpus[0]), ("--cpu", "0:64"), ("--cpu", "0x0:0"),
                      ("--cpu", "65536:0"), ("--probe-loss", "--probe-loss"), ("--cpu",), ("--other",),
-                     ("--verify-placement", "--verify-placement")):
+                     ("--verify-placement", "--verify-placement"), ("--verify-code",),
+                     ("--verify-code", "x" * 64), ("--verify-code", pin, "--verify-code", pin)):
             command(exe, "--etl-canary", folder, *args, expected=2)
         too_many = [arg for n in range(65) for arg in ("--cpu", f"{n // 64}:{n % 64}")]
         command(exe, "--etl-canary", folder, *too_many, expected=2)
@@ -310,7 +394,9 @@ def main():
         assert no_start["canary_placement"]["etl_accounting"] is None and no_start["start_win32"] is None
         assert no_start["processors"][0]["pin_policy"] == "not_checked" and no_start["writer_tid"] is None
         assert all(row["ordered_bracket"] is None for row in no_start["processors"][0]["writes"])
-        for args in (("--mode", "offline", "--etl-canary", folder), ("--etl-canary", folder, "--mode", "observe")):
+        for args in (("--mode", "offline", "--etl-canary", folder), ("--etl-canary", folder, "--mode", "observe"),
+                     ("--mode", "offline", "--etl-canary", folder, "--verify-code", pin),
+                     ("--etl-canary", folder, "--verify-code", pin, "--mode", "observe")):
             result = subprocess.run([exe, *map(str, args)], capture_output=True, timeout=30)
             assert result.returncode and json.loads(result.stdout)["schema"] == "kn.launch_authority.v1"
         assert set(folder.iterdir()) == before

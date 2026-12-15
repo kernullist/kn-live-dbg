@@ -2568,6 +2568,15 @@ class PublicContentTests(unittest.TestCase):
 
     def test_etw_canary_receipts(self):
         for fragment in (dict(schema="kn.etl_canary.v1"), dict(schema="kn.etl_canary.v2"),
+                         dict(schema="kn.etl_canary.v3"), dict(canary_code={}), dict(canary_context={}),
+                         dict(canary_site_pc="345"), dict(canary_window_sha256="a" * 64),
+                         dict(context_capture_begin_qpc="12"), dict(context_capture_end_qpc="14"),
+                         dict(canary_code_before=True), dict(canary_code_after=False),
+                         dict(context_read_begin_qpc="10"), dict(context_read_end_qpc="15"),
+                         dict(controller_code_before=True, controller_code_after=True, exe_rechecked=True),
+                         dict(site_rva="512", image_base="65736", file_offset="80"),
+                         dict(expected_exe_sha256="0" * 64, exe_sha256="1" * 64),
+                         dict(contexts_checked=2, ordered_context=True),
                          dict(canary_placement={}), dict(canary_begin_qpc="21", canary_end_qpc="29"),
                          dict(writer_lifetime={}), dict(writer_release_qpc="10"),
                          dict(writer_exit_observed_qpc="45"), dict(thread_create_filetime_at_exit="110"),

@@ -24,7 +24,8 @@ internal static class TraceEventSwitchTest
             source.AllEvents += e =>
             {
                 if (e.ProviderGuid != id || invalid) { return; }
-                if (rows.Count >= 320 || e.Version != 2 || e.EventDataLength != 48) { invalid = true; return; }
+                if (rows.Count >= 320 || (e.Version != 2 && e.Version != 3) ||
+                    e.EventDataLength != (e.Version == 3 ? 192 : 48)) { invalid = true; return; }
                 rows.Add(new {
                     event_id = (int)e.ID, pid = (uint)e.ProcessID, tid = (uint)e.ThreadID, cpu = e.ProcessorNumber,
 #pragma warning disable 618

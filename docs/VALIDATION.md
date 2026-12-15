@@ -5299,6 +5299,59 @@ This comparison covers scheduling within one saved QPC recording. It does
 not authenticate a live collector, resolve a code version or measure
 instruction execution time.
 
+## ETW writer context and code bytes
+
+On 2026-12-15 KST, a non-elevated x64 Release run (executable SHA-256
+prefix `2c4c90447b27`) checked the [v3 writer context](TRACE_IMPORT.md#check-the-writer-context-against-the-executable)
+on two logical CPUs of an AMD VM. The [CLI test](../tools/test-etl-canary.py)
+read the executable's section headers and file bytes separately. It used
+Windows `tracerpt` to decode the marker and [TraceEvent](../tools/TraceEventSwitchTest/TraceEventSwitchTest.cs)
+to compare the raw QPC time and payload SHA-256. The controller and
+writer shared one process. These tests do not authenticate a different
+collector or qualify an X2 sample.
+
+| v3 run | Contexts checked | Delivered | Rejected |
+| --- | ---: | ---: | ---: |
+| Normal | 10 | 10 | 0 |
+| Reversed CPU order and oversized writes | 10 | 7 | 3 |
+
+Both runs agreed on the executable digest, RVA, raw offset and window
+digest. The wrong executable digest stopped the command before it created
+a session or file. An initial build reported X1 even there. The corrected
+build returned a null level and zero checks. Across v1 to v3, nine mixed
+or denied requests and three defaults respected an inherited one-CPU
+mask. Restricted launch and output alias checks also passed.
+
+```powershell
+python tools/test-etl-canary.py --exe $exe --trace-event $reader
+```
+
+Here `$reader` is the x64 Release build of
+[TraceEventSwitchTest](../tools/TraceEventSwitchTest/TraceEventSwitchTest.csproj).
+The native receipt test flipped each of the 144 added payload bytes in
+turn and rejected every edit. It also exercised short regions, writable
+pages, missing checks, a changed PC and counter order. The full console
+suite passed 581 checks. All 145 public content tests passed.
+
+- In five additional pairs of concurrent launches, eight Release runs
+  delivered 68 markers and rejected 12. Two runs of the AddressSanitizer
+  (ASan) canary harness delivered 17 and rejected three. Reconstructing
+  the marker from the report and the corresponding executable reproduced
+  every delivered payload digest. ASan continued with Windows interception
+  warnings. The Release application build retained 20 C4744 warnings.
+- A temporary in-process harness ran 24 sessions using altered comparison
+  inputs. Four controls matched. Unexpected bytes or an unexpected image
+  base prevented the writer from issuing markers in eight sessions.
+  Eight final controller comparisons failed. Leaving the altered reference
+  in place also invalidated the local comparisons. Restoring the reference
+  before reporting preserved the ten earlier contexts. Four more sessions
+  reported a discrepancy after a timestamp was removed.
+- All 24 sessions stopped and unregistered the provider. The post-stop
+  query returned 4201 each time. TraceEvent read 136 delivered markers.
+  Process handle counts rose by three on the first run and stayed constant
+  for the next 23. The fault cases changed comparison data in the harness.
+  Actual unload, remapping and code changes during capture remain untested.
+
 ## ETW writer lifetime checks
 
 On 2026-12-15 KST, [the v2 placement test](TRACE_IMPORT.md#check-the-writer-lifetime)
