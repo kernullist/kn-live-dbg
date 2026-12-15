@@ -1,6 +1,6 @@
 """Capture overlapping READs, cancellation and upper-instance detach in the owned pending-I/O fixture."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
@@ -9,6 +9,7 @@ import os
 import platform
 from pathlib import Path
 import runpy
+import stat
 import struct
 import subprocess
 import sys
@@ -409,9 +410,9 @@ def check_empty_ledgers(suite):
 
 
 def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False, lower_waits=False,
-             queue_timing=False, signal_timing=False, read_events=False, scheduler_trace=False):
+             queue_timing=False, signal_timing=False, read_events=False, scheduler_trace=False, cost=None):
     suite.setup()
-    if scheduler_trace:
+    if scheduler_trace or cost:
         check_empty_ledgers(suite)
     suite.load()
 
@@ -419,16 +420,21 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
         return run_reads(suite, read_timing, read_waits, scheduler_witness or scheduler_trace,
                          lower_waits, queue_timing, signal_timing, read_events)
 
-    if scheduler_trace:
+    if scheduler_trace or cost:
         recorder = runpy.run_path(str(TOOLS / 'capture-pipe-read-scheduler.py'))
-        receipt, code = recorder['acquire'](suite.output / 'scheduler', pending=workload)
+    with cost.window() if cost else nullcontext():
+        if scheduler_trace:
+            receipt, code = recorder['acquire'](suite.output / 'scheduler', pending=workload)
+        elif cost:
+            _, cost.launch = workload()
+        else:
+            workload()
+    if scheduler_trace:
         suite.check('scheduler-capture', code == 0, receipt=receipt)
-    else:
-        workload()
     suite.unload('pending-trace')
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, p.SERVICE + '\\Parameters') as key:
         raw, kind = winreg.QueryValueEx(key, 'PendingIoTraceFinalAudit')
-    if scheduler_trace and kind == winreg.REG_BINARY and len(raw) == 48:
+    if (scheduler_trace or cost) and kind == winreg.REG_BINARY and len(raw) == 48:
         suite.trace_final_pages = raw.hex()
     layout = struct.Struct('<4I4Q')
     magic, ver, size, slots, alloc, freed, started, finished = layout.unpack(raw)
@@ -438,18 +444,21 @@ def exercise(suite, read_timing=False, read_waits=False, scheduler_witness=False
                 allocated=alloc, freed=freed, started=started, completed=finished, available_slots=slots)
 
 
-def publish_result(suite, completed, errors, scheduler_trace):
+def publish_result(suite, completed, errors, scheduler_trace, cost=None):
     result = dict(passed=completed and not errors, fixture_sha256=suite.hash, cleanup_errors=errors)
-    if not scheduler_trace:
+    if not scheduler_trace and not cost:
         (suite.output / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         return
     # The logger stops before the filter does. Commit the final evidence
     # only after cleanup, including failures after a successful capture.
     checks = {c['name']: c for c in suite.checks if c['passed']}
     session = checks.get('scheduler-capture', {}).get('receipt', {})
+    if cost and scheduler_trace and not session:
+        # Keep the failed session pin for loss accounting. This does not qualify the recording.
+        session = next((c['receipt'] for c in suite.checks if c['name'] == 'scheduler-capture'), {})
     name, status = getattr(suite, 'last_audit', (None, None))
-    result.update(schema='kn.pending_read_run.v1',
-                  trace_launch_sha256=session.get('trace_launch_sha256'),
+    result.update(schema='kn.pending_read_run.v1' if scheduler_trace else 'kn.pending_read_control.v1',
+                  trace_launch_sha256=session.get('trace_launch_sha256') if scheduler_trace else cost.launch,
                   trace_read_clock_sha256=session.get('session_sha256'), etl_sha256=session.get('etl_sha256'),
                   trace_run_empty_ledgers='empty-final-ledgers' in checks,
                   trace_run_status_hex=status.hex() if name == 'pending-trace' else None,
@@ -461,11 +470,32 @@ def publish_result(suite, completed, errors, scheduler_trace):
     raw = (json.dumps(result, sort_keys=True) + '\n').encode('utf-8')
     _, pin = publish(suite, raw, 'result.json', 'scheduler-run')
     print('result.json SHA-256', pin, flush=True)
+    if cost:
+        print('cost.knioschedule SHA-256', cost.finish(pin), flush=True)
+
+
+def run_fixture(args, cost=None):
+    suite = race['Suite'](args.output)
+    completed = False
+    try:
+        if cost and suite.hash != cost.fixture:
+            raise ValueError('fixture changed after planning')
+        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits,
+                 args.queue_timing, args.signal_timing, args.read_events, args.scheduler_trace, cost)
+        completed = True
+    finally:
+        errors = suite.cleanup()
+        publish_result(suite, completed, errors, args.scheduler_trace, cost)
+        if errors:
+            raise RuntimeError(errors)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, required=True, help='new directory on the C: fixture volume')
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--output', type=Path, help='new directory on the C: fixture volume')
+    selection.add_argument('--cost-slot', nargs=3, action='append', metavar=('DIRECTORY', 'INDEX', 'PREVIOUS_SHA256'),
+                           help='record one preplanned READ cost slot with signal timing and completion events')
     parser.add_argument('--read-timing', action='store_true',
                         help='record QPC intervals for ReadFile, event probes, result waits and page reads')
     parser.add_argument('--lower-waits', action='store_true',
@@ -487,22 +517,28 @@ def main():
         parser.error('this fixture uses checked assertions and requires a normal Python invocation')
     if not c.windll.shell32.IsUserAnAdmin():
         parser.exit(2, 'the live FltMgr fixture requires an elevated Windows test host\n')
+    if args.cost_slot:
+        if ('--cost-slot' not in sys.argv[1:] or len(args.cost_slot) != 1
+                or any(v for k, v in vars(args).items() if k != 'cost_slot')):
+            parser.error('a cost slot selects all recording options')
+        sys.path.insert(0, str(TOOLS.resolve()))
+        from pending_read_cost import Slot
+        with ExitStack() as stack:
+            cost = Slot(stack, *args.cost_slot[0])
+            args.output = cost.folder
+            args.signal_timing = args.read_events = args.scheduler_witness = True
+            args.scheduler_trace = cost.traced
+            return run_fixture(args, cost)
     if args.output.resolve().drive.upper() != 'C:':
         parser.error('output must be on the attached C: fixture volume')
-    suite = race['Suite'](args.output)
-    completed = False
-    try:
-        exercise(suite, args.read_timing, args.read_waits, args.scheduler_witness, args.lower_waits,
-                 args.queue_timing, args.signal_timing, args.read_events, args.scheduler_trace)
-        completed = True
-    finally:
-        errors = suite.cleanup()
-        publish_result(suite, completed, errors, args.scheduler_trace)
-        if errors:
-            raise RuntimeError(errors)
+    return run_fixture(args)
 
 
 if __name__ == '__main__':
+    # A series includes implicit inputs. Keep help and errors off their file handles too.
+    if any(a.startswith('--c') and '--cost-slot'.startswith(a.partition('=')[0]) for a in sys.argv[1:]) and any(
+            stat.S_ISREG(os.fstat(s.fileno()).st_mode) for s in (sys.stdout, sys.stderr) if s):
+        raise SystemExit(2)
     if sys.argv[1:] == ['--trace-owner']:
         p.child_owner(CONNECT)
     else:

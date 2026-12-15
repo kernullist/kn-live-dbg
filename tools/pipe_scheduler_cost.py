@@ -17,11 +17,16 @@ METRICS = ("capture_ticks", "issuer_ticks", "outside_issuer_ticks", "reads_ticks
 def schedule(plan):
     fields(plan, "schema trace_pipe_study_id pairs control environment trace_control_hz "
            "sources_sha256 python_sha256 reader_sha256", "pipe plan")
-    check(plan["schema"] == PREFIX + "_plan.v1" and uint(plan["pairs"]) in COUNTS
-          and type(plan["control"]) is bool and uint(plan["trace_control_hz"], (1 << 63)-1),
-          "invalid pipe plan")
+    check(plan["schema"] == PREFIX + "_plan.v1", "invalid pipe plan")
+    yield from paired_order(plan, plan["trace_pipe_study_id"])
+
+
+def paired_order(plan, study_id):
+    """Validate the common Windows recording environment before choosing the first arm."""
+    check(uint(plan["pairs"]) in COUNTS and type(plan["control"]) is bool
+          and uint(plan["trace_control_hz"], (1 << 63)-1), "invalid pair count, mode or clock")
     env = plan["environment"]
-    fields(env, "boot_sha256 windows_build python_version pointer_bits", "pipe environment")
+    fields(env, "boot_sha256 windows_build python_version pointer_bits", "recording environment")
     digest(env["boot_sha256"])
     version = env["python_version"]
     check(uint(env["windows_build"]) and uint(env["pointer_bits"]) == 64
@@ -33,14 +38,14 @@ def schedule(plan):
         check(plan["reader_sha256"] is None, "control needs no reader")
     else:
         digest(plan["reader_sha256"])
-    initial = int(token(plan["trace_pipe_study_id"]), 16) % 2
+    initial = int(token(study_id), 16) % 2
     for pair in range(plan["pairs"]):
         for position in (0, 1):
             arm = ARMS[(initial + pair + position) % 2]
             yield pair, arm, arm == "candidate" and not plan["control"]
 
 
-def resource_cost(job):
+def resource_cost(job, *, workers=1):
     before, after = job["before"], job["after"]
     a, b = snapshot(before), snapshot(after)
     peak = job["peak_job_bytes"]
@@ -51,7 +56,8 @@ def resource_cost(job):
     if a is None or b is None:
         return None, "accounting_unavailable"
     check(all(b[key] >= a[key] for key in COST_COUNTERS), "job counter regression")
-    if (before["total"] != 1 or after["active"] != 1 or not 2 <= after["total"] <= 3):
+    # The controller, its known children and at most one console host per child.
+    if (before["total"] != 1 or after["active"] != 1 or not 1 + workers <= after["total"] <= 1 + 2*workers):
         return None, "unexpected_job_population"
     if peak is None or not decimal(peak):
         return None, "peak_unavailable"
@@ -75,12 +81,12 @@ def elapsed(launch, start, stop):
     return values
 
 
-def summary(rows):
+def summary(rows, metrics=METRICS):
     usable = [row["delta"] for row in rows if row["delta"] is not None]
     medians = None
     if usable:
         medians = {}
-        for key in METRICS:
+        for key in metrics:
             values = sorted(int(item[key]) for item in usable)
             n = len(values)
             medians[key] = dict(median_twice=str(values[(n-1)//2] + values[n//2]),

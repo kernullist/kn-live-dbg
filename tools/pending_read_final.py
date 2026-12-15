@@ -24,18 +24,28 @@ def binary(value, size):
     return raw
 
 
-def load(raw, pin, etl_pin):
+def read_result(raw, pin, *, traced):
     check(0 < len(raw) <= LIMIT and sha(raw) == digest(pin), "invalid pending READ run")
     note = decode(raw)
     fields(note, "schema fixture_sha256 cleanup_errors trace_launch_sha256 trace_read_clock_sha256 etl_sha256 "
            "trace_run_status_hex trace_run_pages_hex " + " ".join(FLAGS), "pending READ run")
-    check(note["schema"] == "kn.pending_read_run.v1" and note["etl_sha256"] == digest(etl_pin),
-          "different pending READ run or ETL")
-    for key in ("fixture_sha256", "trace_launch_sha256", "trace_read_clock_sha256"):
-        digest(note[key])
+    expected = "kn.pending_read_run.v1" if traced else "kn.pending_read_control.v1"
+    check(note["schema"] == expected, "different pending READ recording mode")
+    digest(note["fixture_sha256"])
+    if not traced:
+        check(note["etl_sha256"] is None and note["trace_read_clock_sha256"] is None,
+              "unexpected control scheduler recording")
     errors = note["cleanup_errors"]
     check(all(type(note[key]) is bool for key in FLAGS) and type(errors) is list
           and all(type(line) is str for line in errors), "invalid fixture checks")
+    return note
+
+
+def load(raw, pin, etl_pin):
+    note = read_result(raw, pin, traced=True)
+    check(note["etl_sha256"] == digest(etl_pin), "different pending READ run or ETL")
+    digest(note["trace_launch_sha256"])
+    digest(note["trace_read_clock_sha256"])
     return note
 
 

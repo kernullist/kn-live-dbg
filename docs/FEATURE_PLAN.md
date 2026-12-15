@@ -180,9 +180,13 @@ ETL. [Controlled clock tests](VALIDATION.md#pending-read-clock-controls)
 cover incomplete sessions and conflicting markers. The [run comparison](COMMAND_REFERENCE.md#verify-a-pending-read-run-after-teardown)
 rechecks both final ledgers and reports cleanup gaps independently of
 clock agreement. The [controlled tests](VALIDATION.md#pending-read-teardown-replay)
-cover stale counters, incomplete callbacks and failed cleanup.
-An elevated run with the live filter, confirmation of the callback
-counts on that host and overhead measurements remain open.
+cover stale counters, incomplete callbacks and failed cleanup. The
+[paired cost procedure](COMMAND_REFERENCE.md#compare-scheduler-costs-on-the-read-fixture)
+now fixes the recording order before the first run and rechecks the
+original READs and teardown records for both arms. [Controlled trials](VALIDATION.md#pending-read-cost-controls)
+exercise comparison and exclusion rules. An elevated run with the live
+filter, confirmation of the callback counts on that host and actual
+off/off and off/on measurements remain open.
 
 A [driver-free pipe control](COMMAND_REFERENCE.md#check-cancellation-on-a-windows-pipe)
 checks both cancellation orders before the surviving READ receives data.

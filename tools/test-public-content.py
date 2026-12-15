@@ -1139,6 +1139,8 @@ class PublicContentTests(unittest.TestCase):
                   "trace_run_children_exited", "trace_run_ledger_verified", "trace_run_pending",
                   "trace_run_pages", "trace_run_expected", "trace_run_messages",
                   "trace_run_saved_pages",
+                  "trace_cost_id", "trace_cost_prefix_sha256", "trace_cost_qpc", "trace_cost_job",
+                  "trace_cost_pairs", "trace_cost_sha256", "trace_cost_loss",
                   "trace_pipe_cost_pairs", "trace_pipe_cost_qpc", "trace_pipe_cost_sha256",
                   "trace_pipe_job", "trace_pipe_plan_sha256", "trace_pipe_study_id",
                   "trace_pipe_study_sha256", "trace_pipe_trials")
@@ -1154,6 +1156,9 @@ class PublicContentTests(unittest.TestCase):
                    "kn.scheduler_wait_receipt.v27",
                    "kn.pending_read_run.v1", "kn.scheduler_wait_overlap.v28",
                    "kn.scheduler_wait_receipt.v28",
+                   "kn.pending_read_control.v1", "kn.pending_read_cost_plan.v1",
+                   "kn.pending_read_cost_order.v1", "kn.pending_read_cost_slot.v1",
+                   "kn.pending_read_cost_report.v1", "kn.pending_read_cost_receipt.v1",
                    "kn.pipe_cost_plan.v1", "kn.pipe_cost_study.v1",
                    "kn.pipe_cost_report.v1", "kn.pipe_cost_receipt.v1")
         fragments = [json.dumps(dict(schema=name))[:-1] for name in schemas]

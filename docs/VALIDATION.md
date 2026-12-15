@@ -10782,6 +10782,38 @@ on 24 inputs. The larger worker record was accepted at 32,768 bytes
 and rejected one byte later. The previous 8,192-byte limit still applies
 to earlier records. [Replay procedure](COMMAND_REFERENCE.md#observe-workers-during-pending-reads)
 
+## Pending READ cost controls
+
+On 2026-12-15 KST the [cost tests](../tools/test-pending-read-cost.py)
+exercised the [plan and replay commands](COMMAND_REFERENCE.md#compare-scheduler-costs-on-the-read-fixture)
+and the controller's single-slot option on Windows x64. The test used
+native test-ring pages with shifted timestamps and distinct epochs.
+It supplied controlled fixture, accounting and scheduler responses.
+A separate job check launched two real short-lived Python children and
+observed a return to one active member before accepting the counters.
+
+| Check | Observed result |
+| --- | --- |
+| Two pairs in opposite orders | The controlled capture differences were +20 and +10 ticks. The CPU differences were +2 and −2 units of 100 ns. Replaying the same inputs reproduced the report digest. |
+| Both arms with the recorder off | The standalone replay command compared two pairs with zero ETL bytes. Unexpected scheduler output invalidated the control. |
+| Rehashed caller with incorrect data | The pair was excluded even though the lower READ completed with the expected byte count. |
+| Seven lost events in a failed acquisition | The failed attempt retained the reported loss. An unavailable stop result gave unknown loss. |
+| Repeated process generation, mismatched job totals or an active child | Affected pairs did not contribute to the summary. |
+| Missing or interrupted attempt, failed cleanup | The report kept the planned pair count. The controller refused to continue past an interrupted or failed slot. |
+
+In a separate check the native x64 reader processed an unrelated saved
+Windows ETL after its digest and the enclosing pins were recomputed.
+The controlled teardown still qualified. Clock agreement failed, no pair
+qualified and the same report hash reproduced a partial result.
+
+The [validation script](../tools/validate-pending-io-trace.ps1) passed
+164 tests in each of the x64 Release and AddressSanitizer runs. Windows
+interception warnings limited sanitizer coverage. The public content
+suite passed 139 tests. The fixture driver was never loaded and no new
+ETW session ran. The controlled differences test the arithmetic only.
+Actual scheduler cost, loss rates and callback counts on the combined
+fixture still need measurements on an isolated host.
+
 ## Pending READ teardown replay
 
 On 2026-12-14 KST the [run tests](../tools/test-pending-read-final.py)

@@ -5471,6 +5471,83 @@ and pin conflicts return 2. The selector derives both the launch and clock.
 Use `--pending-reads` with `--read-clock` separately for earlier recordings
 without a final run record. [Teardown checks](VALIDATION.md#pending-read-teardown-replay)
 
+### Compare scheduler costs on the READ fixture
+
+Use the [isolated fixture host](#capture-a-cooperative-kernel-io-trace)
+and an approved fixture image. Both arms load the same filter and exercise
+the cancellation and detach batches with signal timing and completion events.
+The baseline leaves the recorder off. The candidate also collects the
+[private scheduler ETL](#record-the-scheduler-with-pending-reads).
+Keep all files and console receipts private. The recorder captures other
+processes' command lines. Use console or pipe output for these commands.
+
+First plan the order on that host. Planning reads the fixture image and
+starts no service. Use a fresh directory on C: and the trusted reader digest
+`$readerPin`. Choose 2, 4, 6 or 8 pairs. The first arm changes after each pair.
+
+```powershell
+$series = Join-Path $PWD '.build/pending-read-cost'
+$order = python -I -B tools/measure-pending-read-cost.py --plan $series --pairs 2 --exe-sha256 $readerPin | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Check the plan and recording environment' }
+$order.order
+$previous = $order.trace_cost_prefix_sha256
+$index = 0
+```
+
+Verify the returned `fixture_sha256` against the approved build. Record the
+plan digest separately. In an elevated test console, request one slot at
+a time. Each invocation owns one new fixture service and directory. The
+controller selects the recording flags from the plan.
+
+```powershell
+python -I -B tools/run-pending-io-trace-e2e.py --cost-slot $series $index $previous
+if ($LASTEXITCODE) { throw 'Stop the series and inspect fixture and scheduler cleanup' }
+```
+
+Save both printed digests. For the next slot, set `$previous` to the printed
+`cost.knioschedule` digest and increment `$index` by one. Keep the same boot,
+Windows build, interpreter, acquisition scripts and filter image. A failed
+or interrupted slot ends the series. Check the existing [session recovery
+procedure](#record-the-scheduler-with-pending-reads) and the fixture cleanup
+records before starting any new series. Leave the original directory intact.
+
+Replay without elevation using the trusted reader path `$reader` and the last
+published slot digest `$last`, including a failed slot if it was published.
+Use the plan digest when no slot was published.
+
+```powershell
+$compare = @(
+    '-I', '-B', 'tools/measure-pending-read-cost.py'
+    '--replay', $series, $last, '--exe', $reader, '--exe-sha256', $readerPin
+)
+$result = python @compare --details | ConvertFrom-Json
+if ($LASTEXITCODE -gt 1) { throw 'Check the saved series and reader pins' }
+$result.overall
+$result.report.trace_cost_pairs
+python @compare --check-report $result.trace_cost_sha256
+```
+
+For a separate off/off control use `--control` in place of `--exe-sha256`
+and its value when planning. Omit both reader options on replay. Each
+control slot still requires the filter. The [pipe study](#measure-pipe-scheduler-collection-cost)
+has a different workload.
+
+The report gives candidate minus baseline per pair, overall and by first
+arm. Divide `median_twice` by two for the median in the named unit. Use
+`trace_control_hz` to convert ticks to seconds. The capture covers the
+workload, evidence writes and any ETW startup, stop and ETL hashing. It
+excludes fixture setup, unload, final audit and offline replay. Each batch
+spans the first send through the last worker sample. The job measures
+controller and child CPU and I/O, plus peak job memory. Kernel logger work
+outside the job and other system activity are unmeasured. The report also
+counts trace messages, status queries and ETL bytes.
+
+Exit 0 requires every pair to qualify and any requested hash to match.
+Exit 1 retains partial coverage or a hash mismatch. Check the per-slot
+gaps and `trace_cost_loss`. An unavailable stop counter stays unknown.
+Invalid inputs or pin conflicts return 2. See the [controlled checks](VALIDATION.md#pending-read-cost-controls)
+for the limits of this comparison.
+
 ### Compare pending reads with a saved scheduler trace
 
 Add `--scheduler-witness` to the [fixture capture](#capture-a-cooperative-kernel-io-trace)
