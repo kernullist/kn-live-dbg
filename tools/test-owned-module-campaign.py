@@ -7,6 +7,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 import json
+import os
 from pathlib import Path
 import queue
 import runpy
@@ -17,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 import owned_module_campaign as campaign
 import owned_module_benchmark as package
@@ -35,6 +37,12 @@ def command(*args):
 def cli(args, expected=0):
     result = subprocess.run(command(*args), capture_output=True, timeout=240)
     if result.returncode != expected:
+        if args[0] == RUNNER and result.returncode == 1 and result.stdout:
+            end = json.loads(result.stdout)["ended"]
+            failure = end["worker_failure"] or {}
+            raise AssertionError((end["outcome"], end["worker_exit"], end["error_code"], end["forced_cleanup"],
+                                  (end["job"] or {}).get("active"), failure.get("phase"), failure.get("domain"),
+                                  failure.get("code")))
         raise AssertionError((args[0], result.returncode, result.stderr[-1000:]))
     if expected == 2:
         assert result.stdout == b"" and b"Traceback" not in result.stderr
@@ -55,9 +63,12 @@ def managed(argv):
         p._handle.Close()
 
 
-def plan(directory, exe, slots, timeout, *, paired=False):
+def plan(directory, exe, slots, timeout, *, paired=False, gap=None):
+    flags = ["--paired-costs"] if paired else []
+    if gap is not None:
+        flags.extend(("--max-gap-ms", gap))
     raw = cli([TOOLS / "owned_module_campaign.py", "create", "--directory", directory, "--core-exe", exe,
-               "--attempts", slots, "--timeout-ms", timeout] + (["--paired-costs"] if paired else []))
+               "--attempts", slots, "--timeout-ms", timeout, *flags])
     pin = json.loads(raw)["plan_sha256"]
     (directory / "plan.pin").write_text(pin, encoding="ascii")
     return pin
@@ -230,6 +241,139 @@ def acquire(root, exe):
 class CampaignTests(unittest.TestCase):
     def setUp(self):
         self.snapshot = json.loads(self.path.read_bytes())
+
+    def test_confirmed_job_drain_requires_zero_and_preserves_forced_cleanup(self):
+        def run(outcome, counts, clocks, expected):
+            history = []
+            remaining = iter(counts)
+
+            def query(job, kind, ptr, size, unused):
+                if kind == 8:
+                    active = next(remaining)
+                    history.append(active)
+                    use = c.cast(ptr, c.POINTER(WIN["JobUsage"])).contents
+                    use.basic.total = 42
+                    use.basic.active = active
+                return True
+
+            def force(job, code):
+                history.append("terminate")
+                return True
+
+            end = dict(outcome=outcome, worker_exit=0, forced_cleanup=False)
+            with patch.dict(WIN["final_job_usage"].__globals__, query_job=query, terminate_job=force), \
+                    patch.object(time, "monotonic", side_effect=clocks), patch.object(time, "sleep"):
+                usage = WIN["final_job_usage"](0, end)
+            self.assertEqual(history, expected)
+            self.assertEqual(usage["active"], counts[-1])
+            self.assertEqual(end["forced_cleanup"], "terminate" in expected)
+
+        run("published", [1, 0], [0, .01], [1, 0])
+        run("published", [1, 1, 0], [0, .01, 1, 1, 1], [1, 1, "terminate", 0])
+        run("timed_out", [1, 0], [0, 1, 1], [1, "terminate", 0])
+        run("timed_out", [1, 1], [0, 1, 1, 11], [1, "terminate", 1])
+
+    def test_interval_replay_keeps_interrupted_and_missing_slots(self):
+        raw = cli([EVALUATE, "--owned-module-campaign", self.path, "--sha256", self.pin,
+                   "--plan-sha256", self.plan, "--observation-intervals"])
+        report = json.loads(raw)
+        self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v2")
+        baseline = json.loads(replay(self.path, self.pin, self.plan))
+        for name in ("counts", "outcomes", "evidence"):
+            self.assertEqual(report[name], baseline[name])
+        timing = report["observation_intervals"]
+        self.assertEqual((timing["verified_slots"], timing["planned_slots"], timing["complete"]), (1, 6, False))
+        self.assertEqual([d["slot"] for d in timing["initial_max_gap_deltas"]], [1])
+        self.assertNotIn("gap_budget", timing["by_workload"]["fixed"]["initial"])
+
+    def test_implicit_inputs_survive_redirected_help_and_diagnostics(self):
+        with tempfile.TemporaryDirectory(prefix="kn-owned-alias-") as tmp:
+            root = Path(tmp)
+            path = root / "snapshot.knruns"
+            path.write_bytes(self.path.read_bytes())
+            for name in (self.snapshot["attempts"][0]["ticket"]+".knbench", "attempts.kncampaign",
+                         "attempts.kncampaign-wal", "attempts.kncampaign-journal"):
+                source = root / name
+                source.write_bytes(b"preserve this file")
+                alias = root / (name+".alias")
+                os.link(source, alias)
+                for argv in ([EVALUATE, "--owned-module-campaign", path, "--sha256", self.pin, "--plan-sha256", self.plan],
+                             [EVALUATE, "--help", "--owned-module-campaign="+str(path)],
+                             [EVALUATE, "--owned-module-camp", path, "--invalid"],
+                             [TOOLS / "owned_module_campaign.py", "snapshot", "--help", "--directory", root],
+                             [RUNNER, "--campaign", root, "--invalid"]):
+                    with alias.open("ab") as output:
+                        r = subprocess.run(command(*argv), stdout=output, stderr=output, timeout=30)
+                    self.assertEqual((r.returncode, source.read_bytes()), (2, b"preserve this file"))
+
+    def test_registered_gap_limit(self):
+        with tempfile.TemporaryDirectory(prefix="kn-owned-gap-") as tmp:
+            root = Path(tmp)
+            series = root / "series"
+            command = [TOOLS / "owned_module_campaign.py", "create", "--directory", series,
+                       "--core-exe", self.core, "--attempts", 2]
+            for flags in (["--max-gap-ms", 0], ["--max-gap-ms", -1], ["--max-gap-ms", 10, "--max-gap-ms=20"]):
+                cli([*command, *flags], 2)
+                self.assertFalse(series.exists())
+
+            # The large control exceeds the registered attempt deadline.
+            limit = 3600000
+            p = plan(series, self.core, 2, 180000, paired=True, gap=limit)
+            for done in range(3):
+                if done:
+                    cli([RUNNER, "--campaign", series, "--plan-sha256", p, "--slot", done, "--core-exe", self.core])
+                path, snap = freeze(series, p, f"after-{done}")
+                raw = replay(path, snap, p)
+                self.assertEqual(raw, cli([EVALUATE, "--owned-module-campaign", path, "--sha256", snap,
+                                           "--plan-sha256", p, "--observation-intervals"]))
+                report = json.loads(raw)
+                self.assertEqual(report["schema"], "kn.owned_module_campaign_evaluation.v2")
+                timing = report["observation_intervals"]
+                self.assertEqual((timing["planned_slots"], timing["verified_slots"], timing["complete"]), (2, done, done == 2))
+                for name, size in (("fixed", 12), ("changing", 22)):
+                    cohorts = timing["by_workload"][name]
+                    for group, total in (("all", size), ("initial", 12)):
+                        summary = cohorts[group]
+                        self.assertEqual(summary["generations"], done*total)
+                        self.assertEqual(summary["gap_budget"], dict(max_gap_ms=limit, exceeded=0,
+                                         exceeded_by_phase={}, admitted_after_limit=0,
+                                         status="within_recorded_windows" if done == 2 else "incomplete"))
+                        if not done:
+                            self.assertIsNone(summary["longest_unobserved_ms"]["p99"])
+                self.assertEqual(timing["by_workload"]["changing"]["all"]["never_observed"], 2*done)
+                self.assertEqual(timing["by_workload"]["changing"]["initial"]["never_observed"], done)
+                self.assertEqual(len(timing["initial_max_gap_deltas"]), done)
+                for i, pair in enumerate(timing["initial_max_gap_deltas"]):
+                    peaks = [max(case["observation_window"]["longest_unobserved_ms"] for case in w["cases"]
+                                 if case["observation_window"]["role"] == "initial")
+                             for w in report["attempts"][i]["workloads"]]
+                    self.assertEqual(pair, dict(slot=i+1, changing_minus_fixed_ms=peaks[1]-peaks[0]))
+            other = root / "missing.knruns"
+            other.write_bytes(path.read_bytes())
+            missing = json.loads(replay(other, snap, p))
+            self.assertEqual(missing["evidence"]["missing"], 2)
+            self.assertEqual(missing["observation_intervals"]["by_workload"]["changing"]["all"]["gap_budget"]["status"],
+                             "incomplete")
+            altered = json.loads(path.read_bytes())
+            altered["plan"]["max_gap_ms"] = limit-1
+            other.write_bytes(package.encoded(altered))
+            replay(other, package.sha(other.read_bytes()), p, 2)
+
+            strict = root / "strict"
+            p = plan(strict, self.core, 2, 180000, gap=1)
+            cli([RUNNER, "--campaign", strict, "--plan-sha256", p, "--slot", 1, "--core-exe", self.core])
+            path, snap = freeze(strict, p, "after-one")
+            report = json.loads(replay(path, snap, p))
+            timing = report["observation_intervals"]
+            self.assertFalse(timing["complete"])
+            for name in ("fixed", "changing"):
+                budget = timing["by_workload"][name]["all"]["gap_budget"]
+                self.assertEqual(budget["status"], "exceeded")
+                self.assertGreater(budget["exceeded"], 0)
+                self.assertEqual(sum(budget["exceeded_by_phase"].values()), budget["exceeded"])
+                self.assertLessEqual(budget["admitted_after_limit"], budget["exceeded"])
+            for duplicate in ("--s", "--sha256", "--plan-sha256"):
+                cli([EVALUATE, duplicate, "0"*64, "--owned-module-campaign", path, "--sha256", snap, "--plan-sha256", p], 2)
 
     def test_paired_plan_and_missing_evidence(self):
         with tempfile.TemporaryDirectory(prefix="kn-owned-paired-") as tmp:

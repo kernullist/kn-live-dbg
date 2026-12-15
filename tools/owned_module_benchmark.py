@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import struct
+import sys
 import tempfile
 import zipfile
 
@@ -33,6 +35,49 @@ class PackagePinMismatch(ValueError):
 def check(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def safe_outputs(args, *, directories=(), snapshots=()):
+    """Protect explicit paths and implicit campaign inputs before even writing usage."""
+    try:
+        sinks = [os.fstat(s.fileno()) for s in (sys.stdout, sys.stderr) if s is not None]
+        sinks = [s for s in sinks if stat.S_ISREG(s.st_mode)]
+        if not sinks:
+            return True
+
+        def aliases(path):
+            try:
+                item = os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            return any(os.path.samestat(s, item) for s in sinks)
+
+        roots = set()
+        for i, arg in enumerate(args):
+            option, sep, value = arg.partition("=")
+            if not arg.startswith("--"):
+                if aliases(arg):
+                    return False
+                continue
+            if sep and value and aliases(value):
+                return False
+            if not sep:
+                value = args[i+1] if i+1 < len(args) else ""
+            if value and any(name.startswith(option) for name in directories):
+                roots.add(Path(value))
+            if value and any(name.startswith(option) for name in snapshots):
+                roots.add(Path(value).parent)
+        suffixes = (".knbench", ".knruns", ".kncampaign", ".kncampaign-wal", ".kncampaign-shm", ".kncampaign-journal")
+        for root in roots:
+            try:
+                with os.scandir(root) as entries:
+                    if any(e.name.lower().endswith(suffixes) and aliases(e.path) for e in entries):
+                        return False
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def fields(value, names, where):
@@ -384,7 +429,10 @@ def verify_retained_scopes(ledger, members, population, admission):
               "retained generation contradicts its census or last dispatch")
 
 
-def replay_world(name, truth, replies, manifest, seen, previous):
+def replay_world(name, truth, replies, manifest, seen, previous, *, intervals=False):
+    if intervals:
+        from owned_module_intervals import Timings, window
+        timings = Timings()
     fields(truth, "name collector collector_file_id events job_total job_active_after_cleanup", "truth world")
     collector = identity(truth["collector"])
     check(truth["name"] == name and truth["collector_file_id"] == manifest["collector_file_id"] and
@@ -458,6 +506,7 @@ def replay_world(name, truth, replies, manifest, seen, previous):
                 row["exit_boundary"] = "observed_then_replaced"
             if cutoff is None:
                 departures[rounds, row["exit_boundary"]] += 1
+                row.update(window_end=event["ack"], window_end_event=index)
             live.remove(key)
         elif kind == "inventory":
             check(not selected, "new inventory with pending dispatches")
@@ -473,7 +522,8 @@ def replay_world(name, truth, replies, manifest, seen, previous):
                                        last_error=0, last_result="unattempted")
             latest_members = members
             for key in members:
-                population[key]["admitted"] = True
+                if not population[key]["admitted"]:
+                    population[key].update(admitted=True, admission=admission, admission_reply=source_reply)
             picked = identities(data["selected"], 8)
             loan = identity(data["loan"], nullable=True)
             check(set(picked) <= members and (not loan[0] or loan in picked), "selection outside its census")
@@ -487,9 +537,11 @@ def replay_world(name, truth, replies, manifest, seen, previous):
             check(selected and selected_exit is None, "dispatch contradicts selection or controlled exit")
             key = selected.popleft()
             row = population[key]
-            already_observed = row["last_success"] is not None
+            prior_success = row["last_success"]
             result = read_visit(data, row, key, key in live, event["start"], event["end"])
-            first_observations += result == "observed" and not already_observed
+            first_observations += result == "observed" and prior_success is None
+            if intervals:
+                timings.dispatch(row, data, prior_success, source_reply)
             row["last_reply"] = source_reply
             if result == "observed" and row["first_qualified_reply"] is None:
                 row["first_qualified_reply"] = source_reply
@@ -519,6 +571,10 @@ def replay_world(name, truth, replies, manifest, seen, previous):
                   "terminal service or reservation counts disagree with receipts")
             verify_retained_scopes(ledger, latest_members, population, last_admission)
             cutoff = previous
+            if intervals:
+                timings.verify(ledger)
+                for key in live:
+                    population[key].update(window_end=cutoff, window_end_event=index)
         else:
             raise ValueError("unknown controller event")
     expected_births = Counter({(0, "initial"): 12, (0, "out_of_scope"): 1})
@@ -551,14 +607,18 @@ def replay_world(name, truth, replies, manifest, seen, previous):
                           outcome_reply=row["first_qualified_reply"] or row["first_error_reply"] or row["last_reply"],
                           elapsed_reply=row["first_qualified_reply"] or row["last_reply"],
                           elapsed_us=None if end is None else str(uint((end - row["ready"]) * 1000))))
+        if intervals:
+            cases[-1]["observation_window"] = window(row)
     scope = dict(workload=name, censuses=rounds, attempts=sum(counts.values()), source_results=dict(sorted(counts.items())),
                  out_of_scope_controls=births[0, "out_of_scope"], job_active_after_cleanup=truth["job_active_after_cleanup"], cases=cases)
     if costs:
         scope["paired_costs"] = costs.report()
+    if intervals:
+        scope["observation_intervals"] = timings.report(cases)
     return scope, previous
 
 
-def verified_run(path, pin, decode):
+def verified_run(path, pin, decode, *, intervals=False):
     manifest, parts = read_bundle(path, pin, decode)
     truth = decode(parts["truth.json"])
     fields(truth, "schema run_id worlds owner_loss", "controller truth")
@@ -570,6 +630,6 @@ def verified_run(path, pin, decode):
     previous = 0
     for name, world in zip(WORLDS, truth["worlds"]):
         replies = Replies(parts[name + ".jsonl"], decode, paired=paired and name == "fixed")
-        scope, previous = replay_world(name, world, replies, manifest, seen, previous)
+        scope, previous = replay_world(name, world, replies, manifest, seen, previous, intervals=intervals)
         worlds.append(scope)
     return manifest, worlds

@@ -121,6 +121,17 @@ class JobUsage(c.Structure):
     _fields_ = [('basic', Accounting), ('io', c.c_uint64 * 6)]
 
 
+def job_usage(job, *, confirmed_exit):
+    """Job accounting can still show a process after its handle signaled."""
+    usage = JobUsage()
+    deadline = time.monotonic() + 1
+    while True:
+        native(query_job(job, 8, c.byref(usage), c.sizeof(usage), None))
+        if not confirmed_exit or not usage.basic.active or time.monotonic() >= deadline:
+            return usage
+        time.sleep(0.005)
+
+
 @contextmanager
 def leased_file(path):
     # Deny write/delete sharing while image names are resolved and the children run.
@@ -537,8 +548,7 @@ def world(exe, changing, trace, capture=None):
         for key in sorted(population.live()):
             population.stop(key)
         population.stop(outside)
-        accounting = Accounting()
-        native(query_job(job, 1, c.byref(accounting), c.sizeof(accounting), None))
+        accounting = job_usage(job, confirmed_exit=True).basic
         require(accounting.active == 0 and accounting.total == summary['ready'], 'final job accounting versus every launched member')
         if capture is not None:
             capture.worlds[-1].update(job_total=accounting.total, job_active_after_cleanup=accounting.active)
@@ -589,11 +599,11 @@ def interruption(exe, capture=None):
 
 
 def final_job_usage(job, end):
-    usage = JobUsage()
-    native(query_job(job, 8, c.byref(usage), c.sizeof(usage), None))
+    confirmed = end["outcome"] == "published" and end["worker_exit"] in (0, 1) and not end["forced_cleanup"]
+    usage = job_usage(job, confirmed_exit=confirmed)
     if usage.basic.active:
-        native(terminate_job(job, 1))
         end["forced_cleanup"] = True
+        native(terminate_job(job, 1))
         until = time.monotonic() + 10
         while usage.basic.active and time.monotonic() < until:
             time.sleep(0.02)
@@ -801,6 +811,11 @@ def run_workload(args, ticket):
 
 
 if __name__ == '__main__':
+    if any(arg.startswith('--') and any(name.startswith(arg.split('=', 1)[0]) for name in
+           ('--campaign', '--benchmark-out', '--core-exe')) for arg in sys.argv[1:]):
+        from owned_module_benchmark import safe_outputs
+        if not safe_outputs(sys.argv[1:], directories=('--campaign',)):
+            raise SystemExit(2)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core-exe', type=Path)
     parser.add_argument('--paired-costs', action='store_true', help='pair each fixed-job census and visit with an idle request')

@@ -1118,6 +1118,65 @@ reports private. The pins bind the operator's pre-registered plan and chosen
 snapshot. Third-party provenance and runs performed outside that registry
 remain outside this measurement.
 
+## Measure gaps between module observations
+
+Use `--observation-intervals` with the [single package](#replay-an-owned-windows-acquisition)
+or a [frozen campaign](#register-and-evaluate-repeated-acquisitions).
+These offline reports use `owned_module_intervals.py` alongside the existing
+reader. The option selects v2 evaluation for existing inputs. Omitting it
+keeps v1 for earlier plans. A plan with a gap limit always selects v2.
+
+```powershell
+python tools/evaluate-corpus.py --owned-module-run $package --sha256 $pin --observation-intervals
+```
+
+To choose a limit before acquisition, create a new campaign with
+`--max-gap-ms` and a positive integer. The example uses 1,000 ms as an
+experiment setting. Each slot runs both workloads. The package and plan
+pins still identify their original bytes. Keep the plan and snapshot pins
+separately from the private evidence. Run from the repository root.
+
+```powershell
+$core = '.build/kmon-core/Release/kmon-core-Release.exe'
+$series = Join-Path '.build' ('module-gaps-' + [guid]::NewGuid().ToString('N'))
+$plan = (python tools/owned_module_campaign.py create --directory $series --core-exe $core --attempts 3 --max-gap-ms 1000 | ConvertFrom-Json).plan_sha256
+if ($LASTEXITCODE -ne 0 -or !$plan) { throw 'No registered plan' }
+foreach ($slot in 1..3) {
+    $receipt = python tools/test-user-module-workload.py --campaign $series --plan-sha256 $plan --slot $slot --core-exe $core
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Inspect slot $slot in the snapshot" }
+}
+$snapshot = Join-Path $series 'results.knruns'
+$pin = (python tools/owned_module_campaign.py snapshot --directory $series --plan-sha256 $plan --out $snapshot | ConvertFrom-Json).snapshot_sha256
+if ($LASTEXITCODE -ne 0 -or !$pin) { throw 'No frozen snapshot' }
+$lines = python tools/evaluate-corpus.py --owned-module-campaign $snapshot --sha256 $pin --plan-sha256 $plan
+if ($LASTEXITCODE -ne 0) { throw 'Replay failed' }
+$result = $lines | ConvertFrom-Json
+$result.counts
+$result.observation_intervals.by_workload.changing.all.gap_budget
+$result.observation_intervals.initial_max_gap_deltas
+```
+
+For each workload compare `all` with `initial`. The latter includes all
+12 original children, including any that exited early. The report keeps
+the wait before admission separate from the wait after admission. The
+longest gap includes the wait for the first acquisition, each successful
+revisit and the final interval. A child with no observation contributes
+its entire measured lifetime. The per-case `observation_window` points
+to the original success replies and the event that ends measurement.
+
+| Budget field | Interpretation |
+| --- | --- |
+| `exceeded` | Number of generations with a longest gap strictly above the limit |
+| `exceeded_by_phase` | One entry per exceeding generation, grouped by the first longest interval |
+| `admitted_after_limit` | Children already past the limit when first admitted. These can overlap the phase counts |
+| `status` | An observed breach yields `exceeded`. Otherwise a missing or unsuccessful slot yields `incomplete`. Only complete results within the limit yield `within_recorded_windows` |
+
+Check `never_observed`, `never_admitted` and `right_censored` even when the
+recorded intervals fit the budget. `counts.passed` describes acquisition
+and cleanup. The evaluator's zero exit means it could replay the input.
+Neither is a latency verdict. See the [replay rules](ARCHITECTURE.md#reconstructing-module-observation-gaps)
+and the [Windows measurements](VALIDATION.md#module-observation-gaps-on-2026-12-16).
+
 ## Measure paired collector costs
 
 Add `--paired-costs` when creating a campaign to require the measurement for

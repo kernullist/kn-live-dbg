@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from unittest.mock import patch
 import zipfile
 
 import owned_module_benchmark as package
+import owned_module_intervals as intervals
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -36,6 +38,90 @@ def json_bytes(value):
 
 
 class PackageTests(unittest.TestCase):
+    def test_observation_intervals_against_children_and_dispatches(self):
+        args = [sys.executable, str(EVALUATE), "--owned-module-run", self.evidence, "--sha256", self.pin,
+                "--observation-intervals"]
+        raw = subprocess.check_output(args, timeout=40)
+        self.assertEqual(raw, subprocess.check_output(args, timeout=40))
+        report = json.loads(raw)
+        self.assertEqual(report["schema"], "kn.owned_module_evaluation.v2")
+        truth = json.loads(self.parts["truth.json"])
+        for i, scope in enumerate(report["scopes"]):
+            events = truth["worlds"][i]["events"]
+            lines = [json.loads(line)["payload"] for line in self.parts[scope["workload"]+".jsonl"].splitlines()]
+            peak = []
+            for case in scope["cases"]:
+                w = case["observation_window"]
+                child = events[case["truth_event"]-1]
+                key, ready = child["child"], child["ready"]
+                first = next(((n, d["admission"]) for n, d in enumerate(lines, 1) if key in d.get("members", [])), None)
+                stops = [(n, event["cutoff"] if event["kind"] == "finish" else event["ack"])
+                         for n, event in enumerate(events, 1) if event["kind"] == "finish" or event.get("key") == key]
+                end, last = stops[0]
+                self.assertEqual((w["role"], w["end_event"], w["span_ms"]), (child["role"], end, last-ready))
+                self.assertEqual(w["right_censored"], events[end-1]["kind"] == "finish")
+                self.assertEqual(w["admission_reply"], first and first[0])
+                self.assertEqual(w["ready_to_admission_ms"], first[1]-ready if first else None)
+                observed = [(n, d["last_success"]) for n, d in enumerate(lines, 1)
+                            if d.get("key") == key and d["result"] == "observed"]
+                self.assertEqual(w["successes"], [dict(reply=n, since_ready_ms=t-ready) for n, t in observed])
+                self.assertEqual(w["admission_to_first_ms"], observed[0][1]-first[1] if observed else None)
+                self.assertEqual(w["ready_to_first_ms"], observed[0][1]-ready if observed else None)
+                points = [(None, ready), *observed, (None, last)]
+                best = max(zip(points, points[1:]), key=lambda p: p[1][1]-p[0][1])
+                peak.append(best[1][1]-best[0][1])
+                self.assertEqual((w["longest_unobserved_ms"], w["gap_from_reply"], w["gap_to_reply"]),
+                                 (peak[-1], best[0][0], best[1][0]))
+                self.assertEqual(w["tail_ms"], last-points[-2][1])
+            summary = scope["observation_intervals"]
+            results = summary["by_generation"]["all"]
+            self.assertEqual((results["never_admitted"], results["never_observed"], results["right_censored"]),
+                             (i, i*2, 17 if i else 12))
+            self.assertEqual(summary["by_generation"]["initial"]["generations"], 12)
+            self.assertEqual(results["longest_unobserved_ms"]["maximum"], max(peak))
+            self.assertEqual(summary["dispatch_upper_bounds_ms"]["failed_service"]["n"], i)
+            if getattr(self, "live", None):
+                actual = self.live["worlds"][i]["summary"]
+                for field, source in (("ready_to_first_ms", "ready_to_first_ms"),
+                                      ("admission_to_first_ms", "admission_to_first_ms"),
+                                      ("successful_revisit_ms", "revisit_ms"),
+                                      ("longest_unobserved_ms", "longest_unobserved_per_generation_ms")):
+                    self.assertEqual(results[field], actual[source])
+                self.assertEqual(summary["native_ledger_ms"]["observed_service"], actual["observed_service_ms"])
+        for flags in (["--sha256", self.pin], ["--observation-intervals"], ["--plan-sha256", self.pin]):
+            r = subprocess.run(args+flags, capture_output=True, timeout=30)
+            self.assertEqual((r.returncode, r.stdout), (2, b""))
+
+    def test_reject_timing_contradictions_even_after_repinning(self):
+        for metric, field in (("first_observation_wait", "p99_upper_ms"), ("successful_revisit", "max_ms"),
+                              ("observed_service", "p95_upper_ms"), ("cancelled_service", "max_ms"),
+                              ("failed_service", "p99_upper_ms")):
+            def alter(records):
+                ledger = records[-1]["payload"]["ledger"]
+                ledger[metric][field] = "2" if field != "max_ms" else str(int(ledger[metric][field])+1)
+            pin = self.changed_world("changing", replies=alter)
+            with self.assertRaisesRegex(ValueError, "timing"):
+                evaluator.evaluate_owned(self.copy, pin, intervals=True)
+        pin = self.changed_world("fixed", replies=lambda r: r[-1]["payload"]["ledger"].update(invalid_clock_samples="1"))
+        r = subprocess.run([sys.executable, EVALUATE, "--owned-module-run", self.copy, "--sha256", pin,
+                            "--observation-intervals"], capture_output=True, timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (2, b""))
+        self.assertIn(b"clock errors", r.stderr)
+
+    def test_single_file_alias_and_safe_redirection(self):
+        self.copy.write_bytes(self.raw)
+        alias = self.root / "alias"
+        os.link(self.copy, alias)
+        argv = [sys.executable, EVALUATE, "--owned-module-run="+str(self.copy),
+                "--sha256", self.pin, "--observation-intervals"]
+        with alias.open("ab") as output:
+            run = subprocess.run(argv, stdout=output, stderr=subprocess.PIPE, timeout=30)
+        self.assertEqual((run.returncode, self.copy.read_bytes()), (2, self.raw))
+        distinct = self.root / "private-result.json"
+        with distinct.open("xb") as output:
+            subprocess.run(argv, stdout=output, stderr=subprocess.PIPE, check=True, timeout=30)
+        self.assertEqual(json.loads(distinct.read_bytes())["package_sha256"], self.pin)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="kn-owned-replay-")
         self.addCleanup(directory.cleanup)
@@ -76,6 +162,49 @@ class PackageTests(unittest.TestCase):
 
 
 class ReplayTests(PackageTests):
+    def test_equal_ticks_exit_tail_and_repeated_admission(self):
+        row = dict(ready=50, window_end=90, role="initial", window_end_event=7,
+                   admission=50, admission_reply=1, source_first_seen=50, exit_boundary="workload_cutoff")
+        timings = intervals.Timings()
+        missed = intervals.window(row)
+        self.assertEqual((missed["longest_gap_phase"], missed["longest_unobserved_ms"]), ("never_observed", 40))
+        self.assertIsNone(missed["ready_to_first_ms"])
+        timings.dispatch(row, dict(result="observed", start=50, last_success=50), None, 2)
+        timings.dispatch(row, dict(result="incomplete", start=57, end=60), 50, 3)
+        tail = intervals.window(row)
+        self.assertEqual((tail["ready_to_first_ms"], tail["longest_gap_phase"], tail["tail_ms"]), (0, "tail", 40))
+        # The same child returns to the census after an omission. Its timer
+        # continues across two native ledger entries and the failed visit.
+        row["source_first_seen"] = 65
+        timings.dispatch(row, dict(result="observed", start=68, last_success=70), None, 5)
+        measured = intervals.window(row)
+        self.assertEqual(timings.exact["first_observation_wait"], [0, 5])
+        self.assertEqual(timings.exact["successful_revisit"], [])
+        self.assertEqual((measured["longest_gap_phase"], measured["gap_from_reply"], measured["gap_to_reply"]),
+                         ("revisit", 2, 5))
+        self.assertEqual(measured["longest_unobserved_ms"], 20)
+        self.assertEqual(measured["tail_ms"], 20)
+        with self.assertRaisesRegex(ValueError, "lifetime"):
+            intervals.window(dict(row, window_end=69))
+
+    def test_service_histogram_feasibility(self):
+        # Exhaust all service times for four nonzero bounds and 96 zeros.
+        # At 100 samples P95, P99 and maximum occupy different ranks.
+        bounds = [0]*96 + [1, 2, 4, 8]
+        feasible = set()
+        for values in product(*(range(n+1) for n in bounds[-4:])):
+            ordered = sorted(values)
+            ceiling = next(v for v in (0, 1, 3, 7, 15) if v >= ordered[-2])
+            feasible.add((ordered[-1], 0, ceiling))
+        for maximum, p95, p99 in product(range(10), (0, 1), (0, 1, 2, 3, 7, 15)):
+            record = dict(samples=100, max_ms=maximum, p95_upper_ms=p95, p99_upper_ms=p99)
+            try:
+                intervals.check_service_bounds(record, bounds)
+                valid = True
+            except ValueError:
+                valid = False
+            self.assertEqual(valid, (maximum, p95, p99) in feasible)
+
     def test_known_cohorts_and_raw_pointers(self):
         report = evaluator.evaluate_owned(self.evidence, self.pin)
         self.assertEqual(report["artifacts"], {k: sha(v) for k, v in self.parts.items()})

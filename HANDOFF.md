@@ -1,10 +1,17 @@
 # KnLiveDbg 구현 인수인계
 
-2026-12-16 KST · `main` · Gate 3 / VS4 · P11, P16
+2026-12-16 KST · `main` · Gate 4 · P09, P16
 
-**서명된 자체 .NET 작업과 별도로 저장한 병합 ETL을 대조한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
+**자체 프로세스 모듈의 최장 미관측 시간을 재생하고, 실행 전에 등록한 한도와 비교한다.** 아래는 현재 `main`의 구현과 검증 범위다. 배포판의 지원 범위는 별도로 확인한다.
 
 ## 이번 단계에서 완료한 항목
+
+- [저장 자료 재생](docs/BENCHMARK_CORPUS.md#measure-gaps-between-module-observations)에 `--observation-intervals`를 추가했다. 프로세스 준비부터 첫 관측, 재관측, 종료 확인 또는 측정 종료까지의 간격을 복원한다. 관측하지 못한 대상과 측정 종료 시 살아 있던 대상을 따로 센다.
+- [반복 시험 등록](tools/owned_module_campaign.py)의 `--max-gap-ms`로 최초 실행 전에 한도를 정한다. 전체와 최초 12개 세대의 결과를 나눠 비교한다. 누락된 실행은 분모에 남기고, 이미 확인한 초과 건은 그대로 보고한다.
+- [실측](docs/VALIDATION.md#module-observation-gaps-on-2026-12-16) 최종 3회에서 1,000ms를 넘긴 대상은 고정 부하 36개 중 4개, 교체 부하 66개 중 7개다. 모두 첫 관측 전이었다. 앞선 별도 3회에서는 재관측 간격도 한도를 넘겼다. 이 한도는 시험용이며 제품 성능 목표는 미정이다.
+- 종료 신호 뒤에도 남는 작업 개체의 활성 수를 제한 시간 안에 재조회한다. 추가 유휴 대조 시험 4회는 강제 정리 없이 종료했다. 최초 실패 1건은 상세 기록이 없어 원인을 확정하지 못했다.
+
+## 앞서 완료한 서명된 실행과 별도 ETL의 대조
 
 - [병합 ETL 재생](docs/TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)에 `--merged-etl`과 `--merged-etl-sha256`을 추가했다. 서명된 네 파일의 스레드 표본 결과와 병합 ETL의 CPU 표본 대조 결과를 구분한다. 병합 ETL은 서명 대상에 포함되지 않는다.
 - [대조 도구](tools/managed_sample_profile.py)가 실행별 기록 36건의 내용과 시각을 검사한다. 헤더 시각은 서명된 작업 구간과 대조한다. 감독자가 핸들을 확인하기 전에 프로세스와 스레드가 시작됐는지, 종료 경계가 맞는지, 같은 ID의 수명이 겹치는지 확인한다.
@@ -259,6 +266,8 @@
 
 ## 재개할 때 우선할 항목
 
+**Gate 4의 관측 지연 검증** — 처음 시작한 자식은 나머지 자식이 준비되는 동안 첫 조사를 기다린다. 시작 순서와 조사 주기를 독립적으로 바꿔 첫 조사 전 대기와 스케줄러 처리 시간을 구분한다. 장시간 부하에서 최초 집합과 신규·교체 대상의 최장 공백, 실패 시도, 종료 시 잘린 구간을 비교한다. 모듈 관측 외의 읽기·저장 지연과 독립 평가 집합은 별도 검증이 필요하다.
+
 **Gate 3의 실행 검증** — 승인된 격리 장비에서 [수집·대조 절차](docs/TRACE_IMPORT.md#find-cpu-samples-around-arithmetic-address-reuse)에 따라 `ClrReuse` 프로필을 시작한 뒤 [`sample-reuse-code` 작업](docs/TRACE_IMPORT.md#compare-code-at-a-reused-arithmetic-address)을 실행한다. 종료 후 병합 ETL을 `tools/check-etl-clr-windows.py`의 `--require-code` 옵션으로 대조한다. 주소 재사용과 해시 변화, CPU 표본 대조, 두 읽기 사이에 들어온 표본 쌍의 수와 보류 사유를 따로 남긴다. 자체 ETL과 공개 CPU 표본을 섞지 않는다. [서명 수집](docs/TRACE_IMPORT.md#cross-check-arithmetic-thread-samples-with-etw)을 쓸 때는 자체 ETL과 병합 ETL을 따로 보존한다. [서명된 실행과 병합 ETL 대조](docs/TRACE_IMPORT.md#compare-a-signed-arithmetic-run-with-a-merged-etl)로 두 원본의 기록 36건과 감독자가 확인한 수명을 검증한다. `merged_profile.signed_reused_starts` 중 `matched_profile_pairs`에 포함된 수를 확인하고 공백의 원인을 기록한다. 표본 순간의 매핑과 코드 바이트는 별도 근거로 확인한다. 손실과 시계 충돌로 연결을 보류한 표본도 집계한다. EventPipe 스레드 표본은 CPU 실행 등급으로 올리지 않는다. 운영 키 관리와 관측기의 런타임 무결성 검증도 남아 있다. 승인된 장비에서 `--capabilities --probe-trace-cpu --require-all intel_pt_memory`로 사전 조건을 확인한다. 각 CPU의 조회 결과와 실제 수집기 시작·중지 결과를 따로 보관한다. 소유 코드의 실행 순서와 원본 PT, 코드 버전, CPU·시계·주소 공간 기록을 함께 확보한다. 배포한 제어기 키와 실제 수집 프로세스의 연결을 확인한다. 제어기가 실제로 부여한 기록 순번과 손실·재매핑, 추적 재개 전후의 코드 버전을 독립 기록과 대조한다. 추적 중 코드 변경은 경계를 가리키는 근거가 있을 때만 분리한다. 수집 시작이나 종료에 실패한 시도도 분모에 포함한다. VMI 쓰기 검증은 별도 과제다.
 
 **Gate 2의 필터 검증** — 다음 절차에는 시험 필터를 로드할 수 있는 격리 호스트가 필요하다.
@@ -278,6 +287,6 @@
 | Gate 1 · VS1 · P02, P03, P06 | 읽기 기록, 이미지 비교와 [원본 제거 후 재생](docs/VALIDATION.md#replaying-image-recipes-after-fixture-cleanup-on-2026-11-24), 저널 복구 | 실제 대상 수명과 참조 출처 검증, 중단·정상 로더 변화 대조, 저장소 전반의 보존 정책 검증 |
 | Gate 2 · VS2, VS3 · P05, P07, P08, P10, P13 | 타입 브로커, 시간 관계와 판정 정책, [객체 수명 대조](docs/VALIDATION.md#game-object-lifetime-validation-on-2026-11-22), 요청·대기 그래프 | 위 실험과 교차 소스 IRP 정체성, 다른 VM·시점·주소 재사용의 잘못된 연결 거부, 런타임별 타입·수명 근거 확대 |
 | Gate 3 · VS4 · P11, P12 | [서명된 실행과 별도 ETL 대조](docs/VALIDATION.md#arithmetic-replay-with-a-separate-etl), [같은 실행의 ETW와 EventPipe 대조](docs/VALIDATION.md#signed-arithmetic-observations-in-etw-and-eventpipe), [계산 전후의 코드 해시와 메모리 영역](docs/VALIDATION.md#code-observations-around-arithmetic-windows), [계산 구간과 CPU 표본 선택](docs/VALIDATION.md#arithmetic-windows-and-cpu-sample-selection), [두 CPU 표본의 CLR 수명 대조](docs/VALIDATION.md#comparing-two-sampled-clr-lifetimes), [CPU 표본의 CLR 수명과 주소 재사용](docs/VALIDATION.md#clr-lifetimes-at-a-sampled-address), [CPU 이동과 적재 시점](docs/VALIDATION.md#cpu-changes-before-a-sample), [CPU별 PT·IBS 기능](docs/VALIDATION.md#local-trace-cpu-checks), [자체 ETW 표식의 CPU·시각과 손실](docs/VALIDATION.md#private-etw-marker-placement), [기록 스레드 수명](docs/VALIDATION.md#etw-writer-lifetime-checks), [기록 스레드의 문맥·코드 32바이트](docs/VALIDATION.md#etw-writer-context-and-code-bytes), [프로세스 종료 후 표식 재생](docs/VALIDATION.md#replay-of-saved-etw-writer-contexts), [부모의 스레드 수명 관측](docs/VALIDATION.md#etw-writer-observations-from-the-parent-process), [관측기 실행 서명](docs/VALIDATION.md#signed-etw-observer-launches), [감독자의 기록 스레드 수명 검증](docs/VALIDATION.md#supervisor-observation-of-live-etw-writer-handles), [저장한 CPU 표본과 문맥 전환 대조](docs/VALIDATION.md#cpu-samples-between-context-switches), [표본의 프로세스 수명과 이미지 범위](docs/VALIDATION.md#process-and-image-records-for-saved-cpu-samples), [별도 수집기의 .NET 스레드 표본](docs/VALIDATION.md#managed-thread-samples-from-an-owned-process), [작업 구간 전후의 JIT 코드·매핑](docs/VALIDATION.md#managed-code-observations-around-samples), [.NET 수집기 실행과 대상 수명 서명](docs/VALIDATION.md#supervised-managed-sample-captures), [JIT 버전별 표본과 코드 대조](docs/VALIDATION.md#managed-jit-version-comparisons), [모듈 해제 뒤 주소 재사용](docs/VALIDATION.md#managed-module-unload-and-address-reuse), [동적 메서드별 해제와 ID·주소 재사용](docs/VALIDATION.md#individual-dynamic-method-unloads), 여러 PT 구간의 분기·복귀·손실과 [재개 전후 코드 버전](docs/TRACE_IMPORT.md#code-versions-across-intel-pt-disable-and-enable) 대조, [서명된 수집 목록](docs/TRACE_IMPORT.md#signed-intel-pt-series-inventory)과 순서·누락 검증 | 실제 수집기와 수집 순번의 독립 검증, 표본 시점의 주소 공간·코드 바이트 대조, 실행 중 코드 변경·손실·재매핑·시계 충돌 실측, 지원 장비에서 PT/VMI 검증 |
-| Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
+| Gate 4 · P09, P14, P15, P16 | 작업 순환과 예산, [미관측 시간 재생과 사전 한도 등록](docs/VALIDATION.md#module-observation-gaps-on-2026-12-16), [로컬 실행 기록](docs/VALIDATION.md#signed-local-broker-executions), 반복 비용 비교 | 장기 부하 목표, 독립 정답과 분리된 평가 표본, 원격 인증·암호화·중단 복구·업그레이드 검증 |
 
 [기능별 미완료 목록](docs/FEATURE_PLAN.md#remaining-domain-work)에는 개별 플랫폼과 백엔드의 제한도 남아 있다. 다음 변경에서도 원본 증거, 실제 실행한 시험, 미검증 환경을 구분해 기록한다.

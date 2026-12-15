@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import uuid
 
-from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, sha, uint
+from owned_module_benchmark import LIMITS, check, decimal, encoded, fields, identity, publish_new, safe_outputs, sha, uint
 
 
 DATABASE = "attempts.kncampaign"
@@ -36,9 +36,13 @@ def content_pin(value):
 
 def validate_plan(plan, pin):
     paired = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v2"
-    fields(plan, "schema campaign_id tickets timeout_ms inputs" + (" paired_costs" if paired else ""), "campaign plan")
+    budget = type(plan) is dict and plan.get("schema") == "kn.owned_module_plan.v3"
+    extra = " paired_costs max_gap_ms" if budget else " paired_costs" if paired else ""
+    fields(plan, "schema campaign_id tickets timeout_ms inputs" + extra, "campaign plan")
     check(content_pin(plan) == digest(pin), "campaign plan pin mismatch")
-    if paired:
+    if budget:
+        check(type(plan["paired_costs"]) is bool and uint(plan["max_gap_ms"]) > 0, "invalid observation gap plan")
+    elif paired:
         check(plan["paired_costs"] is True, "paired campaign requires paired costs")
     else:
         check(plan["schema"] == "kn.owned_module_plan.v1", "unknown campaign design")
@@ -83,7 +87,7 @@ def database(directory, mode):
             yield db
 
 
-def create(directory, exe, count, timeout, paired_costs=False):
+def create(directory, exe, count, timeout, paired_costs=False, *, max_gap_ms=None):
     check(1 <= uint(count, MAX_SLOTS) and 1 <= uint(timeout, 3600000), "invalid campaign size or deadline")
     inputs = {}
     for name, path in input_paths(exe).items():
@@ -93,6 +97,8 @@ def create(directory, exe, count, timeout, paired_costs=False):
                 inputs=inputs, tickets=[uuid.uuid4().hex for _ in range(count)])
     if paired_costs:
         plan.update(schema="kn.owned_module_plan.v2", paired_costs=True)
+    if max_gap_ms is not None:
+        plan.update(schema="kn.owned_module_plan.v3", paired_costs=paired_costs, max_gap_ms=max_gap_ms)
     pin = content_pin(plan)
     validate_plan(plan, pin)
     directory.mkdir()
@@ -297,6 +303,8 @@ def freeze(directory, pin, output):
 
 
 def main():
+    if not safe_outputs(sys.argv[1:], directories=("--directory",)):
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="op", required=True)
     init = sub.add_parser("create")
@@ -305,6 +313,7 @@ def main():
     init.add_argument("--attempts", required=True, type=int)
     init.add_argument("--paired-costs", action="store_true", help="require a paired fixed-job measurement in each package")
     init.add_argument("--timeout-ms", type=int, default=180000)
+    init.add_argument("--max-gap-ms", type=int, help="Register a maximum unobserved interval per generation before acquisition")
     snapshot = sub.add_parser("snapshot")
     snapshot.add_argument("--directory", required=True, type=Path)
     snapshot.add_argument("--plan-sha256", required=True)
@@ -312,7 +321,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.op == "create":
-            result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms, args.paired_costs)}
+            if args.max_gap_ms is not None:
+                flags = [arg.partition("=")[0] for arg in sys.argv[2:] if arg.startswith("--")]
+                allowed = {"--directory", "--core-exe", "--attempts", "--paired-costs", "--timeout-ms", "--max-gap-ms"}
+                check(len(flags) == len(set(flags)) and set(flags) <= allowed,
+                      "use each full plan option once")
+            result = {"plan_sha256": create(args.directory, args.core_exe, args.attempts, args.timeout_ms,
+                                             args.paired_costs, max_gap_ms=args.max_gap_ms)}
         else:
             result = {"snapshot_sha256": freeze(args.directory, args.plan_sha256, args.out)}
     except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError) as exc:

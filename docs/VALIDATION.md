@@ -14025,6 +14025,62 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Module observation gaps on 2026-12-16
+
+The [registered gap experiment](BENCHMARK_CORPUS.md#measure-gaps-between-module-observations)
+used the x64 Release core on Windows 10.0.28000 with Python 3.12.10.
+The core SHA-256 began with `8f582814d8f6`. Each of three slots ran 16
+censuses per workload with 25 ms minimum spacing between admissions.
+The plan set 1,000 ms as a diagnostic limit before the runs. The test
+used neither a driver nor an idle control. Every slot published a
+verified package and finished with zero active job members.
+
+| Final series | Fixed | Changing | Original children in changing |
+| --- | ---: | ---: | ---: |
+| Generations | 36 | 66 | 36 |
+| Never admitted / never observed | 0 / 0 | 3 / 6 | 0 / 3 |
+| Right-censored tails | 36 | 51 | 24 |
+| Ready to first success, samples / P99 ms | 36 / 1,250 | 60 / 1,437 | 33 / 1,437 |
+| Admission to first success, samples / P99 ms | 36 / 109 | 60 / 437 | 33 / 422 |
+| Successful revisits, samples / P99 ms | 348 / 109 | 321 / 640 | 187 / 672 |
+| Longest gap per generation, P50 / P95 / maximum ms | 531 / 1,203 / 1,250 | 406 / 1,219 / 1,437 | 703 / 1,250 / 1,437 |
+| Generations over the limit | 4 | 7 | 7 |
+| First admitted after the limit | 4 | 6 | 6 |
+
+All 11 breaches in this series occurred before the first success.
+For the original children, the differences in maximum gaps between
+changing and fixed workloads were +47, +468 and −31 ms. Sequential
+child startup contributes to the wait before the first census. Each
+changing run includes two intentional misses, one before the census
+and one after selection. Those children contribute their full windows
+to the gap distribution and have no successful acquisition latency.
+
+An earlier three-slot series with the same limit and a different
+controller build had 8 of 36 fixed and 18 of 66 changing generations
+over the limit. Three changing generations had a revisit as the longest
+breach. Both series kept all slots. They do not establish a speedup,
+host-wide performance, a sustained service objective or a probability
+of detecting transient changes.
+
+**Job cleanup.** One paired campaign test failed with exit 1 without
+retaining its failure detail. In a separate four-run reproduction, one
+worker published a valid package and exited normally but the supervisor
+reported forced cleanup. A single-child control showed a nonzero job
+count immediately after the process handle signaled in 24 of 40 trials.
+All 24 reached zero on requery. After adding bounded rechecks, four
+additional paired slots completed without forced cleanup. The
+[controlled checks](../tools/test-owned-module-campaign.py) also confirm
+that a persistent active count or a timeout still triggers termination.
+The cause of the original unrecorded failure remains uncertain.
+
+**Replay checks.** The [package tests](../tools/test-owned-module-benchmark.py)
+passed 19 cases covering original and paired replies, tied ticks,
+readmission, impossible histogram values and output aliases. The campaign
+suite passed 10 cases including missing evidence, competing admissions,
+an interrupted owner, a changed budget and empty slots. Replaying three
+original packages without the new option produced identical output and
+exit codes to the previous reader for both valid and incorrect pins.
+
 ## Offline replay of owned Windows module acquisitions, 2026-11-18
 
 On Windows **28000.3501 x64**, a Release core observer recorded two owned

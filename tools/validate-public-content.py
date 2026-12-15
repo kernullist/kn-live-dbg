@@ -101,7 +101,8 @@ BENCHMARK_RECORD_SCHEMAS = frozenset(ETL_COMPARISON_SCHEMAS) | frozenset(
     for version, kinds in (
         ("v1", ("benchmark", "truth", "evaluation", "plan", "campaign", "campaign_evaluation",
                 "attempt", "attempt_receipt", "watch", "worker_failure")),
-        ("v2", ("benchmark", "truth", "plan")),
+        ("v2", ("benchmark", "truth", "plan", "evaluation", "campaign_evaluation")),
+        ("v3", ("plan",)),
     )
     for kind in kinds
 )
@@ -1513,6 +1514,10 @@ RETAINED_MARKERS = (*RETAINED_SCHEMAS, '"original_file_identity"', "process-crea
                     '"merged_etl"', '"merged_profile"', '"merged_etl_signed"', '"matching_arithmetic_events"',
                     '"signed_reused_starts"', '"matched_profile_pairs"', '"profile_actor_bounds"',
                     '"profile_clock_checked"', '"shifted_event_timestamps"', '"max_event_delta_qpc"',
+                    '"observation_intervals"', '"observation_window"', '"initial_max_gap_deltas"',
+                    '"longest_unobserved_ms"', '"gap_from_reply"', '"gap_to_reply"',
+                    '"native_ledger_ms"', '"dispatch_upper_bounds_ms"', '"ready_to_admission_ms"',
+                    '"longest_gap_phase"', '"exceeded_by_phase"', '"admitted_after_limit"',
                     '"cpu_profile_ordinal"', '"cpu_sample_qpc"', '"cpu_method_offset"',
                     '"eventpipe_ordinal"', '"eventpipe_qpc"', '"eventpipe_method_offset"',
                     '"arithmetic_jit_record"', '"arithmetic_load_record"', '"arithmetic_unload_record"', '"child_code_record"',
@@ -1690,6 +1695,10 @@ RETAINED_FIELDS = tuple(frozenset(fields) for fields in (
     ("merged_etl",), ("merged_profile",), ("merged_etl_signed",), ("matching_arithmetic_events",),
     ("signed_reused_starts",), ("matched_profile_pairs",), ("profile_actor_bounds",),
     ("profile_clock_checked",), ("shifted_event_timestamps",), ("max_event_delta_qpc",),
+    ("observation_intervals",), ("observation_window",), ("initial_max_gap_deltas",),
+    ("longest_unobserved_ms",), ("gap_from_reply",), ("gap_to_reply",),
+    ("native_ledger_ms",), ("dispatch_upper_bounds_ms",), ("ready_to_admission_ms",),
+    ("longest_gap_phase",), ("exceeded_by_phase",), ("admitted_after_limit",),
     ("cpu_profile_ordinal",), ("cpu_sample_qpc",), ("cpu_method_offset",),
     ("eventpipe_ordinal",), ("eventpipe_qpc",), ("eventpipe_method_offset",),
     ("arithmetic_jit_record",), ("arithmetic_load_record",), ("arithmetic_unload_record",), ("child_code_record",),
@@ -1972,6 +1981,7 @@ def inspect(name: str, data: bytes, allow_private_symbols: bool = False) -> list
     if ((data.startswith(b"SQLite format 3\0") and data[68:72] == b"KNMC") or
             (binary and any(marker in data for marker in (b'{"schema":"kn.owned_module_plan.v1",',
                                                          b'{"schema":"kn.owned_module_plan.v2",',
+                                                         b'{"schema":"kn.owned_module_plan.v3",',
                                                          b'{"schema":"kn.owned_module_attempt_receipt.v1",')))):
         add("private-benchmark-campaign")
         return findings

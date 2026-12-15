@@ -274,9 +274,9 @@ def evaluate(corpus, corpus_hash, results, results_hash):
     }
 
 
-def evaluate_owned(path, pin):
+def evaluate_owned(path, pin, *, intervals=False):
     from owned_module_benchmark import verified_run
-    manifest, scopes = verified_run(path, pin, decode_document)
+    manifest, scopes = verified_run(path, pin, decode_document, intervals=intervals)
     for scope in scopes:
         cases = [dict(id=row["id"], truth="positive", family="owned-main-module", independence_group=manifest["run_id"])
                  for row in scope["cases"]]
@@ -286,7 +286,8 @@ def evaluate_owned(path, pin):
         metrics["uncertainty_reason"] = "correlated_processes_in_one_controlled_run"
         scope.update(layer="owned_fixture", partition="development", task="acquire-owned-main-module",
                      unit="entity", entity_kind="process_generation", metrics=metrics)
-    return dict(schema="kn.owned_module_evaluation.v1", assessment_basis="pinned_owned_acquisition_replay",
+    schema = "kn.owned_module_evaluation.v2" if intervals else "kn.owned_module_evaluation.v1"
+    return dict(schema=schema, assessment_basis="pinned_owned_acquisition_replay",
                 run_id=manifest["run_id"], package_sha256=pin, artifacts=manifest["artifacts"],
                 environment=manifest["environment"], clock=manifest["clock"], cadence_ms=manifest["cadence_ms"],
                 elapsed_basis="child_ready_to_first_qualified_observation_or_last_unsuccessful_dispatch",
@@ -296,7 +297,7 @@ def evaluate_owned(path, pin):
                 independent_detection_validation=False, overall_ranking=None, scopes=scopes)
 
 
-def evaluate_campaign(path, snapshot_pin, plan_pin):
+def evaluate_campaign(path, snapshot_pin, plan_pin, *, intervals=False):
     import owned_module_campaign as campaign
     from owned_module_benchmark import PackagePinMismatch
     with path.open("rb") as stream:
@@ -304,6 +305,7 @@ def evaluate_campaign(path, snapshot_pin, plan_pin):
     require(len(raw) <= campaign.MAX_SNAPSHOT and hashlib.sha256(raw).hexdigest() == campaign.digest(snapshot_pin),
             "campaign snapshot size or SHA-256 mismatch")
     plan, records = campaign.validate_snapshot(decode_document(raw), plan_pin)
+    intervals = intervals or "max_gap_ms" in plan
     states, evidence = Counter(), Counter()
     admitted = assigned = reported = verified = passed = accounted = 0
     rows = []
@@ -319,7 +321,8 @@ def evaluate_campaign(path, snapshot_pin, plan_pin):
         run = None
         if state == "published":
             try:
-                run = evaluate_owned(campaign.package_path(path.parent, row["ticket"]), end["package_sha256"])
+                run = evaluate_owned(campaign.package_path(path.parent, row["ticket"]), end["package_sha256"],
+                                     intervals=intervals)
             except FileNotFoundError:
                 result["evidence_status"] = "missing"
             except OSError:
@@ -366,6 +369,10 @@ def evaluate_campaign(path, snapshot_pin, plan_pin):
                 success_per_planned_run=ratio(passed, len(rows)), attempts=rows)
     if plan.get("paired_costs"):
         report["paired_costs_per_planned_run"] = ratio(verified, len(rows))
+    if intervals:
+        from owned_module_intervals import campaign_intervals
+        report.update(schema="kn.owned_module_campaign_evaluation.v2",
+                      observation_intervals=campaign_intervals(report, plan.get("max_gap_ms")))
     return report
 
 
@@ -568,6 +575,12 @@ def retained_command(args, protected):
 
 def main():
     # Check even malformed or repeated selectors before argparse can write usage to an evidence file.
+    owned = any(arg.startswith("--o") and any(name.startswith(arg.split("=", 1)[0])
+                for name in ("--owned-module-campaign", "--owned-module-run")) for arg in sys.argv[1:])
+    if owned:
+        from owned_module_benchmark import safe_outputs
+        if not safe_outputs(sys.argv[1:], snapshots=("--owned-module-campaign",)):
+            return 2
     paired = any(arg.startswith("--sa") and "--saved-etl-comparison".startswith(arg.split("=", 1)[0])
                  for arg in sys.argv[1:])
     archive_flags = ("--archive-corpus", "--write-archive", "--original", "--get-original", "--destination", "--file-list",
@@ -611,6 +624,8 @@ def main():
     source.add_argument("--open-event-export", type=Path, metavar="PACKAGE", help="verify a signed channel export and optionally recover its EVTX")
     source.add_argument("--owned-module-run", type=Path, help="private acquisition package from the native workload")
     source.add_argument("--owned-module-campaign", type=Path, help="frozen private campaign snapshot beside its packages")
+    parser.add_argument("--observation-intervals", action="store_true",
+                        help="reconstruct generation gaps and verify timing for an owned module run or campaign")
     source.add_argument("--saved-etl-comparison", type=Path, help="private acquisition from capture-etl-comparison.py")
     source.add_argument("--etl-reader-campaign", type=Path, help="pinned registered ETL snapshot beside its original packages")
     parser.add_argument("--results", type=Path)
@@ -647,6 +662,17 @@ def main():
     parser.add_argument("--plan-sha256", help="original campaign pin retained before acquisition")
     parser.add_argument("--study-sha256", help="independently retained corpus hash for a partitioned ETL campaign")
     args = parser.parse_args()
+    if args.owned_module_run or args.owned_module_campaign or args.observation_intervals:
+        flags = [arg.partition("=")[0] for arg in sys.argv[1:] if arg.startswith("--")]
+        # A registered gap limit enables timing automatically. Also catch the
+        # existing --s alias and unambiguous abbreviations of the same pin.
+        for option in ("--owned-module-run", "--owned-module-campaign", "--sha256", "--plan-sha256"):
+            if sum(option.startswith(flag) for flag in flags) > 1:
+                parser.error("repeated owned module source or pin")
+    if args.observation_intervals:
+        allowed = {"--owned-module-run", "--owned-module-campaign", "--sha256", "--plan-sha256", "--observation-intervals"}
+        if not (args.owned_module_run or args.owned_module_campaign) or set(flags) - allowed or len(set(flags)) != len(flags):
+            parser.error("--observation-intervals requires an owned module source and each full option once")
     if args.unique_events and (not args.archive_corpus or args.native_event_capture or args.get_original is not None):
         parser.error("--unique-events requires --archive-corpus report replay")
     if args.event_submission and not (args.native_event_capture or args.native_event_run):
@@ -734,9 +760,10 @@ def main():
             report = saved_etl_campaign.evaluate(local_path(args.etl_reader_campaign), args.sha256, args.plan_sha256,
                                                  decode_document, ratio, args.study_sha256, build_pins=args.build_sha256)
         elif args.owned_module_campaign:
-            report = evaluate_campaign(args.owned_module_campaign, args.sha256, args.plan_sha256)
+            report = evaluate_campaign(args.owned_module_campaign, args.sha256, args.plan_sha256,
+                                       intervals=args.observation_intervals)
         elif args.owned_module_run:
-            report = evaluate_owned(args.owned_module_run, args.sha256)
+            report = evaluate_owned(args.owned_module_run, args.sha256, intervals=args.observation_intervals)
         else:
             corpus, corpus_hash = read_document(args.corpus)
             results, results_hash = read_document(args.results)
@@ -744,6 +771,8 @@ def main():
         raw = (json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
         require(len(raw) <= 16 * 1024 * 1024, "report exceeds 16 MiB")
     except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+        if owned and not safe_outputs(sys.argv[1:], snapshots=("--owned-module-campaign",)):
+            return 2
         if archived:
             from retained_corpus import OutputCollision
             if isinstance(exc, OutputCollision):
@@ -757,6 +786,8 @@ def main():
         from saved_etl_comparison import write_result
         return write_result(raw) if saved_etl_campaign.outputs_safe(sys.argv[1:], evaluator=True) else 2
     if imported and not outputs_safe(protected, local_only=False):
+        return 2
+    if owned and not safe_outputs(sys.argv[1:], snapshots=("--owned-module-campaign",)):
         return 2
     sys.stdout.buffer.write(raw)
     return 0

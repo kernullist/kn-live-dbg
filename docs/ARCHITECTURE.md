@@ -8048,6 +8048,45 @@ records on standard output.
 python tools/test-user-module-workload.py --core-exe .build/kmon-core/Release/kmon-core-Release.exe
 ```
 
+### Reconstructing module observation gaps
+
+The [interval reader](../tools/owned_module_intervals.py) runs after the
+[owned workload decoder](../tools/owned_module_benchmark.py) has checked
+each reply against its controller request and the child identity. A
+generation starts at the child's ready tick and ends at its exit
+acknowledgement or the earlier workload cutoff. The last interval of a
+survivor is right-censored. Failure after an already selected process
+exits cannot extend the observation window.
+
+Only a qualified module acquisition splits a gap. Timestamps may tie.
+The first maximum wins, with null reply references at the two outer
+boundaries. The original children form a fixed comparison group even if
+a child exits or leaves an inventory. Native debt starts again on
+readmission. A child's timeline continues across that break.
+
+Replay recomputes the sample count, maximum and the P95 and P99 bucket
+ceilings for first observation, successful revisit and observed service
+from the dispatch and admission clocks. Published percentiles of the
+reconstructed intervals use exact nearest ranks. Empty distributions
+have null percentiles. For failed or cancelled dispatches only the start
+and reply times bound service. The reader sorts these bounds and checks
+that the reported ranks and maximum admit a nondecreasing sequence of
+durations within them. A clock fault precludes timing verification.
+
+For a [registered campaign](BENCHMARK_CORPUS.md#measure-gaps-between-module-observations),
+plan v3 binds the limit and the optional idle control before admission.
+The campaign keeps every slot, including missing and interrupted ones.
+Only verified packages contribute intervals. Per-slot differences use
+the changing workload's maximum for the original children minus the
+fixed workload's corresponding maximum. These observations share one
+development environment and cannot establish a general service guarantee.
+
+After a confirmed exit, the controller can query its private job for up
+to one second while accounting catches up. Only a query showing zero
+active processes confirms cleanup. A worker without an acknowledged
+publication gets no extra wait. Forced termination remains a failed attempt
+even if later accounting reaches zero.
+
 ## Layout collection and verification scheduling
 
 The layout worker maintains an explicit process ring. New discoveries join
