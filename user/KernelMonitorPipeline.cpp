@@ -261,6 +261,8 @@ void KernelMonitor::ResetPipeline()
     CaptureFailed.store(0);
     CaptureReadBytes.store(0);
     CaptureBackpressureWaits.store(0);
+    CaptureBackpressureRelieved.store(0);
+    CaptureBackpressureTimeouts.store(0);
     CaptureBackpressureUs.store(0);
     CaptureReadFailedBytes.store(0);
     CaptureUnreadableBytes.store(0);
@@ -645,15 +647,22 @@ void KernelMonitor::CaptureLoop()
             GetTickCount64() >= CaptureStopDeadlineMs.load();
         // A readable image may contain thousands of pages. Let persistence
         // catch up instead of turning successful reads into queue losses.
-        if (!shutdownExpired && CapturedPages.Size() >= (haveImmediate ? 388 : 384))
+        if (!shutdownExpired)
         {
-            // Count completed throttle waits. A single full interval may
-            // require several waits. Wakeup delay stays in the elapsed time.
-            const auto start = ObservationPublicationNowUs();
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            CaptureBackpressureUs.fetch_add(ObservationPublicationNowUs() - start);
-            CaptureBackpressureWaits.fetch_add(1);
-            continue;
+            using Space = decltype(CapturedPages)::TimedSpace;
+            uint64_t start = 0;
+            const auto space = CapturedPages.WaitBelowFor(haveImmediate ? 388 : 384, std::chrono::milliseconds(2),
+                [&]() noexcept { start = ObservationPublicationNowUs(); });
+            if (space != Space::AlreadyBelow)
+            {
+                CaptureBackpressureUs.fetch_add(ObservationPublicationNowUs() - start);
+                if (space == Space::BelowAfterWait) { CaptureBackpressureRelieved.fetch_add(1); }
+                else { CaptureBackpressureTimeouts.fetch_add(1); }
+                CaptureBackpressureWaits.fetch_add(1);
+                // Space can be taken by retained pages. Recheck queue depth
+                // and the shutdown deadline before touching another request.
+                continue;
+            }
         }
         CaptureRequest work;
         bool present = false;
@@ -2474,6 +2483,8 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
             PriorityCaptures.Timing(captureNow, captureTimestamps), ContinuedCaptures.Timing(captureNow, captureTimestamps));
         event.Evidence[L"persistence_queue_peak"] = std::to_wstring(CapturedPages.Peak());
         event.Evidence[L"capture_backpressure_waits"] = std::to_wstring(CaptureBackpressureWaits.load());
+        event.Evidence[L"capture_backpressure_relieved"] = std::to_wstring(CaptureBackpressureRelieved.load());
+        event.Evidence[L"capture_backpressure_timeouts"] = std::to_wstring(CaptureBackpressureTimeouts.load());
         event.Evidence[L"capture_backpressure_us"] = std::to_wstring(CaptureBackpressureUs.load());
         event.Evidence[L"persistence_queue_dropped"] = std::to_wstring(CapturedPages.Loss());
         event.Evidence[L"diagnostic_queue_dropped"] = std::to_wstring(PipelineEvents.Loss());

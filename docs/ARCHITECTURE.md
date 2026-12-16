@@ -9372,6 +9372,32 @@ capture shutdown deadline bypasses the wait so queued requests can
 be closed with their gaps recorded. Other producers can enqueue
 retained pages without passing through this throttle.
 
+### Capture producer waits
+
+The capture worker checks the current depth and registers for space
+under the same queue lock. At the threshold it requests a wait of up
+to 2 ms. Removing a page wakes registered producers. Each checks its
+own threshold under the lock, including after a refill. A bulk drain
+or reset can also release a waiter. This path uses a different queue
+from the [diagnostic writer](#page-writer-pressure) and does not defer
+notifications until a record boundary.
+
+When a wait returns, the worker repeats its loop before selecting
+work. It rechecks the shutdown deadline and available space. This
+preserves the 384 and 388 thresholds even if a retained page takes
+the opening. An expired shutdown deadline still bypasses the throttle.
+The timeout limits a single requested wait. It cannot bound scheduling
+delay or time spent reacquiring the lock. A wait can end below the
+limit even when the notification arrived late or the timeout elapsed.
+
+The two wait outcomes sum to `capture_backpressure_waits` after join.
+A live snapshot can catch the counters between updates. Each wait
+counts once regardless of how many times the predicate ran. All
+counters reset with the pipeline. The aggregate wait duration can
+include waits before writer startup and after the last page.
+See [capture progress](BENCHMARK_CORPUS.md#compare-capture-progress)
+for the separate interval measured at read boundaries.
+
 Use these fields on the same `coverage.pipeline` event after join.
 
 | Field | Interpretation |
@@ -9379,6 +9405,8 @@ Use these fields on the same `coverage.pipeline` event after join.
 | `persistence_queue_peak` | Largest observed count in the locked page queue since reset. A page in service has already left the queue. |
 | `capture_backpressure_waits` | Completed throttle waits. A long interval above the threshold can cause multiple waits. |
 | `capture_backpressure_us` | Sum of elapsed microseconds around those waits including wakeup delay. |
+| `capture_backpressure_relieved` | Waits that ended with depth below the applicable threshold. |
+| `capture_backpressure_timeouts` | Waits whose final predicate check still found the queue at or above the threshold. |
 | `persistence_queue_dropped` | Failed insertions into the page queue. For publication rejections, also inspect the page family in `publication_scheduling_json`. |
 | `diagnostic_queue_peak` and `diagnostic_queue_dropped` | Occupancy and loss in the separate event queue. Missing receipts can prevent reconstructing a timeline. |
 

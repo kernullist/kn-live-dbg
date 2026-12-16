@@ -407,16 +407,81 @@ def compare_images(slots, registered):
                                           **totals["admission_intervals_us"], **totals["image_occupancy_us"],
                                           **totals["preparation_stages_us"])
         members.append(row)
+    return compare_series(members, registered, "image")
+
+
+def capture_timing(pages, status, origin, selected):
+    """The pressure fixture fills 384 slots before it starts the only writer."""
+    check(selected is None or 1 <= selected <= 1024, "invalid capture page")
+    check(len(pages) == 1024 and u(status["persistence_queue_peak"]) == 384 and
+          all(p["read_source"] == "ReadProcessMemory" for p in pages), "wrong capture population")
+    waits, elapsed = (u(status[k]) for k in ("capture_backpressure_waits", "capture_backpressure_us"))
+    check(waits and elapsed, "missing initial capture wait")
+    outcomes = None
+    names = ("capture_backpressure_relieved", "capture_backpressure_timeouts")
+    if any(k in status for k in names):
+        check(all(k in status for k in names), "partial capture wait accounting")
+        relieved, timeouts = (u(status[k]) for k in names)
+        # A slot release can end at most one wait in this single-producer
+        # test. The last page may also be followed by a throttle check.
+        check(timeouts and relieved + timeouts == waits and relieved <= len(pages) - 384 + 1,
+              "capture wait population mismatch")
+        outcomes = dict(below_limit=relieved, timed_out=timeouts)
+
+    initial = u(pages[383]["queued_us"])
+    check(initial <= origin, "writer started before initial backlog")
+    previous = origin
+    active = 0
+    gaps = []
+    for number, page in enumerate(pages[384:], 385):
+        read, queued = u(page["read_start_us"]), u(page["queued_us"])
+        check(previous <= read <= queued, "reversed capture interval")
+        # Before reading page N, the single producer needs the writer
+        # to remove page N-384. Dispatch is stamped *after* removal.
+        # The next read can precede that timestamp even with correct FIFO.
+        needed = number - 384
+        dispatch = u(pages[needed - 1]["dispatched_us"])
+        check(origin <= dispatch <= u(page["dispatched_us"]), "invalid predecessor dispatch")
+        pivot = max(previous, min(dispatch, read))
+        gaps.append(dict(capture_page=number, prior_writer_page=needed, capture_gap_us=read - previous,
+                         before_dispatch_us=pivot - previous, after_dispatch_us=read - pivot,
+                         read_minus_dispatch_us=read - dispatch))
+        active += queued - read
+        previous = queued
+    before, after = (sum(g[k] for g in gaps) for k in ("before_dispatch_us", "after_dispatch_us"))
+    close = u(pages[-1]["close_end_us"])
+    check(active + before + after == previous - origin and previous <= close, "capture span mismatch")
+    totals = dict(capture_backpressure_waits=waits, capture_backpressure_us=elapsed,
+                  initial_queue_to_writer_us=origin - initial, writer_to_last_queued_us=previous - origin,
+                  writer_to_last_close_us=close - origin, capture_read_to_queue_us=active,
+                  capture_gap_us=before + after, before_dispatch_us=before, after_dispatch_us=after)
+    return dict(capture_totals=totals, capture_wait_outcomes=outcomes,
+                after_dispatch_distribution=C["summary"]([g["after_dispatch_us"] for g in gaps]),
+                longest_after_dispatch=max(gaps, key=lambda g: g["after_dispatch_us"]),
+                selected_capture=gaps[selected - 385] if selected is not None and selected >= 385 else None)
+
+
+def compare_capture(slots, registered):
+    members = []
+    for slot in slots:
+        row = {k: slot[k] for k in ("pair", "side", "outcome")}
+        if slot["outcome"] == "observed":
+            row["pressure_totals"] = slot["capture_timing"]["capture_totals"]
+        members.append(row)
+    return compare_series(members, registered, "capture")
+
+
+def compare_series(members, registered, name):
     result = PAIRED["compare"](members)
     pairs = result["pressure_pairs"]
     check([(p["pair"], p["first"]) for p in pairs] == [(p["pair"], p["first"]) for p in registered],
-          "image comparison changed the paired population")
+          f"{name} comparison changed the paired population")
 
     def group(g):
-        return dict(pairs=g["pairs"], image_deltas=g["pressure_deltas"])
+        return {"pairs": g["pairs"], name + "_deltas": g["pressure_deltas"]}
 
-    return dict(planned_pairs=result["planned_pairs"], image_pairs=pairs, overall=group(result["overall"]),
-                by_first={key: group(g) for key, g in result["by_first"].items()})
+    return {"planned_pairs": result["planned_pairs"], name + "_pairs": pairs, "overall": group(result["overall"]),
+            "by_first": {key: group(g) for key, g in result["by_first"].items()}}
 
 
 def summarize(rows, limit):
@@ -469,6 +534,9 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 samples[key].extend(values)
             timing = image_timings(trial)
             timings.append(timing)
+            origin, = (a for task, a, _ in STREAM(trial) if task == "writer_start")
+            pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
+            item["capture_timing"] = capture_timing(pages, trial["status"], origin, page)
             check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
                   result["pressure_totals"]["max_page_to_read_us"], "wrong image population")
             longest = max(rows, key=lambda r: r["read_to_close_us"])
@@ -504,7 +572,8 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,
-                page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]))
+                page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]),
+                capture_comparison=compare_capture(slots, report["pressure_pairs"]))
 
 
 def main():

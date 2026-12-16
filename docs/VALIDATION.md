@@ -14025,6 +14025,119 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Capture progress on 2026-12-17
+
+We compared the page producer in `ad21176` with a build that
+[waits for space in the page queue](ARCHITECTURE.md#capture-producer-waits).
+The latter can retry after a removal. Both retry after a requested
+2 ms wait if the queue stays full. The queue limits, request order,
+file flushes, shutdown deadline and [six registered limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+stayed the same. We used 16 alternating pairs on one Windows host,
+x64 Release and owned files without a driver.
+
+### Earlier recording
+
+In slot 30 of the [previous comparison](#preparation-worker-dispatch-on-2026-12-17),
+the queue timestamp of page 384 preceded writer startup by 123.975 ms.
+The wait from startup to read 385 was 1,920.956 ms. Page 1 reached
+dispatch 1,891.614 ms into that wait. Changing how the producer
+responds to available space cannot release a slot before removal.
+
+Slot 18 had the longest interval from a predecessor's dispatch
+to a subsequent read in that build. Page 631 started 789.533 ms
+after the dispatch of page 247. The writer returned 310 pages
+and the consumer removed 605 events in that interval. It overlapped
+141.125 ms of the metadata wait and 169.831 ms of the content wait
+for the second scheduled image. None of these timestamps establishes
+when a specific thread was runnable.
+
+### Paired observations
+
+Each build contributed 16 mixed runs of 1,024 pages. All 32 runs
+preserved the expected page order and content. Each had 2,069
+diagnostic removals. We measured 640 gaps per run after the writer
+started. For each gap we clipped the predecessor's dispatch time to
+the interval between the preceding enqueue and the next read.
+
+| Mixed workload | Baseline | With queue notifications |
+| --- | ---: | ---: |
+| Producer waits | 1,511 | 5,699 |
+| Total time in producer waits (ms) | 37,347.358 | 31,743.035 |
+| Gap time before dispatch (ms) | 14,214.025 | 19,099.744 |
+| Gap time after dispatch (ms) | 24,288.717 | 15,433.537 |
+| Median after dispatch (ms) | 0.006 | 0.017 |
+| P95 after dispatch (ms) | 12.744 | 4.165 |
+| P99 after dispatch (ms) | 44.699 | 21.421 |
+| Maximum after dispatch (ms) | 636.479 | 1,141.185 |
+| Total from writer start to final enqueue (ms) | 39,770.905 | 35,830.160 |
+| Total from writer start to final page close (ms) | 53,679.160 | 48,512.513 |
+
+The producer found room on return from 4,821 waits and timed out
+878 times. The baseline did not distinguish those outcomes. Each
+gap percentile uses all 10,240 samples per build. Time after dispatch
+fell in 12 of 16 pairs, six of eight in each launch order. In the
+longest gap after dispatch, slot 15, the producer queued page 1,011
+and started reading page 1,012 another 1,141.185 ms later. The writer
+had dispatched page 628 already, 3.375 ms before the gap began.
+During the gap the writer dispatched pages 630 through 1,006 and the
+consumer removed 951 diagnostic events.
+
+Time to the final enqueue fell in eight pairs and time to the final
+page close fell in nine. Summed across baseline-first pairs, the new
+build reached final close 384.576 ms later. Across the other eight
+pairs it reached final close 5,551.223 ms earlier.
+
+### Registered limits
+
+| Maximum in 16 mixed runs | Limit | Baseline | With queue notifications |
+| --- | ---: | ---: | ---: |
+| Regular poll gap (ms) | 1,000 | 1,066.800 | 921.040 |
+| Image marker to first read (ms) | 2,000 | 1,523.786 | 1,742.408 |
+| Single writer wait (ms) | 250 | 578.451 | 504.687 |
+| Cumulative writer waits per run (ms) | 250 | 703.921 | 543.616 |
+| Diagnostic removals during shutdown | 256 | 340 | 286 |
+| Page read to close (ms) | 2,000 | 4,524.973 | 1,911.000 |
+
+Of 16,384 pages per build, 948 took more than two seconds from read
+to close on the baseline and none on the new build. The pooled P99 fell
+from 4,368.382 ms to 1,766.466 ms. Comparing the P99 within each
+run instead, the new build took longer in ten of 16 pairs.
+
+Writer waits totaled 1,850.129 ms on the baseline and 3,419.041 ms
+on the new build. They increased in ten pairs. The cumulative limit
+was exceeded once on the baseline and six times on the new build.
+The longest new wait, for page 625 in slot 27, comprised 358.897 ms
+before the first removal and 145.790 ms afterward.
+
+Both builds exceeded the limits. The baseline missed at least one
+limit in slots 4, 16, 17, 24 and 28. The new build exceeded the
+cumulative wait limit in slots 10, 14, 19, 23, 27 and 31. Slots 10
+and 27 also exceeded the single wait limit and slot 23 exceeded
+the shutdown count. We kept the producer's ability to retry when a
+slot opens. The longer writer waits and the longest gap after dispatch
+remain open for Gate 4.
+
+### Checks and limits
+
+A separate calculation reopened the recorded bytes and matched the
+[read gaps](BENCHMARK_CORPUS.md#compare-capture-progress) and signed
+pair differences in this comparison and the previous one. The two
+comparisons covered 40,960 gaps. The reader also rejected a copy
+with a new digest but only one wait counter, and kept missing slots
+out of the paired comparison.
+
+The native tests registered simultaneous waiters at 384 and 388,
+removed one item to release only the latter, drained through the
+other threshold and checked refill, timeout and reset. The test
+passed 32 repetitions. A control that omitted the signal at 388
+failed the first-removal check. Reopening the page files confirmed
+the expected byte order and hashes.
+
+These are measurements of the registered workload. They do not
+establish a scheduling cause or a limit for sustained load, other
+hosts or a live collection. The build retained warnings C4244, C4456,
+C4457 and C4744.
+
 ## Preparation worker dispatch on 2026-12-17
 
 We compared two x64 Release builds separately against the same

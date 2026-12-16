@@ -1240,6 +1240,51 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Compare capture progress
+
+In the [page backlog report](#explain-a-page-backlog), use the
+`capture_timing` block to check whether a change moved the delay
+ahead of the read. The single producer in this fixture fills 384
+slots before starting the writer. The elapsed time between the queue
+timestamp of page 384 and writer startup is `initial_queue_to_writer_us`.
+The remaining 640 reads use the start of the writer call as their origin.
+
+```powershell
+$run = $backlog.page_backlog_slots | Where-Object { $_.side -eq 'candidate' -and $_.outcome -eq 'observed' } | Select-Object -First 1
+if ($run) {
+    $run.capture_timing.capture_totals | Format-List
+    $run.capture_timing.capture_wait_outcomes | Format-List
+    $run.capture_timing.longest_after_dispatch | Format-List
+}
+$backlog.capture_comparison.overall.capture_deltas.writer_to_last_queued_us | Format-List
+$backlog.capture_comparison.by_first.baseline.capture_deltas.writer_to_last_close_us | Format-List
+```
+
+For page N after the initial fill, the producer needs the writer to
+remove page N−384 before the read. The gap starts at the preceding
+queue timestamp, or at writer startup for page 385. It ends at the
+start of read N. The reader splits the gap at the dispatch timestamp
+of page N−384, clipped to those boundaries. The dispatch timestamp
+follows removal. If the read starts before that timestamp,
+`read_minus_dispatch_us` is negative and `after_dispatch_us` is zero.
+
+The sum of the gaps plus `capture_read_to_queue_us` equals
+`writer_to_last_queued_us`. Compare this with `writer_to_last_close_us`
+to see how much work remained when the last page entered the queue.
+These costs include scheduling and other work. They cannot isolate
+notification latency. Do not add the [producer's wait duration](ARCHITECTURE.md#capture-producer-waits)
+to the gaps.
+
+`after_dispatch_distribution` includes all 640 gaps, including zeros.
+`longest_after_dispatch` keeps the first maximum. Select a page from
+385 through 1,024 with `--page` for the corresponding `selected_capture`.
+Other selections leave that field null. A recording with neither
+wait outcome has null `capture_wait_outcomes`. A partial or contradictory
+pair of counters fails replay. An unobserved slot contributes no times.
+`capture_comparison` retains complete pairs and both launch orders.
+The [registered limits](#compare-two-idle-load-builds) still determine
+the verdict.
+
 ### Compare scheduled image reads
 
 Use the `$backlog` report above. The page selector only controls

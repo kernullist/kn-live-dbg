@@ -915,6 +915,8 @@ private:
     std::atomic<uint64_t> CaptureFailed{0};
     std::atomic<uint64_t> CaptureReadBytes{0};
     std::atomic<uint64_t> CaptureBackpressureWaits{0};
+    std::atomic<uint64_t> CaptureBackpressureRelieved{0};
+    std::atomic<uint64_t> CaptureBackpressureTimeouts{0};
     std::atomic<uint64_t> CaptureBackpressureUs{0};
     std::atomic<uint64_t> CaptureReadFailedBytes{0};
     std::atomic<uint64_t> CaptureUnreadableBytes{0};

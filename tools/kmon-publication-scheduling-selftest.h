@@ -5,6 +5,58 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <future>
+
+template<typename Check>
+inline void CheckCaptureSpaceWaits(const Check& check)
+{
+    using Queue = KmonWorkQueue<unsigned>;
+    using Space = Queue::TimedSpace;
+    using Millis = std::chrono::milliseconds;
+    Queue pages(512);
+    std::atomic<unsigned> registered{0};
+    const auto onWait = [&]() noexcept { ++registered; };
+    const auto observe = [&](unsigned count)
+    {
+        const auto end = std::chrono::steady_clock::now() + Millis(5000);
+        while (registered.load() < count && std::chrono::steady_clock::now() < end)
+        { std::this_thread::yield(); }
+        return registered.load() == count;
+    };
+    for (unsigned i = 0; i < 384; ++i) { pages.Push(i); }
+    check(pages.WaitBelowFor(388, Millis(0), onWait) == Space::AlreadyBelow && registered.load() == 0,
+        "immediate work has room without a wait");
+    check(pages.WaitBelowFor(384, Millis(2), onWait) == Space::StillFull &&
+        registered.load() == 1 && pages.Size() == 384, "timeout cannot reclassify the threshold as free space");
+    for (unsigned i = 384; i < 388; ++i) { pages.Push(i); }
+
+    const auto wait = [&](size_t limit) { return pages.WaitBelowFor(limit, Millis(15000), onWait); };
+    auto ordinary = std::async(std::launch::async, wait, 384);
+    auto immediate = std::async(std::launch::async, wait, 388);
+    // Each callback runs under the queue lock. Pop can follow the two
+    // registrations only after both waiters release that lock.
+    check(observe(3), "both capture limits registered");
+    unsigned value = 0;
+    check(pages.Pop(&value) && !value && immediate.wait_for(Millis(5000)) == std::future_status::ready,
+        "immediate continuation wakes on the first removal");
+    check(pages.Drain(3) == std::vector<unsigned>({1, 2, 3}) && pages.Size() == 384 &&
+        ordinary.wait_for(Millis(0)) == std::future_status::timeout, "ordinary work remains blocked at 384");
+    check(pages.Drain(1) == std::vector<unsigned>({4}) &&
+        ordinary.wait_for(Millis(5000)) == std::future_status::ready, "bulk drain wakes ordinary capture");
+    check(immediate.get() == Space::BelowAfterWait && ordinary.get() == Space::BelowAfterWait &&
+        pages.WaitBelowFor(384, Millis(0), onWait) == Space::AlreadyBelow && registered.load() == 3,
+        "a prior release needs no further signal");
+
+    // A retained page can take the newly available slot before another
+    // attempt. A past wake must not grant admission across that refill.
+    check(pages.Push(388) && pages.WaitBelowFor(384, Millis(0), onWait) == Space::StillFull &&
+        registered.load() == 4 && !pages.Loss(), "refill closes the gate again");
+    auto reset = std::async(std::launch::async, wait, 384);
+    check(observe(5), "capture wait registered before reset");
+    pages.Reset();
+    check(reset.wait_for(Millis(5000)) == std::future_status::ready &&
+        reset.get() == Space::BelowAfterWait && !pages.Size() && !pages.Peak(), "cleared queue wakes a timed waiter");
+}
 
 template<typename Check>
 inline void CheckDiagnosticSpaceWaits(const Check& check)
@@ -686,6 +738,7 @@ inline bool KmonPublicationSchedulingSelfTest()
             check(intact, "wait and coalescing preserve FIFO order");
         }
     }
+    CheckCaptureSpaceWaits(check);
     CheckDiagnosticSpaceWaits(check);
     const auto emptyDrains = timing.DrainJson(7);
     {

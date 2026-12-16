@@ -3895,6 +3895,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     for (const auto key : {L"capture_requests_queued", L"capture_requests_traversed", L"capture_pending",
                         L"capture_read_bytes", L"capture_read_failed_bytes", L"capture_known_unreadable_bytes",
                         L"capture_failures", L"capture_queue_dropped", L"capture_backpressure_waits",
+                        L"capture_backpressure_relieved", L"capture_backpressure_timeouts",
                         L"capture_backpressure_us", L"persistence_queue_peak", L"persistence_queue_dropped",
                         L"diagnostic_queue_peak", L"diagnostic_queue_dropped", L"source_continuity_lost",
                         L"image_read_sets_dropped", L"evidence_bundles_dropped"})
@@ -3977,6 +3978,11 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 replays == images && !status.empty() && run.PipelineEvents.Loss() == 0 && run.CollectionLost.load() == 0 &&
                 run.CapturedPages.Loss() == (full ? 1 : 0) && run.CaptureFailed.load() == (full ? 1 : 0),
                 "load-denominators");
+            // The live producer must have completed a wait before the writer
+            // was started. A retained-only trial never runs that producer.
+            require(run.CaptureBackpressureWaits.load() == run.CaptureBackpressureRelieved.load() +
+                run.CaptureBackpressureTimeouts.load() && (run.CaptureBackpressureTimeouts.load() != 0) == live &&
+                (live || !run.CaptureBackpressureWaits.load()), "capture-wait-denominators");
             require(!drainTrace.empty() && drainTrace.back().Final && !drainSummary.empty() &&
                 drainSummary == run.PublicationTimings.DrainJson(run.EvidenceCollectionEpoch.load()),
                 "final-diagnostic-drain-summary");
@@ -3985,6 +3991,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             require(!run.DiagnosticCursor.Pops && !run.DiagnosticCursor.Crossings &&
                 run.PublicationTimings.DrainJson(1) == KmonPublicationTimings().DrainJson(1), "reset-diagnostic-state");
             require(!run.CaptureBackpressureWaits.load() && !run.CaptureBackpressureUs.load() &&
+                !run.CaptureBackpressureRelieved.load() && !run.CaptureBackpressureTimeouts.load() &&
                 !run.CapturedPages.Peak() && !run.CapturedPages.Loss(), "reset-pressure");
             append(runs, L"{\"name\":" + mcpjson::Quote(name) + L",\"jobs\":[" + jobs + L"],\"sweeps\":[" + sweeps +
                 L"],\"reopened\":[" + files + L"],\"status\":{" + status + L"},\"segments\":" + number(recovered) +

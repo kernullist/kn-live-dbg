@@ -165,6 +165,29 @@ public:
         return Items.size();
     }
 
+    enum class TimedSpace { AlreadyBelow, BelowAfterWait, StillFull };
+
+    // Unlike WaitForSpace's fixed threshold, the capture producer reserves
+    // different amounts of headroom for ordinary and immediate work. The
+    // deadline bounds the requested wait, not the time until execution.
+    template<typename Observer>
+    TimedSpace WaitBelowFor(size_t limit, std::chrono::milliseconds timeout, Observer registered)
+    {
+        static_assert(noexcept(registered()), "registration cannot throw");
+        std::unique_lock<std::mutex> lock(Mutex);
+        const auto below = [&] { return Items.size() < limit; };
+        if (below()) { return TimedSpace::AlreadyBelow; }
+        struct Registration
+        {
+            size_t& Count;
+            ~Registration() { --Count; }
+        } registration{TimedSpaceWaiters};
+        ++TimedSpaceWaiters;
+        registered();
+        return DepthChanged.wait_for(lock, timeout, below) ?
+            TimedSpace::BelowAfterWait : TimedSpace::StillFull;
+    }
+
     // A single queue can have both a reader waiting for arrivals and
     // writers waiting for space. Both predicates run under Mutex. Sample
     // the cursor in the same critical section that approves the retry.
@@ -359,7 +382,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(Mutex);
         Items.clear();
-        if (SpaceWaiters) { DepthChanged.notify_all(); }
+        if (SpaceWaiters || TimedSpaceWaiters) { DepthChanged.notify_all(); }
         Dropped = 0;
         HighWater = 0;
         Coalesced = 0;
@@ -382,6 +405,9 @@ private:
 
     void SignalSpace(size_t before, bool* deferred = nullptr) noexcept
     {
+        // Different timed waiters may become eligible on different pops.
+        // Each rechecks its own limit under Mutex, including after refill.
+        if (TimedSpaceWaiters) { DepthChanged.notify_all(); }
         if (!SpaceWaiters || before != ResumeBelow) { return; }
         if (deferred) { *deferred = true; }
         else { DepthChanged.notify_all(); }
@@ -389,7 +415,7 @@ private:
 
     size_t Capacity;
     const size_t ResumeBelow;
-    size_t SpaceWaiters = 0;
+    size_t SpaceWaiters = 0, TimedSpaceWaiters = 0;
     size_t HighWater = 0;
     uint64_t Dropped = 0;
     uint64_t Coalesced = 0;

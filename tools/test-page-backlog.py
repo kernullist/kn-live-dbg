@@ -170,6 +170,69 @@ class Boundaries(unittest.TestCase):
                 M["account"](trial)
 
 
+def capture_fixture():
+    pages = []
+    for i in range(1024):
+        read = i if i < 384 else 405 + 10 * (i - 384)
+        pages.append(dict(read_source="ReadProcessMemory", read_start_us=str(read),
+                          queued_us=str(read + (1 if i < 384 else 2)),
+                          dispatched_us=str(403 + 10 * i), close_end_us=str(404 + 10 * i)))
+    status = dict(persistence_queue_peak="384", capture_backpressure_waits="3",
+                  capture_backpressure_us="100", capture_backpressure_relieved="2",
+                  capture_backpressure_timeouts="1")
+    return pages, status
+
+
+class CaptureTiming(unittest.TestCase):
+    def test_preload_and_acquisition_are_separate(self):
+        pages, status = capture_fixture()
+        result = M["capture_timing"](pages, status, 400, 385)
+        self.assertEqual(result["capture_wait_outcomes"], dict(below_limit=2, timed_out=1))
+        self.assertEqual(result["capture_totals"], dict(capture_backpressure_waits=3, capture_backpressure_us=100,
+            initial_queue_to_writer_us=16, writer_to_last_queued_us=6397, writer_to_last_close_us=10234,
+            capture_read_to_queue_us=1280, capture_gap_us=5117, before_dispatch_us=3837, after_dispatch_us=1280))
+        self.assertEqual(result["after_dispatch_distribution"]["samples"], 640)
+        self.assertEqual(result["selected_capture"], result["longest_after_dispatch"])
+        self.assertEqual(result["selected_capture"], dict(capture_page=385, prior_writer_page=1,
+            capture_gap_us=5, before_dispatch_us=3, after_dispatch_us=2, read_minus_dispatch_us=2))
+        del status["capture_backpressure_relieved"], status["capture_backpressure_timeouts"]
+        old = M["capture_timing"](pages, status, 400, 384)
+        self.assertIsNone(old["capture_wait_outcomes"])
+        self.assertIsNone(old["selected_capture"])
+        self.assertEqual(old["capture_totals"], result["capture_totals"])
+
+    def test_predecessor_dispatch_can_precede_or_follow_gap(self):
+        for tick, before, after in ((406, 0, 8), (407, 0, 8), (415, 8, 0), (417, 8, 0)):
+            pages, status = capture_fixture()
+            pages[1].update(dispatched_us=str(tick), close_end_us=str(tick + 1))
+            row = M["capture_timing"](pages, status, 400, 386)["selected_capture"]
+            self.assertEqual((row["before_dispatch_us"], row["after_dispatch_us"], row["read_minus_dispatch_us"]),
+                             (before, after, 415 - tick))
+
+    def test_reject_inconsistent_capture_population(self):
+        for key, value in (("capture_backpressure_waits", "4"), ("capture_backpressure_relieved", None),
+                           ("capture_backpressure_relieved", 2), ("capture_backpressure_timeouts", "0"),
+                           ("capture_backpressure_us", "01"), ("persistence_queue_peak", "388")):
+            pages, status = capture_fixture()
+            if value is None:
+                del status[key]
+            else:
+                status[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                M["capture_timing"](pages, status, 400, None)
+        pages, status = capture_fixture()
+        status.update(capture_backpressure_waits="643", capture_backpressure_relieved="642")
+        with self.assertRaises(ValueError):
+            M["capture_timing"](pages, status, 400, None)
+        for idx, field, value in ((0, "dispatched_us", "399"), (383, "queued_us", "401"),
+                                  (384, "read_start_us", "399"), (385, "queued_us", "411"),
+                                  (600, "read_source", "retained"), (1023, "close_end_us", "6796")):
+            pages, status = capture_fixture()
+            pages[idx][field] = value
+            with self.subTest(idx=idx, field=field), self.assertRaises(ValueError):
+                M["capture_timing"](pages, status, 400, None)
+
+
 def image_trial():
     def action(task, start, end):
         return dict(task=task, begin_us=str(start), end_us=str(end), after_drains="0")
@@ -374,6 +437,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
             self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
+            compared = result["capture_comparison"]
+            self.assertEqual([pair["first"] for pair in compared["capture_pairs"]], ["baseline", "candidate"])
+            for pair, a, b in zip(compared["capture_pairs"], (0, 3), (1, 2), strict=True):
+                totals = [result["page_backlog_slots"][i]["capture_timing"]["capture_totals"] for i in (a, b)]
+                self.assertEqual(pair["candidate_minus_baseline"], {k: totals[1][k] - v for k, v in totals[0].items()})
             self.assertEqual(result["idle_load_limits"], plan["idle_load_limits"])
             for item in result["page_backlog_slots"]:
                 self.assertEqual(item["exceeded"], [])
@@ -397,6 +465,16 @@ class Campaign(unittest.TestCase):
                     else:
                         self.assertEqual(timing["preparation_dispatch"][kind],
                                          dict(worker_dispatch=ledger, longest_wave=waits.index(max(waits))))
+                capture = item["capture_timing"]
+                pages = [j for j in trial["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]]
+                self.assertEqual(capture["selected_capture"]["prior_writer_page"], 640)
+                self.assertEqual(capture["after_dispatch_distribution"]["samples"], 640)
+                self.assertEqual(capture["capture_totals"]["after_dispatch_us"], sum(
+                    max(0, int(pages[i]["read_start_us"]) - max(int(pages[i - 1]["queued_us"]),
+                                                                int(pages[i - 384]["dispatched_us"])))
+                    for i in range(384, 1024)))
+                self.assertEqual(capture["capture_wait_outcomes"] is None,
+                                 "capture_backpressure_relieved" not in trial["status"])
                 active = timing["image_occupancy_us"]
                 self.assertEqual(active["union_us"] + active["repeated_us"],
                                  sum(row["page_to_read_us"] for row in timing["scheduled_reads"]))
@@ -410,10 +488,10 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(set(item["crossing_to_sample_us"]), {"at_resume", "other"})
                 for row in (item["longest_read_to_close"], item["selected_page"]):
                     self.assertEqual(row["page_queue_us"], sum(row["page_queue_parts_us"].values()))
-            # A fresh digest can identify a contradictory record. The
-            # registered evaluator knows only the original delivery fields.
-            # The backlog reader must independently reject the new claim.
-            if any(item["image_timing"]["preparation_dispatch"] for item in result["page_backlog_slots"]):
+            # Private copies get fresh pins. The registered reader only
+            # validates the original fields, so the new reader must reject
+            # each conflicting extension before emitting any comparison.
+            def reject_copy(mutate, message):
                 with tempfile.TemporaryDirectory(prefix="kn-backlog-") as second:
                     other = Path(second)
                     self.assertEqual(C["publish"](other / C["PLAN"], plan), pin)
@@ -421,10 +499,7 @@ class Campaign(unittest.TestCase):
                     for i, attempt in enumerate(attempts[:4], 1):
                         raw = C["raw_path"](root, i).read_bytes()
                         doc = json.loads(raw)
-                        record = doc["runs"][1]["content_preparation"].get("worker_dispatch")
-                        if record is not None and not broken:
-                            winner = record["longest"]
-                            winner["ticket"] = str(int(winner["ticket"]) % 4 + 1)
+                        if not broken and mutate(doc["runs"][1]):
                             raw = json.dumps(doc, separators=(",", ":")).encode()
                             broken = True
                         C["raw_path"](other, i).write_bytes(raw)
@@ -432,9 +507,25 @@ class Campaign(unittest.TestCase):
                                      dict(attempt, plan_sha256=pin, receipt_sha256=hashlib.sha256(raw).hexdigest()))
                     self.assertTrue(broken)
                     other_pin = C["snapshot"](other, plan, pin)
-                    with self.assertRaisesRegex(ValueError, "worker ledger does not match"):
+                    with self.assertRaisesRegex(ValueError, message):
                         M["analyze"](other, pin, other_pin)
                     self.call(other, pin, other_pin, code=1)
+
+            def wrong_ticket(trial):
+                record = trial["content_preparation"].get("worker_dispatch")
+                if record is None:
+                    return False
+                winner = record["longest"]
+                winner["ticket"] = str(int(winner["ticket"]) % 4 + 1)
+                return True
+
+            def partial_wait(trial):
+                return trial["status"].pop("capture_backpressure_timeouts", None) is not None
+
+            if any(item["image_timing"]["preparation_dispatch"] for item in result["page_backlog_slots"]):
+                reject_copy(wrong_ticket, "worker ledger does not match")
+            if any(item["capture_timing"]["capture_wait_outcomes"] for item in result["page_backlog_slots"]):
+                reject_copy(partial_wait, "partial capture wait accounting")
 
             self.call(root, "1" * 64, saved, code=1)
             self.call(root, pin, "2" * 64, code=1)
@@ -470,6 +561,8 @@ class Campaign(unittest.TestCase):
             self.assertIsNone(base["image_timing_totals"])
             self.assertIsNone(base["page_to_read_us"]["p99"])
             self.assertNotIn("image_timing", failed["page_backlog_slots"][0])
+            self.assertNotIn("capture_timing", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["capture_comparison"]["overall"], dict(pairs=0, capture_deltas={}))
             self.assertEqual(failed["image_comparison"]["overall"], dict(pairs=0, image_deltas={}))
             self.assertNotIn("end_wait_drains", failed["page_backlog_slots"][0])
             self.assertNotIn("crossing_to_sample_us", failed["page_backlog_slots"][0])
