@@ -1285,6 +1285,30 @@ pair of counters fails replay. An unobserved slot contributes no times.
 The [registered limits](#compare-two-idle-load-builds) still determine
 the verdict.
 
+### Compare notice waits with writer delays
+
+Use the [private per-page replay](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+on the original pressure receipts. Keep the trial order, all six
+[registered limits](#compare-two-idle-load-builds) and the complete
+set of attempts. For a writer that waited before the first removal,
+match its page to the relevant `condition_intersections`.
+
+- Count the requests with a `notice_handoff` separately from writer
+  overlaps. A request can end without delaying a writer, and a
+  clipped overlap can cover just part of one request.
+- Inspect `first_source` alongside `wake`. For example, filling the
+  queue can post first and a writer can arrive before the consumer
+  regains the state lock. A file may remain pending through an
+  early writer claim.
+- Compare time through notification, through return from the wait
+  and through [state lock reacquisition](ARCHITECTURE.md#notice-publication-and-return).
+  A timed-out wait can observe its first notification during relock.
+  Leave earlier recordings without these readings unsplit.
+
+Compare both orders before attributing a change to the wait path.
+The [paired measurements](VALIDATION.md#notice-publication-and-return-on-2026-12-17)
+do not identify operating system dispatch times.
+
 ### Inspect the last event in an extra turn
 
 Use `$backlog` from [the frozen comparison](#explain-a-page-backlog).

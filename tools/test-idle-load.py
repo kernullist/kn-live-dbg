@@ -280,6 +280,16 @@ def split_controls(oracle):
     sources[0][1][0] = (90, 150)
     sources[1][1][0] = (91, 156)
     verify()
+    # A notice outcome alone permits either source. A recorded first
+    # publication must still be present at the claim, including held bits.
+    request.update(reason="notice", wake="notice", notice_handoff=dict(first_post=dict(kind="file")))
+    verify()
+    mutations(oracle, verify, [(early, "held_file_hints", "0")])
+    request["notice_handoff"]["first_post"]["kind"] = "writer"
+    verify()
+    mutations(oracle, verify, [(early, "hint", "3")])
+    del request["notice_handoff"]
+    request.update(reason="due", wake="writer")
     mutations(oracle, verify, [(early, "held_file_hints", "0"), (later, "hint", "2")])
     trial["idle_windows"] = [first]
     verify()
@@ -302,6 +312,67 @@ def split_controls(oracle):
                                                     ("end", 60, 70, 100, "timeout"), ("end", 110, 109, 110, "expired"))])])
     oracle.check(parts == dict(notice=dict(before_us=10, late_us=5), due=dict(before_us=18, late_us=2),
                                end=dict(before_us=6, late_us=27)), "intersections on each side of all three deadlines")
+
+
+def wait_handoff_controls(oracle):
+    # The deadline is at 40. The first writer notice arrives after it.
+    post = dict(kind="writer", posted_us="45", notify_us="50", wait_crossings="6")
+    handoff = dict(wake_us="70", observed_at_wake=True, first_post=post)
+    request = dict(reason="due", wake="writer", entry_us="20", deadline_us="40", return_us="80",
+                   notice_handoff=handoff)
+    claim = dict(wait_crossings="6", raised_us="45")
+    window = dict(queue_fill=None, after_turn="7", wait_requests=[request], checks=[dict(writer_check=claim)])
+    cursor = dict(wait_crossings="6", resumed_us="90")
+    job = dict(schema="kn.page_io.v1", reporting=dict(first_wait_us="42", consumer_wait=cursor))
+    file = dict(ready_us="39", taken_us="65")
+    trial = dict(idle_windows=[window], jobs=[job], preparation_waves=[dict(metadata=file, content=file)])
+
+    def run():
+        return M["notice_handoffs"](oracle, trial, "pressure")
+
+    row = run()["samples"][0]
+    oracle.check(row == dict(after_turn=7, request=1, reason="due", wake="writer", first_source="writer",
+                             observed_at_wake=True, before_post_us=25, post_to_notify_us=5, notify_to_wake_us=20,
+                             timeout_wait_us=0, notice_relock_us=10, wake_late_us=30, relock_late_us=10),
+                 "separate posting delay, wake and state relock")
+    clip = M["notice_parts"]
+    oracle.check(clip(request, 43, 72) == dict(before_post_us=2, post_to_notify_us=5, notify_to_wake_us=20,
+                                              timeout_wait_us=0, notice_relock_us=2),
+                 "charge only time shared with the writer")
+    mutations(oracle, run, [(request, "notice_handoff", None), (handoff, "observed_at_wake", 1),
+                            (handoff, "wake_us", "49"), (handoff, "wake_us", "81"), (handoff, "first_post", None),
+                            (handoff, "first_post", dict(post, extra=1)), (handoff, "observed_at_wake", False),
+                            (post, "kind", "file"), (post, "wait_crossings", "7"), (post, "posted_us", "19"),
+                            (post, "notify_us", "44"), (claim, "raised_us", "46"), (cursor, "resumed_us", "49"),
+                            (window, "wait_requests", [request, request]), (request, "wake", "timeout")])
+    handoff.update(wake_us="41", observed_at_wake=False)
+    late = run()
+    oracle.check(late["posts_during_relock"] == 1 and late["notify_to_wake_us"] == M["dist"]([]) and
+                 late["samples"][0]["timeout_wait_us"] == 21 and late["samples"][0]["notice_relock_us"] == 39 and
+                 clip(request, 42, 72)["notice_relock_us"] == 30, "a late post did not wake the thread")
+    handoff["wake_us"] = "50"
+    oracle.check(run()["posts_during_relock"] == 1, "tied notify after timeout")
+    handoff["observed_at_wake"] = True
+    oracle.check(run()["notify_to_wake_us"] == M["dist"]([0]), "tied notify before wake")
+    window["checks"] = []
+    handoff.update(wake_us="40", observed_at_wake=False, first_post=None)
+    request["wake"] = "timeout"
+    oracle.check(run()["samples"][0]["timeout_wait_us"] == 20, "no post even after relock")
+    mutations(oracle, run, [(handoff, "wake_us", "39"), (handoff, "observed_at_wake", True)])
+    handoff.update(wake_us="55", observed_at_wake=True, first_post=post)
+    del post["wait_crossings"]
+    post.update(kind="file")
+    request.update(reason="notice", wake="notice")
+    trial["jobs"] = []
+    oracle.check(run()["samples"][0]["first_source"] == "file", "post while file queue holds the result")
+    mutations(oracle, run, [(file, "ready_us", "46"), (file, "taken_us", "49"), (request, "reason", "due"),
+                            (request, "wake", "fill"), (window, "queue_fill", dict(posted_us="41"))])
+    post.update(kind="fill")
+    window["queue_fill"] = dict(posted_us="45")
+    oracle.check(run()["samples"][0]["first_source"] == "fill", "a second source may win at relock")
+    request.update(wake="fill")
+    oracle.check(run()["samples"][0]["wake"] == "fill", "fill wins alone")
+    mutations(oracle, run, [(window, "queue_fill", None), (post, "posted_us", "44"), (post, "kind", "lost")])
 
 
 def wait_controls(oracle):
@@ -963,6 +1034,39 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    if "wait_handoff_schema" in t:
+        measured = timing["wait_breakdown"]["notice_handoffs"]
+        calls = [(w, i, r) for w in waits for i, r in enumerate(w["wait_requests"], 1)
+                 if r["reason"] != "end" and r["wake"] != "expired"]
+        for (w, i, r), row in zip(calls, measured["samples"], strict=True):
+            first = r["notice_handoff"]["first_post"]
+            seen = r["notice_handoff"]["observed_at_wake"]
+            entry, wake, back = int(r["entry_us"]), int(r["notice_handoff"]["wake_us"]), int(r["return_us"])
+            oracle.check((row["after_turn"], row["request"]) == (int(w["after_turn"]), i)
+                         and row["first_source"] == (first["kind"] if first else None)
+                         and row["notice_relock_us"] == back - wake
+                         and row["wake_late_us"] + row["relock_late_us"] == max(0, back - int(r["deadline_us"]))
+                         and row["timeout_wait_us"] == (0 if seen else wake - entry)
+                         and row["notify_to_wake_us"] == (wake - int(first["notify_us"]) if seen else 0),
+                         "raw handoff matches both parts of the returned interval")
+        mutations(oracle, lambda: M["analyze"](data), [(t, "wait_handoff_schema", "kn.wait_handoff.v2")])
+        control = data["runs"][0]
+        control["wait_handoff_schema"] = t["wait_handoff_schema"]
+        reject(oracle, lambda: M["analyze"](data), "handoff outside the mixed fixture")
+        del control["wait_handoff_schema"]
+        if calls:
+            request = calls[0][2]
+            saved = request.pop("notice_handoff")
+            reject(oracle, lambda: M["analyze"](data), "missing notice trace")
+            request["notice_handoff"] = saved
+            marker = t.pop("wait_handoff_schema")
+            reject(oracle, lambda: M["analyze"](data), "notice trace without a matching schema")
+            t["wait_handoff_schema"] = marker
+            mutations(oracle, lambda: M["analyze"](data), [
+                (saved, "observed_at_wake", "true"), (saved, "wake_us", str(int(request["return_us"]) + 1))])
+        oracle.check(M["analyze"](data) == report, "same handoff accepted again after restoring the receipt")
+    else:
+        oracle.check("notice_handoffs" not in timing.get("wait_breakdown", {}), "no reconstructed wake on older data")
     if "last_record_dispatch" in t:
         profile, summary = t["last_record_dispatch"], report["last_record_dispatch"]
         extra = {int(w["after_turn"]) for w in waits if w["deadline_ms"] is not None}
@@ -1156,6 +1260,17 @@ def native(oracle, path):
                 oracle.check(0 < length == part["before_us"] + part["late_us"] and
                              start - part["writer_start_minus_deadline_us"] == int(r["deadline_us"]),
                              "positive intersection with the original request only")
+                oracle.check(("notice_handoff" in part) == ("notice_handoff" in r), "only traced intersections split")
+                if "notice_handoff" in part:
+                    raw_post = r["notice_handoff"]["first_post"]
+                    handoff = part["notice_handoff"]
+                    phases = ("before_post_us", "post_to_notify_us", "notify_to_wake_us",
+                              "timeout_wait_us", "notice_relock_us")
+                    oracle.check(sum(handoff[k] for k in phases) == length and min(handoff[k] for k in phases) >= 0 and
+                                 handoff["wake_minus_writer_start_us"] == int(r["notice_handoff"]["wake_us"]) - start and
+                                 handoff["post_minus_writer_start_us"] ==
+                                 (int(raw_post["posted_us"]) - start if raw_post else None),
+                                 "writer intersection and signed offsets from the original wait")
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -1310,6 +1425,7 @@ def main():
     pressure_controls(oracle)
     writer_interval_controls(oracle)
     wait_controls(oracle)
+    wait_handoff_controls(oracle)
     notice_controls(oracle)
     split_controls(oracle)
     replay = sum(native(oracle, path) for path in args.input)

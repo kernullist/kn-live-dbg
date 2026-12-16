@@ -14025,6 +14025,112 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Notice publication and return on 2026-12-17
+
+In the new build, notice and due waits overlapped page writer
+delays in 24 intervals totaling 661.905 ms. Of that overlap, **661.884 ms**
+fell between the sample just before notification and the return
+from the condition wait. Only 9 µs fell between that return and
+reacquisition of the state lock. Another 10 µs came before the
+first eligible publication and 2 µs between publication and the
+notification sample. These durations exclude stop-only waits.
+
+The [wait path](ARCHITECTURE.md#notice-publication-and-return)
+now preserves the first eligible post when releasing the state lock
+and rechecks pending work after it regains that lock. The
+[private report](COMMAND_REFERENCE.md#inspect-analysis-waits) separates
+the two readings even when the clock values tie. The earlier
+[320.307 ms wait](#dispatch-around-the-last-record-on-2026-12-17)
+has no such readings. Its 319.247 ms overlap remains unsplit.
+
+### What arrived first
+
+Across the candidate's 237 attempted notice and due waits, 170
+timed out without a post. The first eligible publication in the
+other 67 came from a queue fill 41 times, a file 14 times and
+a writer 12 times. In 12 of the 41 fill cases a file or writer
+was also pending by the time the consumer checked the state.
+All 12 waits with a writer as the first source were due waits. No first notification
+arrived during relock in these runs. Controlled tests exercise that
+ordering, including equal microsecond readings.
+
+- In slot 7, the first window's second wait observed a fill posted
+  177.351 ms after the deadline. Page 191 started waiting another
+  102.554 ms later. Of the writer's 88.352 ms wait, 85.564 ms
+  preceded the consumer's return from the condition wait. Both
+  consumer return readings were equal.
+- In slot 22 after turn 6, a due wait returned 427.658 ms late.
+  Page 646 posted its writer hint 423.803 ms after the deadline.
+  Publication to notification took 1 µs and notification to return
+  took 3.854 ms. The earlier fill could not interrupt a due wait.
+- The longest notification-to-return interval was 199.125 ms
+  in slot 23 after turn 2. State lock reacquisition took 1 µs.
+  Across all 237 waits, the longest relock took 825 µs.
+
+The waiting thread can be off CPU before or after the deadline.
+The timestamps cannot tell when the operating system made it
+runnable, which thread ran instead or how long either lock was
+contended.
+
+### Comparison with the prior build
+
+We compared the x64 Release build at `da73e2b` with this change
+on one Windows host. Both builds used the same 25 ms maximum
+diagnostic allowance, owned pages, synthetic events and last-record
+measurements. No driver was loaded. We registered the binaries,
+reader hashes, [six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+and 16 alternating pairs before acquisition. All 32 slots yielded
+a complete recording. Each build ran first eight times.
+
+| Mixed workload | Baseline | Separate wake and relock |
+| --- | ---: | ---: |
+| Runs over any limit out of 16 | 6 | 3 |
+| Longest regular poll gap (ms) | 819.865 | 566.785 |
+| Longest interval from page to image read (ms) | 1,739.285 | 1,423.018 |
+| Individual writer waits over 250 ms | 1 of 57 | 0 of 38 |
+| Runs over 250 ms of cumulative writer waits | 4 | 1 |
+| Runs over 256 shutdown removals | 2 | 1 |
+| Pages over 2 s from read start to close out of 16,384 | 0 | 685 |
+| Longest interval from read start to close (ms) | 1,600.039 | 4,152.509 |
+| Total writer wait (ms) | 2,415.161 | 1,151.267 |
+
+**Both builds exceeded the registered limits.** The candidate
+had shorter cumulative writer waits in 11 pairs, equal waits in
+one and longer waits in four. Summed waits fell by 910.945 ms
+when the baseline ran first and 352.949 ms in reverse order.
+The candidate's read-to-close P99 rose in 11 pairs, six with
+the baseline first and five with the candidate first. The number
+of shutdown removals rose in ten pairs. The comparison includes
+the measurement cost and cannot establish a general speedup.
+
+The candidate missed the shutdown limit in slot 6 with 332
+removals and the cumulative writer limit in slot 10 with 282.040 ms
+over six waits. All 685 late pages came from slot 14, with no
+writer throttle waits in that run. Page 384 took 4,152.509 ms
+from read start to close. Its 4,150.348 ms in the queue included
+1,666.438 ms of earlier flushes, 772.935 ms of manifest work and
+752.551 ms of image work. Only 2.153 ms elapsed from this page's
+own dispatch to close.
+
+### Replay and checks
+
+We recomputed both run orders, all six metrics, 20,480 gaps
+before page reads and [writer intersections](BENCHMARK_CORPUS.md#compare-notice-waits-with-writer-delays)
+from the original receipts. Replaying the previous series with
+its recorded reader reproduced its original result. The current
+reader kept the same result for a baseline receipt. It rejected
+nine altered inputs through the CLI and accepted the restored
+receipt at the same path. A control that discarded a file hint
+at an early writer claim exposed a missing check. Replay now
+requires the posted source to remain pending or be claimed.
+
+The native analysis scheduler passed 1,176 checks. They include
+48 observed registrations followed by file, writer, fill or stop
+and 32 races with a stop-only wait. Registration alone cannot
+establish the instant the consumer entered the operating system
+wait. Live capture, long-running workloads, other machines and
+independent evaluation remain open.
+
 ## Dispatch around the last record on 2026-12-17
 
 In 22 of 78 final recording calls, the new probe observed one

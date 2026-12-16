@@ -2846,6 +2846,23 @@ struct AnalysisLoadWait
             const auto wake = item.Outcome == Wake::Timeout ? L"timeout" : item.Outcome == Wake::Notice ? L"notice" :
                 item.Outcome == Wake::FillReady ? L"fill" : item.Outcome == Wake::Writer ? L"writer" :
                 item.Outcome == Wake::Stop ? L"stop" : L"expired";
+            std::wstring handoff;
+            if (item.Reason != Reason::WaitForEnd && item.Outcome != Wake::Expired)
+            {
+                using Post = KmonAnalysisIdle::Post;
+                const auto& post = item.First;
+                std::wstring first = L"null";
+                if (post.Kind != Post::None)
+                {
+                    const auto kind = post.Kind == Post::Writer ? L"writer" : post.Kind == Post::Fill ? L"fill" : L"file";
+                    first = L"{\"kind\":" + mcpjson::Quote(kind) + L",\"posted_us\":" + n(post.PostedUs) +
+                        L",\"notify_us\":" + n(post.NotifyUs) +
+                        (post.Kind == Post::Writer ? L",\"wait_crossings\":" + n(post.Crossings) : L"") + L"}";
+                }
+                handoff = L",\"notice_handoff\":{\"wake_us\":" + n(item.NoticeWakeUs) +
+                    L",\"observed_at_wake\":" + (item.ObservedAtWake ? L"true" : L"false") +
+                    L",\"first_post\":" + first + L"}";
+            }
             if (!requests.empty()) { requests += L","; }
             requests += L"{\"reason\":" + mcpjson::Quote(reason) + L",\"wake\":" + mcpjson::Quote(wake) +
                 L",\"checks_before\":" + n(item.ClaimsBefore) + L",\"decided_ms\":" + n(item.DecidedMs) +
@@ -2853,7 +2870,7 @@ struct AnalysisLoadWait
                 L",\"decided_us\":" + n(item.DecidedUs) + L",\"entry_us\":" + n(item.EnterUs) +
                 L",\"deadline_us\":" + n(item.DeadlineUs()) +
                 (item.Reason == Reason::WaitForEnd && item.Outcome != Wake::Expired ?
-                    L",\"end_wake_us\":" + n(item.EndWakeUs) : L"") +
+                    L",\"end_wake_us\":" + n(item.EndWakeUs) : handoff) +
                 L",\"return_us\":" + n(item.ReturnUs) + L"}";
         }
         const auto& fill = Trace.ObservedFill;
@@ -3943,7 +3960,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     std::wstring windows;
                     for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
-                    studyJson += L",\"idle_windows\":[" + windows + L"]";
+                    studyJson += L",\"wait_handoff_schema\":\"kn.wait_handoff.v1\",\"idle_windows\":[" + windows + L"]";
                 }
             }
             uint64_t recovered = 0;

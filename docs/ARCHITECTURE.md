@@ -7866,9 +7866,10 @@ outcome yet. A live snapshot can therefore differ from the final one.
   capacity](#diagnostic-backlog) or stop can still wake this wait.
   `for_due` waits with file work pending. `for_end` covers the remaining
   interval after an extra turn or when extra work is disabled.
-- `kn.analysis_waits.v4` counts a writer waking a `for_due` request in
-  `writer_interrupts`. A writer waking a `for_notice` request contributes
-  to `notices`. A new crossing that satisfies the notice wait on its
+- `kn.analysis_waits.v4` counts the outcome under the state lock.
+  Unless stop wins, a writer pending on return from `for_due` counts
+  toward `writer_interrupts`. A writer pending on return from
+  `for_notice` contributes to `notices`. A new crossing that satisfies the notice wait on its
   own contributes to `fill_wakes`. An eligible file or writer takes
   precedence when the consumer checks both predicates. Together with
   `timeouts`, `stops` and `expired_at_entry`, these counts cover every
@@ -7880,24 +7881,44 @@ outcome yet. A live snapshot can therefore differ from the final one.
   the entry sample is the return. Histograms report bucket upper bounds
   and the observed maximum.
 
+#### Notice publication and return
+
+The single consumer registers eligible sources under the state lock
+before it releases that lock. A writer can interrupt either a notice
+or a due wait. A file can interrupt only a notice wait with a sweep
+due inside the window. A [new fill](#diagnostic-backlog) must match
+the registered removal count. No publisher can extend the deadline.
+
+The first eligible publisher holds the state lock and takes the wait
+lock to store the source and notify the consumer. This preserves a
+post even if it precedes entry into the condition variable. Later
+publishers update the pending work under the state lock. They leave
+the first publication intact. The consumer releases the wait lock
+before reacquiring the state lock. It then checks all current sources,
+including posts that arrived during that transition. A writer may
+therefore win after the condition wait timed out. The original
+one-turn limit, claim check and file eligibility time still apply.
+
+In the [owned mixed trial](COMMAND_REFERENCE.md#inspect-analysis-waits),
+`kn.wait_handoff.v1` records the publication under the state lock,
+the sample immediately before notification under the wait lock,
+the return from the predicate wait under that lock and the return
+to the state lock. These are steady clock readings. They include
+scheduling delays and cannot establish the instant the thread became
+runnable or the duration of lock contention. The first post can
+differ from the predicate that wins at return. See the [paired results](VALIDATION.md#notice-publication-and-return-on-2026-12-17).
+
 #### Stop-only waits
 
-After an extra turn, or when an ordinary boundary failed, the worker
-has no further work to admit in this interval. It leaves the shared
-state lock and waits on a separate condition variable until stop or
-the original absolute deadline. A file or writer notice still updates
-the pending bits but cannot wake this wait. Other waits continue to
-use the shared condition variable.
-
-Stop and session reset write the stop flag under both locks, taking
-the state lock first. Either lock protects a read of the flag. The
-consumer checks the flag under the stop lock even if stop arrived
-between locks. It drops that lock before reacquiring the state lock.
-A stop arriving after timeout still prevents another offer. The
-completed request counts as a timeout in that case.
+After an extra turn or a failed ordinary boundary, only stop can
+interrupt the remaining wait. File and writer hints stay pending.
+Stop and session reset take the state lock followed by the wait lock
+to write the stop flag. Either lock protects a read. A stop between
+locks survives the transition. A stop after timeout prevents another
+offer even when the completed end request counts as a timeout.
 
 For each attempted `for_end` request, `end_wait_us` covers entry
-through return under the stop lock. `end_relock_us` covers releasing
+through return under the wait lock. `end_relock_us` covers releasing
 that lock and regaining the shared state lock. Both can include time
 when the worker was off CPU. The second interval alone cannot prove
 mutex contention. The two durations sum to that request's `blocked_us`.
@@ -8064,7 +8085,10 @@ The content groups use the publication time of the file result. The
 extra turn starts at the extra poll and ends at the last turn check.
 Condition intervals start at wait entry and exclude expired requests.
 A [stop-only wait](#stop-only-waits) ends at wake, before the return
-to shared state. Equal boundary timestamps stay separate. All other
+to shared state. For comparability with older receipts, the notice and
+due groups still extend through state lock reacquisition even when
+[separate readings](#notice-publication-and-return) are available.
+Equal boundary timestamps stay separate. All other
 times fall in `other`. These intervals locate publication relative to
 consumer activity. They cannot tell how long either thread had the CPU.
 

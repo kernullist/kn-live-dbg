@@ -290,8 +290,52 @@ inline bool KmonAnalysisSchedulingSelfTest()
         snap.PageOnlyTurns == 1 && snap.Interrupted == 1 && early.Mask == Idle::Pressure &&
         early.HeldFileHints == Idle::Metadata && early.WaitCrossings == 22 && early.ClaimedMs < due,
         "arrival interrupts a real due wait before the image is eligible");
+    const auto& interrupted = waits.Samples[0];
+    check(interrupted.ObservedAtWake && interrupted.First.Kind == Idle::Post::Writer &&
+        interrupted.First.Crossings == 22 && interrupted.EnterUs <= early.RaisedUs &&
+        interrupted.First.PostedUs == early.RaisedUs && early.RaisedUs <= interrupted.First.NotifyUs &&
+        interrupted.First.NotifyUs <= interrupted.NoticeWakeUs && interrupted.NoticeWakeUs <= interrupted.ReturnUs,
+        "writer post matches the claim and precedes the due wake");
     idle.Reset();
     check(!idle.Read().Blocking.WriterInterrupts, "writer wake statistics reset");
+
+    // Observe registration under the state lock. Posts are allowed to
+    // beat entry into the condition variable. No sleep controls the order.
+    for (unsigned trial = 0; trial != 48; ++trial)
+    {
+        idle.Reset();
+        const auto source = trial % 4;
+        const bool file = source == 0, writer = source == 1, fill = source == 2;
+        Idle::WaitTrace trace;
+        std::thread waiting([&]
+        {
+            idle.Window(20000, file ? 0 : UINT64_MAX, true, [](const Idle::Notice&) { return true; },
+                [&](uint64_t) { idle.RequestStop(); return true; }, &trace, false, 17);
+        });
+        const auto started = GetTickCount64();
+        while (!idle.Read().Waiting && GetTickCount64() - started < 10000) { std::this_thread::yield(); }
+        const bool blocked = idle.Read().Waiting;
+        idle.NotifyFill(16, ObservationPublicationNowUs());
+        idle.Notify(false); // held until a later window unless already due
+        if (writer) { idle.NotifyPageWait(33); }
+        else if (fill) { idle.NotifyFill(17, ObservationPublicationNowUs()); }
+        else if (!file) { idle.RequestStop(); }
+        waiting.join();
+        snap = idle.Read();
+        const auto& request = trace.Samples[0];
+        const auto kind = file ? Idle::Post::File : writer ? Idle::Post::Writer :
+            fill ? Idle::Post::Fill : Idle::Post::None;
+        const bool posted = kind != Idle::Post::None;
+        check(blocked && trace.Count == 1 && !trace.Overflow && snap.Interrupted == 1 &&
+            snap.Turns == (posted ? 1ull : 0ull) && snap.PageClaims == (writer ? 1ull : 0ull) &&
+            request.Reason == Action::WaitForNotice && request.First.Kind == kind &&
+            request.Outcome == (fill ? Idle::Wake::FillReady : posted ? Idle::Wake::Notice : Idle::Wake::Stop) &&
+            request.ObservedAtWake == posted && request.EnterUs <= request.NoticeWakeUs &&
+            request.NoticeWakeUs <= request.ReturnUs && (!posted || (request.EnterUs <= request.First.PostedUs &&
+            request.First.PostedUs <= request.First.NotifyUs && request.First.NotifyUs <= request.NoticeWakeUs)) &&
+            (!fill || (trace.ObservedFill && trace.ObservedFill->PostedUs == request.First.PostedUs)),
+            "only the first eligible publication wakes a registered waiter, including after reset");
+    }
     // Once the extra turn is spent (or suppressed), both producers
     // can post while the consumer waits only for stop or the original end.
     for (unsigned trial = 0; trial != 32; ++trial)
@@ -324,7 +368,8 @@ inline bool KmonAnalysisSchedulingSelfTest()
         const auto expectedTurns = enabled ? 1ull : 0ull;
         const bool met = blocked && beforeStop.Waiting && !beforeStop.Blocking.ForEnd &&
             !trace.Overflow && trace.Count == 1 && end.Reason == Action::WaitForEnd &&
-            end.Outcome == Idle::Wake::Stop && end.EnterUs <= end.EndWakeUs && end.EndWakeUs <= end.ReturnUs &&
+            end.Outcome == Idle::Wake::Stop && end.First.Kind == Idle::Post::None &&
+            !end.ObservedAtWake && !end.NoticeWakeUs && end.EnterUs <= end.EndWakeUs && end.EndWakeUs <= end.ReturnUs &&
             counts.ForEnd == 1 && counts.Stops == 1 && counts.EndWaitUs.Samples == 1 &&
             counts.EndRelockUs.Samples == 1 && counts.EndWaitUs.MaximumMs == end.EndWakeUs - end.EnterUs &&
             counts.EndRelockUs.MaximumMs == end.ReturnUs - end.EndWakeUs && !snap.Waiting &&

@@ -2224,11 +2224,19 @@ requests in the numbering. `overlap_begin_us` and `overlap_end_us`
 are relative to the start of the writer wait. A positive
 `writer_start_minus_deadline_us` means the writer started waiting
 after the consumer's deadline. `consumer_return_lag_us` covers the
-whole late return. Only `before_us` and `late_us` split the overlap.
+whole late return. The fields `before_us` and `late_us` split the
+overlap at the deadline.
 For an end wait, `end_relock_us` is the part after the stop condition
 returned, and `end_relock_late_us` is its late portion. These parts
 already contribute to the overlap. The clocks cannot identify why
 the consumer returned late.
+
+When a notice or due wait has a `notice_handoff`, its five durations
+split the **same overlap** by stage. The signed post, notification
+and wake offsets are relative to the writer's start. A negative value
+places the reading before this writer waited. The post and notification
+offsets are null when there was no eligible publication. Use the
+[wait breakdown](#inspect-analysis-waits) for the complete request.
 
 ### Inspect analysis waits
 
@@ -2390,6 +2398,17 @@ wake alone cannot authorize an early image read.
   interval, excluding calls skipped at entry. The two `post_turn`
   distributions split time from the end of an extra turn to the return
   of the idle routine into time in wait calls and time outside them.
+- On current main, `idle_timing.wait_breakdown.notice_handoffs` covers
+  attempted notice and due waits with [publication readings](ARCHITECTURE.md#notice-publication-and-return).
+  Each sample identifies the window by `after_turn` and the request by
+  its one-based position. When `observed_at_wake` is true, add
+  `before_post_us`, `post_to_notify_us` and `notify_to_wake_us`
+  for time through the condition return. Otherwise that interval is
+  `timeout_wait_us`. Add `notice_relock_us` once in either case.
+  `posts_during_relock` counts first notifications seen only after
+  timeout, including tied clock readings. The `notify_to_wake_us`
+  distribution includes only posts observed at wake. Earlier recordings
+  without `wait_handoff_schema` omit this report.
 - For each [stop-only wait](ARCHITECTURE.md#stop-only-waits), version 4
   records `end_wake_us` before the worker reacquires the shared lock.
   Skipped requests have no such endpoint. Compare `end_wait_us` with

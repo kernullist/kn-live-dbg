@@ -44,7 +44,7 @@ public:
         if (Mask & bit) { ++Counters.Coalesced; return; }
         if (!(Mask & (Metadata | Content))) { FirstFile = GetTickCount64(); }
         Mask |= bit;
-        Changed.notify_one();
+        if (WatchFile) { Publish(Post::File, ObservationPublicationNowUs()); }
     }
 
     // The sole consumer can reuse an unclaimed metadata hint after a
@@ -68,7 +68,7 @@ public:
         WaitCrossings = crossings;
         RaisedUs = ObservationPublicationNowUs();
         Mask |= Pressure;
-        Changed.notify_one();
+        if (WatchWriter) { Publish(Post::Writer, RaisedUs, crossings); }
     }
 
     // Sent after releasing the diagnostic queue. A delayed publisher
@@ -78,17 +78,16 @@ public:
         std::lock_guard<std::mutex> lock(Mutex);
         if (Closed || (LatestFill && LatestFill->Pops >= pops)) { return; }
         LatestFill = Fill{pops, insertedUs, ObservationPublicationNowUs()};
-        Changed.notify_one();
+        if (WatchFill && *WatchFill == pops) { Publish(Post::Fill, LatestFill->PostedUs); }
     }
 
     void RequestStop()
     {
         std::lock_guard<std::mutex> lock(Mutex);
         {
-            std::lock_guard<std::mutex> stop(EndMutex);
+            std::lock_guard<std::mutex> gate(WaitMutex);
             Closed = true;
         }
-        EndChanged.notify_all();
         Changed.notify_all();
     }
 
@@ -99,8 +98,10 @@ public:
         FirstFile = FirstPage = Mask = 0;
         WaitCrossings = RaisedUs = 0;
         LatestFill.reset();
-        std::lock_guard<std::mutex> stop(EndMutex);
-        Closed = false;
+        std::lock_guard<std::mutex> gate(WaitMutex);
+        Closed = WatchFile = WatchWriter = false;
+        WatchFill.reset();
+        FirstPost = {};
         Counters = {};
     }
 
@@ -109,13 +110,21 @@ public:
         uint64_t Pops, InsertedUs, PostedUs;
     };
     enum class Wake { Timeout, Notice, Writer, Stop, Expired, FillReady };
+    enum class Post { None, File, Writer, Fill };
+    struct Publication
+    {
+        Post Kind = Post::None;
+        uint64_t PostedUs = 0, NotifyUs = 0, Crossings = 0;
+    };
     struct WaitSample
     {
         Action Reason;
         uint64_t DecidedUs, DecidedMs, UntilMs, ClaimsBefore;
         uint64_t EnterUs = 0, ReturnUs = 0, ReturnMs = 0;
         Wake Outcome = Wake::Expired;
-        uint64_t EndWakeUs = 0;
+        uint64_t EndWakeUs = 0, NoticeWakeUs = 0;
+        Publication First{};
+        bool ObservedAtWake = false;
 
         // Carry the remaining duration into the steady clock once. A
         // scheduling gap between decision and entry spends that duration.
@@ -311,29 +320,40 @@ public:
             if (!sample.Expired())
             {
                 s.Waiting = true;
-                bool signalled = false;
-                if (action == Action::WaitForEnd)
+                // Arm exactly the predicates that can change this decision.
+                // Stop and the first matching post survive the unlock gap.
+                WatchWriter = action != Action::WaitForEnd;
+                WatchFile = action == Action::WaitForNotice && due < end;
+                if (action == Action::WaitForNotice && !backlog) { WatchFill = fillAfterPops; }
+                FirstPost = {};
+                lock.unlock();
+                bool signalled;
                 {
-                    // No remaining opportunity. File and writer notices must
-                    // stay latched without making this waiter take Mutex.
-                    lock.unlock();
+                    std::unique_lock<std::mutex> gate(WaitMutex);
+                    signalled = Changed.wait_until(gate, deadline, [&]
                     {
-                        std::unique_lock<std::mutex> stop(EndMutex);
-                        // A stop in the handoff gap is already latched.
-                        signalled = EndChanged.wait_until(stop, deadline, [&] { return Closed; });
-                        sample.EndWakeUs = ObservationPublicationNowUs();
-                    }
-                    lock.lock();
-                }
-                else
-                {
-                    signalled = Changed.wait_until(lock, deadline, [&]
-                    {
-                        return Closed || (Mask & Pressure) ||
-                            (action == Action::WaitForNotice && ((due < end && Mask) || fillReady()));
+                        return Closed || FirstPost.Kind != Post::None;
                     });
+                    const auto wake = ObservationPublicationNowUs();
+                    if (action == Action::WaitForEnd) { sample.EndWakeUs = wake; }
+                    else
+                    {
+                        sample.NoticeWakeUs = wake;
+                        sample.ObservedAtWake = FirstPost.Kind != Post::None;
+                    }
                 }
+                lock.lock();
                 sample.ReturnUs = ObservationPublicationNowUs();
+                sample.First = FirstPost;
+                WatchFile = WatchWriter = false;
+                WatchFill.reset();
+                // As before, recheck under the state lock. A writer or file
+                // can win during relock, even after the gate timed out.
+                if (action != Action::WaitForEnd)
+                {
+                    signalled = Closed || (Mask & Pressure) ||
+                        (action == Action::WaitForNotice && ((due < end && Mask) || fillReady()));
+                }
                 s.Waiting = false;
                 sample.Outcome = !signalled ? Wake::Timeout : Closed ? Wake::Stop :
                     action == Action::WaitForDue ? Wake::Writer :
@@ -373,11 +393,23 @@ public:
 
 private:
     mutable std::mutex Mutex;
+    // One consumer. Only it arms/disarms under Mutex, outside the wait.
+    // Publishers hold Mutex then WaitMutex to change the predicate.
+    // The consumer always releases WaitMutex before taking Mutex again.
+    bool WatchFile = false, WatchWriter = false;
+    std::optional<uint64_t> WatchFill;
+    std::mutex WaitMutex;
     std::condition_variable Changed;
-    // Closed is read under either mutex. Writers hold both in the
-    // order Mutex -> EndMutex. The waiter drops EndMutex before relocking.
-    std::mutex EndMutex;
-    std::condition_variable EndChanged;
+    Publication FirstPost;
+
+    void Publish(Post kind, uint64_t postedUs, uint64_t crossings = 0)
+    {
+        if (FirstPost.Kind != Post::None) { return; }
+        std::lock_guard<std::mutex> gate(WaitMutex);
+        FirstPost = {kind, postedUs, ObservationPublicationNowUs(), crossings};
+        Changed.notify_one();
+    }
+
     bool Closed = false;
     unsigned Mask = 0;
     uint64_t FirstFile = 0, FirstPage = 0, WaitCrossings = 0, RaisedUs = 0;

@@ -660,8 +660,12 @@ def split_notices(oracle, trial, polls, phases):
                               for bit, times in phases), "only a file hint can start a due wait")
                     need_file = True
                 if r["wake"] in ("writer", "notice"):
-                    writer = r["wake"] == "writer"
-                    check(any((not writer or bit == 4) and sum(a <= back for a, _ in times) > claimed[bit]
+                    post = r.get("notice_handoff", {}).get("first_post")
+                    writer = r["wake"] == "writer" or bool(post and post["kind"] == "writer")
+                    file = bool(post and post["kind"] == "file")
+                    need_file |= file
+                    check(any((not writer or bit == 4) and (not file or bit != 4) and
+                              sum(a <= back for a, _ in times) > claimed[bit]
                               and any(a <= back and b >= at for a, b in times) for bit, times in phases),
                           "a waking notice must have a matching publication")
                     if writer:
@@ -733,6 +737,89 @@ def wait_notices(oracle, trial, polls, pressure=False):
             claimed[bit] += sum(bool(m & bit) for m in masks)
 
 
+def notice_parts(request, start, end):
+    """Split a whole wait or its intersection with one writer, in steady microseconds."""
+    handoff = request["notice_handoff"]
+    wake = u(handoff["wake_us"])
+    post = handoff["first_post"]
+
+    def clip(tick):
+        return min(end, max(start, tick))
+
+    # A post during relock can affect the predicate at return. It cannot
+    # explain an earlier gate exit, even when the two readings tie.
+    ready = handoff["observed_at_wake"]
+    published = clip(u(post["posted_us"])) if ready else start
+    notified = clip(u(post["notify_us"])) if ready else start
+    return dict(before_post_us=published - start, post_to_notify_us=notified - published,
+                notify_to_wake_us=clip(wake) - notified if ready else 0,
+                timeout_wait_us=0 if ready else clip(wake) - start, notice_relock_us=end - clip(wake))
+
+
+def notice_handoffs(oracle, trial, mode):
+    """Reconcile the first eligible post with the queue and the subsequent predicate."""
+    check = oracle.check
+    writers = {u(r["wait_crossings"]): (s, u(r["resumed_us"])) for s, r in writer_waits(trial)}
+    claims = {u(c["writer_check"]["wait_crossings"]): u(c["writer_check"]["raised_us"])
+              for w in trial["idle_windows"] for c in w["checks"] if "writer_check" in c}
+    files = [(u(w[k]["ready_us"]), u(w[k]["taken_us"])) for w in trial["preparation_waves"]
+             for k in ("metadata", "content")]
+    last_writer = -1
+    rows = []
+    for window in trial["idle_windows"]:
+        fill = window["queue_fill"]
+        for index, request in enumerate(window["wait_requests"], 1):
+            reason, result = request["reason"], request["wake"]
+            if reason == "end" or result == "expired":
+                continue
+            enter, deadline, back = (u(request[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            handoff = request["notice_handoff"]
+            check(isinstance(handoff, dict) and set(handoff) == {"wake_us", "first_post", "observed_at_wake"},
+                  "complete notice handoff")
+            wake = u(handoff["wake_us"])
+            ready, post = handoff["observed_at_wake"], handoff["first_post"]
+            check(isinstance(ready, bool) and enter <= wake <= back and
+                  (ready or deadline <= wake) and (post is None) == (result == "timeout") and
+                  (not ready or post is not None), "a wait without a visible post exits only at its deadline")
+            kind, generation, notify = None, None, back
+            if post is not None:
+                kind = post["kind"]
+                keys = {"kind", "posted_us", "notify_us"}
+                check(kind in ("file", "fill", "writer") and
+                      set(post) == (keys | {"wait_crossings"} if kind == "writer" else keys),
+                      "one typed publication per wait")
+                at, notify = u(post["posted_us"]), u(post["notify_us"])
+                check(enter <= at <= notify <= back and (notify <= wake if ready else wake <= notify),
+                      "notify under the wait lock before observation or during relock")
+                check((kind == "writer" or reason == "notice") and (kind == "fill" or result != "fill") and
+                      (mode == "pressure" or kind == "file"), "first source eligible for this predicate")
+                if kind == "writer":
+                    generation = u(post["wait_crossings"])
+                    check(generation in writers and generation > last_writer and
+                          writers[generation][0] <= at <= notify <= writers[generation][1] and
+                          claims.get(generation, at) == at, "first writer post matches its episode and any claim")
+                    last_writer = generation
+                elif kind == "fill":
+                    check(fill is not None and at == u(fill["posted_us"]), "same fill as the queue crossing")
+                else:
+                    check(any(a <= at <= notify <= b for a, b in files), "file post while the result is available")
+                if reason == "notice" and fill is not None:
+                    check(notify <= u(fill["posted_us"]) or kind == "fill", "an earlier fill wins publication")
+            # A known pressure post cannot be skipped. Allow ties with the
+            # entry or return sample, which cannot establish lock order.
+            check(all(not enter < tick < back or tick >= notify or generation == n
+                      for n, tick in claims.items()), "first eligible post precedes any other known writer")
+            parts = notice_parts(request, enter, back)
+            check(min(parts.values()) >= 0 and sum(parts.values()) == back - enter, "wait partition")
+            rows.append(dict(after_turn=u(window["after_turn"]), request=index, reason=reason, wake=result,
+                             first_source=kind, observed_at_wake=ready, **parts,
+                             wake_late_us=max(0, wake - deadline), relock_late_us=max(0, back - max(wake, deadline))))
+    return dict(samples=rows, posts_during_relock=sum(r["first_source"] is not None and not r["observed_at_wake"]
+                                                     for r in rows),
+                notice_relock_us=dist(r["notice_relock_us"] for r in rows),
+                notify_to_wake_us=dist(r["notify_to_wake_us"] for r in rows if r["observed_at_wake"]))
+
+
 def wait_breakdown(oracle, trial, mode, polls):
     """Rebuild the steady deadlines and separate blocking from the rest of a poll gap."""
     check = oracle.check
@@ -743,6 +830,7 @@ def wait_breakdown(oracle, trial, mode, polls):
     totals = IDLE["wait_totals"](check, ledger, 0, signals + writers, writers, fills)
     split = "writer_interrupts" in totals
     separate = "end_wait_us" in ledger
+    handoffs = "wait_handoff_schema" in trial
     end_wait, relock, wait_late = [], [], []
     observed = dict.fromkeys(totals, 0)
     blocked, entry, lag, overrun, tail, other = [], [], [], [], [], []
@@ -776,6 +864,8 @@ def wait_breakdown(oracle, trial, mode, polls):
             measured = separate and reason == "end" and wake != "expired"
             if measured:
                 fields.add("end_wake_us")
+            if handoffs and reason != "end" and wake != "expired":
+                fields.add("notice_handoff")
             check(set(request) == fields, "complete wait request")
             before, now, until, back = (u(request[k]) for k in
                                          ("checks_before", "decided_ms", "until_ms", "return_ms"))
@@ -845,6 +935,8 @@ def wait_breakdown(oracle, trial, mode, polls):
     check(totals == observed, "measured request reasons and outcomes agree with the final counters")
     histograms = {"blocked_us": blocked, "return_lag_us": lag}
     detail = {}
+    if handoffs:
+        detail["notice_handoffs"] = notice_handoffs(oracle, trial, mode)
     if separate:
         histograms.update(end_wait_us=end_wait, end_relock_us=relock)
         check(sum(end_wait) + sum(relock) == sum(tail), "every post-turn request split once")
@@ -1545,6 +1637,9 @@ def analyze(data):
         extra = {"analysis_report", "analysis_turns", "peer_ingested", "peer_dropped"}
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
+        if "wait_handoff_schema" in run and not (application and run["name"] == "mixed" and
+                                                 run["wait_handoff_schema"] == "kn.wait_handoff.v1"):
+            raise ValueError("wait handoffs outside a mixed v11 idle trial")
         if "last_record_dispatch" in run and not (application and mode == "pressure" and run["name"] == "mixed"):
             raise ValueError("dispatch profile outside the mixed v11 pressure trial")
         if "diagnostic_idle_budget" in run and not (application and run["name"] == "mixed"):
@@ -1677,6 +1772,14 @@ def writer_intervals(trial, wakeups):
                 end_parts["end_relock_late_us"] += relock_late
                 end_parts["end_wait_us"] += b - a - relock
                 end_parts["end_wait_late_us"] += late - relock_late
+            elif "notice_handoff" in r:
+                handoff = r["notice_handoff"]
+                post = handoff["first_post"]
+                overlap["notice_handoff"] = dict(
+                    first_source=post["kind"] if post else None, observed_at_wake=handoff["observed_at_wake"],
+                    post_minus_writer_start_us=u(post["posted_us"]) - start if post else None,
+                    notify_minus_writer_start_us=u(post["notify_us"]) - start if post else None,
+                    wake_minus_writer_start_us=u(handoff["wake_us"]) - start, **notice_parts(r, a, b))
             overlaps.append(overlap)
         rows.append(dict(writer_page=page, pressure_waits=u(reporting["pressure_waits"]),
                          pressure_sleep_us=u(reporting["pressure_sleep_us"]), wait_to_resume_us=resumed - start,
