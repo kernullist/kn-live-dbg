@@ -14025,6 +14025,61 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Scheduled image reads on 2026-12-17
+
+We reopened the three frozen comparisons using the
+[backlog reader](BENCHMARK_CORPUS.md#compare-scheduled-image-reads).
+Each comparison had 16 alternating pairs and three scheduled image
+reads per mixed run. The table shows candidate minus baseline, in
+milliseconds, summed over the same 48 reads per build. Page and
+read offsets start at the call to start the writer. Each run's union
+counts a period with at least one waiting image just once.
+
+| Comparison | Page offset | Read offset | Sum of waits | Union | Repeated time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Immediate wake](#paired-pressure-on-2026-12-17) | +2,364.142 | −144.520 | −2,508.662 | +370.721 | −2,879.383 |
+| [Directory experiment](#page-dispatch-on-2026-12-17) | −10,321.689 | −5,306.081 | +5,015.608 | −559.644 | +5,575.252 |
+| [Deferred wake](#diagnostic-wake-timing-on-2026-12-17) | −6,894.725 | +3,072.665 | +9,967.390 | +3,451.373 | +6,516.017 |
+
+The directory experiment reached the page milestones earlier and
+also reached the first reads earlier. The larger shift at the page
+milestones lengthened the measured waits. More overlap accounted
+for the difference between their increasing sum and decreasing
+union. This was an experimental build outside current main.
+
+In the deferred-wake comparison the sum of waits increased in 12
+pairs, five of eight with the baseline first and seven of eight with
+the candidate first. The sum of first-read offsets rose in eight
+pairs and fell in eight. The total interval through the preceding
+bundle return increased by 6,664.203 ms. Of that increase,
+6,662.987 ms came **before** the preceding call began and 1.216 ms
+overlapped that call. Each interval counts once per waiting image.
+
+### Slot 27, third scheduled image
+
+The writer returned from page 384 at 686.508 ms after writer startup
+began. The preceding bundle call began at 1,855.994 ms and returned
+at 1,855.999 ms. The 1,169.491 ms through that return therefore
+included just 5 µs inside the preceding call. The consumer made two
+bundle calls in this interval, totaling 11 µs. Its condition waits
+accounted for 814.452 ms, and diagnostic processing and accounting
+for 342.845 ms.
+
+The next admission began at 1,907.876 ms. The first read started at
+2,129.011 ms. The [full page-to-read interval](ARCHITECTURE.md#time-to-scheduled-image-reads)
+was 1,442.503 ms. Counting the three image waits in this slot separately
+gave 3,262.814 ms. Their union was 1,784.689 ms.
+
+The [reader tests](../tools/test-page-backlog.py) covered a milestone
+inside a callback, a matching endpoint, zero-length and triple overlaps,
+invalid times, missing observations and both launch orders. An independent
+calculation checked all 288 reads from the original bytes, used
+inclusion-exclusion for each union and reproduced every pair difference
+and order summary. Existing page measures and all three `exceeded`
+verdicts were unchanged. This replay of short, owned workloads on one
+host used no driver. It cannot establish a scheduling cause or sustained
+latency.
+
 ## Diagnostic wake timing on 2026-12-17
 
 ### Following a waiting writer

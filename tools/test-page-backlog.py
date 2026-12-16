@@ -170,6 +170,94 @@ class Boundaries(unittest.TestCase):
                 M["account"](trial)
 
 
+def image_trial():
+    def action(task, start, end):
+        return dict(task=task, begin_us=str(start), end_us=str(end), after_drains="0")
+
+    def preparation(wave, start):
+        return dict(wave=str(wave), metadata=dict(queued_us=str(start + 1), taken_us=str(start + 4)),
+                    content=dict(queued_us=str(start + 7), ready_us=str(start + 9)))
+
+    pages = [dict(writer_return_us=str(tick)) for tick in (30, 42, 93, 130) for _ in range(128)]
+    pages.extend(dict(writer_return_us="150") for _ in range(512))
+    images = [dict(family="image_reads", first_read_start_us=str(t)) for t in (15, 60, 88, 121)]
+    calls = [action("bundle", 17, 19), action("writer_start", 20, 21),
+             action("admit", 32, 34), action("poll", 42, 44), action("image", 58, 63), action("bundle", 63, 68),
+             action("admit", 70, 72), action("image", 86, 90), action("bundle", 90, 98),
+             action("admit", 100, 102), action("image", 120, 124), action("bundle", 124, 127)]
+    wait = dict(reason="end", wake="timeout", entry_us="44", deadline_us="49", end_wake_us="51", return_us="55")
+    waves = [preparation(i, start) for i, start in enumerate((0, 32, 70, 100))]
+    return dict(jobs=pages + images, consumer_activities=calls, preparation_waves=waves,
+                idle_windows=[dict(wait_requests=[wait])], drain_batches=[])
+
+
+class ImageTiming(unittest.TestCase):
+    def test_page_before_inside_and_touching_previous_call(self):
+        trial = image_trial()
+        timing = M["image_timings"](trial)
+        first, second, third = timing["scheduled_reads"]
+        self.assertEqual([r["writer_page"] for r in timing["scheduled_reads"]], [128, 256, 384])
+        self.assertEqual(first["writer_offsets_us"], dict(page=10, prior_begin=-3, prior_return=-1,
+                                                         admit=12, first_read=40))
+        self.assertEqual(first["prior_call_us"], 2)
+        self.assertEqual(first["admission_intervals_us"]["prior_bundle_us"], 0)
+        self.assertEqual(list(second["admission_intervals_us"].values()), [26, 2, 1, 3, 3, 2, 9])
+        self.assertEqual((second["before_prior_call_us"], second["in_prior_call_us"]), (21, 5))
+        parts = second["prior_consumer_us"]
+        self.assertEqual({k: v for k, v in parts.items() if v}, dict(poll=2, end_before=5, end_late_wake=2,
+                         end_relock=4, image=5, bundle=5, unassigned=3))
+        self.assertEqual((third["prior_call_us"], third["before_prior_call_us"], third["in_prior_call_us"]), (8, 0, 5))
+        self.assertEqual(timing["image_occupancy_us"],
+                         dict(single_us=68, double_us=18, triple_us=0, union_us=86, repeated_us=18))
+        trial["jobs"][383]["writer_return_us"] = "98"
+        touching = M["image_timings"](trial)["scheduled_reads"][-1]
+        self.assertEqual((touching["in_prior_call_us"], sum(touching["prior_consumer_us"].values())), (0, 0))
+
+    def test_occupancy_and_milestones(self):
+        occupancy = M["image_occupancy"]
+        self.assertEqual(occupancy([(2, 4), (4, 8), (6, 6)]),
+                         dict(single_us=6, double_us=0, triple_us=0, union_us=6, repeated_us=0))
+        self.assertEqual(occupancy([(2, 9), (3, 7), (5, 11)]),
+                         dict(single_us=3, double_us=4, triple_us=2, union_us=9, repeated_us=8))
+        with self.assertRaises(ValueError):
+            occupancy([(5, 3)])
+        for change in ("overlap", "missing", "reversed", "wake", "wave"):
+            trial = image_trial()
+            if change == "overlap":
+                trial["consumer_activities"][3]["end_us"] = "45"
+            elif change == "missing":
+                trial["consumer_activities"].pop()
+            elif change == "reversed":
+                trial["preparation_waves"][2]["content"]["queued_us"] = "71"
+            elif change == "wake":
+                trial["idle_windows"][0]["wait_requests"][0]["end_wake_us"] = "56"
+            else:
+                trial["preparation_waves"][2]["wave"] = "1"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                M["image_timings"](trial)
+
+    def test_signed_differences_and_missing_leg(self):
+        def sample(pair, side, page):
+            trial = image_trial()
+            trial["jobs"][383]["writer_return_us"] = str(page)
+            return dict(pair=pair, side=side, outcome="observed", image_timing=M["image_timings"](trial))
+
+        slots = [sample(1, "baseline", 94), sample(1, "candidate", 91),
+                 sample(2, "candidate", 98), sample(2, "baseline", 93)]
+        registered = [dict(pair=1, first="baseline"), dict(pair=2, first="candidate")]
+        full = M["compare_images"](slots, registered)
+        self.assertEqual([r["candidate_minus_baseline"]["page_to_read_us"] for r in full["image_pairs"]], [3, -5])
+        self.assertEqual(full["by_first"]["candidate"]["image_deltas"]["page_after_start_us"]["total"], 5)
+        self.assertEqual(full["overall"]["image_deltas"]["read_after_start_us"]["total"], 0)
+        slots[0] = dict(pair=1, side="baseline", outcome="unreadable")
+        with self.assertRaises(ValueError):
+            M["compare_images"](slots, registered)
+        partial = M["compare_images"](slots, registered[1:])
+        self.assertEqual(partial["image_pairs"], full["image_pairs"][1:])
+        self.assertEqual(partial["by_first"]["baseline"], dict(pairs=0, image_deltas={}))
+        self.assertEqual(partial["planned_pairs"], 2)
+
+
 class Campaign(unittest.TestCase):
     def call(self, root, plan, snapshot, *args, code):
         proc = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--directory", str(root),
@@ -216,10 +304,20 @@ class Campaign(unittest.TestCase):
             for arm in result["page_backlog_arms"].values():
                 self.assertEqual(arm["all_pages"]["pages"], 2048)
                 self.assertEqual(arm["late_pages"]["pages"], 0)
+                self.assertEqual(arm["page_to_read_us"]["samples"], 6)
+                self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
+            self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
             self.assertEqual(result["idle_load_limits"], plan["idle_load_limits"])
             for item in result["page_backlog_slots"]:
                 self.assertEqual(item["exceeded"], [])
                 self.assertEqual(item["selected_page"]["writer_page"], 1024)
+                timing = item["image_timing"]
+                active = timing["image_occupancy_us"]
+                self.assertEqual(active["union_us"] + active["repeated_us"],
+                                 sum(row["page_to_read_us"] for row in timing["scheduled_reads"]))
+                for row in timing["scheduled_reads"]:
+                    self.assertEqual(row["admission_intervals_us"]["prior_bundle_us"],
+                                     sum(row["prior_consumer_us"].values()))
                 windows = item["end_wait_drains"]
                 self.assertEqual(item["writer_pressure_parts_us"]["end_before"], sum(w["before_us"] for w in windows))
                 self.assertEqual(item["writer_pressure_parts_us"]["end_late"],
@@ -258,6 +356,10 @@ class Campaign(unittest.TestCase):
             self.assertIsNone(base["writer_work_us"])
             self.assertIsNone(base["writer_pressure_parts_us"])
             self.assertIsNone(base["crossing_to_sample_us"])
+            self.assertIsNone(base["image_timing_totals"])
+            self.assertIsNone(base["page_to_read_us"]["p99"])
+            self.assertNotIn("image_timing", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["image_comparison"]["overall"], dict(pairs=0, image_deltas={}))
             self.assertNotIn("end_wait_drains", failed["page_backlog_slots"][0])
             self.assertNotIn("crossing_to_sample_us", failed["page_backlog_slots"][0])
             self.assertNotIn("exceeded", failed["page_backlog_slots"][0])

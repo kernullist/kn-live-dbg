@@ -8112,6 +8112,52 @@ signal was delivered, CPU time or scheduler preemption. The count
 above 1 ms is descriptive and does not change the six registered
 limits.
 
+### Time to scheduled image reads
+
+The [backlog reader](BENCHMARK_CORPUS.md#compare-scheduled-image-reads)
+uses the mixed trial's three page milestones. Each marks the return
+of the writer's page callback. The matching read is the start of the
+first read for that scheduled image. The initial image precedes
+writer startup and has no page milestone. It still supplies the
+preceding bundle call for the first scheduled image.
+
+`writer_offsets_us` measures each endpoint from entry to the
+writer-start call in the same recording. The initial bundle can
+have negative offsets. Subtract the page offset from the first-read
+offset to recover `page_to_read_us`. Compare the offsets separately
+to see whether the page moved earlier, the read moved later, or
+both. Clock origins are local to a run.
+
+The [seven admission intervals](COMMAND_REFERENCE.md#inspect-analysis-waits)
+cover one page-to-read interval. The first, `prior_bundle_us`, ends
+when the preceding bundle callback returns and is zero if the page
+returned later. Split it at the start of that callback.
+
+- `before_prior_call_us` runs from the page milestone to the start of
+  the preceding callback, if the milestone came first.
+- `in_prior_call_us` counts only the portion of that callback after
+  the page milestone. The full call lasts `prior_call_us`, including
+  any part before the page returned.
+
+`prior_consumer_us` partitions the same first interval by observed
+consumer activity. It can include more than one bundle callback.
+The `bundle` entry counts every intersecting call on that thread.
+The writer's later file work belongs to a separate timeline.
+`events` includes diagnostic accounting and any status record.
+Waits split at their deadlines. Stop-only waits also split at wake
+so that `end_relock` covers the return to shared state. Expired
+requests contribute zero. Gaps stay in `unassigned`. These measures
+cannot establish which thread was running.
+
+The three waits can overlap. The reader sweeps their start and end
+times together, counting coincident endpoints at the same instant.
+`image_occupancy_us` records how long exactly one, two or three
+images awaited their first read. The sum of these durations is
+`union_us`. Counting once per image adds `repeated_us`, the duration
+with two images plus twice the duration with three. Their sum
+recovers the total of the three waits. Compute the union within
+each run before adding across runs.
+
 ### Diagnostic events at shutdown
 
 In the [owned pressure fixture](BENCHMARK_CORPUS.md#register-mixed-load-limits)

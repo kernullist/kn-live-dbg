@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parent
 PAIRED = runpy.run_path(str(HERE / "paired_idle_load.py"))
 C = PAIRED["C"]
 LOAD = runpy.run_path(str(HERE / "analyze-publication-load.py"))
+STREAM = runpy.run_path(str(HERE / "analyze-analysis-load.py"))["stream"]
 check, u = C["check"], LOAD["unsigned"]
 PAGE = LOAD["PAGE"]
 IMAGE = LOAD["IMAGE"]
@@ -192,6 +193,154 @@ def crossing_summary(samples):
             for key, values in samples.items()}
 
 
+IMAGE_INTERVALS = ("prior_bundle_us", "wait_for_admission_us", "admit_to_metadata_us", "metadata_to_pickup_us",
+                   "pickup_to_request_us", "request_to_ready_us", "ready_to_first_read_us")
+PREVIOUS_WORK = ("poll", "admit", "live", "ti", "events", "image", "bundle", "notice_before", "notice_late",
+                 "due_before", "due_late", "end_before", "end_late_wake", "end_relock", "unassigned")
+
+
+def consumer_work(trial, actions):
+    """Merge disjoint consumer spans. Never attribute the writer's asynchronous jobs to this thread."""
+    spans = [(a, b, task) for task, a, b in actions]
+    for window in trial["idle_windows"]:
+        for call in window["wait_requests"]:
+            if call["wake"] == "expired":
+                continue
+            reason = call["reason"]
+            entry, due, end = (u(call[k]) for k in ("entry_us", "deadline_us", "return_us"))
+            check(reason in CONDITIONS and entry < due and entry <= end, "invalid condition interval")
+            spans.append((entry, min(end, due), reason + "_before"))
+            if reason == "end":
+                wake = u(call["end_wake_us"])
+                check(due <= wake <= end, "stop-only wake outside the wait")
+                spans.extend(((due, wake, "end_late_wake"), (wake, end, "end_relock")))
+            elif due < end:
+                spans.append((due, end, reason + "_late"))
+    occupied = sorted((a, b, k) for a, b, k in spans if a != b)
+    previous = 0
+    for a, b, _ in occupied:
+        check(previous <= a < b, "overlapping consumer work")
+        previous = b
+    return occupied
+
+
+def earlier_work(spans, begin, end):
+    parts = dict.fromkeys(PREVIOUS_WORK, 0)
+    for a, b, key in spans:
+        overlap = min(end, b) - max(begin, a)
+        if overlap > 0:
+            check(key in PREVIOUS_WORK and key != "unassigned", "unexpected work before admission")
+            parts[key] += overlap
+    parts["unassigned"] = C["uint"](end - begin - sum(parts.values()))
+    return parts
+
+
+def image_occupancy(windows):
+    # Endpoints at the same tick leave no intervening time. A page can
+    # trigger a later image before the preceding image's first read.
+    changes = {}
+    for begin, end in windows:
+        check(0 <= begin <= end, "reversed image wait")
+        changes[begin] = changes.get(begin, 0) + 1
+        changes[end] = changes.get(end, 0) - 1
+    active = previous = 0
+    elapsed = [0, 0, 0, 0]
+    for at, delta in sorted(changes.items()):
+        elapsed[active] += at - previous
+        active += delta
+        check(0 <= active <= 3, "invalid pending image count")
+        previous = at
+    total = sum(end - begin for begin, end in windows)
+    _, one, two, three = elapsed
+    check(active == 0 and one + 2 * two + 3 * three == total, "image time not conserved")
+    return dict(single_us=one, double_us=two, triple_us=three, union_us=one + two + three,
+                repeated_us=two + 2 * three)
+
+
+def image_timings(trial):
+    """The mixed trial pairs each 128th page through page 384 with one scheduled image."""
+    actions = list(STREAM(trial))
+    origins = [a for task, a, _ in actions if task == "writer_start"]
+    admissions = [a for task, a, _ in actions if task == "admit"]
+    bundles = [(a, b) for task, a, b in actions if task == "bundle"]
+    pages = [j for j in trial["jobs"] if j.get("family", PAGE) == PAGE]
+    images = [j for j in trial["jobs"] if j.get("family") == IMAGE]
+    check(len(origins) == 1 and len(admissions) == 3 and len(pages) == 1024 and
+          len(bundles) == len(images) == len(trial["preparation_waves"]) == 4, "incomplete image timeline")
+    origin = origins[0]
+    work = consumer_work(trial, actions)
+    rows, windows = [], []
+    for wave, admitted in enumerate(admissions, 1):
+        page = wave * 128
+        start = u(pages[page - 1]["writer_return_us"])
+        first = u(images[wave]["first_read_start_us"])
+        previous, returned = bundles[wave - 1]
+        prep = trial["preparation_waves"][wave]
+        meta, content = prep["metadata"], prep["content"]
+        # The initial bundle returns before writer startup. Its signed
+        # offsets are valid even though it cannot delay the first image.
+        points = [start, max(start, returned), admitted, u(meta["queued_us"]), u(meta["taken_us"]),
+                  u(content["queued_us"]), u(content["ready_us"]), first]
+        check(u(prep["wave"]) == wave and origin <= start and previous <= returned and
+              points == sorted(points) and first <= bundles[wave][0], "invalid image milestone order")
+        parts = dict(zip(IMAGE_INTERVALS, (b - a for a, b in zip(points, points[1:])), strict=True))
+        before = max(0, previous - start)
+        inside = max(0, returned - max(previous, start))
+        check(before + inside == parts["prior_bundle_us"] and sum(parts.values()) == first - start,
+              "invalid predecessor partition")
+        rows.append(dict(wave=wave, writer_page=page, page_to_read_us=first - start,
+                         writer_offsets_us=dict(page=start - origin, prior_begin=previous - origin,
+                                                prior_return=returned - origin, admit=admitted - origin,
+                                                first_read=first - origin),
+                         prior_call_us=returned - previous, before_prior_call_us=before, in_prior_call_us=inside,
+                         prior_consumer_us=earlier_work(work, start, points[1]), admission_intervals_us=parts))
+        windows.append((start, first))
+    return dict(scheduled_reads=rows, image_occupancy_us=image_occupancy(windows))
+
+
+def image_totals(timings):
+    if not timings:
+        return None
+    rows = [r for item in timings for r in item["scheduled_reads"]]
+    sums = {key: sum(r[key] for r in rows) for key in
+            ("page_to_read_us", "before_prior_call_us", "in_prior_call_us", "prior_call_us")}
+    for group in ("writer_offsets_us", "admission_intervals_us", "prior_consumer_us"):
+        sums[group] = {k: sum(r[group][k] for r in rows) for k in rows[0][group]}
+    sums["image_occupancy_us"] = {k: sum(item["image_occupancy_us"][k] for item in timings)
+                                  for k in timings[0]["image_occupancy_us"]}
+    return sums
+
+
+def compare_images(slots, registered):
+    # Use the paired reader's original slot order, directions and signed
+    # difference rules. Missing slots must never move another run into a pair.
+    members = []
+    for slot in slots:
+        row = {k: slot[k] for k in ("pair", "side", "outcome")}
+        if slot["outcome"] == "observed":
+            totals = image_totals([slot["image_timing"]])
+            offsets = totals["writer_offsets_us"]
+            row["pressure_totals"] = dict(page_after_start_us=offsets["page"],
+                                          read_after_start_us=offsets["first_read"],
+                                          admit_after_start_us=offsets["admit"],
+                                          page_to_read_us=totals["page_to_read_us"],
+                                          before_prior_call_us=totals["before_prior_call_us"],
+                                          in_prior_call_us=totals["in_prior_call_us"],
+                                          prior_call_us=totals["prior_call_us"],
+                                          **totals["admission_intervals_us"], **totals["image_occupancy_us"])
+        members.append(row)
+    result = PAIRED["compare"](members)
+    pairs = result["pressure_pairs"]
+    check([(p["pair"], p["first"]) for p in pairs] == [(p["pair"], p["first"]) for p in registered],
+          "image comparison changed the paired population")
+
+    def group(g):
+        return dict(pairs=g["pairs"], image_deltas=g["pressure_deltas"])
+
+    return dict(planned_pairs=result["planned_pairs"], image_pairs=pairs, overall=group(result["overall"]),
+                by_first={key: group(g) for key, g in result["by_first"].items()})
+
+
 def summarize(rows, limit):
     sums = {key: sum(row["page_queue_parts_us"][key] for row in rows) for key in QUEUE}
     pressure = {key: sum(row["queue_pressure_parts_us"][key] for row in rows) for key in (*OVERLAP, "outside")}
@@ -218,7 +367,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
     slots, arms = [], {}
     for side in PAIRED["SIDES"]:
         all_rows = []
-        service, overlaps = [], []
+        service, overlaps, timings = [], [], []
         samples = {"at_resume": [], "other": []}
         arm = report["pressure_arms"][side]
         for result in report["idle_load_results"]:
@@ -240,12 +389,16 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             crossings = crossing_samples(trial, waits)
             for key, values in crossings.items():
                 samples[key].extend(values)
+            timing = image_timings(trial)
+            timings.append(timing)
+            check(max(r["page_to_read_us"] for r in timing["scheduled_reads"]) ==
+                  result["pressure_totals"]["max_page_to_read_us"], "wrong image population")
             longest = max(rows, key=lambda r: r["read_to_close_us"])
             check(len(rows) == 1024 and longest["read_to_close_us"] == result["max_read_to_close_us"] and
                   work["pressure"] == result["pressure_totals"]["run_wait_us"], "wrong page or wait population")
             item.update(**groups(rows, limit), writer_work_us=work, longest_read_to_close=longest,
                         end_wait_drains=end_wait_drains(trial, waits, pressure),
-                        crossing_to_sample_us=crossing_summary(crossings),
+                        crossing_to_sample_us=crossing_summary(crossings), image_timing=timing,
                         exceeded=result["exceeded"], writer_pressure_parts_us=pressure)
             if page is not None:
                 item["selected_page"] = rows[page - 1]
@@ -256,6 +409,11 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         expected = arm["idle_load_metrics"]["read_to_close_us"]
         check(all(expected[k] == v for k, v in summary["all_pages"]["read_to_close_us"].items()),
               "read-to-close population differs from the registered series")
+        reads = [r["page_to_read_us"] for timing in timings for r in timing["scheduled_reads"]]
+        measured = C["summary"](reads, plan["idle_load_limits"]["page_to_read_us"])
+        check(all(arm["idle_load_metrics"]["page_to_read_us"][k] == v for k, v in measured.items()),
+              "image timings differ from registered reads")
+        summary.update(image_timing_totals=image_totals(timings), page_to_read_us=measured)
         total_work = {k: sum(work[k] for work in service) for k in (*PHASES, IMAGE, BUNDLE, "manifest")}
         total_pressure = {k: sum(parts[k] for parts in overlaps) for k in (*OVERLAP, "outside")}
         summary.update(writer_pressure_parts_us=total_pressure if overlaps else None,
@@ -263,11 +421,12 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                        planned=arm["planned"], observed=arm["observed"], unobserved_slots=arm["unobserved_slots"],
                        verdict=arm["verdict"], writer_work_us=total_work if service else None)
         arms[side] = summary
+    slots.sort(key=lambda s: s["slot"])
     return dict(schema="kn.page_backlog.v1", plan_sha256=plan_sha, snapshot_sha256=snapshot_sha,
                 reader_sha256=C["sha"](Path(__file__).read_bytes()), pressure_builds=plan["pressure_builds"],
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,
-                page_backlog_slots=sorted(slots, key=lambda s: s["slot"]))
+                page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]))
 
 
 def main():

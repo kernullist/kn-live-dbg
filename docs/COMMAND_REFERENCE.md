@@ -2324,6 +2324,11 @@ For recordings from version 5 onward, in each scheduled image inspect
   separate the delay before requesting content, the file preparation
   interval and the wait for the first image read.
 
+For a frozen paired series, [compare the page and first-read offsets](BENCHMARK_CORPUS.md#compare-scheduled-image-reads)
+to see which endpoint moved. The report separates the wait before the
+preceding bundle call from time in the call itself. It also counts the
+time shared by multiple pending images.
+
 When `handoff_no_budget` is true, the diagnostic drain took the
 metadata and spent its budget before requesting content. A matching
 `deferred_metadata_ticket` in a wait check identifies the

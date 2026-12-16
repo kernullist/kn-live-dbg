@@ -1206,12 +1206,12 @@ trial in each observed slot.
 $raw = python -I -B tools/analyze-page-backlog.py --directory $dir --plan-sha256 $plan --snapshot-sha256 $snapshot --page 384
 if ($LASTEXITCODE -notin 0, 2 -or !$raw) { throw 'Backlog replay failed' }
 $backlog = $raw | ConvertFrom-Json
-$backlog | Select-Object complete, verdict
-$backlog.page_backlog_arms.candidate.writer_work_us
-$backlog.page_backlog_arms.candidate.late_pages
-$backlog.page_backlog_arms.candidate.crossing_to_sample_us
-$backlog.page_backlog_slots | Select-Object slot, side, outcome, exceeded, selected_page
-$backlog.page_backlog_slots | Select-Object slot, end_wait_drains
+$backlog | Format-List complete, verdict
+$backlog.page_backlog_arms.candidate.writer_work_us | Format-List
+$backlog.page_backlog_arms.candidate.late_pages | Format-List
+$backlog.page_backlog_arms.candidate.crossing_to_sample_us | Format-List
+$backlog.page_backlog_slots | Format-List slot, side, outcome, exceeded, selected_page
+$backlog.page_backlog_slots | Format-List slot, end_wait_drains
 ```
 
 Each observed slot includes the first page with the longest read-to-close
@@ -1239,6 +1239,43 @@ The reader reports its own digest alongside the plan and snapshot pins.
 See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
+
+### Compare scheduled image reads
+
+Use the `$backlog` report above. The page selector only controls
+`selected_page`. The three image milestones always use pages
+128, 256 and 384.
+
+```powershell
+$backlog.page_backlog_arms.candidate.image_timing_totals | ConvertTo-Json -Depth 4
+$backlog.image_comparison.overall.image_deltas.page_to_read_us | Format-List
+$backlog.image_comparison.by_first.baseline.image_deltas.union_us | Format-List
+$slot = $backlog.page_backlog_slots | Where-Object { $_.outcome -eq 'observed' } | Select-Object -First 1
+if ($slot) {
+    $slot.image_timing.scheduled_reads | Format-List wave, writer_page, page_to_read_us, before_prior_call_us, in_prior_call_us
+    $slot.image_timing.image_occupancy_us | Format-List
+}
+```
+
+Start with the [two endpoint offsets](ARCHITECTURE.md#time-to-scheduled-image-reads)
+in each read's `writer_offsets_us`. Inspect `prior_consumer_us` if
+much of the delay precedes the previous bundle call. Check
+`image_occupancy_us` for overlapping waits.
+
+Each arm's `page_to_read_us` distribution includes individual reads
+from every observed slot, even if the other build failed.
+`image_timing_totals` sums the same population and is null without
+observations. An unobserved slot has no `image_timing`.
+
+`image_comparison` uses only intact registered pairs. It subtracts
+the baseline's **run totals** from the candidate's. This differs
+from comparing the maximum read delay per run in the paired report.
+`image_pairs` retains the pair number and which build ran first.
+`overall` and `by_first` summarize signed differences and the counts
+below, at and above zero. No pairs means an empty `image_deltas`.
+Use the [original limits](#compare-two-idle-load-builds) for the
+verdict. See the [three comparisons](VALIDATION.md#scheduled-image-reads-on-2026-12-17)
+for cases where total and union moved in opposite directions.
 
 ## Register and evaluate repeated acquisitions
 
