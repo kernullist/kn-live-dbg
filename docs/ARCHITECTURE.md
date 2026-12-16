@@ -8117,6 +8117,33 @@ toward `adjacent_waits`. Its duration is already in the total. Only
 intact pairs contribute signed differences. Exceedances still count
 for individually observed slots.
 
+### File preparation and page overruns
+
+For the [page backlog report](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns),
+the endpoint is a successful file close. Add the registered limit to
+the **start** of that page's read. A close exactly at the resulting
+deadline is on time. If the close comes later, `page_overrun` accounts
+for just the time beyond that deadline.
+
+1. `before_queue_us` ends at enqueue when the deadline has already passed.
+2. `waiting_us` intersects the remaining queue wait with earlier writer
+   work using the [same intervals](#time-ahead-of-a-queued-page) as the
+   full wait. The sum can be zero for a late page.
+3. `file_us` intersects the page's own dispatch through close with the
+   overrun. It splits preparation, write, the wait to flush, flush and
+   close. Reporting after this page closes cannot delay its own close.
+
+The three parts sum to `excess_us`. Earlier work can contribute to many
+pages at once. Summed excess measures the delay those pages experienced.
+It cannot tell how much time the writer would save by changing a call.
+
+The separate `page_file_us` covers the whole dispatch through close.
+Setup ends at write start. It includes path construction, the directory
+check, byte reservation, file creation and any scheduling gaps. The first
+page in each run may need to create a directory. Report it separately
+from the remaining 1,023 even if both take the same time. Retain zero
+durations in both groups.
+
 ### Time ahead of a queued page
 
 The [backlog reader](BENCHMARK_CORPUS.md#explain-a-page-backlog)
@@ -9403,6 +9430,16 @@ Repeated content can occur at several offsets. File success requires an exact
 write, a successful flush and a successful close. A failure at any of those
 steps leaves the published path empty and releases the byte reservation.
 Cleanup of an incomplete file is best effort.
+
+On current main, the writer checks the capture directory on each
+page. An existing ordinary directory needs no recursive setup. A
+missing directory, a failed attribute query, a reparse point at the
+leaf or a blocking file takes the original directory creation path.
+The writer still reserves bytes under the capture lock and uses
+`CREATE_NEW`. The check cannot guarantee that the directory remains
+in place. A failed create releases the reservation and leaves any
+existing file alone. A later page checks the path again. See the
+[owned recovery tests](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
 
 The receipt uses one local monotonic clock in integer microseconds. Read
 endpoints bracket the call supplying the accepted bytes. A fallback records

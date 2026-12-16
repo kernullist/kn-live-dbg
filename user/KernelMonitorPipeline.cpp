@@ -2015,8 +2015,16 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
             directory = std::filesystem::path(executable).parent_path().wstring();
         }
         directory += L"\\captures";
-        std::error_code ignored;
-        std::filesystem::create_directories(directory, ignored);
+        // Check the leaf on each dispatch. Rebuilding every path component
+        // is unnecessary once the directory exists. Keep the original setup
+        // path for missing, inaccessible or redirected directories.
+        const DWORD attributes = GetFileAttributesW(directory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        {
+            std::error_code ignored;
+            std::filesystem::create_directories(directory, ignored);
+        }
         const std::wstring path = directory + L"\\capture-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
             std::to_wstring(StartTickMs.load()) + L"-" + std::to_wstring(page.Id) + L"-" + std::to_wstring(page.Offset) + L".bin";
         bool allowed = false;

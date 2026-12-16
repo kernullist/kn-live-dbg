@@ -70,7 +70,42 @@ def page_spans(page):
     yield "report", tail, ticks[-1]
 
 
-def account(trial):
+def file_intervals(job, start):
+    """Clip the five phases of this page at start, stopping at file close."""
+    ticks = [max(start, u(job[key])) for key in CLOCKS[:-1]]
+    return {name: b - a for name, a, b in zip(PHASES[:5], ticks[:-1], ticks[1:], strict=True)}
+
+
+def queue_intervals(windows, service):
+    # Each interval can contribute once per page waiting behind it.
+    exposure = {k: LOAD["covered"](windows, spans) for k, spans in service.items() if k != "between_jobs"}
+    for i, (start, end) in enumerate(windows):
+        parts = {k: totals[i] for k, totals in exposure.items()}
+        parts["between_jobs"] = C["uint"](end - start - sum(parts.values()))
+        yield parts
+
+
+def page_costs(rows):
+    """Count file work once. Only the overrun breakdown charges time per affected page."""
+    if not rows:
+        return None
+    first = [r["page_file_us"]["prepare"] for r in rows if r["writer_page"] == 1]
+    later = [r["page_file_us"]["prepare"] for r in rows if r["writer_page"] != 1]
+    flush = [r["page_file_us"]["flush"] for r in rows]
+    late = [r["page_overrun"] for r in rows if r["page_overrun"]]
+    waiting = {k: sum(row["waiting_us"][k] for row in late) for k in QUEUE}
+    own = {k: sum(row["file_us"][k] for row in late) for k in PHASES[:5]}
+    before = sum(row["before_queue_us"] for row in late)
+    excess = sum(row["excess_us"] for row in late)
+    check(before + sum(waiting.values()) + sum(own.values()) == excess, "unaccounted time beyond page deadline")
+    totals = dict(first_setup_us=sum(first), later_setup_us=sum(later), flush_us=sum(flush),
+                  late_page_count=len(late), excess_us=excess, before_queue_us=before,
+                  waiting_us=sum(waiting.values()), own_file_us=sum(own.values()))
+    return dict(page_cost_totals=totals, first_setup_us=C["summary"](first), later_setup_us=C["summary"](later),
+                page_flush_us=C["summary"](flush), overrun_waiting_us=waiting, overrun_file_us=own)
+
+
+def account(trial, limit):
     pages, images, bundles = [], [], []
     service = {k: [] for k in QUEUE}
     for job in trial["jobs"]:
@@ -92,20 +127,31 @@ def account(trial):
     waits = LOAD["intervals"](pages, "queued_us", "dispatched_us")
     first = u(trial["jobs"][0]["dispatched_us"])
     service["before_first_dispatch"] = [(0, first)]
-    exposure = {k: LOAD["covered"](waits, spans) for k, spans in service.items() if k != "between_jobs"}
+    # Only a strict overrun counts. Do not confuse the registered clock
+    # (read start) with the per-file receipt's read end.
+    deadlines = [u(job["read_start_us"]) + limit for job in pages]
+    late_waits = [(min(b, max(a, deadline)), b) for (a, b), deadline in zip(waits, deadlines, strict=True)]
     # Condition time is a subset of earlier pressure, never an additional charge.
     spans = pressure_spans(service["pressure"], trial["idle_windows"])
     clipped = {k: LOAD["covered"](waits, v) for k, v in spans.items()}
     rows = []
-    for i, (job, (queued, dispatch)) in enumerate(zip(pages, waits, strict=True)):
+    observations = zip(pages, waits, deadlines, queue_intervals(waits, service),
+                       queue_intervals(late_waits, service), strict=True)
+    for i, (job, (queued, dispatch), deadline, parts, past) in enumerate(observations):
         start, end = u(job["read_start_us"]), u(job["close_end_us"])
         check(start <= queued <= dispatch <= end, "invalid page endpoints")
-        parts = {k: totals[i] for k, totals in exposure.items()}
-        parts["between_jobs"] = C["uint"](dispatch - queued - sum(parts.values()))
+        overrun = None
+        if end > deadline:
+            before = max(0, queued - deadline)
+            own = file_intervals(job, deadline)
+            check(before + sum(past.values()) + sum(own.values()) == end - deadline and
+                  all(past[k] <= parts[k] for k in QUEUE), "page overrun must partition the recorded suffix")
+            overrun = dict(excess_us=end - deadline, before_queue_us=before, waiting_us=past, file_us=own)
         rows.append(dict(writer_page=i + 1, read_to_close_us=end - start, read_to_queue_us=queued - start,
                          page_queue_us=dispatch - queued, page_queue_parts_us=parts,
                          queue_pressure_parts_us=pressure_parts(parts["pressure"], {k: v[i] for k, v in clipped.items()}),
-                         own_dispatch_to_close_us=end - dispatch))
+                         own_dispatch_to_close_us=end - dispatch, page_file_us=file_intervals(job, dispatch),
+                         page_overrun=overrun))
     sums = {key: sum(row["page_queue_parts_us"][key] for row in rows) for key in QUEUE}
     jobs = whole["wait_during_service_us"]
     check(sum(sums[k] for k in PHASES) == jobs[PAGE] and
@@ -670,7 +716,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             check(C["sha"](raw) == roster[slot - 1]["receipt_sha256"], "recording changed during replay")
             data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=LOAD["unique_object"])
             trial = data["runs"][1]
-            rows, work, pressure = account(trial)
+            rows, work, pressure = account(trial, limit)
             reports = (j["reporting"] for j in trial["jobs"] if j.get("family", PAGE) == PAGE)
             waits = [(i, u(r["first_wait_us"]), r["consumer_wait"]) for i, r in enumerate(reports, 1)
                      if r["consumer_wait"] is not None]
@@ -695,7 +741,13 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
             longest = max(rows, key=lambda r: r["read_to_close_us"])
             check(len(rows) == 1024 and longest["read_to_close_us"] == result["max_read_to_close_us"] and
                   work["pressure"] == result["pressure_totals"]["run_wait_us"], "wrong page or wait population")
-            item.update(**groups(rows, limit), writer_work_us=work, longest_read_to_close=longest,
+            cost = page_costs(rows)
+            totals = cost["page_cost_totals"]
+            check(totals["first_setup_us"] + totals["later_setup_us"] == work["prepare"] and
+                  totals["flush_us"] == work["flush"] and
+                  bool(totals["late_page_count"]) == ("read_to_close_us" in result["exceeded"]),
+                  "file phases or overrun population differ from registered results")
+            item.update(**groups(rows, limit), page_cost=cost, writer_work_us=work, longest_read_to_close=longest,
                         idle_diagnostic_drains=idle_diagnostic_drains(trial, spans),
                         end_wait_drains=end_wait_drains(trial, waits, pressure),
                         crossing_to_sample_us=crossing_summary(crossings), image_timing=timing,
@@ -713,7 +765,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
         measured = C["summary"](reads, plan["idle_load_limits"]["page_to_read_us"])
         check(all(arm["idle_load_metrics"]["page_to_read_us"][k] == v for k, v in measured.items()),
               "image timings differ from registered reads")
-        summary.update(image_timing_totals=image_totals(timings), page_to_read_us=measured)
+        summary.update(image_timing_totals=image_totals(timings), page_to_read_us=measured, page_cost=page_costs(all_rows))
         total_work = {k: sum(work[k] for work in service) for k in (*PHASES, IMAGE, BUNDLE, "manifest")}
         total_pressure = {k: sum(parts[k] for parts in overlaps) for k in (*OVERLAP, "outside")}
         summary.update(writer_pressure_parts_us=total_pressure if overlaps else None,
@@ -727,6 +779,7 @@ def analyze(root, plan_sha, snapshot_sha, page=None):
                 idle_load_limits=plan["idle_load_limits"], complete=report["complete"], verdict=report["verdict"],
                 page_backlog_arms=arms,
                 page_backlog_slots=slots, image_comparison=compare_images(slots, report["pressure_pairs"]),
+                page_cost_comparison=compare_progress(slots, report["pressure_pairs"], "page_cost", "page_cost"),
                 capture_comparison=compare_progress(slots, report["pressure_pairs"], "capture", "capture_timing"),
                 writer_progress_comparison=compare_progress(slots, report["pressure_pairs"], "writer_progress",
                                                             "writer_progress"))

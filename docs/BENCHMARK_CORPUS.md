@@ -1240,6 +1240,37 @@ See [time ahead of a queued page](ARCHITECTURE.md#time-ahead-of-a-queued-page)
 for interval definitions and [the drain comparison](VALIDATION.md#diagnostic-wake-timing-on-2026-12-17)
 for results on owned inputs.
 
+### Compare page setup and overruns
+
+Run the [backlog example](#explain-a-page-backlog) first. With
+`--page 384`, the last command here selects runs where that particular
+page exceeded the registered read-to-close limit.
+
+```powershell
+$backlog.page_backlog_arms.candidate.page_cost | Format-List
+$backlog.page_cost_comparison.overall.page_cost_deltas.later_setup_us
+$backlog.page_cost_comparison.by_first.baseline.page_cost_deltas.flush_us
+$backlog.page_cost_comparison.by_first.candidate.page_cost_deltas.flush_us
+$backlog.page_backlog_slots |
+    Where-Object { $_.outcome -eq 'observed' -and $_.selected_page.page_overrun } |
+    Select-Object slot, side, selected_page
+```
+
+`page_cost` summarizes the first page of every observed run separately
+from subsequent pages. Compare `first_setup_us` and `later_setup_us`
+with `page_flush_us`. Setup spans dispatch to the start of the write.
+Flush measurements cover all pages. Check `page_cost_comparison` in
+both run orders. Its differences use only intact pairs and the same
+candidate-minus-baseline convention as the main report.
+
+`late_pages` retains the full history of late pages. For only the part
+past the limit, inspect `page_cost.page_cost_totals`,
+`overrun_waiting_us` and `overrun_file_us`. For a selected page,
+`page_overrun` is null if it closed on time. A missing slot has no
+`page_cost` and a build with no observed runs has a null summary.
+See the [interval definitions](ARCHITECTURE.md#file-preparation-and-page-overruns)
+and [paired results](VALIDATION.md#page-setup-and-overruns-on-2026-12-17).
+
 ### Compare capture progress
 
 In the [page backlog report](#explain-a-page-backlog), use the

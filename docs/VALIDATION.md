@@ -14025,6 +14025,119 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page setup and overruns on 2026-12-17
+
+Across 16 pairs, the new writer spent less time preparing pages
+2 through 1,024 in **every pair**. The median for those pages fell
+from 598 to 177 µs. Both builds stayed within the two-second
+read-to-close limit on every page in this series. **Both exceeded
+the registered limits** for cumulative writer waits and shutdown
+removals. The new build crossed at least one limit in eight runs,
+up from six.
+
+### What delayed the earlier pages
+
+In slot 14 of the [previous series](#notice-publication-and-return-on-2026-12-17),
+685 pages exceeded two seconds. We replayed the same receipts with the
+[page backlog reader](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns)
+and counted only time past each page's deadline. Of the 590,737.533 ms
+summed across those pages, 587,128.820 ms fell in the queue and
+3,608.713 ms in the pages' own file operations. No page passed the
+deadline before enqueue. Earlier flushes accounted for 240,301.427 ms
+of the queue total, manifest work for 125,433.496 ms, file preparation
+for 96,458.962 ms and image work for 88,700.786 ms. A single call can
+delay many pages at once. These sums cannot predict elapsed time saved.
+
+Page 384 took 4,152.509 ms. Its 2,152.509 ms overrun included
+803.639 ms of earlier flushes, 536.984 ms of manifest work,
+464.755 ms of image work and 235.100 ms of earlier preparation.
+The page's own dispatch through close took 2.153 ms. There were
+no writer throttle waits in this run.
+
+### Directory check and paired measurements
+
+The [writer](ARCHITECTURE.md#page-read-and-publication-timing) now
+queries the destination on each page and skips recursive creation
+when the final component already exists as an ordinary directory.
+We compared this change with `706bcbc` on one
+Windows host using x64 Release builds. We registered both binaries,
+the readers, the [six limits](BENCHMARK_CORPUS.md#compare-two-idle-load-builds)
+and 16 alternating pairs before starting. All 32 runs returned
+complete recordings. The workload used owned files and synthetic
+events with no driver loaded. Each run had 1,024 pages and 2,069
+diagnostic removals.
+
+| Mixed workload | Baseline | Directory check |
+| --- | ---: | ---: |
+| First page setup, median of 16 (µs) | 790 | 789 |
+| Setup on later pages, P50 / P95 / P99 (µs) | 598 / 1,015 / 2,359 | 177 / 335 / 815 |
+| Longest setup on a later page (ms) | 17.820 | 77.443 |
+| Total setup on 16,368 later pages (ms) | 11,215.202 | 3,750.267 |
+| Flush on all pages, P50 / P99 (µs) | 485 / 6,133 | 475 / 6,150 |
+| Longest regular poll gap (ms) | 744.858 | 622.455 |
+| Longest interval from page to image read (ms) | 1,134.716 | 1,467.108 |
+| Longest interval from read start to close (ms) | 1,797.327 | 1,672.458 |
+| Individual writer waits over 250 ms | 0 of 45 | 0 of 53 |
+| Runs over 250 ms of cumulative writer waits | 3 | 4 |
+| Runs over 256 shutdown removals | 4 | 5 |
+| Total writer wait (ms) | 2,293.559 | 2,439.342 |
+
+[Setup](ARCHITECTURE.md#file-preparation-and-page-overruns) spans
+dispatch through the start of the write. It includes file creation,
+byte reservation and time off CPU. For pages after the first, summed
+setup fell by 3,671.493 ms with the baseline first and by 3,793.442 ms
+in reverse order. The first page still needs the full creation path
+when the directory is missing. First-page setup was longer in nine
+pairs. Flush time rose by 435.472 ms with the baseline first and fell
+by 729.548 ms in reverse order. Neither build reproduced the previous
+series' page overruns.
+
+### Remaining waits and shutdown work
+
+The interval from writer start to last page close fell in 13 pairs
+and the run's read-to-close P99 fell in ten, five in each order.
+Cumulative writer wait rose in ten pairs, six with the baseline
+first and four with the new build first. Shutdown removals rose in
+nine. The recordings show a shorter preparation phase alongside
+more limit misses. They do not establish the cause of the misses
+or an overall speedup.
+
+- Candidate slots 7, 14, 19 and 30 exceeded the cumulative writer
+  limit. In slot 19 the six waits totaled 346.165 ms, with 340.041 ms
+  before the respective first removals. Of that time, 173.433 ms
+  overlapped [stop-only waits](ARCHITECTURE.md#stop-only-waits)
+  before their deadlines.
+- Slots 15, 23, 26, 27 and 30 exceeded the shutdown limit. Slot 15
+  had 340 shutdown removals without a writer wait. Slot 30 crossed
+  both limits with 341 removals and 285.684 ms of writer waits.
+- Across the new build, writer waits before the first removal
+  overlapped stop-only waits for 1,025.252 ms before the deadline,
+  467.229 ms after the deadline through wake and 9 µs during relock.
+  These intervals cannot identify when the operating system scheduled
+  the consumer.
+
+### Checks and limits
+
+The [publication scheduler](COMMAND_REFERENCE.md#measure-page-backlog)
+passed 345 checks, including ten new checks on a single writer.
+We reopened the files after a name collision, moved the directory,
+blocked its replacement with a file and retried the same page after
+removing the blocker. The recorded outcome, bytes on disk, failure
+count and reserved bytes agreed. The test covers changes between
+calls. It cannot establish path stability during an individual create.
+
+We independently reconstructed the timing partitions for 32,768
+pages in each series and compared both run orders. The new series
+also matched the six registered metrics and 20,480 gaps before
+reads. The previous receipts retained their earlier verdict and
+timings. All 23 backlog tests passed on each series. Controls
+included equal timestamps, a deadline within each phase, missing
+runs and a private copy with a changed limit. The documented
+PowerShell example reproduced the older page 384 overrun. A second
+evaluation of the new series reproduced the report and exit code 2.
+Long-running tests, other systems, live capture and independent
+workloads remain open.
+
 ## Notice publication and return on 2026-12-17
 
 In the new build, notice and due waits overlapped page writer

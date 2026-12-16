@@ -2288,6 +2288,56 @@ bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics)
                 "durable-page-bytes-survive-original-memory-removal");
         }
 
+        // Keep the same writer and destination through collisions, a
+        // missing directory and a non-directory blocking its replacement.
+        {
+            const auto probeOwner = std::make_unique<KernelMonitor>();
+            auto& probe = *probeOwner;
+            const auto location = root / L"page-directory" / L"nested";
+            const auto folder = location / L"captures";
+            probe.Options.LogDirectory = location.wstring();
+            const auto publish = [&](uint64_t id, uint8_t value, bool expected)
+            {
+                KernelMonitor::CapturedPage page;
+                page.Context = context;
+                page.Id = id;
+                page.RequestedBytes = 1;
+                page.Bytes.push_back(value);
+                const auto result = probe.PersistCapturedPage(page);
+                std::shared_ptr<KmonEvent> event;
+                if (!check(result.Complete == expected && result.FilePublished == expected &&
+                    page.Io.Outcome == (expected ? KmonPageWriteOutcome::Published : KmonPageWriteOutcome::Create) &&
+                    page.Io.WriteOk == expected && page.Io.FlushOk == expected && page.Io.CloseOk == expected &&
+                    probe.PipelineEvents.Pop(&event) && event && event->Kind == L"coverage.capture" &&
+                    event->Evidence.at(L"persistence") == (expected ? L"complete" : L"failed") &&
+                    event->Evidence.at(L"capture_path").empty() == !expected,
+                    "page-create-result-and-consumer-agree")) { throw std::runtime_error("create control"); }
+                return std::filesystem::path(event->Evidence.at(L"capture_path"));
+            };
+            const auto original = publish(1, 0x21, true);
+            const auto next = publish(2, 0x22, true);
+            publish(1, 0x7f, false);
+            const auto matches = [](const std::filesystem::path& path, int value)
+            {
+                std::ifstream input(path, std::ios::binary);
+                return input.is_open() && input.get() == value && input.peek() == std::char_traits<char>::eof() && !input.bad();
+            };
+            check(original.parent_path() == folder && next.parent_path() == folder &&
+                matches(original, 0x21) && matches(next, 0x22) && probe.CapturedBytes == 2 &&
+                probe.CapturedFiles.size() == 2 && probe.CaptureFailed.load() == 1, "collision-preserves-first-page");
+            std::filesystem::rename(folder, location / L"earlier");
+            const auto recreated = publish(3, 0x23, true);
+            check(recreated.parent_path() == folder && matches(recreated, 0x23), "recreate-removed-page-directory");
+            std::filesystem::rename(folder, location / L"moved");
+            if (!Write(folder, {0x55})) { throw std::runtime_error("page blocker"); }
+            publish(4, 0x24, false);
+            check(matches(folder, 0x55) && probe.CapturedBytes == 3 && probe.CaptureFailed.load() == 2,
+                "directory-blocker-unchanged-and-reservation-released");
+            if (!std::filesystem::remove(folder)) { throw std::runtime_error("remove owned blocker"); }
+            check(matches(publish(4, 0x24, true), 0x24) && probe.CapturedBytes == 4 && probe.CapturedFiles.size() == 4 &&
+                probe.CaptureFailed.load() == 2 && !probe.PipelineEvents.Size(), "retry-after-page-directory-recovery");
+        }
+
         // Each offset has its own content. Check the actual files against
         // those bytes after giving up the original virtual memory.
         const auto pages = [&](const wchar_t* name, bool concurrent, bool drain, bool block, bool budget)

@@ -1758,6 +1758,14 @@ python tools/test-publication-load.py --input $load
 if ($LASTEXITCODE -ne 0) { throw "load controls failed" }
 ```
 
+On current main the [publication scheduler test](ARCHITECTURE.md#page-read-and-publication-timing)
+also checks a name collision, a moved directory and a blocked path
+followed by a successful retry. For the time from dispatch to write
+and the part of each late page beyond its deadline, use the
+[paired backlog reader](BENCHMARK_CORPUS.md#compare-page-setup-and-overruns).
+Its limit starts at read entry, while the individual page receipt's
+`read_end_to_close_us` starts at read completion.
+
 The two live trials start the writer after observing producer throttling.
 Each reads 1,024 pages of the test process. The mixed trial adds an
 image and a retained bundle before startup and after observing at least

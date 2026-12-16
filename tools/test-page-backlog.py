@@ -35,7 +35,7 @@ def example():
 
 class Boundaries(unittest.TestCase):
     def test_service_and_exposure_are_distinct(self):
-        rows, work, pressure = M["account"](example())
+        rows, work, pressure = M["account"](example(), 55)
         self.assertEqual(pressure["outside"], 5)
         self.assertEqual([r["page_queue_us"] for r in rows], [7, 44, 56])
         self.assertEqual([r["read_to_close_us"] for r in rows], [18, 55, 71])
@@ -55,11 +55,66 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(M["groups"](rows, 56)["late_pages"]["queue_over_limit"], 0)
         self.assertIsNone(M["groups"](rows, 71)["late_pages"]["page_queue_us"]["p99"])
 
+    def test_every_read_to_close_boundary(self):
+        trial = example()
+        pages = [j for j in trial["jobs"] if "read_start_us" in j]
+        # One tick at a time, independently of covered() or phase clipping.
+        phases = ("prepare", "write", "to_flush", "flush", "close")
+        occupied = ["between_jobs"] * 100
+        occupied[:10] = ["before_first_dispatch"] * 10
+        for start in (10, 50, 72):
+            for i, name in enumerate(("prepare", "prepare", "write", "write", "to_flush",
+                                      "flush", "flush", "flush", "close", *(["report"] * 11))):
+                occupied[start + i] = name
+        occupied[22:27] = ["pressure"] * 5
+        occupied[31:34] = ["image_reads"] * 3
+        occupied[35:38] = ["evidence_bundle"] * 3
+        occupied[38:44] = ["manifest"] * 6
+
+        for limit in range(1, 73):
+            rows, work, _ = M["account"](trial, limit)
+            totals = M["page_costs"](rows)["page_cost_totals"]
+            self.assertEqual(totals["excess_us"], sum(max(0, v - limit) for v in (18, 55, 71)))
+            self.assertEqual(totals["first_setup_us"] + totals["later_setup_us"], work["prepare"])
+            self.assertEqual(totals["flush_us"], work["flush"])
+            for page, row in zip(pages, rows, strict=True):
+                read, queued, dispatch, close = (int(page[k]) for k in
+                    ("read_start_us", "queued_us", "dispatched_us", "close_end_us"))
+                self.assertEqual(row["page_file_us"], {k: occupied[dispatch:close].count(k) for k in phases})
+                due = read + limit
+                if due >= close:
+                    self.assertIsNone(row["page_overrun"])
+                    continue
+                waiting = occupied[max(queued, due):dispatch]
+                own = occupied[max(dispatch, due):close]
+                self.assertEqual(row["page_overrun"], dict(
+                    before_queue_us=max(0, queued - due), excess_us=close - due,
+                    waiting_us={k: waiting.count(k) for k in M["QUEUE"]}, file_us={k: own.count(k) for k in phases}))
+
+    def test_first_page_per_run_and_tied_clocks(self):
+        a, _, _ = M["account"](example(), 55)
+        trial = example()
+        trial["jobs"][0]["write_start_us"] = "10"
+        trial["jobs"][-1]["flush_end_us"] = trial["jobs"][-1]["flush_start_us"]
+        b, _, _ = M["account"](trial, 55)
+        summary = M["page_costs"](a + b)
+        self.assertEqual(summary["first_setup_us"], C["summary"]([2, 0]))
+        self.assertEqual(summary["later_setup_us"], C["summary"]([2] * 4))
+        self.assertEqual(summary["page_flush_us"], C["summary"]([3] * 5 + [0]))
+        self.assertEqual(summary["overrun_waiting_us"]["report"], 10)
+        self.assertEqual(summary["overrun_waiting_us"]["between_jobs"], 4)
+        self.assertEqual(summary["overrun_file_us"]["close"], 5)
+        self.assertEqual(summary["page_cost_totals"]["excess_us"], 32)
+        self.assertEqual(summary["page_cost_totals"]["late_page_count"], 2)
+        self.assertIsNone(M["page_costs"]([]))
+        ok, _, _ = M["account"](example(), 71)
+        self.assertEqual(M["page_costs"](ok)["page_cost_totals"]["late_page_count"], 0)
+
     def test_clipped_and_touching_waits(self):
         for queued, expected in ((22, 5), (24, 3), (27, 0), (72, 0)):
             trial = example()
             trial["jobs"][-1]["queued_us"] = str(queued)
-            rows, _, _ = M["account"](trial)
+            rows, _, _ = M["account"](trial, 10)
             row = rows[-1]
             self.assertEqual(row["page_queue_parts_us"]["pressure"], expected)
             self.assertEqual(sum(row["page_queue_parts_us"].values()), 72 - queued)
@@ -72,7 +127,7 @@ class Boundaries(unittest.TestCase):
                  dict(entry_us="23", deadline_us="23", return_us="24", reason="due", wake="expired"),
                  dict(entry_us="24", deadline_us="26", return_us="29", reason="end", wake="timeout")]
         trial["idle_windows"] = [dict(wait_requests=calls)]
-        rows, work, pressure = M["account"](trial)
+        rows, work, pressure = M["account"](trial, 10)
         self.assertEqual(pressure, dict(notice_before=0, notice_late=1, due_before=0, due_late=0,
                                         end_before=2, end_late=1, outside=1))
         self.assertEqual(sum(pressure.values()), work["pressure"])
@@ -82,7 +137,7 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(counts["queue_pressure_parts_us"]["end_before"], 4)
         calls[2]["entry_us"] = "22"
         with self.assertRaises(ValueError):
-            M["account"](trial)
+            M["account"](trial, 10)
 
     def test_extra_drain_population_and_queue_balance(self):
         def removal(depth, time):
@@ -240,7 +295,7 @@ class Boundaries(unittest.TestCase):
             else:
                 trial["jobs"][1]["family"] = "unregistered"
             with self.subTest(broken=broken), self.assertRaises(ValueError):
-                M["account"](trial)
+                M["account"](trial, 10)
 
 
 class WriterProgress(unittest.TestCase):
@@ -605,6 +660,11 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(arm["page_to_read_us"]["samples"], 6)
                 self.assertEqual(arm["image_timing_totals"]["page_to_read_us"], arm["page_to_read_us"]["total"])
             self.assertEqual(result["image_comparison"]["overall"]["pairs"], 2)
+            costs = result["page_cost_comparison"]
+            self.assertEqual([pair["first"] for pair in costs["page_cost_pairs"]], ["baseline", "candidate"])
+            for pair, a, b in zip(costs["page_cost_pairs"], (0, 3), (1, 2), strict=True):
+                sums = [result["page_backlog_slots"][i]["page_cost"]["page_cost_totals"] for i in (a, b)]
+                self.assertEqual(pair["candidate_minus_baseline"], {k: sums[1][k] - v for k, v in sums[0].items()})
             compared = result["capture_comparison"]
             self.assertEqual([pair["first"] for pair in compared["capture_pairs"]], ["baseline", "candidate"])
             for pair, a, b in zip(compared["capture_pairs"], (0, 3), (1, 2), strict=True):
@@ -640,6 +700,13 @@ class Campaign(unittest.TestCase):
                                          dict(worker_dispatch=ledger, longest_wave=waits.index(max(waits))))
                 capture = item["capture_timing"]
                 pages = [j for j in trial["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]]
+                cost = item["page_cost"]
+                setup = [int(p["write_start_us"]) - int(p["dispatched_us"]) for p in pages]
+                self.assertEqual(cost["first_setup_us"], C["summary"](setup[:1]))
+                self.assertEqual(cost["later_setup_us"], C["summary"](setup[1:]))
+                self.assertEqual(cost["page_flush_us"]["total"], item["writer_work_us"]["flush"])
+                self.assertEqual(cost["page_cost_totals"]["excess_us"], 0)
+                self.assertIsNone(item["selected_page"]["page_overrun"])
                 self.assertEqual(capture["selected_capture"]["prior_writer_page"], 640)
                 self.assertEqual(capture["after_dispatch_distribution"]["samples"], 640)
                 self.assertEqual(capture["capture_totals"]["after_dispatch_us"], sum(
@@ -692,6 +759,31 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(set(item["crossing_to_sample_us"]), {"at_resume", "other"})
                 for row in (item["longest_read_to_close"], item["selected_page"]):
                     self.assertEqual(row["page_queue_us"], sum(row["page_queue_parts_us"].values()))
+            # On a separate copy, pin the limit to the shortest page.
+            # Cover strict equality and an actual overrun through the CLI.
+            with tempfile.TemporaryDirectory(prefix="kn-backlog-") as limited:
+                copy = Path(limited)
+                durations = []
+                for i in range(1, 5):
+                    raw = C["raw_path"](root, i).read_bytes()
+                    C["raw_path"](copy, i).write_bytes(raw)
+                    durations.append([int(j["close_end_us"]) - int(j["read_start_us"])
+                                      for j in json.loads(raw)["runs"][1]["jobs"] if j.get("family", M["PAGE"]) == M["PAGE"]])
+                bound = min(map(min, durations))
+                tight = dict(plan, idle_load_limits=dict(plan["idle_load_limits"], read_to_close_us=bound))
+                limited_pin = C["publish"](copy / C["PLAN"], tight)
+                for i, attempt in enumerate(attempts[:4], 1):
+                    C["publish"](C["outcome_path"](copy, i), dict(attempt, plan_sha256=limited_pin))
+                snap = C["snapshot"](copy, tight, limited_pin)
+                over = self.call(copy, limited_pin, snap, "--page", "384", code=2)
+                self.assertEqual(over["verdict"], "exceeded")
+                for item, elapsed in zip(over["page_backlog_slots"], durations, strict=True):
+                    total = item["page_cost"]["page_cost_totals"]
+                    self.assertEqual(total["late_page_count"], sum(v > bound for v in elapsed))
+                    self.assertEqual(total["excess_us"], sum(max(0, v - bound) for v in elapsed))
+                    selected = item["selected_page"]["page_overrun"]
+                    self.assertEqual(selected["excess_us"] if selected else 0, elapsed[383] - bound)
+
             # Private copies get fresh pins. The registered reader only
             # validates the original fields, so the new reader must reject
             # each conflicting extension before emitting any comparison.
@@ -759,6 +851,9 @@ class Campaign(unittest.TestCase):
             self.assertEqual(base["unobserved_slots"], [1, 4])
             self.assertEqual(base["all_pages"]["pages"], 0)
             self.assertIsNone(base["all_pages"]["page_queue_us"]["maximum"])
+            self.assertIsNone(base["page_cost"])
+            self.assertNotIn("page_cost", failed["page_backlog_slots"][0])
+            self.assertEqual(failed["page_cost_comparison"]["overall"], dict(pairs=0, page_cost_deltas={}))
             self.assertIsNone(base["writer_work_us"])
             self.assertIsNone(base["writer_pressure_parts_us"])
             self.assertIsNone(base["crossing_to_sample_us"])
