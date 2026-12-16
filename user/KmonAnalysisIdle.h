@@ -5,12 +5,17 @@
 #include <chrono>
 #include <condition_variable>
 
-// One consumer (the analysis worker), two preparation queues. A notice is
+// One consumer, two preparation queues and the page writer. A notice is
 // only a hint. It cannot authorize a read or bypass the stage rotation.
 class KmonAnalysisIdle
 {
 public:
-    static constexpr unsigned Metadata = 1, Content = 2;
+    static constexpr unsigned Metadata = 1, Content = 2, Pressure = 4;
+    struct Notice
+    {
+        unsigned Mask;
+        uint64_t WaitCrossings, RaisedUs;
+    };
     enum class Action { Stop, Finish, Offer, WaitForDue, WaitForNotice, WaitForEnd };
 
     static Action Decide(uint64_t now, uint64_t end, uint64_t due, bool enabled, bool pending, bool stop)
@@ -36,6 +41,22 @@ public:
         Changed.notify_one();
     }
 
+    // Called only after releasing the diagnostic queue and timing locks.
+    // A newer pressure episode supersedes an unclaimed hint. A crossing
+    // below the throttle makes the prior hint stale even after a refill.
+    void NotifyPageWait(uint64_t crossings)
+    {
+        std::lock_guard<std::mutex> lock(Mutex);
+        if (Closed) { return; }
+        ++Counters.PageSignals;
+        if (Mask & Pressure) { ++Counters.PageReplaced; }
+        if (!Mask) { First = GetTickCount64(); }
+        WaitCrossings = crossings;
+        RaisedUs = ObservationPublicationNowUs();
+        Mask |= Pressure;
+        Changed.notify_one();
+    }
+
     void RequestStop()
     {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -48,6 +69,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(Mutex);
         First = Mask = 0;
+        WaitCrossings = RaisedUs = 0;
         Closed = false;
         Counters = {};
     }
@@ -121,6 +143,7 @@ public:
         uint64_t Windows = 0, Suppressed = 0, Completed = 0, Interrupted = 0;
         uint64_t MetadataSignals = 0, ContentSignals = 0, Coalesced = 0;
         uint64_t Claims = 0, Stale = 0, Late = 0, Cancelled = 0;
+        uint64_t PageSignals = 0, PageReplaced = 0, PageClaims = 0, PageOnlyTurns = 0;
         uint64_t Turns = 0, Faults = 0, Overruns = 0;
         bool Waiting = false;
         KmonLatencyHistogram Wait, SignalToClaim, Service;
@@ -161,7 +184,9 @@ public:
             }
             if (action == Action::Offer)
             {
-                const auto hint = Mask;
+                const Notice hint{Mask, WaitCrossings, RaisedUs};
+                if (Mask & Pressure) { ++s.PageClaims; }
+                WaitCrossings = RaisedUs = 0;
                 Mask = 0;
                 ++s.Claims;
                 s.SignalToClaim.Add(now - First);
@@ -176,6 +201,7 @@ public:
                 else
                 {
                     ++s.Turns;
+                    if (hint.Mask == Pressure) { ++s.PageOnlyTurns; }
                     enabled = false; // Any arrivals during service stay latched.
                     lock.unlock();
                     const bool returned = execute(end);
@@ -232,6 +258,8 @@ public:
             L",\"cancelled\":" + n(s.Cancelled) + L",\"turns\":" + n(s.Turns) + L",\"faults\":" + n(s.Faults) +
             L",\"overruns\":" + n(s.Overruns) + L",\"waiting\":" + (s.Waiting ? L"true" : L"false") +
             L",\"wait\":" + h(s.Wait) + L",\"signal_to_claim\":" + h(s.SignalToClaim) +
+            L",\"page_pressure\":{\"signals\":" + n(s.PageSignals) + L",\"replaced\":" + n(s.PageReplaced) +
+            L",\"claims\":" + n(s.PageClaims) + L",\"page_only_turns\":" + n(s.PageOnlyTurns) + L"}" +
             L",\"service\":" + h(s.Service) + L",\"blocking_waits\":" + s.Blocking.Json() + L"}";
     }
 
@@ -240,6 +268,6 @@ private:
     std::condition_variable Changed;
     bool Closed = false;
     unsigned Mask = 0;
-    uint64_t First = 0;
+    uint64_t First = 0, WaitCrossings = 0, RaisedUs = 0;
     Snapshot Counters;
 };

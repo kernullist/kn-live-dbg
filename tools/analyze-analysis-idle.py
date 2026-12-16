@@ -42,16 +42,22 @@ def wait_totals(check, row, interrupted, signals):
     return counts
 
 
-def idle(check, row, active=False):
+def idle(check, row, active=False, writer=False):
     check(row["schema"] == "kn.analysis_idle.v1" and row["clock_domain"] == "GetTickCount64_ms" and
           row["hard_deadline_enforced"] is False and row["maximum_extra_turns_per_window"] == "1" and
           row["waiting"] is False, "bounded idle policy")
     names = ("windows", "completed", "interrupted", "suppressed", "turns", "claims", "faults", "overruns",
              "metadata_signals", "content_signals", "coalesced", "stale", "late", "cancelled")
     v = {key: u(row[key]) for key in names}
+    signals = v["metadata_signals"] + v["content_signals"]
+    if writer or "page_pressure" in row:
+        expected = "1" if writer else "0"
+        check(row["page_pressure"] == dict(signals=expected, claims=expected, replaced="0", page_only_turns=expected),
+              "only the writer fixture may supply pressure")
+        signals += int(writer)
     check(v["completed"] + v["interrupted"] + active == v["windows"] and v["turns"] <= v["windows"] and
           v["claims"] == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
-          v["claims"] + v["coalesced"] <= v["metadata_signals"] + v["content_signals"],
+          v["claims"] + v["coalesced"] <= signals,
           "idle windows, outcomes and notification counts")
     check(not any(v[key] for key in ("faults", "stale", "suppressed", "coalesced", "cancelled")) and
           v["overruns"] <= v["turns"], "normal fixture completion")
@@ -63,7 +69,7 @@ def idle(check, row, active=False):
               p95 & (p95 + 1) == 0 and p95 <= (1 << high.bit_length()) - 1 and
               (count != 1 or p95 == (1 << high.bit_length()) - 1), "separate wait, claim and service populations")
     if "blocking_waits" in row:
-        wait_totals(check, row["blocking_waits"], v["interrupted"], v["metadata_signals"] + v["content_signals"])
+        wait_totals(check, row["blocking_waits"], v["interrupted"], signals)
     return v
 
 
@@ -105,6 +111,20 @@ def verify_pair(oracle, trial, notify):
                 wait_to_return_us=resume - start, overrun=v["overruns"])
 
 
+def writer_idle(check, trial):
+    v = idle(check, trial["idle"], writer=True)
+    h = trial["idle"]["blocking_waits"]
+    check(v["windows"] == v["interrupted"] == v["claims"] == v["turns"] == 1 and not
+          (v["metadata_signals"] or v["content_signals"]) and u(h["notices"]) == u(h["stops"]) == 1,
+          "writer wakes a waiting consumer once before the final wait is interrupted")
+    cursor = trial["consumer_wait"]
+    check(u(cursor["wait_depth"]) == 384 and u(cursor["wait_pops"]) == u(cursor["wait_crossings"]) == 0 and
+          u(cursor["relief_pop"]) == u(cursor["resume_crossings"]) == 1 and
+          0 < u(cursor["resume_pops"]) <= 384 and u(cursor["resume_pops"]) + u(cursor["resume_depth"]) == 384 and
+          u(trial["first_wait_us"]) <= u(cursor["relief_us"]) <= u(cursor["resumed_us"]) <= u(trial["push_us"]),
+          "the real consumer makes room before the sole writer resumes")
+
+
 def verify(data):
     oracle = SCHED["Oracle"]()
     check = oracle.check
@@ -132,6 +152,10 @@ def verify(data):
           sum(u(s["dispatches"]) for s in scheduler["stages"]) == 1, "diagnostic callback only")
     check(isinstance(data["trials"], list) and len(data["trials"]) == 2, "one matched pair")
     snapshots = [data[k] for k in ("worker", "pipeline", "stopped", "reset")] + [t["idle"] for t in data["trials"]]
+    if "writer_idle" in data or any("page_pressure" in row for row in snapshots):
+        check(all("page_pressure" in row and "blocking_waits" in row for row in snapshots),
+              "same executable records writer notices across snapshots")
+        writer_idle(check, data["writer_idle"])
     if any("blocking_waits" in row for row in snapshots):
         check(all("blocking_waits" in row for row in snapshots), "complete wait counters across the same executable")
         before, stopped, reset_waits, timer = (snapshots[i]["blocking_waits"] for i in (1, 2, 3, 4))

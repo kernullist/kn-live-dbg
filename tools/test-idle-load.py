@@ -194,6 +194,95 @@ def wait_controls(oracle):
     oracle.check(run() == result, "same wait trace accepted after all malformed controls")
 
 
+def pressure_controls(oracle):
+    def job(start, resumed, generation):
+        wait = dict(wait_crossings=str(generation), wait_pops=str(generation), wait_depth="384",
+                    resumed_us=str(resumed), relief_pop=str(generation + 1))
+        return dict(schema="kn.page_io.v1", reporting=dict(first_wait_us=str(start), consumer_wait=wait))
+
+    def window(index, generation, start, end, raised, checked, fresh):
+        probe = dict(wait_crossings=str(generation), raised_us=str(raised), checked_us=str(checked),
+                     depth="384", pops="1", crossings="1", file_ready=False)
+        request = dict(checks_before="0", entry_us=str(start + 1), return_us=str(checked - 1), wake="notice")
+        return dict(after_turn=str(index), start_us=str(start), return_us=str(end), wait_requests=[request],
+                    deadline_ms="200" if fresh else None, checks=[dict(hint="4", current=fresh, writer_check=probe)])
+
+    past = window(1, 0, 26, 38, 12, 31, False)
+    live = window(2, 1, 39, 95, 44, 55, True)
+    # A real crossing already relieved the first wait. At the two probes
+    # the depth is identical, but only the second one may wake the consumer.
+    report = dict(signals="2", claims="2", replaced="0", page_only_turns="1")
+    jobs = [job(10, 22, 0), job(40, 90, 1)]
+    removals = [dict(removed_us=str(at), depth_before_pop="384") for at in (20, 70)]
+    event = dict(selected=M["STAGES"][M["EVENTS"]])
+    turn = dict(begin_us="61", end_us="75", decisions=[event])
+    t = dict(jobs=jobs, idle_report=dict(page_pressure=report), idle_windows=[past, live],
+             analysis_turns=[dict(decisions=[event]), dict(decisions=[]), turn],
+             drain_batches=[dict(removals=removals[:1]), dict(removals=removals[1:]), dict(removals=[])])
+    polls = [(0, 0), (38, 38), (60, 60)]
+
+    def run(mode="pressure"):
+        return M["writer_wakeups"](oracle, t, mode, polls)
+
+    s = run()
+    oracle.check(s["current"] == s["stale"] == s["first_relief_in_turn"] == s["page_only_relief"] == 1 and
+                 s["writer_wait_us"]["sum_us"] == 62 and s["wait_in_condition_us"]["sum_us"] == 14 and
+                 s["first_crossing_us"]["sum_us"] == 40, "one actual relief despite two checks at depth 384")
+    following = deepcopy(t)
+    later = following["analysis_turns"][-1]
+    later["decisions"] = []
+    following["analysis_turns"].append(dict(begin_us="75", end_us="85", decisions=[event]))
+    following["drain_batches"][1]["removals"][0]["removed_us"] = "75"
+    following["idle_windows"][1]["return_us"] = "75"
+    tied = M["writer_wakeups"](oracle, following, "pressure", polls)
+    oracle.check(tied["pressure_turns"] == 1 and tied["first_relief_in_turn"] == tied["page_only_relief"] == 0,
+                 "a pop in the next turn can share the end timestamp")
+    older = deepcopy(t)
+    earlier = older["idle_windows"][0]
+    earlier.update(start_us="96", return_us="115", wait_requests=[])
+    earlier["checks"][0]["writer_check"].update(pops="2", crossings="2", checked_us="99", depth="383")
+    older["idle_windows"] = [earlier]
+    older["analysis_turns"] = [dict(decisions=[event])]
+    older["drain_batches"] = [dict(removals=removals),
+                               dict(removals=[dict(removed_us="125", depth_before_pop="383")])]
+    older["idle_report"]["page_pressure"].update(claims="1", page_only_turns="0")
+
+    def supersession():
+        return M["writer_wakeups"](oracle, older, "pressure", polls)
+
+    reject(oracle, supersession, "older signal still pending after two completed waits")
+    later_wait = older["jobs"][1]["reporting"]["consumer_wait"]
+    later_wait["resumed_us"] = "104"
+    oracle.check(supersession()["pending"] == 1, "the newer notice may arrive after the earlier claim")
+    later_wait["resumed_us"] = "90"
+    earlier["checks"][0]["writer_check"].update(wait_crossings="1", raised_us="44")
+    older["idle_report"]["page_pressure"]["replaced"] = "1"
+    oracle.check(supersession()["stale"] == 1, "only the most recent stale notice survives")
+    mutations(oracle, supersession, [(earlier["checks"][0]["writer_check"], "depth", "382")])
+    reject(oracle, lambda: run("handoff"), "writer signal in the file-only control")
+    a, b = (w["checks"][0] for w in (past, live))
+    probe = b["writer_check"]
+    mutations(oracle, run, [
+        (a, "current", True), (b, "current", False), (probe, "depth", "383"), (probe, "depth", "385"),
+        (probe, "raised_us", "39"), (probe, "checked_us", "61"), (probe, "checked_us", "53"),
+        (probe, "pops", "0"), (probe, "pops", "2"), (probe, "wait_crossings", "0"),
+        (probe, "crossings", "2"), (probe, "file_ready", 0), (report, "signals", "1"),
+        (report, "claims", "1"), (report, "replaced", "1"), (report, "page_only_turns", "0"),
+        (jobs[1]["reporting"]["consumer_wait"], "wait_crossings", "0"), (removals[0], "depth_before_pop", "383")])
+    report.update(claims="1", replaced="1")
+    past["checks"] = []
+    oracle.check(run()["first_relief_in_turn"] == 1, "a newer signal replaces an unclaimed prior episode")
+    report["replaced"] = "0"
+    reject(oracle, run, "unexplained earlier pressure signal")
+    report["replaced"] = "1"
+    b["hint"] = "5"
+    report["page_only_turns"] = "0"
+    probe["file_ready"] = True
+    joint = run()
+    oracle.check(joint["pressure_turns"] == 1 and joint["page_only_relief"] == 0,
+                 "shared file and writer notice cannot claim a dedicated wake")
+
+
 def handoff_controls(oracle):
     def batch(first, end, spent=False):
         return dict(drain_start_us=str(first), prepared_us=str(end), shutdown=False,
@@ -251,6 +340,27 @@ def native(oracle, path):
                  report["schema"] == data["schema"].replace("_test.", "_analysis."), "exact replay through the file reader")
     ledger, waits, turns = t["idle_report"], t["idle_windows"], t["analysis_turns"]
     timing = report["idle_timing"]
+    if "page_pressure" in ledger:
+        wake = timing["writer_wakeups"]
+        episodes = list(M["writer_waits"](t))
+        overlaps = []
+        for start, record in episodes:
+            end = int(record["resumed_us"])
+            overlaps.append(sum(max(0, min(end, int(row["return_us"])) - max(start, int(row["entry_us"])))
+                                for window in waits for row in window["wait_requests"]))
+        oracle.check(wake["signals"] == (len(episodes) if data["mode"] == "pressure" else 0) and
+                     wake["wait_in_condition_us"] == M["dist"](overlaps) and
+                     wake["writer_wait_us"] == report["writer_wait"], "all actual waits and condition overlaps")
+        mutations(oracle, lambda: M["analyze"](data), [
+            (ledger["page_pressure"], "signals", "1025"), (ledger["page_pressure"], "page_only_turns", "1025")])
+        if data["mode"] == "pressure":
+            missing = ledger.pop("page_pressure")
+            reject(oracle, lambda: M["analyze"](data), "missing pressure ledger")
+            ledger["page_pressure"] = missing
+            for c in [c for window in waits for c in window["checks"] if "writer_check" in c][:1]:
+                mutations(oracle, lambda: M["analyze"](data), [
+                    (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
+                    (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
     if data["schema"] == "kn.idle_load_test.v2":
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
@@ -341,6 +451,7 @@ def main():
     oracle = Oracle()
     controls(oracle)
     handoff_controls(oracle)
+    pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)
     replay = sum(native(oracle, path) for path in args.input)

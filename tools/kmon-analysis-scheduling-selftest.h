@@ -172,12 +172,12 @@ inline bool KmonAnalysisSchedulingSelfTest()
     Idle idle;
     idle.Notify(false); idle.Notify(true); idle.Notify(false);
     const auto never = [&](uint64_t) { check(false, "unexpected idle turn"); return false; };
-    idle.Window(20, 0, false, [](unsigned) { return true; }, never);
-    idle.Window(20, UINT64_MAX, true, [](unsigned) { return true; }, never);
+    idle.Window(20, 0, false, [](const Idle::Notice&) { return true; }, never);
+    idle.Window(20, UINT64_MAX, true, [](const Idle::Notice&) { return true; }, never);
     check(!idle.Read().Claims && idle.Read().Suppressed == 1, "fault delay and future due retain hints");
-    idle.Window(250, 0, true, [&](unsigned mask)
+    idle.Window(250, 0, true, [&](const Idle::Notice& notice)
     {
-        check(mask == (Idle::Metadata | Idle::Content), "coalesced notices cover both queues");
+        check(notice.Mask == (Idle::Metadata | Idle::Content), "coalesced notices cover both queues");
         return true;
     }, [&](uint64_t)
     {
@@ -187,18 +187,58 @@ inline bool KmonAnalysisSchedulingSelfTest()
     auto snap = idle.Read();
     check(snap.Turns == 1 && snap.Faults == 1 && snap.Claims == 1 && snap.Completed == 3 &&
         snap.Coalesced == 1 && snap.Service.Samples == 1, "second publication cannot grant another turn");
-    idle.Window(1000, 0, true, [&](unsigned mask)
+    idle.Window(1000, 0, true, [&](const Idle::Notice& notice)
     {
-        check(mask == Idle::Metadata, "notice during extra work survives into next window");
+        check(notice.Mask == Idle::Metadata, "notice during extra work survives into next window");
         idle.RequestStop();
         return true;
     }, never);
     snap = idle.Read();
     check(snap.Cancelled == 1 && snap.Interrupted == 1 && snap.Turns == 1, "stop during recheck precedes dispatch");
     idle.Reset();
-    idle.Window(20, 0, true, [](unsigned) { return true; }, never);
+    idle.Window(20, 0, true, [](const Idle::Notice&) { return true; }, never);
     check(idle.Read().Completed == 1 && !idle.Read().Claims && mcpjson::ValidateDocument(idle.Json()),
         "new session has no stale notices");
+    // A second writer episode replaces an unclaimed pressure notice.
+    // File hints stay independent and all three share one admission.
+    idle.Reset();
+    idle.NotifyPageWait(8);
+    idle.Notify(false);
+    idle.NotifyPageWait(9);
+    idle.Notify(true);
+    idle.Window(1000, 0, true, [&](const Idle::Notice& notice)
+    {
+        check(notice.Mask == (Idle::Pressure | Idle::Metadata | Idle::Content) &&
+            notice.WaitCrossings == 9 && notice.RaisedUs <= ObservationPublicationNowUs(),
+            "newest pressure notice and both file hints");
+        return true;
+    }, [&](uint64_t)
+    {
+        idle.NotifyPageWait(10);
+        idle.RequestStop();
+        return true;
+    });
+    snap = idle.Read();
+    check(snap.PageSignals == 3 && snap.PageReplaced == 1 && snap.PageClaims == 1 &&
+        snap.Claims == 1 && snap.Turns == 1 && !snap.PageOnlyTurns && snap.Interrupted == 1,
+        "combined demand consumes one opportunity");
+    idle.NotifyPageWait(11);
+    check(idle.Read().PageSignals == 3, "ignore pressure after stop");
+    idle.Reset();
+    idle.NotifyPageWait(20);
+    idle.Window(10, 0, false, [](const Idle::Notice&) { return true; }, never);
+    idle.Window(10, UINT64_MAX, true, [](const Idle::Notice&) { return true; }, never);
+    check(!idle.Read().PageClaims && idle.Read().PageSignals == 1, "no pressure bypass of suppression or due");
+    idle.Window(1000, 0, true, [&](const Idle::Notice& notice)
+    {
+        check(notice.Mask == Idle::Pressure && notice.WaitCrossings == 20, "exact claimed pressure generation");
+        idle.RequestStop();
+        return true;
+    }, never);
+    check(idle.Read().Cancelled == 1 && !idle.Read().PageOnlyTurns, "stop wins during pressure recheck");
+    idle.Reset();
+    check(!idle.Read().PageSignals && !idle.Read().Claims && !idle.Read().PageClaims &&
+        !idle.Read().PageReplaced, "reset clears all pressure state");
     std::cout << "[analysis.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;
 }

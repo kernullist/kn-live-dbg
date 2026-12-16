@@ -14025,6 +14025,85 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page writer pressure on 2026-12-16
+
+**The page writer spent less time waiting in seven of eight pairs.**
+Over eight runs per mode, its total wait fell from 3.348 s to 1.538 s.
+The longest individual wait rose from 364.316 ms to 394.758 ms. The
+final drain also had more work, 973 events with notices and 774 without.
+
+We used one current main x64 Release executable (SHA-256 prefix
+`4fc8ac5d8b60`) on one AMD64 Windows build 28000 host. In each pair,
+we ran [handoff](COMMAND_REFERENCE.md#compare-content-submission-times)
+and [pressure](COMMAND_REFERENCE.md#check-page-writer-wakeups) in
+separate processes, alternating which started first. Both used early
+file requests. Only pressure signaled the analysis worker on a page
+writer wait. Each mixed run reopened 1,024 pages, replayed four images
+and processed 2,069 diagnostic events with no recorded drops. We used
+owned files and synthetic input without loading a driver.
+
+Of 17 writer notices, 2 replaced earlier pending notices. The worker
+checked 15, including 7 that were already stale. No notice remained
+pending. All 8 checks that found the same wait still in progress
+led to an extra turn that reduced the queue below 384. In 6 of those
+turns, only the writer had signaled. Two included a file hint.
+Ordinary turns freed space for the remaining 9 waits. The control
+had 26 waits, of which 21 first crossed in ordinary turns and five in
+turns triggered by files.
+
+Across waits, the time up to that first crossing totaled 3.129 s for
+handoff and 1.391 s for pressure. The overlap of the full writer wait
+with condition waits on the analysis thread totaled 2.355 s and 0.758 s,
+respectively. The median writer wait was 99.169 ms and 50.582 ms.
+Each mode had one run with zero waits. In the first pair, handoff had
+none and pressure accumulated 252.746 ms. In the sixth, handoff
+accumulated 942.931 ms and pressure had none.
+
+The longest pressure wait coincided with the longest ordinary poll
+gap (1,136.124 ms). The worker was already recording an event when
+the writer began waiting. That event took 862.181 ms to record,
+including 862.158 ms before the first `prepare` timestamp. The
+ordinary turn ended 317.991 ms into the wait. The worker checked
+the notice at 380.467 ms, made room at 383.164 ms and the writer
+observed room at 394.758 ms. The record timings include any time
+the worker was off the CPU. They cannot explain the long first
+interval on their own.
+
+We pooled samples within each mode and used nearest ranks. Image
+intervals exclude the initial image. The median from page return to
+first read was lower in four pairs. Each mode processed 16,552
+diagnostic events. The number removed during extra turns rose from
+2,275 to 3,519. In three handoff turns and four pressure turns the
+last scheduler sample exceeded the idle deadline.
+
+| Interval in ms | Mode | Samples | P50 | P95 | P99 | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Page return to first image read | Handoff | 24 | 782.194 | 2304.075 | 2390.987 | 2390.987 |
+| Page return to first image read | Pressure | 24 | 510.549 | 1454.669 | 1530.640 | 1530.640 |
+| Content ready to first read | Handoff | 24 | 140.038 | 502.718 | 640.014 | 640.014 |
+| Content ready to first read | Pressure | 24 | 123.930 | 455.771 | 473.072 | 473.072 |
+| Page read end to file close | Handoff | 8192 | 1509.096 | 3232.879 | 4535.689 | 5192.268 |
+| Page read end to file close | Pressure | 8192 | 1660.888 | 3228.974 | 3680.152 | 3882.438 |
+| Removals across observed backlog visits | Handoff | 37 | 319.015 | 772.497 | 916.983 | 916.983 |
+| Removals across observed backlog visits | Pressure | 29 | 307.876 | 638.692 | 927.408 | 927.408 |
+| Idle interval including any extra turn | Handoff | 137 | 214.458 | 456.822 | 662.018 | 981.524 |
+| Idle interval including any extra turn | Pressure | 158 | 213.223 | 397.755 | 471.937 | 632.090 |
+| Ordinary poll to next ordinary poll | Handoff | 137 | 227.855 | 653.078 | 983.020 | 1033.041 |
+| Ordinary poll to next ordinary poll | Pressure | 158 | 216.321 | 489.387 | 796.921 | 1136.124 |
+
+The 16 private recordings passed 1,650,133 replay checks. We separately
+checked the executable and input hashes, poll order, stage allowances,
+queue removals and overlaps. The replay uses the drain assigned to each
+turn to resolve equal timestamps. A separate test rejected a claim for
+an old notice when a newer wait had already completed. Six separate
+[worker trials](COMMAND_REFERENCE.md#check-page-writer-wakeups) started
+the writer while the consumer was waiting. In each, the first removal
+made room and the worker returned to waiting before stop.
+
+The number and timing of waits varied. These pairs do not isolate the
+effect of notifications from host scheduling or file activity. Longer
+runs with logging, other hosts and live collection remain untested.
+
 ## Analysis wait deadlines on 2026-12-16
 
 **In the longest ordinary poll gap on the current build, a 200 ms

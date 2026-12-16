@@ -2084,7 +2084,12 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
                 }
             });
             if (depth < KmonDiagnosticThrottle) { break; }
-            if (firstCheck) { PublicationTimings.SetPageWait(report.WaitStart); }
+            if (firstCheck)
+            {
+                PublicationTimings.SetPageWait(report.WaitStart);
+                if (PageWaitNotices && !StopRequested.load())
+                { AnalysisIdle->NotifyPageWait(report.Consumer.InitialCrossings); }
+            }
             report.WaitPeak = (std::max)(report.WaitPeak, depth);
             const auto sleepStart = ObservationPublicationNowUs();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));

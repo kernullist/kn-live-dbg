@@ -2090,6 +2090,44 @@ and queueing the recording. The writer can publish later. Use
 `scheduled_images` for the full delay from page return to first read
 and manifest completion. See [measurements](VALIDATION.md#image-preparation-on-2026-12-16).
 
+### Check page writer wakeups
+
+Use the current main x64 Release executable. The `pressure` mode adds
+a writer notice to the `handoff` workload. Both use the same early file
+requests, synthetic inputs and temporary files. No driver is needed.
+Keep the output and any saved input files private.
+
+```powershell
+python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode pressure
+if ($LASTEXITCODE -ne 0) { throw "pressure analysis failed" }
+```
+
+Compare `idle_timing.writer_wakeups` with [the file controls](#compare-content-submission-times).
+
+- `writer_wait_us` ends when the writer observes space. The first
+  removal below the threshold can occur earlier. `first_crossing_us`
+  measures that delay from the start of each wait.
+- `wait_in_condition_us` counts the overlap of each writer wait with
+  the analysis worker's condition waits. `wait_to_notice_us` and
+  `wait_to_claim_us` cover notices that reached a queue check.
+- `pressure_turns` counts extra turns with a current writer notice.
+  `first_relief_in_turn` counts those that crossed below the threshold
+  during that turn. `page_only_relief` excludes turns with a file hint.
+
+To check a single wait, run the owned worker trial. The analyzer
+checks the native `writer_idle` record for a consumer already waiting
+when the writer reaches the threshold, the first removal and the
+final stop.
+
+```powershell
+python tools/analyze-analysis-idle.py --exe .\x64\Release\KnLiveDbg.exe
+if ($LASTEXITCODE -ne 0) { throw "idle worker analysis failed" }
+```
+
+Older recordings without writer counts still replay. See the
+[queue rules](ARCHITECTURE.md#page-writer-pressure) and
+[paired measurements](VALIDATION.md#page-writer-pressure-on-2026-12-16).
+
 ### Inspect analysis waits
 
 Run the current main x64 Release build on owned test inputs. The
@@ -2100,8 +2138,8 @@ python tools/analyze-analysis-load.py --exe .\x64\Release\KnLiveDbg.exe --mode h
 if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 ```
 
-The [three idle modes](#compare-content-submission-times) support this
-report. Keep the recordings and reports private. Version 2 of the
+The [file controls](#compare-content-submission-times) and
+[writer mode](#check-page-writer-wakeups) support this report. Keep the recordings and reports private. Version 2 of the
 idle load test adds `wait_requests` to each idle interval and reports
 `idle_timing.wait_breakdown`. Version 1 replays without the new fields.
 

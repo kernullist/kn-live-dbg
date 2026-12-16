@@ -55,6 +55,16 @@ def controls(oracle):
                "invalid wait summary " + key)
     reject(oracle, lambda: M["idle"](oracle.check, dict(live, blocking_waits=summary), active=True),
            "stop return requires a matching interruption")
+    writer = dict(final, metadata_signals="0", content_signals="0",
+                  page_pressure=dict(signals="1", claims="1", replaced="0", page_only_turns="1"))
+    cursor = dict(wait_depth="384", resume_depth="381", wait_pops="0", wait_crossings="0",
+                  resume_pops="3", resume_crossings="1", relief_pop="1", relief_us="21", resumed_us="25")
+    fixture = dict(idle=writer, consumer_wait=cursor, first_wait_us="20", push_us="27")
+    M["writer_idle"](oracle.check, fixture)
+    for k, bad in (("resume_depth", "384"), ("relief_pop", "3"), ("relief_us", "26"), ("wait_pops", "1")):
+        reject(oracle, lambda: M["writer_idle"](oracle.check, dict(fixture, consumer_wait=dict(cursor, **{k: bad}))),
+               "invalid pressure episode " + k)
+    reject(oracle, lambda: M["idle"](oracle.check, writer), "unattributed writer claim")
 
 
 def native(oracle, paths):

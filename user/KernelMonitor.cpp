@@ -9500,18 +9500,39 @@ void KernelMonitor::WorkerFailure(KmonWorkerBoundary boundary, const char* messa
             std::wstring(message, message + strlen(message)), 0);
 }
 
+KernelMonitor::IdleReadiness KernelMonitor::CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint)
+{
+    IdleReadiness result{};
+    // No idle mutex is held during any of the three queue checks.
+    result.File = ((hint.Mask & KmonAnalysisIdle::Metadata) && ImageReferences->HasReady()) ||
+        ((hint.Mask & KmonAnalysisIdle::Content) && ImageContents->HasReady());
+    if (hint.Mask & KmonAnalysisIdle::Pressure)
+    {
+        PipelineEvents.ObserveDepth([&](size_t depth) noexcept
+        {
+            result.Depth = depth;
+            result.Pops = DiagnosticCursor.Pops;
+            result.Crossings = DiagnosticCursor.Crossings;
+            result.CheckedUs = ObservationPublicationNowUs();
+        });
+        result.Page = result.Depth >= KmonDiagnosticThrottle && result.Crossings == hint.WaitCrossings;
+    }
+    return result;
+}
+
 void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
 {
     const auto failure = [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); };
-    AnalysisIdle->Window(delay, NextImageSweepMs, healthy, [&](unsigned hint)
+    bool pressure = false;
+    AnalysisIdle->Window(delay, NextImageSweepMs, healthy, [&](const KmonAnalysisIdle::Notice& hint)
     {
-        // Old notices can outlive a Take or a content expiry. Never hold
-        // the idle lock while checking either queue.
-        return ((hint & KmonAnalysisIdle::Metadata) && ImageReferences->HasReady()) ||
-            ((hint & KmonAnalysisIdle::Content) && ImageContents->HasReady());
+        const auto ready = CheckAnalysisIdle(hint);
+        pressure = ready.Page;
+        return ready.File || ready.Page;
     }, [&](uint64_t end)
     {
-        return KmonRunWorkerBoundary([&]() { ServicePendingAnalysis(L"preparation_ready", end); },
+        return KmonRunWorkerBoundary([&]()
+        { ServicePendingAnalysis(pressure ? L"page_writer_ready" : L"preparation_ready", end); },
             KmonWorkerBoundary::Analysis, failure);
     });
 }

@@ -421,6 +421,13 @@ private:
     bool QueueLayoutCandidate(ProcessLayoutCandidate candidate);
     bool QueueLayoutNotice(const ProcessLayoutNotice& notice);
     void ServicePendingAnalysis(const wchar_t* before = L"scanner_boundary", uint64_t deadline = UINT64_MAX);
+    struct IdleReadiness
+    {
+        uint64_t CheckedUs = 0, Depth = 0, Pops = 0, Crossings = 0;
+        bool File = false, Page = false;
+    };
+    IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
+    bool PageWaitNotices = true; // Changed only by the owned fixture before starting the writer.
     void WaitForAnalysis(uint32_t delay, bool healthy);
     void WorkerFailure(KmonWorkerBoundary boundary, const char* message);
     std::array<KmonAnalysisPending, KmonAnalysisStages> AnalysisPending(uint64_t now) const;

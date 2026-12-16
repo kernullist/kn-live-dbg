@@ -7730,6 +7730,36 @@ log2 bucket upper bounds. Invalid clock order halts the turn without wrapped
 durations. These are runtime stage diagnostics, not a durable timing journal,
 per-item acquisition times, native API latency or whole-source unobserved bounds.
 
+### Page writer pressure
+
+On current main, the page writer signals the analysis worker when
+it first has to wait for space in the diagnostic queue. The writer
+takes a snapshot under the queue lock at or above 384 of 512 entries.
+It records the start of the wait and releases the queue and timing
+locks before posting the notice. The writer still checks for space
+every 2 ms and follows the same stop and rejection paths.
+
+Each removal from 384 to 383 increments the crossing counter. A new
+writer notice replaces the previous pending one and carries the
+counter from its own snapshot. The analysis worker releases the idle
+lock before checking the diagnostic queue. It can act on the notice
+only while the depth is still at least 384 and the counter is unchanged.
+This prevents a later refill from reviving a wait that already ended.
+The worker checks any file notices independently.
+
+All three sources share the [same extra turn](#analysis-work-during-idle-waits)
+and keep the due time, stop checks, stage order and remaining budget.
+A current writer notice uses `page_writer_ready` as the reason for a
+turn, including when a file is also ready. The scheduler can select
+another stage first or run out of time before a removal.
+
+The idle report adds `page_pressure`. Its counts cover writer signals,
+pending signals replaced by newer ones, signals taken for a check and
+turns requested by a writer notice alone. A check can find stale work.
+The [owned replay](COMMAND_REFERENCE.md#check-page-writer-wakeups)
+matches a wait to its first crossing and to the turn that removed the
+entry. The writer can resume later.
+
 ### Accounting for analysis waits
 
 The [idle policy](#analysis-work-during-idle-waits) keeps one original

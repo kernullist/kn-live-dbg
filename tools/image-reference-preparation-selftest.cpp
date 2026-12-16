@@ -67,7 +67,7 @@ int wmain(int argc, wchar_t** argv)
             Idle::WaitTrace observed;
             const auto run = [&](uint64_t due, bool healthy)
             {
-                idle.Window(60000, due, healthy, [](unsigned mask) { return mask == Idle::Metadata; },
+                idle.Window(60000, due, healthy, [](const Idle::Notice& hint) { return hint.Mask == Idle::Metadata; },
                     [](uint64_t) { return true; }, &observed);
             };
             std::thread consumer(run, 0, true);
@@ -234,9 +234,9 @@ int wmain(int argc, wchar_t** argv)
             uint64_t staleCount = 0;
             const auto stale = [&]
             {
-                idle->Window(200, 0, true, [&](unsigned hint)
+                idle->Window(200, 0, true, [&](const KmonAnalysisIdle::Notice& hint)
                 {
-                    check(hint == KmonAnalysisIdle::Content, "only content published");
+                    check(hint.Mask == KmonAnalysisIdle::Content, "only content published");
                     return engine.HasReady();
                 }, [](uint64_t) { return false; });
                 ++staleCount;

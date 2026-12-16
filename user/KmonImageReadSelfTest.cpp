@@ -1266,7 +1266,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
     };
     using Queue = ImageReferencePreparation;
     using Stage = KmonAnalysisStage;
-    std::wstring trials, delivery, dispatch, status, stopped, reset, worker;
+    std::wstring trials, delivery, dispatch, status, stopped, reset, worker, pressureReport;
     bool passed = false;
     try
     {
@@ -1340,6 +1340,86 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
                 "reset-discards-previous-hints");
         }
 
+        // Hold one real page report at the throttle. Observe the consumer
+        // inside its ordinary wait before starting the sole page writer.
+        {
+            const auto directory = std::filesystem::path(path + L".writer");
+            require(std::filesystem::create_directory(directory), "new-owned-writer-directory");
+            struct Cleanup
+            {
+                std::filesystem::path Folder;
+                ~Cleanup() { if (!Folder.empty()) { std::error_code ec; std::filesystem::remove_all(Folder, ec); } }
+            } cleanup{directory};
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.Options.LogDirectory = directory.wstring();
+            run.NextPipelineStatusMs = UINT64_MAX;
+            KernelMonitor::CapturedPage page;
+            page.Id = 1; page.Context.Identity = identity; page.Role = L"owned_pressure";
+            page.Bytes = {0x31}; page.RequestedBytes = 1;
+            for (size_t i = 0; i < KmonDiagnosticThrottle; ++i)
+            {
+                KmonEvent event; event.Kind = L"coverage.owned_pressure";
+                require(run.PipelineEvents.Push(std::move(event)), "fill-to-throttle");
+            }
+            std::atomic<bool> returned{false};
+            bool saved = false;
+            const auto finish = [&]
+            {
+                run.StopRequested.store(true);
+                run.AnalysisIdle->RequestStop();
+                if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
+                if (run.Worker.joinable()) { run.Worker.join(); }
+            };
+            try
+            {
+                run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
+                wait([&] { return run.AnalysisIdle->Read().Waiting; }, "pressure-consumer-waiting");
+                run.CaptureWriter = std::thread([&]
+                {
+                    saved = run.PersistCapturedPage(page).Complete;
+                    returned.store(true);
+                });
+                wait([&]
+                {
+                    const auto s = run.AnalysisIdle->Read();
+                    return returned.load() && s.Waiting && s.Service.Samples == 1;
+                }, "resumed-writer-and-consumer");
+                finish();
+            }
+            catch (...) { finish(); throw; }
+            const auto s = run.AnalysisIdle->Read();
+            const auto& report = page.Io.Reporting;
+            require(saved && report.Accepted.value_or(false) && !report.StopObserved && report.WaitStart &&
+                report.PushStart && report.Consumer.Valid(*report.WaitStart, *report.PushStart, report.WaitUs,
+                    report.WaitPeak, false) && report.Consumer.End.ReliefPop == 1 &&
+                s.PageSignals == 1 && s.PageClaims == 1 && s.PageOnlyTurns == 1 && s.Turns == 1 &&
+                !s.Faults && s.Interrupted == 1 && !run.PipelineEvents.Loss() &&
+                !run.PublicationTimings.PageWait(), "page-notice-released-actual-writer");
+            pressureReport = L"{\"idle\":" + run.AnalysisIdle->Json() + L",\"first_wait_us\":" +
+                n(*report.WaitStart) + L",\"push_us\":" + n(*report.PushStart) +
+                L",\"consumer_wait\":" + report.Consumer.Json() + L"}";
+            require(run.CapturedFiles.size() == 1 && std::filesystem::remove(run.CapturedFiles.front()) &&
+                std::filesystem::remove(directory / L"captures") && std::filesystem::remove(directory),
+                "owned-writer-cleanup");
+            cleanup.Folder.clear();
+        }
+
+        // Even a full queue cannot revive a notice from before a relief pop.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            for (size_t i = 0; i < KmonDiagnosticThrottle; ++i)
+            { require(run.PipelineEvents.Push(KmonEvent{}), "fill-stale"); }
+            const KmonAnalysisIdle::Notice old{KmonAnalysisIdle::Pressure, 0, ObservationPublicationNowUs()};
+            require(run.CheckAnalysisIdle(old).Page, "current-pressure");
+            KmonEvent item;
+            require(run.PipelineEvents.PopObserved(&item, [&](size_t depth) noexcept
+                { run.DiagnosticCursor.Removed(depth, ObservationPublicationNowUs()); }) &&
+                run.PipelineEvents.Push(KmonEvent{}) && !run.CheckAnalysisIdle(old).Page,
+                "refill-does-not-authorize-old-notice");
+        }
+
         // The same synthetic source, page, queue, rotation and 50 ms due
         // check on both sides. Only content notification differs. A late
         // opportunity falls through to the ordinary turn and stays visible.
@@ -1385,7 +1465,8 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             };
             uint64_t deadline = 0;
             run.AnalysisIdle->Window(200, run.NextImageSweepMs, true,
-                [&](unsigned mask) { return mask == KmonAnalysisIdle::Content && run.ImageContents->HasReady(); },
+                [&](const KmonAnalysisIdle::Notice& hint)
+                { return hint.Mask == KmonAnalysisIdle::Content && run.ImageContents->HasReady(); },
                 [&](uint64_t end) { deadline = end; return service(end); });
             const auto after = GetTickCount64();
             const auto ordinary = ObservationPublicationNowUs();
@@ -1415,7 +1496,8 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
     if (!DeleteFileW(file)) { passed = false; }
     if (!passed) { return false; }
     *diagnostics = L"{\"schema\":\"kn.analysis_idle_test.v1\",\"driver_loaded\":false,\"owned_pages_only\":true,"
-        L"\"worker\":" + worker + L",\"metadata\":" + delivery + L",\"dispatch\":" + dispatch + L",\"pipeline\":" +
+        L"\"writer_idle\":" + pressureReport + L",\"worker\":" + worker + L",\"metadata\":" + delivery +
+        L",\"dispatch\":" + dispatch + L",\"pipeline\":" +
         status + L",\"stopped\":" + stopped + L",\"reset\":" + reset + L",\"trials\":[" + trials + L"]}";
     return true;
 }
@@ -2368,7 +2450,12 @@ struct AnalysisLoadTurn
 // a unique timestamp. Deadlines belong to the scheduler clock.
 struct AnalysisLoadWait
 {
-    struct Claim { unsigned Mask; uint64_t Tick; bool Current; };
+    struct Claim
+    {
+        KmonAnalysisIdle::Notice Hint;
+        uint64_t Tick, CheckedUs, Depth, Pops, Crossings;
+        bool File, Page;
+    };
     std::vector<Claim> Claims;
     KmonAnalysisIdle::WaitTrace Trace;
     uint64_t AfterTurn = 0, StartUs = 0, StartMs = 0, ReturnMs = 0, ReturnUs = 0, DeadlineMs = 0;
@@ -2380,8 +2467,17 @@ struct AnalysisLoadWait
         for (const auto& claim : Claims)
         {
             if (!rows.empty()) { rows += L","; }
-            rows += L"{\"hint\":" + n(claim.Mask) + L",\"checked_ms\":" + n(claim.Tick) +
-                L",\"current\":" + (claim.Current ? L"true" : L"false") + L"}";
+            rows += L"{\"hint\":" + n(claim.Hint.Mask) + L",\"checked_ms\":" + n(claim.Tick) +
+                L",\"current\":" + (claim.File || claim.Page ? L"true" : L"false");
+            if (claim.Hint.Mask & KmonAnalysisIdle::Pressure)
+            {
+                rows += L",\"writer_check\":{\"wait_crossings\":" + n(claim.Hint.WaitCrossings) +
+                    L",\"raised_us\":" + n(claim.Hint.RaisedUs) + L",\"checked_us\":" + n(claim.CheckedUs) +
+                    L",\"depth\":" + n(claim.Depth) + L",\"pops\":" + n(claim.Pops) +
+                    L",\"crossings\":" + n(claim.Crossings) + L",\"file_ready\":" +
+                    (claim.File ? L"true" : L"false") + L"}";
+            }
+            rows += L"}";
         }
         std::wstring requests;
         for (size_t i = 0; i < Trace.Count; ++i)
@@ -2764,7 +2860,8 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     { if (!list.empty()) { list += L","; } list += row; };
     const auto require = [](bool ok, const char* stage)
     { if (!ok) { throw std::runtime_error(stage); } };
-    const bool handoff = imageMode == L"handoff";
+    const bool pressure = imageMode == L"pressure";
+    const bool handoff = pressure || imageMode == L"handoff";
     const bool idleLoad = handoff || imageMode == L"timer" || imageMode == L"signal";
     const bool preparationLoad = idleLoad || imageMode == L"blocking" || imageMode == L"overlap";
     const bool analysisLoad = preparationLoad || imageMode == L"rotation" || imageMode == L"peers";
@@ -2837,6 +2934,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool rotation = mixed && analysisLoad;
             const bool preparation = mixed && preparationLoad;
             const bool idle = mixed && idleLoad;
+            if (idle) { run.PageWaitNotices = pressure; }
             const bool overlap = idle || (preparation && imageMode == L"overlap");
             if (idle && imageMode == L"timer")
             {
@@ -3115,13 +3213,13 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     interval.StartMs = GetTickCount64();
                     // Hold the next eligibility time fixed in both arms.
                     // Never admit a new wave from a preparation wakeup.
-                    run.AnalysisIdle->Window(200, interval.StartMs + 50, true, [&](unsigned hint)
+                    run.AnalysisIdle->Window(200, interval.StartMs + 50, true, [&](const KmonAnalysisIdle::Notice& hint)
                     {
                         const auto tick = GetTickCount64();
-                        const bool current = ((hint & KmonAnalysisIdle::Metadata) && run.ImageReferences->HasReady()) ||
-                            ((hint & KmonAnalysisIdle::Content) && run.ImageContents->HasReady());
-                        interval.Claims.push_back({hint, tick, current});
-                        return current;
+                        const auto check = run.CheckAnalysisIdle(hint);
+                        interval.Claims.push_back({hint, tick, check.CheckedUs, check.Depth, check.Pops,
+                            check.Crossings, check.File, check.Page});
+                        return check.File || check.Page;
                     }, [&](uint64_t end)
                     {
                         require(!interval.DeadlineMs, "multiple-idle-turns");
