@@ -1778,6 +1778,39 @@ Without that option, inspect `both_loads_overlap` even on exit 0.
 The control script runs the interval checks alone when called without
 `--input`. See [timing and queue semantics](ARCHITECTURE.md#page-backlog-and-overlapping-calls).
 
+### Measure page reporting
+
+Use a current x64 Release build. Run the following from the repository root
+in PowerShell. The private JSON includes per-page timing and content hashes.
+The test uses memory from its own process and loads no driver.
+
+```powershell
+$report = Join-Path $env:TEMP ("kn-pages-" + [guid]::NewGuid().ToString('N') + ".json")
+& .\x64\Release\KnLiveDbg.exe --self-test page-reporting | Set-Content -LiteralPath $report -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw "page-reporting failed" }
+python tools/analyze-page-reporting.py --input $report
+if ($LASTEXITCODE -ne 0) { throw "page reporting analysis failed" }
+python tools/test-page-reporting.py --input $report
+if ($LASTEXITCODE -ne 0) { throw "page reporting controls failed" }
+```
+
+Each trial reads the same 272 pages, releases the source allocation and
+starts the writer. The first consumes events as the writer runs. The other
+two hold the consumer until the writer is waiting with 385 events queued.
+One resumes consumption. The other requests a global stop and keeps the
+consumer idle through all receipt attempts. The latter deliberately loses
+17 receipts while retaining all 272 files. The test reopens and compares
+each file, then removes its scratch directory.
+
+The analyzer also accepts a fresh [publication-load](#measure-page-backlog)
+recording. Use `--exe` in place of `--input` to run the three controlled
+trials and hash the executable. Exit 0 means the observed outcomes match
+the trial, including intentional loss. With `--require-complete`, missing
+receipts still produce the analysis and change the exit code to 3. Invalid
+data and older recordings without reporting clocks fail with exit 1.
+The [timing definitions](ARCHITECTURE.md#page-reporting-after-file-close)
+explain when the pressure sleep is already included.
+
 ### Archive and restore case inventories
 
 Use [archive-case-inventory.py](../tools/archive-case-inventory.py) on

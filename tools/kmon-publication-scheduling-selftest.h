@@ -1,5 +1,6 @@
 #pragma once
 #include "../user/KmonPublicationScheduling.h"
+#include "../user/KmonWorkQueue.h"
 #include <iostream>
 #include <atomic>
 #include <chrono>
@@ -202,7 +203,66 @@ inline bool KmonPublicationSchedulingSelfTest()
         check(!timing.SweepPending() && timing.SweepJson(7).find(L"\"shutdown\":{\"attempts\":\"1\"") != std::wstring::npos,
             "stop during independent job completes the held manifest in shutdown");
     }
+    {
+        KmonWorkQueue<size_t> diagnostics(KmonDiagnosticCapacity);
+        size_t priorDepth = 0, headValue = 1;
+        bool depthsMatch = true;
+        for (size_t k = 0; k < KmonDiagnosticCapacity; ++k)
+        {
+            size_t valueToPush = k;
+            depthsMatch &= diagnostics.PushWithDepth(std::move(valueToPush), priorDepth) && priorDepth == k;
+        }
+        auto delivered = page;
+        auto& report = delivered.Reporting;
+        report.HashStart = 84; report.HashEnd = 86; report.EventStart = 87; report.Ready = 88;
+        report.WaitStart = 89; report.Waits = 1; report.WaitUs = 2; report.WaitPeak = 512; report.StopObserved = true;
+        report.PushStart = 92; report.PushEnd = 93;
+        report.Accepted = diagnostics.PushWithDepth(size_t{512}, report.Depth);
+        check(depthsMatch && !*report.Accepted && report.Depth == 512 && diagnostics.Loss() == 1 &&
+            diagnostics.Pop(&headValue) && headValue == 0 && diagnostics.PushWithDepth(size_t{513}, priorDepth) &&
+            priorDepth == 511 && diagnostics.Peak() == 512, "depth and insertion result use the same queue state");
+        KmonPageIoStats diagStats;
+        diagStats.Record(delivered, false, true);
+        auto& tail = diagStats.Reporting;
+        tail.Receipt(true);
+        check(diagStats.EndToClose.Samples == 1 && tail.CaptureRejected == 1 && tail.ReceiptAccepted == 1 &&
+            tail.Stopping == 1 && tail.Throttled == 1 && tail.Waits == 1 && tail.WaitUs == 2 &&
+            tail.BeforeHash.MaximumMs == 1 && tail.Hash.MaximumMs == 2 && tail.BeforeEvent.MaximumMs == 1 &&
+            tail.Build.MaximumMs == 1 && tail.BeforePush.MaximumMs == 4 && tail.Sleep.MaximumMs == 2 &&
+            tail.Push.MaximumMs == 1 && tail.AfterPush.MaximumMs == 2 && tail.Total.MaximumMs == 12 &&
+            mcpjson::ValidateDocument(delivered.Json(7, L"2:0", 4096, {}, false, true)),
+            "missing capture event preserves file and reporting clocks");
+        auto altered = report;
+        altered.HashStart = 82; tail.Record(altered, 83, 95, true);
+        altered = report; altered.EventStart = 89; tail.Record(altered, 83, 95, true);
+        altered = report; altered.WaitPeak = 383; tail.Record(altered, 83, 95, true);
+        altered = report; altered.WaitStart.reset(); tail.Record(altered, 83, 95, true);
+        altered = report; altered.WaitUs = 4; tail.Record(altered, 83, 95, true);
+        altered = report; altered.Waits = 0; tail.Record(altered, 83, 95, true);
+        altered = report; altered.Depth = 511; tail.Record(altered, 83, 95, true);
+        altered = report; altered.Accepted = true; tail.Record(altered, 83, 95, true);
+        altered = report; altered.Accepted.reset(); tail.Record(altered, 83, 95, true);
+        altered = report; altered.PushEnd = 96; tail.Record(altered, 83, 95, true);
+        check(tail.Invalid == 10 && tail.Total.Samples == 1 && tail.CaptureUnknown == 1,
+            "invalid or unfinished reporting cannot inflate close-to-return samples");
+        delivered.Source = nullptr; delivered.ReadStart.reset(); delivered.ReadEnd.reset();
+        report.Accepted = true; report.Depth = 511;
+        diagStats.Record(delivered, true, true);
+        tail.Receipt(false);
+        check(diagStats.NoRead == 1 && diagStats.EndToClose.Samples == 1 && tail.Total.Samples == 2 &&
+            tail.ReceiptRejected == 1, "retained bytes have a close clock but no read clock");
+        KmonPageReporting instant;
+        instant.HashStart = instant.HashEnd = instant.EventStart = instant.Ready = instant.PushStart = instant.PushEnd = 0;
+        instant.Accepted = true;
+        tail.Record(instant, 0, 0, false);
+        tail.Receipt({});
+        check(instant.Ordered(0, 0) && tail.Invalid == 10 && tail.Total.Samples == 2 && tail.ReceiptUnknown == 1,
+            "zero-duration reporting of an unsuccessful file is counted separately");
+    }
     const auto emptyPages = timing.PageJson(7);
+    timing.SetPageWait(0);
+    check(timing.PageWait().has_value() && timing.PageJson(7).find(L"\"active_wait_since_us\":\"0\"") != std::wstring::npos,
+        "active reporting wait is observable even at tick zero");
     timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, true, {true, false, true, 50, 0}, &page);
     check(timing.PageJson(7) != emptyPages && timing.PageJson(7).find(L"\"writer_shutdown\":\"1\"") != std::wstring::npos,
         "writer-only drain is visible");
@@ -234,23 +294,29 @@ inline bool KmonPublicationSchedulingSelfTest()
     for (unsigned i = 0; i < 100; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.PageReceipt(false, true);
         timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
     }
     const bool overlapped = observed(observedMiddle);
     for (unsigned i = 100; i < 200; ++i)
     {
         timing.Finish(KmonPublicationFamily::Irp, stamp, 40, 100, false, {true, true, true, 50, 90});
+        timing.SetPageWait(50);
         timing.Finish(KmonPublicationFamily::Page, stamp, 40, 80, false, {true, false, true, 50, 0}, &page);
+        timing.PageReceipt(false, true);
         timing.Finish(KmonPublicationFamily::Image, stamp, 40, 80, false, {true, true, true, 50, 70}, nullptr, &image);
     }
     done.store(true); reader.join();
     check(started && overlapped && valid.load() && timing.Snapshot(KmonPublicationFamily::Irp).Complete == 200,
         "observed reader overlap cannot tear histogram state");
+    check(timing.PageReceiptsFinished() == 200 && !timing.PageWait(), "concurrent snapshots retain finished reporting");
     timing.Reset();
     check(timing.SweepJson(7) == emptySweeps && !timing.SweepPending(), "session reset clears sweep timings");
     check(timing.ArtifactJson(7) == emptyArtifacts, "session reset clears artifact and closure clocks");
     check(timing.PageJson(7) == emptyPages, "session reset clears both page populations");
+    check(!timing.PageWait() && !timing.PageReceiptsFinished(), "session reset clears reporting state");
     check(timing.Snapshot(KmonPublicationFamily::Irp).Attempts == 0, "session reset clears histograms");
     std::cout << "[publication.scheduler] checks=" << checks << " failed=" << failures << "\n";
     return failures == 0;

@@ -389,6 +389,7 @@ private:
     friend bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
+    friend bool KmonPageReportingSelfTest(std::wstring* diagnostics);
     friend bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
     friend bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);
@@ -817,7 +818,7 @@ private:
     KmonWorkQueue<CaptureRequest> ContinuedCaptures{256};
     KmonCaptureTimings CaptureTimings;
     KmonWorkQueue<CapturedPage> CapturedPages{512};
-    KmonWorkQueue<KmonEvent> PipelineEvents{512};
+    KmonWorkQueue<KmonEvent> PipelineEvents{KmonDiagnosticCapacity};
     KmonWorkQueue<ExecutableRegionObservation> CapturedRegions{2048};
     struct CandidateCaptureState
     {
@@ -1643,6 +1644,7 @@ bool KmonImageReadIntegrationSelfTest();
 bool KmonImageSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonPublicationLoadSelfTest(std::wstring* diagnostics);
+bool KmonPageReportingSelfTest(std::wstring* diagnostics);
 bool KmonLayoutSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonAnalysisSchedulingIntegrationSelfTest(std::wstring* diagnostics);
 bool KmonDiscoverySchedulingIntegrationSelfTest(std::wstring* diagnostics);

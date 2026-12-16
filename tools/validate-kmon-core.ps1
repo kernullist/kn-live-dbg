@@ -66,6 +66,12 @@ if ($LASTEXITCODE -ne 0)
 {
     throw "publication load interval controls failed: $LASTEXITCODE"
 }
+
+& python (Join-Path $PSScriptRoot 'test-page-reporting.py')
+if ($LASTEXITCODE -ne 0)
+{
+    throw "page reporting controls failed: $LASTEXITCODE"
+}
 & python (Join-Path $PSScriptRoot 'test-analysis-scheduling.py') --core-exe $exe
 if ($LASTEXITCODE -ne 0)
 {

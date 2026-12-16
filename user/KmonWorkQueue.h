@@ -25,7 +25,16 @@ public:
 
     bool Push(T item)
     {
+        size_t depth = 0;
+        return PushWithDepth(std::move(item), depth);
+    }
+
+    // Sample under the same lock as the decision. Another producer or a
+    // consumer may change Size() between polling and this insertion.
+    bool PushWithDepth(T&& item, size_t& depth)
+    {
         std::lock_guard<std::mutex> lock(Mutex);
+        depth = Items.size();
         if (Items.size() >= Capacity)
         {
             ++Dropped;

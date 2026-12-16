@@ -2312,3 +2312,182 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics)
         L",\"runs\":[" + runs + L"]}";
     return passed;
 }
+
+// Exercise both insertions after a real close. The first event is the
+// completed capture request, so a full queue can admit a capture while
+// refusing its corresponding publication receipt.
+bool KmonPageReportingSelfTest(std::wstring* diagnostics)
+{
+    if (!diagnostics) { return false; }
+    diagnostics->clear();
+    wchar_t temp[MAX_PATH]{}, unique[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"knw", 0, unique) ||
+        !DeleteFileW(unique) || !CreateDirectoryW(unique, nullptr)) { return false; }
+    const std::filesystem::path root = std::filesystem::absolute(unique);
+    const auto require = [](bool ok, const char* reason) { if (!ok) { throw std::runtime_error(reason); } };
+    const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
+    const auto append = [](std::wstring& list, const std::wstring& row)
+    { if (!list.empty()) { list += L","; } list += row; };
+    const auto pattern = [](size_t index)
+    {
+        std::vector<uint8_t> bytes(4096, static_cast<uint8_t>(index % 251));
+        bytes[0] = static_cast<uint8_t>(index);
+        bytes[1] = static_cast<uint8_t>(index >> 8);
+        return bytes;
+    };
+    std::wstring trials;
+    bool passed = false;
+    try
+    {
+        const auto identity = ObserveProcessIdentity(GetCurrentProcessId(), GetCurrentProcess());
+        const auto trial = [&](const std::wstring& name)
+        {
+            constexpr size_t count = 272;
+            const bool gated = name != L"draining", stopping = name == L"stop_waiting";
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            const auto cid = std::to_wstring(run.EvidenceCollectionEpoch.load());
+            const auto folder = root / name;
+            std::filesystem::create_directories(folder);
+            run.Options.LogDirectory = folder.wstring();
+            const auto release = [](uint8_t* p) { if (p) { VirtualFree(p, 0, MEM_RELEASE); } };
+            std::unique_ptr<uint8_t, decltype(release)> memory(static_cast<uint8_t*>(VirtualAlloc(nullptr,
+                count * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)), release);
+            require(memory != nullptr, "owned-reporting-memory");
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto bytes = pattern(i);
+                std::copy(bytes.begin(), bytes.end(), memory.get() + i * 4096);
+            }
+            const auto poll = [&](auto observed, bool drain, const char* reason)
+            {
+                const auto deadline = GetTickCount64() + 60000;
+                while (!observed())
+                {
+                    require(GetTickCount64() < deadline, reason);
+                    if (drain && run.PipelineEvents.Size() >= 8) { run.DrainPipelineEvents(false, 10, false); }
+                    else { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                }
+            };
+            std::wstring waitSince = L"null", action = L"null";
+            try
+            {
+                require(run.QueueCapture(L"owned_page_reporting", reinterpret_cast<uint64_t>(memory.get()),
+                    count * 4096, identity, 0, nullptr), "owned-reporting-request");
+                run.CaptureWorker = std::thread(&KernelMonitor::CaptureLoop, &run);
+                poll([&] { return run.CaptureTraversed.load() == 1; }, false, "native-page-read-deadline");
+                run.CaptureStopping.store(true);
+                run.CaptureWorker.join();
+                memory.reset();
+                require(run.CaptureReadBytes.load() == count * 4096 && run.CapturedPages.Size() == count &&
+                    run.PipelineEvents.Size() == 1, "only-request-event-before-writer");
+                run.CaptureWriter = std::thread(&KernelMonitor::CaptureWriterLoop, &run);
+                if (gated)
+                {
+                    // No consumer until the producer is demonstrably waiting.
+                    poll([&] { return run.PublicationTimings.PageWait().has_value(); }, false, "observe-page-wait");
+                    const auto since = run.PublicationTimings.PageWait();
+                    require(since && run.PipelineEvents.Size() == 385 &&
+                        run.PublicationTimings.PageReceiptsFinished() == 192 &&
+                        Text(run.PublicationTimings.PageJson(run.EvidenceCollectionEpoch.load()),
+                            L"active_wait_since_us") == std::to_wstring(*since), "pressure-before-consumer");
+                    waitSince = n(*since);
+                    action = n(ObservationPublicationNowUs());
+                    if (stopping) { run.StopRequested.store(true); }
+                }
+                poll([&] { return run.PublicationTimings.PageReceiptsFinished() == count; },
+                    !stopping, "page-receipt-deadline");
+                // Drain at most 512 items before the separate closure events.
+                run.DrainPipelineEvents(false, UINT64_MAX, false);
+                run.WriterStopping.store(true);
+                run.CaptureWriter.join();
+            }
+            catch (...)
+            {
+                run.StopRequested.store(true);
+                run.CaptureStopDeadlineMs.store(1);
+                run.CaptureStopping.store(true);
+                if (run.CaptureWorker.joinable()) { run.CaptureWorker.join(); }
+                run.WriterStopping.store(true);
+                if (run.CaptureWriter.joinable()) { run.CaptureWriter.join(); }
+                throw;
+            }
+            run.DrainPipelineEvents(true);
+            require(run.CaptureWorkerDone.load() && run.CaptureWriterDone.load() && run.PublicationDrainComplete() &&
+                run.CapturedFiles.size() == count && run.CapturedBytes == count * 4096 && run.CapturedKeys.empty() &&
+                !run.CaptureFailed.load() && !run.CapturedPages.Loss() && !run.PipelineEvents.Size() &&
+                run.PipelineEvents.Loss() == (stopping ? 33 : 0) && run.CollectionLost.load() == (stopping ? 17 : 0),
+                "post-join-file-and-diagnostic-counts");
+
+            std::wstring captures, receipts, files, summary, collection, captureId, counters;
+            size_t captureCount = 0, receiptCount = 0;
+            for (const auto& event : run.Ring)
+            {
+                const auto& fields = event.Evidence;
+                if (event.Kind == L"coverage.pipeline")
+                {
+                    summary = fields.at(L"page_publication_json");
+                    collection = fields.at(L"collection_timing_json");
+                    counters.clear();
+                    for (const auto key : {L"capture_requests_traversed", L"capture_read_bytes", L"capture_failures",
+                        L"persistence_queue_dropped", L"diagnostic_queue_peak", L"diagnostic_queue_dropped",
+                        L"source_continuity_lost"})
+                    { append(counters, mcpjson::Quote(key) + L":" + mcpjson::Quote(fields.at(key))); }
+                }
+                if (event.Kind == L"coverage.capture_result")
+                {
+                    require(captureId.empty() && fields.at(L"read_completion") == L"true", "capture-request-result");
+                    captureId = fields.at(L"capture_id");
+                }
+                if (event.Kind == L"coverage.capture" && fields.count(L"capture_path"))
+                {
+                    const auto& offset = fields.at(L"chunk_offset");
+                    require(captureCount < count && fields.at(L"capture_id") == captureId &&
+                        fields.at(L"capture_collection_id") == cid && offset == std::to_wstring(captureCount * 4096) &&
+                        fields.at(L"capture_path") == run.CapturedFiles[captureCount] && fields.at(L"persistence") == L"complete",
+                        "capture-event-binding");
+                    append(captures, L"{\"id\":" + mcpjson::Quote(captureId + L":" + offset) +
+                        L",\"sha256\":" + mcpjson::Quote(fields.at(L"capture_sha256")) + L"}");
+                    ++captureCount;
+                }
+                if (fields.count(L"page_io_json")) { append(receipts, fields.at(L"page_io_json")); ++receiptCount; }
+            }
+            require(!captureId.empty() && !summary.empty() && !collection.empty() &&
+                captureCount == (stopping ? 256 : count) && receiptCount == (stopping ? 255 : count), "reporting-prefix");
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto& path = run.CapturedFiles[i];
+                const auto offset = std::to_wstring(i * 4096);
+                const auto suffix = L"-" + captureId + L"-" + offset + L".bin";
+                std::ifstream input(path, std::ios::binary);
+                const std::vector<uint8_t> actual((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                require(path.size() > suffix.size() && path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+                    input.is_open() && !input.bad() && actual == pattern(i), "reopen-without-diagnostic-dependency");
+                append(files, L"{\"id\":" + mcpjson::Quote(captureId + L":" + offset) +
+                    L",\"sha256\":" + mcpjson::Quote(ContentHash::Bytes(actual)) + L"}");
+            }
+            run.ResetPipeline();
+            require(!run.PublicationTimings.PageWait() && !run.PublicationTimings.PageReceiptsFinished(),
+                "clear-page-reporting");
+            append(trials, L"{\"name\":" + mcpjson::Quote(name) + L",\"capture_id\":" + mcpjson::Quote(captureId) +
+                L",\"observed_wait_us\":" + waitSince + L",\"consumer_action_us\":" + action +
+                L",\"io\":[" + receipts + L"],\"captures\":[" + captures + L"],\"reopened\":[" + files +
+                L"],\"summary\":" + summary + L",\"collection\":" + collection + L",\"counters\":{" + counters + L"}}");
+        };
+        trial(L"draining");
+        trial(L"resume_waiting");
+        trial(L"stop_waiting");
+        passed = true;
+    }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "[page.reporting] FAIL %s\n", error.what());
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    passed = passed && !ec && !std::filesystem::exists(root);
+    *diagnostics = L"{\"schema\":\"kn.page_reporting_test.v1\",\"clock_domain\":\"collector_steady_us\","
+        L"\"driver_loaded\":false,\"passed\":" + std::wstring(passed ? L"true" : L"false") +
+        L",\"trials\":[" + trials + L"]}";
+    return passed;
+}

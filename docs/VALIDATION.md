@@ -14025,6 +14025,87 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Page reporting after file close on 2026-12-16
+
+**Every controlled stop retained 272 page files, 256 capture events
+and 255 timing receipts.** A missing notification did not imply a
+failed file. The three [consumer trials](COMMAND_REFERENCE.md#measure-page-reporting)
+used the same page pattern and released the source allocation before
+starting the writer. Each file was reopened and checked byte for byte
+even if its event was missing.
+
+One AMD64 Windows build 28000 host ran eight consecutive pairs of
+`page-reporting` and [publication-load](COMMAND_REFERENCE.md#measure-page-backlog)
+with the same x64 Release executable (SHA-256 prefix `878a02b27212`).
+The test used its own process and loaded no driver. All recordings
+were included. Times below are pooled nearest-rank microseconds from
+file close to writer return. Sleep share divides the sum of elapsed
+retry sleeps by the sum of those intervals. Both use only surviving
+receipts. File counts also include pages whose receipts were lost.
+
+| Workload | Receipts / files | Pages that waited | P50 | P95 | P99 | Max | Sleep share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Consume throughout | 2,176 / 2,176 | 3 | 23 | 63 | 191 | 166,390 | 75.7% |
+| Resume at pressure | 2,176 / 2,176 | 13 | 22 | 63 | 237 | 46,662 | 68.8% |
+| Stop at pressure | 2,040 / 2,176 | 8 | 22 | 49 | 155 | 74,081 | 79.3% |
+| Pages only | 8,192 / 8,192 | 35 | 22 | 54 | 181 | 229,590 | 89.2% |
+| Mixed | 8,192 / 8,192 | 18 | 22 | 53 | 153 | 362,002 | 82.7% |
+| Retained at capacity | 4,096 / 4,096 | 5 | 19 | 44 | 95 | 139,283 | 65.5% |
+| Stop during retained page | 8 / 8 | 0 | 31 | 120 | 120 | 120 | 0.0% |
+
+The two gated trials began with one request result and 192 pairs of
+capture events and publication receipts. The consumer acted only after
+observing an active wait at depth 385. In the stop trial, page 193 saw
+the stop while reporting. Its dispatch was still normal. The remaining
+79 dispatches were in shutdown. The writer used the last queue slot
+for the capture event of page 256. Its receipt and both insertions for
+each of the final 16 pages were rejected. Queue loss was 33 and source
+continuity loss was 17 in each stop. Final counts and histogram bounds
+cover all 272 pages. Exact quantiles for the 17 missing receipts cannot
+be recovered.
+
+The following percentages partition the total close-to-return time
+of the two 1,024-page workloads. [Ready to push](ARCHITECTURE.md#page-reporting-after-file-close)
+already includes the retry sleeps shown above. Rounding can affect totals.
+
+| Workload | Before hash | Hash | Before event | Event build | Ready to push | Push | After push |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pages only | 0.1% | 5.9% | 0.0% | 3.4% | 89.9% | 0.3% | 0.4% |
+| Mixed | 0.1% | 9.4% | 0.0% | 4.8% | 84.1% | 0.5% | 1.0% |
+
+Only 35 of 8,192 pages in the page-only runs and 18 of 8,192 in
+the mixed runs encountered backpressure here. The longest mixed
+interval included 361,960 microseconds around retry sleeps out of
+362,002 microseconds total. P99 alone hides these rare waits. Even
+the consumer that drained throughout encountered pressure in two of
+eight runs. The elapsed sleep includes scheduling delay. These clocks
+cannot tell when the queue first had room again or how long individual
+events took to consume.
+
+The [reporting analyzer](../tools/analyze-page-reporting.py) passed
+101,432 checks on the controlled trials and 123,728 additional checks
+on the load recordings. Independent subtraction reproduced all seven
+intervals, and the sums matched close to return. The analyzer checked
+whole-population counts and bucket consistency for the incomplete
+group. Its strict option returned 3 with the partial results and 0
+for the complete load recording. The previous binary rejected the
+new command. Its load recording remained readable by the earlier
+analyzer and failed the new timing check.
+
+[Reporting controls](../tools/test-page-reporting.py) passed 1,331
+checks with the new and existing scheduler recordings, including
+altered queue depths, timestamps, file hashes, event counts and
+incompatible histogram bounds. The previous load controls passed
+327 checks. The build passed 6,316 publication checks, 23 capture
+checks, 968 image checks, 13,039 reference checks and 3,111 command
+checks. The 148 public-content tests passed. The existing compiler
+warnings and linker warning C4744 remained.
+
+The stop control intentionally kept the consumer idle through the
+last receipt attempt. It does not estimate a production loss rate.
+These local results establish no deployment latency limit, remote
+collection behavior, crash durability or long-running overload behavior.
+
 ## Page backlog and overlapping calls on 2026-12-16
 
 **In every run, reads of later pages overlapped writes or flushes

@@ -2021,7 +2021,10 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
             std::lock_guard<std::mutex> lock(CapturesMutex);
             CapturedBytes -= page.Bytes.size();
         }
+        auto& report = page.Io.Reporting;
+        report.HashStart = ObservationPublicationNowUs();
         page.PublishedHash = ContentHash::Bytes(page.Bytes);
+        report.HashEnd = ObservationPublicationNowUs();
         const auto& hash = page.PublishedHash;
         if (page.Role == L"modified_code" || (page.Context.Coverage.InventoryAvailable &&
             (page.Role == L"kernel_exec_candidate" || page.Role == L"user_exec_candidate")))
@@ -2036,6 +2039,7 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
             region.ContentBytes = page.Bytes.size();
             CapturedRegions.Push(std::move(region));
         }
+        report.EventStart = ObservationPublicationNowUs();
         KmonEvent event;
         event.Kind = L"coverage.capture";
         event.ProcessId = page.Context.Identity.ProcessId;
@@ -2060,11 +2064,28 @@ KmonPublicationResult KernelMonitor::PersistCapturedPage(CapturedPage& page) noe
         event.Evidence[L"page_read_duration_ms"] = std::to_wstring(page.ReadDurationMs);
         event.Evidence[L"mapping_consistency"] = page.Context.PfnKnown ? L"pfn_checked_before_and_after" : L"unverified";
         event.Evidence[L"persistence"] = written ? L"complete" : L"failed";
-        while (!StopRequested.load() && PipelineEvents.Size() >= 384)
+        report.Ready = ObservationPublicationNowUs();
+        for (;;)
         {
+            report.StopObserved = StopRequested.load();
+            if (report.StopObserved) { break; }
+            const size_t depth = PipelineEvents.Size();
+            if (depth < KmonDiagnosticThrottle) { break; }
+            if (!report.WaitStart)
+            {
+                report.WaitStart = ObservationPublicationNowUs();
+                PublicationTimings.SetPageWait(report.WaitStart);
+            }
+            report.WaitPeak = (std::max)(report.WaitPeak, depth);
+            const auto sleepStart = ObservationPublicationNowUs();
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            report.WaitUs += ObservationPublicationNowUs() - sleepStart;
+            ++report.Waits;
         }
-        PipelineEvents.Push(std::move(event));
+        if (report.WaitStart) { PublicationTimings.SetPageWait({}); }
+        report.PushStart = ObservationPublicationNowUs();
+        report.Accepted = PipelineEvents.PushWithDepth(std::move(event), report.Depth);
+        report.PushEnd = ObservationPublicationNowUs();
         if (written)
         {
             std::lock_guard<std::mutex> lock(CapturesMutex);
@@ -2147,6 +2168,7 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
             }
             const auto ended = GetTickCount64();
             PublicationTimings.Finish(family, item.Publication, started, ended, shutdown, result, page ? &page->Io : nullptr, artifact);
+            std::optional<bool> receipt;
             try
             {
                 const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
@@ -2176,9 +2198,11 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
                     event.Evidence[L"page_io_json"] = page->Io.Json(EvidenceCollectionEpoch.load(), jobId,
                         page->Bytes.size(), page->PublishedHash, shutdown, result.Complete);
                 }
-                if (!PipelineEvents.Push(std::move(event))) { CollectionLost.fetch_add(1); }
+                receipt = PipelineEvents.Push(std::move(event));
+                if (!*receipt) { CollectionLost.fetch_add(1); }
             }
             catch (...) { CollectionLost.fetch_add(1); }
+            if (page) { PublicationTimings.PageReceipt(shutdown || page->Io.CaptureShutdown, receipt); }
         };
         const auto independent = [&](KmonPublicationFamily kind, KmonSweepIo* sweep)
         {
@@ -2229,7 +2253,7 @@ void KernelMonitor::RunCaptureWriter(bool interleave)
                 {
                     const auto pending = PublicationPending(GetTickCount64());
                     const auto next = picker.BeforeSweep(pending, WriterStopping.load() || StopRequested.load(),
-                        PipelineEvents.Size() >= 384);
+                        PipelineEvents.Size() >= KmonDiagnosticThrottle);
                     if (next != KmonPublicationFamily::None) { independent(next, &ready.Io); }
                 }
                 PersistImageSweepManifest(*ready.Manifest, ready.Io);

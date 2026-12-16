@@ -8690,6 +8690,51 @@ outside those calls. Several waiting pages can count the same wall-clock
 interval. The report gives exact nearest-rank sample percentiles and
 keeps empty groups distinct from zero-duration observations.
 
+## Page reporting after file close
+
+A successful page can outlive its notification. The writer publishes the file
+after a complete write, flush and close. It then hashes the bytes, assembles
+a capture event, tries to enqueue it and finishes bookkeeping before returning.
+The writer separately queues a publication receipt **after** that return.
+A failed insertion cannot undo the file.
+
+Each `kn.page_io.v1` receipt includes a `reporting` object
+(`kn.page_reporting.v1`). Its timestamps share the collector's monotonic
+microsecond clock. Subtract consecutive endpoints to partition the interval.
+
+| Interval | Endpoints |
+| --- | --- |
+| `close_to_hash` | Close finished to hash start |
+| `hash_call` | Hash start to hash end |
+| `hash_to_event` | Hash end to construction of the capture event, including any region update |
+| `event_build` | Event construction to event ready |
+| `ready_to_push` | Event ready to start of queue insertion, including pressure checks and sleeps |
+| `capture_push` | Call to insert the capture event, including lock acquisition |
+| `push_to_return` | Return from insertion to return from the page persistence routine |
+
+`pressure_sleep_us` sums elapsed time around the retry sleeps **within**
+`ready_to_push`. It includes scheduling delays. The writer retries when it
+observes at least 384 pending diagnostic events. A global stop skips further
+retries. `pressure_peak` describes those checks. `capture_depth_before` and
+`capture_accepted` come from the same locked insertion into the 512-entry
+queue. Other producers and consumers can change the depth between checks.
+
+The `kn.page_publication.v1` snapshot exposes `active_wait_since_us` while
+waiting. Its normal and shutdown groups each include a `reporting` summary.
+Dispatch and capture phase determine the group. A stop first seen while
+reporting can therefore appear under normal work. The summary counts both
+insertions separately, including unknown results. A live snapshot can precede
+receipt insertion. Reconcile final counts after the writer joins. Each
+rejected insertion increments queue loss. A rejected publication receipt
+also increments source continuity loss.
+
+The reporting histograms use completed files with ordered clocks, including
+retained bytes without a read timestamp. Failed file attempts can contribute
+event counts but no close latency. A lost receipt removes the individual
+timestamps from replay even if the summary counted that page. Keep exact
+percentiles of surviving observations separate from the collector's bucket
+bounds for all completed pages. See [the controlled trials](VALIDATION.md#page-reporting-after-file-close-on-2026-12-16).
+
 ## Evidence and image publication timing
 
 For an evidence bundle or an image read set, join the private

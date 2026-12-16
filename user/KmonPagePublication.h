@@ -6,8 +6,106 @@
 
 enum class KmonPageWriteOutcome : size_t { Exception, Budget, Create, Write, Flush, Close, Published, Count };
 
+constexpr size_t KmonDiagnosticCapacity = 512;
+constexpr size_t KmonDiagnosticThrottle = 384;
+
+// The capture event and its later publication receipt are two distinct
+// insertions. Losing either one cannot undo the file or its close timestamp.
+struct KmonPageReporting
+{
+    using Tick = std::optional<uint64_t>;
+    Tick HashStart, HashEnd, EventStart, Ready, WaitStart, PushStart, PushEnd;
+    uint64_t Waits = 0, WaitUs = 0;
+    size_t WaitPeak = 0, Depth = 0;
+    bool StopObserved = false;
+    std::optional<bool> Accepted;
+
+    bool Ordered(Tick origin, Tick returned) const noexcept
+    {
+        if (!origin || !returned || !HashStart || !HashEnd || !EventStart || !Ready || !PushStart || !PushEnd ||
+            !Accepted.has_value() || Depth > KmonDiagnosticCapacity || *Accepted != (Depth < KmonDiagnosticCapacity) ||
+            *origin > *HashStart || *HashStart > *HashEnd || *HashEnd > *EventStart ||
+            *EventStart > *Ready || *Ready > *PushStart || *PushStart > *PushEnd || *PushEnd > *returned) { return false; }
+        if (!Waits) { return !WaitStart && !WaitPeak && !WaitUs; }
+        return WaitStart && WaitPeak >= KmonDiagnosticThrottle && WaitPeak <= KmonDiagnosticCapacity &&
+            *Ready <= *WaitStart && *WaitStart <= *PushStart &&
+            WaitUs <= *PushStart - *WaitStart;
+    }
+
+    std::wstring Json(Tick origin, Tick returned) const
+    {
+        const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
+        const auto tick = [&](Tick t) { return t ? n(*t) : L"null"; };
+        const auto b = [](bool v) { return v ? L"true" : L"false"; };
+        return L"{\"schema\":\"kn.page_reporting.v1\",\"hash_start_us\":" + tick(HashStart) +
+            L",\"hash_end_us\":" + tick(HashEnd) + L",\"event_start_us\":" + tick(EventStart) +
+            L",\"event_ready_us\":" + tick(Ready) + L",\"first_wait_us\":" + tick(WaitStart) +
+            L",\"pressure_waits\":" + n(Waits) + L",\"pressure_sleep_us\":" + n(WaitUs) +
+            L",\"pressure_peak\":" + n(WaitPeak) + L",\"stop_observed\":" + b(StopObserved) +
+            L",\"push_start_us\":" + tick(PushStart) + L",\"push_end_us\":" + tick(PushEnd) +
+            L",\"capture_depth_before\":" + (Accepted.has_value() ? n(Depth) : L"null") +
+            L",\"capture_accepted\":" + (Accepted.has_value() ? b(*Accepted) : L"null") +
+            L",\"timeline_valid\":" + b(Ordered(origin, returned)) + L"}";
+    }
+};
+
+struct KmonPageReportingStats
+{
+    uint64_t CaptureAccepted = 0, CaptureRejected = 0, CaptureUnknown = 0;
+    uint64_t ReceiptAccepted = 0, ReceiptRejected = 0, ReceiptUnknown = 0;
+    uint64_t Stopping = 0, Invalid = 0, Throttled = 0, Waits = 0, WaitUs = 0;
+    KmonLatencyHistogram BeforeHash, Hash, BeforeEvent, Build, BeforePush, Sleep, Push, AfterPush, Total;
+
+    void Receipt(std::optional<bool> accepted)
+    {
+        if (!accepted.has_value()) { ++ReceiptUnknown; }
+        else if (*accepted) { ++ReceiptAccepted; }
+        else { ++ReceiptRejected; }
+    }
+
+    void Record(const KmonPageReporting& r, KmonPageReporting::Tick origin, KmonPageReporting::Tick returned,
+        bool published)
+    {
+        if (!r.Accepted.has_value()) { ++CaptureUnknown; }
+        else if (*r.Accepted) { ++CaptureAccepted; }
+        else { ++CaptureRejected; }
+        Stopping += r.StopObserved;
+        if (!r.Ordered(origin, returned)) { ++Invalid; return; }
+        Throttled += r.Waits != 0;
+        Waits += r.Waits;
+        WaitUs += r.WaitUs;
+        if (!published) { return; }
+        BeforeHash.Add(*r.HashStart - *origin);
+        Hash.Add(*r.HashEnd - *r.HashStart);
+        BeforeEvent.Add(*r.EventStart - *r.HashEnd);
+        Build.Add(*r.Ready - *r.EventStart);
+        BeforePush.Add(*r.PushStart - *r.Ready);
+        Sleep.Add(r.WaitUs);
+        Push.Add(*r.PushEnd - *r.PushStart);
+        AfterPush.Add(*returned - *r.PushEnd);
+        Total.Add(*returned - *origin);
+    }
+
+    std::wstring Json() const
+    {
+        const auto n = [](uint64_t value) { return mcpjson::Quote(std::to_wstring(value)); };
+        const auto h = KmonHistogramUs;
+        return L"{\"capture_accepted\":" + n(CaptureAccepted) + L",\"capture_rejected\":" + n(CaptureRejected) +
+            L",\"capture_unknown\":" + n(CaptureUnknown) + L",\"receipt_accepted\":" + n(ReceiptAccepted) +
+            L",\"receipt_rejected\":" + n(ReceiptRejected) + L",\"receipt_unknown\":" + n(ReceiptUnknown) +
+            L",\"stop_observed\":" + n(Stopping) + L",\"invalid_timelines\":" + n(Invalid) +
+            L",\"throttled_pages\":" + n(Throttled) + L",\"pressure_waits\":" + n(Waits) +
+            L",\"pressure_sleep_us\":" + n(WaitUs) + L",\"close_to_hash\":" + h(BeforeHash) +
+            L",\"hash_call\":" + h(Hash) + L",\"hash_to_event\":" + h(BeforeEvent) +
+            L",\"event_build\":" + h(Build) + L",\"ready_to_push\":" + h(BeforePush) +
+            L",\"pressure_sleep\":" + h(Sleep) + L",\"capture_push\":" + h(Push) +
+            L",\"push_to_return\":" + h(AfterPush) + L",\"close_to_return\":" + h(Total) + L"}";
+    }
+};
+
 struct KmonPageIo
 {
+    KmonPageReporting Reporting;
     using Tick = std::optional<uint64_t>;
     Tick ReadStart, ReadEnd, Queued, Dispatched, WriteStart, WriteEnd, FlushStart, FlushEnd, Closed, Returned;
     const wchar_t* Source = nullptr;
@@ -96,13 +194,15 @@ struct KmonPageIo
             L",\"write_start_us\":" + tick(WriteStart) + L",\"write_end_us\":" + tick(WriteEnd) +
             L",\"flush_start_us\":" + tick(FlushStart) + L",\"flush_end_us\":" + tick(FlushEnd) +
             L",\"close_end_us\":" + tick(Closed) + L",\"writer_return_us\":" + tick(Returned) +
-            L",\"read_end_to_close_us\":" + (Eligible(complete) ? n(*Closed - *ReadEnd) : L"null") + L"}";
+            L",\"read_end_to_close_us\":" + (Eligible(complete) ? n(*Closed - *ReadEnd) : L"null") +
+            L",\"reporting\":" + Reporting.Json(Closed ? Closed : Dispatched, Returned) + L"}";
     }
 };
 
 struct KmonPageIoStats
 {
     using Outcome = KmonPageWriteOutcome;
+    KmonPageReportingStats Reporting;
     std::array<uint64_t, static_cast<size_t>(Outcome::Count)> Outcomes{};
     uint64_t Attempts = 0, NoRead = 0, Invalid = 0, CaptureShutdown = 0, WriterShutdown = 0;
     // The shared log2 accumulator stores the integer passed to Add without
@@ -117,6 +217,8 @@ struct KmonPageIoStats
         NoRead += !io.Source;
         CaptureShutdown += io.CaptureShutdown;
         WriterShutdown += writerShutdown;
+        Reporting.Record(io.Reporting, io.Closed ? io.Closed : io.Dispatched, io.Returned,
+            complete && io.Outcome == Outcome::Published && io.Ordered());
         if (!io.Ordered() || complete != (io.Outcome == Outcome::Published)) { ++Invalid; return; }
         if (!io.Source) { return; }
         if (!complete) { FailedReturn.Add(*io.Returned - *io.ReadEnd); return; }
@@ -150,6 +252,6 @@ struct KmonPageIoStats
             L",\"write_call\":" + h(Write) + L",\"write_end_to_flush\":" + h(ToFlush) +
             L",\"flush_call\":" + h(Flush) + L",\"flush_end_to_close\":" + h(AfterFlush) +
             L",\"read_start_to_close\":" + h(StartToClose) + L",\"read_end_to_close\":" + h(EndToClose) +
-            L",\"read_end_to_failed_return\":" + h(FailedReturn) + L"}";
+            L",\"read_end_to_failed_return\":" + h(FailedReturn) + L",\"reporting\":" + Reporting.Json() + L"}";
     }
 };
