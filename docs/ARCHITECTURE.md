@@ -7956,8 +7956,8 @@ stops the corresponding command.
 
 The evaluator checks both supplied hashes and replays each recorded
 slot against its raw digest and the [reader](../tools/analyze-analysis-load.py)
-for the registered version. Plans v1, v2 and v3 expect recordings v4,
-v5 and v6 respectively. A version mismatch leaves that slot unobserved.
+for the registered version. Plans v1 through v4 expect recordings
+v4 through v7 respectively. A version mismatch leaves that slot unobserved.
 A failed process, missing file, invalid replay or repeated observation
 leaves that slot unobserved. Only the first valid copy of identical JSON
 counts, irrespective of object order, spacing or a UTF-8 byte order mark.
@@ -8027,8 +8027,9 @@ separate measurement.
 
 The worker normally leaves 200 ms between the end of one discovery
 cycle and the start of the next, or 50 ms during mapper watch. When
-both ordinary boundaries return, a file result or a
-[waiting page writer](#page-writer-pressure) can give the worker
+both ordinary boundaries return, a file result, a
+[waiting page writer](#page-writer-pressure) or a
+[diagnostic backlog](#diagnostic-backlog) can give the worker
 **one additional analysis turn** within that interval. Discovery
 still waits for the original interval to finish. A failure in either
 ordinary boundary suppresses the extra turn for that interval.
@@ -8061,13 +8062,14 @@ started with less than 250 ms available because of this deadline.
 effective budget. The maximum normal budget stays at 250 ms.
 
 The private `coverage.pipeline` field `analysis_idle_json` reports
-cumulative `kn.analysis_idle.v1` counters in the scheduler clock domain.
+cumulative `kn.analysis_idle.v2` counters in the scheduler clock domain.
 
 | Fields | Interpretation |
 | --- | --- |
 | `windows`, `completed`, `interrupted`, `suppressed` | Started intervals, intervals ending at or after the deadline, stop interruptions and intervals disabled by ordinary failures. Suppressed intervals can also complete or be interrupted. |
 | `metadata_signals`, `content_signals`, `coalesced` | Notifications accepted before stop and repeated signals for an already pending queue. |
 | `claims`, `stale`, `late`, `cancelled` | Claims of one or both bits and claims without a turn due to no remaining result, elapsed deadline or a stop during the queue check. |
+| `backlog_windows`, `backlog_turns` | Healthy intervals entered with unfinished diagnostic work meeting the retry threshold, and turns started for that reason. A notice may use the opportunity first. |
 | `turns`, `faults`, `overruns` | Extra calls, failed calls and calls returning past the idle deadline. No counter establishes a successful read. |
 | `wait`, `signal_to_claim`, `service` | Per-window wait outside result checks and callbacks, time from the first latched signal to the claim, and elapsed extra calls. |
 | `waiting` | A wait is in progress at the time of the snapshot. |
@@ -8077,6 +8079,31 @@ samples appear only after return. A claim may combine several results.
 Use [queue transfer measurements](#image-preparation-and-delivery)
 for file timings and the [owned idle test](COMMAND_REFERENCE.md#check-analysis-idle-wakeups)
 for first reads.
+
+### Diagnostic backlog
+
+The consumer remembers when the ordinary diagnostic drain runs out
+of time. It samples queue depth before taking the idle mutex. With
+at least 256 of 512 slots occupied, it can use the one analysis turn
+that would otherwise go unused. It discards the decision on entry.
+A later refill cannot trigger a retry in the same interval. A new
+ordinary turn and a session reset both clear the previous observation.
+
+The worker first checks writer notices and file results due within
+the interval. It can still serve local work after a stale claim. A
+file due beyond the interval stays pending. Before waiting for another
+notice, the worker checks stop and expiry, then runs the usual rotation
+with the original deadline if a retry is available. It releases the idle
+mutex for service. A turn does not guarantee a diagnostic dispatch or
+an empty queue. The worker can only wait for stop or expiry afterwards.
+
+A local turn adds a service sample and increments `turns` and
+`backlog_turns`. It contributes no claim or signal latency. Once the
+consumer has finished, claims plus local turns equal all turns plus
+stale, late and cancelled claims. The owned
+[pressure recording](COMMAND_REFERENCE.md#inspect-analysis-waits)
+also records the queue position at each idle entry so replay can
+check which ordinary drains qualified.
 
 ### Image preparation and delivery
 

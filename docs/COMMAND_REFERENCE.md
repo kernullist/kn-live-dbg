@@ -2167,7 +2167,7 @@ if ($LASTEXITCODE -ne 0) { throw "handoff analysis failed" }
 The [file controls](#compare-content-submission-times) and
 [writer mode](#check-page-writer-wakeups) support this report. Keep the
 recordings and reports private. Version 2 added `wait_requests` and
-`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 5
+`idle_timing.wait_breakdown`. The reader still accepts versions 1 through 6
 with their original timing rules.
 
 After [registering mixed load limits](BENCHMARK_CORPUS.md#register-mixed-load-limits),
@@ -2176,8 +2176,21 @@ hashes to check the whole series. The [counting rules](ARCHITECTURE.md#registere
 cover results missing from the individual recordings and runs without
 a writer wait.
 
-Current main writes `kn.idle_load_test.v6` and reports
-`kn.idle_load_analysis.v6`. Inspect `shutdown_timing` for the
+Current main writes `kn.idle_load_test.v7` and reports
+`kn.idle_load_analysis.v7`. Use `idle_timing.backlog_retry` or the
+corresponding `backlog_retry` in each observed campaign slot to
+check [diagnostic retries](ARCHITECTURE.md#diagnostic-backlog).
+Only pressure mode enables them. The other modes are controls.
+
+- `eligible_windows` counts ordinary budget exits with at least 256
+  events at idle entry. `backlog_turns`, `notice_turns` and
+  `expired_windows` divide those opportunities by outcome.
+- `retry_windows` lists the ordinary turn number, pending events,
+  service choice, diagnostic calls and removals during the extra turn.
+  `retry_pops` sums removals on local turns alone. Compare removals
+  with subsequent arrivals when interpreting work left at shutdown.
+
+From version 6 onward, inspect `shutdown_timing` for the
 [queue samples](ARCHITECTURE.md#diagnostic-events-at-shutdown)
 in the mixed trial.
 
@@ -2340,6 +2353,14 @@ fresh pair with `--exe` and the path of the executable. It checks the
 executable hash on both sides of that call. File replay accepts
 multiple private records and rejects repeated first-read and queue
 timestamps even when JSON formatting changes.
+
+Current main adds `backlog_idle` in `kn.analysis_idle_test.v2`.
+This control starts with 256 pending events and no producer
+notifications. Check that one [local turn](ARCHITECTURE.md#diagnostic-backlog)
+made progress, that the remaining count plus removals equals 256
+and that the worker stopped in the remaining wait. The control
+runs separately from the two first-read measurements. The reader
+also accepts v1 pairs without this control.
 
 The real worker checks that a notification can interrupt its wait
 without granting access to a live source. A separate controlled wait

@@ -39,6 +39,10 @@ def controls(oracle):
                      ("coalesced", "1"), ("maximum_extra_turns_per_window", "2"), ("cancelled", "1"),
                      ("service", histogram(0)), ("wait", histogram(2)), ("clock_domain", "collector_steady_us")):
         reject(oracle, lambda: M["idle"](oracle.check, dict(state, **{key: bad})), key)
+    newer = dict(state, schema="kn.analysis_idle.v2", backlog_windows="0", backlog_turns="0")
+    M["idle"](oracle.check, newer)
+    for bad in (dict(schema="kn.analysis_idle.v1"), dict(backlog_turns=True), dict(backlog_windows="1")):
+        reject(oracle, lambda: M["idle"](oracle.check, dict(newer, **bad)), "backlog counters on normal fixture")
     reject(oracle, lambda: M["analyze"]([]), "empty group")
     def us(n, top=0):
         bound = str((1 << top.bit_length()) - 1)
@@ -95,6 +99,20 @@ def native(oracle, paths):
     data = json.loads(raw[0].decode("utf-8-sig"))
     reject(oracle, lambda: M["analyze"]([raw[0], json.dumps(data, indent=2).encode()]), "duplicate observation")
     original = deepcopy(data)
+    if "backlog_idle" in data:
+        trial = data["backlog_idle"]
+        row = trial["idle"]
+        for record, key, bad in ((data, "schema", "kn.analysis_idle_test.v1"), (trial, "before", "255"),
+                                 (trial, "removed", "0"), (trial, "after", "256"), (row, "claims", "1"),
+                                 (row, "backlog_turns", "0"), (row, "backlog_windows", "2"),
+                                 (row, "metadata_signals", "1"), (row["blocking_waits"], "stops", "0"),
+                                 (data["reset"], "schema", "kn.analysis_idle.v1")):
+            old, record[key] = record[key], bad
+            reject(oracle, lambda: M["verify"](data), key)
+            record[key] = old
+        del data["backlog_idle"]
+        reject(oracle, lambda: M["verify"](data), "missing backlog control")
+        data["backlog_idle"] = trial
     control, notified = data["trials"]
     for row, key, bad in ((data, "driver_loaded", True), (data, "owned_pages_only", False),
                           (data["worker"], "turns", "2"), (data["stopped"], "interrupted", "0"),

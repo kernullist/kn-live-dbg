@@ -61,8 +61,14 @@ def wait_totals(check, row, interrupted, signals, writers=0):
     return counts
 
 
-def idle(check, row, active=False, writer=False):
-    check(row["schema"] == "kn.analysis_idle.v1" and row["clock_domain"] == "GetTickCount64_ms" and
+def idle(check, row, active=False, writer=False, backlog=False):
+    retry = row["schema"] == "kn.analysis_idle.v2"
+    if retry:
+        check(u(row["backlog_windows"]) == u(row["backlog_turns"]) == int(backlog),
+              "only the backlog fixture retries locally")
+    elif backlog or "backlog_windows" in row or "backlog_turns" in row:
+        raise ValueError("unexpected backlog ledger")
+    check((retry or row["schema"] == "kn.analysis_idle.v1") and row["clock_domain"] == "GetTickCount64_ms" and
           row["hard_deadline_enforced"] is False and row["maximum_extra_turns_per_window"] == "1" and
           row["waiting"] is False, "bounded idle policy")
     names = ("windows", "completed", "interrupted", "suppressed", "turns", "claims", "faults", "overruns",
@@ -75,7 +81,7 @@ def idle(check, row, active=False, writer=False):
               "only the writer fixture may supply pressure")
         signals += int(writer)
     check(v["completed"] + v["interrupted"] + active == v["windows"] and v["turns"] <= v["windows"] and
-          v["claims"] == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
+          v["claims"] + int(backlog) == v["turns"] + v["stale"] + v["late"] + v["cancelled"] and
           v["claims"] + v["coalesced"] <= signals,
           "idle windows, outcomes and notification counts")
     check(not any(v[key] for key in ("faults", "stale", "suppressed", "coalesced", "cancelled")) and
@@ -144,10 +150,24 @@ def writer_idle(check, trial):
           "the real consumer makes room before the sole writer resumes")
 
 
+def backlog_idle(check, trial):
+    v = idle(check, trial["idle"], backlog=True)
+    waits = trial["idle"]["blocking_waits"]
+    check(set(trial) == {"idle", "before", "after", "removed"} and
+          u(trial["before"]) == 256 == u(trial["after"]) + u(trial["removed"]) and u(trial["removed"]) > 0,
+          "half-full queue makes progress without a producer")
+    check(v["windows"] == v["interrupted"] == v["turns"] == 1 and not
+          (v["claims"] or v["metadata_signals"] or v["content_signals"]) and
+          u(waits["for_end"]) >= 1 and u(waits["stops"]) == 1 and
+          u(waits["end_wait_us"]["samples"]) >= 1 and u(waits["for_due"]) == u(waits["for_notice"]) == 0,
+          "the sole local turn precedes an interrupted stop-only wait")
+
+
 def verify(data):
     oracle = SCHED["Oracle"]()
     check = oracle.check
-    check(data["schema"] == "kn.analysis_idle_test.v1" and data["driver_loaded"] is False and
+    retry = data["schema"] == "kn.analysis_idle_test.v2"
+    check((retry or data["schema"] == "kn.analysis_idle_test.v1") and data["driver_loaded"] is False and
           data["owned_pages_only"] is True, "isolated owned input")
     worker = idle(check, data["worker"])
     check(worker["turns"] == worker["content_signals"] == worker["claims"] == 1 and
@@ -171,14 +191,21 @@ def verify(data):
           sum(u(s["dispatches"]) for s in scheduler["stages"]) == 1, "diagnostic callback only")
     check(isinstance(data["trials"], list) and len(data["trials"]) == 2, "one matched pair")
     snapshots = [data[k] for k in ("worker", "pipeline", "stopped", "reset")] + [t["idle"] for t in data["trials"]]
+    all_idle = snapshots + ([data["writer_idle"]["idle"]] if "writer_idle" in data else [])
+    if retry:
+        check("writer_idle" in data and all(row["schema"] == "kn.analysis_idle.v2" and
+              row["blocking_waits"]["schema"] == "kn.analysis_waits.v3" and "page_pressure" in row
+              for row in all_idle + [data["backlog_idle"]["idle"]]), "complete retry and wait accounting")
+        backlog_idle(check, data["backlog_idle"])
+    elif "backlog_idle" in data or any(row["schema"] != "kn.analysis_idle.v1" for row in all_idle):
+        raise ValueError("mixed idle test versions")
     if "writer_idle" in data or any("page_pressure" in row for row in snapshots):
         check(all("page_pressure" in row and "blocking_waits" in row for row in snapshots),
               "same executable records writer notices across snapshots")
         writer_idle(check, data["writer_idle"])
     if any("blocking_waits" in row for row in snapshots):
-        timed = snapshots + ([data["writer_idle"]["idle"]] if "writer_idle" in data else [])
-        check(all("blocking_waits" in row for row in timed) and
-              len({row["blocking_waits"]["schema"] for row in timed}) == 1,
+        check(all("blocking_waits" in row for row in all_idle) and
+              len({row["blocking_waits"]["schema"] for row in all_idle}) == 1,
               "same wait schema across the executable")
         before, stopped, reset_waits, timer = (snapshots[i]["blocking_waits"] for i in (1, 2, 3, 4))
         check(u(before["notices"]) == 1 and u(before["for_end"]) == u(before["stops"]) == 0 and

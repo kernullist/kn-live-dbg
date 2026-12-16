@@ -601,6 +601,8 @@ def split_notices(oracle, trial, polls, phases):
                     latest[bit] = limit
                     claimed[bit] += 1
             known, need_file = held, False
+        if w.get("backlog_turn_ms") is not None:
+            check(not known and not need_file, "local service cannot skip latched writer or due file hints")
     ledger = trial["idle_report"]
     remaining = (u(ledger["metadata_signals"]) + u(ledger["content_signals"]) - u(ledger["coalesced"])
                  - claimed[1] - claimed[2])
@@ -684,7 +686,8 @@ def wait_breakdown(oracle, trial, mode, polls):
             turn = trial["analysis_turns"][index]
             service_end = u(turn["end_us"])
             service_tick = u(turn["selection_ms"][-1])
-            check(checks[-1] < end, "one current check before the turn deadline")
+            retry = w.get("backlog_turn_ms")
+            check((u(retry) if retry is not None else checks[-1]) < end, "turn selected before the deadline")
         previous, tick, seen = begin_us, start, 0
         waited = excess = after = 0
         for request in requests:
@@ -781,7 +784,8 @@ def idle_plan(oracle, trial, mode, polls):
     check = oracle.check
     check(mode in IDLE_MODES and isinstance(waits, list) and waits and len(polls) == len(turns) + 1,
           "one poll per turn plus final observation")
-    check(ledger["schema"] == "kn.analysis_idle.v1" and ledger["clock_domain"] == "GetTickCount64_ms" and
+    retry = ledger["schema"] == "kn.analysis_idle.v2"
+    check((retry or ledger["schema"] == "kn.analysis_idle.v1") and ledger["clock_domain"] == "GetTickCount64_ms" and
           ledger["hard_deadline_enforced"] is ledger["waiting"] is False and
           ledger["maximum_extra_turns_per_window"] == "1", "cooperative wait completed")
     deliveries = {bit: [(u(w[phase]["ready_us"]), u(w[phase]["taken_us"])) for w in trial["preparation_waves"]]
@@ -795,6 +799,8 @@ def idle_plan(oracle, trial, mode, polls):
     elapsed, cadence, to_next = [], [], []
     fields = {"after_turn", "start_us", "return_us", "start_ms", "return_ms", "deadline_ms", "checks"}
     split = "writer_interrupts" in ledger.get("blocking_waits", {})
+    if retry:
+        fields.update(("idle_entry_queue", "backlog_turn_ms"))
     if "blocking_waits" in ledger:
         fields.update(("window_tick_ms", "wait_requests"))
     for wait in waits:
@@ -818,7 +824,8 @@ def idle_plan(oracle, trial, mode, polls):
         limit = polls[after][0] if extra else end
         checks = wait["checks"]
         check(isinstance(checks, list) and (mode != "timer" or not checks), "timer has no file notices")
-        uninterrupted += not checks
+        local = retry and wait["backlog_turn_ms"] is not None
+        uninterrupted += not checks and not local
         current = False
         last = start if split else start + 50
         for claim in checks:
@@ -855,11 +862,18 @@ def idle_plan(oracle, trial, mode, polls):
             check((ticket or any(a <= limit <= b for a, b in candidates)) if file_ready else
                   not any(a < begin and limit < b for a, b in candidates),
                   "claimed result compatible with actual publication and take times")
+        if local:
+            tick = u(wait["backlog_turn_ms"])
+            check(mode == "pressure" and extra and not current and
+                  max(last, u(wait["window_tick_ms"])) <= tick < u(wait["window_tick_ms"]) + 200,
+                  "backlog uses one available turn after any stale checks")
+            last = tick
         if extra:
             deadline = u(deadline)
             turn = turns[after]
             first_ms, last_ms = (u(turn["selection_ms"][i]) for i in (0, -1))
-            check(current and start + 200 <= deadline <= min(finish, u(checks[0]["checked_ms"]) + 200) and
+            first_check = u(checks[0]["checked_ms"]) if checks else last
+            check((current or local) and start + 200 <= deadline <= min(finish, first_check + 200) and
                   last <= first_ms <= last_ms <= finish and
                   begin <= limit <= u(turn["begin_us"]) <= u(turn["end_us"]) <= end,
                   "extra poll and one shortened turn enclosed by this wait")
@@ -884,7 +898,7 @@ def idle_plan(oracle, trial, mode, polls):
           "at most one pending bit per queue and bounded overruns")
     check(u(trial["analysis_report"]["deadline_limited_turns"]) == len(offered),
           "each and only each extra turn uses a deadline")
-    # A window with no claims spends at least the whole interval waiting.
+    # Without a claim or local turn the whole interval is spent waiting.
     # Service spans enclose the inner scheduler timestamps, with room for
     # caller-side polling on either side. These are lower bounds only.
     for key, minimum in (("wait", [200] * uninterrupted + [0] * (len(waits) - uninterrupted)),
@@ -903,6 +917,60 @@ def idle_plan(oracle, trial, mode, polls):
     return offered, resumed, dict(windows=len(waits), extra_turns=len(offered), stale=stale, late=late,
                                    overruns=u(ledger["overruns"]), window_us=dist(elapsed),
                                    end_to_ordinary_poll_us=dist(to_next), ordinary_poll_gap_us=dist(cadence))
+
+
+def backlog_retry(oracle, trial, mode):
+    """Account for local work separately from file and page notices."""
+    check = oracle.check
+    batches = trial["drain_batches"]
+    prefix = [(0, 0)]
+    for turn in trial["analysis_turns"]:
+        calls, removed = prefix[-1]
+        for decision in turn["decisions"]:
+            if decision["selected"] == STAGES[EVENTS]:
+                removed += len(batches[calls]["removals"])
+                calls += 1
+        prefix.append((calls, removed))
+    check(prefix[-1][0] + 1 == len(batches), "one final drain outside analysis turns")
+
+    windows = []
+    for w in trial["idle_windows"]:
+        index = u(w["after_turn"])
+        turn = trial["analysis_turns"][index - 1]
+        calls, removed = prefix[index]
+        point = w["idle_entry_queue"]
+        depth = u(point["depth"])
+        check(set(point) == {"after_drains", "pops", "depth", "at_us"} and
+              (u(point["after_drains"]), u(point["pops"])) == (calls, removed) and
+              u(turn["end_us"]) <= u(point["at_us"]) <= u(w["start_us"]) and depth <= 512,
+              "locked queue sample after the ordinary turn")
+        decisions = turn["decisions"]
+        if decisions and decisions[-1]["selected"] is None:
+            check(u(decisions[-1]["events"]) <= depth, "no removals after the terminal selection")
+        spent = calls > prefix[index - 1][0] and batches[calls - 1]["exit_reason"] == "budget"
+        eligible = mode == "pressure" and spent and depth >= 256
+        local = w["backlog_turn_ms"] is not None
+        check(not local or eligible, "only a budget exit with at least half the queue can retry")
+        if not eligible:
+            continue
+        check(all(r["reason"] != "notice" for r in w["wait_requests"]),
+              "local work takes the unused turn before waiting for new notices")
+        extra = w["deadline_ms"] is not None
+        end_calls, end_pops = prefix[index + int(extra)]
+        windows.append(dict(after_turn=index, pending=depth,
+                            service="backlog" if local else "notice" if extra else "expired",
+                            event_calls=end_calls - calls, removals=end_pops - removed))
+    last = trial["idle_windows"][-1]
+    check(last["idle_entry_queue"] == trial["shutdown_queue"]["before_idle"],
+          "same final entry sample at both boundaries")
+    ledger = trial["idle_report"]
+    retries = [r for r in windows if r["service"] == "backlog"]
+    check(u(ledger["backlog_windows"]) == len(windows) and u(ledger["backlog_turns"]) == len(retries),
+          "each eligible window and local turn accounted for")
+    return dict(eligible_windows=len(windows), backlog_turns=len(retries),
+                notice_turns=sum(r["service"] == "notice" for r in windows),
+                expired_windows=sum(r["service"] == "expired" for r in windows),
+                retry_pops=sum(r["removals"] for r in retries), retry_windows=windows)
 
 
 def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
@@ -938,6 +1006,8 @@ def replay(oracle, t, mode, ready_ticks=None, idle_mode=None):
         polls = [(a, b) for task, a, b in ops[index:] if task == "poll"]
         offered, resumed, timing = idle_plan(oracle, t, idle_mode, polls)
         timing.update(extra_pops=0, extra_images=0, extra_peers=0)
+        if t["idle_report"]["schema"] == "kn.analysis_idle.v2":
+            timing["backlog_retry"] = backlog_retry(oracle, t, idle_mode)
         if "blocking_waits" in t["idle_report"]:
             timing["wait_breakdown"] = wait_breakdown(oracle, t, idle_mode, polls)
             if idle_mode != "timer":
@@ -1128,6 +1198,10 @@ def check_admissions(oracle, trial, rows, bounds, points):
             pops, depth = u(wait[prefix + "_pops"]), u(wait[prefix + "_depth"])
             observations.append((pops + depth, pops, tick, False))
     for window in trial["idle_windows"]:
+        if "idle_entry_queue" in window:
+            row = window["idle_entry_queue"]
+            pops = u(row["pops"])
+            observations.append((pops + u(row["depth"]), pops, u(row["at_us"]), False))
         for claim in window["checks"]:
             if "writer_check" in claim:
                 row = claim["writer_check"]
@@ -1227,7 +1301,8 @@ def shutdown_timing(oracle, trial, backlog):
 def analyze(data):
     oracle = SCHED["Oracle"]()
     mode = data["mode"]
-    shutdown = data["schema"] == "kn.idle_load_test.v6"
+    retry = data["schema"] == "kn.idle_load_test.v7"
+    shutdown = retry or data["schema"] == "kn.idle_load_test.v6"
     deferred = shutdown or data["schema"] == "kn.idle_load_test.v5"
     separate = deferred or data["schema"] == "kn.idle_load_test.v4"
     split = separate or data["schema"] == "kn.idle_load_test.v3"
@@ -1244,7 +1319,7 @@ def analyze(data):
         keys = {"preparation_waves", "metadata_preparation", "content_preparation"}
         windows = {"idle_report", "idle_windows"}
         if ("shutdown_queue" in run) != (shutdown and run["name"] == "mixed"):
-            raise ValueError("shutdown queue observations belong only to the v6 mixed workload")
+            raise ValueError("shutdown queue observations require a mixed workload from v6 onward")
         if traced or mode in ("handoff", "pressure") or "content_handoff" in run:
             windows.add("content_handoff")
             if "content_handoff" in run and (not idle or run["name"] != "mixed"):
@@ -1254,6 +1329,11 @@ def analyze(data):
                      "io" not in run and extra.intersection(run) == (extra if run["name"] == "mixed" else set()) and
                      not {"image_opportunities", "wait_depths"}.intersection(run), "one unambiguous caller")
     trial = data["runs"][1]
+    if idle:
+        ledger = trial["idle_report"]
+        if (ledger["schema"] == "kn.analysis_idle.v2") != retry or any(
+                (key in ledger) != retry for key in ("backlog_windows", "backlog_turns")):
+            raise ValueError("backlog accounting must match the idle workload version")
     if idle and ("blocking_waits" in trial["idle_report"]) != traced:
         raise ValueError("wait counters require exactly the traced idle workload")
     wait_schema = "kn.analysis_waits.v3" if separate else "kn.analysis_waits.v2" if split else "kn.analysis_waits.v1"

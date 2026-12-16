@@ -14025,6 +14025,92 @@ files had been cleaned up.
 P16 remains open for calibrated overhead, externally grounded heldout
 samples and independent tool comparisons.
 
+## Diagnostic retries during idle waits on 2026-12-16
+
+**Nine local turns removed 1,899 events. Five of 16 runs still
+exceeded a registered limit.** The [new policy](ARCHITECTURE.md#diagnostic-backlog)
+uses the existing idle opportunity after a diagnostic budget exit
+when the queue remains at least half full.
+
+### How the worker used the available turn
+
+We registered the [same four limits](BENCHMARK_CORPUS.md#register-mixed-load-limits)
+before collecting 16 sequential pressure recordings on one AMD64
+Windows build 28000 host. The x64 Release executable had SHA-256
+prefix `7dc47e3005a2`. All 16 v7 recordings replayed. Each mixed
+trial processed 1,024 pages, four images and 2,069 diagnostic events
+without drops. The fixture used its own files and synthetic inputs.
+It loaded no driver.
+
+Of 176 idle intervals, 22 met both retry conditions. In 12 a
+notification led to a turn that removed 3,857 events in total.
+In nine the consumer took the local turn. Four of these followed a
+stale claim. The remaining interval in run 1 expired. A writer
+interrupted a wait for the file due time, but the wait returned
+after the original 200 ms interval. No extra turn started in that interval.
+
+In a separate control, an ordinary drain with zero time left had
+256 events pending and no notifications. In each of four runs the
+worker removed all 256 on one local turn, then stopped during the
+remaining wait. At 255 events the same budget exit did not qualify.
+The controls also covered a later refill, reset, failed boundary,
+closed interval, stale writer, writer priority and file eligibility.
+
+### Limits and remaining delays
+
+Each row uses nearest ranks over individual observations. Times
+are in milliseconds. The last row counts events per run.
+
+| Measure | Limit | Samples | Over limit | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary poll gap | 1000 | 176 | 0 | 265.374 | 513.483 | 645.896 | 754.436 |
+| Page return to first image read | 2000 | 48 | 2 | 613.117 | 1982.440 | 2144.694 | 2144.694 |
+| Writer wait to resume | 250 | 55 | 0 | 23.097 | 155.166 | 184.027 | 184.027 |
+| Events at shutdown | 256 | 16 | 4 | 196 | 384 | 384 | 384 |
+
+Both late image reads occurred in run 5. From the corresponding
+page returns, 1,653.693 and 1,877.999 ms elapsed through the previous
+bundle callback. Admission took another 269.264 and 194.828 ms.
+The first request for file contents was deferred for 217.835 ms
+after metadata pickup. The second request followed in 0.466 ms.
+
+Four runs exceeded the shutdown limit. The
+[queue observations](ARCHITECTURE.md#diagnostic-events-at-shutdown)
+show why the last interval mattered.
+
+- Run 1 entered the final wait empty and received 296 events.
+- Runs 12 and 14 entered with 151 and 152 pending, below the retry
+  threshold. They received another 152 and 108 respectively.
+- Run 16 entered with 342 pending. After a stale writer claim,
+  the local turn removed ten and 52 more arrived, leaving 384.
+  The tenth removal preceded the start of the thread CPU measurement
+  by 56.269 ms. The record call itself took 0.043 ms. Another local
+  turn in run 2 had a 21.845 ms gap at the same boundary. The
+  timestamps cannot separate queue unlock, intervening work and
+  time off CPU.
+
+Across the four **final** intervals with a local turn, 1,284 events
+were pending at entry, 246 arrived and 962 were removed, leaving
+568. Across all 16 runs, 2,748 events remained at the completion
+poll and neither worker join changed that total. The elapsed time
+from the start of that poll to the final status record had a P50
+of 60.562 ms and a maximum of 135.735 ms.
+
+The [previous series](#diagnostic-queue-at-shutdown-on-2026-12-16)
+had six shutdown excesses and a P50 of 118 events. This series
+had four excesses and a higher P50 of 196. These separate runs
+cannot establish a causal improvement or a sustained latency bound.
+The running monitor also drains during worker shutdown.
+
+### Replay checks for the new policy
+
+A second calculation used raw timestamps, queue positions and drain
+records to check the four measurements, service choices, event counts
+and shutdown intervals. Replaying the snapshot again gave the same
+report. A separate evaluation rejected eight altered records with
+recomputed hashes while retaining the valid excess. Saved v4, v5
+and v6 series of 16 runs each reproduced their earlier reports.
+
 ## Diagnostic queue at shutdown on 2026-12-16
 
 **All 2,860 events removed at shutdown were already queued at the

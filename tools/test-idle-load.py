@@ -125,6 +125,28 @@ def controls(oracle):
         (fresh, "deferred_metadata_ticket", "0"), (fresh, "deferred_metadata_ticket", "3"),
         (fresh, "hint", "2"), (fresh, "current", False), (stale, "deferred_metadata_ticket", "4")])
 
+    # The queue can use the same slot after a stale claim, or with
+    # no notices at all. It cannot consume a current claim as well.
+    h.update(schema="kn.analysis_idle.v2", backlog_windows="1", backlog_turns="1",
+             blocking_waits=dict(writer_interrupts="0"))
+    for wait in (first, last):
+        wait.update(idle_entry_queue={}, window_tick_ms=wait["start_ms"], wait_requests=[], backlog_turn_ms=None)
+    stale.update(claimed_ms="851", held_file_hints="0")
+    fresh.update(claimed_ms="1208", held_file_hints="0")
+    last["backlog_turn_ms"] = "1209"
+    reject(oracle, lambda: verify("pressure"), "local and current in the same window")
+    wave["handoff_no_budget"] = False
+    last["checks"] = []
+    h.update(claims="1", signal_to_claim=hist(1))
+    oracle.check(verify("pressure")[0] == {2: 1210}, "turn without a notice or a claim sample")
+    mutations(oracle, lambda: verify("pressure"), [(last, "backlog_turn_ms", None),
+              (last, "backlog_turn_ms", "1009"), (last, "backlog_turn_ms", "1210"),
+              (last, "deadline_ms", None), (h, "signal_to_claim", hist(2))])
+    last["checks"] = [dict(stale, claimed_ms="1207", checked_ms="1208")]
+    h.update(claims="2", stale="2", signal_to_claim=hist(2), coalesced="3")
+    oracle.check(verify("pressure")[2]["stale"] == 2, "local after stale claims")
+    mutations(oracle, lambda: verify("pressure"), [(last, "backlog_turn_ms", "1207")])
+
 
 def notice_controls(oracle):
     def wave(ready, taken):
@@ -170,6 +192,9 @@ def split_controls(oracle):
         M["split_notices"](oracle, trial, [(0, 0), (140, 141)], sources)
 
     verify()
+    first["backlog_turn_ms"] = "123"
+    reject(oracle, verify, "local work skipped a held file notice")
+    del first["backlog_turn_ms"]
     mutations(oracle, verify, [(early, "hint", "1"), (early, "held_file_hints", "2"),
                               (later, "hint", "1"), (request, "return_us", "119"),
                               (request, "reason", "notice")])
@@ -543,6 +568,10 @@ def shutdown_controls(oracle):
     # until 27. The pop prefix alone permits the impossible depth of one.
     mutations(oracle, verify, [(check, "depth", "1")])
     window["checks"] = []
+    window["idle_entry_queue"] = dict(q["before_idle"])
+    verify()
+    mutations(oracle, verify, [(window["idle_entry_queue"], "depth", "1")])
+    del window["idle_entry_queue"]
     # An extra turn can drain a full last batch during the wait.
     t["analysis_turns"].insert(0, dict(end_us="12", decisions=[]))
     a.insert(1, action("poll", 12, 12, 0))
@@ -564,6 +593,72 @@ def shutdown_controls(oracle):
     empty = M["shutdown_timing"](oracle, t, 0)
     oracle.check(empty["final_cleanup"]["removals"] == empty["through_writer_join"]["arrivals"] == 0,
                  "empty shutdown retains its timing")
+
+
+def retry_controls(oracle):
+    event = dict(selected=M["STAGES"][M["EVENTS"]])
+    batch = dict(exit_reason="budget", removals=[1, 2])
+    entry = dict(after_drains="1", pops="2", depth="256", at_us="11")
+    w = dict(idle_entry_queue=entry, after_turn="1", start_us="12", backlog_turn_ms="31",
+             deadline_ms="230", wait_requests=[])
+    ledger = dict(backlog_windows="1", backlog_turns="1")
+    t = dict(idle_report=ledger, idle_windows=[w], shutdown_queue=dict(before_idle=entry),
+             analysis_turns=[dict(decisions=[event], end_us="10"), dict(decisions=[event], end_us="20")],
+             drain_batches=[batch, dict(exit_reason="budget", removals=[3]), dict(removals=[4])])
+
+    def verify(mode="pressure"):
+        return M["backlog_retry"](oracle, t, mode)
+
+    oracle.check(verify() == dict(eligible_windows=1, backlog_turns=1, notice_turns=0, expired_windows=0,
+                 retry_pops=1, retry_windows=[dict(after_turn=1, pending=256, service="backlog",
+                                                  event_calls=1, removals=1)]), "half full, one local retry")
+    reject(oracle, lambda: verify("handoff"), "local turn outside pressure mode")
+    mutations(oracle, verify, [(entry, "depth", "255"), (entry, "depth", "513"), (entry, "at_us", "9"),
+              (entry, "at_us", "13"), (entry, "after_drains", "0"), (entry, "pops", "1"),
+              (ledger, "backlog_windows", "0"), (ledger, "backlog_turns", "0"),
+              (batch, "exit_reason", "empty"), (w, "backlog_turn_ms", None),
+              (w, "wait_requests", [dict(reason="notice")]),
+              (t["shutdown_queue"], "before_idle", dict(entry, depth="257"))])
+    w["backlog_turn_ms"] = None
+    ledger["backlog_turns"] = "0"
+    oracle.check(verify()["notice_turns"] == 1 and not verify()["retry_pops"], "notice uses the slot")
+    w["deadline_ms"] = None
+    oracle.check(verify()["expired_windows"] == 1, "no turn after expiry")
+    entry["depth"] = "255"
+    ledger["backlog_windows"] = "0"
+    oracle.check(not verify()["retry_windows"], "below half waits normally")
+    entry.update(depth="300", at_us="21", pops="3", after_drains="2")
+    t["analysis_turns"].append(dict(decisions=[], end_us="21"))
+    w.update(after_turn="3", start_us="22")
+    oracle.check(not verify()["eligible_windows"], "earlier budget exit cannot rearm a later ordinary window")
+
+
+def native_retry(oracle, data, timing):
+    trial = data["runs"][1]
+    windows, ledger = trial["idle_windows"], trial["idle_report"]
+    stats = timing["backlog_retry"]
+    batches = trial["drain_batches"]
+    local = [i for i, w in enumerate(windows) if w["backlog_turn_ms"] is not None]
+    removed = 0
+    for i in local:
+        first = int(windows[i]["idle_entry_queue"]["after_drains"])
+        following = windows[i + 1]["idle_entry_queue"] if i + 1 < len(windows) else trial["shutdown_queue"]["completion_poll"]
+        end = int(following["after_drains"])
+        if i + 1 < len(windows):
+            ordinary = trial["analysis_turns"][int(windows[i + 1]["after_turn"]) - 1]
+            end -= sum(d["selected"] == M["STAGES"][M["EVENTS"]] for d in ordinary["decisions"])
+        removed += sum(len(b["removals"]) for b in batches[first:end])
+    oracle.check(stats["backlog_turns"] == len(local) and stats["retry_pops"] == removed and
+                 stats["eligible_windows"] == len(local) + stats["notice_turns"] + stats["expired_windows"],
+                 "actual drain prefix between local and subsequent ordinary polls")
+    entry = windows[0]["idle_entry_queue"]
+    mutations(oracle, lambda: M["analyze"](data), [
+        (data, "schema", "kn.idle_load_test.v6"), (ledger, "schema", "kn.analysis_idle.v1"),
+        (ledger, "backlog_windows", "9999"), (ledger, "backlog_turns", "9999"),
+        (windows[0], "backlog_turn_ms", "0"), (entry, "after_drains", "9999"),
+        (entry, "pops", "9999"), (entry, "depth", "513"), (entry, "at_us", "0")])
+    if local:
+        mutations(oracle, lambda: M["analyze"](data), [(windows[local[0]], "backlog_turn_ms", None)])
 
 
 def native_shutdown(oracle, data, report):
@@ -624,9 +719,11 @@ def native(oracle, path):
                 mutations(oracle, lambda: M["analyze"](data), [
                     (c["writer_check"], "crossings", "5000"), (c["writer_check"], "depth", "513"),
                     (c["writer_check"], "raised_us", "0"), (c["writer_check"], "checked_us", "0")])
-    if data["schema"] == "kn.idle_load_test.v6":
+    if data["schema"] == "kn.idle_load_test.v7":
+        native_retry(oracle, data, timing)
+    if data["schema"] in ("kn.idle_load_test.v6", "kn.idle_load_test.v7"):
         native_shutdown(oracle, data, report)
-    if data["schema"] in ("kn.idle_load_test.v5", "kn.idle_load_test.v6"):
+    if data["schema"] in ("kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
         waves = t["preparation_waves"]
         probes = [(data, "schema", "kn.idle_load_test.v4"), (waves[0], "handoff_no_budget", True),
                   (waves[1], "handoff_no_budget", not waves[1]["handoff_no_budget"])]
@@ -645,7 +742,7 @@ def native(oracle, path):
                 probes.append((c, "deferred_metadata_ticket", "0" if int(c["deferred_metadata_ticket"]) else "5"))
                 break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
+    if data["schema"] in ("kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"] if r["reason"] == "end" and r["wake"] != "expired"]
         before = [int(r["end_wake_us"]) - int(r["entry_us"]) for r in rows]
@@ -664,7 +761,7 @@ def native(oracle, path):
             probes.extend([(rows[0], "end_wake_us", str(int(rows[0]["deadline_us"]) - 1)),
                            (rows[0], "end_wake_us", str(int(rows[0]["return_us"]) + 1))])
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
+    if data["schema"] in ("kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
         step = timing["wait_breakdown"]
         parts = wake["writer_wait_parts"]
         oracle.check(sum(sum(v.values()) for v in parts.values()) == sum(overlaps) and
@@ -685,7 +782,7 @@ def native(oracle, path):
                         probes.append((d, "images", "1"))
                         break
         mutations(oracle, lambda: M["analyze"](data), probes)
-    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6"):
+    if data["schema"] in ("kn.idle_load_test.v2", "kn.idle_load_test.v3", "kn.idle_load_test.v4", "kn.idle_load_test.v5", "kn.idle_load_test.v6", "kn.idle_load_test.v7"):
         step = timing["wait_breakdown"]
         rows = [r for w in waits for r in w["wait_requests"]]
         durations = [int(r["return_us"]) - int(r["entry_us"]) for r in rows if r["wake"] != "expired"]
@@ -794,6 +891,7 @@ def main():
     handoff_controls(oracle)
     deferred_controls(oracle)
     shutdown_controls(oracle)
+    retry_controls(oracle)
     pressure_controls(oracle)
     wait_controls(oracle)
     notice_controls(oracle)

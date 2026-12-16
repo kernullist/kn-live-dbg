@@ -429,6 +429,15 @@ private:
     };
     IdleReadiness CheckAnalysisIdle(const KmonAnalysisIdle::Notice& hint);
     bool PageWaitNotices = true; // Changed only by the owned fixture before starting the writer.
+    // Consumer owned. A later boundary replaces the observation,
+    // and an idle turn cannot grant another turn to itself.
+    bool DiagnosticBudgetSpent = false;
+    bool TakeDiagnosticRetry(size_t depth)
+    {
+        const bool spent = DiagnosticBudgetSpent;
+        DiagnosticBudgetSpent = false;
+        return spent && depth >= KmonDiagnosticCapacity / 2 && !StopRequested.load();
+    }
     void WaitForAnalysis(uint32_t delay, bool healthy);
     void WorkerFailure(KmonWorkerBoundary boundary, const char* message);
     std::array<KmonAnalysisPending, KmonAnalysisStages> AnalysisPending(uint64_t now) const;
@@ -439,7 +448,17 @@ private:
     {
         if (ServicingAnalysis || StopRequested.load()) { return; }
         ServicingAnalysis = true;
-        struct Reset { bool& Flag; ~Reset() { Flag = false; } } reset{ServicingAnalysis};
+        DiagnosticBudgetSpent = false;
+        struct Reset
+        {
+            KernelMonitor& Owner;
+            bool Limited;
+            ~Reset()
+            {
+                Owner.ServicingAnalysis = false;
+                if (Limited) { Owner.DiagnosticBudgetSpent = false; }
+            }
+        } reset{*this, deadline != UINT64_MAX};
         // One shared cursor and allowance per turn. The caller retains
         // the original per-item debt and the actual source gates.
         AnalysisScheduling.Run(clock, pending, dispatch, [&]() { return StopRequested.load(); }, deadline);

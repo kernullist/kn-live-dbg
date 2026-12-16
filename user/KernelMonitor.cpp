@@ -9526,18 +9526,21 @@ KernelMonitor::IdleReadiness KernelMonitor::CheckAnalysisIdle(const KmonAnalysis
 void KernelMonitor::WaitForAnalysis(uint32_t delay, bool healthy)
 {
     const auto failure = [&](KmonWorkerBoundary boundary, const char* message) { WorkerFailure(boundary, message); };
-    bool pressure = false;
+    // No other consumer can reduce the depth before the next turn.
+    // Never inspect the diagnostic queue with the idle mutex held.
+    const bool retry = DiagnosticBudgetSpent && TakeDiagnosticRetry(PipelineEvents.Size());
+    const wchar_t* reason = L"diagnostic_backlog";
     AnalysisIdle->Window(delay, NextImageSweepMs, healthy, [&](const KmonAnalysisIdle::Notice& hint)
     {
         const auto ready = CheckAnalysisIdle(hint);
-        pressure = ready.Page;
+        if (ready.Page) { reason = L"page_writer_ready"; }
+        else if (ready.File) { reason = L"preparation_ready"; }
         return ready.File || ready.Page;
     }, [&](uint64_t end)
     {
         return KmonRunWorkerBoundary([&]()
-        { ServicePendingAnalysis(pressure ? L"page_writer_ready" : L"preparation_ready", end); },
-            KmonWorkerBoundary::Analysis, failure);
-    });
+        { ServicePendingAnalysis(reason, end); }, KmonWorkerBoundary::Analysis, failure);
+    }, nullptr, retry);
 }
 
 void KernelMonitor::WorkerLoop()

@@ -238,6 +238,7 @@ void KernelMonitor::ResetPipeline()
     EvidenceLedgerFailed.store(0);
     PipelineEvents.Reset();
     DiagnosticCursor = {};
+    DiagnosticBudgetSpent = false;
     PreviousDiagnosticTail = {};
     CapturedRegions.Reset();
     CaptureStopping.store(false);
@@ -2385,6 +2386,7 @@ void KernelMonitor::DrainPipelineEvents(bool finalDrain, uint64_t budgetMs, bool
     KmonDiagnosticTail tail;
     tail.Begin = batch.End;
     tail.Final = finalDrain;
+    DiagnosticBudgetSpent = !batch.Shutdown && batch.Reason == KmonDiagnosticBatch::Exit::Budget;
     PublicationTimings.RecordDrain(batch, &PreviousDiagnosticTail);
     if (trace) { trace->push_back(std::move(batch)); }
     const uint64_t now = GetTickCount64();

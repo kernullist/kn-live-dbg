@@ -112,7 +112,8 @@ public:
     // callback under the idle mutex. Reject a truncated trace on export.
     struct WaitTrace
     {
-        uint64_t StartMs = 0;
+        uint64_t StartMs = 0, BacklogMs = 0;
+        bool BacklogTurn = false;
         std::array<WaitSample, 32> Samples{};
         size_t Count = 0;
         bool Overflow = false;
@@ -171,6 +172,7 @@ public:
         uint64_t MetadataSignals = 0, ContentSignals = 0, Coalesced = 0;
         uint64_t Claims = 0, Stale = 0, Late = 0, Cancelled = 0;
         uint64_t PageSignals = 0, PageReplaced = 0, PageClaims = 0, PageOnlyTurns = 0;
+        uint64_t BacklogWindows = 0, BacklogTurns = 0;
         uint64_t Turns = 0, Faults = 0, Overruns = 0;
         bool Waiting = false;
         KmonLatencyHistogram Wait, SignalToClaim, Service;
@@ -185,7 +187,7 @@ public:
 
     template<class Ready, class Execute>
     void Window(uint32_t delay, uint64_t due, bool healthy, Ready ready, Execute execute,
-        WaitTrace* trace = nullptr)
+        WaitTrace* trace = nullptr, bool backlog = false)
     {
         const auto start = GetTickCount64();
         const auto end = start + delay;
@@ -193,11 +195,24 @@ public:
         uint64_t waiting = 0;
         std::unique_lock<std::mutex> lock(Mutex);
         auto& s = Counters;
-        if (trace) { trace->StartMs = start; }
+        if (trace) { trace->StartMs = start; trace->BacklogTurn = false; }
         const auto priorClaims = s.Claims;
         ++s.Windows;
         if (!healthy) { ++s.Suppressed; }
+        else if (backlog) { ++s.BacklogWindows; }
         bool enabled = healthy;
+        const auto serve = [&](uint64_t begin)
+        {
+            ++s.Turns;
+            enabled = false; // Any arrivals during service stay latched.
+            lock.unlock();
+            const bool returned = execute(end);
+            const auto finish = GetTickCount64();
+            lock.lock();
+            s.Service.Add(finish - begin);
+            if (!returned) { ++s.Faults; }
+            if (finish > end) { ++s.Overruns; }
+        };
         for (;;)
         {
             const auto decidedUs = ObservationPublicationNowUs();
@@ -232,17 +247,21 @@ public:
                 else if (begin >= end) { ++s.Late; }
                 else
                 {
-                    ++s.Turns;
                     if (hint.Mask == Pressure) { ++s.PageOnlyTurns; }
-                    enabled = false; // Any arrivals during service stay latched.
-                    lock.unlock();
-                    const bool returned = execute(end);
-                    const auto finish = GetTickCount64();
-                    lock.lock();
-                    s.Service.Add(finish - begin);
-                    if (!returned) { ++s.Faults; }
-                    if (finish > end) { ++s.Overruns; }
+                    serve(begin);
                 }
+                waitingSince = GetTickCount64();
+                continue;
+            }
+            // The sole consumer observed unfinished work before entry.
+            // Prefer writer claims and any file due within this window.
+            // Reuse only an otherwise idle turn, without consuming a hint.
+            if (backlog && action == Action::WaitForNotice)
+            {
+                ++s.BacklogTurns;
+                if (trace) { trace->BacklogTurn = true; trace->BacklogMs = now; }
+                waiting += now - waitingSince;
+                serve(now);
                 waitingSince = GetTickCount64();
                 continue;
             }
@@ -302,12 +321,13 @@ public:
             return L"{\"samples\":" + n(x.Samples) + L",\"max_ms\":" + n(x.MaximumMs) +
                 L",\"p95_upper_ms\":" + n(x.UpperPercentile(95)) + L"}";
         };
-        return L"{\"schema\":\"kn.analysis_idle.v1\",\"clock_domain\":\"GetTickCount64_ms\","
+        return L"{\"schema\":\"kn.analysis_idle.v2\",\"clock_domain\":\"GetTickCount64_ms\","
             L"\"maximum_extra_turns_per_window\":\"1\",\"hard_deadline_enforced\":false,\"windows\":" + n(s.Windows) +
             L",\"suppressed\":" + n(s.Suppressed) + L",\"completed\":" + n(s.Completed) +
             L",\"interrupted\":" + n(s.Interrupted) + L",\"metadata_signals\":" + n(s.MetadataSignals) +
             L",\"content_signals\":" + n(s.ContentSignals) + L",\"coalesced\":" + n(s.Coalesced) +
             L",\"claims\":" + n(s.Claims) + L",\"stale\":" + n(s.Stale) + L",\"late\":" + n(s.Late) +
+            L",\"backlog_windows\":" + n(s.BacklogWindows) + L",\"backlog_turns\":" + n(s.BacklogTurns) +
             L",\"cancelled\":" + n(s.Cancelled) + L",\"turns\":" + n(s.Turns) + L",\"faults\":" + n(s.Faults) +
             L",\"overruns\":" + n(s.Overruns) + L",\"waiting\":" + (s.Waiting ? L"true" : L"false") +
             L",\"wait\":" + h(s.Wait) + L",\"signal_to_claim\":" + h(s.SignalToClaim) +

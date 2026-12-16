@@ -1363,7 +1363,7 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
     };
     using Queue = ImageReferencePreparation;
     using Stage = KmonAnalysisStage;
-    std::wstring trials, delivery, dispatch, status, stopped, reset, worker, pressureReport;
+    std::wstring trials, delivery, dispatch, status, stopped, reset, worker, pressureReport, backlogReport;
     bool passed = false;
     try
     {
@@ -1503,6 +1503,97 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
             cleanup.Folder.clear();
         }
 
+        // A budget exit and a half-full queue are both necessary.
+        // Exercise the actual idle path without a file or writer notice.
+        {
+            const auto owner = std::make_unique<KernelMonitor>();
+            auto& run = *owner;
+            run.NextPipelineStatusMs = UINT64_MAX;
+            run.NextImageSweepMs = UINT64_MAX;
+            constexpr size_t threshold = KmonDiagnosticCapacity / 2;
+            for (size_t i = 1; i < threshold; ++i)
+            {
+                KmonEvent event; event.Kind = L"coverage.owned_backlog";
+                require(run.PipelineEvents.Push(std::move(event)), "fill-below-retry");
+            }
+            run.DrainPipelineEvents(false, 0, false);
+            require(run.DiagnosticBudgetSpent && !run.TakeDiagnosticRetry(run.PipelineEvents.Size()) &&
+                run.PipelineEvents.Push(KmonEvent{}) && !run.TakeDiagnosticRetry(run.PipelineEvents.Size()),
+                "no-retry-below-half-or-on-later-refill");
+            run.DrainPipelineEvents(false, 0, false);
+            run.WaitForAnalysis(0, false);
+            require(!run.DiagnosticBudgetSpent && run.AnalysisIdle->Read().Suppressed == 1 &&
+                !run.AnalysisIdle->Read().BacklogWindows, "failed-boundary-does-not-retry");
+            run.AnalysisIdle->Reset();
+            run.DrainPipelineEvents(false, 0, false);
+            require(run.DiagnosticBudgetSpent && !run.DiagnosticCursor.Pops, "retry-after-zero-budget");
+            const auto finish = [&]
+            {
+                run.AnalysisIdle->RequestStop();
+                if (run.Worker.joinable()) { run.Worker.join(); }
+            };
+            try
+            {
+                run.Worker = std::thread([&run] { run.WaitForAnalysis(10000, true); });
+                wait([&]
+                {
+                    const auto s = run.AnalysisIdle->Read();
+                    return s.Service.Samples == 1 && s.Waiting;
+                }, "backlog-turn-and-stop-only-wait");
+                finish();
+            }
+            catch (...) { finish(); throw; }
+            const auto stats = run.AnalysisIdle->Read();
+            const auto remaining = run.PipelineEvents.Size();
+            require(stats.BacklogWindows == 1 && stats.BacklogTurns == 1 && stats.Turns == 1 &&
+                stats.Interrupted == 1 && !stats.Claims && !stats.PageSignals && !stats.Faults &&
+                !run.DiagnosticBudgetSpent && remaining < threshold && !run.PipelineEvents.Loss() &&
+                remaining + run.DiagnosticCursor.Pops == threshold, "one-backlog-turn-without-signals");
+            backlogReport = L"{\"idle\":" + run.AnalysisIdle->Json() + L",\"before\":" + n(threshold) +
+                L",\"after\":" + n(remaining) + L",\"removed\":" + n(run.DiagnosticCursor.Pops) + L"}";
+            run.DrainPipelineEvents(false, 0, false);
+            run.ResetPipeline();
+            require(!run.DiagnosticBudgetSpent && !run.AnalysisIdle->Read().BacklogWindows &&
+                !run.AnalysisIdle->Read().BacklogTurns, "reset-clears-diagnostic-retry");
+        }
+
+        // Eligible claims win. A stale claim can still leave the local
+        // work a turn. Neither path claims a file before its due time.
+        {
+            using Idle = KmonAnalysisIdle;
+            for (unsigned scenario = 0; scenario < 5; ++scenario)
+            {
+                Idle idle;
+                Idle::WaitTrace trace;
+                const bool writer = scenario == 1 || scenario == 2;
+                const bool future = scenario == 3;
+                const bool closed = scenario == 4;
+                if (writer) { idle.NotifyPageWait(1); }
+                else { idle.Notify(false); }
+                if (closed) { idle.RequestStop(); }
+                unsigned calls = 0, claims = 0;
+                idle.Window(3000, future ? UINT64_MAX : 0, true, [&](const Idle::Notice& hint)
+                {
+                    ++claims;
+                    require(hint.Mask == (writer ? Idle::Pressure : Idle::Metadata), "priority-claim");
+                    return scenario != 2;
+                }, [&](uint64_t end)
+                {
+                    ++calls;
+                    require(end == trace.StartMs + 3000, "same-retry-deadline");
+                    if (future) { require(idle.MetadataPending(), "future-file-not-consumed"); }
+                    idle.RequestStop();
+                    return true;
+                }, &trace, true);
+                const auto stats = idle.Read();
+                const bool local = scenario == 2 || future;
+                require(calls == (closed ? 0u : 1u) && claims == (future || closed ? 0u : 1u) &&
+                    stats.Claims == claims && stats.Turns == calls && stats.BacklogTurns == (local ? 1u : 0u) &&
+                    trace.BacklogTurn == local && stats.Stale == (scenario == 2 ? 1u : 0u) &&
+                    stats.SignalToClaim.Samples == claims, "retry-never-counts-as-a-signal");
+            }
+        }
+
         // Even a full queue cannot revive a notice from before a relief pop.
         {
             const auto owner = std::make_unique<KernelMonitor>();
@@ -1593,8 +1684,8 @@ bool KmonAnalysisIdleSelfTest(std::wstring* diagnostics)
     catch (const std::exception& e) { std::fprintf(stderr, "[analysis.idle] FAIL %s\n", e.what()); }
     if (!DeleteFileW(file)) { passed = false; }
     if (!passed) { return false; }
-    *diagnostics = L"{\"schema\":\"kn.analysis_idle_test.v1\",\"driver_loaded\":false,\"owned_pages_only\":true,"
-        L"\"writer_idle\":" + pressureReport + L",\"worker\":" + worker + L",\"metadata\":" + delivery +
+    *diagnostics = L"{\"schema\":\"kn.analysis_idle_test.v2\",\"driver_loaded\":false,\"owned_pages_only\":true,"
+        L"\"backlog_idle\":" + backlogReport + L",\"writer_idle\":" + pressureReport + L",\"worker\":" + worker + L",\"metadata\":" + delivery +
         L",\"dispatch\":" + dispatch + L",\"pipeline\":" +
         status + L",\"stopped\":" + stopped + L",\"reset\":" + reset + L",\"trials\":[" + trials + L"]}";
     return true;
@@ -2550,6 +2641,12 @@ struct AnalysisLoadTurn
 // a unique timestamp. Deadlines belong to the scheduler clock.
 struct AnalysisLoadWait
 {
+    struct QueueSample
+    {
+        size_t Calls, Depth;
+        uint64_t Pops, Tick;
+    };
+    QueueSample Entry{};
     struct Claim
     {
         KmonAnalysisIdle::Notice Hint;
@@ -2561,7 +2658,7 @@ struct AnalysisLoadWait
     KmonAnalysisIdle::WaitTrace Trace;
     uint64_t AfterTurn = 0, StartUs = 0, StartMs = 0, ReturnMs = 0, ReturnUs = 0, DeadlineMs = 0;
 
-    std::wstring Json() const
+    std::wstring Json(const std::wstring& entry) const
     {
         const auto n = [](uint64_t x) { return mcpjson::Quote(std::to_wstring(x)); };
         std::wstring rows;
@@ -2603,7 +2700,9 @@ struct AnalysisLoadWait
                     L",\"end_wake_us\":" + n(item.EndWakeUs) : L"") +
                 L",\"return_us\":" + n(item.ReturnUs) + L"}";
         }
-        return L"{\"after_turn\":" + n(AfterTurn) + L",\"start_us\":" + n(StartUs) +
+        return L"{\"after_turn\":" + n(AfterTurn) + L",\"idle_entry_queue\":" + entry +
+            L",\"backlog_turn_ms\":" + (Trace.BacklogTurn ? n(Trace.BacklogMs) : L"null") +
+            L",\"start_us\":" + n(StartUs) +
             L",\"window_tick_ms\":" + n(Trace.StartMs) + L",\"wait_requests\":[" + requests + L"]" +
             L",\"start_ms\":" + n(StartMs) + L",\"return_ms\":" + n(ReturnMs) +
             L",\"return_us\":" + n(ReturnUs) + L",\"deadline_ms\":" +
@@ -3056,11 +3155,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
             const bool study = mixed && !analysisLoad && !imageMode.empty();
             const bool notify = study && (imageMode == L"notify" || imageMode == L"both");
             const bool preDrain = study && (imageMode == L"drain" || imageMode == L"both");
-            struct Observation
-            {
-                size_t Calls, Depth;
-                uint64_t Pops, Tick;
-            };
+            using Observation = AnalysisLoadWait::QueueSample;
             const auto snapshot = [&]
             {
                 Observation mark{};
@@ -3197,7 +3292,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                     {
                         pages = pageCount();
                         const bool pending = run.CollectedLive.Size() || run.CollectedTi.Size();
-                        ready = wave == images && !pending && publicationFinished();
+                        // Only the ordinary poll ends the workload. The
+                        // writer may have finished before a backlog turn.
+                        ready = until == UINT64_MAX && wave == images && !pending && publicationFinished();
                         if (idle && until == UINT64_MAX)
                         {
                             if (ready) { completionPoll = snapshot(); }
@@ -3342,7 +3439,9 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 {
                     if (!idle) { continue; }
                     beforeIdle = snapshot();
+                    const bool retry = run.TakeDiagnosticRetry(beforeIdle.Depth) && pressure;
                     auto& interval = waits.emplace_back();
+                    interval.Entry = beforeIdle;
                     interval.AfterTurn = turns.size();
                     interval.StartUs = ObservationPublicationNowUs();
                     interval.StartMs = GetTickCount64();
@@ -3361,7 +3460,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                         interval.DeadlineMs = end;
                         require(!step(end, interval.StartMs + 50), "idle-turn-after-finish");
                         return true;
-                    }, &interval.Trace);
+                    }, &interval.Trace, retry);
                     interval.ReturnMs = GetTickCount64();
                     interval.ReturnUs = ObservationPublicationNowUs();
                     require(!interval.Trace.Overflow, "all-wait-requests-retained");
@@ -3491,7 +3590,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
                 if (idle)
                 {
                     std::wstring windows;
-                    for (const auto& interval : waits) { append(windows, interval.Json()); }
+                    for (const auto& interval : waits) { append(windows, interval.Json(point(interval.Entry))); }
                     studyJson += L",\"idle_windows\":[" + windows + L"]";
                 }
             }
@@ -3649,7 +3748,7 @@ bool KmonPublicationLoadSelfTest(std::wstring* diagnostics, const std::wstring& 
     std::filesystem::remove_all(root, ec);
     passed = passed && !ec && !std::filesystem::exists(root);
     const std::wstring schema = imageMode.empty() ? L"\"schema\":\"kn.publication_load_test.v1\"" :
-        idleLoad ? L"\"schema\":\"kn.idle_load_test.v6\",\"mode\":" + mcpjson::Quote(imageMode) :
+        idleLoad ? L"\"schema\":\"kn.idle_load_test.v7\",\"mode\":" + mcpjson::Quote(imageMode) :
         preparationLoad ? L"\"schema\":\"kn.preparation_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         analysisLoad ? L"\"schema\":\"kn.analysis_load_test.v1\",\"mode\":" + mcpjson::Quote(imageMode) :
         L"\"schema\":\"kn.image_drain_test.v1\",\"mode\":" + mcpjson::Quote(imageMode);

@@ -1058,15 +1058,17 @@ seconds. Keep the two returned hashes separately from the directory.
 Use the same Python interpreter and the same checkout for registration
 and acquisition.
 
-Current main registers receipt version 6 by default. For an earlier
-build add the matching `--receipt-version 4` or `--receipt-version 5`
-to `create` and use a new directory. Each plan fixes one version.
+Current main registers receipt version 7 by default. For an earlier
+build set `--receipt-version` to 4, 5 or 6 on `create` and use a new
+directory. Each plan fixes one version.
 Existing snapshots keep their original report format. From version
 5, `idle_image_waves` includes image admission intervals and deferred
 metadata claims. Version 6 also reports [queue arrivals and removals
 through shutdown](COMMAND_REFERENCE.md#inspect-analysis-waits) in
-`shutdown_timing` for each observed slot. These intervals explain
-the counts without changing any of the four limits.
+`shutdown_timing` for each observed slot. Version 7 adds
+`backlog_retry` to distinguish turns started by the remaining
+diagnostic work from those started by notifications. The four
+limits apply to the same measurements across all versions.
 
 These example limits match the [16-run study](VALIDATION.md#registered-mixed-load-limits-on-2026-12-16).
 The first three use microseconds. The last counts events left for the
@@ -1098,7 +1100,7 @@ $report = $json | ConvertFrom-Json
 $report | Select-Object planned, observed, complete, verdict, exceeded_slots, unobserved_slots
 $report.idle_load_metrics
 $report.idle_content_groups
-$report.idle_load_results | Select-Object slot, outcome, shutdown_timing
+$report.idle_load_results | Select-Object slot, outcome, shutdown_timing, backlog_retry
 ```
 
 A zero exit from `run` means every process produced a recording.

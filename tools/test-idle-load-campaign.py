@@ -90,7 +90,7 @@ class Campaign(unittest.TestCase):
         if result.stdout:
             return json.loads(result.stdout)
 
-    def register(self, count=2, limits=LIMITS, version=6):
+    def register(self, count=2, limits=LIMITS, version=7):
         self.digest = C["create"](self.root, self.exe, count, limits, version)
         self.plan = C["validate_plan"](C["document"](self.root / C["PLAN"], self.digest))
         self.options = ["--plan-sha256", self.digest]
@@ -122,7 +122,11 @@ class Campaign(unittest.TestCase):
     def test_version_binding(self):
         self.call("create", "--receipt-version", 3, "--attempts", 1, "--exe", self.exe, status=2)
         self.register()
-        self.assertEqual(self.plan["receipt_schema"], "kn.idle_load_test.v6")
+        self.assertEqual(self.plan["receipt_schema"], "kn.idle_load_test.v7")
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, receipt_schema="kn.idle_load_test.v6"))
+        with self.assertRaises(ValueError):
+            C["validate_plan"](dict(self.plan, schema="kn.idle_load_plan.v3"))
         with self.assertRaises(ValueError):
             C["validate_plan"](dict(self.plan, receipt_schema="kn.idle_load_test.v5"))
         with self.assertRaises(ValueError):
@@ -224,8 +228,11 @@ class Campaign(unittest.TestCase):
         self.assertEqual(result["verdict"], "within_limits")
         self.assertEqual(result["schema"], f"kn.idle_load_evaluation.v{version - 3}")
         entry = result["idle_load_results"][0]
-        self.assertEqual("shutdown_timing" in entry, version == 6)
-        if version == 6:
+        self.assertEqual("backlog_retry" in entry, version == 7)
+        if version == 7:
+            self.assertEqual(entry["backlog_retry"], report["idle_timing"]["backlog_retry"])
+        self.assertEqual("shutdown_timing" in entry, version >= 6)
+        if version >= 6:
             self.assertEqual(entry["shutdown_timing"], report["shutdown_timing"])
             self.assertEqual(entry["shutdown_timing"]["final_cleanup"]["removals"], limits["shutdown_pops"])
         for wave in entry["idle_image_waves"]:
@@ -238,7 +245,7 @@ class Campaign(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="private v4, v5 or v6 pressure recording with at least one writer wait")
+    parser.add_argument("--input", type=Path, help="private v4 through v7 pressure recording with at least one writer wait")
     options, remaining = parser.parse_known_args()
     INPUT = options.input
     unittest.main(argv=[sys.argv[0], *remaining])
